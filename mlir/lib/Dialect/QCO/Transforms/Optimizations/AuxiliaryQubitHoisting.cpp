@@ -220,7 +220,7 @@ protected:
       if (count == 0) {
         continue;
       }
-      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
+      auto calls = getAnalysis<DirectCallInventory<>>().getCalls(function);
       if (calls.empty() || calls.size() > remaining) {
         continue;
       }
