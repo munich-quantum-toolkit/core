@@ -394,6 +394,13 @@ semiclassical QFT
   definition. See [MQT Core's QFT benchmark](benchmarks.md#quantum-fourier-transform)
   for its one-qubit implementation.
 
+VQE
+variational quantum eigensolver
+  A hybrid algorithm that estimates the ground-state energy of a Hamiltonian.
+  A classical optimizer adjusts the parameters of a quantum circuit to
+  minimize the energy of the state it prepares. See the
+  [VQE ansatz benchmark](benchmarks.md#vqe-ansatz).
+
 W state
   The equal, positive-amplitude superposition of all computational-basis
   states with exactly one qubit in state one.

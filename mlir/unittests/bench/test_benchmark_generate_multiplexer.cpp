@@ -28,7 +28,7 @@ TEST(GenerateProgramTest, SerializesTheLargestQuantumMultiplexer) {
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_LT(test::countOperations(program->module()), 150U);
 
-  test::expectJeffRoundTrip(std::move(*program));
+  test::expectStableJeffSerialization(std::move(*program));
 }
 
 TEST(GenerateProgramTest, SamplesMultiplexerAgainstReference) {

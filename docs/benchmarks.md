@@ -8,19 +8,20 @@ mystnb:
 
 # Quantum benchmarks
 
-Use MQT Core's benchmarks to generate quantum programs and evaluate their
-results against a known reference. To evaluate a router, use a
+Use MQT Core's benchmarks to generate quantum programs and compare results
+across backends. Most families provide a reference for evaluating results. To
+evaluate a router, use a
 [circuit with a known minimum SWAP count](#benchmark-qubit-routing).
 
 Each benchmark family in the catalog describes an algorithm or circuit, such as
 quantum phase estimation or a QFT adder. Choosing its parameters creates an
-instance that you can compile, execute, and compare across backends.
+instance that you can compile and execute.
 
 An instance provides both the program and a benchmark manifest: a JSON record of
-the parameters, expected output, and reference used to evaluate results. Its
-stable case ID identifies that benchmark configuration independently of the
-output format. Generated programs return one classical register named `result`.
-Outcome strings put the highest-index result bit on the left (big-endian order).
+the parameters, expected output, and any evaluation reference. Its stable case
+ID identifies that benchmark configuration independently of the output format.
+Generated programs return one classical register named `result`. Outcome strings
+put the highest-index result bit on the left (big-endian order).
 
 For an end-to-end device example, start with {doc}`getting_started`, which
 factors 21 with Shor's algorithm. The
@@ -71,8 +72,7 @@ print("Width:", benchmark.output.width)
 
 Each family validates its instance when it creates one and resolves omitted
 options to their defaults. Fixed families need no options. The resulting object
-provides the output definition and evaluation reference as well as program
-generation.
+describes the output and generates the program.
 
 ## Inspect the canonical instance specification and manifest
 
@@ -139,6 +139,11 @@ Total variation distance zero and squared Hellinger fidelity one identify an
 exact distribution. Some benchmark families also report a success probability
 for a distinguished success outcome.
 
+The [VQE ansatz](#vqe-ansatz) leaves the choice of Hamiltonian to you. Its
+manifest records `{"kind": "none"}` as the reference. The instance has no
+`probability` or `evaluate` method, and `mqt-core bench evaluate` rejects the
+manifest.
+
 ## Generate structured IR
 
 Generation returns a {py:class}`~mqt.core.mlir.QCProgram`, the program type used
@@ -152,6 +157,13 @@ structured_ir = program.ir
 assert program.copy().to_qco().is_valid
 print(structured_ir)
 ```
+
+The [QAOA](#qaoa) and [VQE ansatz](#vqe-ansatz) benchmarks generate reusable
+circuit templates. QC and binary `jeff` both preserve the named inputs. Bind the
+angles before execution. Pass `copy=True` to
+{py:meth}`~mqt.core.mlir.QCProgram.bind_parameters` to reuse the template for
+other angles. The manifest and case ID identify the template. Record the bound
+angles separately to reproduce a run.
 
 ### Arithmetic during execution
 
@@ -289,27 +301,24 @@ builds.
 Adding a family requires five extension points:
 
 1. Add one `(TYPE, STEM, ID, DEFINITION_VERSION)` row to
-   `include/mqt-core/bench/BenchmarkFamilies.inc`. Its expansions provide the
-   public JSON declarations and the synchronized semantic and MLIR registry
-   glue.
-2. Add the typed instance, any options and validation, a reference, and
-   evaluation under `include/mqt-core/bench/` and `src/bench/`. Add the
-   family-specific parameter JSON, reference JSON, parser, and schema body to
-   `src/bench/JSON.cpp`.
+   `include/mqt-core/bench/BenchmarkFamilies.inc`. Include the family header and
+   add its type to `BenchmarkInstance` in `include/mqt-core/bench/JSON.hpp`.
+2. Define the instance and its options under `include/mqt-core/bench/` and
+   `src/bench/`. For flat options, list the parameters in `FIELDS`. This table
+   supplies the JSON parser, serializer, schema, and Python options. Call
+   `validateFields` in `create()` before checking constraints across fields.
+   Define the reference in `src/bench/JSON.cpp`. If the family provides
+   `probability()`, `BenchmarkBase` supplies the default evaluation.
 3. Implement the structured emitter under `mlir/bench/` and add its source to
-   the program library. The catalog supplies the emitter declaration, typed
-   `generate(...)` overload, generation wrapper, and JSON dispatch row.
+   the program library. The catalog supplies the emitter declaration and the
+   typed `generate(...)` overload. JSON inputs use the same overload.
 4. Define the Python submodule and its types under `bindings/bench/`. Name the
    registration function after the C++ type, as in `registerBV`, and return the
-   bound benchmark class. For benchmarks with options and an analytical
-   distribution, use `registerBenchmarkAPI` for construction, properties, and
-   evaluation. The catalog registers the family and attaches its generation and
-   JSON methods.
-5. Test the reference, instance specification validation, emitter structure,
-   `jeff` conversion, and Python generation.
-
-`BenchmarkFamilies.inc` supplies the shared catalog used by these interfaces, so
-a family needs only one catalog entry.
+   bound benchmark class. Use `registerOptions` for flat options and
+   `registerBenchmarkAPI` for construction, properties, and any analytical
+   distribution. The catalog attaches generation and JSON methods.
+5. Test validation, circuit behavior, any reference, `jeff` conversion, and the
+   Python bindings.
 
 ## Reproducibility
 
@@ -710,11 +719,8 @@ C=\sum_{j=0}^{n-1}\frac{1-Z_jZ_{(j+1)\bmod n}}{2},\qquad B=\sum_{j=0}^{n-1} X_j.
 
 Set `qubits` to at least three and `depth` to the number of layers, which
 defaults to one. For depth $d$, the generated program takes two arrays of $d$
-angles in radians: `gammas` and `betas`. The manifest and case ID identify this
-circuit template. Record the bound angles separately to reproduce a run. The
-benchmark does not run an optimizer. QC and binary `jeff` both preserve the
-named inputs, so either can store a reusable template. Bind the angles before
-execution. For Qiskit export, first run the `func.func(quantum-loop-unroll)`
+angles in radians: `gammas` and `betas`. The benchmark does not run an
+optimizer. For Qiskit export, first run the `func.func(quantum-loop-unroll)`
 pipeline with {py:meth}`~mqt.core.mlir.QCOProgram.run_pass_pipeline` to resolve
 loop-indexed qubits.
 
@@ -735,8 +741,7 @@ from mqt.core.mlir import sample
 
 benchmark = qaoa.QAOA(qaoa.Options(qubits=4))
 template = benchmark.generate()
-program = template.copy()
-program.bind_parameters({"gammas": [np.pi / 4], "betas": [np.pi / 8]})
+program = template.bind_parameters({"gammas": [np.pi / 4], "betas": [np.pi / 8]}, copy=True)
 counts = sample(program, shots=1024, seed=17)
 evaluation = benchmark.evaluate(counts)
 print(f"Mean cut: {evaluation.mean_cut:.3f} of 4 edges")
@@ -1004,6 +1009,47 @@ for k in range(8):
     if probability := period.probability(outcome):
         print(outcome, probability)
 ```
+
+### VQE ansatz
+
+The `vqe-ansatz` family prepares trial states for the
+{term}`variational quantum eigensolver <VQE>` introduced by
+[Peruzzo et al.](https://arxiv.org/html/1304.3061). The benchmark uses the
+[real-amplitudes circuit](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.real_amplitudes)
+with linear entanglement. You choose the Hamiltonian and optimizer.
+
+Set `qubits` to the number of qubits $n$ and `depth` to the number of layers
+$d$. Both must be positive. The default depth is one. Starting from
+$|0\rangle^{\otimes n}$, each layer applies an $R_y$ rotation to every qubit,
+then a CNOT from qubit $q$ to qubit $q+1$ in ascending order of $q$. A final
+layer of rotations precedes measurement in the computational basis.
+
+Bind $n(d+1)$ angles in radians to `thetas`. Entry `thetas[layer * n + qubit]`
+controls that qubit's rotation in the given layer. Both indices start at zero.
+For example, the following angles prepare the Bell state
+$(|00\rangle + |11\rangle)/\sqrt{2}$, a ground state of
+$H = -X\otimes X - Z\otimes Z$ with energy $-2$.
+
+```{code-cell} ipython3
+import numpy as np
+
+from mqt.core.bench import vqe_ansatz
+from mqt.core.mlir import expectation_values
+
+ansatz = vqe_ansatz.VQEAnsatz(vqe_ansatz.Options(qubits=2))
+template = ansatz.generate()
+angles = np.zeros(ansatz.num_parameters)
+angles[0] = np.pi / 2
+program = template.bind_parameters({"thetas": angles}, copy=True)
+hamiltonian = {"XX": -1.0, "ZZ": -1.0}
+energy, = expectation_values(program, [hamiltonian])
+print(f"Energy: {energy:.3f}")
+```
+
+Use the same template for each optimizer step. Record the Hamiltonian alongside
+the bound angles to reproduce the energy. The angle count must fit a signed
+64-bit circuit dimension. For `jeff` export, array lengths must fit signed
+32-bit integers.
 
 ### W-state preparation
 

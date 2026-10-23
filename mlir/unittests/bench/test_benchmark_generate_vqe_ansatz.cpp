@@ -1,0 +1,113 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "bench/Evaluation.hpp"
+#include "bench/VQEAnsatz.hpp"
+#include "dd/DDDefinitions.hpp"
+#include "dd/Edge.hpp"
+#include "dd/Package.hpp"
+#include "dd/Pauli.hpp"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/bench/Generate.h"
+
+#include "TestUtils.h"
+#include "support/TestSupport.hpp"
+
+#include "gtest/gtest.h"
+
+#include "llvm/Support/LogicalResult.h"
+
+#include <complex>
+#include <cstddef>
+#include <numbers>
+#include <utility>
+#include <vector>
+
+namespace mqt::bench {
+
+using ::mqt::test::value;
+using std::numbers::pi;
+
+TEST(GenerateProgramTest, VQEAnsatzPreservesRelativePhasesAndWireOrder) {
+  const auto benchmark = value(VQEAnsatz::create({.qubits = 3, .depth = 2}));
+  auto program = value(test::generateQCO(benchmark));
+  // The first layer prepares GHZ. The second gives (|110> - |011>)/sqrt(2)
+  // before the final rotation on qubit zero.
+  const std::vector<double> thetas{
+      pi / 2., 0., 0., 0., pi, 0., -pi / 2., 0., 0.,
+  };
+  ASSERT_TRUE(mlir::succeeded(program.bindParameters({{"thetas", thetas}})));
+  auto packageOwner = value(dd::Package::create(0));
+  auto& package = *packageOwner;
+  auto state = value(mlir::qco::simulateStatevector(
+      mlir::mqt::getEntryPoint(program.module()), package));
+  const auto actual = value(dd::getVector(state));
+  package.decRef(state);
+  const dd::CVec expected{0., 0., -0.5, -0.5, 0., 0., 0.5, -0.5};
+  ASSERT_EQ(actual.size(), expected.size());
+  for (size_t index = 0; index < actual.size(); ++index) {
+    EXPECT_NEAR(std::abs(actual[index] - expected[index]), 0., 1e-12);
+  }
+}
+
+TEST(GenerateProgramTest, EvaluatesVQEAnsatzTrialEnergies) {
+  const auto benchmark = value(VQEAnsatz::create({.qubits = 2}));
+  auto program = value(test::generateQCO(benchmark));
+  auto qco = test::roundTripThroughJeff(std::move(program));
+  const std::vector<dd::PauliObservable> observables{
+      {
+          {.paulis = "XX", .coefficient = -1.},
+          {.paulis = "ZZ", .coefficient = -1.},
+      },
+  };
+  // The two angles prepare |00> and (|00> + |11>)/sqrt(2), respectively.
+  for (const auto& [angle, energy] : {
+           std::pair{0., -1.},
+           std::pair{pi / 2., -2.},
+       }) {
+    SCOPED_TRACE(angle);
+    auto bound = qco.copy();
+    const std::vector<double> thetas{angle, 0., 0., 0.};
+    ASSERT_TRUE(mlir::succeeded(bound.bindParameters({{"thetas", thetas}})));
+    const auto expectations = value(mlir::qco::expectationValues(
+        mlir::mqt::getEntryPoint(bound.module()), observables));
+    ASSERT_EQ(expectations.size(), 1U);
+    EXPECT_NEAR(expectations.front(), energy, 1e-12);
+  }
+}
+
+TEST(GenerateProgramTest, SamplesBoundVQEAnsatzAfterJeffRoundTrip) {
+  for (const size_t qubits : {1U, 3U}) {
+    SCOPED_TRACE(qubits);
+    const auto benchmark =
+        value(VQEAnsatz::create({.qubits = qubits, .depth = 2}));
+    auto program = value(test::generateQCO(benchmark));
+    // On three qubits the two layers give |101> and |110>, then |001>.
+    const auto thetas = qubits == 1
+                            ? std::vector{pi / 4., pi / 4., pi / 2.}
+                            : std::vector(benchmark.numParameters(), pi);
+    ASSERT_TRUE(mlir::succeeded(program.bindParameters({{"thetas", thetas}})));
+    auto qco = test::roundTripThroughJeff(std::move(program));
+    const auto counts =
+        value(mlir::qco::sample(mlir::mqt::getEntryPoint(qco.module()), 1, 17));
+    EXPECT_EQ(counts, (Counts{{qubits == 1 ? "1" : "001", 1}}));
+  }
+}
+
+TEST(GenerateProgramTest, SerializesWideVQEAnsatzWithCompactLoops) {
+  test::expectStructuredCircuit(
+      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000'000})));
+  // Keep the flattened angle index within the signed 32-bit jeff range.
+  test::expectStableJeffSerialization(value(generate(
+      value(VQEAnsatz::create({.qubits = 1'024, .depth = 1'000'000})))));
+}
+
+} // namespace mqt::bench

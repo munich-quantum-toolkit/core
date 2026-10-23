@@ -21,6 +21,7 @@ add_library(
     ModularArithmetic.cpp
     ModularMultiplier.cpp
     Multiplexer.cpp
+    Programs.cpp
     QAE.cpp
     QAOA.cpp
     QFT.cpp
@@ -33,6 +34,7 @@ add_library(
     Shor.cpp
     Simon.cpp
     Teleportation.cpp
+    VQEAnsatz.cpp
     WState.cpp)
 target_link_libraries(
   MQTBenchmarkPrograms

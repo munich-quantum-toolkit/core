@@ -10,23 +10,17 @@
 
 #include "bench/QAOA.hpp"
 
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
 #include "Programs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
-#include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/Casting.h"
 
 #include <cstdint>
 
@@ -38,18 +32,8 @@ SmallVector<Value> qaoa(qc::QCProgramBuilder& builder, const QAOA& benchmark) {
   const auto& options = benchmark.options();
   const auto size = static_cast<int64_t>(options.qubits);
   const auto layers = static_cast<int64_t>(options.depth);
-  auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
-  const auto anglesType = RankedTensorType::get({layers}, builder.getF64Type());
-  const auto inputName =
-      mlir::mqt::MQTDialect::InputNameAttrHelper::getNameStr();
-  entry.setType(builder.getFunctionType({anglesType, anglesType},
-                                        entry.getResultTypes()));
-  auto gammas = entry.getBody().addArgument(anglesType, builder.getLoc());
-  auto betas = entry.getBody().addArgument(anglesType, builder.getLoc());
-  entry.setArgAttr(gammas.getArgNumber(), inputName,
-                   builder.getStringAttr("gammas"));
-  entry.setArgAttr(betas.getArgNumber(), inputName,
-                   builder.getStringAttr("betas"));
+  auto gammas = detail::angleInput(builder, "gammas", layers);
+  auto betas = detail::angleInput(builder, "betas", layers);
   auto qubits = builder.allocQubitRegisterStorage(size, "vertices");
   auto result =
       builder.allocClassicalBitRegister(size, benchmark.output().name);
