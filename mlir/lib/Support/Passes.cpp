@@ -92,6 +92,7 @@ void registerMQTCompilerPasses() {
     qco::registerVerifyQCOProgram();
     qco::registerReplaceClassicalControls();
     qco::registerReuseQubits();
+    qco::registerContextSensitiveSpecialization();
     qco::registerTargetNativeSynthesis();
     qco::registerUnrollLoopsForPayload();
     qco::registerVerifyTargetConformance();
