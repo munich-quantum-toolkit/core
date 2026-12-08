@@ -252,7 +252,7 @@ struct ArrayOutput {
 /// One output occurrence, independent of resource ownership.
 ///
 /// Register and array descriptors must outlive emission. Scalars are Result
-/// pointers or Boolean values.
+/// pointers, Boolean values, or i64 integers.
 struct OutputRecord {
   std::string label;
   std::variant<const ClassicalRegister*, Value, const ArrayOutput*> value;

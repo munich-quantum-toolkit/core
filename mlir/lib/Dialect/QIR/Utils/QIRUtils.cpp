@@ -437,6 +437,8 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
     if (const auto* result = std::get_if<Value>(&output.value)) {
       if (result->getType().isInteger(1)) {
         record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {*result, label});
+      } else if (result->getType().isSignlessInteger(64)) {
+        record(integerDec, QIR_INT_RECORD_OUTPUT, {*result, label});
       } else {
         record(resultDec, QIR_RECORD_OUTPUT, {*result, label});
       }
