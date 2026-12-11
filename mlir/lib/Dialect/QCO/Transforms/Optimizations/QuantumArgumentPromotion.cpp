@@ -250,8 +250,7 @@ protected:
         continue;
       }
 
-      auto calls =
-          getAnalysis<DirectCallInventory>().getFunctionCalls(function);
+      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
       if (calls.empty()) {
         continue;
       }

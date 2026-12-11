@@ -120,7 +120,8 @@ static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
   return true;
 }
 
-static LogicalResult hoist(func::FuncOp function, ArrayRef<CallOpInterface> calls,
+static LogicalResult hoist(func::FuncOp function,
+                           ArrayRef<CallOpInterface> calls,
                            ArrayRef<ScratchScope> scopes) {
   SmallVector<Type> types(scopes.size(), QubitType::get(function.getContext()));
   auto locations = llvm::map_to_vector(
@@ -220,7 +221,7 @@ protected:
       if (count == 0) {
         continue;
       }
-      auto calls = getAnalysis<DirectCallInventory>().getFunctionCalls(function);
+      auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
       if (calls.empty() || calls.size() > remaining) {
         continue;
       }
