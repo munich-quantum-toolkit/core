@@ -99,6 +99,7 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
+    "pennylane2": ("https://docs.pennylane.ai/en/latest/", None),
     "mqt": ("https://mqt.readthedocs.io/stable", None),
     "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
     "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
@@ -190,8 +191,8 @@ nitpick_ignore_regex = [
     ),
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
-    ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
+    ("py:class", r"pennylane2\.core\.(qscript\.)?QuantumScript(OrBatch)?"),
+    ("py:class", r"pennylane2\.typing\.(Result|ResultBatch)"),
     ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),

@@ -119,6 +119,14 @@ pennylane = [
   "packaging>=23.2",
   "pennylane>=0.45.1,<1",
 ]
+pennylane2 = [
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "packaging>=23.2",
+  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
+  # PennyLane 2 imports TypeIs and Catalyst's xDSL imports TypeForm on Python 3.14.
+  "typing-extensions>=4.13; python_version>='3.12' and python_version<'3.15'",
+]
 qiskit = [
   "numpy>=2",
   "numpy>=2.1; python_version>='3.13'",
@@ -141,6 +149,9 @@ mqt-core = "mqt.core.__main__:main"
 [project.entry-points."pennylane.plugins"]
 "mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
 
+[project.entry-points."pennylane2.plugins"]
+"mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+
 
 [dependency-groups]
 dev = [
@@ -156,10 +167,10 @@ test = [
 docs = [
   "furo>=2025.12.19",
   "mlir-pygments>=1",
+  "mqt-core[pennylane2]",
   "myst-nb>=1.4",
   "ninja>=1.13",
   "openqasm-pygments>=0.2",
-  "pennylane>=0.45.1,<1",
   "pygraphviz>=2",
   "qiskit[visualization]>=2.5,<3",
   "sphinx>=9",
@@ -175,7 +186,6 @@ build = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.2",
 ]
-catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
   "cpp-linter==1.16.1",
   "nanobind~=3.1.0",
@@ -187,7 +197,8 @@ test-base = [
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
-  "pennylane>=0.45.1,<1",
+  "pennylane>=0.45.1,<1; python_version<'3.12' or python_version>='3.15'",
+  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
   "pygraphviz>=2.0.2",
   "pytest-console-scripts>=1.4.1",
   "qiskit>=2.5,<3",
