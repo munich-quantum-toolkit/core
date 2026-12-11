@@ -202,91 +202,30 @@ private:
   return it->second;
 }
 
-/// Finds the nearest region-local map containing @p reference and
-/// returns the pair containing the map and a mutable reference to the value in
-/// the map.
-template <typename Map, typename Key>
-[[nodiscard]] static std::pair<Map*, Value*>
-findRegionLocalMap(DenseMap<Region*, Map>& map, Operation* anchor,
-                   Key reference) {
-  for (auto* current = anchor->getParentRegion(); current != nullptr;
-       current = current->getParentRegion()) {
-    if (auto it = map.find(current); it != map.end()) {
-      auto& regionMap = it->second;
-      if (auto valueIt = regionMap.find(reference);
-          valueIt != regionMap.end() && valueIt->second) {
-        return {&regionMap, &valueIt->second};
-      }
-      return {&regionMap, nullptr};
-    }
-  }
-  return {nullptr, nullptr};
-}
-
-/// Resolves the latest QCO SSA value for a QC qubit reference.
+// Every converted region binds its own arguments and captures. References
+// never reach through a structured operation to update an enclosing map.
 [[nodiscard]] static Value lookupMappedQubit(LoweringState& state,
                                              Operation* anchor, Value qcQubit) {
-  const auto& [qubitMap, qubitValue] =
-      findRegionLocalMap(state.qubitMap, anchor, qcQubit);
-  assert(qubitMap != nullptr && qubitValue != nullptr && "QC qubit not found");
-  return *qubitValue;
+  auto qubit = state.qubitMap[anchor->getParentRegion()].lookup(qcQubit);
+  assert(qubit && "QC qubit not found");
+  return qubit;
 }
 
-/// Resolves the latest QTensor SSA value for a QC register.
-[[nodiscard]] static Value lookupMappedTensor(LoweringState& state,
-                                              Operation* anchor,
-                                              const RegisterId reg) {
-  const auto& [tensorMap, tensorValue] =
-      findRegionLocalMap(state.tensorMap, anchor, reg);
-  assert(tensorMap != nullptr && tensorValue != nullptr &&
-         "QC register not found");
-  return *tensorValue;
+[[nodiscard]] static Value
+lookupMappedTensor(LoweringState& state, Operation* anchor, RegisterId reg) {
+  auto tensor = state.tensorMap[anchor->getParentRegion()].lookup(reg);
+  assert(tensor && "QC register not found");
+  return tensor;
 }
 
-/// Updates the latest QCO SSA value for a QC qubit reference.
 static void assignMappedQubit(LoweringState& state, Operation* anchor,
                               Value qcQubit, Value qcoQubit) {
-  auto [qubitMap, qubitValue] =
-      findRegionLocalMap(state.qubitMap, anchor, qcQubit);
-  if (qubitValue != nullptr) {
-    *qubitValue = qcoQubit;
-    return;
-  }
-  if (qubitMap != nullptr) {
-    (*qubitMap)[qcQubit] = qcoQubit;
-    return;
-  }
-
   state.qubitMap[anchor->getParentRegion()][qcQubit] = qcoQubit;
 }
 
-/// Updates the latest QTensor SSA value for a QC register.
 static void assignMappedTensor(LoweringState& state, Operation* anchor,
-                               const RegisterId reg, Value tensor) {
-  auto [tensorMap, tensorValue] =
-      findRegionLocalMap(state.tensorMap, anchor, reg);
-
-  if (tensorValue != nullptr) {
-    *tensorValue = tensor;
-    return;
-  }
-  if (tensorMap != nullptr) {
-    (*tensorMap)[reg] = tensor;
-    return;
-  }
+                               RegisterId reg, Value tensor) {
   state.tensorMap[anchor->getParentRegion()][reg] = tensor;
-}
-
-/// Returns the region whose tensor map holds the register visible at anchor.
-[[nodiscard]] static Region* tensorRegion(LoweringState& state,
-                                          Operation* anchor) {
-  for (auto* region = anchor->getParentRegion(); region != nullptr;
-       region = region->getParentRegion()) {
-    if (state.tensorMap.contains(region)) {
-      return region;
-    }
-  }
-  return nullptr;
 }
 
 /// Reinserts open slots and returns the complete QTensor of a register.
@@ -294,7 +233,7 @@ static void assignMappedTensor(LoweringState& state, Operation* anchor,
                                        const RegisterId reg,
                                        OpBuilder& builder) {
   auto tensor = lookupMappedTensor(state, anchor, reg);
-  const auto slots = state.openSlots.find({tensorRegion(state, anchor), reg});
+  const auto slots = state.openSlots.find({anchor->getParentRegion(), reg});
   if (slots == state.openSlots.end()) {
     return tensor;
   }
@@ -350,6 +289,30 @@ static void bindCaptures(LoweringState& state, Region* region,
   }
 }
 
+/// Move blocks into empty regions in the same order, including default first
+/// for index switches. Append captures after the classical block arguments.
+/// An absent else arm passes the captures through unchanged.
+static void moveCapturedRegions(LoweringState& state, PatternRewriter& rewriter,
+                                Operation* source, Operation* target,
+                                const LoweringState::StructuredValues& captures,
+                                ValueRange inputs) {
+  const SmallVector locs(inputs.size(), source->getLoc());
+  for (auto [oldRegion, newRegion] :
+       llvm::zip_equal(source->getRegions(), target->getRegions())) {
+    if (oldRegion.empty()) {
+      auto* block =
+          rewriter.createBlock(&newRegion, {}, inputs.getTypes(), locs);
+      qco::YieldOp::create(rewriter, source->getLoc(), block->getArguments());
+      continue;
+    }
+    rewriter.inlineRegionBefore(oldRegion, newRegion, newRegion.end());
+    auto& block = newRegion.front();
+    block.addArguments(inputs.getTypes(), locs);
+    bindCaptures(state, &newRegion, captures,
+                 block.getArguments().take_back(inputs.size()));
+  }
+}
+
 /// Keep the capture layout for the replacement operation's terminators.
 static const LoweringState::StructuredValues&
 bindStructuredResults(LoweringState& state, Operation* source,
@@ -376,7 +339,7 @@ static LoweringState::OpenSlot& getOrOpenSlot(LoweringState& state,
                                               Operation* anchor, RegisterId reg,
                                               int64_t position, Value index,
                                               OpBuilder& builder) {
-  auto& slot = state.openSlots[{tensorRegion(state, anchor), reg}][position];
+  auto& slot = state.openSlots[{anchor->getParentRegion(), reg}][position];
   if (!slot.qubit) {
     if (!index) {
       index =
@@ -454,7 +417,7 @@ static void commitQubits(LoweringState& state, Operation* anchor,
     }
 
     if (constant) {
-      state.openSlots[{tensorRegion(state, anchor), access->reg}][*constant]
+      state.openSlots[{anchor->getParentRegion(), access->reg}][*constant]
           .qubit = qcoQubits[position];
       continue;
     }
@@ -676,21 +639,6 @@ validateSupportedInput(Operation* root,
       }
     }
 
-    const bool supportsQuantumCaptures =
-        isModifier || supportedStructuredControlFlow(operation);
-    if (!supportsQuantumCaptures && operation->getNumRegions() != 0) {
-      SetVector<Value> captures;
-      getUsedValuesDefinedAbove(operation->getRegions(), captures);
-      if (llvm::any_of(captures, [](Value value) {
-            return isa<qc::QubitType>(value.getType()) ||
-                   isQubitMemrefType(value.getType());
-          })) {
-        operation->emitOpError(
-            "cannot capture quantum values in an unsupported region-bearing "
-            "operation; use scf.for, scf.while, scf.if, or scf.index_switch");
-        return WalkResult::interrupt();
-      }
-    }
     return WalkResult::advance();
   });
   return success(!result.wasInterrupted());
@@ -918,6 +866,22 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
   return success();
 }
 
+/// Check after hoisting static qubits, which can introduce new captures.
+static bool hasUnsupportedQuantumCapture(Operation* op) {
+  if (op->getNumRegions() == 0 ||
+      op->hasTrait<OpTrait::IsIsolatedFromAbove>() ||
+      supportedStructuredControlFlow(op) ||
+      isa<qc::InvOp, qc::CtrlOp, qc::PowOp>(op)) {
+    return false;
+  }
+  bool capturesQuantum = false;
+  visitUsedValuesDefinedAbove(op->getRegions(), [&](OpOperand* use) {
+    auto type = use->get().getType();
+    capturesQuantum |= isa<qc::QubitType>(type) || isQubitMemrefType(type);
+  });
+  return capturesQuantum;
+}
+
 /// Collects stable register identifiers and load provenance, and validates
 /// register use, in one pre-order walk: registers and loads dominate their
 /// uses, so each check sees the accesses it needs.
@@ -926,6 +890,12 @@ collectRegisterAccesses(ModuleOp moduleOp, LoweringState& state) {
   DominanceInfo dominance(moduleOp);
   const auto result = moduleOp.walk<WalkOrder::PreOrder>(
       [&](Operation* operation) -> WalkResult {
+        if (hasUnsupportedQuantumCapture(operation)) {
+          operation->emitOpError(
+              "cannot capture quantum values in an unsupported region-bearing "
+              "operation; use scf.for, scf.while, scf.if, or scf.index_switch");
+          return WalkResult::interrupt();
+        }
         const auto status =
             llvm::TypeSwitch<Operation*, LogicalResult>(operation)
                 .Case([&](func::FuncOp function) {
@@ -1088,11 +1058,11 @@ static bool collectStructuredCaptures(Operation* operation,
     }
     // A register already split by an enclosing operation has only slot mappings
     // here.
-    auto* tensor = findRegionLocalMap(state.tensorMap, operation, reg).second;
-    if (tensor != nullptr) {
+    if (auto tensor =
+            state.tensorMap[operation->getParentRegion()].lookup(reg)) {
       // Moving a load out of a region requires a statically in-bounds slot.
       const auto extent =
-          cast<RankedTensorType>(tensor->getType()).getDimSize(0);
+          cast<RankedTensorType>(tensor.getType()).getDimSize(0);
       if (llvm::any_of(entry.positions, [extent](const auto& slot) {
             return slot.first < 0 || slot.first >= extent;
           })) {
@@ -1122,7 +1092,6 @@ static void moveModifierRegion(Region& source, Region& destination,
 static void initializeModifierRegionState(Operation* op, LoweringState& state) {
   auto& region = op->getRegion(0);
   auto args = region.front().getArguments();
-  state.tensorMap[&region];
   auto& qubits = state.qubitMap[&region];
   for (auto arg : args) {
     qubits[arg] = arg;
@@ -1786,15 +1755,11 @@ struct ConvertSCFForOp final : LoweringPattern<scf::ForOp> {
         state, op, newForOp,
         newForOp.getResults().drop_front(numOriginalResults));
 
-    // Move the contents from the old block into the new block
-    auto& srcBlock = op.getRegion().front();
     auto& dstBlock = newForOp.getRegion().front();
-    dstBlock.getOperations().splice(dstBlock.end(), srcBlock.getOperations());
-    for (auto [oldArgument, newArgument] : llvm::zip_equal(
-             srcBlock.getArguments(),
-             dstBlock.getArguments().take_front(srcBlock.getNumArguments()))) {
-      rewriter.replaceAllUsesWith(oldArgument, newArgument);
-    }
+    auto* body = op.getBody();
+    rewriter.mergeBlocks(
+        body, &dstBlock,
+        dstBlock.getArguments().take_front(body->getNumArguments()));
 
     bindCaptures(state, &newForOp.getRegion(), captures,
                  dstBlock.getArguments().drop_front(1 + numOriginalResults));
@@ -1815,7 +1780,6 @@ struct ConvertSCFWhileOp final : LoweringPattern<scf::WhileOp> {
     auto* operation = op.getOperation();
 
     auto qcoTargets = resolveAllValues(state, operation, rewriter);
-    const auto numOriginalInits = op.getInits().size();
     const auto numOriginalResults = op.getNumResults();
     SmallVector<Value> initArgs(op.getInits());
     llvm::append_range(initArgs, qcoTargets);
@@ -1831,42 +1795,7 @@ struct ConvertSCFWhileOp final : LoweringPattern<scf::WhileOp> {
         state, op, newWhileOp,
         newWhileOp.getResults().drop_front(numOriginalResults));
 
-    auto& newBeforeRegion = newWhileOp.getBefore();
-    auto& newAfterRegion = newWhileOp.getAfter();
-
-    const SmallVector beforeLocs(initArgs.size(), op->getLoc());
-    const SmallVector afterLocs(resultTypes.size(), op->getLoc());
-
-    // Create the new blocks and move the contents from the old blocks into the
-    // new ones
-    auto* newBeforeBlock = rewriter.createBlock(
-        &newBeforeRegion, {}, ValueRange(initArgs).getTypes(), beforeLocs);
-    auto* newAfterBlock = rewriter.createBlock(
-        &newAfterRegion, {}, TypeRange(resultTypes), afterLocs);
-    auto* oldBeforeBlock = op.getBeforeBody();
-    auto* oldAfterBlock = op.getAfterBody();
-    newBeforeBlock->getOperations().splice(newBeforeBlock->end(),
-                                           oldBeforeBlock->getOperations());
-    newAfterBlock->getOperations().splice(newAfterBlock->end(),
-                                          oldAfterBlock->getOperations());
-    for (auto [oldArgument, newArgument] :
-         llvm::zip_equal(oldBeforeBlock->getArguments(),
-                         newBeforeBlock->getArguments().take_front(
-                             oldBeforeBlock->getNumArguments()))) {
-      rewriter.replaceAllUsesWith(oldArgument, newArgument);
-    }
-    for (auto [oldArgument, newArgument] :
-         llvm::zip_equal(oldAfterBlock->getArguments(),
-                         newAfterBlock->getArguments().take_front(
-                             oldAfterBlock->getNumArguments()))) {
-      rewriter.replaceAllUsesWith(oldArgument, newArgument);
-    }
-
-    bindCaptures(state, &newBeforeRegion, captures,
-                 newBeforeBlock->getArguments().drop_front(numOriginalInits));
-    bindCaptures(state, &newAfterRegion, captures,
-                 newAfterBlock->getArguments().drop_front(numOriginalResults));
-
+    moveCapturedRegions(state, rewriter, op, newWhileOp, captures, qcoTargets);
     rewriter.replaceOp(op,
                        newWhileOp.getResults().take_front(numOriginalResults));
     return success();
@@ -1889,37 +1818,7 @@ struct ConvertSCFIfOp final : LoweringPattern<scf::IfOp> {
     const auto& captures =
         bindStructuredResults(state, op, newIfOp, newIfOp.getLinearResults());
 
-    auto& thenRegion = newIfOp.getThenRegion();
-    auto& elseRegion = newIfOp.getElseRegion();
-
-    const SmallVector locs(qcoTargets.size(), op->getLoc());
-
-    // Create the new blocks and move the contents from the old blocks into the
-    // new ones
-    const auto qcoTargetTypes = ValueRange(qcoTargets).getTypes();
-    auto* thenBlock =
-        rewriter.createBlock(&thenRegion, {}, qcoTargetTypes, locs);
-    auto* elseBlock =
-        rewriter.createBlock(&elseRegion, {}, qcoTargetTypes, locs);
-
-    thenBlock->getOperations().splice(
-        thenBlock->end(), op.getThenRegion().front().getOperations());
-
-    if (!op.getElseRegion().empty()) {
-      elseBlock->getOperations().splice(
-          elseBlock->end(), op.getElseRegion().front().getOperations());
-      bindCaptures(state, &newIfOp.getElseRegion(), captures,
-                   elseBlock->getArguments());
-
-    } else {
-      // If the else block is empty, just create the new qco::YieldOp
-      rewriter.setInsertionPointToEnd(elseBlock);
-      qco::YieldOp::create(rewriter, op->getLoc(), elseBlock->getArguments());
-    }
-
-    bindCaptures(state, &newIfOp.getThenRegion(), captures,
-                 thenBlock->getArguments());
-
+    moveCapturedRegions(state, rewriter, op, newIfOp, captures, qcoTargets);
     rewriter.replaceOp(op, newIfOp.getClassicalResults());
     return success();
   }
@@ -1935,7 +1834,6 @@ struct ConvertSCFIndexSwitchOp final : LoweringPattern<scf::IndexSwitchOp> {
 
     const auto targets = resolveAllValues(state, operation, rewriter);
     const auto linearResultTypes = ValueRange(targets).getTypes();
-    const SmallVector locs(targets.size(), op.getLoc());
 
     auto newOp = IndexSwitchOp::create(
         rewriter, op.getLoc(), op.getResultTypes(), linearResultTypes,
@@ -1944,24 +1842,7 @@ struct ConvertSCFIndexSwitchOp final : LoweringPattern<scf::IndexSwitchOp> {
     const auto& captures =
         bindStructuredResults(state, op, newOp, newOp.getLinearResults());
 
-    const auto newCaseRegions = newOp.getCaseRegions();
-    const auto oldCaseRegions = op.getCaseRegions();
-    const auto buildRegion = [&](Region& oldRegion, Region& newRegion) {
-      auto* oldBlock = &oldRegion.front();
-      auto* newBlock = rewriter.createBlock(
-          &newRegion, {}, newOp.getLinearResults().getTypes(), locs);
-      newBlock->getOperations().splice(newBlock->end(),
-                                       oldBlock->getOperations());
-
-      bindCaptures(state, &newRegion, captures, newBlock->getArguments());
-    };
-
-    for (auto [oldRegion, newRegion] :
-         llvm::zip_equal(oldCaseRegions, newCaseRegions)) {
-      buildRegion(oldRegion, newRegion);
-    }
-    buildRegion(op.getDefaultRegion(), newOp.getDefaultRegion());
-
+    moveCapturedRegions(state, rewriter, op, newOp, captures, targets);
     rewriter.replaceOp(op, newOp.getClassicalResults());
     return success();
   }
