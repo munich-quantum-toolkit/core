@@ -631,6 +631,13 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       populateJeffCleanupPipeline(pm);
       return;
     }
+    // Native synthesis already applied the phase policy. These circuits
+    // have no functions to inline, classical storage or resonators to lower.
+    if (output == ProgramFormat::OpenQASM3 && environment != nullptr &&
+        isFlatDeviceCircuit(moduleOp, environment->target())) {
+      pm.addPass(createQCOToQC());
+      return;
+    }
     populateQCOToQCPipeline(pm);
     populateExportPipeline(pm, output, environment, *moduleOp.getContext());
     if (openQASMOutput) {

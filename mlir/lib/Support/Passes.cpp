@@ -83,6 +83,7 @@ void registerMQTCompilerPasses() {
     qco::registerLegalizeControlFlow();
     qco::registerMeasurementLifting();
     qco::registerMergeSingleQubitRotationGates();
+    qco::registerResynthesizeCNOTPhase();
     qco::registerPauliTwirl2QGates();
     qco::registerMappingPass();
     qco::registerPlacementPass();
@@ -131,6 +132,7 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(mqt::createSimplifyQuantum());
   pm.addPass(createCanonicalizerPass(
       CanonicalizerPassOptions{.cseBetweenIterations = true}));
+  pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
 }
 

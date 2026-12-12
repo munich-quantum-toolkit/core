@@ -15,6 +15,10 @@
 namespace mlir {
 class OpPassManager;
 
+/// Check whether device compilation needs only gates and qubit storage.
+[[nodiscard]] bool isFlatDeviceCircuit(ModuleOp moduleOp,
+                                       const CompilerTarget& target);
+
 /// Prepare native QC for an output format and keep it in QC.
 ///
 /// Inline and unroll what the format cannot express. Discard the entry

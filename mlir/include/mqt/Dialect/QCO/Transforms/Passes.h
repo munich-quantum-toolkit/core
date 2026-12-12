@@ -12,6 +12,8 @@
 
 #include "mqt/Compiler/Target.h"
 
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -38,6 +40,17 @@ namespace mlir::qco {
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
+
+/// Return a shorter CNOT-phase alternative for a prepared linear QCO program.
+///
+/// Only the entry block is considered. An empty result means that the
+/// original can proceed directly to placement and native synthesis.
+[[nodiscard]] OwningOpRef<ModuleOp> createCNOTPhaseCandidate(ModuleOp moduleOp);
+
+/// Move a verified alternative and its layout into the original module if
+/// it reduces two-qubit gates without increasing total gates or wire depth.
+/// Both modules must be at the same compilation stage.
+void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
 
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>

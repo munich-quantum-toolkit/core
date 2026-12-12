@@ -245,6 +245,74 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          3, CompilerTarget::Connectivity::fromCouplings({{0, 2}, {1, 2}}),
+          CompilerTarget::NativeOperations::fromOperations(
+              makeSparseUCZTarget(true).operations()))),
+      makePayloadSpecification());
+  const CompilationOptions options{.seed = 11, .mapping = {.trials = 1}};
+  for (const auto& [gates, takeCandidate] : {
+           // Shared parity computations save four CZs on the line.
+           std::pair{R"qasm(
+             cx q[0], q[2]; rz(0.1) q[2]; cx q[0], q[2];
+             cx q[1], q[2]; rz(0.2) q[2]; cx q[1], q[2];
+             cx q[0], q[2]; cx q[1], q[2]; rz(0.3) q[2];
+             cx q[1], q[2]; cx q[0], q[2];)qasm",
+                     true},
+           // Fewer logical CNOTs need more CZs after routing.
+           std::pair{R"qasm(
+             cx q[2], q[1]; rz(0.1) q[1]; cx q[0], q[2]; rz(0.2) q[2];
+             cx q[1], q[2]; rz(0.3) q[2]; cx q[0], q[2]; rz(0.4) q[2];
+             cx q[2], q[0]; rz(0.5) q[0]; cx q[2], q[0]; rz(0.6) q[0];
+             cx q[1], q[2]; rz(0.7) q[2]; cx q[0], q[2]; rz(0.8) q[2];
+             cx q[0], q[2]; rz(0.9) q[2];)qasm",
+                     false},
+           // One fewer CZ costs three extra single-qubit gates.
+           std::pair{R"qasm(
+             cx q[2], q[0]; rz(0.1) q[0]; cx q[1], q[2]; rz(0.2) q[2];
+             cx q[2], q[0]; rz(0.3) q[0]; cx q[2], q[1]; rz(0.4) q[1];
+             cx q[2], q[1]; rz(0.5) q[1]; cx q[2], q[0]; rz(0.6) q[0];
+             cx q[1], q[2]; rz(0.7) q[2]; cx q[2], q[0]; rz(0.8) q[0];)qasm",
+                     false},
+       }) {
+    SCOPED_TRACE(gates);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(
+            R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[3] q;)qasm") +
+        gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto input = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(input));
+    auto ordinary = input->copy();
+    auto candidate = input->copy();
+    ASSERT_TRUE(succeeded(candidate.runPassPipeline("mqt-qco-default")));
+    ASSERT_LT(candidate.numTwoQubitGates(), ordinary.numTwoQubitGates());
+    if (takeCandidate) {
+      auto unplaced = input->copy();
+      const TargetEnvironment gateSet(
+          llvm::cantFail(CompilerTarget::forGateSet(
+              CompilerTarget::NativeOperations::fromOperations(
+                  environment.target().operations()))),
+          makePayloadSpecification());
+      ASSERT_TRUE(succeeded(unplaced.compileForTarget(gateSet, options)));
+      EXPECT_EQ(unplaced.numTwoQubitGates(), candidate.numTwoQubitGates());
+      EXPECT_FALSE(unplaced.module()->hasAttr("mqt.layout"));
+    }
+    // Force both alternatives through the single-path lowering recipe.
+    for (auto* program : {&ordinary, &candidate}) {
+      PassManager pm(program->module().getContext());
+      populateTargetCompilationPipeline(pm, environment, options.mapping);
+      ASSERT_TRUE(
+          succeeded(runWithCompilationOptions(pm, program->module(), options)));
+    }
+    ASSERT_NE(ordinary.str(), candidate.str());
+    ASSERT_TRUE(succeeded(input->compileForTarget(environment, options)));
+    EXPECT_EQ(input->str(), takeCandidate ? candidate.str() : ordinary.str());
+  }
+}
+
 TEST_F(CompilerPipelineTest, SwapElisionFollowsTargetTopology) {
   constexpr llvm::StringLiteral qft = R"qasm(
 h q[0]; cp(pi/2) q[1], q[0]; cp(pi/4) q[2], q[0];
@@ -272,11 +340,18 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
       ASSERT_TRUE(succeeded(program->compileForTarget(
           TargetEnvironment(target, makePayloadSpecification()),
           {.seed = 42, .mapping = {.trials = 4, .iterations = 1}})));
-      count = 0;
-      program->module().walk([&](qco::UnitaryOpInterface unitary) {
-        count += unitary.isTwoQubit();
-      });
+      count = program->numTwoQubitGates();
     };
+    // Normalizing global phases before SWAP elision exposes the same
+    // cancellations as the gate-only circuit.
+    std::array<size_t, 2> counts{};
+    for (size_t i = 0; i < counts.size(); ++i) {
+      const auto* phase = i == 0 ? "" : "gphase(0.3);";
+      std::string gates = "swap q[1],q[2]; cx q[0],q[3]; cx q[2],q[1];";
+      gates.append(phase).append("cx q[3],q[2]; cx q[0],q[3];").append(phase);
+      ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(gates, 4, counts[i]));
+    }
+    EXPECT_EQ(counts[0], counts[1]);
     // A terminal SWAP only relabels outputs on every topology.
     std::array<size_t, 2> qftGates{};
     ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(qft.str(), 3, qftGates[0]));
