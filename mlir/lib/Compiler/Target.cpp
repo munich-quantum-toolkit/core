@@ -885,8 +885,8 @@ matchesParameters(const CompilerTarget::OperationCapability& operation,
     return true;
   }
   for (size_t i = 0; i < operation.numParameters(); ++i) {
-    if (!operation.acceptsParameter(i, parameterAt ? parameterAt(i)
-                                                   : std::nullopt)) {
+    if (!operation.acceptsParameter(i, std::nullopt) &&
+        (!parameterAt || !operation.acceptsParameter(i, parameterAt(i)))) {
       return false;
     }
   }

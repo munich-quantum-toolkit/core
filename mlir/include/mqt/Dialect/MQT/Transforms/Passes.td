@@ -49,7 +49,10 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
     Eliminates identity gates, cancels inverse pairs, combines rotations and
     specializes gates and modifiers in QC or QCO programs. Generated arithmetic
     is folded. Rotation elimination uses an absolute parameter tolerance of
-    1e-15, not a circuit error bound.
+    1e-15, not a circuit error bound. With a target environment on the enclosing
+    module, two-qubit rotations can cancel or combine into a native or
+    synthesizable rotation. Native synthesis revisits sums that depend on the
+    assigned sites.
 
     Use this pass when the gate sequence may change. Use canonicalization for
     classical and structural cleanup. CFG simplification is separate.

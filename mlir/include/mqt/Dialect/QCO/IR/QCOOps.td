@@ -827,9 +827,6 @@ def RXXOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -858,9 +855,6 @@ def RYYOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -889,9 +883,6 @@ def RZXOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -920,9 +911,6 @@ def RZZOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -951,9 +939,6 @@ def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
@@ -983,9 +968,6 @@ def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
