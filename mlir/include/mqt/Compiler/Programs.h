@@ -466,7 +466,8 @@ public:
                   const TargetEnvironment* environment = nullptr,
                   bool preservesLayout = false);
 
-  /// Merge consecutive single-qubit rotation gates.
+  /// Merge adjacent single-qubit gates and compatible rotations across CX
+  /// gates.
   [[nodiscard]] LogicalResult mergeSingleQubitRotationGates();
 
   /// Fuse single-qubit unitary runs into the selected Euler basis.

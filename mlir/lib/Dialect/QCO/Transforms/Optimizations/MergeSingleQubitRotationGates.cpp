@@ -12,6 +12,7 @@
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -520,8 +521,7 @@ static bool isMergeable(Operation* op) {
 
 namespace {
 
-/// Pattern that merges consecutive rotation gates using quaternion
-/// multiplication.
+/// Merge adjacent gates first and combine isolated rotations across CX gates.
 struct MergeSingleQubitRotationGatesPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
   explicit MergeSingleQubitRotationGatesPattern(
@@ -546,6 +546,63 @@ struct MergeSingleQubitRotationGatesPattern final
     }
     Operation* defOp = op.getInputQubit(0).getDefiningOp();
     return defOp == nullptr || !isMergeable(defOp);
+  }
+
+  /// Find the next isolated rotation on the same side of one or more CX gates.
+  template <typename RotationOp>
+  static RotationOp acrossCX(RotationOp rotation, WireDirection direction) {
+    constexpr unsigned wire = std::is_same_v<RotationOp, RZOp> ? 0 : 1;
+    WireIterator it(rotation.getQubitOut());
+    while (true) {
+      auto* op = direction == WireDirection::Forward ? *++it : *--it;
+      if (!op || op->getBlock() != rotation->getBlock()) {
+        return {};
+      }
+      if (auto other = dyn_cast<RotationOp>(op);
+          other && isChainStart(other) &&
+          !isMergeable(*other.getQubitOut().user_begin())) {
+        return other;
+      }
+      auto cx = dyn_cast<CtrlOp>(op);
+      if (!cx || cx.getNumControls() != 1 || cx.getNumTargets() != 1 ||
+          cx.getOutputQubit(wire) != it.qubit() ||
+          !isa_and_present<XOp>(
+              mqt::getSoleBodyUnitary<UnitaryOpInterface>(*cx.getBody())
+                  .getOperation())) {
+        return {};
+      }
+    }
+  }
+
+  /// Collect a whole run before summing so opposite runtime terms can cancel.
+  template <typename RotationOp>
+  static LogicalResult mergeAcrossCX(RotationOp first,
+                                     PatternRewriter& rewriter) {
+    if (acrossCX(first, WireDirection::Backward)) {
+      return failure();
+    }
+    SmallVector<Value> angles;
+    auto last = first;
+    while (auto next = acrossCX(last, WireDirection::Forward)) {
+      angles.push_back(last.getTheta());
+      rewriter.replaceOp(last, last.getQubitIn());
+      last = next;
+    }
+    if (angles.empty()) {
+      return failure();
+    }
+    // Only the last rotation is guaranteed to see every angle definition.
+    angles.push_back(last.getTheta());
+    rewriter.setInsertionPoint(last);
+    auto sum =
+        decomposition::sumRotationAngles(rewriter, last.getLoc(), angles);
+    if (mqt::valueToConstantDouble(sum) == 0.) {
+      rewriter.replaceOp(last, last.getQubitIn());
+    } else {
+      rewriter.modifyOpInPlace(last,
+                               [&] { last.getThetaMutable().assign(sum); });
+    }
+    return success();
   }
 
   /// Collects a chain of consecutive mergeable gates.
@@ -915,8 +972,11 @@ struct MergeSingleQubitRotationGatesPattern final
       }
       return mergeDynamicChain(chain, rewriter, *fusionBasis);
     }
-    if (chain.size() < 2) {
-      return failure();
+    if (chain.size() == 1) {
+      return TypeSwitch<Operation*, LogicalResult>(op)
+          .Case<RXOp, RZOp>(
+              [&](auto rotation) { return mergeAcrossCX(rotation, rewriter); })
+          .Default(failure());
     }
 
     if (succeeded(tryMergeStaticChain(chain, rewriter))) {
@@ -927,8 +987,7 @@ struct MergeSingleQubitRotationGatesPattern final
   }
 };
 
-/// Pass that merges consecutive rotation gates using quaternion
-/// multiplication.
+/// Merge single-qubit gates independently of the target basis.
 struct MergeSingleQubitRotationGates final
     : impl::MergeSingleQubitRotationGatesBase<MergeSingleQubitRotationGates> {
   using impl::MergeSingleQubitRotationGatesBase<
