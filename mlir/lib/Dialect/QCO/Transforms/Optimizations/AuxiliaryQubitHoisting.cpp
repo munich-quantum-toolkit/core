@@ -8,6 +8,8 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -33,12 +35,13 @@
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <algorithm>
 #include <cstddef>
-#include <iterator>
 #include <utility>
 
 namespace mlir::qco {
@@ -50,41 +53,71 @@ namespace {
 using ScratchScope = std::pair<AllocOp, SinkOp>;
 } // namespace
 
-// Hoisting keeps all scratch live for the entire call. Require the original
-// lifetimes to overlap and check that other allocations happen during that
-// overlap, since peak scratch use can only increase at an allocation.
-[[nodiscard]] static bool preservesScratchPeak(Block& block,
-                                               ArrayRef<ScratchScope> scopes) {
-  auto lastAllocation = scopes.back().first;
-  auto firstRelease =
-      llvm::min_element(scopes, [](const auto& a, const auto& b) {
-        return a.second->isBeforeInBlock(b.second);
-      })->second;
-  if (!lastAllocation->isBeforeInBlock(firstRelease)) {
-    return false;
+// A call or nested allocation may need additional qubits. Hoisting keeps
+// every scratch slot live there, so all slots must already be in use.
+static bool mayAllocate(Operation& op) {
+  if (op.getNumRegions() == 0) {
+    return isa<qtensor::AllocOp, CallOpInterface>(op) &&
+           !isa<UnitaryOpInterface>(op);
   }
+  return op
+      .walk<WalkOrder::PreOrder>([](Operation* nested) {
+        if (isa<UnitaryOpInterface>(nested)) {
+          return WalkResult::skip();
+        }
+        return isa<AllocOp, qtensor::AllocOp, CallOpInterface>(nested)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
 
-  const auto mayAllocate = [](Operation& op) {
-    if (isa<AllocOp>(op)) {
-      return false;
+// Assign successive lifetimes to the same slot. Plan the entire block before
+// changing it so that peak and call-site bounds also hold on a failed match.
+static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
+                        size_t limit) {
+  SmallVector<ScratchScope> slots;
+  SmallVector<size_t> available;
+  llvm::SmallDenseMap<SinkOp, size_t, 4> releases;
+  SmallVector<std::pair<SinkOp, AllocOp>> reuse;
+  releases.reserve(scopes.size());
+  auto* next = scopes.begin();
+  for (auto& op : entry) {
+    if (auto alloc = dyn_cast<AllocOp>(op)) {
+      auto sink = (next++)->second;
+      auto index = slots.size();
+      if (available.empty()) {
+        if (index == limit) {
+          return false;
+        }
+        slots.emplace_back(alloc, sink);
+      } else {
+        index = available.pop_back_val();
+        reuse.emplace_back(slots[index].second, alloc);
+        slots[index].second = sink;
+      }
+      releases.try_emplace(sink, index);
+    } else if (auto sink = dyn_cast<SinkOp>(op)) {
+      if (auto it = releases.find(sink); it != releases.end()) {
+        available.push_back(it->second);
+      }
+    } else if (mayAllocate(op)) {
+      if (!available.empty() || slots.empty()) {
+        return false;
+      }
+      limit = slots.size();
     }
-    return op
-        .walk<WalkOrder::PreOrder>([](Operation* nested) {
-          if (isa<UnitaryOpInterface>(nested)) {
-            return WalkResult::skip();
-          }
-          return isa<AllocOp, qtensor::AllocOp, CallOpInterface>(nested)
-                     ? WalkResult::interrupt()
-                     : WalkResult::advance();
-        })
-        .wasInterrupted();
-  };
-  return llvm::none_of(
-             llvm::make_range(block.begin(), lastAllocation->getIterator()),
-             mayAllocate) &&
-         llvm::none_of(llvm::make_range(std::next(firstRelease->getIterator()),
-                                        block.end()),
-                       mayAllocate);
+  }
+  for (auto [sink, alloc] : reuse) {
+    OpBuilder builder(alloc);
+    auto reset = ResetOp::create(builder, alloc.getLoc(),
+                                 alloc.getResult().getType(), sink.getQubit());
+    alloc.getResult().replaceAllUsesWith(reset.getResult());
+    alloc.erase();
+    sink.erase();
+  }
+  scopes.assign(slots.begin(), slots.end());
+  return true;
 }
 
 static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
@@ -146,7 +179,8 @@ protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     // Only an allocation in a private helper can start a hoisting chain.
-    if (llvm::none_of(moduleOp.getOps<func::FuncOp>(), [](func::FuncOp func) {
+    if (mqt::preservesProgramQubits(moduleOp) ||
+        llvm::none_of(moduleOp.getOps<func::FuncOp>(), [](func::FuncOp func) {
           return func.isPrivate() && func.getBody().hasOneBlock() &&
                  !func.getBody().front().getOps<AllocOp>().empty();
         })) {
@@ -154,12 +188,12 @@ protected:
       return;
     }
     const auto& graph = getAnalysis<CallGraph>();
-    // Charge for every scratch operand introduced at a call site, even when
-    // its allocation is later hoisted again. This bounds fanout in the call
-    // DAG.
+    // Allow one extra operand per allocation and two per call site. Charge
+    // again when hoisting through a caller to bound growth across the DAG.
     size_t remaining = 0;
     moduleOp.walk([&](Operation* op) {
-      remaining += static_cast<size_t>(isa<AllocOp, func::CallOp>(op));
+      remaining +=
+          isa<func::CallOp>(op) ? 2U : static_cast<size_t>(isa<AllocOp>(op));
     });
     bool changed = false;
     for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
@@ -176,17 +210,18 @@ protected:
       auto function =
           dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
       if (!function || function->getParentOp() != moduleOp ||
-          !function.isPrivate() || !function.getBody().hasOneBlock() ||
+          !function.isPrivate() || mqt::isUnitaryFunction(function) ||
+          !function.getBody().hasOneBlock() ||
           !isa<func::ReturnOp>(function.front().getTerminator())) {
         continue;
       }
       auto& entry = function.front();
       const auto count = llvm::range_size(entry.getOps<AllocOp>());
-      if (count == 0 || count > remaining) {
+      if (count == 0) {
         continue;
       }
       auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
-      if (calls.empty() || count > remaining / calls.size()) {
+      if (calls.empty() || calls.size() > remaining) {
         continue;
       }
       SmallVector<ScratchScope> scopes;
@@ -194,7 +229,8 @@ protected:
       if (failed(collectScopedQubitReleases(function, scopes))) {
         return signalPassFailure();
       }
-      if (scopes.size() != count || !preservesScratchPeak(entry, scopes)) {
+      if (scopes.size() != count ||
+          !planScratch(entry, scopes, remaining / calls.size())) {
         continue;
       }
       remaining -= scopes.size() * calls.size();

@@ -13,6 +13,7 @@
 
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
 #include "IPOTestFixture.h"
 
@@ -229,7 +230,7 @@ func.func private @leaf() {
   EXPECT_EQ(countScratchAllocations(module.get(), "main"), 1U);
 }
 
-TEST_F(QCOAuxiliaryQubitHoistingTest, keepsSequentialScratchInHelper) {
+TEST_F(QCOAuxiliaryQubitHoistingTest, reusesSequentialScratchAcrossCalls) {
   auto module = parseModule(R"mlir(
 func.func private @leaf() -> i1 {
   %q = qco.alloc : !qco.qubit
@@ -254,8 +255,11 @@ func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
   ASSERT_TRUE(
       runStage(module.get(), createAuxiliaryQubitHoisting()).succeeded());
   EXPECT_EQ(countScratchAllocations(module.get(), "leaf"), 0U);
-  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 2U);
-  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 0U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "helper"), 0U);
+  EXPECT_EQ(countScratchAllocations(module.get(), "main"), 1U);
+  auto samples = sample(module->lookupSymbol<func::FuncOp>("main"), 16, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["01"], 16U);
 }
 
 TEST_F(QCOAuxiliaryQubitHoistingTest, hoistsOverlappingScratch) {

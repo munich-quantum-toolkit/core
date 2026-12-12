@@ -903,13 +903,16 @@ def AuxiliaryQubitHoisting
     returns it with its other results. At a call inside a loop, allocation
     and release still run in each iteration.
 
-    Moving a qubit to the caller extends its lifetime. The pass moves scalar
-    scratch only when the original lifetimes overlap and the move cannot
-    increase peak qubit use. It processes private, single-block helpers with
-    direct calls, starting with their callees and skipping recursion. This
-    can move scratch through several levels toward the entry block required
-    for mapping and QIR lowering. A module-wide budget limits how many extra
-    call operands it introduces.
+    When one temporary qubit is released before another is allocated, the
+    helper can reset and reuse the same slot. The caller then supplies just
+    one qubit for both lifetimes. The pass leaves scratch in place if keeping
+    the slots live across the whole call could raise peak qubit use.
+
+    The pass processes private, single-block helpers with direct calls.
+    It starts with callees and skips recursion. This can move scratch
+    through several levels toward the entry block required for mapping
+    and QIR lowering. A module-wide budget limits how many extra call
+    operands it introduces. Gate-set targets retain their program qubits.
   }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",
