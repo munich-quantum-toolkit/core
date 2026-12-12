@@ -566,6 +566,16 @@ private:
     return capabilities;
   }
 
+  /// An output-only cast needs computation support only for its input width.
+  static bool isIntegerRecordingCast(Operation* op) {
+    return isa<LLVM::SExtOp, LLVM::ZExtOp, LLVM::TruncOp>(op) &&
+           !op->use_empty() &&
+           llvm::all_of(op->getUsers(), [](Operation* user) {
+             auto call = dyn_cast<LLVM::CallOp>(user);
+             return call && call.getCallee() == QIR_INT_RECORD_OUTPUT;
+           });
+  }
+
   /// Collect capabilities from all emitted function definitions.
   void collectAdaptiveFeatures(LLVM::LLVMFuncOp entryPoint,
                                HelperCalls& helpers, Metadata& metadata) {
@@ -585,6 +595,7 @@ private:
       }
     };
 
+    bool recordsInteger = false;
     const auto& domInfo = getAnalysis<DominanceInfo>();
     getOperation().walk([&](LLVM::LLVMFuncOp function) {
       if (function.isExternal()) {
@@ -603,9 +614,8 @@ private:
       function.walk([&](Operation* operation) {
         if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
           const auto name = call.getCallee();
-          if (name == QIR_INT_RECORD_OUTPUT) {
-            metadata.integerTypes.insert("i64");
-          } else if (name == QIR_DOUBLE_RECORD_OUTPUT) {
+          recordsInteger |= name == QIR_INT_RECORD_OUTPUT;
+          if (name == QIR_DOUBLE_RECORD_OUTPUT) {
             metadata.floatingTypes.insert("double");
           }
           metadata.useWritableResults |= name == QIR_WRITE_RESULT;
@@ -657,10 +667,17 @@ private:
         if (hasScalarResult && !isa<LLVM::CallOp>(operation)) {
           llvm::for_each(operation->getOperandTypes(), recordType);
         }
+        if (isIntegerRecordingCast(operation)) {
+          return;
+        }
         llvm::for_each(operation->getResultTypes(), recordType);
       });
       metadata.usesMultipleReturnPoints |= returnCount > 1;
     });
+    // The recorder requires integer support even when it only records literals.
+    if (recordsInteger && metadata.integerTypes.empty()) {
+      metadata.integerTypes.insert("i64");
+    }
   }
 };
 } // namespace

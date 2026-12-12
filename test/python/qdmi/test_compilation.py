@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from fractions import Fraction
 from typing import TYPE_CHECKING, assert_type, cast
 
@@ -558,16 +559,48 @@ def test_default_payload_supports_loops(ddsim_device: Device, body: str, counts:
     assert job.get_counts() == counts
 
 
-@pytest.mark.parametrize(("width", "staged"), [(32, False), (64, True)])
-def test_qir_artifact_rejects_unsupported_entry_result(
-    ddsim_device: Device, width: int, capfd: pytest.CaptureFixture[str], *, staged: bool
-) -> None:
-    """Keep scalar program outputs distinct from the QDMI QIR status return."""
-    source = f"OPENQASM 3.0; qubit q; bit c = measure q; int[{width}] k = int[{width}](c);"
-    program = compile_program(source, output=OutputFormat.QCO) if staged else source
+def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
+    """Each shot records both integer outputs in order but counts only the measured bit."""
+    source = """OPENQASM 3.0;
+      include "stdgates.inc";
+      qubit q;
+      h q;
+      output int score;
+      output bit c;
+      output int again;
+      c = measure q;
+      if (c) { score = -7; } else { score = 42; }
+      again = score;
+    """
+    program = compile_program(source, output=OutputFormat.QCO)
+    job = submit_program(
+        program,
+        target=ddsim_device,
+        program_format=ProgramFormat.QIR_ADAPTIVE_MODULE,
+        num_shots=64,
+        seed=71,
+        custom_parameters=ddsim.job_parameters(capture_qir_output=True),
+    )
+    assert job.wait()
+    shots = job.get_shots()
+    assert len(shots) == 64
+    assert set(shots) == {"0", "1"}
+    assert job.get_counts() == Counter(shots)
+    output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
+    assert isinstance(output, str)
+    for block, bit in zip(output.split("START\n")[1:], shots, strict=True):
+        expected = "-7" if bit == "1" else "42"
+        records = [line.split("\t")[1:3] for line in block.splitlines() if line.startswith("OUTPUT\t")]
+        assert records == [["INT", expected], ["RESULT_ARRAY", bit], ["INT", expected]]
+        assert block.endswith("END\t0\n")
+
+
+def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:
+    """Report unsupported scalar widths through the compiler binding."""
+    source = "OPENQASM 3.0; qubit q; bit c = measure q; int[32] k = int[32](c);"
     with pytest.raises(ValueError, match="QIR entry return supports only direct measurements") as error:
         compile_program(
-            program,
+            source,
             target=TargetEnvironment.from_device(ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE),
         )
     assert "scalar program outputs" in str(error.value)

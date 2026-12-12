@@ -69,8 +69,8 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     Adaptive Profile (`profile=adaptive`):
 
     - Returns may contain direct measurements, direct CBit allocations, and
-      Boolean scalar values. Other scalar program outputs are not supported.
-      Computed Boolean scalars use Boolean output records without register storage.
+      `i1` or `i64` scalars. Scalars use Boolean or integer output records
+      without register storage. Integer output requires integer computation support.
     - Record nonempty static array snapshots of i1, i64 or f64 as nested
       arrays with one typed record per element in row-major order. Support
       one through seven dimensions and at most 100000 elements per output.

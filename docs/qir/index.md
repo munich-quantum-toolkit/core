@@ -265,13 +265,16 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records computed Boolean results directly. For classical
-registers, it preserves both result order and the values at the time they were
-read. Registers containing only measurements can use QIR result arrays when
-stores can be combined safely; computed values and runtime-indexed stores use
-Boolean storage by default. If the target supports QIR 2.1 arrays and writable
-Results, the compiler can also use a Result array for a register that contains
-computed bits.
+Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
+prints each integer as a signed decimal value, including array elements. For
+example, an OpenQASM `uint[64]` with all bits set prints as `-1`.
+
+For classical registers, the compiler preserves result order and the values at
+the time they were read. Registers containing only measurements can use QIR
+result arrays when stores can be combined safely. Computed values and
+runtime-indexed stores use Boolean storage by default. If the target supports
+QIR 2.1 arrays and writable Results, the compiler can also use a Result array
+for a register that contains computed bits.
 
 Enable capture with `capture_qir_output=True` and retrieve the stream with
 `ddsim.QIR_OUTPUT`.
@@ -332,20 +335,22 @@ declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records computed Boolean (`i1`) results
-directly, without output-register storage. Other scalar results, including a
-constant-zero `i64`, are unsupported. Explicit QC and QCO returns are program
-data. Programs without results use a void QC or QCO entry function. These
-requirements apply with and without a target. Keep other classical temporaries
-local, or use OpenQASM or jeff interchange for wider scalar program outputs.
+execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
+scalars. Integer output requires integer computation support. MQT Core declares
+the widths used for computation. For example, extending an `i32` to `i64` only
+to record it requires just `i32` arithmetic. If there are no integer
+computations, MQT Core declares `i64` for the recorder.
+
+Explicit QC and QCO returns are program data. Programs without results use a
+void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
+output types.
 
 Adaptive Profile can record owned array snapshots with one to seven static
 dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
 dimension produces an array record, with Boolean, integer, or double values in
-row-major order. Integer records use signed decimal notation for the same 64
-bits, including for OpenQASM `uint[64]`. Angles are doubles in radians. An empty
-array record cannot convey its element type or trailing dimensions, so
-conversion rejects empty arrays. Base Profile rejects all array snapshots.
+row-major order. Angles are doubles in radians. An empty array record cannot
+convey its element type or trailing dimensions, so conversion rejects empty
+arrays. Base Profile rejects all array snapshots.
 
 [Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
 to read the shape and numeric values. Binary counts include only measurement and

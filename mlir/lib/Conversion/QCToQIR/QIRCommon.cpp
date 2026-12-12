@@ -684,8 +684,8 @@ void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   LLVM::CallOp::create(builder, main->getLoc(), initDec, zero.getResult());
 }
 
-void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                        LoweringState& state) {
+LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
+                                 LoweringState& state) {
   OpBuilder builder(ctx);
   auto returnOp = cast<LLVM::ReturnOp>(&main.getBlocks().back().back());
   builder.setInsertionPoint(returnOp);
@@ -724,7 +724,7 @@ void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
     main.setFunctionType(
         LLVM::LLVMFunctionType::get(status.getType(), main.getArgumentTypes()));
   }
-  emitOutputRecording(builder, main, outputs);
+  return emitOutputRecording(builder, main, outputs);
 }
 
 void populateQCToQIRPatterns(RewritePatternSet& patterns,
@@ -1198,14 +1198,16 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         reg.record = true;
       }
       state.returnedOutputs.push_back(definition);
-    } else if (allowComputedOutputs && operand.getType().isInteger(1)) {
+    } else if (allowComputedOutputs &&
+               (operand.getType().isInteger(1) ||
+                operand.getType().isSignlessInteger(64))) {
       scalarOutputs.push_back(operand);
       state.returnedOutputs.emplace_back(
           static_cast<int64_t>(scalarOutputs.size()));
     } else {
       return returnOp.emitError(
           "QIR entry return supports only direct measurements and CBit "
-          "allocations, plus Boolean scalars in Adaptive Profile; other "
+          "allocations, plus i1 and i64 scalars in Adaptive Profile; other "
           "scalar program outputs are not supported");
     }
   }

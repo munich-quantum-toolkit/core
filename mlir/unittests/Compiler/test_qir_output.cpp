@@ -56,8 +56,17 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/AsmParser/Parser.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -894,7 +903,7 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
   }
 }
 
-TEST_F(CompilerPipelineTest, RecordsTypedArrayOutputsInOrder) {
+TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     include "stdgates.inc";
     qubit q;
@@ -904,8 +913,10 @@ TEST_F(CompilerPipelineTest, RecordsTypedArrayOutputsInOrder) {
     array[int, 2] row = {-4, 7};
     a[0] = row;
     a[1] = row[:-1:];
+    output int n;
+    n = int[8](int(m) + 384);
     output bool ok;
-    ok = true;
+    ok = !bool(uint[1](uint(m) + 383));
     output array[float, 1] b;
     b[0] = 0.0;
     if (m) { b[0] = 0.5; }
@@ -918,6 +929,23 @@ TEST_F(CompilerPipelineTest, RecordsTypedArrayOutputsInOrder) {
   MQT_ASSERT_SUCCESS(compiled);
   auto ir = std::get<QIRProgram>(std::move(*compiled)).intoLLVMIR();
   MQT_ASSERT_SUCCESS(ir);
+
+  // The LLVM JIT accepts wrapping truncations that QIR leaves undefined.
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic error;
+  auto lowered = llvm::parseAssemblyString(*ir, error, context);
+  ASSERT_TRUE(lowered) << error.getMessage().str();
+  auto* main = lowered->getFunction("main");
+  ASSERT_NE(main, nullptr);
+  for (auto& instruction : llvm::instructions(main)) {
+    if (auto* trunc = llvm::dyn_cast<llvm::TruncInst>(&instruction)) {
+      const auto bits = llvm::computeKnownBits(trunc->getOperand(0),
+                                               lowered->getDataLayout());
+      EXPECT_LT(bits.getMaxValue().getActiveBits(),
+                trunc->getType()->getIntegerBitWidth());
+    }
+  }
+
   std::string recorded;
   llvm::raw_string_ostream sink(recorded);
   auto session = value(::qir::JitSession::create(
@@ -935,6 +963,7 @@ TEST_F(CompilerPipelineTest, RecordsTypedArrayOutputsInOrder) {
              "ARRAY\t2",
              "INT\t7",
              "INT\t-4",
+             "INT\t-127",
              "BOOL\ttrue",
              "ARRAY\t1",
              "DOUBLE\t0.5",
@@ -1149,9 +1178,10 @@ TEST_F(CompilerPipelineTest, QIRChecksLoopBoundsBeforeLowering) {
                      "array[int, 4] b = a[0:2:6]; rx(b[3]) q;",
                      0},
            std::pair{"for int i in [0:1] { for int j in [0:2] { h q; } }", 0},
+           // A measurement-dependent range lowers to a conditional loop.
            std::pair{"bit b = measure q; int n = 2; if (b) { n = 3; } "
                      "for int i in [0:n] { h q; }",
-                     0},
+                     -2},
        }) {
     SCOPED_TRACE(body);
     auto input = QCProgram::fromOpenQASMString(

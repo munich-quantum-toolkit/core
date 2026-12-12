@@ -338,8 +338,8 @@ public:
   /// Consume this program and lower it to QIR.
   ///
   /// Entry results may be direct measurements or CBit registers. Adaptive
-  /// Profile also supports computed Booleans and nonempty static array
-  /// snapshots of i1, i64, or f64. Other scalar outputs are unsupported.
+  /// Profile also records `i1` and `i64` scalars and nonempty static array
+  /// snapshots of `i1`, `i64`, or `f64`.
   /// The generated QIR returns a zero execution status.
   /// Base conversion requires straight-line quantum operations;
   /// Adaptive conversion retains loops. Calls with quantum-register arguments

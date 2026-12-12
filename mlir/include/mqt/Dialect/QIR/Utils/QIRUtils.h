@@ -252,7 +252,7 @@ struct ArrayOutput {
 /// One output occurrence, independent of resource ownership.
 ///
 /// Register and array descriptors must outlive emission. Scalars are Result
-/// pointers or Boolean values.
+/// pointers, Boolean values, or i64 integers.
 struct OutputRecord {
   std::string label;
   std::variant<const ClassicalRegister*, Value, const ArrayOutput*> value;
@@ -260,9 +260,12 @@ struct OutputRecord {
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.
 ///
-/// Call once with all outputs when finalizing the entry function.
-void emitOutputRecording(OpBuilder& builder, Operation* anchor,
-                         ArrayRef<OutputRecord> outputs);
+/// Call once with all outputs when finalizing the entry function. Discard the
+/// module on failure, including when a symbol conflicts with a runtime
+/// recorder.
+[[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
+                                                Operation* anchor,
+                                                ArrayRef<OutputRecord> outputs);
 
 /// Helper to resolve a variant of either `int64_t` type or `Value` type
 /// to a `Value`

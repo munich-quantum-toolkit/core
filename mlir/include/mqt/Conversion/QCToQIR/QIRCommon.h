@@ -188,8 +188,9 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 /// Measurement registers use result-array recording; computed registers use
 /// an array record followed by Boolean records. Scalar results and repeated
 /// references retain their positions in the output stream.
-void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                        LoweringState& state);
+[[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
+                                               MLIRContext* ctx,
+                                               LoweringState& state);
 
 /// Marks a `cbit.store` that the measurement of its value writes directly.
 ///
@@ -217,7 +218,7 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// returned measurement snapshots. Otherwise these cases fail.
 /// With writable results enabled in \p state, these stores retain Result
 /// arrays and write Boolean values into their slots instead.
-/// Boolean scalar outputs remain function results until output recording.
+/// Scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.
 ///
 /// Call while `func::ReturnOp`, `qc::MeasureOp`, and `cbit::StoreOp` remain in
