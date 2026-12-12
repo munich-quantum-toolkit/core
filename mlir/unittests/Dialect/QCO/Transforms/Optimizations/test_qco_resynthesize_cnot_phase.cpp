@@ -167,6 +167,8 @@ TEST_F(CNOTPhaseResynthesisTest, KeepsAnUnprofitableBlockUnchanged) {
 TEST_F(CNOTPhaseResynthesisTest, MixedGatesAndDisjointOperations) {
   auto qubits = staticQubits(builder, 4);
   cx(builder, qubits, 0, 1);
+  // This disjoint phase must not pull the following H into the network.
+  qubits[3] = builder.rz(0.7, qubits[3]);
   qubits[3] = builder.h(qubits[3]);
   cx(builder, qubits, 0, 1);
   // A shared-wire H prevents cancellation across it.
@@ -293,6 +295,27 @@ TEST_F(CNOTPhaseResynthesisTest, BoundedBlocks) {
   }
 }
 
+TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
+  SmallVector<Value> qubits{
+      builder.allocQubit(),
+      builder.allocQubit(),
+      builder.allocQubit(),
+  };
+  cx(builder, qubits, 1, 0);
+  cx(builder, qubits, 1, 2);
+  qubits[0] = builder.rz(1.1, qubits[0]);
+  cx(builder, qubits, 2, 0);
+  qubits[0] = builder.rz(1.5, qubits[0]);
+  cx(builder, qubits, 1, 2);
+  cx(builder, qubits, 2, 0);
+  auto moduleOp = builder.finalize();
+  // The four-CNOT alternative serializes six layers instead of five.
+  ASSERT_TRUE(succeeded(runPassPipeline(*moduleOp, "mqt-qco-default")));
+  EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 5U);
+  ASSERT_TRUE(succeeded(run(*moduleOp)));
+  EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,
@@ -344,6 +367,29 @@ TEST_F(CNOTPhaseResynthesisTest, TensorBackedWires) {
   auto moduleOp = builder.finalize();
   check(*moduleOp, 3);
   EXPECT_LE(countOps<CtrlOp>(*moduleOp), 8U);
+}
+
+TEST_F(CNOTPhaseResynthesisTest, LeavesForwardReferencesInGraphRegionsIntact) {
+  auto qubits = staticQubits(builder, 2);
+  SmallVector<Operation*> gates;
+  for (unsigned i = 0; i < 4; ++i) {
+    cx(builder, qubits, 0, 1);
+    gates.push_back(qubits[0].getDefiningOp());
+  }
+  auto graph = builder.finalize();
+  auto function = *graph->getOps<func::FuncOp>().begin();
+  for (auto& op :
+       llvm::make_early_inc_range(function.front().without_terminator())) {
+    op.moveBefore(function);
+  }
+  function.erase();
+  // This is a linear chain in dataflow order, but textual order 1, 3, 4, 2.
+  gates[1]->moveAfter(gates[3]);
+  ASSERT_TRUE(succeeded(verify(*graph)));
+  OwningOpRef<ModuleOp> original = graph->clone();
+  ASSERT_TRUE(succeeded(runPassPipeline(
+      *graph, "qco-verify,resynthesize-cnot-phase,qco-verify")));
+  EXPECT_TRUE(areModulesStructurallyEquivalent(*original, *graph));
 }
 
 TEST_F(CNOTPhaseResynthesisTest, RejectsNonlinearInput) {

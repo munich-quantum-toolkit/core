@@ -254,6 +254,11 @@ optimized = compile_program(bell_qasm, output=OutputFormat.QCO_OPTIMIZED)
 print(optimized.ir)
 ```
 
+The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
+without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
+optimizes nested blocks and can increase depth. Target compilation compares
+[native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
+
 ## Emit OpenQASM
 
 Request {py:attr}`~mqt.core.mlir.OutputFormat.OPENQASM3` to emit the program

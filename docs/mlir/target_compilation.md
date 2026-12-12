@@ -312,6 +312,21 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
+### CNOT-phase resynthesis
+
+After early decomposition, GraySynth looks for shared parities that save CNOTs.
+If it finds a shorter network, the compiler lowers both versions with the same
+mapping settings. It selects the alternative and its layout only if the verified
+circuit has fewer native two-qubit gates, no more gates in total and no greater
+depth. Depth counts one layer per gate on its participating wires.
+
+Both lowerings can run concurrently in the MLIR thread pool, increasing peak
+memory use. The comparison requires straight-line code, allocated qubits and a
+synthesis basis with an entangler. Fixed sites, site-dependent multi-qubit
+decomposition and targets with MOVE operations keep the ordinary path.
+
+### Routing trials
+
 On an explicit coupling graph, the mapper first tries to place interacting
 qubits on adjacent sites. A complete placement can avoid routing trials. If only
 the most frequent interactions fit, the mapper can use that placement as a

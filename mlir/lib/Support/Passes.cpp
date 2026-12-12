@@ -132,6 +132,7 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(mqt::createSimplifyQuantum());
   pm.addPass(createCanonicalizerPass(
       CanonicalizerPassOptions{.cseBetweenIterations = true}));
+  pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
 }
 
