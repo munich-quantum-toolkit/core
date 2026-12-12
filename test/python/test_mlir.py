@@ -2228,9 +2228,10 @@ def test_qco_program_textual_passes_preserve_routed_layout() -> None:
     source.h(0)
     source.rx(0.3, 1)
     source.rz(0.7, 2)
+    # A directed cycle keeps all three interactions after CNOT resynthesis.
     source.cx(0, 1)
     source.cx(1, 2)
-    source.cx(0, 2)
+    source.cx(2, 0)
     target = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
