@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
+#include "mlir/Dialect/LLVMIR/FunctionCallUtils.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
@@ -27,6 +28,7 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
@@ -377,10 +379,10 @@ Value createPointerFromIndex(OpBuilder& builder, const Location loc,
   return intToPtrOp.getResult();
 }
 
-void emitOutputRecording(OpBuilder& builder, Operation* anchor,
-                         ArrayRef<OutputRecord> outputs) {
+LogicalResult emitOutputRecording(OpBuilder& builder, Operation* anchor,
+                                  ArrayRef<OutputRecord> outputs) {
   if (outputs.empty()) {
-    return;
+    return success();
   }
 
   auto* ctx = builder.getContext();
@@ -390,7 +392,7 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
 
   auto main = getMainFunction(anchor);
   if (!main) {
-    llvm::reportFatalInternalError("Main function not found");
+    return anchor->emitError("QIR output recording requires one entry point");
   }
   SymbolTable symbols(main->getParentOfType<ModuleOp>());
   llvm::StringSet<> outputLabels;
@@ -413,34 +415,47 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
   };
 
   Operation* firstRecord = nullptr;
-  const auto record = [&](LLVM::LLVMFuncOp& declaration, StringRef name,
-                          ValueRange operands) {
+  llvm::SmallDenseMap<StringRef, LLVM::LLVMFuncOp, 8> declarations;
+  const auto record = [&](StringRef name,
+                          ValueRange operands) -> LogicalResult {
+    auto& declaration = declarations[name];
     if (!declaration) {
-      const auto signature = LLVM::LLVMFunctionType::get(
-          voidType, llvm::to_vector(operands.getTypes()));
-      declaration =
-          getOrCreateFunctionDeclaration(builder, anchor, name, signature);
+      auto function = LLVM::lookupOrCreateFn(
+          builder, symbols.getOp(), name, llvm::to_vector(operands.getTypes()),
+          voidType);
+      if (failed(function) || !function->isExternal() ||
+          function->getCConv() != LLVM::CConv::C) {
+        return anchor->emitError("conflicting QIR output recorder: ") << name;
+      }
+      declaration = *function;
     }
     auto call = LLVM::CallOp::create(builder, loc, declaration, operands);
     if (!firstRecord) {
       firstRecord = call;
     }
+    return success();
   };
-  LLVM::LLVMFuncOp resultDec;
-  LLVM::LLVMFuncOp baseArrayDec;
-  LLVM::LLVMFuncOp adaptiveArrayDec;
-  LLVM::LLVMFuncOp booleanDec;
-  LLVM::LLVMFuncOp integerDec;
-  LLVM::LLVMFuncOp doubleDec;
+  const auto recordScalar = [&](Value value, Value label) -> LogicalResult {
+    auto type = value.getType();
+    if (type.isInteger(1)) {
+      return record(QIR_BOOL_RECORD_OUTPUT, {value, label});
+    }
+    if (type.isSignlessInteger(64)) {
+      return record(QIR_INT_RECORD_OUTPUT, {value, label});
+    }
+    if (type.isF64()) {
+      return record(QIR_DOUBLE_RECORD_OUTPUT, {value, label});
+    }
+    if (type == ptrType) {
+      return record(QIR_RECORD_OUTPUT, {value, label});
+    }
+    return anchor->emitError("unsupported QIR output type: ") << type;
+  };
   for (const auto& output : outputs) {
     auto label = createLabel(output.label, true);
     if (const auto* result = std::get_if<Value>(&output.value)) {
-      if (result->getType().isInteger(1)) {
-        record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {*result, label});
-      } else if (result->getType().isSignlessInteger(64)) {
-        record(integerDec, QIR_INT_RECORD_OUTPUT, {*result, label});
-      } else {
-        record(resultDec, QIR_RECORD_OUTPUT, {*result, label});
+      if (failed(recordScalar(*result, label))) {
+        return failure();
       }
       continue;
     }
@@ -448,29 +463,29 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
       auto elements = ArrayRef<Value>((*array)->elements);
       const auto emitDimension = [&](auto&& self, ArrayRef<int64_t> shape,
                                      Value parent,
-                                     const std::string& path) -> void {
+                                     const std::string& path) -> LogicalResult {
+        if (shape.empty()) {
+          auto element = elements.front();
+          elements = elements.drop_front();
+          return recordScalar(element, parent);
+        }
         auto size = LLVM::ConstantOp::create(
             builder, loc, builder.getI64IntegerAttr(shape.front()));
-        record(baseArrayDec, QIR_ARRAY_RECORD_OUTPUT, {size, parent});
+        if (failed(record(QIR_ARRAY_RECORD_OUTPUT, {size, parent}))) {
+          return failure();
+        }
         for (int64_t index = 0; index < shape.front(); ++index) {
           auto name = path + "_" + std::to_string(index);
-          auto child = createLabel(name);
-          if (shape.size() > 1) {
-            self(self, shape.drop_front(), child, name);
-            continue;
-          }
-          Value element = elements.front();
-          elements = elements.drop_front();
-          if (element.getType().isInteger(1)) {
-            record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {element, child});
-          } else if (element.getType().isF64()) {
-            record(doubleDec, QIR_DOUBLE_RECORD_OUTPUT, {element, child});
-          } else {
-            record(integerDec, QIR_INT_RECORD_OUTPUT, {element, child});
+          if (failed(self(self, shape.drop_front(), createLabel(name), name))) {
+            return failure();
           }
         }
+        return success();
       };
-      emitDimension(emitDimension, (*array)->shape, label, output.label);
+      if (failed(emitDimension(emitDimension, (*array)->shape, label,
+                               output.label))) {
+        return failure();
+      }
       continue;
     }
     const auto& reg = *std::get<const ClassicalRegister*>(output.value);
@@ -478,13 +493,17 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
 
     // Adaptive Profile: emit `__quantum__rt__result_array_record_output`
     if (reg.array && !reg.booleanStorage) {
-      record(adaptiveArrayDec, QIR_RESULT_ARRAY_RECORD_OUTPUT,
-             {size, reg.array, label});
+      if (failed(record(QIR_RESULT_ARRAY_RECORD_OUTPUT,
+                        {size, reg.array, label}))) {
+        return failure();
+      }
       continue;
     }
 
     // Record the array header, then each Result or Boolean element.
-    record(baseArrayDec, QIR_ARRAY_RECORD_OUTPUT, {size, label});
+    if (failed(record(QIR_ARRAY_RECORD_OUTPUT, {size, label}))) {
+      return failure();
+    }
     if (reg.booleanStorage) {
       for (int64_t index = 0; index < std::get<int64_t>(reg.size); ++index) {
         Value bit;
@@ -501,15 +520,20 @@ void emitOutputRecording(OpBuilder& builder, Operation* anchor,
               LLVM::LoadOp::create(builder, loc, builder.getI1Type(), address);
         }
         auto bitLabel = createLabel(output.label + "_" + std::to_string(index));
-        record(booleanDec, QIR_BOOL_RECORD_OUTPUT, {bit, bitLabel});
+        if (failed(recordScalar(bit, bitLabel))) {
+          return failure();
+        }
       }
       continue;
     }
     for (auto [index, ptr] : llvm::enumerate(reg.results)) {
       auto bitLabel = createLabel(output.label + "_" + std::to_string(index));
-      record(resultDec, QIR_RECORD_OUTPUT, {ptr, bitLabel});
+      if (failed(recordScalar(ptr, bitLabel))) {
+        return failure();
+      }
     }
   }
+  return success();
 }
 
 } // namespace mlir::qir

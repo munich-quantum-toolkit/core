@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from fractions import Fraction
 from typing import TYPE_CHECKING, assert_type, cast
 
@@ -559,29 +560,39 @@ def test_default_payload_supports_loops(ddsim_device: Device, body: str, counts:
 
 
 def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
-    """A signed integer is recorded alongside a measured bit and a successful exit status."""
+    """Each shot records both integer outputs in order but counts only the measured bit."""
     source = """OPENQASM 3.0;
       include "stdgates.inc";
       qubit q;
-      x q;
-      bit c = measure q;
-      int[64] k = 0;
-      if (c) { k = -7; }
+      h q;
+      output int score;
+      output bit c;
+      output int again;
+      c = measure q;
+      if (c) { score = -7; } else { score = 42; }
+      again = score;
     """
     program = compile_program(source, output=OutputFormat.QCO)
     job = submit_program(
         program,
         target=ddsim_device,
         program_format=ProgramFormat.QIR_ADAPTIVE_MODULE,
-        num_shots=1,
+        num_shots=64,
+        seed=71,
         custom_parameters=ddsim.job_parameters(capture_qir_output=True),
     )
     assert job.wait()
-    assert job.get_counts() == {"1": 1}
+    shots = job.get_shots()
+    assert len(shots) == 64
+    assert set(shots) == {"0", "1"}
+    assert job.get_counts() == Counter(shots)
     output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     assert isinstance(output, str)
-    assert "OUTPUT\tINT\t-7\t" in output
-    assert "END\t0\n" in output
+    for block, bit in zip(output.split("START\n")[1:], shots, strict=True):
+        expected = "-7" if bit == "1" else "42"
+        records = [line.split("\t")[1:3] for line in block.splitlines() if line.startswith("OUTPUT\t")]
+        assert records == [["INT", expected], ["RESULT_ARRAY", bit], ["INT", expected]]
+        assert block.endswith("END\t0\n")
 
 
 def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:

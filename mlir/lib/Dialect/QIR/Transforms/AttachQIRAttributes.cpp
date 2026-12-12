@@ -566,6 +566,16 @@ private:
     return capabilities;
   }
 
+  /// An output-only cast needs computation support only for its input width.
+  static bool isIntegerRecordingCast(Operation* op) {
+    return isa<LLVM::SExtOp, LLVM::ZExtOp, LLVM::TruncOp>(op) &&
+           !op->use_empty() &&
+           llvm::all_of(op->getUsers(), [](Operation* user) {
+             auto call = dyn_cast<LLVM::CallOp>(user);
+             return call && call.getCallee() == QIR_INT_RECORD_OUTPUT;
+           });
+  }
+
   /// Collect capabilities from all emitted function definitions.
   void collectAdaptiveFeatures(LLVM::LLVMFuncOp entryPoint,
                                HelperCalls& helpers, Metadata& metadata) {
@@ -657,13 +667,7 @@ private:
         if (hasScalarResult && !isa<LLVM::CallOp>(operation)) {
           llvm::for_each(operation->getOperandTypes(), recordType);
         }
-        // An integer cast used only for recording requires the input precision.
-        if (isa<LLVM::SExtOp, LLVM::ZExtOp, LLVM::TruncOp>(operation) &&
-            !operation->use_empty() &&
-            llvm::all_of(operation->getUsers(), [](Operation* user) {
-              auto call = dyn_cast<LLVM::CallOp>(user);
-              return call && call.getCallee() == QIR_INT_RECORD_OUTPUT;
-            })) {
+        if (isIntegerRecordingCast(operation)) {
           return;
         }
         llvm::for_each(operation->getResultTypes(), recordType);

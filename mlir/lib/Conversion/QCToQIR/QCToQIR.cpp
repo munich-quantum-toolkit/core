@@ -1303,9 +1303,8 @@ private:
         return failure();
       }
     }
-    addOutputRecording(main, ctx, state);
-
-    if (failed(finalizeQIRConversion(moduleOp, target, typeConverter))) {
+    if (failed(addOutputRecording(main, ctx, state)) ||
+        failed(finalizeQIRConversion(moduleOp, target, typeConverter))) {
       return failure();
     }
     if (!adaptive) {

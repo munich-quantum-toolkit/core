@@ -996,6 +996,30 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsConflictingOutputRecorders) {
+  for (const auto* conflict : {
+           "func.func private @__quantum__rt__int_record_output(%n: i64, "
+           "%label: !llvm.ptr) { return }",
+           "llvm.func @__quantum__rt__int_record_output(i32, !llvm.ptr)",
+           "llvm.func fastcc @__quantum__rt__int_record_output(i64, !llvm.ptr)",
+           "llvm.mlir.global internal constant "
+           "@__quantum__rt__int_record_output(0 : i64) : i64",
+       }) {
+    SCOPED_TRACE(conflict);
+    auto moduleOp = parseSourceString<ModuleOp>(std::string("module { ") +
+                                                    conflict + R"mlir(
+          func.func @main() -> i64 attributes {mqt.entry_point} {
+            %n = arith.constant 7 : i64
+            return %n : i64
+          }
+        })mlir",
+                                                &context);
+    ASSERT_TRUE(moduleOp);
+    expectConversionFailure(*moduleOp, "conflicting QIR output recorder",
+                            runQCToQIRAdaptiveConversionSimple);
+  }
+}
+
 TEST_F(QCToQIRAdaptiveNativeTest, RequiresIntegerCapabilityForConstantOutput) {
   qc::QCProgramBuilder builder(&context);
   builder.initialize();

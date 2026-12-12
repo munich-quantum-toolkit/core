@@ -1144,7 +1144,7 @@ private:
   ///
   /// Called by `finalize()` to generate output recording calls for all tracked
   /// measurements.
-  void generateOutputRecording();
+  [[nodiscard]] LogicalResult generateOutputRecording();
 
   /// Track whether static or dynamic qubit allocation is used.
   AllocationMode allocationMode = AllocationMode::Unset;

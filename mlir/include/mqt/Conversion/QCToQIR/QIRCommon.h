@@ -188,8 +188,9 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 /// Measurement registers use result-array recording; computed registers use
 /// an array record followed by Boolean records. Scalar results and repeated
 /// references retain their positions in the output stream.
-void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                        LoweringState& state);
+[[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
+                                               MLIRContext* ctx,
+                                               LoweringState& state);
 
 /// Marks a `cbit.store` that the measurement of its value writes directly.
 ///

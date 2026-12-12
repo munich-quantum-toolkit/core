@@ -684,8 +684,8 @@ void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   LLVM::CallOp::create(builder, main->getLoc(), initDec, zero.getResult());
 }
 
-void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                        LoweringState& state) {
+LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
+                                 LoweringState& state) {
   OpBuilder builder(ctx);
   auto returnOp = cast<LLVM::ReturnOp>(&main.getBlocks().back().back());
   builder.setInsertionPoint(returnOp);
@@ -724,7 +724,7 @@ void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
     main.setFunctionType(
         LLVM::LLVMFunctionType::get(status.getType(), main.getArgumentTypes()));
   }
-  emitOutputRecording(builder, main, outputs);
+  return emitOutputRecording(builder, main, outputs);
 }
 
 void populateQCToQIRPatterns(RewritePatternSet& patterns,

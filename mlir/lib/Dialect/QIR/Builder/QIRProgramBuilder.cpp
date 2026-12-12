@@ -961,9 +961,7 @@ void QIRProgramBuilder::ensureResultAllocationMode(
   resultAllocationMode = requestedMode;
 }
 
-void QIRProgramBuilder::generateOutputRecording() {
-  InsertionGuard guard(*this);
-  setInsertionPoint(outputBlock->getTerminator());
+LogicalResult QIRProgramBuilder::generateOutputRecording() {
   SmallVector<OutputRecord> outputs;
   for (const auto& [storage, reg] : cregs) {
     if (reg.record) {
@@ -983,7 +981,7 @@ void QIRProgramBuilder::generateOutputRecording() {
         .value = scalarResults.at(index).pointer,
     });
   }
-  emitOutputRecording(*this, *moduleOp_, outputs);
+  return emitOutputRecording(*this, *moduleOp_, outputs);
 }
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::finalize() {
@@ -1030,8 +1028,11 @@ OwningOpRef<ModuleOp> QIRProgramBuilder::finalize(Value returnValue) {
   LLVM::ReturnOp::create(*this, returnValue);
   setInsertionPoint(outputBlock->getTerminator());
 
-  // Generate output recording in output block
-  generateOutputRecording();
+  if (failed(generateOutputRecording())) {
+    clearInsertionPoint();
+    moduleOp_ = {};
+    return {};
+  }
 
   if (resultAllocationMode == AllocationMode::Dynamic) {
     // Output calls read their handles. All other results can be released
