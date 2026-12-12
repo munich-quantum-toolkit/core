@@ -1552,12 +1552,11 @@ TEST_F(QCToQCORegressionTest,
       R"mlir(
 module {
   func.func @main() attributes {mqt.entry_point} {
-    %q = qc.alloc : !qc.qubit
     scf.execute_region {
+      %q = qc.static 0 : !qc.qubit
       qc.x %q : !qc.qubit
       scf.yield
     }
-    qc.dealloc %q : !qc.qubit
     return
   }
 }
