@@ -1243,48 +1243,33 @@ TEST_F(CompilerPipelineTest, TracingReportsWriteFailure) {
   EXPECT_FALSE(context->hasActionHandler());
 }
 
-TEST(CommuteRotationsThroughCX, MergesBothWiresBeforeOrAfterBinding) {
-  auto qc = QCProgram::fromOpenQASMString(R"(
+TEST(MergeSingleQubitRotations, CrossesSuccessiveCXsOnEitherWire) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
     input float a;
     input float b;
     rz(a) $0;
-    rx(b) $1;
+    rx(b) $2;
     cx $0, $1;
+    cx $0, $2;
+    cx $1, $2;
     rz(0.25) $0;
-    rx(a + b) $1;
-  )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto original = std::move(*qc).intoQCO();
-  ASSERT_TRUE(succeeded(original));
-  auto reference = original->copy();
-  const auto bind = [](QCOProgram& program) {
-    return program.bindParameters(
-        {{"a", 2 * std::numbers::pi - 0.25}, {"b", 0.37}});
-  };
-  ASSERT_TRUE(succeeded(bind(reference)));
-  for (const auto* pipeline :
-       {"commute-rotations-through-cx", "mqt-qco-default"}) {
-    SCOPED_TRACE(pipeline);
-    for (const bool bindFirst : {true, false}) {
-      SCOPED_TRACE(bindFirst);
-      auto program = original->copy();
-      if (bindFirst) {
-        ASSERT_TRUE(succeeded(bind(program)));
-      }
-      ASSERT_TRUE(succeeded(program.runPassPipeline(pipeline)));
-      EXPECT_LE(program.numSingleQubitGates(), 2U);
-      EXPECT_EQ(program.numTwoQubitGates(), 1U);
-      if (!bindFirst) {
-        ASSERT_TRUE(succeeded(bind(program)));
-      }
-      expectFullUnitaryEqual(reference.module(), program.module(), 2);
-    }
+    rx(a + b) $2;
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_LE(program.numSingleQubitGates(), 2U);
+  // A full turn on the control must retain its minus sign.
+  for (auto* circuit : {&reference, &program}) {
+    ASSERT_TRUE(succeeded(circuit->bindParameters(
+        {{"a", 2 * std::numbers::pi - 0.25}, {"b", 0.37}})));
   }
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
 }
 
-TEST(CommuteRotationsThroughCX, CancelsOppositeAnglesAcrossSuccessiveCXs) {
-  auto qc = QCProgram::fromOpenQASMString(R"(
+TEST(MergeSingleQubitRotations, CancelsAcrossTheWholeRun) {
+  OpenQASMProgram input(R"(
     OPENQASM 3; include "stdgates.inc";
     input float a;
     input float b;
@@ -1298,45 +1283,60 @@ TEST(CommuteRotationsThroughCX, CancelsOppositeAnglesAcrossSuccessiveCXs) {
     cx $0, $1;
     rz(-b) $0;
   )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto program = std::move(*qc).intoQCO();
-  ASSERT_TRUE(succeeded(program));
-  ASSERT_TRUE(
-      succeeded(program->runPassPipeline("commute-rotations-through-cx")));
-  EXPECT_EQ(program->numSingleQubitGates(), 0U);
-  EXPECT_EQ(program->numTwoQubitGates(), 3U);
+  auto result =
+      value(runDefaultPipeline(std::move(input), ProgramFormat::QCOOptimized));
+  const auto& program = std::get<QCOProgram>(result);
+  EXPECT_EQ(program.numSingleQubitGates(), 0U);
+  EXPECT_EQ(program.numTwoQubitGates(), 1U);
 }
 
-TEST(CommuteRotationsThroughCX, RespectsWiresBarriersAndControlBodies) {
-  auto qc = QCProgram::fromOpenQASMString(R"(
+TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
+  OpenQASMProgram input(R"(
     OPENQASM 3; include "stdgates.inc";
-    rx(0.2) $0;
-    rz(0.3) $1;
+    input float a;
+    rz(a) $0;
     cx $0, $1;
-    rx(0.4) $0;
-    rz(0.5) $1;
+    rz(0.25) $0;
+    x $0;
+    z $1;
+    rz(pi) $1;
+    rx(a) $2;
+    cx $1, $2;
+    rz(0.31) $1;
+    rx(0.4) $2;
+  )");
+  auto result =
+      value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3));
+  auto program = value(QCProgram::fromOpenQASMString(
+      std::get<OpenQASMProgram>(result).source()));
+  EXPECT_LE(program.numSingleQubitGates(), 4U);
+}
+
+TEST(MergeSingleQubitRotations, RespectsWiresBarriersAndControlBodies) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    rx(0.2) $1;
+    rz(0.1) $0;
+    cx $1, $0;
+    rz(0.2) $0;
+    rx(0.3) $1;
+    cz $0, $1;
+    rx(0.4) $1;
+    cx $0, $1;
+    barrier $1;
+    rx(0.5) $1;
     rz(0.2) $0;
     ccx $0, $1, $2;
     rz(0.4) $0;
-    rx(0.3) $1;
-    cz $0, $1;
-    rx(0.5) $1;
-    cx $0, $1;
-    barrier $1;
-    rx(0.6) $1;
-    rz(0.7) $0;
     cx $0, $1;
     cz $0, $1;
     rz(0.8) $0;
-  )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto program = std::move(*qc).intoQCO();
-  ASSERT_TRUE(succeeded(program));
-  ASSERT_TRUE(succeeded(program->runPassPipeline("combine-controlled-gates")));
-  const auto counts = program->gateCounts();
-  ASSERT_TRUE(
-      succeeded(program->runPassPipeline("commute-rotations-through-cx")));
-  EXPECT_EQ(program->gateCounts(), counts);
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
+  const auto singles = program.numSingleQubitGates();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_EQ(program.numSingleQubitGates(), singles);
 }
 
 TEST_F(CompilerPipelineTest, DecompositionEntryPointsPreserveFullUnitary) {

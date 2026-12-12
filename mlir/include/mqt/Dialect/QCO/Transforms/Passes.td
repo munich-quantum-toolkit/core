@@ -88,32 +88,21 @@ def ResynthesizeCNOTPhase : Pass<"resynthesize-cnot-phase", "mlir::ModuleOp"> {
            "Require nonincreasing wire depth in a straight-line entry block.">];
 }
 
-def CommuteRotationsThroughCX
-    : Pass<"commute-rotations-through-cx", "mlir::ModuleOp"> {
-  let dependentDialects = ["mlir::qco::QCODialect",
-                           "::mlir::arith::ArithDialect",
-                           "::mlir::math::MathDialect"];
-  let summary = "Merge RZ rotations across a CX control and RX rotations "
-                "across its target";
-  let description = [{
-    A pair of RZ gates on the control wire of a CX becomes one RZ after the CX.
-    The same rule applies to RX on the target wire. The rotations must directly
-    precede and follow the CX on that wire in the same block. Operations on
-    independent wires can occur between them. For successive pairs along the
-    same wire, the pass sums all angles at the last rotation. The sum preserves
-    global phase for both constant and runtime angles.
-  }];
-}
-
 def MergeSingleQubitRotationGates
     : Pass<"merge-single-qubit-rotation-gates", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect",
                            "::mlir::arith::ArithDialect",
                            "::mlir::math::MathDialect"];
-  let summary = "Merge consecutive named single-qubit gates into U gates";
+  let summary =
+      "Merge adjacent single-qubit gates and rotations across CX gates";
   let description = [{
     Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. Isolated gates remain unchanged.
+    at most one U gate. These runs take precedence over merging across CX gates.
+
+    On the same wire within a block, isolated RZ rotations can merge across
+    one or more CX gates if the wire is always the control. Isolated RX
+    rotations can merge if the wire is always the target. The last rotation
+    receives the sum of the angles, which can include runtime parameters.
 
     Supported gate types: `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.

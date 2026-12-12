@@ -383,11 +383,12 @@ assert custom.is_valid
 print(custom.ir)
 ```
 
-Before merging adjacent rotations, the default pipeline combines pairs of RZ
-gates on the control wire of a CX and pairs of RX gates on its target wire. For
-example, `rx(a)`, a CX targeting the same qubit, and `rx(b)` become the CX
-followed by `rx(a + b)`. The angles can be runtime inputs. Use
-`commute-rotations-through-cx` to run this pass on its own.
+The default pipeline uses `merge-single-qubit-rotation-gates` to combine
+adjacent single-qubit gates. The same pass also merges isolated RZ rotations
+across CX gates that share a control qubit and isolated RX rotations across CX
+gates that share a target qubit. For example, `rx(a)`, a CX targeting the same
+qubit, and `rx(b)` become the CX followed by `rx(a + b)`. Both angles can be
+runtime inputs.
 
 After rotation merging, the default pipeline groups controlled gates with the
 same ordered controls and targets. Canonicalization cancels named inverses and

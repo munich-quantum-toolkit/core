@@ -2339,7 +2339,8 @@ partial changes; use ``copy()`` to preserve the input.)pb")
       .def("merge_single_qubit_rotation_gates",
            &FallibleMemberAdapter<
                &mlir::QCOProgram::mergeSingleQubitRotationGates>::call,
-           "Merge compatible consecutive single-qubit rotation gates.")
+           "Merge adjacent single-qubit gates and compatible rotations across "
+           "CX gates.")
       .def(
           "fuse_single_qubit_unitary_runs",
           &FallibleMemberAdapter<

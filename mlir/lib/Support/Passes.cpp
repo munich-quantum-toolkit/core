@@ -75,7 +75,6 @@ void registerMQTCompilerPasses() {
     registerTransformsPasses();
     registerConvertCBitToMemRef();
     qco::registerCombineControlledGates();
-    qco::registerCommuteRotationsThroughCX();
     qco::registerDecomposeMultiControlled();
     qco::registerElidePermutations();
     qco::registerFuseSingleQubitUnitaryRuns();
@@ -128,7 +127,6 @@ void registerMQTCompilerPasses() {
 void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   // Expose modifier bodies before fusion; simplify generated gates afterwards.
   pm.addPass(mqt::createSimplifyQuantum());
-  pm.addPass(qco::createCommuteRotationsThroughCX());
   pm.addPass(qco::createMergeSingleQubitRotationGates());
   pm.addPass(qco::createCombineControlledGates());
   pm.addPass(mqt::createSimplifyQuantum());

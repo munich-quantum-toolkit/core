@@ -6,7 +6,7 @@
 #
 # Licensed under the MIT License
 
-file(GLOB_RECURSE PASSES_SOURCES CONFIGURE_DEPENDS *.cpp)
+file(GLOB_RECURSE PASSES_SOURCES *.cpp)
 
 add_mlir_library(
   MLIRQCOTransforms
