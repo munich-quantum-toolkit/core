@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -262,6 +263,9 @@ CircuitKind classifyCircuit(func::FuncOp function,
       if (!getConstantIntValue(insert.getIndex())) {
         return CircuitKind::Unsupported;
       }
+    } else if (allowRegisters && isa<cbit::AllocOp, cbit::StoreOp>(op)) {
+      // The local dependency graph orders writes that callers cannot see.
+      continue;
     } else if (!isa<SinkOp, qtensor::DeallocOp, MeasureOp, ResetOp,
                     arith::ConstantOp>(op) &&
                (!isa<UnitaryOpInterface>(op) || isa<BarrierOp, CallOp>(op) ||
