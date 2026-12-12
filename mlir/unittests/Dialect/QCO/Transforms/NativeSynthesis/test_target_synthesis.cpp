@@ -312,6 +312,8 @@ TEST_F(TargetSynthesisTest, TargetAwareOptimizationsRequireEnvironment) {
           mlir::qco::CombineControlledGatesOptions{.useTarget = true}),
       mlir::qco::createDecomposeMultiControlled(
           mlir::qco::DecomposeMultiControlledOptions{.useTarget = true}),
+      mlir::qco::createResynthesizeClifford(
+          mlir::qco::ResynthesizeCliffordOptions{.useTarget = true}),
       mlir::qco::createFuseSingleQubitUnitaryRuns(
           mlir::qco::FuseSingleQubitUnitaryRunsOptions{.useTarget = true}),
       mlir::qco::createFuseTwoQubitGates(

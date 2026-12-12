@@ -254,6 +254,22 @@ optimized = compile_program(bell_qasm, output=OutputFormat.QCO_OPTIMIZED)
 print(optimized.ir)
 ```
 
+### Clifford resynthesis
+
+The default QCO pipeline runs `resynthesize-clifford` on blocks of at least
+three interacting program qubits. It works on scalar QCO wires inside loops,
+branches and modifier bodies. It keeps wire order and global phase, which
+matters when a control makes that phase observable. A replacement must use fewer
+two-qubit gates without increasing two-qubit depth.
+
+The pass can move a small number of constant X, Y and Z rotations through the
+Clifford gates and synthesize the resulting Pauli rotations in order.
+Unsupported gates on participating wires, measurements and control flow end a
+block. [Target compilation](target_compilation.md#clifford-resynthesis) can also
+use the coupling graph to avoid routing a dense block.
+
+### CNOT-phase resynthesis
+
 The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
 without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
 optimizes nested blocks and can increase depth. Target compilation compares

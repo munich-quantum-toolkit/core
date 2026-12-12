@@ -326,6 +326,31 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
+### Clifford resynthesis
+
+Before gate fusion, the compiler looks for
+[Clifford blocks](mqt_compiler_collection.md#clifford-resynthesis) on unplaced
+qubits. With a common entangler or unrestricted gate support, it can shorten a
+block before placement. This also works on all-to-all targets, calibrated
+devices and targets with resonator MOVE operations. To run the pass separately
+with the attached target environment, set `use-target=true`. By default, the
+standalone pass preserves global phase and leaves placement to the mapper.
+
+On an explicit graph with CX or CZ as the sole synthesis entangler, the compiler
+can also synthesize a dense block directly on connected sites. The block must
+cover all two-qubit interactions in a straight-line program. Terminal
+measurements keep their wire assignments. When the device specifies coherence
+times, site-dependent fidelities or MOVE operations, the mapper chooses the
+sites after logical synthesis. The low-level pipeline skips resynthesis if the
+caller supplies a device with sites unavailable for placement. The default
+compiler first narrows the target to placeable sites.
+
+Direct synthesis estimates routing cost from the number of distinct interacting
+pairs and available edges. It limits two-qubit depth to twice the input depth
+and stops when the estimated gate budget runs out. This avoids compiling a
+second route. The estimate cannot guarantee fewer native gates than ordinary
+routing.
+
 ### CNOT-phase resynthesis
 
 After early decomposition, GraySynth looks for shared parities that save CNOTs.

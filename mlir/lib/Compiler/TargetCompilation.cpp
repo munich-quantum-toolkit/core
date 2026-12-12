@@ -40,6 +40,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -577,8 +578,9 @@ static bool needsSitesForDecomposition(const CompilerTarget& target) {
          });
 }
 
-static void populatePlacement(OpPassManager& pm, const CompilerTarget& target) {
+static void prepareSynthesis(OpPassManager& pm, const CompilerTarget& target) {
   if (!target.hasDeviceConstraints()) {
+    pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
     return;
   }
   // Drop unused slots before placement checks target capacity.
@@ -589,6 +591,13 @@ static void populatePlacement(OpPassManager& pm, const CompilerTarget& target) {
       .terminalOnly = target.connectivityKind() ==
                       CompilerTarget::Connectivity::Kind::Explicit,
   }));
+  pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
+}
+
+static void populatePlacement(OpPassManager& pm, const CompilerTarget& target) {
+  if (!target.hasDeviceConstraints()) {
+    return;
+  }
   if (target.connectivityKind() ==
       CompilerTarget::Connectivity::Kind::AllToAll) {
     pm.addPass(qco::createPlacementPass());
@@ -608,7 +617,6 @@ static bool canCompareNativeCircuits(const CompilerTarget& target,
          });
 }
 
-// Exclude explicit phases. Normalizing them can expose gate cancellations.
 bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!target.hasDeviceConstraints() ||
@@ -621,6 +629,7 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   auto result = entry.walk([](Operation* op) {
     const bool simple =
         TypeSwitch<Operation*, bool>(op)
+            .Case([](qco::GPhaseOp) { return true; })
             .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(
                 [](auto gate) {
                   return gate.isSingleQubit() || gate.isTwoQubit();
@@ -640,16 +649,19 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   return !result.wasInterrupted();
 }
 
-static void populateTargetPreparation(OpPassManager& pm,
-                                      const TargetEnvironment& environment,
-                                      const MappingOptions& mapping,
-                                      TargetSource source,
-                                      TargetPipeline pipeline,
-                                      bool gatesOnly = false) {
+static void populateTargetPreparation(
+    OpPassManager& pm, const TargetEnvironment& environment,
+    const MappingOptions& mapping, TargetSource source, TargetPipeline pipeline,
+    ModuleOp input = {}, bool gatesOnly = false) {
   pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
       environment, pipeline, mapping, source));
   const auto& target = environment.target();
   if (gatesOnly) {
+    auto hasPhase =
+        input.walk([](qco::GPhaseOp) { return WalkResult::interrupt(); });
+    if (hasPhase.wasInterrupted()) {
+      pm.addPass(mqt::createNormalizeGlobalPhases());
+    }
     pm.addPass(createCanonicalizerPass(
         CanonicalizerPassOptions{.cseBetweenIterations = true}));
   } else {
@@ -657,16 +669,21 @@ static void populateTargetPreparation(OpPassManager& pm,
   }
   pm.addPass(qco::createCombineControlledGates(target));
   pm.addPass(mqt::createSimplifyQuantum());
+  if (gatesOnly) {
+    return prepareSynthesis(pm, target);
+  }
   // Remove identity branches and loops before checking payload support or
   // applying the unroll budget.
   pm.addPass(createCanonicalizerPass());
-  if (gatesOnly) {
-    return;
-  }
   if (pipeline == TargetPipeline::Compile) {
     pm.addPass(createSCCPPass());
-    pm.addPass(qco::createUnrollLoopsForPayload());
-    pm.addPass(createSCCPPass());
+    const auto controlFlow = [](RegionBranchOpInterface) {
+      return WalkResult::interrupt();
+    };
+    if (!input || input.walk(controlFlow).wasInterrupted()) {
+      pm.addPass(qco::createUnrollLoopsForPayload());
+      pm.addPass(createSCCPPass());
+    }
     // Unrolling exposes static register indices and tensor slots.
     populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
   }
@@ -675,6 +692,7 @@ static void populateTargetPreparation(OpPassManager& pm,
   if (!needsSitesForDecomposition(target)) {
     pm.addPass(qco::createDecomposeMultiControlled(target));
   }
+  prepareSynthesis(pm, target);
 }
 
 static void populateTargetLowering(OpPassManager& pm,
@@ -806,7 +824,7 @@ protected:
     const bool compare = canCompareNativeCircuits(target, physical);
     OpPassManager preparation(ModuleOp::getOperationName());
     populateTargetPreparation(preparation, *working, mapping,
-                              TargetSource::Attached, pipeline,
+                              TargetSource::Attached, pipeline, moduleOp,
                               isFlatDeviceCircuit(moduleOp, physical));
     if (failed(runPipeline(preparation, moduleOp))) {
       return signalPassFailure();
