@@ -86,7 +86,7 @@ struct MergeNativeRotations final : OpRewritePattern<Gate> {
 
   LogicalResult matchAndRewrite(Gate op,
                                 PatternRewriter& rewriter) const override {
-    const auto accepts = [&](double lhs, double rhs, double sum) {
+    const auto accepts = [&](Gate next, double lhs, double rhs, double sum) {
       SmallVector<std::optional<double>, 2> params{sum};
       if constexpr (requires { op.getBeta(); }) {
         params.push_back(valueToConstantDouble(op.getBeta()));
@@ -103,9 +103,16 @@ struct MergeNativeRotations final : OpRewritePattern<Gate> {
         return target_.supportsOperation(name, 2, params.size(), std::nullopt,
                                          params);
       };
-      return !native(lhs) || !native(rhs);
+      if (!native(lhs)) {
+        return true;
+      }
+      if constexpr (requires { next.getBeta(); }) {
+        // Axes within the fusion tolerance can straddle a device bound.
+        params.back() = valueToConstantDouble(next.getBeta());
+      }
+      return !native(rhs);
     };
-    return qco::mergeTwoTargetOneParameter(
+    return qco::mergeTwoTargetOneParameter<Gate>(
         op, rewriter, !isa<qco::RZXOp, qco::XXPlusYYOp>(op.getOperation()),
         accepts);
   }

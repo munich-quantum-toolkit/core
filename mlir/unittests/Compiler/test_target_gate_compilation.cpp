@@ -573,6 +573,43 @@ TEST_F(CompilerPipelineTest, TargetCompilationKeepsFixedAngleRotations) {
   expectFullUnitaryEqual(expected.module(), program->module(), 2);
 }
 
+TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
+  // The axes agree within the fusion tolerance, but the device bounds
+  // distinguish them. Each input is native only at its own angle and axis.
+  constexpr double first = 0.1;
+  constexpr double second = 0.1000000000000005;
+  using Capability = CompilerTarget::OperationCapability;
+  const auto exchange = [](double theta, double beta) {
+    return llvm::cantFail(Capability::create(
+        "xx_plus_yy", 2, 2, {}, std::nullopt, std::nullopt,
+        {theta, std::nullopt}, std::nullopt,
+        {std::nullopt, Capability::ParameterBounds{beta, beta}}));
+  };
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(2, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::fromOperations({
+                                 llvm::cantFail(Capability::create("u", 1, 3)),
+                                 exchange(0.25, first),
+                                 exchange(0.125, second),
+                             })));
+  auto moduleOp =
+      QCOProgramBuilder::build(context.get(), [&](QCOProgramBuilder& builder) {
+        auto q0 = builder.staticQubit(0);
+        auto q1 = builder.staticQubit(1);
+        auto [out0, out1] = builder.xx_plus_yy(0.25, first, q0, q1);
+        builder.xx_plus_yy(0.125, second, out0, out1);
+        return SmallVector<Value>{};
+      });
+  ASSERT_TRUE(moduleOp);
+  auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+  ASSERT_TRUE(succeeded(program));
+  auto expected = program->copy();
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  EXPECT_EQ(program->numTwoQubitGates(), 2U);
+  expectFullUnitaryEqual(expected.module(), program->module(), 2);
+}
+
 TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   using NativeOperations = CompilerTarget::NativeOperations;
   using OperationCapability = CompilerTarget::OperationCapability;

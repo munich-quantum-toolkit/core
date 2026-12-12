@@ -274,12 +274,13 @@ LogicalResult mergeOneTargetOneParameter(OpType op, PatternRewriter& rewriter) {
 
 /// Combine neighboring two-qubit rotations with compatible axes.
 ///
-/// When supplied, `accepts` checks both angles and their sum before either gate
-/// changes. Opposite angles can always cancel.
+/// The optional predicate receives the second gate, the two angles and their
+/// sum. Opposite angles can always cancel.
 template <typename OpType>
 LogicalResult mergeTwoTargetOneParameter(
     OpType op, PatternRewriter& rewriter, bool symmetric = false,
-    llvm::function_ref<bool(double, double, double)> accepts = nullptr) {
+    llvm::function_ref<bool(OpType, double, double, double)> accepts =
+        nullptr) {
   auto next = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
   if (!next || op->getBlock() != next->getBlock() ||
       *op.getOutputQubit(1).user_begin() != next ||
@@ -298,7 +299,7 @@ LogicalResult mergeTwoTargetOneParameter(
       lhs && rhs ? mqt::addConstantAngles(*lhs, *rhs) : std::nullopt;
   if (!sum ||
       (accepts && std::abs(*sum) > mqt::PARAMETER_COMPARISON_TOLERANCE &&
-       !accepts(*lhs, *rhs, *sum))) {
+       !accepts(next, *lhs, *rhs, *sum))) {
     return failure();
   }
 
