@@ -15,12 +15,14 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mlir::openqasm::frontend::detail {
@@ -118,12 +120,14 @@ SyntaxBuilder::scalarDecl(SMLoc location, const ScalarKind kind,
   return success();
 }
 
-LogicalResult SyntaxBuilder::assignment(SMLoc location,
-                                        const BitReference& target,
-                                        SyntaxExpressionId value) {
+LogicalResult
+SyntaxBuilder::assignment(SMLoc location, const BitReference& target,
+                          SyntaxExpressionId value,
+                          std::optional<SyntaxExpressionId> compoundLhs) {
   std::ignore = addStatement(location, SyntaxAssignment{
                                            .target = target,
                                            .value = value,
+                                           .compoundLhs = compoundLhs,
                                        });
   return success();
 }
@@ -192,6 +196,61 @@ LogicalResult SyntaxBuilder::barrier(SMLoc location,
 
 LogicalResult SyntaxBuilder::gateCall(const GateCall& call) {
   std::ignore = addStatement(call.loc, copyGateCall(call));
+  return success();
+}
+
+LogicalResult SyntaxBuilder::subroutineCall(SMLoc location,
+                                            SyntaxExpressionId call) {
+  std::ignore = addStatement(location, SyntaxSubroutineCallStatement{call});
+  return success();
+}
+
+LogicalResult
+SyntaxBuilder::returnStmt(SMLoc location,
+                          std::optional<SyntaxExpressionId> value) {
+  std::ignore = addStatement(location, SyntaxReturn{value});
+  return success();
+}
+
+LogicalResult SyntaxBuilder::subroutineDefinition(
+    SMLoc location, SyntaxSubroutineDefinition definition,
+    function_ref<LogicalResult()> continuation) {
+  const auto first = program.statements.size();
+  auto body = parseNestedBody(continuation);
+  if (failed(body)) {
+    return failure();
+  }
+  // The parser appends every nested statement to the same arena. Check even
+  // unreachable statements here, before control-flow analysis skips them.
+  for (const auto& statement : ArrayRef(program.statements).drop_front(first)) {
+    const auto& data = statement.data;
+    if (std::holds_alternative<SyntaxReturn>(data) &&
+        &statement != &program.statements[body->back()]) {
+      return error(statement.location,
+                   "only a final top-level subroutine return is supported");
+    }
+    if (std::holds_alternative<SyntaxGateCall>(data) ||
+        std::holds_alternative<SyntaxMeasurement>(data) ||
+        std::holds_alternative<SyntaxReset>(data) ||
+        std::holds_alternative<SyntaxDelay>(data) ||
+        std::holds_alternative<SyntaxBarrier>(data) ||
+        std::holds_alternative<SyntaxQubitDeclaration>(data)) {
+      return error(
+          statement.location,
+          "quantum statements are not supported in classical subroutines");
+    }
+    if (std::holds_alternative<SyntaxArrayDeclaration>(data)) {
+      return error(statement.location,
+                   "local arrays are not supported in classical subroutines");
+    }
+    if (std::holds_alternative<SyntaxSubroutineDefinition>(data) ||
+        std::holds_alternative<SyntaxGateDefinition>(data)) {
+      return error(statement.location,
+                   "function definitions are only allowed at global scope");
+    }
+  }
+  definition.body = std::move(*body);
+  std::ignore = addStatement(location, std::move(definition));
   return success();
 }
 

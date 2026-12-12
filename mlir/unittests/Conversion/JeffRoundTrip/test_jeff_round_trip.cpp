@@ -525,12 +525,13 @@ TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
 TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayOutputs) {
   MLIRContext context;
   auto program = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    def overwrite(mutable array[int[8], 2] values) { values[0] = values[1]; }
     output array[int[8], 2] a;
     output bit b;
     output array[float, 0] empty;
     a[0] = 5;
     a[1] = -7;
-    a[0] = a[1];
+    overwrite(a);
     b = true;
   )qasm",
                                            &context);
@@ -686,6 +687,30 @@ TEST(JeffRoundTripRegressionTest, PreservesArrayFunctionInterfaces) {
   EXPECT_TRUE(succeeded(verify(*program)));
   EXPECT_EQ(program->lookupSymbol<func::FuncOp>("main").getFunctionType(),
             type);
+}
+
+TEST(JeffRoundTripRegressionTest, RejectsBorrowedHelpersThatCannotInline) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, memref::MemRefDialect>();
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func private @borrow(%array: memref<?xi8>) attributes {no_inline} {
+      return
+    }
+    func.func @main(%array: memref<?xi8>) attributes {mqt.entry_point} {
+      func.call @borrow(%array) : (memref<?xi8>) -> ()
+      return
+    }
+  })mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  std::string diagnostic;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+    diagnostic += error.str();
+    return success();
+  });
+  EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+  EXPECT_NE(diagnostic.find("borrowed array helper signatures"),
+            std::string::npos);
 }
 
 TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {

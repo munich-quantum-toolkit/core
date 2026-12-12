@@ -15,11 +15,13 @@ add_mlir_conversion_library(
   DEPENDS
   QCOToJeffIncGen
   LINK_LIBS
+  MLIRAnalysis
   MLIRDialect
   MLIRBufferizationDialect
   MLIRAffineToStandard
   MLIRLinalgTransforms
   MLIRMemRefTransforms
+  MLIRFuncInlinerExtension
   MLIRFuncTransforms
   MLIRLLVMDialect
   MLIRSupportMQT

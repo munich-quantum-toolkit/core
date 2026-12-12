@@ -29,11 +29,13 @@
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Metadata.hpp"
 
+#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -51,6 +53,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
@@ -62,6 +65,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -2293,6 +2297,11 @@ namespace {
 struct QCOToJeff final : impl::QCOToJeffBase<QCOToJeff> {
   using QCOToJeffBase::QCOToJeffBase;
 
+  void getDependentDialects(DialectRegistry& registry) const override {
+    QCOToJeffBase::getDependentDialects(registry);
+    func::registerInlinerExtension(registry);
+  }
+
 protected:
   void runOnOperation() override {
     MLIRContext* context = &getContext();
@@ -2338,6 +2347,30 @@ protected:
         decomposition.addPass(qco::createVerifyTargetConformance());
       }
       if (failed(runPipeline(decomposition, moduleOp))) {
+        signalPassFailure();
+        return;
+      }
+    }
+
+    const auto borrowsArray = [](func::FuncOp function) {
+      return llvm::any_of(function.getArgumentTypes(),
+                          llvm::IsaPred<MemRefType>);
+    };
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), borrowsArray)) {
+      const InlinerConfig config;
+      Inliner inliner(
+          moduleOp, getAnalysis<CallGraph>(), *this, getAnalysisManager(),
+          [](Pass& pass, OpPassManager& pipeline, Operation* operation) {
+            return cast<QCOToJeff>(pass).runPipeline(pipeline, operation);
+          },
+          config,
+          [&](const Inliner::ResolvedCall& call) {
+            // jeff arrays have value semantics. Inline just the borrows.
+            auto target = dyn_cast<func::FuncOp>(
+                call.targetNode->getCallableRegion()->getParentOp());
+            return target && borrowsArray(target);
+          });
+      if (failed(inliner.doInlining())) {
         signalPassFailure();
         return;
       }
@@ -2479,8 +2512,14 @@ protected:
       if (mqt::isEntryPoint(function)) {
         state.entryPointName = function.getSymName();
         mqt::removeEntryPoint(function);
+      } else if (borrowsArray(function)) {
+        function.emitError("jeff cannot preserve borrowed array helper "
+                           "signatures; use private, nonrecursive definitions "
+                           "without no_inline");
+        signalPassFailure();
+        return;
       } else if (llvm::any_of(function.getArgumentTypes(),
-                              llvm::IsaPred<cbit::RegisterType, MemRefType>)) {
+                              llvm::IsaPred<cbit::RegisterType>)) {
         function.emitError("classical register arguments in helper functions "
                            "are not supported");
         signalPassFailure();
