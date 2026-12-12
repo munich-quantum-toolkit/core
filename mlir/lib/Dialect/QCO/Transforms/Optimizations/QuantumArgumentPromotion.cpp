@@ -244,7 +244,7 @@ static void promoteArguments(func::FuncOp function,
     rewriter.setInsertionPoint(call);
     SmallVector<Value> operands;
     operands.reserve(function.getNumArguments());
-    SmallVector<Value> residuals(byResult.size());
+    SmallVector<Value> results(byResult.size());
     llvm::SmallDenseMap<int64_t, Value, 4> indices;
     for (auto [input, promotion] :
          llvm::zip_equal(call.getOperands(), byArgument)) {
@@ -264,26 +264,24 @@ static void promoteArguments(func::FuncOp function,
         tensor = extract.getOutTensor();
         operands.push_back(extract.getResult());
       }
-      residuals[promotion->resultIndex] = tensor;
+      results[promotion->resultIndex] = tensor;
     }
 
     auto replacement =
         func::CallOp::create(rewriter, call.getLoc(), function, operands);
     replacement->setAttrs(call->getAttrs());
-    SmallVector<Value> results;
     uint32_t resultIndex = 0;
     for (auto [index, promotion] : llvm::enumerate(byResult)) {
+      auto& result = results[index];
       if (promotion == nullptr) {
-        results.push_back(replacement.getResult(resultIndex++));
+        result = replacement.getResult(resultIndex++);
         continue;
       }
-      auto tensor = residuals[index];
       for (const auto& [slotIndex, accesses] : promotion->slots) {
-        tensor = qtensor::InsertOp::create(rewriter, call.getLoc(),
+        result = qtensor::InsertOp::create(rewriter, call.getLoc(),
                                            replacement.getResult(resultIndex++),
-                                           tensor, indices.lookup(slotIndex));
+                                           result, indices.lookup(slotIndex));
       }
-      results.push_back(tensor);
     }
     rewriter.replaceOp(call, results);
   }
