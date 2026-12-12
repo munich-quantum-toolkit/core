@@ -10,12 +10,19 @@
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/Sorting.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -28,12 +35,17 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <queue>
+#include <tuple>
 #include <utility>
 
 namespace mlir::qco {
@@ -252,9 +264,244 @@ private:
   SymbolTableCollection& symbols_;
 };
 
-/// This pass searches for qubits that do not interact with each other
-/// directly or indirectly and attempts to reset and reuse one of them for the
-/// other.
+} // namespace
+
+// Restrict scheduling to local wires. Keep calls, buffers with dynamic
+// accesses, barriers, and operations with observable effects on the general
+// path.
+static bool canSchedule(func::FuncOp function) {
+  if (!function.getBody().hasOneBlock() ||
+      llvm::any_of(function.getArgumentTypes(), isLinearQubitType) ||
+      llvm::any_of(function.getResultTypes(), isLinearQubitType) ||
+      !isa<func::ReturnOp>(function.front().getTerminator())) {
+    return false;
+  }
+  bool hasStorage = false;
+  for (auto& op : function.front().without_terminator()) {
+    if (isa<AllocOp, SinkOp, qtensor::DeallocOp>(op)) {
+      hasStorage |= isa<AllocOp>(op);
+    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      if (!alloc.getResult().getType().hasStaticShape()) {
+        return false;
+      }
+      hasStorage = true;
+    } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+      if (!getConstantIntValue(extract.getIndex())) {
+        return false;
+      }
+    } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+      if (!getConstantIntValue(insert.getIndex())) {
+        return false;
+      }
+    } else if (!isa<MeasureOp, ResetOp, arith::ConstantOp>(op) &&
+               (!isa<UnitaryOpInterface>(op) || isa<BarrierOp, CallOp>(op) ||
+                !isPure(&op))) {
+      return false;
+    }
+  }
+  return hasStorage;
+}
+
+// Every register here is local and accessed at constant indices. Keep only
+// slots that are actually touched, including those borrowed more than once.
+static void scalarizeRegisters(Block& block) {
+  for (auto alloc :
+       llvm::make_early_inc_range(block.getOps<qtensor::AllocOp>())) {
+    llvm::SmallMapVector<int64_t, Value, 4> slots;
+    auto tensor = alloc.getResult();
+    while (true) {
+      auto* user = *tensor.user_begin();
+      OpBuilder builder(user);
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
+        auto& slot = slots[*getConstantIntValue(extract.getIndex())];
+        if (!slot) {
+          slot = AllocOp::create(builder, alloc.getLoc());
+        }
+        extract.getResult().replaceAllUsesWith(slot);
+        slot = {};
+        extract.getOutTensor().replaceAllUsesWith(tensor);
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
+        slots[*getConstantIntValue(insert.getIndex())] = insert.getScalar();
+        insert.getResult().replaceAllUsesWith(tensor);
+      } else {
+        assert(isa<qtensor::DeallocOp>(user));
+        for (auto [index, slot] : slots) {
+          if (slot) {
+            SinkOp::create(builder, user->getLoc(), slot);
+          }
+        }
+        user->erase();
+        break;
+      }
+      user->erase();
+    }
+    alloc.erase();
+  }
+}
+
+static bool isFresh(Value value) {
+  return isa_and_nonnull<AllocOp, ResetOp>(value.getDefiningOp());
+}
+
+// Remove uses that would unnecessarily extend a fresh qubit's lifetime.
+// A controlled phase must fix |0> exactly, including its phase.
+static bool fixesFreshQubit(Operation& op) {
+  auto fixesZero = [](Operation& gate) {
+    return isa<ZOp, SOp, SdgOp, TOp, TdgOp, POp>(gate);
+  };
+  if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+    return llvm::any_of(ctrl.getControlsIn(), isFresh) ||
+           (ctrl.getNumTargets() == 1 && isFresh(ctrl.getTargetsIn().front()) &&
+            llvm::all_of(ctrl.getBody()->without_terminator(), fixesZero));
+  }
+  if (isa<XOp>(op)) {
+    auto h = op.getOperand(0).getDefiningOp<HOp>();
+    return h && isFresh(h.getOperand());
+  }
+  return fixesZero(op) && isFresh(op.getOperand(0));
+}
+
+namespace {
+struct ScheduledOp {
+  explicit ScheduledOp(Operation* operation) : op(operation) {}
+  Operation* op;
+  size_t pending = 0;
+  SmallVector<size_t, 2> users;
+  int64_t starts = 0;
+  int64_t ends = 0;
+};
+
+// Count live slots under each schedule. A qubit starts at its first gate
+// and is available for reuse immediately after its last gate.
+struct Width {
+  int64_t live = 0;
+  int64_t peak = 0;
+
+  void visit(const ScheduledOp& item) {
+    live += item.starts;
+    peak = std::max(peak, live);
+    live -= item.ends;
+  }
+};
+
+} // namespace
+
+static SmallVector<Operation*> schedule(Block& block) {
+  SmallVector<ScheduledOp> operations;
+  DenseMap<Operation*, size_t> index;
+  Width original;
+  for (auto& op : block.without_terminator()) {
+    if (isa<AllocOp, SinkOp>(op)) {
+      continue;
+    }
+    index.try_emplace(&op, operations.size());
+    auto& item = operations.emplace_back(&op);
+    item.starts = llvm::count_if(item.op->getOperands(), [](Value v) {
+      return v.getDefiningOp<AllocOp>() != nullptr;
+    });
+    item.ends = llvm::count_if(item.op->getResults(), [](Value v) {
+      return isa<QubitType>(v.getType()) && isa<SinkOp>(*v.user_begin());
+    });
+    original.visit(item);
+  }
+
+  // Include classical SSA dependencies captured by modifier bodies.
+  walkOperationDependencies(block, [&](Operation* from, Operation* to) {
+    auto pred = index.find(from);
+    auto succ = index.find(to);
+    if (pred != index.end() && succ != index.end()) {
+      operations[pred->second].users.push_back(succ->second);
+      ++operations[succ->second].pending;
+    }
+  });
+
+  // Prefer ending lifetimes, then avoid opening new ones. Break ties in
+  // source order so the result is independent of pointer allocation.
+  auto priority = [&](size_t i) {
+    const auto& item = operations[i];
+    return std::tuple{item.starts - item.ends, item.starts, i};
+  };
+  auto later = [&](size_t a, size_t b) { return priority(a) > priority(b); };
+  std::priority_queue<size_t, SmallVector<size_t>, decltype(later)> ready(
+      later);
+  for (auto [i, item] : llvm::enumerate(operations)) {
+    if (item.pending == 0) {
+      ready.push(i);
+    }
+  }
+  Width scheduled;
+  SmallVector<Operation*> order;
+  order.reserve(operations.size());
+  while (!ready.empty()) {
+    auto& item = operations[ready.top()];
+    ready.pop();
+    order.push_back(item.op);
+    scheduled.visit(item);
+    for (auto user : item.users) {
+      if (--operations[user].pending == 0) {
+        ready.push(user);
+      }
+    }
+  }
+  assert(order.size() == operations.size());
+  if (scheduled.peak >= original.peak) {
+    for (auto [i, item] : llvm::enumerate(operations)) {
+      order[i] = item.op;
+    }
+  }
+
+  return order;
+}
+
+static void scheduleReuse(Block& block) {
+  scalarizeRegisters(block);
+  for (auto& op : llvm::make_early_inc_range(block.without_terminator())) {
+    if (auto sink = dyn_cast<SinkOp>(op)) {
+      if (auto alloc = sink.getQubit().getDefiningOp<AllocOp>()) {
+        sink.erase();
+        alloc.erase();
+      }
+    } else if (fixesFreshQubit(op)) {
+      op.replaceAllUsesWith(op.getOperands().take_front(op.getNumResults()));
+      op.erase();
+    }
+  }
+
+  SmallVector<SinkOp> free;
+  auto* ret = block.getTerminator();
+  OpBuilder builder(ret);
+  for (auto* op : schedule(block)) {
+    for (Value input : op->getOperands()) {
+      auto alloc = input.getDefiningOp<AllocOp>();
+      if (!alloc) {
+        continue;
+      }
+      if (free.empty()) {
+        alloc->moveBefore(ret);
+      } else {
+        auto sink = free.pop_back_val();
+        auto reset = ResetOp::create(builder, alloc.getLoc(), input.getType(),
+                                     sink.getQubit());
+        input.replaceAllUsesWith(reset.getResult());
+        sink.erase();
+        alloc.erase();
+      }
+    }
+    op->moveBefore(ret);
+    for (auto output : op->getResults()) {
+      if (isa<QubitType>(output.getType())) {
+        if (auto sink = dyn_cast<SinkOp>(*output.user_begin())) {
+          free.push_back(sink);
+        }
+      }
+    }
+  }
+  for (auto sink : free) {
+    sink->moveBefore(ret);
+  }
+}
+
+namespace {
 struct ReuseQubits final : impl::ReuseQubitsBase<ReuseQubits> {
   using ReuseQubitsBase::ReuseQubitsBase;
 
@@ -277,6 +524,10 @@ protected:
     auto result = op.walk<WalkOrder::PreOrder>([&](func::FuncOp function) {
       if ((onlyPrivate && !function.isPrivate()) ||
           mqt::isUnitaryFunction(function) || function.isExternal()) {
+        return WalkResult::skip();
+      }
+      if (canSchedule(function)) {
+        scheduleReuse(function.front());
         return WalkResult::skip();
       }
       // Rewrite nested functions separately, without folding their helpers

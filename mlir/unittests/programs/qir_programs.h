@@ -596,10 +596,10 @@ template <bool IntoRegister = false> Value ctrlTwo(QIRProgramBuilder& b);
 /// measurement in between.
 Value hGatesAndResetsOnOneQubit(QIRProgramBuilder& b);
 
-/// Creates a circuit with a reused implementation of a single CX gate.
-Value reusedCX(QIRProgramBuilder& b);
+/// Reproduce the two Bell measurements by reusing one qubit.
+Value reusedBellPair(QIRProgramBuilder& b);
 
-/// Creates a circuit with a single controlled X gate on two individual qubits.
-Value singleControlledXOnIndividualQubits(QIRProgramBuilder& b);
+/// Prepare a Bell pair and measure both qubits.
+Value measuredBellPair(QIRProgramBuilder& b);
 
 } // namespace mlir::qir

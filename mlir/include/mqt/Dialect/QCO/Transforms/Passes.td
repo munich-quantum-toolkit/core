@@ -711,20 +711,20 @@ def ReplaceClassicalControls
 
 def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary =
-      "This pass attempts to utilize qubit reuse to reduce the number of "
-      "resources required for a quantum program. "
-      "It does so by looking for qubits that do not interact with each other "
-      "directly or indirectly and attempting to reset and reuse one of them "
-      "for the other. "
-      "By combining this pass with the `measurement-lifting` and "
-      "`replace-classical-controls` passes, it is possible to reduce the "
-      "number of qubits required for a quantum program significantly.";
+  let summary = "Reset and reuse qubits with disjoint lifetimes";
   let description = [{
-    This pass searches for qubits that do not interact with each other directly or indirectly and attempts to reset
-    and reuse one of them for the other. Improved results can be achieved by combining this pass with the
-    `measurement-lifting` and `replace-classical-controls` passes, which can reduce the number of qubits required for a quantum program significantly.
-    Only single-qubit allocations are considered for reuse, no `qtensor` allocations.
+    A qubit can serve another purpose after its last use. The pass resets
+    it to `|0⟩` and uses it in place of a fresh allocation.
+
+    In straight-line circuits with local qubits and constant register
+    indices, the pass follows individual slots. It schedules independent
+    operations to finish lifetimes early and keeps the original order when
+    reordering would not reduce peak width. It preserves dependencies on
+    classical values, including those used inside controlled gates.
+
+    For other functions the pass considers scalar allocations and follows
+    their uses to find safe reuse points. Gate-set targets retain their
+    program qubits.
 
     Before rewriting non-unitary functions, the pass summarizes the memory effects
     of unitary helpers and their transitive callees. Proven effect-free calls
@@ -732,7 +732,6 @@ def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
     Unitary helpers are not rewritten, and summaries are discarded after each
     pass invocation.
 
-    Gate-set targets retain their program qubits.
     Use `only-private` to prepare scratch in helpers before hoisting it.
     Use the `mqt-qubit-reuse` pipeline to run the preparation passes followed by this pass.
   }];

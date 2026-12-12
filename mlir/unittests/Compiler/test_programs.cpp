@@ -1239,8 +1239,7 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
   EXPECT_EQ(countAllocations(*rawQCO), 1U);
   EXPECT_NE(rawQCO->str().find("qco.reset"), std::string::npos);
 
-  auto compositeQCO = buildQCO(
-      MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits));
+  auto compositeQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::measuredBellPair));
   ASSERT_TRUE(succeeded(compositeQCO));
   ASSERT_EQ(countAllocations(*compositeQCO), 2U);
   ASSERT_TRUE(mlir::succeeded(compositeQCO->runQubitReusePipeline()));

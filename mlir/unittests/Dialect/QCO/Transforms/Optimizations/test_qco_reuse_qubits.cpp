@@ -12,6 +12,9 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "Support/IRVerification.h"
 
@@ -95,6 +98,89 @@ protected:
 // ==========================================================================
 // Test qubit reuse only.
 // ==========================================================================
+
+TEST_F(QCOQubitReuseTest, tracksRepeatedRegisterAccesses) {
+  context.loadDialect<qtensor::QTensorDialect>();
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %n = arith.constant 2 : index
+      %i = arith.constant 0 : index
+      %j = arith.constant 1 : index
+      %r = qtensor.alloc(%n) : tensor<2x!q>
+      %r0, %a = qtensor.extract %r[%i] : tensor<2x!q>
+      %x = qco.x %a : !q
+      %r1 = qtensor.insert %x into %r0[%i] : tensor<2x!q>
+      %r2, %b = qtensor.extract %r1[%j] : tensor<2x!q>
+      %h = qco.h %b : !q
+      %r3, %c = qtensor.extract %r2[%i] : tensor<2x!q>
+      %out, %first = qco.measure %c : !q
+      qco.sink %out : !q
+      %back = qco.h %h : !q
+      %end, %second = qco.measure %back : !q
+      %r4 = qtensor.insert %end into %r3[%j] : tensor<2x!q>
+      qtensor.dealloc %r4 : tensor<2x!q>
+      return %first, %second : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 1U);
+  EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), 1U);
+  auto samples = sample(main, 16, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["01"], 16U);
+}
+
+TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %a = qco.alloc : !q
+      %b = qco.alloc : !q
+      %c = qco.alloc : !q
+      %h = qco.h %a : !q
+      %angle = arith.constant 6.283185307179586 : f64
+      %u, %v = qco.ctrl(%h) targets(%t = %b) {
+        %r = qco.rz(%angle) %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      %p, %s = qco.ctrl(%u) targets(%t = %v) {
+        %r = qco.x %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      qco.sink %s : !q
+      %q, %w = qco.ctrl(%p) targets(%t = %c) {
+        %r = qco.x %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      %end, %first = qco.measure %q : !q
+      qco.sink %end : !q
+      %out, %second = qco.measure %w : !q
+      qco.sink %out : !q
+      return %first, %second : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 2U);
+  EXPECT_EQ(llvm::range_size(main.getOps<CtrlOp>()), 3U);
+  auto samples = sample(main, 64, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_GT((*samples)["11"], 0U);
+  EXPECT_GT((*samples)["00"], 0U);
+  EXPECT_EQ((*samples)["11"] + (*samples)["00"], 64U);
+}
 
 // A simple case where qubit reuse can be applied directly to go from 2
 // to 1 qubit.
