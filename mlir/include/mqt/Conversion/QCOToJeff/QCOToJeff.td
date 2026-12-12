@@ -31,8 +31,10 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     residual runtime safety assertions are rejected. Array lengths must fit
     signed i32. Output snapshots must preserve their rank and element width.
     Only rank-one arrays of 8-, 16-, 32-, or 64-bit integers and 64-bit
-    floats round-trip as OpenQASM array results. Mutable array arguments in
-    helpers remain unsupported.
+    floats round-trip as OpenQASM array results. Helpers that borrow ranked
+    arrays are inlined before view normalization to preserve aliases and
+    writes. Borrowed helper signatures that remain after inlining are rejected
+    because jeff has no reference-array ABI.
 
     Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
     decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.
