@@ -193,10 +193,15 @@ TEST_F(QCOContextSensitiveSpecializationTest,
       %idle = qco.barrier %right : !q
       %angle = arith.constant 1.0 : f64
       %phase = qco.rz(%angle) %idle : !q
-      %a = qco.z %phase : !q
+      %a0 = qco.z %phase : !q
       %b0 = qco.y %left : !q
       %b = qco.z %b0 : !q
-      %c = qco.x %plus : !q
+      %c0 = qco.x %plus : !q
+      %a, %c1 = qco.ctrl(%a0) targets(%t = %c0) {
+        %z = qco.z %t : !q
+        qco.yield %z : !q
+      } : ({!q}, {!q})
+      %c = qco.x %c1 : !q
       %d0 = qco.x %minus : !q
       %d1 = qco.z %d0 : !q
       %d = qco.x %d1 : !q

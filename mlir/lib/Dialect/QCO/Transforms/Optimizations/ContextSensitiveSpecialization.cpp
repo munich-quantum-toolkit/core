@@ -18,6 +18,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
@@ -33,7 +34,6 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
@@ -268,18 +268,12 @@ private:
   DenseMap<Value, Value> slotSources_;
 };
 
-struct Edit {
-  Operation* gate;
-  State input;
-  std::optional<uint32_t> enabledControl;
-};
-
 struct Argument {
   explicit Argument(BlockArgument arg)
       : index(arg.getArgNumber()), wire_(arg) {}
 
   uint32_t index;
-  SmallVector<Edit, 1> edits;
+  [[nodiscard]] bool useful() const { return wanted_ != QubitStateMap{}; }
 
   // Pause at the first possible edit until a direct caller needs the full plan.
   void analyze(DenseMap<Operation*, bool>& speculatable,
@@ -289,27 +283,27 @@ struct Argument {
       auto& use = *wire_.use_begin();
       auto* op = use.getOwner();
       if (const auto* gate = getQubitStateTransition(op)) {
-        record(op, gate->identity);
+        record(gate->identity);
         origins_ = compose(gate->inputs, origins_);
         wire_ = op->getResult(0);
       } else if (auto ctrl = dyn_cast<CtrlOp>(op);
                  ctrl && use.getOperandNumber() < ctrl.getNumControls()) {
         auto control = use.getOperandNumber();
-        record(op, One, control);
+        record(One);
         if (origins_[static_cast<size_t>(Zero)] != Unknown) {
           auto [it, inserted] = speculatable.try_emplace(op);
           if (inserted) {
             it->second = isSpeculatable(ctrl);
           }
           if (it->second) {
-            record(op, Zero);
+            record(Zero);
           }
         }
         std::fill(origins_.begin() + static_cast<size_t>(Plus), origins_.end(),
                   Unknown);
         wire_ = ctrl.getControlsOut()[control];
       } else if (isa<ResetOp>(op)) {
-        record(op, Zero);
+        record(Zero);
         std::fill(origins_.begin() + static_cast<size_t>(One), origins_.end(),
                   Unknown);
         wire_ = op->getResult(0);
@@ -319,7 +313,7 @@ struct Argument {
       } else {
         wire_ = {};
       }
-      if (firstOnly && !edits.empty()) {
+      if (firstOnly && useful()) {
         if ((*wire_.user_begin())->hasTrait<OpTrait::IsTerminator>()) {
           wire_ = {};
         }
@@ -351,13 +345,9 @@ private:
   // For each state at wire_, the argument state that would produce it.
   QubitStateMap origins_ = ALL_STATES;
 
-  void record(Operation* op, State state,
-              std::optional<uint32_t> enabled = {}) {
+  void record(State state) {
     auto input = origins_[static_cast<size_t>(state)];
-    if (input != State::Unknown) {
-      edits.push_back({op, input, enabled});
-      wanted_[static_cast<size_t>(input)] = input;
-    }
+    wanted_[static_cast<size_t>(input)] = input;
   }
 };
 
@@ -370,8 +360,8 @@ struct Callee {
       if (isa<QubitType>(arg.getType())) {
         Argument plan(arg);
         plan.analyze(speculatable, true);
-        if (!plan.edits.empty()) {
-          arguments.push_back(std::move(plan));
+        if (plan.useful()) {
+          arguments.push_back(plan);
         }
       } else if (arg.getType().isF64() && !arg.use_empty()) {
         angleArguments.push_back(arg.getArgNumber());
@@ -451,6 +441,61 @@ static void removeEnabledControls(CtrlOp ctrl, llvm::SmallBitVector enabled,
   rewriter.replaceOp(ctrl, outputs);
 }
 
+static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
+                          IRRewriter& rewriter) {
+  for (auto& op : llvm::make_early_inc_range(block)) {
+    if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+      llvm::SmallBitVector enabled(ctrl.getNumControls());
+      bool disabled = false;
+      for (auto [index, control] : llvm::enumerate(ctrl.getControlsIn())) {
+        auto state = known.lookup(control);
+        if (state == State::Zero) {
+          disabled = true;
+        } else if (state == State::One) {
+          enabled.set(index);
+        }
+      }
+      if (disabled && isSpeculatable(ctrl)) {
+        rewriter.replaceOp(ctrl, ctrl.getOperands());
+      } else if (enabled.any()) {
+        removeEnabledControls(ctrl, std::move(enabled), rewriter);
+      }
+      continue;
+    }
+    if (isa<SWAPOp, BarrierOp>(op)) {
+      for (auto [i, input] : llvm::enumerate(op.getOperands())) {
+        auto state = known.lookup(input);
+        if (state != State::Unknown) {
+          known.try_emplace(op.getResult(isa<SWAPOp>(op) ? 1U - i : i), state);
+        }
+      }
+      continue;
+    }
+    if (op.getNumOperands() == 0) {
+      continue;
+    }
+    auto input = op.getOperand(0);
+    auto state = known.lookup(input);
+    if (state == State::Unknown) {
+      continue;
+    }
+    if (const auto* gate = getQubitStateTransition(&op)) {
+      if (state == gate->identity) {
+        rewriter.replaceOp(&op, input);
+        continue;
+      }
+      for (auto [before, after] : llvm::zip_equal(gate->inputs, ALL_STATES)) {
+        if (before == state) {
+          known.try_emplace(op.getResult(0), after);
+          break;
+        }
+      }
+    } else if (isa<ResetOp>(op) && state == State::Zero) {
+      rewriter.replaceOp(&op, input);
+    }
+  }
+}
+
 static void specialize(func::FuncOp callee, func::FuncOp copy,
                        ArrayRef<Argument> arguments, const Context& context) {
   IRMapping mapping;
@@ -463,39 +508,19 @@ static void specialize(func::FuncOp callee, func::FuncOp copy,
     arg.replaceAllUsesWith(
         arith::ConstantOp::create(rewriter, arg.getLoc(), angle));
   }
-  // Multiple arguments can simplify one control. A disabled control wins.
-  llvm::MapVector<Operation*, llvm::SmallBitVector> pending;
+  // Follow the actual wires in the copy. Removing a disabled control also
+  // exposes its unchanged targets to later gates in the same traversal.
+  DenseMap<Value, State> known;
   for (auto [arg, state] : llvm::zip_equal(arguments, inputs)) {
-    if (state == State::Unknown) {
-      continue;
-    }
-    for (auto [original, input, enabled] : arg.edits) {
-      if (input != state) {
-        continue;
-      }
-      auto* gate = mapping.lookup(original);
-      auto ctrl = dyn_cast<CtrlOp>(gate);
-      if (!ctrl) {
-        rewriter.replaceOp(gate, gate->getOperand(0));
-        continue;
-      }
-      auto& controls =
-          pending.try_emplace(gate, enabled ? ctrl.getNumControls() : 0)
-              .first->second;
-      if (!enabled) {
-        controls.clear();
-      } else if (!controls.empty()) {
-        controls.set(*enabled);
-      }
+    if (state != State::Unknown) {
+      known.try_emplace(copy.getArgument(arg.index), state);
     }
   }
-  for (auto& [gate, controls] : pending) {
-    auto ctrl = cast<CtrlOp>(gate);
-    if (controls.empty()) {
-      rewriter.replaceOp(ctrl, ctrl.getOperands());
-    } else {
-      removeEnabledControls(ctrl, std::move(controls), rewriter);
-    }
+  if (known.empty()) {
+    return;
+  }
+  for (auto& block : copy.getBody()) {
+    simplifyBlock(block, known, rewriter);
   }
 }
 
