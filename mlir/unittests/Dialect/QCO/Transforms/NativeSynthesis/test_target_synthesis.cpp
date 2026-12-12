@@ -2305,6 +2305,47 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, synthesized);
 }
 
+TEST_F(TargetSynthesisTest, LowersSwapAndCxToCzAndSxWithExactPhase) {
+  for (const bool bidirectional : {false, true}) {
+    SCOPED_TRACE(bidirectional);
+    std::vector placements{valid(SiteTuple::create({1, 0}))};
+    if (bidirectional) {
+      placements.push_back(valid(SiteTuple::create({0, 1})));
+    }
+    const auto target = valid(
+        Target::create(2, Connectivity::allToAll(),
+                       NativeOperations::fromOperations({
+                           valid(OperationCapability::create("rz", 1, 1)),
+                           valid(OperationCapability::create("sx", 1, 0)),
+                           valid(OperationCapability::create(
+                               "cz", 2, 0, std::move(placements))),
+                           valid(OperationCapability::create("gphase", 0, 1)),
+                       })));
+    for (const bool swap : {false, true}) {
+      SCOPED_TRACE(swap ? "SWAP" : "CX");
+      auto expected = build([&](QCOProgramBuilder& builder) {
+        auto a = builder.staticQubit(0);
+        auto b = builder.staticQubit(1);
+        if (swap) {
+          builder.swap(a, b);
+        } else {
+          static_cast<void>(builder.cx(a, b));
+        }
+        return llvm::SmallVector<Value>{};
+      });
+      const OwningOpRef<ModuleOp> actual = expected->clone();
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, target, mlir::qco::createTargetNativeSynthesis())));
+      ASSERT_TRUE(mlir::succeeded(
+          runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+      expectEquivalent(expected, actual);
+      EXPECT_EQ(countOps<CtrlOp>(*actual), swap ? 3U : 1U);
+      EXPECT_LE(countOps<mlir::qco::SXOp>(*actual), swap ? 6U : 2U);
+      EXPECT_LE(countOps<RZOp>(*actual), swap ? 0U : 3U);
+    }
+  }
+}
+
 TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
   const auto target = makeUCxLineTarget();
   for (const auto& [first, second, bidirectional] : {

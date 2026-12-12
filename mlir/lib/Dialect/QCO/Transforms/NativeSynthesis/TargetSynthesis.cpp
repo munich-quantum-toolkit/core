@@ -1195,6 +1195,61 @@ static bool canLowerSwapToCX(const CompilerTarget& target,
          target.supports(cx, std::array{(*sites)[1], (*sites)[0]});
 }
 
+/// Emit a SWAP or CX directly when CZ is the only synthesis entangler.
+static bool lowerSwapOrCXToCZ(IRRewriter& rewriter, UnitaryOpInterface op,
+                              const CompilerTarget& target,
+                              const CompilerTarget::SynthesisBasis& basis,
+                              NativeCostAnalysis::Sites sites,
+                              decomposition::SynthesisPhases& phases) {
+  const bool swap = isa<SWAPOp>(op.getOperation());
+  if (basis.singleQubit != CompilerTarget::SingleQubitBasis::ZSXX ||
+      basis.quarterTurnGates || basis.phaseRotation ||
+      basis.entangler->gate != CompilerTarget::GateKind::CZ ||
+      target.synthesisEntanglers().size() != 1 ||
+      (!swap &&
+       !isa_and_present<XOp>(singleControlledGate(op.getOperation()))) ||
+      !NativeCostAnalysis::entanglerOrientation(target, *basis.entangler,
+                                                sites)) {
+    return false;
+  }
+  auto loc = op.getLoc();
+  auto a = op.getInputQubit(0);
+  auto b = op.getInputQubit(1);
+  const auto sx = [&](Value wire) {
+    return SXOp::create(rewriter, loc, wire).getQubitOut();
+  };
+  const auto cz = [&] {
+    auto gate = CtrlOp::create(rewriter, loc, a, b, [&](Value wire) {
+      return ZOp::create(rewriter, loc, wire).getOutputQubit(0);
+    });
+    a = gate.getOutputControl(0);
+    b = gate.getOutputTarget(0);
+  };
+  constexpr double halfPi = std::numbers::pi / 2.;
+  if (swap) {
+    // (CZ (SX ⊗ SX))³ = i SWAP.
+    for (unsigned layer = 0; layer < 3; ++layer) {
+      a = sx(a);
+      b = sx(b);
+      cz();
+    }
+  } else {
+    // Keep the two Hadamards intact for fusion with neighboring pulses.
+    // RZ(π/2) SX RZ(π/2) = exp(-iπ/4) H. Frame propagation combines
+    // the two inner RZ gates across CZ after local fusion.
+    const auto rotate = [&](Value wire) {
+      return RZOp::create(rewriter, loc, wire, halfPi).getQubitOut();
+    };
+    b = rotate(sx(rotate(b)));
+    cz();
+    b = rotate(sx(rotate(b)));
+  }
+  decomposition::emitGPhaseIfNeeded(rewriter, loc, swap ? -halfPi : halfPi,
+                                    &phases);
+  rewriter.replaceOp(op.getOperation(), ValueRange{a, b});
+  return true;
+}
+
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
@@ -1284,6 +1339,9 @@ static LogicalResult synthesizeTargetOperation(
   }
 
   needsOrientation = true;
+  if (lowerSwapOrCXToCZ(rewriter, op, target, *basis, sites, phases)) {
+    return success();
+  }
   if (const auto sequence = decomposition::getPauliRotations(operation)) {
     const auto counts = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
@@ -1776,7 +1834,8 @@ protected:
       signalPassFailure();
       return;
     }
-    if (needsOrientation &&
+    // Uniform capabilities cover both directions of every legal coupling.
+    if (needsOrientation && !target.hasUniformOperationSupport() &&
         llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;
