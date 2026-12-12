@@ -180,6 +180,7 @@ private:
     bool changed = false;
     SmallVector<size_t, 3> ports;
     SmallVector<Operation*> matches;
+    size_t remaining = 0;
     while (next < end || !pending.empty()) {
       const auto index = pending.empty() ? next++ : pending.pop_back_val();
       auto* inner = boundaryOp(wires[index], &entry, atReturn);
@@ -199,13 +200,17 @@ private:
           return false;
         }
         matches.reserve(calls.size());
+        // Only the first traversal may spend the input growth allowance.
+        if (allowGateGrowth && !atReturn && !only) {
+          remaining = calls.size();
+        }
       }
       auto angle = gate.getNumParams() != 0 ? gate.getParameter(0) : Value{};
-      // Moving a leading fixed single-qubit gate to the unmatched calls costs
+      // Moving a fixed single-qubit gate to the unmatched calls costs
       // one gate per miss and removes one per match plus the gate in the
       // helper.
       const size_t maxMisses =
-          !atReturn && ports.size() == 1 && !angle ? (calls.size() + 1) / 2 : 0;
+          ports.size() == 1 && !angle ? (calls.size() + 1 + remaining) / 2 : 0;
       size_t misses = 0;
       matches.clear();
       for (auto call : calls) {
@@ -219,9 +224,20 @@ private:
       if (matches.size() != calls.size() || misses == calls.size()) {
         continue;
       }
+      if (misses > calls.size() - misses + 1) {
+        remaining -= misses - (calls.size() - misses + 1);
+      }
       for (auto [call, outer] : llvm::zip_equal(calls, matches)) {
         if (outer != nullptr) {
           eraseGate(outer);
+        } else if (atReturn) {
+          auto result = call->getResult(ports.front());
+          IRMapping mapping;
+          mapping.map(inner->getOperand(0), result);
+          OpBuilder builder(call);
+          builder.setInsertionPointAfter(call);
+          auto* gateCopy = builder.clone(*inner, mapping);
+          result.replaceAllUsesExcept(gateCopy->getResult(0), gateCopy);
         } else {
           auto& operand = call->getOpOperand(ports.front());
           if (auto arg = dyn_cast<BlockArgument>(operand.get())) {

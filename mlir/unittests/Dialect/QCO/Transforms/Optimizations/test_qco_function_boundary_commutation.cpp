@@ -173,7 +173,8 @@ TEST_F(QCOFunctionBoundaryCommutationTest, MovesGatesToUnmatchedCallers) {
     !q = !qco.qubit
     func.func private @gate(%a: !q, %b: !q) -> (!q, !q) attributes {mqt.unitary} {
       %x = qco.x %a : !q
-      %s = qco.s %b : !q
+      %h = qco.h %b : !q
+      %s = qco.s %h : !q
       return %x, %s : !q, !q
     }
     func.func @caller(%a: !q, %b: !q) -> (!q, !q) {
@@ -189,15 +190,18 @@ TEST_F(QCOFunctionBoundaryCommutationTest, MovesGatesToUnmatchedCallers) {
       succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation())));
   EXPECT_EQ(llvm::range_size(input->getOps<func::FuncOp>()), 2U);
   auto gate = input->lookupSymbol<func::FuncOp>("gate");
-  EXPECT_EQ(cast<func::ReturnOp>(gate.front().getTerminator()).getOperands(),
-            gate.getArguments());
+  EXPECT_TRUE(gate.getOps<SOp>().empty());
+  EXPECT_TRUE(gate.getOps<XOp>().empty());
   auto caller = input->lookupSymbol<func::FuncOp>("caller");
   auto first = *caller.getOps<func::CallOp>().begin();
   auto second = *caller.getOps<CallOp>().begin();
   EXPECT_EQ(first.getOperand(0), caller.getArgument(0));
-  auto s = first.getOperand(1).getDefiningOp<SOp>();
+  EXPECT_EQ(first.getOperand(1), caller.getArgument(1));
+  auto s = cast<func::ReturnOp>(caller.front().getTerminator())
+               .getOperand(1)
+               .getDefiningOp<SOp>();
   ASSERT_TRUE(s);
-  EXPECT_EQ(s.getOperand(), caller.getArgument(1));
+  EXPECT_EQ(s.getOperand(), second.getResult(1));
   auto x = second.getOperand(0).getDefiningOp<XOp>();
   ASSERT_TRUE(x);
   EXPECT_EQ(x.getOperand(), first.getResult(0));
@@ -229,7 +233,7 @@ TEST_F(QCOFunctionBoundaryCommutationTest, CancelsMovedGateAtEnclosingCall) {
   input->walk([](XOp) { ADD_FAILURE() << "both pairs should cancel"; });
 }
 
-TEST_F(QCOFunctionBoundaryCommutationTest, LeavesRareMatchesInPlace) {
+TEST_F(QCOFunctionBoundaryCommutationTest, BoundsGrowthForRareMatches) {
   auto input = parseModule(R"mlir(
     !q = !qco.qubit
     func.func private @gate(%q: !q) -> !q {
@@ -251,6 +255,13 @@ TEST_F(QCOFunctionBoundaryCommutationTest, LeavesRareMatchesInPlace) {
   for (auto function : input->getOps<func::FuncOp>()) {
     EXPECT_TRUE(llvm::hasSingleElement(function.getOps<XOp>()));
   }
+  ASSERT_TRUE(
+      succeeded(runStage(*input, createQuantumFunctionBoundaryCommutation(
+                                     {.allowGateGrowth = true}))));
+  auto gate = input->lookupSymbol<func::FuncOp>("gate");
+  auto caller = input->lookupSymbol<func::FuncOp>("caller");
+  EXPECT_TRUE(gate.getOps<XOp>().empty());
+  EXPECT_EQ(llvm::range_size(caller.getOps<XOp>()), 3U);
 }
 
 TEST_F(QCOFunctionBoundaryCommutationTest, CancelsInsideInverseRegion) {

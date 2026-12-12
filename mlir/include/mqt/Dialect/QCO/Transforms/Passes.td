@@ -928,10 +928,12 @@ def QuantumFunctionBoundaryCommutation
     pass can remove Sdg from the helper and S from each caller. The same
     rule applies to gates on returned qubits.
 
-    If only some callers match a leading fixed single-qubit gate, the pass
-    moves that gate to the calls that still need it when doing so does not
-    increase the total number of gates in the IR. All calls keep the same
-    helper and signature.
+    If only some callers match a fixed single-qubit gate, the pass moves
+    it to the calls that still need it. All calls keep the same helper and
+    signature. By default, the number of gates stored in the IR cannot
+    increase. Set `allow-gate-growth` to cancel more gates on the way into a
+    helper. This allows at most one extra stored gate per call site in total
+    across the helper's inputs.
 
     The pass matches standard fixed-gate inverses such as H/H, S/Sdg,
     T/Tdg, and SX/SXdg, as well as gates such as SWAP, ECR, and DCX. It also
@@ -940,6 +942,8 @@ def QuantumFunctionBoundaryCommutation
     meet the call boundary on all of its wires. Indirect symbol uses and
     self-recursion prevent cancellation.
   }];
+  let options = [Option<"allowGateGrowth", "allow-gate-growth", "bool", "false",
+                        "Allow bounded gate growth at helper inputs">];
 }
 
 //===----------------------------------------------------------------------===//
