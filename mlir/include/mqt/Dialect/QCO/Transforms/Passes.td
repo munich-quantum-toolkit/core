@@ -94,18 +94,22 @@ def MergeSingleQubitRotationGates
                            "::mlir::arith::ArithDialect",
                            "::mlir::math::MathDialect"];
   let summary =
-      "Merge adjacent single-qubit gates and rotations across CX gates";
+      "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
     Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. These runs take precedence over merging across CX gates.
-
-    On the same wire within a block, isolated RZ rotations can merge across
-    one or more CX gates if the wire is always the control. Isolated RX
-    rotations can merge if the wire is always the target. The last rotation
-    receives the sum of the angles, which can include runtime parameters.
-
-    Supported gate types: `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
+    at most one U gate. These runs take precedence over merging across
+    controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
+
+    Isolated rotations about the same axis can merge across one or more
+    controlled gates on the same wire within a block. Angles can include
+    runtime parameters. The Z-axis family includes `rz`, `p`, `z`, `s`, `sdg`,
+    `t`, and `tdg` in any combination.
+
+    On any control wire, the Z-axis family commutes with the entire
+    controlled operation. On a target wire, the body must apply a single
+    gate to that qubit. RX can cross `x`, `sx`, `sxdg`, or `rx`. RY can cross
+    `y` or `ry`. The Z-axis family can cross any gate in that family.
 
     Constant runs use the matrix composition and Euler synthesis shared with
     native-target synthesis. Identity runs need no gate.

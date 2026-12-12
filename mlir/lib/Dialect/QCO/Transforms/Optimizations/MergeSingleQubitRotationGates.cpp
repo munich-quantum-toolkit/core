@@ -11,6 +11,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -521,7 +522,7 @@ static bool isMergeable(Operation* op) {
 
 namespace {
 
-/// Merge adjacent gates first and combine isolated rotations across CX gates.
+/// Merge adjacent gates first and combine isolated commuting rotations.
 struct MergeSingleQubitRotationGatesPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
   explicit MergeSingleQubitRotationGatesPattern(
@@ -548,59 +549,134 @@ struct MergeSingleQubitRotationGatesPattern final
     return defOp == nullptr || !isMergeable(defOp);
   }
 
-  /// Find the next isolated rotation on the same side of one or more CX gates.
-  template <typename RotationOp>
-  static RotationOp acrossCX(RotationOp rotation, WireDirection direction) {
-    constexpr unsigned wire = std::is_same_v<RotationOp, RZOp> ? 0 : 1;
-    WireIterator it(rotation.getQubitOut());
+  /// Named phase gates have the same axis as P and RZ.
+  static std::optional<RotationAxis> fusionAxis(Operation* op) {
+    if (isa<ZOp, SOp, SdgOp, TOp, TdgOp>(op)) {
+      return RotationAxis::Z;
+    }
+    return getRotationAxis(op);
+  }
+
+  /// Diagonal gates commute with either control projector, regardless of
+  /// the body. On a target, require a single gate about the same axis.
+  static bool canCross(CtrlOp ctrl, Value wire, RotationAxis axis) {
+    if (cast<OpResult>(wire).getResultNumber() < ctrl.getNumControls()) {
+      return axis == RotationAxis::Z;
+    }
+    if (ctrl.getNumTargets() != 1) {
+      return false;
+    }
+    auto body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
+    if (!body) {
+      return false;
+    }
+    if (isa<XOp, SXOp, SXdgOp>(body)) {
+      return axis == RotationAxis::X;
+    }
+    if (isa<YOp>(body)) {
+      return axis == RotationAxis::Y;
+    }
+    return fusionAxis(body) == axis;
+  }
+
+  /// Find the next isolated rotation without preempting adjacent fusion.
+  static UnitaryOpInterface acrossControls(UnitaryOpInterface rotation,
+                                           RotationAxis axis,
+                                           WireDirection direction) {
+    WireIterator it(rotation.getOutputQubit(0));
     while (true) {
       auto* op = direction == WireDirection::Forward ? *++it : *--it;
-      if (!op || op->getBlock() != rotation->getBlock()) {
+      if (op == nullptr || op->getBlock() != rotation->getBlock()) {
         return {};
       }
-      if (auto other = dyn_cast<RotationOp>(op);
-          other && isChainStart(other) &&
-          !isMergeable(*other.getQubitOut().user_begin())) {
-        return other;
+      if (auto ctrl = dyn_cast<CtrlOp>(op);
+          ctrl && canCross(ctrl, it.qubit(), axis)) {
+        continue;
       }
-      auto cx = dyn_cast<CtrlOp>(op);
-      if (!cx || cx.getNumControls() != 1 || cx.getNumTargets() != 1 ||
-          cx.getOutputQubit(wire) != it.qubit() ||
-          !isa_and_present<XOp>(
-              mqt::getSoleBodyUnitary<UnitaryOpInterface>(*cx.getBody())
-                  .getOperation())) {
-        return {};
+      if (fusionAxis(op) == axis) {
+        auto other = cast<UnitaryOpInterface>(op);
+        if (isChainStart(other) &&
+            !isMergeable(*other.getOutputQubit(0).user_begin())) {
+          return other;
+        }
       }
+      return {};
     }
   }
 
+  static Value rotationAngle(UnitaryOpInterface op, PatternRewriter& rewriter) {
+    if (!op.getParameters().empty()) {
+      return op.getParameter(0);
+    }
+    const auto angle =
+        TypeSwitch<Operation*, double>(op)
+            .Case([](SOp) { return std::numbers::pi / 2.; })
+            .Case([](SdgOp) { return -std::numbers::pi / 2.; })
+            .Case([](TOp) { return std::numbers::pi / 4.; })
+            .Case([](TdgOp) { return -std::numbers::pi / 4.; })
+            .Default([]([[maybe_unused]] Operation* gate) {
+              assert(isa<ZOp>(gate) && "expected a named phase gate");
+              return std::numbers::pi;
+            });
+    return mqt::constantFromScalar(rewriter, op->getLoc(), angle);
+  }
+
   /// Collect a whole run before summing so opposite runtime terms can cancel.
-  template <typename RotationOp>
-  static LogicalResult mergeAcrossCX(RotationOp first,
-                                     PatternRewriter& rewriter) {
-    if (acrossCX(first, WireDirection::Backward)) {
+  static LogicalResult mergeAcrossControls(UnitaryOpInterface first,
+                                           PatternRewriter& rewriter) {
+    const auto axis = fusionAxis(first);
+    if (!axis || acrossControls(first, *axis, WireDirection::Backward)) {
       return failure();
     }
-    SmallVector<Value> angles;
-    auto last = first;
-    while (auto next = acrossCX(last, WireDirection::Forward)) {
-      angles.push_back(last.getTheta());
-      rewriter.replaceOp(last, last.getQubitIn());
-      last = next;
+    SmallVector<UnitaryOpInterface> run{first};
+    while (auto next =
+               acrossControls(run.back(), *axis, WireDirection::Forward)) {
+      run.push_back(next);
     }
-    if (angles.empty()) {
+    if (run.size() == 1) {
       return failure();
     }
+
     // Only the last rotation is guaranteed to see every angle definition.
-    angles.push_back(last.getTheta());
+    auto last = run.back();
     rewriter.setInsertionPoint(last);
-    auto sum =
-        decomposition::sumRotationAngles(rewriter, last.getLoc(), angles);
-    if (mqt::valueToConstantDouble(sum) == 0.) {
-      rewriter.replaceOp(last, last.getQubitIn());
+    const auto loc = last->getLoc();
+    SmallVector<Value> angles;
+    SmallVector<Value> phases;
+    for (auto gate : run) {
+      angles.push_back(rotationAngle(gate, rewriter));
+      if (*axis == RotationAxis::Z && !isa<RZOp>(gate)) {
+        phases.push_back(angles.back());
+      }
+    }
+    auto sum = decomposition::sumRotationAngles(rewriter, loc, angles);
+    // P(a) = exp(i a/2) RZ(a). Keep the phase even when the rotations cancel.
+    const bool phaseOnly = phases.size() == angles.size();
+    if (!phases.empty() && !phaseOnly) {
+      auto phase = decomposition::sumRotationAngles(rewriter, loc, phases);
+      decomposition::emitGPhaseIfNeeded(
+          rewriter, loc,
+          rewriter.createOrFold<arith::MulFOp>(
+              loc, phase, mqt::constantFromScalar(rewriter, loc, 0.5)));
+    }
+    for (auto gate : llvm::drop_end(run)) {
+      rewriter.replaceOp(gate, gate.getInputQubit(0));
+    }
+    auto input = last.getInputQubit(0);
+    // A full turn is the identity for P, but negates a Pauli rotation.
+    const auto angle = mqt::valueToConstantDouble(sum);
+    if (angle == 0. ||
+        (phaseOnly && angle &&
+         mqt::classifyPhaseGate(*angle) == mqt::PhaseGate::Identity)) {
+      rewriter.replaceOp(last, input);
+    } else if (phaseOnly) {
+      rewriter.replaceOpWithNewOp<POp>(last, input, sum);
+    } else if (*axis == RotationAxis::Z) {
+      rewriter.replaceOpWithNewOp<RZOp>(last, input, sum);
+    } else if (*axis == RotationAxis::Y) {
+      rewriter.replaceOpWithNewOp<RYOp>(last, input, sum);
     } else {
-      rewriter.modifyOpInPlace(last,
-                               [&] { last.getThetaMutable().assign(sum); });
+      rewriter.replaceOpWithNewOp<RXOp>(last, input, sum);
     }
     return success();
   }
@@ -973,10 +1049,7 @@ struct MergeSingleQubitRotationGatesPattern final
       return mergeDynamicChain(chain, rewriter, *fusionBasis);
     }
     if (chain.size() == 1) {
-      return TypeSwitch<Operation*, LogicalResult>(op)
-          .Case<RXOp, RZOp>(
-              [&](auto rotation) { return mergeAcrossCX(rotation, rewriter); })
-          .Default(failure());
+      return mergeAcrossControls(op, rewriter);
     }
 
     if (succeeded(tryMergeStaticChain(chain, rewriter))) {

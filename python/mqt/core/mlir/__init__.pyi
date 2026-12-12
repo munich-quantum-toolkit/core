@@ -1193,7 +1193,7 @@ class QCOProgram(Program):
         """
 
     def merge_single_qubit_rotation_gates(self) -> None:
-        """Merge adjacent single-qubit gates and compatible rotations across CX gates."""
+        """Merge adjacent single-qubit gates and commuting rotations across controlled gates."""
 
     def fuse_single_qubit_unitary_runs(self, *, basis: str = "zyz") -> None:
         """Fuse single-qubit unitary runs into the chosen decomposition basis."""

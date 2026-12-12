@@ -1312,6 +1312,75 @@ TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
   EXPECT_LE(program.numSingleQubitGates(), 4U);
 }
 
+TEST(MergeSingleQubitRotations, MergesPhasesOnAnyControl) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    rz(0.31) $0;
+    p(0.2) $1;
+    ccx $1, $0, $2;
+    cswap $0, $2, $3;
+    p(-0.22) $0;
+    rz(0.45) $1;
+    t $2;
+    cx $2, $3;
+    cz $2, $3;
+    s $2;
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  // The final control carries a composite X, Z body.
+  ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_LE(program.numSingleQubitGates(), 3U);
+  expectFullUnitaryEqual(reference.module(), program.module(), 4);
+}
+
+TEST(MergeSingleQubitRotations, KeepsPhaseWhenMixedRotationsCancel) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    input float a;
+    p(a) $0;
+    z $1;
+    ccx $0, $1, $2;
+    rz(-a) $0;
+    z $1;
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_EQ(program.numSingleQubitGates(), 0U);
+  for (auto* circuit : {&reference, &program}) {
+    ASSERT_TRUE(succeeded(circuit->bindParameters({{"a", 0.73}})));
+  }
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
+}
+
+TEST(MergeSingleQubitRotations, CrossesTargetsOnTheSameAxis) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    rx(0.2) $2;
+    ccx $0, $1, $2;
+    ctrl @ sx $1, $2;
+    crx(0.7) $0, $2;
+    rx(0.4) $2;
+    ry(0.3) $1;
+    cy $2, $1;
+    cry(0.5) $0, $1;
+    ry(0.6) $1;
+    rz(0.1) $0;
+    cz $2, $0;
+    cp(0.6) $1, $0;
+    crz(0.7) $2, $0;
+    ctrl @ t $1, $0;
+    rz(0.4) $0;
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_LE(program.numSingleQubitGates(), 3U);
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
+}
+
 TEST(MergeSingleQubitRotations, RespectsWiresBarriersAndControlBodies) {
   auto qc = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
@@ -1325,18 +1394,24 @@ TEST(MergeSingleQubitRotations, RespectsWiresBarriersAndControlBodies) {
     cx $0, $1;
     barrier $1;
     rx(0.5) $1;
-    rz(0.2) $0;
+    ry(0.2) $0;
     ccx $0, $1, $2;
-    rz(0.4) $0;
-    cx $0, $1;
-    cz $0, $1;
-    rz(0.8) $0;
+    ry(0.4) $0;
+    rx(0.2) $2;
+    cx $0, $2;
+    cz $0, $2;
+    rx(0.8) $2;
+    ry(0.1) $1;
+    crz(0.2) $0, $1;
+    ry(0.2) $1;
   )"));
   auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
   ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
   const auto singles = program.numSingleQubitGates();
   ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
   EXPECT_EQ(program.numSingleQubitGates(), singles);
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
 }
 
 TEST_F(CompilerPipelineTest, DecompositionEntryPointsPreserveFullUnitary) {
