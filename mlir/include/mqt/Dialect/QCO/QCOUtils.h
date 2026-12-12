@@ -22,7 +22,6 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -270,50 +269,6 @@ LogicalResult mergeOneTargetOneParameter(OpType op, PatternRewriter& rewriter) {
   // Replace the second operation with the result of the first operation
   rewriter.replaceOp(nextOp, op.getResult());
   return success();
-}
-
-/// Combine neighboring two-qubit rotations with compatible axes.
-///
-/// The optional predicate receives the second gate, the two angles and their
-/// sum. Opposite angles can always cancel.
-template <typename OpType>
-LogicalResult mergeTwoTargetOneParameter(
-    OpType op, PatternRewriter& rewriter, bool symmetric = false,
-    llvm::function_ref<bool(OpType, double, double, double)> accepts =
-        nullptr) {
-  auto next = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
-  if (!next || op->getBlock() != next->getBlock() ||
-      *op.getOutputQubit(1).user_begin() != next ||
-      (!symmetric && op.getOutputQubit(0) != next.getInputQubit(0))) {
-    return failure();
-  }
-  if constexpr (requires { op.getBeta(); }) {
-    if (!valuesMatchWithinTolerance(op.getBeta(), next.getBeta())) {
-      return failure();
-    }
-  }
-
-  const auto lhs = mqt::valueToDouble(op.getTheta());
-  const auto rhs = mqt::valueToDouble(next.getTheta());
-  const auto sum =
-      lhs && rhs ? mqt::addConstantAngles(*lhs, *rhs) : std::nullopt;
-  if (!sum ||
-      (accepts && std::abs(*sum) > mqt::PARAMETER_COMPARISON_TOLERANCE &&
-       !accepts(next, *lhs, *rhs, *sum))) {
-    return failure();
-  }
-
-  rewriter.setInsertionPoint(op);
-  auto angle = mqt::constantFromScalar(rewriter, op.getLoc(), *sum);
-  rewriter.modifyOpInPlace(op, [&] { op.getThetaMutable().assign(angle); });
-  rewriter.replaceOp(next, next.getInputQubits());
-  return success();
-}
-
-/// Reversing XXPlusYY targets negates beta. XXMinusYY is symmetric.
-template <typename OpType>
-LogicalResult mergeXXPlusMinusYY(OpType op, PatternRewriter& rewriter) {
-  return mergeTwoTargetOneParameter(op, rewriter, isa<XXMinusYYOp>(op));
 }
 
 /// Search for and remove gates when their outputs are no longer used

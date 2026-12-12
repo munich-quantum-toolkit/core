@@ -10,10 +10,13 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -27,10 +30,15 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
-#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace mlir::mqt {
@@ -79,47 +87,164 @@ protected:
   }
 };
 
-template <typename Gate>
-struct MergeNativeRotations final : OpRewritePattern<Gate> {
-  MergeNativeRotations(MLIRContext* context, const CompilerTarget& target)
-      : OpRewritePattern<Gate>(context), target_(target) {}
+using SiteMap = DenseMap<Value, CompilerTarget::SiteId>;
+
+template <typename Gate> struct MergeRotations final : OpRewritePattern<Gate> {
+  MergeRotations(MLIRContext* context, const CompilerTarget* target,
+                 const SiteMap* sites)
+      : OpRewritePattern<Gate>(context), target_(target), sites_(sites) {}
 
   LogicalResult matchAndRewrite(Gate op,
                                 PatternRewriter& rewriter) const override {
-    const auto accepts = [&](Gate next, double lhs, double rhs, double sum) {
-      SmallVector<std::optional<double>, 2> params{sum};
-      if constexpr (requires { op.getBeta(); }) {
-        params.push_back(valueToConstantDouble(op.getBeta()));
+    const auto theta = valueToDouble(op.getTheta());
+    if (!theta) {
+      return failure();
+    }
+    if (sites_ == nullptr &&
+        std::abs(*theta) <= PARAMETER_COMPARISON_TOLERANCE) {
+      rewriter.replaceOp(op, op.getInputQubits());
+      return success();
+    }
+
+    // Try every pair, but scan longer prefixes and suffixes only from the
+    // ends. This keeps a run of rejected sums linear.
+    auto last = successor(op);
+    auto sum = extend(op, *theta, last);
+    const bool backwards = !sum;
+    if (backwards && target_ != nullptr) {
+      last = predecessor(op);
+      sum = extend(op, *theta, last);
+    }
+    while (sum) {
+      const bool cancels = std::abs(*sum) <= PARAMETER_COMPARISON_TOLERANCE;
+      if (!cancels && target_ != nullptr && !canEmit(op, *sum)) {
+        if (!backwards && extend(op, *theta, predecessor(op))) {
+          return failure();
+        }
+        auto next = backwards ? predecessor(last) : successor(last);
+        // Respect the same axis and rounding boundaries from either end.
+        if (!extend(last, *valueToDouble(last.getTheta()), next)) {
+          return failure();
+        }
+        sum = extend(op, *sum, next);
+        last = next;
+        continue;
       }
-      const auto name = Gate::getBaseSymbol();
-      const auto merged = target_.findOperation(name, 2, params, std::nullopt);
-      if (merged.capability != nullptr) {
-        return true;
+
+      while (last != op) {
+        auto next = backwards ? successor(last) : predecessor(last);
+        rewriter.replaceOp(last, last.getInputQubits());
+        last = next;
       }
-      // Preserve legal inputs even before placement. Non-native rotations
-      // can still combine with later terms and cancel.
-      const auto native = [&](double angle) {
-        params.front() = angle;
-        return target_.supportsOperation(name, 2, params.size(), std::nullopt,
-                                         params);
-      };
-      if (!native(lhs)) {
-        return true;
+      if (cancels) {
+        rewriter.replaceOp(op, op.getInputQubits());
+      } else {
+        auto angle = constantFromScalar(rewriter, op.getLoc(), *sum);
+        rewriter.modifyOpInPlace(op,
+                                 [&] { op.getThetaMutable().assign(angle); });
       }
-      if constexpr (requires { next.getBeta(); }) {
-        // Axes within the fusion tolerance can straddle a device bound.
-        params.back() = valueToConstantDouble(next.getBeta());
-      }
-      return !native(rhs);
-    };
-    return qco::mergeTwoTargetOneParameter<Gate>(
-        op, rewriter, !isa<qco::RZXOp, qco::XXPlusYYOp>(op.getOperation()),
-        accepts);
+      return success();
+    }
+    return failure();
   }
 
 private:
-  const CompilerTarget& target_;
+  const CompilerTarget* target_;
+  const SiteMap* sites_;
+
+  static constexpr bool SYMMETRIC = !std::is_same_v<Gate, qco::RZXOp> &&
+                                    !std::is_same_v<Gate, qco::XXPlusYYOp>;
+
+  static std::optional<double> extend(Gate op, double sum, Gate next) {
+    if (!next) {
+      return std::nullopt;
+    }
+    if constexpr (requires { op.getBeta(); }) {
+      if (!qco::valuesMatchWithinTolerance(op.getBeta(), next.getBeta())) {
+        return std::nullopt;
+      }
+    }
+    const auto theta = valueToDouble(next.getTheta());
+    return theta ? addConstantAngles(sum, *theta) : std::nullopt;
+  }
+
+  static Gate predecessor(Gate op) {
+    auto prev = op.getInputQubit(0).template getDefiningOp<Gate>();
+    return prev && successor(prev) == op ? prev : Gate{};
+  }
+
+  static Gate successor(Gate op) {
+    auto next = dyn_cast<Gate>(*op.getOutputQubit(0).user_begin());
+    if (!next || next->getBlock() != op->getBlock() ||
+        *op.getOutputQubit(1).user_begin() != next ||
+        (!SYMMETRIC && op.getOutputQubit(0) != next.getInputQubit(0))) {
+      return {};
+    }
+    return next;
+  }
+
+  [[nodiscard]] bool canEmit(Gate op, double sum) const {
+    if constexpr (requires { op.getBeta(); }) {
+      // XX±YY with a runtime axis has no matrix for decomposition.
+      if (!target_->synthesisEntanglers().empty() &&
+          valueToDouble(op.getBeta())) {
+        return true;
+      }
+    } else {
+      if (!target_->synthesisEntanglers().empty()) {
+        return true;
+      }
+      // Pauli rotations at multiples of π lower to local gates and phase.
+      const auto phase = classifyPhaseGate(sum);
+      if (phase == PhaseGate::Identity || phase == PhaseGate::Z) {
+        return true;
+      }
+    }
+    const auto parameterAt = [&](size_t i) {
+      return i == 0 ? sum : valueToConstantDouble(op.getParameter(i));
+    };
+    const auto supported =
+        [&](std::optional<ArrayRef<CompilerTarget::SiteId>> sites) {
+          const auto match = target_->findOperation(Gate::getBaseSymbol(), 2,
+                                                    Gate::getNumParams(),
+                                                    parameterAt, sites, 0);
+          return match.capability != nullptr;
+        };
+    if (sites_ == nullptr) {
+      return supported(std::nullopt);
+    }
+    auto first = sites_->find(op.getInputQubit(0));
+    auto second = sites_->find(op.getInputQubit(1));
+    if (first == sites_->end() || second == sites_->end() ||
+        first->second < 0 || second->second < 0) {
+      return supported(std::nullopt);
+    }
+    const std::array pair{first->second, second->second};
+    if (supported(pair)) {
+      return true;
+    }
+    if constexpr (std::is_same_v<Gate, qco::RZXOp>) {
+      return false;
+    }
+    // Swapping the wires of XX+YY negates beta.
+    return supported(std::array{pair[1], pair[0]}) &&
+           (SYMMETRIC || parameterAt(1) == 0.);
+  }
 };
+
+} // namespace
+
+void populateTwoQubitRotationPatterns(RewritePatternSet& patterns,
+                                      const CompilerTarget* target,
+                                      const SiteMap* sites) {
+  patterns
+      .add<MergeRotations<qco::RXXOp>, MergeRotations<qco::RYYOp>,
+           MergeRotations<qco::RZXOp>, MergeRotations<qco::RZZOp>,
+           MergeRotations<qco::XXPlusYYOp>, MergeRotations<qco::XXMinusYYOp>>(
+          patterns.getContext(), target, sites);
+}
+
+namespace {
 
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
   using SimplifyQuantumBase::SimplifyQuantumBase;
@@ -128,6 +253,7 @@ protected:
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
     const auto dialect = getQuantumDialect(getOperation());
+    const auto target = dialect == "qco" ? rotationTarget() : std::nullopt;
     if (dialect == "qc") {
       qc::UnitaryOp::getOptimizationPatterns(patterns, &getContext());
       qc::PowOp::getLoweringPatterns(patterns, &getContext());
@@ -149,8 +275,7 @@ protected:
       qco::POp::getOptimizationPatterns(patterns, &getContext());
       qco::RCCXOp::getOptimizationPatterns(patterns, &getContext());
       qco::ROp::getOptimizationPatterns(patterns, &getContext());
-      addRotations<qco::RXXOp, qco::RYYOp, qco::RZXOp, qco::RZZOp,
-                   qco::XXPlusYYOp, qco::XXMinusYYOp>(patterns);
+      populateTwoQubitRotationPatterns(patterns, target ? &*target : nullptr);
       qco::RXOp::getOptimizationPatterns(patterns, &getContext());
       qco::RYOp::getOptimizationPatterns(patterns, &getContext());
       qco::RZOp::getOptimizationPatterns(patterns, &getContext());
@@ -189,20 +314,23 @@ protected:
   }
 
 private:
-  template <typename... Gates> void addRotations(RewritePatternSet& patterns) {
-    if (isa<ModuleOp>(getOperation())) {
-      const auto& env = getAnalysis<TargetEnvironmentAnalysis>();
-      if (env && env.environment().target().synthesisEntanglers().empty() &&
-          env.environment().target().nativeOperationsKind() ==
-              CompilerTarget::NativeOperations::Kind::Explicit) {
-        // No common entangler can implement a non-native sum.
-        (patterns.add(qco::removeZeroRotation<Gates>), ...);
-        patterns.add<MergeNativeRotations<Gates>...>(
-            &getContext(), env.environment().target());
-        return;
-      }
+  std::optional<CompilerTarget> rotationTarget() {
+    auto moduleOp = dyn_cast<ModuleOp>(getOperation());
+    if (!moduleOp) {
+      moduleOp = getOperation()->getParentOfType<ModuleOp>();
     }
-    (Gates::getOptimizationPatterns(patterns, &getContext()), ...);
+    if (!moduleOp || !moduleOp->hasAttr(TargetEnvAttr::name)) {
+      return std::nullopt;
+    }
+    std::optional<TargetEnvironmentAnalysis> enclosing;
+    const auto& env = moduleOp == getOperation()
+                          ? getAnalysis<TargetEnvironmentAnalysis>()
+                          : enclosing.emplace(moduleOp);
+    if (!env || env.environment().target().nativeOperationsKind() ==
+                    CompilerTarget::NativeOperations::Kind::Unrestricted) {
+      return std::nullopt;
+    }
+    return env.environment().target();
   }
 };
 } // namespace

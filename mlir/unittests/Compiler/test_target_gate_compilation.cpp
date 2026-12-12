@@ -559,18 +559,61 @@ TEST_F(CompilerPipelineTest, TargetCompilationKeepsFixedAngleRotations) {
           llvm::cantFail(Capability::create("u", 1, 3)),
           llvm::cantFail(Capability::create("rzz", 2, 1, {}, std::nullopt,
                                             std::nullopt, {0.25})),
+          llvm::cantFail(Capability::create("rzz", 2, 1, {}, std::nullopt,
+                                            std::nullopt, {-0.5})),
       })));
-  auto input = QCProgram::fromOpenQASMString(
-      "OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "
-      "rzz(0.25) q[0], q[1]; rzz(0.25) q[1], q[0]; "
-      "rxx(0.25) q[0], q[1]; rxx(-0.125) q[0], q[1]; rxx(-0.125) q[0], q[1];");
+  // Neither adjacent RZZ sum between the RXX gates is native. Cancelling
+  // all three RZZ gates exposes the inverse RXX pair.
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[2] q;
+rzz(0.25) q[0], q[1];
+rzz(0.25) q[1], q[0];
+rxx(0.3) q[0], q[1];
+rzz(0.25) q[0], q[1];
+rzz(0.25) q[1], q[0];
+rzz(-0.5) q[0], q[1];
+rxx(-0.3) q[0], q[1];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto expected = program->copy();
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  ASSERT_TRUE(succeeded(program->runPassPipeline("func.func(simplify-quantum)",
+                                                 {}, &environment)));
+  ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+  expectFullUnitaryEqual(expected.module(), program->module(), 2);
+}
+
+TEST_F(CompilerPipelineTest, RotationSumUsesAssignedSites) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create(
+              "rzz", 2, 1, {llvm::cantFail(Tuple::create({1, 0}))},
+              std::nullopt, std::nullopt, {0.5})),
+          llvm::cantFail(Capability::create(
+              "rzz", 2, 1, {llvm::cantFail(Tuple::create({1, 2}))},
+              std::nullopt, std::nullopt, {0.25})),
+      })));
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+rzz(0.25) $0, $1;
+rzz(0.25) $0, $1;
+rzz(0.25) $1, $2;
+rzz(0.25) $1, $2;
+)");
   MQT_ASSERT_SUCCESS(input);
   auto program = std::move(*input).intoQCO();
   ASSERT_TRUE(succeeded(program));
   auto expected = program->copy();
   ASSERT_TRUE(succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
-  expectFullUnitaryEqual(expected.module(), program->module(), 2);
+  expectFullUnitaryEqual(expected.module(), program->module(), 3);
 }
 
 TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
@@ -608,6 +651,40 @@ TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
       TargetEnvironment(target, makePayloadSpecification()))));
   EXPECT_EQ(program->numTwoQubitGates(), 2U);
   expectFullUnitaryEqual(expected.module(), program->module(), 2);
+}
+
+TEST_F(CompilerPipelineTest, NativeRotationsWithRuntimeAxisSurviveCXBasis) {
+  using Capability = CompilerTarget::OperationCapability;
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+input float[64] beta;
+qubit[2] q;
+xx_minus_yy(0.25, beta) q[0], q[1];
+xx_minus_yy(0.25, beta) q[1], q[0];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto original = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(original));
+  auto expected = original->copy();
+  ASSERT_TRUE(succeeded(expected.bindParameters({{"beta", 0.37}})));
+  // CX cannot decompose a runtime axis. One target supports the individual
+  // rotations and the other supports only their sum.
+  for (const double theta : {0.25, 0.5}) {
+    SCOPED_TRACE(theta);
+    const auto target = llvm::cantFail(CompilerTarget::forGateSet(
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("u", 1, 3)),
+            llvm::cantFail(Capability::create("cx", 2, 0)),
+            llvm::cantFail(Capability::create("xx_minus_yy", 2, 2, {},
+                                              std::nullopt, std::nullopt,
+                                              {theta, std::nullopt})),
+        })));
+    auto program = original->copy();
+    ASSERT_TRUE(succeeded(program.synthesizeForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    ASSERT_TRUE(succeeded(program.bindParameters({{"beta", 0.37}})));
+    expectFullUnitaryEqual(expected.module(), program.module(), 2);
+  }
 }
 
 TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {

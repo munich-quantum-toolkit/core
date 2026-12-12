@@ -13,6 +13,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
@@ -1697,6 +1698,9 @@ protected:
     if (targetBasis) {
       RewritePatternSet patterns(&getContext());
       decomposition::populateRotationCompositionPatterns(patterns);
+      if (!target.hasUniformOperationSupport()) {
+        mqt::populateTwoQubitRotationPatterns(patterns, &target, &*sites);
+      }
       if (targetBasis->entangler) {
         patterns.add<ComposePauliRotations>(&getContext(), *emissionBasis,
                                             target, analysis, &*sites);

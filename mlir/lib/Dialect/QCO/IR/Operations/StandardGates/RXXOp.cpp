@@ -10,14 +10,10 @@
 
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/PatternMatch.h"
-#include "mlir/Support/LLVM.h"
 
 #include <cmath>
 #include <complex>
@@ -32,14 +28,6 @@ void RXXOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   const std::variant<double, Value>& theta) {
   auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand);
-}
-
-void RXXOp::getOptimizationPatterns(RewritePatternSet& results,
-                                    MLIRContext* /*context*/) {
-  results.add(removeZeroRotation<RXXOp>);
-  results.add(+[](RXXOp op, PatternRewriter& rewriter) {
-    return mergeTwoTargetOneParameter(op, rewriter, true);
-  });
 }
 
 Matrix4x4 RXXOp::unitaryMatrix(const double theta) {
