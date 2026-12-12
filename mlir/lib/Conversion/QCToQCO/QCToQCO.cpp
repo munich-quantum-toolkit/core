@@ -1462,20 +1462,6 @@ struct ConvertMemRefAllocaOp final : LoweringPattern<memref::AllocaOp> {
   }
 };
 
-/// A valid register store preserves the reference already in that slot.
-struct ConvertMemRefStoreOp final : LoweringPattern<memref::StoreOp> {
-  using LoweringPattern::LoweringPattern;
-
-  LogicalResult matchAndRewrite(memref::StoreOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!isa<qc::QubitType>(op.getValue().getType())) {
-      return failure();
-    }
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 struct ConvertMemRefDeallocOp final : LoweringPattern<memref::DeallocOp> {
   using LoweringPattern::LoweringPattern;
 
@@ -2040,15 +2026,14 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
   auto* qcDialect = ctx->getLoadedDialect<qc::QCDialect>();
   auto* memrefDialect = ctx->getLoadedDialect<memref::MemRefDialect>();
   RewritePatternSet patterns(ctx);
-  patterns
-      .add<ConvertQCDeallocOp, ConvertQCMeasureOp, ConvertQCResetOp,
-           ConvertQCDelayOp, ConvertQCUnitaryOp, ConvertQCBarrierOp,
-           ConvertQCCtrlOp, ConvertQCInvOp, ConvertQCPowOp, ConvertQCYieldOp,
-           ConvertSCFForOp, ConvertSCFWhileOp, ConvertSCFIfOp,
-           ConvertSCFIndexSwitchOp, ConvertSCFYieldOp, ConvertSCFConditionOp,
-           ConvertFuncReturnOp, ConvertMemRefAllocOp, ConvertMemRefAllocaOp,
-           ConvertMemRefStoreOp, ConvertMemRefDeallocOp, ConvertFuncOp,
-           ConvertFuncCallOp, ConvertQCCallOp>(ctx, &state);
+  patterns.add<ConvertQCDeallocOp, ConvertQCMeasureOp, ConvertQCResetOp,
+               ConvertQCDelayOp, ConvertQCUnitaryOp, ConvertQCBarrierOp,
+               ConvertQCCtrlOp, ConvertQCInvOp, ConvertQCPowOp,
+               ConvertQCYieldOp, ConvertSCFForOp, ConvertSCFWhileOp,
+               ConvertSCFIfOp, ConvertSCFIndexSwitchOp, ConvertSCFYieldOp,
+               ConvertSCFConditionOp, ConvertFuncReturnOp, ConvertMemRefAllocOp,
+               ConvertMemRefAllocaOp, ConvertMemRefDeallocOp, ConvertFuncOp,
+               ConvertFuncCallOp, ConvertQCCallOp>(ctx, &state);
   patterns.add<ConvertQCGateToQCO>(ctx, state, qc::GPhaseOp::getOperationName(),
                                    qco::GPhaseOp::getOperationName(), 0);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
@@ -2062,8 +2047,17 @@ static LogicalResult lowerToQCO(ModuleOp moduleOp) {
   PatternRewriter rewriter(ctx);
   SmallVector<Operation*> order, sources;
   SmallVector<std::pair<Block*, unsigned>> sourceArgumentBlocks;
-  moduleOp.walk<WalkOrder::PreOrder>(
-      [&](Operation* op) { order.push_back(op); });
+  moduleOp.walk<WalkOrder::PreOrder>([&](Operation* op) {
+    // Preflight recorded initializers. Other qubit stores preserve slot
+    // identity by contract and must not force a whole-register capture.
+    if (auto store = dyn_cast<memref::StoreOp>(op);
+        store && isa<qc::QubitType>(store.getValue().getType())) {
+      store.erase();
+      return WalkResult::skip();
+    }
+    order.push_back(op);
+    return WalkResult::advance();
+  });
   // Structural patterns move original children, never delete them. New ops
   // need no worklist: each source operation is handled exactly once.
   for (auto* operation : order) {
