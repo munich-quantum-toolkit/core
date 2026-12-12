@@ -305,6 +305,32 @@ output bool correct;
 correct = valid(angles);
 )qasm",
       R"qasm(
+def add(mutable array[int, #dim = 1] dst, readonly array[int, 2] src) {
+  dst[0] += src[0];
+}
+def update(mutable array[int, #dim = 2] a) {
+  add(a[0], a[1, 0:1]);
+}
+array[int, 2, 2] a = {{1, 2}, {3, 4}};
+update(a);
+output bool correct;
+correct = a[0, 0] == 4;
+)qasm",
+      R"qasm(
+def stride(mutable array[int, 1] c) -> int {
+  c[0] += 1;
+  return 1;
+}
+array[int, 1] c = {0};
+array[int, 0] a = {};
+array[int, 0] b = {};
+for int item in a[:stride(c):] { c[0] += item; }
+b[:stride(c):] = a[:stride(c):];
+b = a[:stride(c):] ++ a;
+output bool correct;
+correct = c[0] == 4;
+)qasm",
+      R"qasm(
 def last(readonly array[int[8], #dim = 1] values) -> int {
   return values[sizeof(values)-1];
 }

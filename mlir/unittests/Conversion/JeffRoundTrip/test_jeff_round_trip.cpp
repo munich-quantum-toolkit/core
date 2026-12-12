@@ -525,12 +525,13 @@ TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
 TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayOutputs) {
   MLIRContext context;
   auto program = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    def overwrite(mutable array[int[8], 2] values) { values[0] = values[1]; }
     output array[int[8], 2] a;
     output bit b;
     output array[float, 0] empty;
     a[0] = 5;
     a[1] = -7;
-    a[0] = a[1];
+    overwrite(a);
     b = true;
   )qasm",
                                            &context);

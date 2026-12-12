@@ -972,11 +972,8 @@ private:
       if (expression.rhs) {
         depth = std::max(depth, depths[*expression.rhs] + 1);
       }
-      for (const auto index : expression.additionalIndices) {
-        depth = std::max(depth, depths[index] + 1);
-      }
-      for (const auto argument : expression.arguments) {
-        depth = std::max(depth, depths[argument] + 1);
+      for (const auto operand : expression.operands) {
+        depth = std::max(depth, depths[operand] + 1);
       }
       if (depth > EXPRESSION_DEPTH_LIMIT) {
         return fail(expression.location,
@@ -2467,8 +2464,8 @@ private:
       const auto function = subroutines_.find(expression.identifier);
       return function != subroutines_.end() &&
              program.subroutines[function->second].result &&
-             program.subroutines[function->second].result->bitVector &&
-             !program.subroutines[function->second].result->scalarBit;
+             program.subroutines[function->second].result->type.bitVector &&
+             !program.subroutines[function->second].result->type.scalarBit;
     }
     if (expression.kind == Expr::Kind::Identifier) {
       const auto* symbol = lookup(expression.identifier);
@@ -2505,14 +2502,14 @@ private:
       MQT_OQ3_TRY_ASSIGN(call, analyzeSubroutineCall(expression));
       const auto& result =
           program.subroutines[program.calls[call].callee].result;
-      if (!result || !result->bitVector || result->scalarBit ||
-          (expectedWidth && *expectedWidth != result->width)) {
+      if (!result || !result->type.bitVector || result->type.scalarBit ||
+          (expectedWidth && *expectedWidth != result->type.width)) {
         return fail(expression.location,
                     "subroutine result must be a matching-width bit value");
       }
       return addBitVectorExpression({
           .kind = BitVectorExpressionKind::Call,
-          .width = result->width,
+          .width = result->type.width,
           .call = call,
       });
     }
@@ -2591,15 +2588,15 @@ private:
       auto width = program.registers[reg].width;
       std::vector<frontend::BitReference> selection;
       if (expression.slice) {
-        MQT_OQ3_TRY_ASSIGN(
-            bits, resolveBits(
-                      {
-                          .location = expression.location,
-                          .identifier = expression.identifier,
-                          .slice = expression.slice,
-                          .additionalIndices = expression.additionalIndices,
-                      },
-                      /*collapseWholeRegisterSlice=*/true));
+        MQT_OQ3_TRY_ASSIGN(bits,
+                           resolveBits(
+                               {
+                                   .location = expression.location,
+                                   .identifier = expression.identifier,
+                                   .slice = expression.slice,
+                                   .additionalIndices = expression.operands,
+                               },
+                               /*collapseWholeRegisterSlice=*/true));
         selection = std::move(bits);
       }
       if (!selection.empty()) {
@@ -2796,15 +2793,16 @@ private:
       MQT_OQ3_TRY_ASSIGN(call, analyzeSubroutineCall(expression));
       const auto& result =
           program.subroutines[program.calls[call].callee].result;
-      if (!result || (result->bitVector && result->width != 1)) {
+      if (!result || (result->type.bitVector && result->type.width != 1)) {
         return fail(expression.location,
                     "subroutine call does not return a scalar value");
       }
-      const auto type = result->bitVector ? ScalarType::Bool : result->scalar;
+      const auto type =
+          result->type.bitVector ? ScalarType::Bool : result->type.scalar;
       return addExpression({
           .kind = ExpressionKind::Call,
           .type = type,
-          .integerWidth = isInteger(type) ? result->width : 0,
+          .integerWidth = isInteger(type) ? result->type.width : 0,
           .call = call,
       });
     }
@@ -2821,7 +2819,7 @@ private:
       if (symbol != nullptr && symbol->kind == SymbolKind::Array) {
         return analyzeArrayLoad(symbol->id, expression);
       }
-      if (!expression.additionalIndices.empty()) {
+      if (!expression.operands.empty()) {
         return fail(expression.location,
                     "only arrays support multiple indices");
       }
@@ -3687,6 +3685,33 @@ private:
     return success();
   }
 
+  [[nodiscard]] FailureOr<ScalarId>
+  bindScalar(SMLoc location, StringRef identifier, ScalarType type,
+             unsigned integerWidth, bool initialized) {
+    const auto id = static_cast<ScalarId>(program.scalars.size());
+    program.scalars.push_back({
+        .type = type,
+        .integerWidth = integerWidth,
+        .name = identifier.str(),
+        .location = getSourceLocation(location),
+    });
+    scalarStateSlots_.push_back(initializedScalars.size());
+    initializedScalars.push_back(initialized);
+    scalarGenerations.push_back(0);
+    affineScalarValues.emplace_back();
+    if (failed(declare(location, identifier,
+                       {
+                           .kind = SymbolKind::Scalar,
+                           .type = type,
+                           .id = id,
+                           .constant = std::nullopt,
+                           .integerWidth = integerWidth,
+                       }))) {
+      return failure();
+    }
+    return id;
+  }
+
   [[nodiscard]] LogicalResult analyzeScalarDeclaration(
       SMLoc location, const SyntaxScalarDeclaration& declaration,
       std::vector<StatementId>& destination, const bool global) {
@@ -3776,29 +3801,9 @@ private:
                      });
     }
 
-    const auto id = static_cast<ScalarId>(program.scalars.size());
-    program.scalars.push_back({
-        .type = type,
-        .integerWidth = integerWidth,
-        .name = declaration.identifier.str(),
-        .location = getSourceLocation(location),
-    });
-    scalarStateSlots_.push_back(initializedScalars.size());
-    initializedScalars.push_back(false);
-    scalarGenerations.push_back(0);
-    affineScalarValues.emplace_back();
-    if (failed(declare(location, declaration.identifier,
-                       {
-                           .kind = SymbolKind::Scalar,
-                           .type = type,
-                           .id = id,
-                           .constant = std::nullopt,
-                           .integerWidth = integerWidth,
-                       }))) {
-      return failure();
-    }
+    MQT_OQ3_TRY_ASSIGN(id, bindScalar(location, declaration.identifier, type,
+                                      integerWidth, isInput));
     if (isInput) {
-      initializedScalars[scalarStateSlots_[id]] = true;
       program.inputs.push_back(id);
       return success();
     }
@@ -3961,13 +3966,20 @@ private:
         }
         return *asSigned(value);
       };
-      bool runtime = extent < 0;
+      bool runtime = false;
       for (const auto bound :
            {expression.lhs, expression.rhs, expression.step}) {
         if (bound) {
           MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*bound));
           runtime |= !isConstant;
         }
+      }
+      // Explicit nonnegative endpoints have a fixed distance even on a
+      // #dim parameter. Negative or omitted endpoints depend on its extent.
+      if (!runtime && extent < 0) {
+        MQT_OQ3_TRY_ASSIGN(start, constant(expression.lhs, -1));
+        MQT_OQ3_TRY_ASSIGN(stop, constant(expression.rhs, -1));
+        runtime = start < 0 || stop < 0;
       }
       if (runtime) {
         ArrayRange range;
@@ -4019,7 +4031,9 @@ private:
                          constant(expression.rhs, stride > 0 ? extent - 1 : 0));
       start += start < 0 ? extent : 0;
       stop += stop < 0 ? extent : 0;
-      if (start < 0 || start >= extent || stop < 0 || stop >= extent) {
+      const auto limit =
+          extent < 0 ? static_cast<int64_t>(ARRAY_ELEMENT_LIMIT) : extent;
+      if (start < 0 || start >= limit || stop < 0 || stop >= limit) {
         return fail(location, "array range is out of bounds");
       }
       if ((stride > 0 && start > stop) || (stride < 0 && start < stop)) {
@@ -4047,10 +4061,9 @@ private:
     if (symbol == nullptr || symbol->kind != SymbolKind::Array) {
       return fail(location, diagnostic);
     }
-    MQT_OQ3_TRY_ASSIGN(indices,
-                       analyzeArraySelection(symbol->id, expression.lhs,
-                                             expression.additionalIndices,
-                                             expression.location));
+    MQT_OQ3_TRY_ASSIGN(indices, analyzeArraySelection(
+                                    symbol->id, expression.lhs,
+                                    expression.operands, expression.location));
     return ArrayCopySource{.array = symbol->id, .indices = std::move(indices)};
   }
 
@@ -4356,22 +4369,19 @@ private:
 
   [[nodiscard]] FailureOr<ExpressionId>
   analyzeArrayIndex(SyntaxExpressionId source, int64_t length, SMLoc location) {
-    if (length < 0) {
-      MQT_OQ3_TRY_ASSIGN(dynamic, analyzeExpression(source));
-      if (!isInteger(program.expressions[dynamic].type)) {
-        return fail(location, "array index must be an integer expression");
+    if (length >= 0) {
+      MQT_OQ3_TRY_ASSIGN(
+          constant,
+          constantIndex(source, static_cast<uint64_t>(length), location));
+      if (constant) {
+        if (std::cmp_greater_equal(*constant, length)) {
+          return fail(location, "array index is out of bounds");
+        }
+        return addConstant({
+            .type = ScalarType::Int,
+            .value = static_cast<int64_t>(*constant),
+        });
       }
-      return dynamic;
-    }
-    MQT_OQ3_TRY_ASSIGN(
-        constant,
-        constantIndex(source, static_cast<uint64_t>(length), location));
-    if (constant) {
-      if (std::cmp_greater_equal(*constant, length)) {
-        return fail(location, "array index is out of bounds");
-      }
-      return addConstant(
-          {.type = ScalarType::Int, .value = static_cast<int64_t>(*constant)});
     }
     MQT_OQ3_TRY_ASSIGN(dynamic, analyzeExpression(source));
     if (!isInteger(program.expressions[dynamic].type)) {
@@ -4426,10 +4436,9 @@ private:
       return fail(expression.location,
                   "gate definitions cannot capture array entries");
     }
-    MQT_OQ3_TRY_ASSIGN(indices,
-                       analyzeArrayIndices(array, expression.lhs,
-                                           expression.additionalIndices,
-                                           expression.location));
+    MQT_OQ3_TRY_ASSIGN(indices, analyzeArrayIndices(array, expression.lhs,
+                                                    expression.operands,
+                                                    expression.location));
     const auto& initialized = *initializedBits[arrayStateSlots_[array]];
     if (const auto offset = constantArrayOffset(array, indices)) {
       if (!initialized[*offset]) {
@@ -4593,6 +4602,33 @@ private:
     return success();
   }
 
+  [[nodiscard]] FailureOr<RegisterId>
+  bindRegister(SMLoc location, StringRef identifier, uint64_t width,
+               bool isScalar, bool isQubit, bool initialized) {
+    const auto id = static_cast<RegisterId>(program.registers.size());
+    const bool zeroInitialize = !isQubit && program.openQASM2;
+    program.registers.push_back({
+        .kind = isQubit ? RegisterKind::Qubit : RegisterKind::Bit,
+        .name = identifier.str(),
+        .width = width,
+        .isScalar = isScalar,
+        .location = getSourceLocation(location),
+        .zeroInitialize = zeroInitialize,
+    });
+    registerStateSlots_.push_back(initializedBits.size());
+    initializedBits.push_back(std::make_shared<BitInitialization>(
+        isQubit ? 0 : width, initialized || zeroInitialize));
+    if (failed(declare(location, identifier,
+                       {
+                           .kind = SymbolKind::Register,
+                           .id = id,
+                           .constant = std::nullopt,
+                       }))) {
+      return failure();
+    }
+    return id;
+  }
+
   [[nodiscard]] LogicalResult analyzeRegisterDeclaration(
       SMLoc location, StringRef identifier,
       const std::optional<SyntaxExpressionId> size,
@@ -4614,27 +4650,8 @@ private:
                       /*allowEmpty=*/false,
                       isQubit ? std::numeric_limits<int64_t>::max()
                               : IntegerType::kMaxWidth));
-    const auto id = static_cast<RegisterId>(program.registers.size());
-    const bool zeroInitialize = !isQubit && program.openQASM2;
-    program.registers.push_back({
-        .kind = isQubit ? RegisterKind::Qubit : RegisterKind::Bit,
-        .name = identifier.str(),
-        .width = width,
-        .isScalar = !size.has_value(),
-        .location = getSourceLocation(location),
-        .zeroInitialize = zeroInitialize,
-    });
-    registerStateSlots_.push_back(initializedBits.size());
-    initializedBits.push_back(std::make_shared<BitInitialization>(
-        isQubit ? 0 : width, zeroInitialize));
-    if (failed(declare(location, identifier,
-                       {
-                           .kind = SymbolKind::Register,
-                           .id = id,
-                           .constant = std::nullopt,
-                       }))) {
-      return failure();
-    }
+    MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, identifier, width, !size,
+                                        isQubit, /*initialized=*/false));
     if (!isQubit && global) {
       const ProgramOutput programOutput{
           .kind = OutputKind::BitRegister,
@@ -4700,74 +4717,30 @@ private:
         .name = declaration.identifier.str(),
         .location = getSourceLocation(location),
     };
-    if (declaration.result) {
-      MQT_OQ3_TRY_ASSIGN(type,
-                         analyzeSubroutineType(*declaration.result, location));
-      definition.result = type;
-    }
     const SyntaxReturn* finalReturn = nullptr;
     if (!declaration.body.empty()) {
       finalReturn = std::get_if<SyntaxReturn>(
           &syntax.statements[declaration.body.back()].data);
     }
-    if (definition.result && (finalReturn == nullptr || !finalReturn->value)) {
+    if (declaration.result && (finalReturn == nullptr || !finalReturn->value)) {
       return fail(location,
                   "value-returning subroutine requires a final return value");
     }
-    if (!definition.result && finalReturn != nullptr && finalReturn->value) {
+    if (!declaration.result && finalReturn != nullptr && finalReturn->value) {
       return fail(location, "void subroutine cannot return a value");
     }
     auto body = ArrayRef(declaration.body);
     if (finalReturn != nullptr) {
       body = body.drop_back();
     }
-    SmallVector<SyntaxStatementId> pending(body);
-    while (!pending.empty()) {
-      const auto& statement = syntax.statements[pending.pop_back_val()];
-      const auto supported = std::visit(
-          [&](const auto& data) -> LogicalResult {
-            using T = std::decay_t<decltype(data)>;
-            if constexpr (std::is_same_v<T, SyntaxReturn>) {
-              return fail(
-                  statement.location,
-                  "only a final top-level subroutine return is supported");
-            } else if constexpr (std::is_same_v<T, SyntaxGateCall> ||
-                                 std::is_same_v<T, SyntaxMeasurement> ||
-                                 std::is_same_v<T, SyntaxReset> ||
-                                 std::is_same_v<T, SyntaxDelay> ||
-                                 std::is_same_v<T, SyntaxBarrier> ||
-                                 std::is_same_v<T, SyntaxQubitDeclaration>) {
-              return fail(
-                  statement.location,
-                  "quantum statements are not supported in scalar subroutines");
-            } else if constexpr (std::is_same_v<T, SyntaxArrayDeclaration>) {
-              return fail(
-                  statement.location,
-                  "local arrays are not supported in scalar subroutines");
-            } else if constexpr (std::is_same_v<T,
-                                                SyntaxSubroutineDefinition> ||
-                                 std::is_same_v<T, SyntaxGateDefinition>) {
-              return fail(
-                  statement.location,
-                  "function definitions are only allowed at global scope");
-            } else if constexpr (std::is_same_v<T, SyntaxIf>) {
-              llvm::append_range(pending, data.thenStatements);
-              llvm::append_range(pending, data.elseStatements);
-            } else if constexpr (std::is_same_v<T, SyntaxFor> ||
-                                 std::is_same_v<T, SyntaxWhile>) {
-              llvm::append_range(pending, data.body);
-            } else if constexpr (std::is_same_v<T, SyntaxSwitch>) {
-              llvm::append_range(pending, data.defaultStatements);
-              for (const auto& branch : data.cases) {
-                llvm::append_range(pending, branch.body);
-              }
-            }
-            return success();
-          },
-          statement.data);
-      if (failed(supported)) {
-        return failure();
-      }
+    if (declaration.result) {
+      MQT_OQ3_TRY_ASSIGN(type,
+                         analyzeSubroutineType(*declaration.result, location));
+      definition.result = SubroutineResult{
+          .type = std::move(type),
+          .location = getSourceLocation(
+              syntax.statements[declaration.body.back()].location),
+      };
     }
     const bool entryReachable = reachable;
     const bool entryActive = activePath;
@@ -4779,9 +4752,9 @@ private:
       activePath = entryActive;
       leaveScope();
     });
+    definition.parameters.reserve(declaration.parameters.size());
     for (const auto& parameter : declaration.parameters) {
       MQT_OQ3_TRY_ASSIGN(type, analyzeSubroutineType(parameter.type, location));
-      std::vector<StatementId> ignored;
       uint32_t symbol = 0;
       if (type.array) {
         symbol = static_cast<ArrayId>(program.arrays.size());
@@ -4807,26 +4780,19 @@ private:
           return failure();
         }
       } else if (type.bitVector) {
-        symbol = static_cast<RegisterId>(program.registers.size());
-        if (failed(analyzeRegisterDeclaration(
-                location, parameter.identifier, parameter.type.width,
-                std::nullopt, false, false, ignored, false))) {
-          return failure();
-        }
-        mutableBitInitialization(registerStateSlots_[symbol]).set();
+        MQT_OQ3_TRY_ASSIGN(id, bindRegister(location, parameter.identifier,
+                                            type.width, type.scalarBit,
+                                            /*isQubit=*/false,
+                                            /*initialized=*/true));
+        symbol = id;
       } else {
-        symbol = static_cast<ScalarId>(program.scalars.size());
-        if (failed(
-                analyzeScalarDeclaration(location,
-                                         {
-                                             .kind = parameter.type.scalar,
-                                             .identifier = parameter.identifier,
-                                             .size = parameter.type.width,
-                                         },
-                                         ignored, false))) {
-          return failure();
-        }
-        initializedScalars[scalarStateSlots_[symbol]] = true;
+        MQT_OQ3_TRY_ASSIGN(
+            id, bindScalar(location, parameter.identifier, type.scalar,
+                           isInteger(type.scalar) && parameter.type.width
+                               ? type.width
+                               : 0,
+                           /*initialized=*/true));
+        symbol = id;
       }
       definition.parameters.push_back(
           {.type = std::move(type), .symbol = symbol});
@@ -4834,18 +4800,11 @@ private:
     if (failed(analyzeBody(body, definition.body, false))) {
       return failure();
     }
-    if (finalReturn != nullptr) {
-      ReturnStatement result;
-      if (finalReturn->value) {
-        MQT_OQ3_TRY_ASSIGN(value, analyzeSubroutineValue(*finalReturn->value,
-                                                         *definition.result));
-        result.value = value;
-      }
+    if (definition.result) {
       MQT_OQ3_TRY_ASSIGN(
-          typed,
-          addStatement(syntax.statements[declaration.body.back()].location,
-                       result));
-      definition.body.push_back(typed);
+          value,
+          analyzeSubroutineValue(*finalReturn->value, definition.result->type));
+      definition.result->value = value;
     }
     subroutines_.try_emplace(declaration.identifier,
                              static_cast<uint32_t>(program.subroutines.size()));
@@ -4907,48 +4866,49 @@ private:
     return type;
   }
 
-  [[nodiscard]] FailureOr<SubroutineArgument>
+  [[nodiscard]] FailureOr<ArrayCopySource>
+  analyzeArrayArgument(SyntaxExpressionId expression,
+                       const SubroutineType& type) {
+    const auto location = syntax.expressions[expression].location;
+    MQT_OQ3_TRY_ASSIGN(
+        source, analyzeArraySource(
+                    syntax.expressions[expression], location,
+                    "array reference argument requires an array or slice"));
+    const auto& declaration = program.arrays[source.array];
+    const auto shape = selectedShape(source.indices);
+    if (declaration.type != type.scalar ||
+        (type.scalar != ScalarType::Bool &&
+         (declaration.elementWidth == 0 ? 64 : declaration.elementWidth) !=
+             type.width) ||
+        shape.size() != type.array->shape.size()) {
+      return fail(
+          location,
+          "array argument must match the parameter element type and rank");
+    }
+    for (const auto [actual, expected] :
+         llvm::zip_equal(shape, type.array->shape)) {
+      if (expected >= 0 && actual != expected) {
+        return fail(location, "array argument must match the parameter shape");
+      }
+    }
+    if (!type.array->readonly && declaration.readonly) {
+      return fail(location,
+                  "readonly array cannot bind to a mutable parameter");
+    }
+    const auto& initialized = *initializedBits[arrayStateSlots_[source.array]];
+    if (!initialized.all() &&
+        !visitArraySelectionRuns(
+            source.array, source.indices, [&](unsigned first, unsigned last) {
+              return initialized.find_first_unset_in(first, last) == -1;
+            })) {
+      return fail(location, "array argument has uninitialized elements");
+    }
+    return source;
+  }
+
+  [[nodiscard]] FailureOr<uint32_t>
   analyzeSubroutineValue(SyntaxExpressionId expression,
                          const SubroutineType& type) {
-    if (type.array) {
-      const auto location = syntax.expressions[expression].location;
-      MQT_OQ3_TRY_ASSIGN(
-          source, analyzeArraySource(
-                      syntax.expressions[expression], location,
-                      "array reference argument requires an array or slice"));
-      const auto& declaration = program.arrays[source.array];
-      const auto shape = selectedShape(source.indices);
-      if (declaration.type != type.scalar ||
-          (type.scalar != ScalarType::Bool &&
-           (declaration.elementWidth == 0 ? 64 : declaration.elementWidth) !=
-               type.width) ||
-          shape.size() != type.array->shape.size()) {
-        return fail(
-            location,
-            "array argument must match the parameter element type and rank");
-      }
-      for (const auto [actual, expected] :
-           llvm::zip_equal(shape, type.array->shape)) {
-        if (expected >= 0 && actual != expected) {
-          return fail(location,
-                      "array argument must match the parameter shape");
-        }
-      }
-      if (!type.array->readonly && declaration.readonly) {
-        return fail(location,
-                    "readonly array cannot bind to a mutable parameter");
-      }
-      const auto& initialized =
-          *initializedBits[arrayStateSlots_[source.array]];
-      if (!initialized.all() &&
-          !visitArraySelectionRuns(
-              source.array, source.indices, [&](unsigned first, unsigned last) {
-                return initialized.find_first_unset_in(first, last) == -1;
-              })) {
-        return fail(location, "array argument has uninitialized elements");
-      }
-      return SubroutineArgument{.array = std::move(source)};
-    }
     if (type.bitVector) {
       if (type.scalarBit) {
         MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(expression));
@@ -4957,24 +4917,16 @@ private:
             .type = ScalarType::Bool,
             .condition = condition,
         });
-        return SubroutineArgument{
-            .bitVector = true,
-            .value = addBitVectorExpression({
-                .kind = BitVectorExpressionKind::ScalarCast,
-                .width = 1,
-                .scalar = scalar,
-            }),
-        };
+        return addBitVectorExpression({
+            .kind = BitVectorExpressionKind::ScalarCast,
+            .width = 1,
+            .scalar = scalar,
+        });
       }
-      MQT_OQ3_TRY_ASSIGN(value,
-                         analyzeBitVectorExpression(expression, type.width));
-      return SubroutineArgument{.bitVector = true, .value = value};
+      return analyzeBitVectorExpression(expression, type.width);
     }
-    MQT_OQ3_TRY_ASSIGN(
-        value, analyzeElementValue(type.scalar,
-                                   isInteger(type.scalar) ? type.width : 0,
-                                   expression));
-    return SubroutineArgument{.bitVector = false, .value = value};
+    return analyzeElementValue(
+        type.scalar, isInteger(type.scalar) ? type.width : 0, expression);
   }
 
   [[nodiscard]] bool arrayArgumentsDisjoint(const ArrayCopySource& lhs,
@@ -5035,7 +4987,7 @@ private:
                                            "'; definitions must precede calls");
     }
     const auto& definition = program.subroutines[found->second];
-    if (expression.arguments.size() != definition.parameters.size()) {
+    if (expression.operands.size() != definition.parameters.size()) {
       return fail(expression.location,
                   "subroutine argument count does not match its definition");
     }
@@ -5043,23 +4995,29 @@ private:
         .callee = found->second,
         .location = getSourceLocation(expression.location),
     };
+    call.arguments.reserve(expression.operands.size());
     for (const auto [argument, parameter] :
-         llvm::zip_equal(expression.arguments, definition.parameters)) {
-      MQT_OQ3_TRY_ASSIGN(value,
-                         analyzeSubroutineValue(argument, parameter.type));
-      if (value.array) {
-        for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
-          if (previous.array &&
-              (!parameter.type.array->readonly ||
-               !definition.parameters[index].type.array->readonly) &&
-              !arrayArgumentsDisjoint(*value.array, *previous.array)) {
-            return fail(expression.location,
-                        "mutable array arguments must be provably disjoint "
-                        "from other array arguments");
-          }
+         llvm::zip_equal(expression.operands, definition.parameters)) {
+      if (!parameter.type.array) {
+        MQT_OQ3_TRY_ASSIGN(value,
+                           analyzeSubroutineValue(argument, parameter.type));
+        call.arguments.emplace_back(value);
+        continue;
+      }
+      MQT_OQ3_TRY_ASSIGN(source,
+                         analyzeArrayArgument(argument, parameter.type));
+      for (const auto [index, previous] : llvm::enumerate(call.arguments)) {
+        if (const auto* other = std::get_if<ArrayCopySource>(&previous);
+            other != nullptr &&
+            (!parameter.type.array->readonly ||
+             !definition.parameters[index].type.array->readonly) &&
+            !arrayArgumentsDisjoint(source, *other)) {
+          return fail(expression.location,
+                      "mutable array arguments must be provably disjoint "
+                      "from other array arguments");
         }
       }
-      call.arguments.push_back(std::move(value));
+      call.arguments.emplace_back(std::move(source));
     }
     const auto id = static_cast<SubroutineCallId>(program.calls.size());
     program.calls.push_back(std::move(call));
@@ -5945,11 +5903,11 @@ private:
             addConstant({.type = ScalarType::Bool, .value = true});
         break;
       }
-      MQT_OQ3_TRY_ASSIGN(bits, resolveBits({.location = condition.location,
-                                            .identifier = condition.identifier,
-                                            .index = condition.lhs,
-                                            .additionalIndices =
-                                                condition.additionalIndices}));
+      MQT_OQ3_TRY_ASSIGN(
+          bits, resolveBits({.location = condition.location,
+                             .identifier = condition.identifier,
+                             .index = condition.lhs,
+                             .additionalIndices = condition.operands}));
       if (bits.size() != 1) {
         return fail(condition.location,
                     "condition must select exactly one classical bit");

@@ -111,6 +111,7 @@ using namespace mlir::qir;
 
 TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
+    def flip(bit b) -> bit { return !b; }
     def check(bool flag, int[8] signedValue, uint[8] unsignedValue,
               bit[3] bits, float[64] value) -> bool {
       bits[0] = false;
@@ -119,7 +120,7 @@ TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
     }
     qubit q;
     output bit result;
-    if (check(true, -3, 255, 0b101, 1.5)) { U(pi, 0, 0) q; }
+    if (check(flip(flip(true)), -3, 255, 0b101, 1.5)) { U(pi, 0, 0) q; }
     result = measure q;
   )qasm");
   MQT_ASSERT_SUCCESS(qc);
@@ -1041,10 +1042,12 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
     qubit q;
     x q;
     bit m = measure q;
+    def increment(mutable array[int, 2] values) { values[1] += 1; }
     output array[int, 2, 2] a;
     array[int, 2] row = {-4, 7};
     a[0] = row;
     a[1] = row[:-1:];
+    increment(a[0]);
     output int n;
     n = int[8](int(m) + 384);
     output bool ok;
@@ -1091,7 +1094,7 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
              "ARRAY\t2",
              "ARRAY\t2",
              "INT\t-4",
-             "INT\t7",
+             "INT\t8",
              "ARRAY\t2",
              "INT\t7",
              "INT\t-4",

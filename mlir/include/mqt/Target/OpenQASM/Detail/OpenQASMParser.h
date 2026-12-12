@@ -863,7 +863,7 @@ private:
           target->index ? Expr::Kind::Index : Expr::Kind::Identifier;
       previous.identifier = target->identifier;
       previous.lhs = target->index;
-      previous.additionalIndices = target->additionalIndices;
+      previous.operands = target->additionalIndices;
       compoundLhs = sink.addExpression(previous);
       assignedValue =
           makeBinary(*kind, *compoundLhs, assignedValue, compoundLocation);
@@ -1053,8 +1053,9 @@ private:
       expression.kind = Expr::Kind::Call;
       expression.location = call->loc;
       expression.identifier = call->identifier;
-      expression.arguments.assign(parameters.begin(), parameters.end());
-      return sink.subroutineCall(call->loc, sink.addExpression(expression));
+      expression.operands.assign(parameters.begin(), parameters.end());
+      return sink.subroutineCall(call->loc,
+                                 sink.addExpression(std::move(expression)));
     }
     return sink.gateCall(*call);
   }
@@ -1169,7 +1170,7 @@ private:
         return expectedIdentifier("expected subroutine parameter name");
       }
       definition.parameters.push_back(
-          {.type = *type, .identifier = current().identifier});
+          {.type = std::move(*type), .identifier = current().identifier});
       advance();
       if (current().kind != TokenKind::RParen &&
           failed(expect(TokenKind::Comma))) {
@@ -1187,13 +1188,30 @@ private:
         return sink.error(current().loc,
                           "subroutines cannot return array references");
       }
-      definition.result = *type;
+      definition.result = std::move(*type);
     }
     if (current().kind != TokenKind::LBrace) {
       return sink.error(current().loc, "expected subroutine body");
     }
     return sink.subroutineDefinition(location, std::move(definition),
                                      [this] { return parseBlock(); });
+  }
+
+  [[nodiscard]] LogicalResult parseCallArguments(auto& parameters) {
+    advance();
+    while (current().kind != TokenKind::RParen) {
+      auto parameter = parseExpression();
+      if (failed(parameter)) {
+        return failure();
+      }
+      parameters.push_back(*parameter);
+      if (current().kind != TokenKind::RParen &&
+          failed(expect(TokenKind::Comma))) {
+        return failure();
+      }
+    }
+    advance(); // )
+    return success();
   }
 
   [[nodiscard]] FailureOr<GateCall>
@@ -1246,19 +1264,9 @@ private:
       // OpenQASM 2 gate parameters use real arithmetic for integer literals.
       llvm::SaveAndRestore parameterGuard(realGateParameters,
                                           sink.isOpenQASM2());
-      advance();
-      while (current().kind != TokenKind::RParen) {
-        auto parameter = parseExpression();
-        if (failed(parameter)) {
-          return failure();
-        }
-        parameters.push_back(*parameter);
-        if (current().kind != TokenKind::RParen &&
-            failed(expect(TokenKind::Comma))) {
-          return failure();
-        }
+      if (failed(parseCallArguments(parameters))) {
+        return failure();
       }
-      advance(); // )
     }
 
     if (current().kind == TokenKind::LBracket) {
@@ -1962,20 +1970,10 @@ private:
           expr.kind = Expr::Kind::Call;
           expr.identifier = current().identifier;
           advance();
-          advance();
-          while (current().kind != TokenKind::RParen) {
-            auto argument = parseExpression();
-            if (failed(argument)) {
-              return failure();
-            }
-            expr.arguments.push_back(*argument);
-            if (current().kind != TokenKind::RParen &&
-                failed(expect(TokenKind::Comma))) {
-              return failure();
-            }
+          if (failed(parseCallArguments(expr.operands))) {
+            return failure();
           }
-          advance();
-          return sink.addExpression(expr);
+          return sink.addExpression(std::move(expr));
         }
         return parseBuiltinCall(*kind, expr);
       }
@@ -1983,8 +1981,7 @@ private:
       expr.identifier = current().identifier;
       advance();
       if (current().kind == TokenKind::LBracket) {
-        if (failed(parseSubscript(expr.lhs, expr.slice,
-                                  &expr.additionalIndices))) {
+        if (failed(parseSubscript(expr.lhs, expr.slice, &expr.operands))) {
           return failure();
         }
         expr.kind = expr.slice ? Expr::Kind::Slice : Expr::Kind::Index;

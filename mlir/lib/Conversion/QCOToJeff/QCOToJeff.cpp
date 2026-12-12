@@ -29,6 +29,7 @@
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Metadata.hpp"
 
+#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -64,6 +65,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -2355,23 +2357,20 @@ protected:
                           llvm::IsaPred<MemRefType>);
     };
     if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), borrowsArray)) {
-      SmallVector<StringAttr> preserved;
-      for (auto function : moduleOp.getOps<func::FuncOp>()) {
-        if (!borrowsArray(function) && !function.getNoInline()) {
-          function.setNoInline(true);
-          preserved.push_back(function.getSymNameAttr());
-        }
-      }
-      OpPassManager inlining(ModuleOp::getOperationName());
-      // jeff arrays have value semantics; inline borrows to retain aliasing.
-      inlining.addPass(createInlinerPass({}, [](OpPassManager&) {}));
-      const auto result = runPipeline(inlining, moduleOp);
-      for (auto name : preserved) {
-        if (auto function = moduleOp.lookupSymbol<func::FuncOp>(name)) {
-          function.setNoInline(false);
-        }
-      }
-      if (failed(result)) {
+      const InlinerConfig config;
+      Inliner inliner(
+          moduleOp, getAnalysis<CallGraph>(), *this, getAnalysisManager(),
+          [](Pass& pass, OpPassManager& pipeline, Operation* operation) {
+            return cast<QCOToJeff>(pass).runPipeline(pipeline, operation);
+          },
+          config,
+          [&](const Inliner::ResolvedCall& call) {
+            // jeff arrays have value semantics. Inline just the borrows.
+            auto target = dyn_cast<func::FuncOp>(
+                call.targetNode->getCallableRegion()->getParentOp());
+            return target && borrowsArray(target);
+          });
+      if (failed(inliner.doInlining())) {
         signalPassFailure();
         return;
       }

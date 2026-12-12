@@ -25,6 +25,7 @@
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -979,22 +980,24 @@ private:
         builder.getLoc(), opBuilder.getI64Type(), size);
   }
 
-  [[nodiscard]] Value emitArrayIndex(OpBuilder& opBuilder,
-                                     frontend::ExpressionId expression,
-                                     Value extent) {
+  [[nodiscard]] OpFoldResult emitArrayIndex(OpBuilder& opBuilder,
+                                            frontend::ExpressionId expression,
+                                            frontend::ArrayId array,
+                                            size_t dimension) {
     const auto& index = program.expressions.at(expression);
     if (const auto* constant = std::get_if<int64_t>(&index.constant);
         index.kind == frontend::ExpressionKind::Constant &&
         constant != nullptr && *constant >= 0) {
-      return arith::ConstantIndexOp::create(opBuilder, builder.getLoc(),
-                                            *constant);
+      return opBuilder.getIndexAttr(*constant);
     }
+    auto extent = arrayExtent(opBuilder, array, dimension);
     auto indexValue = emitClassicalIndex(opBuilder, expression, extent, {});
     if (!indexValue) {
       return {};
     }
     return arith::IndexCastOp::create(opBuilder, builder.getLoc(),
-                                      opBuilder.getIndexType(), indexValue);
+                                      opBuilder.getIndexType(), indexValue)
+        .getResult();
   }
 
   [[nodiscard]] FailureOr<SmallVector<Value>>
@@ -1002,18 +1005,18 @@ private:
                    ArrayRef<frontend::ExpressionId> expressions) {
     SmallVector<Value> indices;
     for (const auto [dimension, expression] : llvm::enumerate(expressions)) {
-      auto index = emitArrayIndex(opBuilder, expression,
-                                  arrayExtent(opBuilder, array, dimension));
+      auto index = emitArrayIndex(opBuilder, expression, array, dimension);
       if (!index) {
         return failure();
       }
-      indices.push_back(index);
+      indices.push_back(
+          getValueOrCreateConstantIndexOp(opBuilder, builder.getLoc(), index));
     }
     return indices;
   }
 
-  /// Register accesses only occur in the main function, so one constant per
-  /// literal index at its entry dominates every access.
+  /// Qubit register accesses only occur in the main function, so one constant
+  /// per literal index at its entry dominates every access.
   [[nodiscard]] Value registerIndex(const uint64_t index) {
     auto& constant = registerIndices[index];
     if (!constant) {
@@ -1115,15 +1118,11 @@ private:
     return opBuilder.createOrFold<arith::MulFOp>(loc, sum, negativeHalf);
   }
 
-  [[nodiscard]] Value
-  emitSubroutineArgument(OpBuilder& opBuilder,
-                         const frontend::SubroutineArgument& argument) {
-    if (argument.array) {
-      return emitArrayView(argument.array->array, argument.array->indices);
-    }
-    return argument.bitVector
-               ? emitBitVectorExpression(opBuilder, argument.value)
-               : emitExpression(opBuilder, argument.value, {});
+  [[nodiscard]] Value emitSubroutineValue(OpBuilder& opBuilder,
+                                          const frontend::SubroutineType& type,
+                                          uint32_t value) {
+    return type.bitVector ? emitBitVectorExpression(opBuilder, value)
+                          : emitExpression(opBuilder, value, {});
   }
 
   [[nodiscard]] func::CallOp emitSubroutineCall(OpBuilder& opBuilder,
@@ -1131,13 +1130,19 @@ private:
     const auto& call = program.calls.at(id);
     auto function = subroutineFunctions_[call.callee];
     SmallVector<Value> operands;
+    operands.reserve(call.arguments.size());
+    const auto& parameters = program.subroutines[call.callee].parameters;
     for (const auto [index, argument] : llvm::enumerate(call.arguments)) {
-      auto value = emitSubroutineArgument(opBuilder, argument);
+      const auto* array = std::get_if<frontend::ArrayCopySource>(&argument);
+      auto value = array != nullptr
+                       ? emitArrayView(array->array, array->indices)
+                       : emitSubroutineValue(opBuilder, parameters[index].type,
+                                             std::get<uint32_t>(argument));
       if (!value) {
         emissionFailed = true;
         return {};
       }
-      if (argument.array &&
+      if (array != nullptr &&
           value.getType() != function.getArgumentTypes()[index]) {
         value =
             memref::CastOp::create(opBuilder, getLocation(call.location),
@@ -1201,27 +1206,23 @@ private:
             }
           }
           for (const auto statement : subroutine.body) {
-            const auto& typed = program.statements.at(statement);
-            if (const auto* result =
-                    std::get_if<frontend::ReturnStatement>(&typed.data)) {
-              if (!result->value) {
-                return SmallVector<Value>{};
-              }
-              builder.setLoc(getLocation(typed.location));
-              emissionBudget.setLocation(builder.getLoc());
-              auto value = emitSubroutineArgument(builder, *result->value);
-              if (!value) {
-                emissionFailed = true;
-                return SmallVector<Value>{};
-              }
-              return SmallVector<Value>{value};
-            }
             emitStatement(statement, {}, {});
             if (emissionFailed || emissionBudget.isExhausted()) {
               return SmallVector<Value>{};
             }
           }
-          return SmallVector<Value>{};
+          if (!subroutine.result) {
+            return SmallVector<Value>{};
+          }
+          const auto& result = *subroutine.result;
+          builder.setLoc(getLocation(result.location));
+          emissionBudget.setLocation(builder.getLoc());
+          auto value = emitSubroutineValue(builder, result.type, result.value);
+          if (!value) {
+            emissionFailed = true;
+            return SmallVector<Value>{};
+          }
+          return SmallVector<Value>{value};
         });
     restoreScalars(checkpoint);
   }
@@ -2046,6 +2047,15 @@ private:
   [[nodiscard]] std::array<Value, 3>
   emitArrayRange(OpBuilder& opBuilder, const frontend::ArrayRange& range,
                  Value extent, ValueRange gateParameters) {
+    // A bound can call a subroutine that mutates another bound's inputs.
+    Value start;
+    if (range.start) {
+      start =
+          emitClassicalIndex(opBuilder, *range.start, extent, gateParameters);
+      if (!start) {
+        return {};
+      }
+    }
     auto step = emitExpression(opBuilder, range.step, gateParameters);
     if (!step) {
       return {};
@@ -2053,8 +2063,6 @@ private:
     auto loc = builder.getLoc();
     const auto type = program.expressions.at(range.step).type;
     step = emitScalarCast(opBuilder, loc, step, type, type);
-    auto zero = arith::ConstantIntOp::create(opBuilder, loc, 0, 64);
-    auto one = arith::ConstantIntOp::create(opBuilder, loc, 1, 64);
     if (!range.start && !range.stop && getConstantIntValue(step) == 1) {
       return {
           arith::ConstantIndexOp::create(opBuilder, loc, 0),
@@ -2063,22 +2071,23 @@ private:
           arith::ConstantIndexOp::create(opBuilder, loc, 1),
       };
     }
-    auto last = arith::SubIOp::create(opBuilder, loc, extent, one);
-    auto positive = arith::CmpIOp::create(
-        opBuilder, loc, arith::CmpIPredicate::sgt, step, zero);
-    const auto bound = [&](std::optional<frontend::ExpressionId> expression,
-                           Value fallback) -> Value {
-      return expression ? emitClassicalIndex(opBuilder, *expression, extent,
-                                             gateParameters)
-                        : fallback;
-    };
-    auto start =
-        bound(range.start,
-              arith::SelectOp::create(opBuilder, loc, positive, zero, last));
+    auto one = arith::ConstantIntOp::create(opBuilder, loc, 1, 64);
+    Value zero, last, positive;
+    if (!start || !range.stop) {
+      zero = arith::ConstantIntOp::create(opBuilder, loc, 0, 64);
+      last = arith::SubIOp::create(opBuilder, loc, extent, one);
+      positive = arith::CmpIOp::create(opBuilder, loc,
+                                       arith::CmpIPredicate::sgt, step, zero);
+    }
+    if (!start) {
+      start = arith::SelectOp::create(opBuilder, loc, positive, zero, last);
+    }
     auto stop =
-        bound(range.stop,
-              arith::SelectOp::create(opBuilder, loc, positive, last, zero));
-    if (!start || !stop || emissionBudget.isExhausted()) {
+        range.stop
+            ? emitClassicalIndex(opBuilder, *range.stop, extent, gateParameters)
+            : arith::SelectOp::create(opBuilder, loc, positive, last, zero)
+                  .getResult();
+    if (!stop || emissionBudget.isExhausted()) {
       return {};
     }
     // In-bounds endpoints bound the difference, even for an INT64_MIN step.
@@ -2104,23 +2113,36 @@ private:
     };
   }
 
+  [[nodiscard]] bool isWholeDimension(const frontend::ArraySelection& index,
+                                      int64_t extent) const {
+    if (!index.runtime) {
+      return index.size == extent && index.stride == 1;
+    }
+    const auto& range = *index.runtime;
+    const auto& step = program.expressions.at(range.step);
+    const auto* value = std::get_if<int64_t>(&step.constant);
+    return !range.start && !range.stop &&
+           step.kind == frontend::ExpressionKind::Constant &&
+           value != nullptr && *value == 1;
+  }
+
+  [[nodiscard]] bool
+  coversTrailingDimensions(frontend::ArrayId array,
+                           ArrayRef<frontend::ArraySelection> selection) const {
+    auto shape =
+        ArrayRef(program.arrays.at(array).shape).take_back(selection.size());
+    return llvm::all_of(
+        llvm::zip_equal(selection, shape), [&](const auto& pair) {
+          return isWholeDimension(std::get<0>(pair), std::get<1>(pair));
+        });
+  }
+
   [[nodiscard]] Value
   emitArrayView(frontend::ArrayId array,
                 ArrayRef<frontend::ArraySelection> selection) {
     auto storage = arrayValues_.at(array);
     const auto& shape = program.arrays.at(array).shape;
-    if (llvm::all_of(llvm::zip(selection, shape), [&](const auto& pair) {
-          const auto& index = std::get<0>(pair);
-          if (index.runtime) {
-            const auto& range = *index.runtime;
-            const auto& step = program.expressions.at(range.step);
-            const auto* value = std::get_if<int64_t>(&step.constant);
-            return !range.start && !range.stop &&
-                   step.kind == frontend::ExpressionKind::Constant && value &&
-                   *value == 1;
-          }
-          return index.size == std::get<1>(pair) && index.stride == 1;
-        })) {
+    if (coversTrailingDimensions(array, selection)) {
       return storage;
     }
     SmallVector<OpFoldResult> offsets;
@@ -2128,6 +2150,15 @@ private:
     SmallVector<OpFoldResult> strides;
     SmallVector<int64_t> resultShape;
     for (const auto [dimension, index] : llvm::enumerate(selection)) {
+      if (isWholeDimension(index, shape[dimension])) {
+        offsets.push_back(builder.getIndexAttr(0));
+        sizes.push_back(memref::getMixedSize(builder, builder.getLoc(), storage,
+                                             static_cast<int64_t>(dimension)));
+        strides.push_back(builder.getIndexAttr(1));
+        resultShape.push_back(
+            cast<MemRefType>(storage.getType()).getDimSize(dimension));
+        continue;
+      }
       if (index.runtime) {
         auto range = emitArrayRange(builder, *index.runtime,
                                     arrayExtent(builder, array, dimension), {});
@@ -2140,14 +2171,12 @@ private:
         resultShape.push_back(ShapedType::kDynamic);
         continue;
       }
-      auto offset = emitArrayIndex(builder, index.offset,
-                                   arrayExtent(builder, array, dimension));
+      auto offset = emitArrayIndex(builder, index.offset, array, dimension);
       if (!offset || emissionBudget.isExhausted()) {
         return {};
       }
-      offsets.push_back(getAsOpFoldResult(offset));
-      sizes.push_back(
-          builder.getIndexAttr((index.isScalar() ? 1 : index.size)));
+      offsets.push_back(offset);
+      sizes.push_back(builder.getIndexAttr(index.isScalar() ? 1 : index.size));
       strides.push_back(builder.getIndexAttr(index.stride));
       if (!index.isScalar()) {
         resultShape.push_back(index.size);
@@ -2222,10 +2251,31 @@ private:
     return llvm::is_contained(program.arrays.at(source.array).shape, 0);
   }
 
+  // An empty copy or loop still evaluates its subscripts once. Avoid
+  // constructing a zero-extent subview, which memref.subview rejects.
+  void emitEmptySelection(ArrayRef<frontend::ArraySelection> indices) {
+    const auto evaluate = [&](std::optional<frontend::ExpressionId> bound) {
+      if (bound && program.expressions.at(*bound).kind !=
+                       frontend::ExpressionKind::Constant) {
+        std::ignore = emitExpression(builder, *bound, {});
+      }
+    };
+    for (const auto& index : indices) {
+      if (index.runtime) {
+        evaluate(index.runtime->start);
+        evaluate(index.runtime->step);
+        evaluate(index.runtime->stop);
+      } else {
+        evaluate(index.offset);
+      }
+    }
+  }
+
   void emitArrayConcatenation(const frontend::ArrayCopyStatement& statement) {
     SmallVector<Value> sources;
     for (const auto& source : statement.sources) {
       if (isEmptyArraySource(source)) {
+        emitEmptySelection(source.indices);
         continue;
       }
       auto view = emitArrayView(source.array, source.indices);
@@ -2235,6 +2285,7 @@ private:
       sources.push_back(view);
     }
     if (sources.empty()) {
+      emitEmptySelection(statement.targetIndices);
       return;
     }
     auto target = emitArrayView(statement.target, statement.targetIndices);
@@ -2288,30 +2339,21 @@ private:
     }
     const auto& input = statement.sources.front();
     if (isEmptyArraySource(input)) {
+      emitEmptySelection(input.indices);
+      emitEmptySelection(statement.targetIndices);
       return;
     }
     auto source = emitArrayView(input.array, input.indices);
     auto target = emitArrayView(statement.target, statement.targetIndices);
     if (source && target && source != target && !emissionBudget.isExhausted()) {
-      const auto isPrefix = [&](frontend::ArrayId array,
-                                ArrayRef<frontend::ArraySelection> selection) {
-        bool retained = false;
-        for (const auto [index, extent] :
-             llvm::zip(selection, program.arrays.at(array).shape)) {
-          if (!index.isScalar()) {
-            retained = true;
-            if (index.runtime || index.size != extent || index.stride != 1) {
-              return false;
-            }
-          } else if (retained) {
-            return false;
-          }
-        }
-        return true;
+      const auto isPrefix = [&](ArrayRef<frontend::ArraySelection> selection) {
+        return coversTrailingDimensions(
+            input.array, selection.drop_while([](const auto& index) {
+              return index.isScalar();
+            }));
       };
       if (input.array == statement.target &&
-          (!isPrefix(input.array, input.indices) ||
-           !isPrefix(statement.target, statement.targetIndices))) {
+          (!isPrefix(input.indices) || !isPrefix(statement.targetIndices))) {
         // Capture the RHS before an overlapping assignment changes it.
         auto snapshot = emitArraySnapshot(input.array, source);
         if (emissionBudget.isExhausted()) {
@@ -2382,10 +2424,8 @@ private:
     }
     classicalRegisters[statement.reg] = builder.allocClassicalBitRegister(
         static_cast<int64_t>(declaration.width),
-        isa_and_nonnull<func::FuncOp>(
-            builder.getInsertionBlock()->getParentOp())
-            ? StringRef(declaration.name)
-            : StringRef{},
+        builder.getInsertionBlock() == mainEntry ? StringRef(declaration.name)
+                                                 : StringRef{},
         declaration.zeroInitialize ? cbit::Initialization::Zero
                                    : cbit::Initialization::Undefined);
     classicalRegisters[statement.reg].getDefiningOp()->setLoc(NameLoc::get(
@@ -2722,6 +2762,7 @@ private:
   void emitFor(const frontend::ForStatement& loop, ValueRange gateParameters,
                ValueRange gateQubits) {
     if (loop.iterable && isEmptyArraySource(*loop.iterable)) {
+      emitEmptySelection(loop.iterable->indices);
       return;
     }
     if (hasLoopJump(loop.body)) {

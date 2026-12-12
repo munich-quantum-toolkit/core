@@ -75,10 +75,11 @@ namespace {
 struct CBitInlinerInterface final : DialectInlinerInterface {
   using DialectInlinerInterface::DialectInlinerInterface;
 
-  bool isLegalToInline(Operation* /*operation*/, Region* /*destination*/,
+  bool isLegalToInline(Operation* operation, Region* /*destination*/,
                        bool /*wouldBeCloned*/,
                        IRMapping& /*valueMapping*/) const final {
-    return true;
+    // Program register names must stay unique in the function entry block.
+    return !operation->hasAttr("mqt.register_name");
   }
 };
 

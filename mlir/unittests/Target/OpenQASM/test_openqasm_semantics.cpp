@@ -111,8 +111,8 @@ TEST(OpenQASMFrontendTest, ResolvesBorrowedArraySubroutines) {
   EXPECT_EQ(update.parameters[0].type.array->shape,
             std::vector<int64_t>({-1, -1}));
   ASSERT_EQ(analyzed.program->calls.size(), 2);
-  ASSERT_TRUE(analyzed.program->calls[0].arguments[0].array);
-  const auto& selected = *analyzed.program->calls[0].arguments[0].array;
+  const auto& selected =
+      std::get<ArrayCopySource>(analyzed.program->calls[0].arguments[0]);
   EXPECT_EQ(selected.array, update.parameters[0].symbol);
   EXPECT_TRUE(selected.indices[0].isScalar());
   EXPECT_TRUE(selected.indices[1].runtime);

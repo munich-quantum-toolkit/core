@@ -195,8 +195,8 @@ struct SyntaxExpression {
   std::optional<SyntaxExpressionId> rhs;
   std::optional<Slice> slice;
   std::optional<SyntaxExpressionId> step;
-  std::vector<SyntaxExpressionId> additionalIndices;
-  std::vector<SyntaxExpressionId> arguments;
+  /// Call arguments or the indices following the first subscript.
+  std::vector<SyntaxExpressionId> operands;
 };
 
 struct SyntaxGateCall {

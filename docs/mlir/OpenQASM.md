@@ -416,9 +416,9 @@ function marked `mqt.entry_point`; functions it does not reach are not exported.
 To emit OpenQASM 3 from your own MLIR pipeline, start with a verified QC module
 with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
 export preparation in place. The preparation pass inlines helpers that cannot
-become gate definitions and folds array views. It preserves global phases. The
-emitter borrows the prepared module, so you can emit it again. It writes to the
-stream only after translating the complete program.
+become gate or subroutine definitions and folds array views. It preserves global
+phases. The emitter borrows the prepared module, so you can emit it again. It
+writes to the stream only after translating the complete program.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"

@@ -190,9 +190,9 @@ struct BitVectorExpression {
   BitVectorExpressionId rhs = 0;
   ExpressionId distance = 0;
   ExpressionId scalar = 0;
+  SubroutineCallId call = 0;
   /// Empty for a whole-register read; otherwise in selection order.
   std::vector<BitReference> selection;
-  SubroutineCallId call = 0;
 };
 
 struct ScalarDeclaration {
@@ -362,20 +362,23 @@ struct SubroutineParameter {
   uint32_t symbol = 0;
 };
 
+struct SubroutineResult {
+  SubroutineType type;
+  /// ExpressionId, or BitVectorExpressionId for a bit value.
+  uint32_t value = 0;
+  SourceLocation location;
+};
+
 struct SubroutineDefinition {
   std::string name;
   std::vector<SubroutineParameter> parameters;
-  std::optional<SubroutineType> result;
+  std::optional<SubroutineResult> result;
   std::vector<StatementId> body;
   SourceLocation location;
 };
 
-struct SubroutineArgument {
-  bool bitVector = false;
-  /// ExpressionId, or BitVectorExpressionId for a bit value.
-  uint32_t value = 0;
-  std::optional<ArrayCopySource> array;
-};
+/// The formal type distinguishes scalar and bit-vector expression IDs.
+using SubroutineArgument = std::variant<uint32_t, ArrayCopySource>;
 
 struct SubroutineCall {
   uint32_t callee = 0;
@@ -385,10 +388,6 @@ struct SubroutineCall {
 
 struct SubroutineCallStatement {
   SubroutineCallId call = 0;
-};
-
-struct ReturnStatement {
-  std::optional<SubroutineArgument> value;
 };
 
 struct DeclarationStatement {
@@ -500,7 +499,7 @@ using StatementData = std::variant<
     BitAssignmentStatement, BitVectorAssignmentStatement, GateApplication,
     MeasurementStatement, ResetStatement, DelayStatement, BarrierStatement,
     IfStatement, ForStatement, WhileStatement, SwitchStatement, BreakStatement,
-    ContinueStatement, SubroutineCallStatement, ReturnStatement>;
+    ContinueStatement, SubroutineCallStatement>;
 
 struct Statement {
   StatementData data;
