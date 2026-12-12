@@ -1058,7 +1058,8 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
       %b0 = qco.tdg %b : !qco.qubit
       %back = qtensor.insert %b0 into %rest[%i] : tensor<2x!qco.qubit>
       %scratch = qco.alloc : !qco.qubit
-      %one = qco.x %scratch : !qco.qubit
+      %idle = qco.z %scratch : !qco.qubit
+      %one = qco.x %idle : !qco.qubit
       %out, %used = qco.swap %a0, %one : !qco.qubit, !qco.qubit
       qco.sink %used : !qco.qubit
       return %out, %back : !qco.qubit, tensor<2x!qco.qubit>

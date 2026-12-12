@@ -732,8 +732,12 @@ def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
     Unitary helpers are not rewritten, and summaries are discarded after each
     pass invocation.
 
+    Gate-set targets retain their program qubits.
+    Use `only-private` to prepare scratch in helpers before hoisting it.
     Use the `mqt-qubit-reuse` pipeline to run the preparation passes followed by this pass.
   }];
+  let options = [Option<"onlyPrivate", "only-private", "bool", "false",
+                        "Only reuse qubits in private functions">];
 }
 
 def RemoveDeadGates : Pass<"remove-dead-gates", "mlir::ModuleOp"> {

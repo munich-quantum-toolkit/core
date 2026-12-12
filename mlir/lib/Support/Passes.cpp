@@ -123,8 +123,15 @@ void registerMQTCompilerPasses() {
               CanonicalizerPassOptions{.filterDialects = {"qtensor"}}));
           pm.addPass(qco::createContextSensitiveSpecialization());
           pm.addPass(createSymbolDCEPass());
+          // Shorten scratch lifetimes before extending them across calls.
+          pm.addPass(mqt::createRemoveUnusedQubits());
+          pm.addPass(qco::createReuseQubits({.onlyPrivate = true}));
           pm.addPass(qco::createAuxiliaryQubitHoisting());
-          pm.addPass(qco::createQuantumFunctionBoundaryCommutation());
+          // Newly exposed scratch arguments start in |0>.
+          pm.addPass(qco::createContextSensitiveSpecialization());
+          pm.addPass(createSymbolDCEPass());
+          pm.addPass(qco::createQuantumFunctionBoundaryCommutation(
+              {.allowGateGrowth = true}));
         });
     PassPipelineRegistration<>(
         "mqt-qubit-reuse",
