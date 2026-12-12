@@ -78,6 +78,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -899,6 +900,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
   for (const auto* entangler : {
            "cx",
            "cz",
+           "cp",
            "ecr",
            "iswap",
            "sqrt_iswap",
@@ -907,6 +909,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
            "rzx",
            "rzz",
        }) {
+    const std::string_view name = entangler;
     for (const bool reverse : {false, true}) {
       SCOPED_TRACE(testing::Message() << entangler << ", reverse=" << reverse);
       const auto target = valid(Target::create(
@@ -915,8 +918,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
               valid(OperationCapability::create("u", 1, 3)),
               valid(OperationCapability::create("gphase", 0, 1)),
               valid(OperationCapability::create(
-                  entangler, 2,
-                  llvm::StringRef(entangler).starts_with("r") ? 1 : 0,
+                  entangler, 2, name.starts_with('r') || name == "cp" ? 1 : 0,
                   {
                       valid(SiteTuple::create(
                           reverse ? std::vector<Target::SiteId>{1, 0}
@@ -2246,6 +2248,7 @@ TEST_F(TargetSynthesisTest,
                                             {-std::numbers::pi / 2.})),
       })));
   ASSERT_FALSE(target.synthesisBasis());
+  EXPECT_FALSE(target.supports(Target::GateKind::CP));
   const auto circuit = [](QCOProgramBuilder& builder) {
     auto theta = mlir::arith::NegFOp::create(
         builder, builder.getLoc(),
@@ -3535,6 +3538,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
     for (const auto& [entangler, parameters, fixed] : {
              std::tuple{"cx", 0U, false},
              std::tuple{"cz", 0U, false},
+             std::tuple{"cp", 1U, true},
              std::tuple{"ecr", 0U, false},
              std::tuple{"iswap", 0U, false},
              std::tuple{"sqrt_iswap", 0U, false},
@@ -3562,6 +3566,9 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
       SCOPED_TRACE(fixed);
       const bool equatorial =
           gate == "p" && std::string_view(entangler) == "cz";
+      const auto fixedAngle = std::string_view(entangler) == "cp"
+                                  ? std::numbers::pi
+                                  : std::numbers::pi / 2.;
       const auto target = valid(Target::create(
           2, Connectivity::fromCouplings({{0, 1}}),
           NativeOperations::fromOperations({
@@ -3570,8 +3577,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
               valid(OperationCapability::create(
                   entangler, 2, parameters, {valid(SiteTuple::create({1, 0}))},
                   std::nullopt, std::nullopt,
-                  fixed ? std::vector<std::optional<double>>{std::numbers::pi /
-                                                             2.,}
+                  fixed ? std::vector<std::optional<double>>{fixedAngle}
                         : std::vector<std::optional<double>>{})),
               valid(OperationCapability::create("gphase", 0, 1)),
           })));
