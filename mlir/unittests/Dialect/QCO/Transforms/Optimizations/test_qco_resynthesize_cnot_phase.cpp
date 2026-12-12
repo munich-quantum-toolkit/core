@@ -370,7 +370,7 @@ TEST_F(CNOTPhaseResynthesisTest, TensorBackedWires) {
 }
 
 TEST_F(CNOTPhaseResynthesisTest, LeavesForwardReferencesInGraphRegionsIntact) {
-  auto qubits = staticQubits(builder, 2);
+  SmallVector<Value> qubits{builder.allocQubit(), builder.allocQubit()};
   SmallVector<Operation*> gates;
   for (unsigned i = 0; i < 4; ++i) {
     cx(builder, qubits, 0, 1);
