@@ -8,6 +8,8 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -15,6 +17,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "DirectCallUtils.h"
+#include "QubitReuse.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -27,6 +30,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -61,7 +65,7 @@ struct Promotion {
 /// Only constant slots restored to the same register can cross the boundary.
 static std::optional<Promotion>
 analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
-                size_t numCalls) {
+                size_t numCalls, bool allowGrowth) {
   Promotion promotion;
   auto& slots = promotion.slots;
   size_t pairs = 0;
@@ -95,8 +99,14 @@ analyzeArgument(BlockArgument argument, const DenseMap<Value, Value>& origins,
       --open;
       tensor = insert.getResult();
     } else if (isa<func::ReturnOp>(use.getOwner()) && !slots.empty() &&
-               open == 0 && numCalls <= pairs / slots.size()) {
-      // Each caller needs one extract/insert pair per distinct slot.
+               open == 0) {
+      // Repeated calls normally cost one pair per slot and site. For
+      // independent local registers, expose at most one extra operand
+      // per register so reuse can schedule the slots independently.
+      if (numCalls > pairs / slots.size() &&
+          (!allowGrowth || slots.size() > 2)) {
+        return {};
+      }
       promotion.argumentIndex = argument.getArgNumber();
       promotion.resultIndex = use.getOperandNumber();
       return promotion;
@@ -222,6 +232,33 @@ static void promoteArguments(func::FuncOp function,
   }
 }
 
+void dropForwardedQubits(func::FuncOp function, AnalysisManager analyses) {
+  // An unchanged qubit is a promotion with no accessed slots.
+  SmallVector<Promotion, 1> forwarded;
+  auto ret = cast<func::ReturnOp>(function.front().getTerminator());
+  for (auto [index, result] : llvm::enumerate(ret.getOperands())) {
+    auto argument = dyn_cast<BlockArgument>(result);
+    if (!argument || !isa<QubitType>(argument.getType())) {
+      continue;
+    }
+    auto attrs = function.getArgAttrDict(argument.getArgNumber());
+    if ((!attrs || attrs.empty()) && function.getResultAttrs(index).empty()) {
+      forwarded.push_back(
+          {{}, argument.getArgNumber(), static_cast<uint32_t>(index)});
+    }
+  }
+  if (forwarded.empty()) {
+    return;
+  }
+  auto calls =
+      analyses.getAnalysis<DirectCallInventory, ModuleOp>().getCalls(function);
+  if (!calls.empty() && llvm::all_of(calls, [](CallOpInterface call) {
+        return isa<func::CallOp>(call.getOperation());
+      })) {
+    promoteArguments(function, calls, forwarded);
+  }
+}
+
 // Reject dynamic slots before indexing calls or tracing wire origins.
 static bool startsWithConstantExtract(BlockArgument arg) {
   if (arg.use_empty()) {
@@ -230,6 +267,23 @@ static bool startsWithConstantExtract(BlockArgument arg) {
   auto extract = dyn_cast<qtensor::ExtractOp>(*arg.user_begin());
   return extract && extract.getTensor() == arg &&
          getConstantIntValue(extract.getIndex()).has_value();
+}
+
+// Two live, statically sized registers can share slots after promotion.
+// An unused register must not make unrelated calls more expensive.
+static Block* findRegisterBlock(ModuleOp moduleOp) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      mqt::preservesProgramQubits(moduleOp)) {
+    return nullptr;
+  }
+  auto registers = llvm::make_filter_range(
+      entry.getOps<qtensor::AllocOp>(), [](qtensor::AllocOp alloc) {
+        auto tensor = alloc.getResult();
+        return tensor.getType().hasStaticShape() &&
+               !isa<qtensor::DeallocOp>(*tensor.user_begin());
+      });
+  return llvm::hasNItemsOrMore(registers, 2) ? &entry.front() : nullptr;
 }
 
 namespace {
@@ -241,6 +295,7 @@ struct QuantumArgumentPromotion final
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
+    auto* registerBlock = findRegisterBlock(moduleOp);
     bool changed = false;
     // Visit the module's functions in symbol order without crossing into
     // nested symbol tables.
@@ -255,6 +310,10 @@ protected:
         continue;
       }
 
+      const bool allowGrowth = registerBlock != nullptr && calls.size() > 1 &&
+                               llvm::all_of(calls, [&](CallOpInterface call) {
+                                 return call->getBlock() == registerBlock;
+                               });
       DenseMap<Value, Value> origins;
       if (failed(collectWireOrigins(function, origins))) {
         return signalPassFailure();
@@ -265,7 +324,8 @@ protected:
         if (!startsWithConstantExtract(arg) || (attrs && !attrs.empty())) {
           continue;
         }
-        auto promotion = analyzeArgument(arg, origins, calls.size());
+        auto promotion =
+            analyzeArgument(arg, origins, calls.size(), allowGrowth);
         if (promotion &&
             function.getResultAttrs(promotion->resultIndex).empty()) {
           promotions.push_back(std::move(*promotion));

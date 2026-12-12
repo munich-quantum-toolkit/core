@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "DirectCallUtils.h"
+#include "QubitReuse.h"
 
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep
@@ -36,7 +37,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SCCIterator.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -196,49 +197,59 @@ protected:
       remaining +=
           isa<func::CallOp>(op) ? 2U : static_cast<size_t>(isa<AllocOp>(op));
     });
+    DenseSet<StringAttr> storageFree;
     bool changed = false;
-    for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
-      if (remaining == 0) {
-        break;
+    auto process = [&](func::FuncOp function) -> LogicalResult {
+      if (remaining == 0 || function->getParentOp() != moduleOp ||
+          mqt::isUnitaryFunction(function)) {
+        return success();
       }
-      if (scc.hasCycle()) {
-        continue;
-      }
-      auto* node = scc->front();
-      if (node->isExternal()) {
-        continue;
-      }
-      auto function =
-          dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
-      if (!function || function->getParentOp() != moduleOp ||
-          !function.isPrivate() || mqt::isUnitaryFunction(function) ||
-          !function.getBody().hasOneBlock() ||
-          !isa<func::ReturnOp>(function.front().getTerminator())) {
-        continue;
+      const auto kind =
+          classifyCircuit(function, storageFree, /*allowRegisters=*/false);
+      if (kind == CircuitKind::StorageFree) {
+        storageFree.insert(function.getSymNameAttr());
+        return success();
       }
       auto& entry = function.front();
-      const auto count = llvm::range_size(entry.getOps<AllocOp>());
-      if (count == 0) {
-        continue;
+      if (entry.getOps<AllocOp>().empty()) {
+        return success();
       }
       auto calls = getAnalysis<DirectCallInventory>().getCalls(function);
       if (calls.empty() || calls.size() > remaining) {
-        continue;
+        return success();
+      }
+      // Scratch from smaller helpers is now visible. Schedule it together
+      // with the caller's own allocations before charging for each call.
+      if (kind == CircuitKind::LocalStorage) {
+        scheduleReuse(entry);
+        changed = true;
+      }
+      const auto limit = remaining / calls.size();
+      const auto count = llvm::range_size(entry.getOps<AllocOp>());
+      if (kind == CircuitKind::LocalStorage && count > limit) {
+        return success();
       }
       SmallVector<ScratchScope> scopes;
       scopes.reserve(count);
       if (failed(collectScopedQubitReleases(function, scopes))) {
-        return signalPassFailure();
+        return failure();
       }
-      if (scopes.size() != count ||
-          !planScratch(entry, scopes, remaining / calls.size())) {
-        continue;
+      if (scopes.size() != count || (kind == CircuitKind::Unsupported &&
+                                     !planScratch(entry, scopes, limit))) {
+        return success();
       }
       remaining -= scopes.size() * calls.size();
-      if (failed(hoist(function, calls, scopes))) {
-        return signalPassFailure();
+      if (!scopes.empty() && failed(hoist(function, calls, scopes))) {
+        return failure();
+      }
+      if (kind == CircuitKind::LocalStorage) {
+        storageFree.insert(function.getSymNameAttr());
       }
       changed = true;
+      return success();
+    };
+    if (failed(visitPrivateHelpers(graph, process))) {
+      return signalPassFailure();
     }
     if (changed) {
       // Rebuilt calls still connect the same regions.

@@ -491,10 +491,17 @@ MLIR propagates shared classical constants and removes unused private helpers.
 At ordinary calls ({code}`func.call`), the pipeline can pass individual register
 slots as qubits. It reuses scratch in private helpers before moving eligible
 allocations into the caller. For example, two successive calls can share a
-temporary qubit with a reset between uses. To inline helpers that retain local
-scratch, use {code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering
-require allocations in the entry block. Scratch inside a loop must reach that
-block, for example through loop unrolling, before those stages.
+temporary qubit with a reset between uses.
+
+Use {code}`quantum-ipo,reuse-qubits` to share qubits across calls in the entry
+point. The scheduler treats each eligible call as one operation. It can reuse a
+qubit after its last use in a call, even when its release appears later. The
+helper and its callees must use only the qubits passed to them.
+
+To inline helpers that retain local scratch, use
+{code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering require
+allocations in the entry block. Scratch inside a loop must reach that block, for
+example through loop unrolling, before those stages.
 
 For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
 specializes helpers for exact constant angles and, at forward calls, known qubit

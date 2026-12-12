@@ -17,6 +17,9 @@
 #include "mqt/Dialect/QCO/Utils/Sorting.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "QubitReuse.h"
+
+#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -36,7 +39,9 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
@@ -53,93 +58,28 @@ namespace mlir::qco {
 #define GEN_PASS_DEF_REUSEQUBITS
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-/// Check an operation's own effects; recursive containers also need their
-/// bodies.
-static bool hasNoLocalEffects(Operation* op) {
-  if (auto effects = dyn_cast<MemoryEffectOpInterface>(op)) {
-    return effects.hasNoEffect();
-  }
-  return op->hasTrait<OpTrait::HasRecursiveMemoryEffects>();
-}
-
-/// Summarize each helper once, completing callers only after all callees.
-///
-/// Unknown targets and cycles never become proven effect-free.
-static DenseSet<Operation*>
-collectEffectFreeFunctions(ModuleOp moduleOp, SymbolTableCollection& symbols) {
-  DenseMap<Operation*, size_t> pending;
-  DenseMap<Operation*, SmallVector<Operation*>> callers;
-  DenseSet<Operation*> blocked;
-  moduleOp.walk([&](func::FuncOp function) {
-    if (mqt::isUnitaryFunction(function) && !function.isExternal()) {
-      pending.try_emplace(function, 0);
-    }
-  });
-  for (auto& [function, count] : pending) {
-    function->walk([&](Operation* op) {
-      if (op == function) {
-        return;
-      }
-      if (auto call = dyn_cast<CallOp>(op)) {
-        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
-            call, call.getCalleeAttr());
-        if (!callee || !pending.contains(callee)) {
-          blocked.insert(function);
-          return;
-        }
-        ++count;
-        callers[callee].push_back(function);
-      } else if (!hasNoLocalEffects(op)) {
-        blocked.insert(function);
-      }
-    });
-  }
-  SmallVector<Operation*> ready;
-  for (auto [function, count] : pending) {
-    if (count == 0 && !blocked.contains(function)) {
-      ready.push_back(function);
-    }
-  }
-  DenseSet<Operation*> effectFree;
-  while (!ready.empty()) {
-    auto* function = ready.pop_back_val();
-    effectFree.insert(function);
-    for (auto* caller : callers[function]) {
-      if (--pending[caller] == 0 && !blocked.contains(caller)) {
-        ready.push_back(caller);
-      }
-    }
-  }
-  return effectFree;
-}
-
+// A unitary call may write a scoped phase. Trust only callees whose bodies
+// have already been checked, including the operations inside modifiers.
 static bool
 isEffectFreeForReuse(Operation* root,
                      const DenseSet<Operation*>& effectFreeFunctions,
                      SymbolTableCollection& symbols) {
-  SmallVector<Operation*> worklist{root};
-  while (!worklist.empty()) {
-    auto* op = worklist.pop_back_val();
+  auto check = [&](Operation* op) {
     if (auto call = dyn_cast<CallOp>(op)) {
       auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
           call, call.getCalleeAttr());
-      if (!callee || !effectFreeFunctions.contains(callee)) {
-        return false;
-      }
-    } else if (!hasNoLocalEffects(op)) {
-      return false;
+      return callee && effectFreeFunctions.contains(callee)
+                 ? WalkResult::skip()
+                 : WalkResult::interrupt();
     }
-    if (op->hasTrait<OpTrait::HasRecursiveMemoryEffects>()) {
-      for (auto& region : op->getRegions()) {
-        for (auto& block : region) {
-          for (auto& nested : block) {
-            worklist.push_back(&nested);
-          }
-        }
-      }
+    const bool recursive = op->hasTrait<OpTrait::HasRecursiveMemoryEffects>();
+    auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+    if (effects ? !effects.hasNoEffect() : !recursive) {
+      return WalkResult::interrupt();
     }
-  }
-  return true;
+    return recursive ? WalkResult::advance() : WalkResult::skip();
+  };
+  return !root->walk<WalkOrder::PreOrder>(check).wasInterrupted();
 }
 
 namespace {
@@ -266,40 +206,70 @@ private:
 
 } // namespace
 
-// Restrict scheduling to local wires. Keep calls, buffers with dynamic
-// accesses, barriers, and operations with observable effects on the general
-// path.
-static bool canSchedule(func::FuncOp function) {
-  if (!function.getBody().hasOneBlock() ||
-      llvm::any_of(function.getArgumentTypes(), isLinearQubitType) ||
-      llvm::any_of(function.getResultTypes(), isLinearQubitType) ||
-      !isa<func::ReturnOp>(function.front().getTerminator())) {
-    return false;
+LogicalResult
+visitPrivateHelpers(const CallGraph& graph,
+                    function_ref<LogicalResult(func::FuncOp)> visit) {
+  for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
+    auto* node = scc->front();
+    if (scc.hasCycle() || node->isExternal()) {
+      continue;
+    }
+    auto function =
+        dyn_cast<func::FuncOp>(node->getCallableRegion()->getParentOp());
+    if (function && function.isPrivate() && function.getBody().hasOneBlock() &&
+        isa<func::ReturnOp>(function.front().getTerminator()) &&
+        failed(visit(function))) {
+      return failure();
+    }
   }
-  bool hasStorage = false;
+  return success();
+}
+
+// A helper returns its quantum arguments positionally. Exclude additional
+// quantum results (escaping storage) and register arguments (unknown slots).
+CircuitKind classifyCircuit(func::FuncOp function,
+                            const DenseSet<StringAttr>& storageFree,
+                            bool allowRegisters) {
+  auto isRegister = [](Type type) {
+    return isLinearQubitType(type) && !isa<QubitType>(type);
+  };
+  if (!function.getBody().hasOneBlock() ||
+      !isa<func::ReturnOp>(function.front().getTerminator()) ||
+      llvm::any_of(function.getArgumentTypes(), isRegister) ||
+      llvm::any_of(function.getResultTypes(), isRegister) ||
+      llvm::count_if(function.getArgumentTypes(), isLinearQubitType) !=
+          llvm::count_if(function.getResultTypes(), isLinearQubitType)) {
+    return CircuitKind::Unsupported;
+  }
+  auto kind = CircuitKind::StorageFree;
   for (auto& op : function.front().without_terminator()) {
-    if (isa<AllocOp, SinkOp, qtensor::DeallocOp>(op)) {
-      hasStorage |= isa<AllocOp>(op);
-    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
-      if (!alloc.getResult().getType().hasStaticShape()) {
-        return false;
+    if (isa<AllocOp>(op)) {
+      kind = CircuitKind::LocalStorage;
+    } else if (auto call = dyn_cast<func::CallOp>(op)) {
+      if (!storageFree.contains(call.getCalleeAttr().getRootReference())) {
+        return CircuitKind::Unsupported;
       }
-      hasStorage = true;
+    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      if (!allowRegisters || !alloc.getResult().getType().hasStaticShape()) {
+        return CircuitKind::Unsupported;
+      }
+      kind = CircuitKind::LocalStorage;
     } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
       if (!getConstantIntValue(extract.getIndex())) {
-        return false;
+        return CircuitKind::Unsupported;
       }
     } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       if (!getConstantIntValue(insert.getIndex())) {
-        return false;
+        return CircuitKind::Unsupported;
       }
-    } else if (!isa<MeasureOp, ResetOp, arith::ConstantOp>(op) &&
+    } else if (!isa<SinkOp, qtensor::DeallocOp, MeasureOp, ResetOp,
+                    arith::ConstantOp>(op) &&
                (!isa<UnitaryOpInterface>(op) || isa<BarrierOp, CallOp>(op) ||
                 !isPure(&op))) {
-      return false;
+      return CircuitKind::Unsupported;
     }
   }
-  return hasStorage;
+  return kind;
 }
 
 // Every register here is local and accessed at constant indices. Keep only
@@ -358,7 +328,7 @@ static bool fixesFreshQubit(Operation& op) {
     auto h = op.getOperand(0).getDefiningOp<HOp>();
     return h && isFresh(h.getOperand());
   }
-  return fixesZero(op) && isFresh(op.getOperand(0));
+  return (fixesZero(op) || isa<ResetOp>(op)) && isFresh(op.getOperand(0));
 }
 
 namespace {
@@ -388,13 +358,12 @@ struct Width {
 
 static SmallVector<Operation*> schedule(Block& block) {
   SmallVector<ScheduledOp> operations;
-  DenseMap<Operation*, size_t> index;
   Width original;
+  int64_t minimum = 0;
   for (auto& op : block.without_terminator()) {
     if (isa<AllocOp, SinkOp>(op)) {
       continue;
     }
-    index.try_emplace(&op, operations.size());
     auto& item = operations.emplace_back(&op);
     item.starts = llvm::count_if(item.op->getOperands(), [](Value v) {
       return v.getDefiningOp<AllocOp>() != nullptr;
@@ -403,6 +372,21 @@ static SmallVector<Operation*> schedule(Block& block) {
       return isa<QubitType>(v.getType()) && isa<SinkOp>(*v.user_begin());
     });
     original.visit(item);
+    minimum = std::max(minimum, item.starts);
+  }
+
+  // All inputs to one operation must be live together.
+  auto sourceOrder = [&] {
+    return llvm::map_to_vector(operations,
+                               [](const ScheduledOp& item) { return item.op; });
+  };
+  if (original.peak == minimum) {
+    return sourceOrder();
+  }
+  DenseMap<Operation*, size_t> index;
+  index.reserve(operations.size());
+  for (auto [i, item] : llvm::enumerate(operations)) {
+    index.try_emplace(item.op, i);
   }
 
   // Include classical SSA dependencies captured by modifier bodies.
@@ -445,15 +429,13 @@ static SmallVector<Operation*> schedule(Block& block) {
   }
   assert(order.size() == operations.size());
   if (scheduled.peak >= original.peak) {
-    for (auto [i, item] : llvm::enumerate(operations)) {
-      order[i] = item.op;
-    }
+    return sourceOrder();
   }
 
   return order;
 }
 
-static void scheduleReuse(Block& block) {
+void scheduleReuse(Block& block) {
   scalarizeRegisters(block);
   for (auto& op : llvm::make_early_inc_range(block.without_terminator())) {
     if (auto sink = dyn_cast<SinkOp>(op)) {
@@ -464,7 +446,22 @@ static void scheduleReuse(Block& block) {
     } else if (fixesFreshQubit(op)) {
       op.replaceAllUsesWith(op.getOperands().take_front(op.getNumResults()));
       op.erase();
+    } else if (op.getNumOperands() == 1) {
+      // An inverse pair on a fresh wire can hide a disabled control.
+      auto* first = op.getOperand(0).getDefiningOp();
+      if (first != nullptr && first->getNumOperands() == 1 &&
+          isFresh(first->getOperand(0)) &&
+          getFixedGateInverseType(first) == op.getName().getTypeID()) {
+        op.getResult(0).replaceAllUsesWith(first->getOperand(0));
+        op.erase();
+        first->erase();
+      }
     }
+  }
+
+  // With at most one local wire there is no reuse or reordering to plan.
+  if (!llvm::hasNItemsOrMore(block.getOps<AllocOp>(), 2)) {
+    return;
   }
 
   SmallVector<SinkOp> free;
@@ -515,18 +512,43 @@ protected:
     auto* ctx = &getContext();
 
     SymbolTableCollection symbols;
-    const auto effectFreeFunctions = collectEffectFreeFunctions(op, symbols);
+    DenseSet<Operation*> effectFreeFunctions;
+    DenseSet<StringAttr> storageFree;
+    auto summarize = [&](func::FuncOp function) {
+      if (mqt::isUnitaryFunction(function)) {
+        if (llvm::all_of(function.front(), [&](Operation& nested) {
+              return isEffectFreeForReuse(&nested, effectFreeFunctions,
+                                          symbols);
+            })) {
+          effectFreeFunctions.insert(function);
+        }
+      } else if (function->getParentOp() == op &&
+                 classifyCircuit(function, storageFree,
+                                 /*allowRegisters=*/false) ==
+                     CircuitKind::StorageFree) {
+        storageFree.insert(function.getSymNameAttr());
+        dropForwardedQubits(function, getAnalysisManager());
+      }
+      return success();
+    };
+    if (failed(visitPrivateHelpers(getAnalysis<CallGraph>(), summarize))) {
+      return signalPassFailure();
+    }
 
-    // Keep summarized helper bodies unchanged for this pass invocation.
     RewritePatternSet patterns(ctx);
     patterns.add<ReuseQubitsPattern>(ctx, effectFreeFunctions, symbols);
     const FrozenRewritePatternSet frozenPatterns(std::move(patterns));
+    // Names in nested modules resolve against a different symbol table.
+    const DenseSet<StringAttr> noCalls;
     auto result = op.walk<WalkOrder::PreOrder>([&](func::FuncOp function) {
-      if ((onlyPrivate && !function.isPrivate()) ||
-          mqt::isUnitaryFunction(function) || function.isExternal()) {
+      if (mqt::isUnitaryFunction(function) || function.isExternal()) {
         return WalkResult::skip();
       }
-      if (canSchedule(function)) {
+      const auto& callees =
+          function->getParentOp() == op ? storageFree : noCalls;
+      if (!callees.contains(function.getSymNameAttr()) &&
+          classifyCircuit(function, callees, /*allowRegisters=*/true) ==
+              CircuitKind::LocalStorage) {
         scheduleReuse(function.front());
         return WalkResult::skip();
       }

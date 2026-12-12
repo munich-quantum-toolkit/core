@@ -171,7 +171,7 @@ TEST_F(QCOAuxiliaryQubitHoistingTest, hoistAuxiliaryQubitIntoLoopBody) {
   auto module = parseModule(R"mlir(
 func.func private @f(%q: !qco.qubit) -> !qco.qubit {
   %aux = qco.alloc : !qco.qubit
-  %auxOut, %qOut = qco.ctrl(%aux) targets(%t = %q) {
+  %qOut, %auxOut = qco.ctrl(%q) targets(%t = %aux) {
     %x = qco.x %t : !qco.qubit
     qco.yield %x : !qco.qubit
   } : ({!qco.qubit}, {!qco.qubit})
@@ -240,9 +240,17 @@ func.func private @leaf() -> i1 {
   return %first : i1
 }
 func.func private @helper() -> (i1, i1) {
-  %first = func.call @leaf() : () -> i1
   %fresh = qco.alloc : !qco.qubit
-  %out, %bit = qco.measure %fresh : !qco.qubit
+  %first = func.call @leaf() : () -> i1
+  %aux = qco.alloc : !qco.qubit
+  %h = qco.h %aux : !qco.qubit
+  %zero = qco.h %h : !qco.qubit
+  %unused, %same = qco.ctrl(%zero) targets(%t = %fresh) {
+    %x = qco.x %t : !qco.qubit
+    qco.yield %x : !qco.qubit
+  } : ({!qco.qubit}, {!qco.qubit})
+  qco.sink %unused : !qco.qubit
+  %out, %bit = qco.measure %same : !qco.qubit
   qco.sink %out : !qco.qubit
   return %first, %bit : i1, i1
 }
