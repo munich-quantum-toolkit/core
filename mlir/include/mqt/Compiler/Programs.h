@@ -470,7 +470,8 @@ public:
   ///
   /// Isolated rotations can merge across controlled gates on the same wire.
   /// Any control admits Z-axis rotations and phase gates. A target admits
-  /// rotations about the axis of its single controlled gate.
+  /// rotations about the axis of its single controlled gate. Only adjacent
+  /// gates merge inside powers and their transitive callees.
   [[nodiscard]] LogicalResult mergeSingleQubitRotationGates();
 
   /// Fuse single-qubit unitary runs into the selected Euler basis.

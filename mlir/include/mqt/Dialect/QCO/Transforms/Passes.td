@@ -111,6 +111,9 @@ def MergeSingleQubitRotationGates
     gate to that qubit. RX can cross `x`, `sx`, `sxdg`, or `rx`. RY can cross
     `y` or `ry`. The Z-axis family can cross any gate in that family.
 
+    In `qco.pow` bodies and their transitive callees, only adjacent gates
+    merge. Rounding can change the principal value of a fractional power.
+
     Constant runs use the matrix composition and Euler synthesis shared with
     native-target synthesis. Identity runs need no gate.
     Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly;

@@ -397,6 +397,10 @@ cross controlled versions of any gate in that list.
 For example, `rx(a)`, a CX targeting the same qubit, and `rx(b)` become the CX
 followed by `rx(a + b)`. Both angles can be runtime inputs.
 
+Inside `pow` and in gate definitions it calls directly or indirectly, the pass
+only merges adjacent gates. Moving a rotation across a control can introduce
+rounding errors that change the square root of an eigenvalue near −1.
+
 After rotation merging, the default pipeline groups controlled gates with the
 same ordered controls and targets. Canonicalization cancels named inverses and
 combines constant rotations inside each group, retaining controlled phase.

@@ -1290,6 +1290,39 @@ TEST(MergeSingleQubitRotations, CancelsAcrossTheWholeRun) {
   EXPECT_EQ(program.numTwoQubitGates(), 1U);
 }
 
+TEST(MergeSingleQubitRotations, CancelsNamedPhasesExactly) {
+  std::string source = R"(OPENQASM 3; include "stdgates.inc";)";
+  // Summing ten copies of pi in floating point leaves a spurious phase.
+  for (int i = 0; i < 10; ++i) {
+    source += "z $0; cx $0, $1;";
+  }
+  auto result = value(runDefaultPipeline(OpenQASMProgram(std::move(source)),
+                                         ProgramFormat::QCOOptimized));
+  EXPECT_EQ(std::get<QCOProgram>(result).numGates(), 0U);
+}
+
+TEST(MergeSingleQubitRotations, SharesRepeatedAngleSums) {
+  std::string source = R"(OPENQASM 3; include "stdgates.inc";
+                          input float a; input float b;)";
+  for (int i = 0; i < 16; ++i) {
+    source += "p(a) $0; ccx $1, $0, $2; rz(b) $0; cx $0, $1;";
+  }
+  auto qc = value(QCProgram::fromOpenQASMString(source));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  // Before CSE, normalize each distinct angle once per sum and share
+  // repeated pairs at every level of the balanced tree.
+  auto counts = program.operationCounts();
+  EXPECT_LE(counts["math.tan"], 4U);
+  EXPECT_LE(counts["arith.addf"], 5U);
+  EXPECT_LE(program.numSingleQubitGates(), 1U);
+  for (auto* circuit : {&reference, &program}) {
+    ASSERT_TRUE(succeeded(circuit->bindParameters({{"a", 0.73}, {"b", 0.31}})));
+  }
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
+}
+
 TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
   OpenQASMProgram input(R"(
     OPENQASM 3; include "stdgates.inc";
