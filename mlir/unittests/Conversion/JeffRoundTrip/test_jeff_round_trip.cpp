@@ -65,6 +65,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -518,6 +519,67 @@ TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayStorage) {
         qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
     ASSERT_TRUE(succeeded(actual));
     EXPECT_EQ(*actual, *expected);
+  }
+}
+
+TEST(JeffRoundTripRegressionTest, PreservesOpenQASMArrayOutputs) {
+  MLIRContext context;
+  auto program = qc::translateOpenQASMToQC(R"qasm(OPENQASM 3.0;
+    output array[int[8], 2] a;
+    output bit b;
+    output array[float, 0] empty;
+    a[0] = 5;
+    a[1] = -7;
+    a[0] = a[1];
+    b = true;
+  )qasm",
+                                           &context);
+  ASSERT_TRUE(program);
+  auto type = program->lookupSymbol<func::FuncOp>("main").getFunctionType();
+  PassManager manager(&context);
+  manager.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(manager.run(*program)));
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto data = serialize(*program);
+  program = deserialize(&context, data);
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto entry = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(entry.getFunctionType(), type);
+  std::mt19937_64 rng(42);
+  auto outputs = qco::simulateOutputs(entry, rng);
+  ASSERT_TRUE(succeeded(outputs));
+  ASSERT_EQ(outputs->size(), 3U);
+  auto values = cast<DenseElementsAttr>((*outputs)[0]).getValues<int8_t>();
+  ASSERT_EQ(values.size(), 2U);
+  EXPECT_EQ(values[0], -7);
+  EXPECT_EQ(values[1], -7);
+  EXPECT_TRUE(cast<DenseBoolArrayAttr>((*outputs)[1])[0]);
+  EXPECT_EQ(cast<DenseElementsAttr>((*outputs)[2]).getNumElements(), 0);
+}
+
+TEST(JeffRoundTripRegressionTest, RejectsLossyArrayOutputs) {
+  for (const auto* body : {
+           "output array[int, 2, 0] a;",
+           "output array[int[7], 1] a; a[0] = -1;",
+           "output array[bool, 1] a; a[0] = true;",
+       }) {
+    SCOPED_TRACE(body);
+    MLIRContext context;
+    auto program = qc::translateOpenQASMToQC(
+        std::string("OPENQASM 3.0; ") + body, &context);
+    ASSERT_TRUE(program);
+    PassManager manager(&context);
+    manager.addPass(createQCToQCO());
+    ASSERT_TRUE(succeeded(manager.run(*program)));
+    std::string diagnostic;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& error) {
+      diagnostic += error.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertQCOToJeff(*program)));
+    EXPECT_NE(diagnostic.find("jeff array outputs"), std::string::npos);
   }
 }
 
