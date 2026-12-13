@@ -311,11 +311,7 @@ static LogicalResult importGate(IRRewriter& rewriter, JeffOp op) {
 /// Scalar qubits already follow SSA use-def chains in both dialects.
 static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   if (isa<jeff::QubitFreeOp, jeff::QubitFreeZeroOp>(op)) {
-    auto qubit = op->getOperand(0);
-    if (isa<jeff::QubitFreeOp>(op)) {
-      qubit = ResetOp::create(rewriter, op->getLoc(), qubit);
-    }
-    rewriter.replaceOpWithNewOp<SinkOp>(op, qubit);
+    rewriter.replaceOpWithNewOp<SinkOp>(op, op->getOperand(0));
   } else if (isa<jeff::QubitMeasureOp>(op)) {
     auto measure = MeasureOp::create(rewriter, op->getLoc(), op->getOperand(0));
     SinkOp::create(rewriter, op->getLoc(), measure.getQubitOut());
@@ -551,6 +547,18 @@ static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
              : Value{};
 }
 
+/// Keep the entire initializer so export can recover a literal or zero array.
+static void materializeArray(Operation* op, MemRefType type,
+                             DenseElementsAttr elements,
+                             ConversionPatternRewriter& rewriter) {
+  auto array = memref::AllocaOp::create(rewriter, op->getLoc(), type);
+  auto constant = arith::ConstantOp::create(rewriter, op->getLoc(), elements);
+  bufferization::MaterializeInDestinationOp::create(
+      rewriter, op->getLoc(), Type{}, constant, array,
+      /*restrict=*/false, /*writable=*/true);
+  rewriter.replaceOp(op, array);
+}
+
 namespace {
 
 /// Converts jeff.int_array_const1 to cbit.alloc + cbit.store
@@ -593,37 +601,16 @@ struct ConvertJeffArrayConst final : OpConversionPattern<ConstOp> {
   LogicalResult
   matchAndRewrite(ConstOp op, OpAdaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto storageType =
-        getClassicalStorageType(op.getType(), this->getTypeConverter());
-    if (!storageType || op.getType().getDimSize(0) !=
-                            static_cast<int64_t>(op.getInArray().size())) {
+    auto type = dyn_cast_or_null<MemRefType>(
+        this->getTypeConverter()->convertType(op.getType()));
+    if (!type || std::cmp_not_equal(op.getType().getDimSize(0),
+                                    op.getInArray().size())) {
       return failure();
     }
-    auto elements =
-        DenseElementsAttr::get(op.getType(), op.getInArrayAttr().asArrayRef());
-    if (auto type = dyn_cast<MemRefType>(storageType);
-        type && elements.getNumElements() > 16) {
-      auto array = memref::AllocaOp::create(rewriter, op.getLoc(), type);
-      auto constant =
-          arith::ConstantOp::create(rewriter, op.getLoc(), elements);
-      bufferization::MaterializeInDestinationOp::create(
-          rewriter, op.getLoc(), Type{}, constant, array,
-          /*restrict=*/false, /*writable=*/true);
-      rewriter.replaceOp(op, array);
-      return success();
-    }
-    SmallVector<Value> values;
-    for (auto element : elements.template getValues<Attribute>()) {
-      values.push_back(arith::ConstantOp::create(rewriter, op.getLoc(),
-                                                 cast<TypedAttr>(element)));
-    }
-    if (isa<FloatType>(op.getType().getElementType())) {
-      rewriter.replaceOpWithNewOp<jeff::FloatArrayCreateOp>(op, op.getType(),
-                                                            values);
-    } else {
-      rewriter.replaceOpWithNewOp<jeff::IntArrayCreateOp>(op, op.getType(),
-                                                          values);
-    }
+    materializeArray(
+        op, type,
+        DenseElementsAttr::get(op.getType(), op.getInArrayAttr().asArrayRef()),
+        rewriter);
     return success();
   }
 };
@@ -704,32 +691,18 @@ struct ConvertJeffArrayZero final : OpConversionPattern<ZeroOp> {
       return rewriter.notifyMatchFailure(
           op, "array length must match its static result width");
     }
-    if (!storageType) {
-      rewriter.replaceOpWithNewOp<arith::ConstantOp>(
-          op, DenseElementsAttr::get(
-                  op.getType(),
-                  rewriter.getZeroAttr(op.getType().getElementType())));
-      return success();
-    }
-    if (auto reg = dyn_cast<cbit::RegisterType>(storageType)) {
+    if (auto reg = dyn_cast_or_null<cbit::RegisterType>(storageType)) {
       rewriter.replaceOpWithNewOp<cbit::AllocOp>(op, reg,
                                                  cbit::Initialization::Zero);
       return success();
     }
-    auto type = cast<MemRefType>(storageType);
-    auto array = memref::AllocaOp::create(rewriter, op.getLoc(), type);
-    auto zero = arith::ConstantOp::create(
-        rewriter, op.getLoc(), rewriter.getZeroAttr(type.getElementType()));
-    auto start = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto stop = arith::ConstantIndexOp::create(rewriter, op.getLoc(), *length);
-    auto step = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 1);
-    scf::ForOp::create(
-        rewriter, op.getLoc(), start, stop, step, ValueRange{},
-        [&](OpBuilder& builder, Location loc, Value index, ValueRange) {
-          memref::StoreOp::create(builder, loc, zero, array, index);
-          scf::YieldOp::create(builder, loc);
-        });
-    rewriter.replaceOp(op, array);
+    auto elements = DenseElementsAttr::get(
+        op.getType(), rewriter.getZeroAttr(op.getType().getElementType()));
+    if (auto type = dyn_cast_or_null<MemRefType>(storageType)) {
+      materializeArray(op, type, elements, rewriter);
+    } else {
+      rewriter.replaceOpWithNewOp<arith::ConstantOp>(op, elements);
+    }
     return success();
   }
 };
@@ -871,13 +844,14 @@ struct ConvertJeffQuregInsertIndexOpToQCO final
   }
 };
 
-/// Converts jeff.qureg_free_zero to qtensor.dealloc
-struct ConvertJeffQuregFreeZeroOpToQCO final
-    : OpConversionPattern<jeff::QuregFreeZeroOp> {
-  using OpConversionPattern::OpConversionPattern;
+/// QTensor deallocation has no zero-state precondition.
+template <typename FreeOp>
+struct ConvertJeffQuregFree final : OpConversionPattern<FreeOp> {
+  using OpConversionPattern<FreeOp>::OpConversionPattern;
+  using typename OpConversionPattern<FreeOp>::OpAdaptor;
 
   LogicalResult
-  matchAndRewrite(jeff::QuregFreeZeroOp op, OpAdaptor adaptor,
+  matchAndRewrite(FreeOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     rewriter.replaceOpWithNewOp<qtensor::DeallocOp>(op, adaptor.getQreg());
     return success();
@@ -1352,12 +1326,13 @@ protected:
                  ConvertJeffArrayLength<jeff::IntArrayLengthOp>,
                  ConvertJeffArrayLength<jeff::FloatArrayLengthOp>>(
         typeConverter, context, PatternBenefit(2));
-    patterns.add<
-        ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
-        ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffQuregFreeZeroOpToQCO,
-        ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
-        ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
-                                                          context);
+    patterns
+        .add<ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
+             ConvertJeffQuregInsertIndexOpToQCO,
+             ConvertJeffQuregFree<jeff::QuregFreeZeroOp>,
+             ConvertJeffQuregFree<jeff::QuregFreeOp>, ConvertJeffSwitchOpToQCO,
+             ConvertJeffForOpToQCO, ConvertJeffWhileOpToQCO,
+             ConvertJeffYieldOpToQCO>(typeConverter, context);
 
     // Apply the conversion
     if (applyPartialConversion(moduleOp, target, std::move(patterns))

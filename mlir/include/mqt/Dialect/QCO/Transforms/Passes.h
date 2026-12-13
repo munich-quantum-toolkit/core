@@ -44,6 +44,10 @@ namespace mlir::qco {
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
 
+/// Replace fully accessed local registers with scalar wires when all
+/// indices are constant and the register stays in one block.
+void scalarizeLocalRegisters(ModuleOp moduleOp);
+
 /// Find the last interaction eligible for permutation recovery.
 [[nodiscard]] Operation* getTerminalInteraction(Block& block,
                                                 const CompilerTarget& target);

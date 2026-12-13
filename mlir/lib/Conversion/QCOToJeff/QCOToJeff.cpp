@@ -56,6 +56,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
@@ -400,7 +401,24 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
       }
       rewriter.replaceOp(op, alloc.getOutQubit());
     } else if (isa<SinkOp>(op)) {
-      rewriter.replaceOpWithNewOp<jeff::QubitFreeZeroOp>(op, op->getOperand(0));
+      auto wire = op->getOperand(0);
+      if (auto measure = wire.getDefiningOp<jeff::QubitMeasureNDOp>();
+          measure && wire.hasOneUse() &&
+          measure->getBlock() == op->getBlock()) {
+        // Keep the measurement in place. Its classical result may already
+        // feed operations between the measurement and the sink.
+        rewriter.setInsertionPoint(measure);
+        auto result = jeff::QubitMeasureOp::create(rewriter, measure.getLoc(),
+                                                   measure.getInQubit());
+        rewriter.replaceAllUsesWith(measure.getResult(), result.getResult());
+        rewriter.eraseOp(op);
+        rewriter.eraseOp(measure);
+      } else if (isa_and_nonnull<jeff::QubitResetOp, jeff::QubitAllocOp>(
+                     wire.getDefiningOp())) {
+        rewriter.replaceOpWithNewOp<jeff::QubitFreeZeroOp>(op, wire);
+      } else {
+        rewriter.replaceOpWithNewOp<jeff::QubitFreeOp>(op, wire);
+      }
     } else if (isa<MeasureOp>(op)) {
       rewriter.replaceOpWithNewOp<jeff::QubitMeasureNDOp>(op,
                                                           op->getOperand(0));
@@ -423,6 +441,66 @@ static LogicalResult exportQubits(ModuleOp moduleOp, ExportState& state) {
     return WalkResult::skip();
   });
   return failure(result.wasInterrupted());
+}
+
+/// Collect the final writes to a bit array if no intermediate value escapes.
+///
+/// Bound temporary storage by the number of writes even for very wide arrays.
+static void compactBits(jeff::IntArraySetIndexOp last) {
+  auto type = last.getOutArray().getType();
+  if (!type.getElementType().isInteger(1) || !type.hasStaticShape() ||
+      (last->hasOneUse() &&
+       isa<jeff::IntArraySetIndexOp>(*last->user_begin()))) {
+    return;
+  }
+  const auto width = static_cast<size_t>(type.getDimSize(0));
+  SmallVector<jeff::IntArraySetIndexOp> writes;
+  Value array = last.getOutArray();
+  bool constant = true;
+  while (auto set = array.getDefiningOp<jeff::IntArraySetIndexOp>()) {
+    auto index = set.getIndex().getDefiningOp<jeff::IntConst32Op>();
+    if (!index || index.getVal() >= width ||
+        set->getBlock() != last->getBlock() ||
+        (set != last && !array.hasOneUse())) {
+      return;
+    }
+    constant &=
+        static_cast<bool>(set.getValue().getDefiningOp<jeff::IntConst1Op>());
+    writes.push_back(set);
+    array = set.getInArray();
+  }
+  if (!array.getDefiningOp<jeff::IntArrayZeroOp>()) {
+    return;
+  }
+  const auto indexOf = [](jeff::IntArraySetIndexOp op) {
+    return op.getIndex().getDefiningOp<jeff::IntConst32Op>().getVal();
+  };
+  OpBuilder builder(last);
+  Value result;
+  // Budget 64 bytes per indexed update before building a packed literal.
+  if (constant && width <= 512 * writes.size()) {
+    SmallVector<bool> bits(width);
+    for (auto set : llvm::reverse(writes)) {
+      bits[indexOf(set)] =
+          set.getValue().getDefiningOp<jeff::IntConst1Op>().getVal();
+    }
+    result = jeff::IntArrayConst1Op::create(builder, last.getLoc(), type, bits);
+  } else if (writes.size() >= width) {
+    SmallVector<Value> bits(width);
+    for (auto set : llvm::reverse(writes)) {
+      bits[indexOf(set)] = set.getValue();
+    }
+    if (llvm::is_contained(bits, Value{})) {
+      return;
+    }
+    result = jeff::IntArrayCreateOp::create(builder, last.getLoc(), type, bits);
+  } else {
+    return;
+  }
+  last.getOutArray().replaceAllUsesWith(result);
+  for (auto set : writes) {
+    set.erase();
+  }
 }
 
 /// Populate the binary string and function tables in program order.
@@ -494,18 +572,18 @@ struct RegionValues {
     if (failed(converter.convertTypes(op->getResultTypes(), types))) {
       return failure();
     }
+    // Explicit loop inputs, like captures, need the latest stored array.
     llvm::append_range(inputs, initial);
-    for (auto value : captures) {
-      auto input = state.arrays.lookup(value);
+    llvm::append_range(inputs, captures);
+    for (auto& input : inputs) {
+      auto current = state.arrays.lookup(input);
+      input = current ? current : rewriter.getRemappedValue(input);
       if (!input) {
-        input = rewriter.getRemappedValue(value);
+        return rewriter.notifyMatchFailure(op, "unknown region input");
       }
-      if (!input) {
-        return rewriter.notifyMatchFailure(op, "unknown captured value");
-      }
-      inputs.push_back(input);
-      types.push_back(input.getType());
     }
+    llvm::append_range(
+        types, ValueRange(inputs).drop_front(initial.size()).getTypes());
     return success();
   }
 
@@ -606,20 +684,33 @@ struct ConvertTensorCopy final
   }
 };
 
-/// Convert classical storage to an array; uninitialized contents may be zero.
+/// Use the same compact zero array for fresh storage and zero splats.
 template <typename AllocOp>
-struct ConvertClassicalAllocToJeff final
-    : StatefulOpConversionPattern<AllocOp> {
+struct ConvertZeroArray final : StatefulOpConversionPattern<AllocOp> {
   using StatefulOpConversionPattern<AllocOp>::StatefulOpConversionPattern;
   using typename StatefulOpConversionPattern<AllocOp>::OpAdaptor;
 
   LogicalResult
   matchAndRewrite(AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
+    if constexpr (std::is_same_v<AllocOp, arith::ConstantOp>) {
+      auto tensor = dyn_cast<RankedTensorType>(op.getType());
+      if (!tensor || !isa<DenseElementsAttr>(op.getValue()) ||
+          !(matchPattern(op.getValue(), m_Zero()) ||
+            matchPattern(op.getValue(), m_PosZeroFloat()))) {
+        return failure();
+      }
+    }
     auto arrayType = dyn_cast_or_null<RankedTensorType>(
-        this->getTypeConverter()->convertType(op.getType()));
-    if (!arrayType) {
+        this->getTypeConverter()->convertType(op.getResult()));
+    if (!arrayType || arrayType.getRank() != 1 || !arrayType.hasStaticShape()) {
       return rewriter.notifyMatchFailure(op, "unsupported classical storage");
+    }
+    auto element = arrayType.getElementType();
+    if (!(element.isF32() || element.isF64() || element.isSignlessInteger(1) ||
+          element.isSignlessInteger(8) || element.isSignlessInteger(16) ||
+          element.isSignlessInteger(32) || element.isSignlessInteger(64))) {
+      return failure();
     }
     const auto sizeValue = arrayType.getDimSize(0);
     if (!std::in_range<int32_t>(sizeValue)) {
@@ -636,7 +727,9 @@ struct ConvertClassicalAllocToJeff final
       array =
           jeff::IntArrayZeroOp::create(rewriter, op.getLoc(), arrayType, size);
     }
-    this->getState().arrays[op.getResult()] = array;
+    if constexpr (!std::is_same_v<AllocOp, arith::ConstantOp>) {
+      this->getState().arrays[op.getResult()] = array;
+    }
     rewriter.replaceOp(op, array);
     return success();
   }
@@ -1204,14 +1297,14 @@ struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
   }
 };
 
-/// Converts qtensor.dealloc to jeff.qureg_free_zero
+/// Converts qtensor.dealloc to jeff.qureg_free
 struct ConvertQTensorDeallocOp final : OpConversionPattern<qtensor::DeallocOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(qtensor::DeallocOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<jeff::QuregFreeZeroOp>(op, adaptor.getTensor());
+    rewriter.replaceOpWithNewOp<jeff::QuregFreeOp>(op, adaptor.getTensor());
     return success();
   }
 };
@@ -1233,7 +1326,7 @@ struct ConvertIfOpToJeff final : StatefulOpConversionPattern<IfOpType> {
     ValueRange qubits;
     TypeRange classicalTypes = op.getResultTypes();
     if constexpr (std::is_same_v<IfOpType, IfOp>) {
-      qubits = adaptor.getQubits();
+      qubits = op.getQubits();
       classicalTypes = op.getClassicalResults().getTypes();
     }
     RegionValues values(getState(), rewriter, *getTypeConverter(), op);
@@ -1283,7 +1376,7 @@ struct ConvertSCFForOpToJeff final : StatefulOpConversionPattern<scf::ForOp> {
   matchAndRewrite(scf::ForOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     RegionValues values(getState(), rewriter, *getTypeConverter(), op);
-    if (failed(values.prepare(op, adaptor.getInitArgs()))) {
+    if (failed(values.prepare(op, op.getInitArgs()))) {
       return failure();
     }
     auto jeffFor = jeff::ForOp::create(
@@ -1303,10 +1396,10 @@ struct ConvertSCFWhileOpToJeff final
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(scf::WhileOp op, OpAdaptor adaptor,
+  matchAndRewrite(scf::WhileOp op, OpAdaptor,
                   ConversionPatternRewriter& rewriter) const override {
     RegionValues values(getState(), rewriter, *getTypeConverter(), op);
-    if (failed(values.prepare(op, adaptor.getInits()))) {
+    if (failed(values.prepare(op, op.getInits()))) {
       return failure();
     }
     auto jeffWhile = jeff::WhileOp::create(rewriter, op.getLoc(), values.types,
@@ -1433,16 +1526,14 @@ protected:
   void runOnOperation() override {
     MLIRContext* context = &getContext();
     auto moduleOp = getOperation();
-    if (failed(serializeLayout(moduleOp))) {
-      signalPassFailure();
-      return;
-    }
+    bool hasRegisters = false;
     bool hasPhase = false;
     bool hasArrays = false;
     bool needsFolding = false;
     bool mayNeedControlDecomposition = false;
     const auto preflight = moduleOp.walk([&](Operation* op) {
       hasPhase |= isa<GPhaseOp>(op);
+      hasRegisters |= isa<qtensor::AllocOp>(op);
       hasArrays |=
           isa<memref::AllocaOp, bufferization::MaterializeInDestinationOp>(op);
       // A circuit with only literal parameters needs constant uniquing,
@@ -1710,7 +1801,11 @@ protected:
       }
     }
 
-    if (failed(exportQubits(moduleOp, state))) {
+    if (hasRegisters) {
+      scalarizeLocalRegisters(moduleOp);
+    }
+    if (failed(serializeLayout(moduleOp)) ||
+        failed(exportQubits(moduleOp, state))) {
       signalPassFailure();
       return;
     }
@@ -1735,6 +1830,8 @@ protected:
     populateCallOpTypeConversionPattern(patterns, typeConverter);
 
     // Register operation conversion patterns
+    patterns.add<ConvertZeroArray<arith::ConstantOp>>(
+        initializationTypeConverter, context, &state);
     jeff::populateNativeToJeffConversionPatterns(patterns,
                                                  &initializationTypeConverter);
     patterns.add<ConvertIntegerExpression, ConvertNegFOp>(typeConverter,
@@ -1744,8 +1841,8 @@ protected:
                                              context, &state);
     patterns.add<ConvertTensorCopy>(typeConverter, context);
     patterns
-        .add<ConvertArrayView, ConvertClassicalAllocToJeff<cbit::AllocOp>,
-             ConvertClassicalAllocToJeff<memref::AllocaOp>,
+        .add<ConvertArrayView, ConvertZeroArray<cbit::AllocOp>,
+             ConvertZeroArray<memref::AllocaOp>,
              ConvertClassicalStoreToJeff<cbit::StoreOp>,
              ConvertClassicalStoreToJeff<memref::StoreOp>,
              ConvertClassicalLoadToJeff<cbit::LoadOp>,
@@ -1773,6 +1870,9 @@ protected:
     }
 
     IRRewriter rewriter(context);
+    if (!state.arrays.empty()) {
+      moduleOp.walk(compactBits);
+    }
     static_cast<void>(runRegionDCE(rewriter, moduleOp->getRegions()));
 
     if (cleanUp(moduleOp, entryPointName).failed()) {
