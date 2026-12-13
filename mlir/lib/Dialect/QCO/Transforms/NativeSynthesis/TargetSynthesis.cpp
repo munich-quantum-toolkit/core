@@ -1233,20 +1233,35 @@ czFactors(UnitaryOpInterface op, const CompilerTarget::SynthesisBasis& basis) {
       .globalPhase = basis.xRotationViaHadamard ? 0. : std::numbers::pi,
   };
 
-  // SWAP (A ⊗ B) = (B ⊗ A) SWAP. Pair a gate with a pulse on the
-  // opposite output. Keep existing input pairs on fixed-pulse targets.
-  const auto hasPulse = [&](UnitaryOpInterface gate) {
-    return gate && gate->getBlock() == op->getBlock() && gate.isSingleQubit() &&
-           !isa<BarrierOp, RZOp, POp>(gate.getOperation());
-  };
+  // SWAP exchanges wires, so the first factor can pair with a pulse
+  // on the opposite output. Layers store q1 first.
   auto& factors = result.singleQubitFactors;
   for (unsigned i = 0; i != 2; ++i) {
-    auto before = op.getInputQubit(1 - i).getDefiningOp<UnitaryOpInterface>();
     auto after = uniqueUnitaryUser(op.getOutputQubit(i));
-    if (basis.hasHalfTurn && hasPulse(after) &&
-        (basis.singleQubit != Basis::ZSXX || !hasPulse(before))) {
-      // Layers store q1 first, so mirrored indices exchange wires.
-      std::swap(factors[i], factors.rbegin()[i]);
+    if (!after || after->getBlock() != op->getBlock() ||
+        !after.isSingleQubit() ||
+        isa<BarrierOp, RZOp, POp>(after.getOperation())) {
+      continue;
+    }
+    auto before = op.getInputQubit(1 - i).getDefiningOp<UnitaryOpInterface>();
+    if (basis.singleQubit == Basis::ZSXX && before && before.isSingleQubit()) {
+      // Preserve input pairs, including cancellation through Z (V Z V = Z).
+      const auto phase =
+          isa<RZOp, POp>(before.getOperation())
+              ? mqt::valueToConstantDouble(before.getParameter(0))
+              : std::nullopt;
+      if (!phase || mqt::classifyPhaseGate(*phase) == mqt::PhaseGate::Z) {
+        continue;
+      }
+    }
+    auto& out = factors.rbegin()[i];
+    if (basis.hasHalfTurn) {
+      std::swap(factors[i], out);
+    } else if (basis.phaseRotation) {
+      // Paired Zs cancel across SWAP and let equal pulses cancel via V Z V.
+      // P stays local. A propagated RZ could extend the critical path.
+      factors[i] = ZOp::getUnitaryMatrix();
+      out = factors[i] * v;
     }
   }
   return result;
