@@ -925,44 +925,38 @@ public:
   [[nodiscard]] size_t numInstructions() const override {
     return qk_circuit_num_instructions(circuit_);
   }
-  [[nodiscard]] size_t numQuantumRegisters() const override {
-    return qk_circuit_num_quantum_registers(circuit_);
-  }
-  [[nodiscard]] size_t numClassicalRegisters() const override {
-    return qk_circuit_num_classical_registers(circuit_);
-  }
   [[nodiscard]] std::vector<ClassicalVariable> variables() const override;
 
-  [[nodiscard]] Register quantumRegister(const size_t index) const override {
-    if (!quantumRegisters_.is_valid()) {
-      quantumRegisters_ = pythonCircuit_.attr("qregs");
-    }
-    const auto* reg = qk_circuit_get_quantum_register(circuit_, index);
-    Register result{
-        .name = pythonStringAttribute(quantumRegisters_[index], "name",
-                                      "Qiskit register has no name"),
-        .bits = {},
-    };
-    result.bits.resize(qk_quantum_register_num_bits(reg));
-    if (!result.bits.empty()) {
-      qk_quantum_register_circuit_bits(reg, circuit_, result.bits.data());
+  [[nodiscard]] std::vector<Register> quantumRegisters() const override {
+    // Qiskit rebuilds this list on access; read all names from one snapshot.
+    const nb::object registers = pythonCircuit_.attr("qregs");
+    std::vector<Register> result(qk_circuit_num_quantum_registers(circuit_));
+    for (size_t index = 0; index < result.size(); ++index) {
+      const auto* reg = qk_circuit_get_quantum_register(circuit_, index);
+      auto& [name, bits] = result[index];
+      name = pythonStringAttribute(registers[index], "name",
+                                   "Qiskit register has no name");
+      bits.resize(qk_quantum_register_num_bits(reg));
+      if (!bits.empty()) {
+        qk_quantum_register_circuit_bits(reg, circuit_, bits.data());
+      }
     }
     return result;
   }
 
-  [[nodiscard]] Register classicalRegister(const size_t index) const override {
-    if (!classicalRegisters_.is_valid()) {
-      classicalRegisters_ = pythonCircuit_.attr("cregs");
-    }
-    const auto* reg = qk_circuit_get_classical_register(circuit_, index);
-    Register result{
-        .name = pythonStringAttribute(classicalRegisters_[index], "name",
-                                      "Qiskit register has no name"),
-        .bits = {},
-    };
-    result.bits.resize(qk_classical_register_num_bits(reg));
-    if (!result.bits.empty()) {
-      qk_classical_register_circuit_bits(reg, circuit_, result.bits.data());
+  [[nodiscard]] std::vector<Register> classicalRegisters() const override {
+    // Qiskit rebuilds this list on access; read all names from one snapshot.
+    const nb::object registers = pythonCircuit_.attr("cregs");
+    std::vector<Register> result(qk_circuit_num_classical_registers(circuit_));
+    for (size_t index = 0; index < result.size(); ++index) {
+      const auto* reg = qk_circuit_get_classical_register(circuit_, index);
+      auto& [name, bits] = result[index];
+      name = pythonStringAttribute(registers[index], "name",
+                                   "Qiskit register has no name");
+      bits.resize(qk_classical_register_num_bits(reg));
+      if (!bits.empty()) {
+        qk_classical_register_circuit_bits(reg, circuit_, bits.data());
+      }
     }
     return result;
   }
@@ -1314,7 +1308,7 @@ public:
     const auto entries = size_t{1} << (2U * instructionData.qubits.size());
     std::vector<QkComplex64> native(entries);
     qk_circuit_inst_unitary(
-        // Qiskit's read-only accessor is not const-correct in version 2.5.
+        // Qiskit's read-only accessor is not const-correct.
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         const_cast<QkCircuit*>(circuit_), index, native.data());
     std::vector<std::complex<double>> result;
@@ -1398,9 +1392,6 @@ private:
 
   nb::object pythonCircuit_;
   nb::object data_;
-  // Qiskit rebuilds these lists on access; retain each import's snapshot.
-  mutable nb::object quantumRegisters_;
-  mutable nb::object classicalRegisters_;
   const QkCircuit* circuit_ = nullptr;
   const QkControlFlowInstruction* parent_ = nullptr;
   std::shared_ptr<DefinitionRegistry> definitions_;

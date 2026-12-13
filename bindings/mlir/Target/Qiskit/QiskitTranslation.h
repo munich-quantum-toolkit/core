@@ -381,11 +381,9 @@ public:
   [[nodiscard]] virtual size_t numInstructions() const = 0;
   /// Classify native primitives without decoding their parameters.
   [[nodiscard]] virtual OperationKind instructionKind(size_t index) const = 0;
-  [[nodiscard]] virtual size_t numQuantumRegisters() const = 0;
-  [[nodiscard]] virtual size_t numClassicalRegisters() const = 0;
   [[nodiscard]] virtual std::vector<ClassicalVariable> variables() const = 0;
-  [[nodiscard]] virtual Register quantumRegister(size_t index) const = 0;
-  [[nodiscard]] virtual Register classicalRegister(size_t index) const = 0;
+  [[nodiscard]] virtual std::vector<Register> quantumRegisters() const = 0;
+  [[nodiscard]] virtual std::vector<Register> classicalRegisters() const = 0;
   /// Return the circuit's free scalar parameters in a stable order.
   [[nodiscard]] virtual std::vector<Parameter> parameters() const = 0;
   [[nodiscard]] virtual Parameter globalPhase() const = 0;

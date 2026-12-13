@@ -536,19 +536,6 @@ qubitValue(mlir::qc::QCProgramBuilder& builder,
   return qubit ? qubit : builder.staticQubit(site);
 }
 
-[[nodiscard]] static std::vector<Register>
-circuitRegisters(const CircuitReader& circuit, const bool quantum) {
-  std::vector<Register> result;
-  const auto count =
-      quantum ? circuit.numQuantumRegisters() : circuit.numClassicalRegisters();
-  result.reserve(count);
-  for (size_t index = 0; index < count; ++index) {
-    result.push_back(quantum ? circuit.quantumRegister(index)
-                             : circuit.classicalRegister(index));
-  }
-  return result;
-}
-
 [[nodiscard]] static mlir::Type expressionType(mlir::OpBuilder& builder,
                                                const ClassicalType type,
                                                const uint32_t width) {
@@ -1789,7 +1776,7 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     for (auto& body : ownedBodies) {
       bodies.emplace_back(body);
     }
-    std::function<void()> ownedDefault = [&] {
+    const auto ownedDefault = [&] {
       if (defaultBlock) {
         translateBlock(*blocks[*defaultBlock], localParameters);
       }
@@ -1823,9 +1810,9 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
   }
   // importCircuit checks the root registers; captured blocks use bit maps.
   if (definitionDepth != 0U && controlFlowDepth == 0U) {
-    static_cast<void>(validateRegisterLayout(circuitRegisters(circuit, true),
+    static_cast<void>(validateRegisterLayout(circuit.quantumRegisters(),
                                              circuit.numQubits(), "quantum"));
-    static_cast<void>(validateRegisterLayout(circuitRegisters(circuit, false),
+    static_cast<void>(validateRegisterLayout(circuit.classicalRegisters(),
                                              circuit.numClbits(), "classical"));
   }
   std::vector<std::string> declared;
@@ -2768,8 +2755,8 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     addExpandedOperations(expanded.operations,
                           expansion.materializedDefinitionOperations);
   }
-  const auto quantumRegisters = circuitRegisters(*view, true);
-  const auto classicalRegisters = circuitRegisters(*view, false);
+  const auto quantumRegisters = view->quantumRegisters();
+  const auto classicalRegisters = view->classicalRegisters();
   for (const auto& reg :
        llvm::concat<const Register>(quantumRegisters, classicalRegisters)) {
     if (!parameterNames.try_emplace(reg.name, std::nullopt).second) {
