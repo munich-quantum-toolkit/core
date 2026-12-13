@@ -633,6 +633,14 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return result;
 }
 
+/// Negate a parameter. Numbers stay numeric so that targets can match them.
+[[nodiscard]] static Parameter negate(Parameter parameter) {
+  if (const auto number = parameter.numericValue()) {
+    return Parameter::number(-*number);
+  }
+  return Parameter::unary(UnaryParameterKind::Negate, std::move(parameter));
+}
+
 static void invertGate(ExportedInstruction& instruction) {
   if (instruction.kind == ExportedInstruction::Kind::Unitary) {
     if (instruction.unitaryControls > instruction.qubits.size()) {
@@ -702,16 +710,16 @@ static void invertGate(ExportedInstruction& instruction) {
     if (instruction.parameters.empty()) {
       throw std::runtime_error("QC inverse modifier has invalid arity");
     }
-    instruction.parameters.front() = Parameter::unary(
-        UnaryParameterKind::Negate, std::move(instruction.parameters.front()));
+    instruction.parameters.front() =
+        negate(std::move(instruction.parameters.front()));
     return;
   }
   if (instruction.gate.gate == Gate::U && instruction.parameters.size() == 3U) {
     auto parameters = std::move(instruction.parameters);
     instruction.parameters = {
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[0])),
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[2])),
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[1])),
+        negate(std::move(parameters[0])),
+        negate(std::move(parameters[2])),
+        negate(std::move(parameters[1])),
     };
     return;
   }

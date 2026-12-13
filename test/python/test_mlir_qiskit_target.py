@@ -692,7 +692,7 @@ def test_compile_named_fixed_rotations(*, symbolic: bool) -> None:
 
 @pytest.mark.parametrize("qpy_roundtrip", [False, True])
 def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) -> None:
-    """Select aliases by values and placement, including colliding gate names."""
+    """Select aliases by values and placement, including colliding names and inverses."""
     source = Target(num_qubits=2)
     source.add_instruction(RXGate(pi / 2), {(0,): None}, name="a_quarter")
     source.add_instruction(RXGate(pi), {(0,): None}, name="b_half")
@@ -705,6 +705,7 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
     circuit.rx(pi, 0)
     circuit.rx(Parameter("theta"), 0)
     circuit.rx(-pi / 2, 1)
+    circuit.rx(pi / 2, 0)
     program = QCProgram.from_mlir_str("""module {
   func.func @main(%theta: f64 {mqt.input_name = "theta"}) attributes {mqt.entry_point} {
     %quarter = arith.constant 1.5707963267948966 : f64
@@ -716,6 +717,10 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
     qc.rx(%half) %a : !qc.qubit
     qc.rx(%theta) %a : !qc.qubit
     qc.rx(%negative) %b : !qc.qubit
+    qc.inv (%inverted = %a) {
+      qc.rx(%negative) %inverted : !qc.qubit
+      qc.yield
+    } : !qc.qubit
     return
   }
 }
@@ -726,7 +731,7 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
         qpy.dump(exported, buffer, version=17)
         buffer.seek(0)
         exported = qpy.load(buffer)[0]
-    assert [item.operation.name for item in exported.data] == ["a_quarter", "b_half", "z_variable", "ry"]
+    assert [item.operation.name for item in exported.data] == ["a_quarter", "b_half", "z_variable", "ry", "a_quarter"]
     bound = exported.assign_parameters({"theta": 0.3})
     expected = circuit.assign_parameters({"theta": 0.3})
     for actual, original in zip(bound.data, expected.data, strict=True):
