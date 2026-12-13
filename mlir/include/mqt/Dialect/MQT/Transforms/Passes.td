@@ -14,9 +14,9 @@ include "mlir/Pass/PassBase.td"
 def RemoveUnusedQubits : Pass<"remove-unused-qubits", "mlir::ModuleOp"> {
   let summary = "Remove unused quantum allocation and release pairs";
   let description = [{
-    Removes unused QC and QCO qubits and QTensor registers. Gate-set targets
-    retain their program qubits. Run after canonicalization and before device
-    placement to avoid counting idle allocations against device capacity.
+    Folds QTensor extracts and inserts and removes unused QC and QCO qubits
+    and QTensor registers. Gate-set targets retain their program qubits.
+    Run before placement to avoid counting idle slots against device capacity.
     Register shrinking is handled by the corresponding QC and QTensor passes.
   }];
 }

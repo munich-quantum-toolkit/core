@@ -51,6 +51,9 @@ protected:
       return;
     }
     RewritePatternSet patterns(&getContext());
+    // Expose idle slots and group extracts before inserts for placement.
+    qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
+    qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
     patterns.add<RemoveUnusedAllocation<qc::DeallocOp, qc::AllocOp>,
                  RemoveUnusedAllocation<qco::SinkOp, qco::AllocOp>,
                  RemoveUnusedAllocation<qtensor::DeallocOp, qtensor::AllocOp>>(

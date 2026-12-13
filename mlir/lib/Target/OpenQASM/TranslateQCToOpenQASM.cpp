@@ -4274,23 +4274,27 @@ struct PrepareOpenQASMExport final
 
 protected:
   void runOnOperation() override {
-    if (getOperation()
-            .walk([](memref::CastOp cast) {
-              if (!memref::CastOp::canFoldIntoConsumerOp(cast)) {
-                std::ignore = fail(cast, "array casts that assert shape or "
-                                         "layout are not supported");
-                return WalkResult::interrupt();
-              }
-              return WalkResult::advance();
-            })
-            .wasInterrupted()) {
-      signalPassFailure();
-      return;
+    bool hasCalls = false;
+    bool hasViews = false;
+    const auto checked = getOperation().walk([&](Operation* op) {
+      if (auto cast = dyn_cast<memref::CastOp>(op);
+          cast && !memref::CastOp::canFoldIntoConsumerOp(cast)) {
+        std::ignore = fail(cast, "array casts that assert shape or "
+                                 "layout are not supported");
+        return WalkResult::interrupt();
+      }
+      hasCalls = hasCalls || isa<CallOpInterface>(op);
+      hasViews = hasViews ||
+                 isa<ViewLikeOpInterface, memref::DimOp, memref::RankOp>(op);
+      return WalkResult::advance();
+    });
+    if (checked.wasInterrupted()) {
+      return signalPassFailure();
     }
-    const auto attemptedInlining = inlineHelpers();
-    if (failed(attemptedInlining) || failed(foldArrayViews())) {
-      signalPassFailure();
-      return;
+    const auto attemptedInlining =
+        hasCalls ? inlineHelpers() : FailureOr<bool>(false);
+    if (failed(attemptedInlining) || (hasViews && failed(foldArrayViews()))) {
+      return signalPassFailure();
     }
     if (!openqasm2 && *attemptedInlining) {
       // Inlined bodies can expose promotable classical storage.
@@ -4349,17 +4353,6 @@ private:
   /// Rewrite array accesses through views to the underlying allocations.
   [[nodiscard]] LogicalResult foldArrayViews() {
     auto moduleOp = getOperation();
-    const bool hasViews =
-        moduleOp
-            .walk([](Operation* op) {
-              return isa<ViewLikeOpInterface, memref::DimOp, memref::RankOp>(op)
-                         ? WalkResult::interrupt()
-                         : WalkResult::advance();
-            })
-            .wasInterrupted();
-    if (!hasViews) {
-      return success();
-    }
     RewritePatternSet patterns(&getContext());
     memref::populateComposeSubViewPatterns(patterns, &getContext());
     memref::populateFoldMemRefAliasOpPatterns(patterns);

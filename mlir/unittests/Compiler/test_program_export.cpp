@@ -251,6 +251,35 @@ TEST_F(CompilerPipelineTest, OpenQASM3FoldsAnglesWithReturnedStorage) {
   expectOneAfterReimport(*output);
 }
 
+TEST_F(CompilerPipelineTest, FoldsDeadOperationsWithReturnedStorage) {
+  for (const auto* body : {
+           R"mlir(%true = arith.constant true
+                  cf.assert %true, "always true")mlir",
+           R"mlir(qc.inv(%inner = %q) { qc.yield } : !qc.qubit)mlir",
+           R"mlir(%slot = memref.alloc() : memref<2xi64>
+                  memref.dealloc %slot : memref<2xi64>)mlir",
+       }) {
+    SCOPED_TRACE(body);
+    auto program = QCProgram::fromMLIRString(std::string(R"mlir(module {
+          func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+            %q = qc.alloc : !qc.qubit
+        )mlir") + body + R"mlir(
+            qc.x %q : !qc.qubit
+            %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+            %zero = arith.constant 0 : index
+            %bit = qc.measure %q : !qc.qubit -> i1
+            cbit.store %bit, %bits[%zero] : !cbit.reg<1>
+            return %bits : !cbit.reg<1>
+          }
+        })mlir");
+    MQT_ASSERT_SUCCESS(program);
+    MQT_ASSERT_SUCCESS(program->copy().intoQIR(QIRProfile::Adaptive));
+    auto output = std::move(*program).intoOpenQASM3();
+    MQT_ASSERT_SUCCESS(output);
+    expectOneAfterReimport(*output);
+  }
+}
+
 TEST_F(CompilerPipelineTest, TypedOpenQASMExportReportsUnsupportedQC) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func @main(%value: i64) attributes {mqt.entry_point} {
