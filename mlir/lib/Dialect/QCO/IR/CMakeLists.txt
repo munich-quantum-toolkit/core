@@ -13,6 +13,7 @@ file(GLOB_RECURSE SCF "${CMAKE_CURRENT_SOURCE_DIR}/SCF/*.cpp")
 
 add_mlir_dialect_library(
   MLIRQCODialect
+  EXCLUDE_FROM_LIBMLIR
   QCOOps.cpp
   QCOUtils.cpp
   ${MODIFIERS}
@@ -20,7 +21,7 @@ add_mlir_dialect_library(
   ${QUBIT_MANAGEMENT}
   ${SCF}
   ADDITIONAL_HEADER_DIRS
-  ${PROJECT_SOURCE_DIR}/mlir/include/mlir/Dialect/QCO
+  ${PROJECT_SOURCE_DIR}/mlir/include/mqt/Dialect/QCO
   DEPENDS
   MLIRQCOOpsIncGen
   MLIRQCOInterfacesIncGen
@@ -28,6 +29,7 @@ add_mlir_dialect_library(
   PUBLIC
   MLIRMQTUtils
   MLIRQCOMatrix
+  MLIRMemorySlotInterfaces
   PRIVATE
   MLIRCBitDialect
   MLIRFuncDialect
@@ -39,22 +41,11 @@ add_mlir_dialect_library(
 
 mqt_mlir_target_use_project_options(MLIRQCODialect)
 
-# collect header files
-file(GLOB_RECURSE IR_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Dialect/QCO/IR/*.h")
-file(GLOB_RECURSE IR_HEADERS_BUILD "${MQT_MLIR_BUILD_INCLUDE_DIR}/mlir/Dialect/QCO/IR/*.inc")
+file(GLOB_RECURSE IR_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/IR/*.h")
 
-# add public headers using file sets
 target_sources(
   MLIRQCODialect
-  PUBLIC FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-         FILES
-         ${IR_HEADERS_SOURCE}
-         FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_BUILD_INCLUDE_DIR}
-         FILES
-         ${IR_HEADERS_BUILD})
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${IR_HEADERS_SOURCE})

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -22,6 +23,7 @@ from pybtex.style.template import field, href
 if TYPE_CHECKING:
     from pybtex.database import Entry
     from pybtex.richtext import HRef
+    from sphinx.application import Sphinx
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
@@ -36,7 +38,7 @@ except ModuleNotFoundError:
 release = version.split("+")[0]
 
 project = "MQT Core"
-author = "Chair for Design Automation, TUM & Munich Quantum Software Company GmbH"
+author = "MQSC & Chair for Design Automation, TUM"
 language = "en"
 project_copyright = "2023 - 2026 Chair for Design Automation, TUM & 2025 - 2026 Munich Quantum Software Company GmbH"
 
@@ -47,6 +49,7 @@ templates_path = ["_templates"]
 extensions = [
     "autoapi.extension",
     "cpp_api",
+    "html_links",
     "myst_nb",
     "sphinx_copybutton",
     "sphinx_design",
@@ -54,9 +57,21 @@ extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
-    "sphinx.ext.viewcode",
     "sphinxcontrib.bibtex",
     "sphinxext.opengraph",
+]
+
+# Build Markdown after HTML to reuse its doctrees and native API output.
+llms_txt_build_parallel = False
+
+# The Markdown builder omits these nodes; keep warnings for new unsupported types.
+# Remove each name when the builder gains support for it.
+llms_txt_suppress_unknown_node_warnings = [
+    "PassthroughTextElement",
+    "abbreviation",
+    "admonition",
+    "caption",
+    "citation",
 ]
 
 source_suffix = [".rst", ".md"]
@@ -84,12 +99,11 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
-    "mqt": ("https://mqt.readthedocs.io/en/latest", None),
-    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/en/latest", None),
-    "qmap": ("https://mqt.readthedocs.io/projects/qmap/en/latest", None),
-    "qcec": ("https://mqt.readthedocs.io/projects/qcec/en/latest", None),
-    "qecc": ("https://mqt.readthedocs.io/projects/qecc/en/latest", None),
-    "syrec": ("https://mqt.readthedocs.io/projects/syrec/en/latest", None),
+    "mqt": ("https://mqt.readthedocs.io/stable", None),
+    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
+    "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
+    "qcec": ("https://mqt.readthedocs.io/projects/qcec/stable", None),
+    "syrec": ("https://mqt.readthedocs.io/projects/syrec/stable", None),
 }
 
 myst_enable_extensions = [
@@ -106,8 +120,10 @@ myst_heading_anchors = 3
 
 # -- Options for {MyST}NB ----------------------------------------------------
 
-nb_execution_mode = "cache"
+nb_execution_mode = "force"
 nb_execution_raise_on_error = True
+# Preserve textual notebook results in the LLM Markdown output.
+nb_mime_priority_overrides = [("llms-markdown", "text/plain", 0)]
 
 
 class CDAStyle(UnsrtStyle):
@@ -135,11 +151,16 @@ copybutton_line_continuation_character = "\\"
 modindex_common_prefix = ["mqt.core."]
 
 autoapi_dirs = ["../python/mqt"]
+# Native API declarations live in stubs; Python files only expose their modules.
+autoapi_file_patterns = ["*.pyi", "*.py"]
 autoapi_python_use_implicit_namespaces = True
 autoapi_root = "api"
 autoapi_add_toctree_entry = False
 autoapi_ignore = [
-    "*/**/_version.py",
+    "*/mqt/core/bench.py",
+    "*/mqt/core/dd.py",
+    "*/mqt/core/mlir.py",
+    "*/mqt/core/qdmi.py",
 ]
 autoapi_options = [
     "members",
@@ -155,16 +176,26 @@ napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 
 # AutoAPI renders these annotations as Python cross-references although they
-# are typing expressions or private Qiskit aliases, not documented objects.
+# are typing expressions, private types, or dependency types absent from their inventories.
 nitpick_ignore_regex = [
-    ("py:class", r"Annotated\[numpy\.typing\.NDArray\[numpy\.complex128\], \{'shape': \(.*\)\}\]"),
+    ("py:(class|obj)", r"_(?:Owner|Result)"),
+    # Compiler signature aliases are private stub types, not runtime classes.
+    ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
+    ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
+    ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
+    ("py:class", r"cudaq\._experimental\.CustomTarget"),
+    (
+        "py:class",
+        r"Annotated\[numpy\.typing\.NDArray\[numpy\.(?:complex128|float64)\], \{.*\}\]",
+    ),
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
-    ("py:class", r"pennylane\.devices\.DeviceCapabilities"),
     ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.transforms\.core\.CompilePipeline"),
     ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
-    ("py:class", r"qiskit\.primitives\.containers\.(Estimator|Sampler)PubLike"),
+    ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
+    # PennyLane inherits these unqualified references without exporting their targets.
+    ("py:class", r"DeviceCapabilities"),
+    ("py:attr", r"capabilities"),
 ]
 
 # ACM and SIAM reject automated requests after resolving their valid DOI links.
@@ -175,14 +206,6 @@ linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/Qiskit/qiskit/blob/cd8701690723d3d9602fac63fe0bd7ea618799be/CONTRIBUTING\.md"
 ]
 
-
-cpp_api_tagfile = ("_build/doxygen/mqt-core.tag", "cpp/", "_build/doxygen/xml")
-_qdmi_api_base = "https://munich-quantum-software-stack.github.io/QDMI/pr-preview/pr-508/"
-qdmi_api_tagfile = (
-    "_build/qdmi.tag",
-    _qdmi_api_base,
-)
-qdmi_api_tagfile_url = f"{_qdmi_api_base}qdmi.tag"
 
 # -- Options for HTML output -------------------------------------------------
 
@@ -217,3 +240,16 @@ html_theme_options = {
         },
     ],
 }
+
+
+def setup(app: Sphinx) -> None:
+    """Prepare executable notebooks."""
+    # Execute notebooks with the packaged devices, independently of host registry settings.
+    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "empty-config.json")
+    os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+    os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
+
+    _, example = (app.srcdir.parent / "README.md").read_text(encoding="utf-8").split("```python\n")
+    example_file = app.srcdir / "_build" / "readme_example.py"
+    example_file.parent.mkdir(parents=True, exist_ok=True)
+    example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")

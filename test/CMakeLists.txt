@@ -7,9 +7,7 @@
 # Licensed under the MIT License
 
 # add various subdirectories containing tests
+add_subdirectory(support)
 add_subdirectory(bench)
 add_subdirectory(dd)
 add_subdirectory(qdmi)
-
-# copy test circuits to build directory
-file(COPY ${PROJECT_SOURCE_DIR}/test/circuits DESTINATION ${CMAKE_CURRENT_BINARY_DIR})

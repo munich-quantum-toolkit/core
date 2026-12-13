@@ -8,102 +8,114 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Compiler/QDMIAdapter.h"
+#include "mqt/Compiler/QDMIAdapter.h"
 
-#include "mlir/Compiler/Target.h"
-#include "mlir/Compiler/TargetEnvironment.h"
-#include "qdmi/Client.hpp"
-#include "qdmi/ProgramFormat.hpp"
-#include "qdmi/driver/Driver.hpp"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Support/Passes.h"
+#include "qdmi/QDMI.hpp"
+#include "qdmi/common/Common.hpp"
 
-#include <llvm/ADT/StringRef.h>
-#include <llvm/ADT/Twine.h>
-#include <llvm/Support/CheckedArithmetic.h>
-#include <llvm/Support/Error.h>
-#include <qdmi/constants.h>
+#include "ActionTrace.h"
+#include "Diagnostics.h"
+#include "Export.h"
+#include "TerminalReadout.h"
+
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/BinaryFormat/Magic.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IRReader/IRReader.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/VersionTuple.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
-#include <iterator>
 #include <limits>
-#include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
+using llvm::createStringError;
+using llvm::Error;
+using llvm::Expected;
+
 namespace mlir {
 
-/// Target facts that QDMI v1.3 cannot encode compactly.
-/// TODO(#2093): Remove these compatibility markers when QDMI standardizes
-/// explicit unrestricted connectivity, operation applicability, and operation
-/// arity ranges.
-constexpr std::string_view ALL_TO_ALL_HOMOGENEOUS_METADATA =
-    "mqt.compiler-target.v1:all-to-all-homogeneous";
-constexpr std::string_view ARBITRARY_POSITIVE_CONTROLS_METADATA =
-    "mqt.compiler-target.v1:arbitrary-positive-controls";
-
-[[nodiscard]] static bool
-matchesMetadata(const std::optional<std::vector<std::byte>>& metadata,
-                const std::string_view expected) {
-  const auto expectedBytes =
-      std::as_bytes(std::span{expected.data(), expected.size() + 1});
-  return metadata && std::ranges::equal(*metadata, expectedBytes);
+[[nodiscard]] static StringRef metadataText(StringRef text) {
+  return text.ends_with('\0') ? text.drop_back() : text;
 }
 
-[[nodiscard]] static bool
-hasAllToAllHomogeneousMetadata(const qdmi::Device& device) {
-  return matchesMetadata(device.queryCustomProperty<std::vector<std::byte>>(
-                             qdmi::CustomProperty::Custom1),
-                         ALL_TO_ALL_HOMOGENEOUS_METADATA);
-}
-
-[[nodiscard]] static bool
-hasArbitraryPositiveControlsMetadata(const qdmi::Operation& operation) {
-  return matchesMetadata(operation.queryCustomProperty<std::vector<std::byte>>(
-                             qdmi::CustomProperty::Custom1),
-                         ARBITRARY_POSITIVE_CONTROLS_METADATA);
-}
-
-[[nodiscard]] static llvm::Error
-requireAdapterInput(bool condition, const llvm::Twine& message) {
-  if (!condition) {
-    return llvm::createStringError(
-        std::make_error_code(std::errc::invalid_argument), message);
+[[nodiscard]] static StringRef
+metadataText(const std::optional<std::vector<std::byte>>& metadata) {
+  if (!metadata) {
+    return {};
   }
-  return llvm::Error::success();
+  StringRef text(reinterpret_cast<const char*>(metadata->data()),
+                 metadata->size());
+  return metadataText(text);
 }
 
-[[nodiscard]] static llvm::Error
-requireCircuitDevice(bool condition, llvm::StringRef deviceName,
-                     llvm::StringRef detail) {
+[[nodiscard]] static Error requireAdapterInput(bool condition,
+                                               const llvm::Twine& message) {
+  if (!condition) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             message);
+  }
+  return Error::success();
+}
+
+[[nodiscard]] static Error requireCircuitDevice(bool condition,
+                                                llvm::StringRef deviceName,
+                                                llvm::StringRef detail) {
   return requireAdapterInput(
       condition, llvm::Twine("QDMI device '") + deviceName +
-                     "' cannot be used as an MLIR compiler target: only "
-                     "circuit-model devices with one qubit per non-zone site "
+                     "' cannot be used as an MQT compiler target: only "
+                     "circuit-model devices with non-zone sites "
                      "are supported (" +
                      detail + ")");
 }
 
-[[nodiscard]] static llvm::Error
+[[nodiscard]] static Error
 requireRepresentableOperation(bool condition, llvm::StringRef deviceName,
                               llvm::StringRef operationName,
                               llvm::StringRef detail) {
   return requireAdapterInput(
       condition, llvm::Twine("QDMI device '") + deviceName + "' operation '" +
                      operationName +
-                     "' cannot be represented by the MLIR compiler target (" +
+                     "' cannot be represented by the MQT compiler target (" +
                      detail + ")");
 }
 
-[[nodiscard]] static llvm::Expected<CompilerTarget::SiteId>
+[[nodiscard]] static Expected<CompilerTarget::SiteId>
 checkedSiteId(size_t index) {
   if (auto error = requireAdapterInput(
           index <= static_cast<uintmax_t>(
@@ -115,153 +127,38 @@ checkedSiteId(size_t index) {
   return static_cast<CompilerTarget::SiteId>(index);
 }
 
-[[nodiscard]] static CompilerTarget::Coupling
-canonicalCoupling(CompilerTarget::SiteId first, CompilerTarget::SiteId second) {
-  return first < second ? CompilerTarget::Coupling{first, second}
-                        : CompilerTarget::Coupling{second, first};
+using SiteIndices = DenseMap<QDMI_Site, CompilerTarget::SiteId>;
+
+[[nodiscard]] static Expected<CompilerTarget::SiteId>
+snapshotSiteIndex(const qdmi::Site& site, SiteIndices& indices) {
+  const auto found = indices.find(site);
+  if (found != indices.end()) {
+    return found->second;
+  }
+  auto rawIndex = site.getIndex();
+  if (!rawIndex) {
+    return rawIndex.takeError();
+  }
+  auto index = checkedSiteId(*rawIndex);
+  if (!index) {
+    return index.takeError();
+  }
+  indices.try_emplace(site, *index);
+  return *index;
 }
 
-[[nodiscard]] static std::optional<size_t>
-allToAllCouplingCount(size_t numSites) {
-  if (numSites < 2) {
-    return 0;
-  }
-  const auto first = numSites % 2 == 0 ? numSites / 2 : numSites;
-  const auto second = numSites % 2 == 0 ? numSites - 1 : (numSites - 1) / 2;
-  return llvm::checkedMulUnsigned(first, second);
-}
-
-[[nodiscard]] static llvm::Error validateHomogeneousSupport(
-    const qdmi::Operation& operation, size_t arity,
-    const std::vector<qdmi::Site>& flattenedSites,
-    const std::vector<CompilerTarget::Site>& deviceSites,
-    const std::optional<std::vector<CompilerTarget::Coupling>>& couplings,
-    llvm::StringRef deviceName) {
-  const auto operationName = operation.getName();
-  if (auto error = requireRepresentableOperation(
-          flattenedSites.size() % arity == 0, deviceName, operationName,
-          "the reported site list is not divisible by the fixed arity")) {
-    return error;
-  }
-  std::unordered_set<CompilerTarget::SiteId> knownSites;
-  knownSites.reserve(deviceSites.size());
-  for (const auto& site : deviceSites) {
-    knownSites.insert(site.id());
-  }
-
-  if (arity > 2) {
-    std::set<std::vector<CompilerTarget::SiteId>> supportedTuples;
-    for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
-      std::vector<CompilerTarget::SiteId> tuple;
-      tuple.reserve(arity);
-      for (size_t index = 0; index < arity; ++index) {
-        auto siteId = checkedSiteId(flattenedSites[offset + index].getIndex());
-        if (!siteId) {
-          return siteId.takeError();
-        }
-        if (auto error = requireRepresentableOperation(
-                knownSites.contains(*siteId) &&
-                    !llvm::is_contained(tuple, *siteId),
-                deviceName, operationName,
-                "each higher-arity site tuple must contain distinct device "
-                "sites")) {
-          return error;
-        }
-        tuple.emplace_back(*siteId);
-      }
-      if (auto error = requireRepresentableOperation(
-              supportedTuples.emplace(std::move(tuple)).second, deviceName,
-              operationName,
-              "the reported higher-arity site tuples must be unique")) {
-        return error;
-      }
-    }
-
-    auto expectedTuples = std::optional<size_t>{1};
-    for (size_t index = 0; index < arity && expectedTuples; ++index) {
-      if (index >= knownSites.size()) {
-        expectedTuples = 0;
-        break;
-      }
-      expectedTuples =
-          llvm::checkedMulUnsigned(*expectedTuples, knownSites.size() - index);
-    }
-    return requireRepresentableOperation(
-        expectedTuples && supportedTuples.size() == *expectedTuples, deviceName,
-        operationName,
-        "support is not homogeneous across all ordered tuples of distinct "
-        "device sites");
-  }
-
-  if (arity == 1) {
-    std::unordered_set<CompilerTarget::SiteId> supportedSites;
-    supportedSites.reserve(flattenedSites.size());
-    for (const auto& site : flattenedSites) {
-      auto siteId = checkedSiteId(site.getIndex());
-      if (!siteId) {
-        return siteId.takeError();
-      }
-      const auto inserted = supportedSites.insert(*siteId).second;
-      if (auto error = requireRepresentableOperation(
-              knownSites.contains(*siteId) && inserted, deviceName,
-              operationName,
-              "the reported one-qubit sites must be unique device sites")) {
-        return error;
-      }
-    }
-    return requireRepresentableOperation(
-        supportedSites.size() == knownSites.size(), deviceName, operationName,
-        "support is not homogeneous across all device sites");
-  }
-
-  std::set<CompilerTarget::Coupling> reportedTuples;
-  std::set<CompilerTarget::Coupling> supportedCouplings;
-  for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
-    auto first = checkedSiteId(flattenedSites[offset].getIndex());
-    if (!first) {
-      return first.takeError();
-    }
-    auto second = checkedSiteId(flattenedSites[offset + 1].getIndex());
-    if (!second) {
-      return second.takeError();
-    }
-    const auto inserted = reportedTuples.insert({*first, *second}).second;
-    const auto validTuple = *first != *second && knownSites.contains(*first) &&
-                            knownSites.contains(*second) && inserted;
-    if (auto error = requireRepresentableOperation(
-            validTuple, deviceName, operationName,
-            "the reported two-qubit sites must be "
-            "unique pairs of device sites")) {
-      return error;
-    }
-    supportedCouplings.insert(canonicalCoupling(*first, *second));
-  }
-
-  auto coversTarget = false;
-  if (!couplings) {
-    const auto expected = allToAllCouplingCount(knownSites.size());
-    coversTarget = expected && supportedCouplings.size() == *expected;
-  } else {
-    std::set<CompilerTarget::Coupling> expectedCouplings;
-    for (const auto& [first, second] : *couplings) {
-      expectedCouplings.insert(canonicalCoupling(first, second));
-    }
-    coversTarget =
-        supportedCouplings.size() == expectedCouplings.size() &&
-        std::ranges::all_of(expectedCouplings, [&](const auto& coupling) {
-          return supportedCouplings.contains(coupling);
-        });
-  }
-  return requireRepresentableOperation(
-      coversTarget, deviceName, operationName,
-      couplings ? "support is not homogeneous across all topology edges"
-                : "support is not homogeneous across all-to-all site pairs");
-}
-
-[[nodiscard]] static llvm::Expected<std::optional<CompilerTarget::DurationUnit>>
+[[nodiscard]] static Expected<std::optional<CompilerTarget::DurationUnit>>
 snapshotDurationUnit(const qdmi::Device& device) {
-  auto unit = device.getDurationUnit();
-  const auto scaleFactor = device.getDurationScaleFactor();
+  auto unitResult = device.getDurationUnit();
+  if (!unitResult) {
+    return unitResult.takeError();
+  }
+  auto unit = std::move(*unitResult);
+  auto scaleFactorResult = device.getDurationScaleFactor();
+  if (!scaleFactorResult) {
+    return scaleFactorResult.takeError();
+  }
+  auto scaleFactor = *scaleFactorResult;
   if (auto error = requireAdapterInput(unit || !scaleFactor,
                                        "QDMI device reports a duration scale "
                                        "factor without a duration unit")) {
@@ -278,189 +175,364 @@ snapshotDurationUnit(const qdmi::Device& device) {
   return std::optional<CompilerTarget::DurationUnit>(std::move(*durationUnit));
 }
 
-[[nodiscard]] static llvm::Expected<std::vector<CompilerTarget::SiteTuple>>
+namespace {
+struct OperationCalibration {
+  std::optional<uint64_t> duration;
+  std::optional<double> fidelity;
+};
+
+struct OperationApplicability {
+  CompilerTarget::OperationCapability::Arity arity;
+  OperationCalibration calibration;
+  std::vector<CompilerTarget::SiteTuple> sites;
+};
+} // namespace
+
+[[nodiscard]] static Expected<OperationCalibration>
+snapshotOperationCalibration(const qdmi::Operation& operation,
+                             const std::vector<qdmi::Site>& sites = {}) {
+  auto duration = operation.getDuration(sites);
+  if (!duration) {
+    return duration.takeError();
+  }
+  auto fidelity = operation.getFidelity(sites);
+  if (!fidelity) {
+    return fidelity.takeError();
+  }
+  return OperationCalibration{*duration, *fidelity};
+}
+
+[[nodiscard]] static Expected<std::vector<CompilerTarget::SiteTuple>>
 snapshotOperationSites(const qdmi::Operation& operation, size_t arity,
-                       const std::vector<qdmi::Site>& flattenedSites,
-                       std::optional<uint64_t> defaultDuration,
-                       std::optional<double> defaultFidelity, bool variadic) {
+                       ArrayRef<qdmi::Site> flattenedSites,
+                       const OperationCalibration* defaults, bool everywhere,
+                       SiteIndices& indices) {
+  if (arity == 0 || flattenedSites.size() % arity != 0) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "QDMI operation site list does not match its arity");
+  }
+  bool retainTuples = !everywhere;
   std::vector<CompilerTarget::SiteTuple> result;
   result.reserve(flattenedSites.size() / arity);
+  std::vector<qdmi::Site> sites;
+  SmallVector<CompilerTarget::SiteId, 2> siteIds;
+  siteIds.reserve(arity);
   for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
-    std::vector<qdmi::Site> sites;
-    std::vector<CompilerTarget::SiteId> siteIds;
-    sites.reserve(arity);
-    siteIds.reserve(arity);
-    for (size_t index = 0; index < arity; ++index) {
-      const auto& site = flattenedSites[offset + index];
-      sites.emplace_back(site);
-      auto siteId = checkedSiteId(site.getIndex());
+    const auto locus = flattenedSites.slice(offset, arity);
+    OperationCalibration overrides;
+    if (defaults != nullptr) {
+      sites.assign(locus.begin(), locus.end());
+      auto calibration = snapshotOperationCalibration(operation, sites);
+      if (!calibration) {
+        return calibration.takeError();
+      }
+      if (calibration->duration != defaults->duration) {
+        overrides.duration = calibration->duration;
+      }
+      if (calibration->fidelity != defaults->fidelity) {
+        overrides.fidelity = calibration->fidelity;
+      }
+      retainTuples |=
+          overrides.duration.has_value() || overrides.fidelity.has_value();
+    }
+    siteIds.clear();
+    for (const auto& site : locus) {
+      auto siteId = snapshotSiteIndex(site, indices);
       if (!siteId) {
         return siteId.takeError();
       }
       siteIds.emplace_back(*siteId);
     }
 
-    const auto duration = operation.getDuration(sites);
-    const auto fidelity = operation.getFidelity(sites);
-    const bool hasSiteCalibration =
-        duration != defaultDuration || fidelity != defaultFidelity;
-    if (!variadic || hasSiteCalibration) {
-      auto siteTuple = CompilerTarget::SiteTuple::create(
-          std::move(siteIds),
-          duration == defaultDuration ? std::nullopt : duration,
-          fidelity == defaultFidelity ? std::nullopt : fidelity);
-      if (!siteTuple) {
-        return siteTuple.takeError();
-      }
-      result.emplace_back(std::move(*siteTuple));
+    auto siteTuple = CompilerTarget::SiteTuple::create(
+        siteIds, overrides.duration, overrides.fidelity);
+    if (!siteTuple) {
+      return siteTuple.takeError();
     }
+    result.emplace_back(std::move(*siteTuple));
+  }
+  return retainTuples ? std::move(result)
+                      : std::vector<CompilerTarget::SiteTuple>{};
+}
+
+/// An absent result omits the operation. An empty site list describes a
+/// supported operation whose placements the target can derive.
+[[nodiscard]] static Expected<std::optional<OperationApplicability>>
+snapshotOperationApplicability(const qdmi::Operation& operation,
+                               StringRef deviceName, StringRef operationName,
+                               SiteIndices& indices, bool includeCalibration) {
+  auto arityResult = operation.getQubitsNum();
+  if (!arityResult) {
+    return arityResult.takeError();
+  }
+  auto arity = *arityResult;
+  if (!arity) {
+    // Applicability alone cannot describe the arities an operation accepts.
+    return std::nullopt;
+  }
+  auto applicability = operation.isApplicableEverywhere();
+  if (!applicability) {
+    return applicability.takeError();
+  }
+  const bool everywhere = applicability->value_or(false);
+  auto controls = operation.supportsArbitraryControls();
+  if (!controls) {
+    return controls.takeError();
+  }
+  const bool arbitraryControls = controls->value_or(false);
+  if (auto error = requireRepresentableOperation(
+          !arbitraryControls || everywhere, deviceName, operationName,
+          "arbitrary controls require homogeneous operation support")) {
+    return error;
+  }
+  const auto targetArity =
+      arbitraryControls
+          ? CompilerTarget::OperationCapability::Arity::variadic(*arity)
+          : CompilerTarget::OperationCapability::Arity::fixed(*arity);
+  OperationApplicability result{
+      .arity = targetArity,
+      .calibration = {},
+      .sites = {},
+  };
+  if (everywhere && !includeCalibration) {
+    return result;
+  }
+  auto sites = operation.getSites();
+  if (!sites) {
+    return sites.takeError();
+  }
+  const ArrayRef<qdmi::Site> flattenedSites =
+      *sites ? ArrayRef<qdmi::Site>(**sites) : ArrayRef<qdmi::Site>();
+  if (*arity > 0 && !everywhere && flattenedSites.empty()) {
+    return std::nullopt;
+  }
+  if (includeCalibration) {
+    auto calibration = snapshotOperationCalibration(operation);
+    if (!calibration) {
+      return calibration.takeError();
+    }
+    result.calibration = *calibration;
+  }
+  if (!flattenedSites.empty()) {
+    auto tuples = snapshotOperationSites(
+        operation, *arity, flattenedSites,
+        includeCalibration ? &result.calibration : nullptr, everywhere,
+        indices);
+    if (!tuples) {
+      return tuples.takeError();
+    }
+    result.sites = std::move(*tuples);
   }
   return result;
 }
 
-[[nodiscard]] static llvm::Expected<CompilerTarget::NativeOperations>
-snapshotOperations(
-    const std::vector<qdmi::Operation>& operations,
-    const std::vector<CompilerTarget::Site>& deviceSites,
-    const std::optional<std::vector<CompilerTarget::Coupling>>& couplings,
-    llvm::StringRef deviceName, bool homogeneousOperationSupport) {
-  std::vector<CompilerTarget::Operation> targetOperations;
+[[nodiscard]] static Expected<CompilerTarget::NativeOperations>
+snapshotOperations(const std::vector<qdmi::Operation>& operations,
+                   StringRef deviceName, SiteIndices& indices,
+                   bool includeCalibration) {
+  std::vector<CompilerTarget::OperationCapability> targetOperations;
   targetOperations.reserve(operations.size());
   for (const auto& operation : operations) {
-    if (auto error =
-            requireCircuitDevice(!operation.isZoned(), deviceName,
-                                 "the device exposes a zoned operation")) {
-      return error;
+    auto operationNameResult = operation.getName();
+    if (!operationNameResult) {
+      return operationNameResult.takeError();
     }
-    const auto arity = operation.getQubitsNum();
-    if (!arity) {
+    auto operationName = std::move(*operationNameResult);
+    if (llvm::is_contained(
+            {
+                "barrier",
+                "cc_prx",
+                "measure_ff",
+                "if_else",
+                "for_loop",
+                "while_loop",
+                "switch_case",
+                "break_loop",
+                "continue_loop",
+                "store",
+            },
+            StringRef(operationName))) {
       continue;
     }
-    const auto hasArbitraryPositiveControls =
-        hasArbitraryPositiveControlsMetadata(operation);
-    if (auto error = requireRepresentableOperation(
-            !hasArbitraryPositiveControls ||
-                (*arity > 0 && homogeneousOperationSupport),
-            deviceName, operation.getName(),
-            "arbitrary positive controls require a positive base arity and "
-            "homogeneous operation support")) {
+    auto zoned = operation.isZoned();
+    if (!zoned) {
+      return zoned.takeError();
+    }
+    if (auto error = requireCircuitDevice(
+            !*zoned, deviceName, "the device exposes a zoned operation")) {
       return error;
     }
-    const auto flattenedSites = operation.getSites();
-    if (*arity > 0 && flattenedSites && flattenedSites->empty()) {
+    auto applicability = snapshotOperationApplicability(
+        operation, deviceName, operationName, indices, includeCalibration);
+    if (!applicability) {
+      return applicability.takeError();
+    }
+    if (!*applicability) {
       continue;
     }
-    if (auto error = requireRepresentableOperation(
-            *arity == 0 || flattenedSites || homogeneousOperationSupport,
-            deviceName, operation.getName(),
-            "the supported sites are not reported")) {
-      return error;
+    auto& [targetArity, calibration, siteTuples] = **applicability;
+    auto numParameters = operation.getParametersNum();
+    if (!numParameters) {
+      return numParameters.takeError();
     }
-    const auto duration = operation.getDuration();
-    const auto fidelity = operation.getFidelity();
-    std::vector<CompilerTarget::SiteTuple> siteTuples;
-    if (*arity == 0) {
-      if (auto error = requireRepresentableOperation(
-              !flattenedSites || flattenedSites->empty(), deviceName,
-              operation.getName(),
-              "a zero-arity operation cannot report supported sites")) {
-        return error;
+    auto domain = operation.getParameterDomain();
+    if (!domain) {
+      return domain.takeError();
+    }
+    const std::array<qdmi::Operation::ParameterDomain::value_type, 1>
+        unrestricted{};
+    const ArrayRef alternatives =
+        domain->empty() ? ArrayRef(unrestricted) : ArrayRef(*domain);
+    for (const auto [index, alternative] : llvm::enumerate(alternatives)) {
+      std::vector<std::optional<double>> fixed(alternative.size());
+      std::vector<
+          std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
+          bounds(alternative.size());
+      for (const auto [i, interval] : llvm::enumerate(alternative)) {
+        const auto [lo, hi] = interval;
+        if (lo == hi) {
+          fixed.at(i) = lo;
+        } else if (lo != std::numeric_limits<double>::lowest() ||
+                   hi != std::numeric_limits<double>::max()) {
+          bounds.at(i) = interval;
+        }
       }
-    } else if (flattenedSites) {
-      if (auto error =
-              validateHomogeneousSupport(operation, *arity, *flattenedSites,
-                                         deviceSites, couplings, deviceName)) {
-        return error;
+      // Each parameter alternative owns its placements.
+      auto placements = index + 1 == alternatives.size()
+                            ? std::exchange(siteTuples, {})
+                            : siteTuples;
+      auto targetOperation = CompilerTarget::OperationCapability::create(
+          operationName, targetArity, *numParameters, std::move(placements),
+          calibration.duration, calibration.fidelity, std::move(fixed),
+          std::nullopt, std::move(bounds));
+      if (!targetOperation) {
+        return targetOperation.takeError();
       }
-      auto tuples =
-          snapshotOperationSites(operation, *arity, *flattenedSites, duration,
-                                 fidelity, hasArbitraryPositiveControls);
-      if (!tuples) {
-        return tuples.takeError();
-      }
-      siteTuples = std::move(*tuples);
+      targetOperations.emplace_back(std::move(*targetOperation));
     }
-    if (auto error = requireRepresentableOperation(
-            !hasArbitraryPositiveControls || siteTuples.empty(), deviceName,
-            operation.getName(),
-            "a variadic operation cannot retain site-specific calibration")) {
-      return error;
-    }
-    const auto targetArity =
-        hasArbitraryPositiveControls
-            ? CompilerTarget::Operation::Arity::variadic(*arity)
-            : CompilerTarget::Operation::Arity::fixed(*arity);
-    auto targetOperation = CompilerTarget::Operation::create(
-        operation.getName(), targetArity, operation.getParametersNum(),
-        std::move(siteTuples), duration, fidelity);
-    if (!targetOperation) {
-      return targetOperation.takeError();
-    }
-    targetOperations.emplace_back(std::move(*targetOperation));
   }
   return CompilerTarget::NativeOperations::fromOperations(targetOperations);
 }
 
-[[nodiscard]] static llvm::Expected<CompilerTarget>
-snapshotCompilerTarget(const qdmi::Device& device) {
-  auto deviceName = device.getName();
-  const auto hasHomogeneousAllToAllMetadata =
-      hasAllToAllHomogeneousMetadata(device);
-  const auto deviceSites = device.getSites();
-  if (auto error = requireCircuitDevice(
-          std::ranges::none_of(deviceSites,
-                               [](const auto& site) { return site.isZone(); }),
-          deviceName, "the device exposes zone sites")) {
-    return error;
+[[nodiscard]] static Expected<CompilerTarget::Connectivity>
+snapshotConnectivity(const qdmi::Device& device, SiteIndices& indices,
+                     StringRef deviceName) {
+  auto fullyConnected = device.isFullyConnected();
+  if (!fullyConnected) {
+    return fullyConnected.takeError();
+  }
+  if (fullyConnected->value_or(false)) {
+    return CompilerTarget::Connectivity::allToAll();
+  }
+  auto map = device.getCouplingMap();
+  if (!map) {
+    return map.takeError();
+  }
+  if (!*map) {
+    if (indices.size() == 1) {
+      return CompilerTarget::Connectivity::allToAll();
+    }
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             llvm::Twine("QDMI device '") + deviceName +
+                                 "' cannot be used as an MQT compiler target: "
+                                 "connectivity is not reported");
+  }
+  std::vector<CompilerTarget::Coupling> couplings;
+  couplings.reserve((*map)->size());
+  for (const auto& [source, target] : **map) {
+    auto sourceId = snapshotSiteIndex(source, indices);
+    if (!sourceId) {
+      return sourceId.takeError();
+    }
+    auto targetId = snapshotSiteIndex(target, indices);
+    if (!targetId) {
+      return targetId.takeError();
+    }
+    couplings.emplace_back(*sourceId, *targetId);
+  }
+  return CompilerTarget::Connectivity::fromCouplings(couplings);
+}
+
+[[nodiscard]] static Expected<CompilerTarget>
+snapshotCompilerTarget(const qdmi::Device& device,
+                       bool includeCalibration = true,
+                       bool requireSiteNames = false) {
+  auto deviceNameResult = device.getName();
+  if (!deviceNameResult) {
+    return deviceNameResult.takeError();
+  }
+  auto deviceName = std::move(*deviceNameResult);
+  auto deviceSitesResult = device.getSites();
+  if (!deviceSitesResult) {
+    return deviceSitesResult.takeError();
+  }
+  auto deviceSites = std::move(*deviceSitesResult);
+  for (const auto& site : deviceSites) {
+    auto isZone = site.isZone();
+    if (!isZone) {
+      return isZone.takeError();
+    }
+    if (auto error = requireCircuitDevice(!*isZone, deviceName,
+                                          "the device exposes zone sites")) {
+      return error;
+    }
+  }
+  auto numQubits = device.getQubitsNum();
+  if (!numQubits) {
+    return numQubits.takeError();
   }
   if (auto error = requireCircuitDevice(
-          device.getQubitsNum() == deviceSites.size(), deviceName,
-          "the qubit count does not match the regular-site count")) {
+          *numQubits <= deviceSites.size(), deviceName,
+          "the qubit count exceeds the regular-site count")) {
     return error;
   }
 
+  SiteIndices indices;
+  indices.reserve(deviceSites.size());
   std::vector<CompilerTarget::Site> sites;
   sites.reserve(deviceSites.size());
   for (const auto& site : deviceSites) {
-    auto siteId = checkedSiteId(site.getIndex());
+    auto siteId = snapshotSiteIndex(site, indices);
     if (!siteId) {
       return siteId.takeError();
     }
-    auto targetSite = CompilerTarget::Site::create(*siteId, site.getName(),
-                                                   site.getT1(), site.getT2());
+    auto name = includeCalibration || requireSiteNames
+                    ? site.getName()
+                    : Expected<std::optional<std::string>>(std::nullopt);
+    if (!name) {
+      return name.takeError();
+    }
+    auto t1 = includeCalibration
+                  ? site.getT1()
+                  : Expected<std::optional<uint64_t>>(std::nullopt);
+    if (!t1) {
+      return t1.takeError();
+    }
+    auto t2 = includeCalibration
+                  ? site.getT2()
+                  : Expected<std::optional<uint64_t>>(std::nullopt);
+    if (!t2) {
+      return t2.takeError();
+    }
+    auto targetSite =
+        CompilerTarget::Site::create(*siteId, std::move(*name), *t1, *t2);
     if (!targetSite) {
       return targetSite.takeError();
     }
     sites.emplace_back(std::move(*targetSite));
   }
 
-  std::optional<std::vector<CompilerTarget::Coupling>> couplings;
-  if (const auto deviceCouplings = device.getCouplingMap()) {
-    couplings.emplace();
-    couplings->reserve(deviceCouplings->size());
-    for (const auto& [source, target] : *deviceCouplings) {
-      auto sourceId = checkedSiteId(source.getIndex());
-      if (!sourceId) {
-        return sourceId.takeError();
-      }
-      auto targetId = checkedSiteId(target.getIndex());
-      if (!targetId) {
-        return targetId.takeError();
-      }
-      couplings->emplace_back(*sourceId, *targetId);
-    }
+  auto connectivity = snapshotConnectivity(device, indices, deviceName);
+  if (!connectivity) {
+    return connectivity.takeError();
   }
-  if (auto error = requireAdapterInput(
-          couplings || hasHomogeneousAllToAllMetadata || sites.size() == 1,
-          llvm::Twine("QDMI device '") + deviceName +
-              "' cannot be used as an MLIR compiler target: connectivity is "
-              "not reported")) {
-    return error;
+  auto deviceOperations = device.getOperations();
+  if (!deviceOperations) {
+    return deviceOperations.takeError();
   }
-
-  auto operations =
-      snapshotOperations(device.getOperations(), sites, couplings, deviceName,
-                         hasHomogeneousAllToAllMetadata);
+  auto operations = snapshotOperations(*deviceOperations, deviceName, indices,
+                                       includeCalibration);
   if (!operations) {
     return operations.takeError();
   }
@@ -468,219 +540,785 @@ snapshotCompilerTarget(const qdmi::Device& device) {
   if (!durationUnit) {
     return durationUnit.takeError();
   }
-  auto connectivity =
-      couplings ? CompilerTarget::Connectivity::fromCouplings(*couplings)
-                : CompilerTarget::Connectivity::allToAll();
-  return CompilerTarget::create(std::move(deviceName), std::move(sites),
-                                std::move(connectivity), std::move(*operations),
-                                std::move(*durationUnit));
+  return CompilerTarget::create(
+      std::move(deviceName), std::move(sites), std::move(*connectivity),
+      std::move(*operations), std::move(*durationUnit));
 }
 
-[[nodiscard]] static llvm::Error
-invalidFeatureGroup(const std::string_view id, const uint64_t value,
-                    const llvm::StringRef detail) {
-  return llvm::createStringError(
+Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
+  return snapshotCompilerTarget(device);
+}
+
+Expected<CompilerTarget>
+compilerTargetFromDeviceId(const std::string_view deviceId) {
+  auto device = qdmi::Session::openDevice(deviceId);
+  if (!device) {
+    return device.takeError();
+  }
+  return snapshotCompilerTarget(*device);
+}
+
+Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
+  auto session = qdmi::Session::create();
+  if (!session) {
+    return session.takeError();
+  }
+  return session->getDeviceIds();
+}
+
+static std::atomic<QPYExporter> qpyExporter = nullptr;
+
+void setQPYExporter(QPYExporter exporter) { qpyExporter = exporter; }
+
+constexpr std::array PROGRAM_FORMAT_PREFERENCE{
+    QDMI_PROGRAM_FORMAT_QPY,
+    QDMI_PROGRAM_FORMAT_QASM3,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
+    QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING,
+    QDMI_PROGRAM_FORMAT_IQMJSON,
+    QDMI_PROGRAM_FORMAT_QIRBASEMODULE,
+    QDMI_PROGRAM_FORMAT_QIRBASESTRING,
+    QDMI_PROGRAM_FORMAT_QASM2,
+};
+
+static Error incompatible(const llvm::Twine& detail) {
+  return createStringError(
       std::make_error_code(std::errc::invalid_argument),
-      llvm::Twine("Invalid QDMI program feature group '") + id + "' value " +
-          llvm::Twine(value) + ": " + detail);
+      "Compiled program is incompatible with the destination: " + detail +
+          "; recompile for this device");
 }
 
-[[nodiscard]] static llvm::Expected<std::vector<ProgramCapability>>
-groupProgramFeatures(const std::vector<QDMI_Program_Feature>& features) {
-  struct FeatureGroup {
-    ProgramCapability capability;
-    bool unrestricted = false;
-  };
-
-  std::vector<FeatureGroup> groups;
-  std::map<std::pair<std::string, uint64_t>, size_t> groupIndices;
-  groups.reserve(features.size());
-
-  for (const auto& feature : features) {
-    const std::string id{std::data(feature.id)};
-    const auto key = std::pair{id, feature.value};
-    const auto [position, inserted] =
-        groupIndices.try_emplace(key, groups.size());
-    if (inserted) {
-      groups.push_back({.capability = {.id = id, .value = feature.value}});
+static bool sameOperation(const CompilerTarget& target,
+                          const CompilerTarget::OperationCapability& lhs,
+                          const CompilerTarget::OperationCapability& rhs) {
+  if (lhs.name() != rhs.name() || lhs.canonicalName() != rhs.canonicalName() ||
+      lhs.arity() != rhs.arity() ||
+      lhs.numParameters() != rhs.numParameters() ||
+      lhs.fixedParameters() != rhs.fixedParameters() ||
+      lhs.parameterBounds() != rhs.parameterBounds()) {
+    return false;
+  }
+  const auto left = lhs.siteTuples().size();
+  const auto right = rhs.siteTuples().size();
+  if (left != right) {
+    if (left != 0 && right != 0) {
+      return false;
     }
-    auto& group = groups[position->second];
-    const std::string constraintId{std::data(feature.constraint_id)};
-    if (constraintId.empty()) {
-      if (!inserted || !group.capability.constraints.empty()) {
-        return invalidFeatureGroup(
-            id, feature.value,
-            "an unrestricted group must contain exactly one record");
+    // A calibrated snapshot may enumerate every placement to retain overrides.
+    const auto listed = std::max(left, right);
+    const auto arity = lhs.arity().value();
+    if (arity == 2 && target.connectivityKind() ==
+                          CompilerTarget::Connectivity::Kind::Explicit) {
+      return listed == 2 * target.couplings().size();
+    }
+    return qdmi::detail::coversAllPlacements(target.numSites(), arity, listed);
+  }
+  if (std::ranges::equal(lhs.siteTuples(), rhs.siteTuples(),
+                         [](const auto& a, const auto& b) {
+                           return a.sites() == b.sites();
+                         })) {
+    return true;
+  }
+  const auto sortedSites = [](const auto& operation) {
+    std::vector<llvm::ArrayRef<CompilerTarget::SiteId>> sites;
+    sites.reserve(operation.siteTuples().size());
+    for (const auto& tuple : operation.siteTuples()) {
+      sites.push_back(tuple.sites());
+    }
+    std::ranges::sort(sites, [](auto a, auto b) {
+      return std::ranges::lexicographical_compare(a, b);
+    });
+    return sites;
+  };
+  return sortedSites(lhs) == sortedSites(rhs);
+}
+
+static bool supportsCapability(const ProgramCapability& compiled,
+                               const ProgramCapability& destination) {
+  if (compiled.id != destination.id || compiled.value != destination.value) {
+    return false;
+  }
+  return llvm::all_of(destination.constraints, [&](const auto& limit) {
+    const auto required =
+        llvm::find_if(compiled.constraints, [&](const auto& constraint) {
+          return constraint.id == limit.id;
+        });
+    if (required == compiled.constraints.end()) {
+      return false;
+    }
+    if (limit.id == ProgramConstraint::MAX_NESTING_DEPTH ||
+        limit.id == ProgramConstraint::MAX_ITERATION_COUNT ||
+        limit.id == ProgramConstraint::MAX_CASE_COUNT ||
+        limit.id == ProgramConstraint::MAX_CONDITION_WIDTH) {
+      return required->value <= limit.value;
+    }
+    return required->value == limit.value;
+  });
+}
+
+static Expected<QDMI_Program_Format>
+qdmiFormatForPayload(const PayloadSpecification& payload) {
+  if (payload.format().id == mqt::QPY_FORMAT_ID &&
+      payload.format().encoding == PayloadEncoding::Binary &&
+      payload.versionRange() &&
+      payload.versionRange()->contains(llvm::VersionTuple(mqt::QPY_VERSION))) {
+    return QDMI_PROGRAM_FORMAT_QPY;
+  }
+  const auto output = payload.compilerOutput();
+  if (!output) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "MQT Core cannot emit the selected payload format");
+  }
+  const bool binary = payload.format().encoding == PayloadEncoding::Binary;
+  switch (*output) {
+  case ProgramFormat::OpenQASM2:
+    return QDMI_PROGRAM_FORMAT_QASM2;
+  case ProgramFormat::OpenQASM3:
+    return QDMI_PROGRAM_FORMAT_QASM3;
+  case ProgramFormat::IQMJSON:
+    return QDMI_PROGRAM_FORMAT_IQMJSON;
+  case ProgramFormat::QIRBase:
+    return binary ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
+                  : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
+  case ProgramFormat::QIRAdaptive:
+    return binary ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
+                  : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
+  default:
+    llvm_unreachable("PayloadSpecification accepted a non-executable format");
+  }
+}
+
+Expected<PayloadSpecification>
+payloadSpecificationForProgramFormat(QDMI_Program_Format format) {
+  const auto encoding = qdmi::isBinaryProgramFormat(format)
+                            ? PayloadEncoding::Binary
+                            : PayloadEncoding::Text;
+  switch (format) {
+  case QDMI_PROGRAM_FORMAT_QPY:
+    return PayloadSpecification::create(
+        {
+            .id = mqt::QPY_FORMAT_ID.str(),
+            .version = std::to_string(mqt::QPY_VERSION),
+            .encoding = PayloadEncoding::Binary,
+        },
+        {
+            {.id = ProgramCapability::FORWARD_BRANCHING.str()},
+            {.id = ProgramCapability::COUNTED_ITERATION.str()},
+            {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
+            {.id = ProgramCapability::MULTIWAY_BRANCHING.str()},
+            {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
+        });
+  case QDMI_PROGRAM_FORMAT_IQMJSON:
+    return PayloadSpecification::forProgramFormat(ProgramFormat::IQMJSON,
+                                                  encoding);
+  case QDMI_PROGRAM_FORMAT_QASM2:
+    return PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM2,
+                                                  encoding);
+  case QDMI_PROGRAM_FORMAT_QASM3:
+    return PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3,
+                                                  encoding);
+  case QDMI_PROGRAM_FORMAT_QIRBASEMODULE:
+  case QDMI_PROGRAM_FORMAT_QIRBASESTRING:
+    return PayloadSpecification::forProgramFormat(ProgramFormat::QIRBase,
+                                                  encoding);
+  case QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE:
+  case QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING:
+    return PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive,
+                                                  encoding);
+  default:
+    return createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "MQT compiler cannot emit the requested QDMI program format");
+  }
+}
+
+Expected<PayloadSpecification>
+parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
+  const auto unreported = [&] {
+    std::vector<ProgramCapability> capabilities;
+    for (const auto& capability : baseline.capabilities()) {
+      if (!isControlFlowCapability(capability.id) &&
+          capability.id != "qir.writable-results") {
+        capabilities.push_back(capability);
       }
-      group.unrestricted = true;
-      continue;
     }
-    if (group.unrestricted) {
-      return invalidFeatureGroup(
-          id, feature.value,
-          "an unrestricted record cannot have constrained siblings");
-    }
-    if (std::ranges::any_of(group.capability.constraints,
-                            [&](const ProgramConstraint& constraint) {
-                              return constraint.id == constraintId;
-                            })) {
-      return invalidFeatureGroup(id, feature.value,
-                                 "constraint IDs must be unique");
-    }
-    group.capability.constraints.push_back(
-        {.id = constraintId, .value = feature.constraint_value});
+    return PayloadSpecification::create(baseline.format(),
+                                        std::move(capabilities));
+  };
+  text = metadataText(text);
+  constexpr StringLiteral schema = "mqt.payload-capabilities.v1";
+  if (!text.contains(schema)) {
+    return unreported();
   }
-
+  const auto invalid = [] {
+    return createStringError("Invalid mqt.payload-capabilities.v1 metadata");
+  };
+  auto parsed = llvm::json::parse(text);
+  if (!parsed) {
+    return parsed.takeError();
+  }
+  const auto* object = parsed->getAsObject();
+  if (object == nullptr) {
+    return invalid();
+  }
+  if (object->getString("schema") != schema) {
+    return unreported();
+  }
+  const auto* entries = object->getArray("capabilities");
+  if (entries == nullptr) {
+    return invalid();
+  }
   std::vector<ProgramCapability> capabilities;
-  capabilities.reserve(groups.size());
-  std::ranges::transform(
-      groups, std::back_inserter(capabilities),
-      [](FeatureGroup& group) { return std::move(group.capability); });
-  return capabilities;
-}
-
-[[nodiscard]] static std::vector<ProgramCapability>
-payloadBaseline(const PayloadFormat& format) {
-  if (format.id != "qir" || format.version != "2.1.0" ||
-      format.profile != "adaptive") {
-    return {};
-  }
-  return {
-      {.id = QDMI_PROGRAM_FEATURE_MID_CIRCUIT_MEASUREMENT},
-      {.id = QDMI_PROGRAM_FEATURE_MEASURED_QUBIT_REUSE},
-      {.id = QDMI_PROGRAM_FEATURE_MEASUREMENT_RESULT_USE},
-      {.id = QDMI_PROGRAM_FEATURE_BOOLEAN_COMPUTATION},
-      {.id = QDMI_PROGRAM_FEATURE_FORWARD_BRANCHING},
-  };
-}
-
-[[nodiscard]] static llvm::Expected<PayloadSpecification>
-snapshotPayloadSpecification(const qdmi::Device& device,
-                             const QDMI_Program_Format& format) {
-  if (!qdmi::isValidProgramFormat(format)) {
-    return llvm::createStringError(
-        std::make_error_code(std::errc::invalid_argument),
-        "Invalid QDMI program format: fields are not canonical");
-  }
-  const auto supported = device.getSupportedProgramFormats();
-  if (std::ranges::none_of(supported, [&](const auto& candidate) {
-        return qdmi::equal(candidate, format);
-      })) {
-    return llvm::createStringError(
-        std::make_error_code(std::errc::invalid_argument),
-        "QDMI device does not accept the selected program format");
-  }
-
-  const auto encoding = format.encoding == QDMI_PROGRAM_ENCODING_TEXT
-                            ? PayloadEncoding::Text
-                            : PayloadEncoding::Binary;
-  PayloadFormat payloadFormat{
-      .id = std::data(format.id),
-      .version = std::to_string(QDMI_VERSION_MAJOR(format.version)) + "." +
-                 std::to_string(QDMI_VERSION_MINOR(format.version)) + "." +
-                 std::to_string(QDMI_VERSION_PATCH(format.version)),
-      .profile = std::data(format.profile),
-      .encoding = encoding,
-  };
-
-  auto capabilities = payloadBaseline(payloadFormat);
-  const auto optionalFeatures = device.tryGetProgramFeatures(format);
-  if (optionalFeatures) {
-    auto optionalCapabilities = groupProgramFeatures(*optionalFeatures);
-    if (!optionalCapabilities) {
-      return optionalCapabilities.takeError();
+  for (const auto& entry : *entries) {
+    const auto* fields = entry.getAsObject();
+    if (fields == nullptr) {
+      return invalid();
     }
-    capabilities.insert(capabilities.end(),
-                        std::make_move_iterator(optionalCapabilities->begin()),
-                        std::make_move_iterator(optionalCapabilities->end()));
+    const auto id = fields->getString("id");
+    if (!id || id->empty()) {
+      return invalid();
+    }
+    ProgramCapability capability{.id = id->str()};
+    if (const auto* value = fields->get("value")) {
+      const auto integer = value->getAsUINT64();
+      if (!integer) {
+        return invalid();
+      }
+      capability.value = *integer;
+    }
+    if (const auto* value = fields->get("constraints")) {
+      const auto* constraints = value->getAsObject();
+      if (constraints == nullptr) {
+        return invalid();
+      }
+      for (const auto& [name, limit] : *constraints) {
+        const auto integer = limit.getAsUINT64();
+        if (!integer) {
+          return invalid();
+        }
+        if ((name.str() == ProgramConstraint::REQUIRES_REGISTER_EQUALITY ||
+             name.str() == ProgramConstraint::UNITARY_ONLY_BRANCHES) &&
+            *integer != 1U) {
+          return invalid();
+        }
+        capability.constraints.push_back({.id = name.str(), .value = *integer});
+      }
+    }
+    capabilities.push_back(std::move(capability));
   }
-  return PayloadSpecification::create(std::move(payloadFormat),
-                                      std::move(capabilities),
-                                      optionalFeatures.has_value());
+  auto reported = PayloadSpecification::create(baseline.format(),
+                                               std::move(capabilities), true);
+  if (!reported) {
+    return reported.takeError();
+  }
+  return baseline.restrictCapabilities(*reported);
 }
 
-[[nodiscard]] static llvm::Expected<TargetEnvironment>
+static Expected<TargetEnvironment>
 snapshotTargetEnvironment(const qdmi::Device& device,
-                          const QDMI_Program_Format& format) {
-  auto target = snapshotCompilerTarget(device);
-  if (!target) {
-    return target.takeError();
+                          std::optional<QDMI_Program_Format> format,
+                          bool includeCalibration, bool requireSerializer) {
+  auto supported = device.getSupportedProgramFormats();
+  if (!supported) {
+    return supported.takeError();
   }
-  auto payload = snapshotPayloadSpecification(device, format);
+  const auto canUseQPY = !requireSerializer || qpyExporter.load() != nullptr;
+  if (format) {
+    if (!llvm::is_contained(*supported, *format)) {
+      return createStringError(
+          std::errc::invalid_argument,
+          "Device does not support the requested program_format");
+    }
+    if (*format == QDMI_PROGRAM_FORMAT_QPY && !canUseQPY) {
+      return createStringError(
+          std::errc::not_supported,
+          "QPY output requires the Python Qiskit bindings");
+    }
+  } else {
+    for (const auto candidate : PROGRAM_FORMAT_PREFERENCE) {
+      if ((candidate != QDMI_PROGRAM_FORMAT_QPY || canUseQPY) &&
+          llvm::is_contained(*supported, candidate)) {
+        format = candidate;
+        break;
+      }
+    }
+    if (!format) {
+      return createStringError(std::errc::invalid_argument,
+                               "Device has no supported compiler payload; "
+                               "hardware-only models require an explicit "
+                               "compiler target and output");
+    }
+  }
+  auto payload = payloadSpecificationForProgramFormat(*format);
   if (!payload) {
     return payload.takeError();
+  }
+  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
+      qdmi::CustomProperty::Custom3);
+  if (!metadata) {
+    return metadata.takeError();
+  }
+  payload = parsePayloadCapabilities(metadataText(*metadata), *payload);
+  if (!payload) {
+    return payload.takeError();
+  }
+  auto target = snapshotCompilerTarget(device, includeCalibration,
+                                       *format == QDMI_PROGRAM_FORMAT_IQMJSON);
+  if (!target) {
+    return target.takeError();
   }
   return TargetEnvironment(*target, std::move(*payload));
 }
 
-[[nodiscard]] static llvm::Error qdmiError(const llvm::Twine& action,
-                                           const char* const detail) {
-  return llvm::createStringError(std::make_error_code(std::errc::io_error),
-                                 action + ": " + detail);
-}
-
-[[nodiscard]] static llvm::Error
-qdmiError(const llvm::Twine& action, const std::exception_ptr& exception) {
-  try {
-    std::rethrow_exception(exception);
-  } catch (const std::exception& error) {
-    return qdmiError(action, error.what());
-  } catch (...) {
-    return qdmiError(action, "unknown exception");
-  }
-}
-
-llvm::Expected<CompilerTarget>
-compilerTargetFromDevice(const qdmi::Device& device) {
-  try {
-    return snapshotCompilerTarget(device);
-  } catch (...) {
-    return qdmiError("Failed to query QDMI device", std::current_exception());
-  }
-}
-
-llvm::Expected<CompilerTarget>
-compilerTargetFromDeviceId(const std::string_view deviceId) {
-  const auto action = std::string("Failed to open or query QDMI device '") +
-                      std::string(deviceId) + "'";
-  try {
-    return snapshotCompilerTarget(qdmi::Session::openDevice(deviceId));
-  } catch (...) {
-    return qdmiError(action, std::current_exception());
-  }
-}
-
-llvm::Expected<TargetEnvironment>
+Expected<TargetEnvironment>
 targetEnvironmentFromDevice(const qdmi::Device& device,
-                            const QDMI_Program_Format& format) {
-  try {
-    return snapshotTargetEnvironment(device, format);
-  } catch (...) {
-    return qdmiError("Failed to query QDMI device and payload",
-                     std::current_exception());
-  }
+                            std::optional<QDMI_Program_Format> format) {
+  return snapshotTargetEnvironment(device, format, /*includeCalibration=*/true,
+                                   /*requireSerializer=*/true);
 }
 
-llvm::Expected<TargetEnvironment>
-targetEnvironmentFromDeviceId(const std::string_view deviceId,
-                              const QDMI_Program_Format& format) {
-  const auto action = std::string("Failed to open or query QDMI device '") +
-                      std::string(deviceId) + "' and payload";
-  try {
-    return snapshotTargetEnvironment(qdmi::Session::openDevice(deviceId),
-                                     format);
-  } catch (...) {
-    return qdmiError(action, std::current_exception());
-  }
+Expected<TargetEnvironment>
+inspectTargetEnvironment(const qdmi::Device& device,
+                         std::optional<QDMI_Program_Format> format,
+                         bool includeCalibration) {
+  return snapshotTargetEnvironment(device, format, includeCalibration,
+                                   /*requireSerializer=*/false);
 }
 
-llvm::Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
-  try {
-    return qdmi::Driver::get().registeredDeviceIds();
-  } catch (...) {
-    return qdmiError("Failed to discover registered QDMI devices",
-                     std::current_exception());
+static Error
+validateHardwareCompatibility(const TargetEnvironment& compiled,
+                              const TargetEnvironment& destination) {
+  const auto& lhs = compiled.target();
+  const auto& rhs = destination.target();
+  // Programs compiled from this snapshot or one of its copies match by
+  // construction.
+  if (lhs.sharesSnapshot(rhs)) {
+    return Error::success();
   }
+  if (lhs.siteIds() != rhs.siteIds()) {
+    return incompatible("ordered site mapping differs");
+  }
+  if (compiled.payloadSpecification().compilerOutput() ==
+          ProgramFormat::IQMJSON &&
+      !std::ranges::equal(
+          lhs.sites(), rhs.sites(),
+          [](const auto& a, const auto& b) { return a.name() == b.name(); })) {
+    return incompatible("site name mapping differs");
+  }
+  // An explicit routing edge represents both directions. An all-to-all
+  // snapshot omits the edge list.
+  const bool sameConnectivity =
+      lhs.connectivityKind() == rhs.connectivityKind()
+          ? lhs.couplings() == rhs.couplings()
+          : qdmi::detail::coversAllPlacements(
+                lhs.numSites(), 2,
+                2 * std::max(lhs.couplings().size(), rhs.couplings().size()));
+  if (!sameConnectivity) {
+    return incompatible("connectivity differs");
+  }
+  const auto& lhsUnit = lhs.durationUnit();
+  const auto& rhsUnit = rhs.durationUnit();
+  if (lhsUnit.has_value() != rhsUnit.has_value() ||
+      (lhsUnit && (lhsUnit->unit() != rhsUnit->unit() ||
+                   lhsUnit->scaleFactor() != rhsUnit->scaleFactor()))) {
+    return incompatible("duration units differ");
+  }
+  if (lhs.nativeOperationsKind() != rhs.nativeOperationsKind() ||
+      !std::ranges::is_permutation(lhs.operations(), rhs.operations(),
+                                   [&](const auto& a, const auto& b) {
+                                     return sameOperation(lhs, a, b);
+                                   })) {
+    return incompatible("native operations or ordered applicability differ");
+  }
+  return Error::success();
+}
+
+Error validateTargetCompatibility(const TargetEnvironment& compiled,
+                                  const TargetEnvironment& destination) {
+  if (auto error = validateHardwareCompatibility(compiled, destination)) {
+    return error;
+  }
+  const auto& a = compiled.payloadSpecification();
+  const auto& b = destination.payloadSpecification();
+  const bool versionsCompatible =
+      a.versionRange() && b.versionRange()
+          ? a.versionRange()->isSubsetOf(*b.versionRange())
+          : a.versionRange() == b.versionRange();
+  if (a.format().id != b.format().id ||
+      a.format().profile != b.format().profile ||
+      a.format().encoding != b.format().encoding || !versionsCompatible ||
+      !llvm::all_of(a.capabilities(), [&](const auto& capability) {
+        return llvm::any_of(b.capabilities(), [&](const auto& supported) {
+          return supportsCapability(capability, supported);
+        });
+      })) {
+    return incompatible("payload format or capabilities differ");
+  }
+  return Error::success();
+}
+
+CompiledProgram::CompiledProgram(TargetEnvironment environment,
+                                 std::string payload,
+                                 QDMI_Program_Format format,
+                                 std::optional<ResultLayout> resultLayout,
+                                 std::optional<size_t> resultWidth)
+    : environment_(std::move(environment)), payload_(std::move(payload)),
+      format_(format), resultLayout_(std::move(resultLayout)),
+      resultWidth_(resultWidth) {}
+
+static Expected<std::string> serializeQIR(QIRProgram program,
+                                          QDMI_Program_Format format) {
+  auto entryPoint = qir::getMainFunction(program.module());
+  if (!entryPoint || entryPoint.isVarArg() ||
+      entryPoint.getNumArguments() != 0 ||
+      !entryPoint.getFunctionType().getReturnType().isInteger(64)) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "Compiled QDMI QIR requires an i64 () entry point");
+  }
+  const auto context = program.context();
+  CompilerDiagnostics diagnostics(context.get());
+  if (qdmi::isBinaryProgramFormat(format)) {
+    std::string bytes;
+    llvm::raw_string_ostream stream(bytes);
+    if (succeeded(std::move(program).intoBitcode(stream))) {
+      return bytes;
+    }
+  } else if (auto source = std::move(program).intoLLVMIR(); succeeded(source)) {
+    return std::move(*source);
+  }
+  return diagnostics.takeError(
+      std::make_error_code(std::errc::invalid_argument));
+}
+
+Expected<CompiledProgram>
+CompiledProgram::compile(CompilerInput program,
+                         const TargetEnvironment& environment,
+                         const CompilationOptions& options) {
+  if (!environment.target().hasDeviceConstraints()) {
+    return createStringError(std::errc::invalid_argument,
+                             "Executable programs require a device target");
+  }
+  return withActionTrace<CompiledProgram>(
+      program, options,
+      [&](const CompilationOptions& stepOptions) -> Expected<CompiledProgram> {
+        auto native = runDefaultPipeline(std::move(program), ProgramFormat::QC,
+                                         environment, stepOptions);
+        if (!native) {
+          return native.takeError();
+        }
+        // Target compilation attached the environment.
+        return serializeAttached(std::move(std::get<QCProgram>(*native)),
+                                 environment, stepOptions);
+      });
+}
+
+// Some payload formats and barriers accept any static site, so reject sites
+// outside the target once before serialization.
+static Error checkPhysicalSites(ModuleOp moduleOp,
+                                const CompilerTarget& target) {
+  std::string message;
+  moduleOp.walk([&](qc::StaticOp wire) {
+    if (target.vertexForSite(
+            static_cast<CompilerTarget::SiteId>(wire.getIndex()))) {
+      return WalkResult::advance();
+    }
+    llvm::raw_string_ostream stream(message);
+    if (!isa<UnknownLoc>(wire.getLoc())) {
+      stream << wire.getLoc() << ": ";
+    }
+    stream << "target does not contain physical site " << wire.getIndex();
+    return WalkResult::interrupt();
+  });
+  return message.empty()
+             ? Error::success()
+             : createStringError(
+                   std::make_error_code(std::errc::invalid_argument), message);
+}
+
+Expected<CompiledProgram>
+CompiledProgram::serialize(QCProgram program,
+                           const TargetEnvironment& environment,
+                           const CompilationOptions& options) {
+  if (!environment.target().hasDeviceConstraints()) {
+    return createStringError(std::errc::invalid_argument,
+                             "Executable programs require a device target");
+  }
+  if (auto error = checkPhysicalSites(program.module(), environment.target())) {
+    return std::move(error);
+  }
+  attachTargetEnvironment(program.module(), environment);
+  return serializeAttached(std::move(program), environment, options);
+}
+
+Expected<CompiledProgram>
+CompiledProgram::serializeAttached(QCProgram program,
+                                   const TargetEnvironment& environment,
+                                   const CompilationOptions& options) {
+  auto format = qdmiFormatForPayload(environment.payloadSpecification());
+  if (!format) {
+    return format.takeError();
+  }
+  const auto output = environment.payloadSpecification().compilerOutput();
+  const bool openQASM =
+      output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;
+  const auto context = program.context();
+  CompilerDiagnostics diagnostics(context.get());
+  // Native cleanup preserves physical site IDs and their recorded layout.
+  const auto prepare = [&](OpPassManager& pm) {
+    if (output) {
+      // Drop phase-only computations before checking payload control flow
+      // and terminal readout, even when QIR conversion follows later.
+      populateExportPreparationPipeline(
+          pm, *output, environment.dropsGlobalPhases(), *context);
+    }
+    if (openQASM) {
+      // OpenQASM preparation owns memory promotion and phase handling.
+      populateQCStructuralCleanupPipeline(pm);
+    } else {
+      populateQCCleanupPipeline(pm);
+    }
+    pm.addPass(mqt::createLegalizeControlFlow());
+  };
+  if (failed(runWithPassManager(program.module(), prepare,
+                                "failed to prepare native QC", options,
+                                true))) {
+    return diagnostics.takeError(
+        std::make_error_code(std::errc::invalid_argument));
+  }
+  auto entry = mqt::getEntryPoint(program.module());
+  std::optional<size_t> resultWidth = 0;
+  for (auto type : entry.getResultTypes()) {
+    if (auto reg = dyn_cast<cbit::RegisterType>(type)) {
+      *resultWidth += reg.getWidth();
+    } else if (type.isInteger(1)) {
+      ++*resultWidth;
+    } else {
+      resultWidth.reset();
+      break;
+    }
+  }
+  std::optional<ResultLayout> layout;
+  auto normalized = normalizeTerminalReadout(entry);
+  if (!normalized) {
+    return normalized.takeError();
+  }
+  if (*normalized && !(*normalized)->isIdentity()) {
+    layout = std::move(**normalized);
+  }
+  Expected<std::string> payload = [&]() -> Expected<std::string> {
+    if (*format == QDMI_PROGRAM_FORMAT_QPY) {
+      const auto exporter = qpyExporter.load();
+      if (exporter == nullptr) {
+        return createStringError(
+            std::make_error_code(std::errc::not_supported),
+            "QPY output requires the Python Qiskit bindings");
+      }
+      return exporter(std::move(program));
+    }
+    // qdmiFormatForPayload accepted the format, so the compiler emits it.
+    auto exported = finishQCExport(std::move(program), *output, options);
+    if (failed(exported)) {
+      return diagnostics.takeError(
+          std::make_error_code(std::errc::invalid_argument));
+    }
+    if (auto* source = std::get_if<OpenQASMProgram>(&*exported)) {
+      return std::move(*source).intoSource();
+    }
+    if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {
+      return std::move(*json).intoSource();
+    }
+    return serializeQIR(std::move(std::get<QIRProgram>(*exported)), *format);
+  }();
+  if (!payload) {
+    return payload.takeError();
+  }
+  return CompiledProgram(environment, std::move(*payload), *format,
+                         std::move(layout), resultWidth);
+}
+
+Expected<CompiledProgram>
+CompiledProgram::serialize(QCProgram program, const qdmi::Device& device,
+                           std::optional<QDMI_Program_Format> format) {
+  auto environment = snapshotTargetEnvironment(
+      device, format, /*includeCalibration=*/false, /*requireSerializer=*/true);
+  if (!environment) {
+    return environment.takeError();
+  }
+  return serialize(std::move(program), *environment);
+}
+
+Expected<CompiledProgram>
+compileProgram(CompilerInput program, const qdmi::Device& device,
+               std::optional<QDMI_Program_Format> format,
+               const CompilationOptions& options) {
+  auto environment = targetEnvironmentFromDevice(device, format);
+  if (!environment) {
+    return environment.takeError();
+  }
+  return CompiledProgram::compile(std::move(program), *environment, options);
+}
+
+static Expected<qdmi::Job>
+requireSubmission(Expected<std::optional<qdmi::Job>> submitted) {
+  if (!submitted) {
+    return submitted.takeError();
+  }
+  if (!*submitted) {
+    return createStringError(
+        "Device declined the compiled program before submission");
+  }
+  return std::move(**submitted);
+}
+
+Expected<std::optional<QDMI_Program_Format>>
+detectQIRFormat(const StringRef payload, const bool otherText) {
+  const bool binary =
+      llvm::identify_magic(payload) == llvm::file_magic::bitcode;
+  llvm::LLVMContext context;
+  llvm::SMDiagnostic diagnostic;
+  const auto module = llvm::getLazyIRModule(
+      llvm::MemoryBuffer::getMemBuffer(payload, "<qir>", false), diagnostic,
+      context);
+  if (!module) {
+    if (otherText && !binary) {
+      return std::nullopt;
+    }
+    std::string message;
+    llvm::raw_string_ostream stream(message);
+    diagnostic.print("qir", stream);
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             message);
+  }
+  std::optional<QDMI_Program_Format> format;
+  for (const auto& function : *module) {
+    if (!function.hasFnAttribute(::qir::ENTRY_POINT_ATTR)) {
+      continue;
+    }
+    if (format) {
+      return createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "QIR requires exactly one entry point");
+    }
+    const auto attribute = function.getFnAttribute(::qir::QIR_PROFILES_ATTR);
+    const auto profile = attribute.isStringAttribute()
+                             ? attribute.getValueAsString()
+                             : StringRef{};
+    if (profile == StringRef(::qir::BASE_PROFILE)) {
+      format = binary ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
+                      : QDMI_PROGRAM_FORMAT_QIRBASESTRING;
+    } else if (profile == StringRef(::qir::ADAPTIVE_PROFILE)) {
+      format = binary ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
+                      : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
+    } else {
+      return createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "QIR entry point requires a Base or Adaptive profile");
+    }
+  }
+  if (!format) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "QIR requires exactly one entry point");
+  }
+  return format;
+}
+
+Expected<qdmi::Job> submitProgram(const qdmi::Device& device,
+                                  const CompiledProgram& program,
+                                  const qdmi::JobParameters& parameters,
+                                  const TargetEnvironment* destination) {
+  return requireSubmission(
+      trySubmitPrograms(device, {&program}, parameters, destination));
+}
+
+Expected<qdmi::Job> submitProgram(const qdmi::Device& device,
+                                  CompilerInput program,
+                                  const qdmi::JobParameters& parameters,
+                                  std::optional<QDMI_Program_Format> format,
+                                  const CompilationOptions& options) {
+  auto compiled = compileProgram(std::move(program), device, format, options);
+  if (!compiled) {
+    return compiled.takeError();
+  }
+  if (compiled->resultLayout()) {
+    return createStringError(std::errc::invalid_argument,
+                             "Compile explicitly and retain the result layout "
+                             "before submitting this program");
+  }
+  return submitProgram(device, *compiled, parameters, &compiled->environment());
+}
+
+// A newly queried destination is owned by the caller. A retained destination
+// only needs validating, so submission can reuse it without copying it.
+static Expected<std::optional<TargetEnvironment>>
+checkProgramSubmission(const qdmi::Device& device,
+                       ArrayRef<const CompiledProgram*> programs,
+                       const TargetEnvironment* destination) {
+  if (programs.empty() || llvm::is_contained(programs, nullptr)) {
+    return llvm::createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "A program batch requires non-null programs");
+  }
+  const auto format = programs.front()->programFormat();
+  std::optional<TargetEnvironment> snapshot;
+  if (destination == nullptr) {
+    auto environment =
+        inspectTargetEnvironment(device, format, /*includeCalibration=*/false);
+    if (!environment) {
+      return environment.takeError();
+    }
+    snapshot = std::move(*environment);
+    destination = &*snapshot;
+  }
+  for (const auto* program : programs) {
+    if (program->programFormat() != format) {
+      return llvm::createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "A program batch must use the same payload format");
+    }
+    if (auto error =
+            validateTargetCompatibility(program->environment(), *destination)) {
+      return error;
+    }
+  }
+  return snapshot;
+}
+
+Expected<TargetEnvironment>
+prepareProgramSubmission(const qdmi::Device& device,
+                         ArrayRef<const CompiledProgram*> programs,
+                         const TargetEnvironment* destination) {
+  auto snapshot = checkProgramSubmission(device, programs, destination);
+  if (!snapshot) {
+    return snapshot.takeError();
+  }
+  if (*snapshot) {
+    return std::move(**snapshot);
+  }
+  return *destination;
+}
+
+llvm::Expected<std::optional<qdmi::Job>>
+trySubmitPrograms(const qdmi::Device& device,
+                  ArrayRef<const CompiledProgram*> programs,
+                  const qdmi::JobParameters& parameters,
+                  const TargetEnvironment* destination) {
+  auto prepared = checkProgramSubmission(device, programs, destination);
+  if (!prepared) {
+    return prepared.takeError();
+  }
+  const auto format = programs.front()->programFormat();
+  SmallVector<std::span<const std::byte>, 1> payloads;
+  payloads.reserve(programs.size());
+  for (const auto* program : programs) {
+    auto bytes = qdmi::detail::programBytes(program->payload(), format);
+    if (!bytes) {
+      return bytes.takeError();
+    }
+    payloads.push_back(*bytes);
+  }
+  return device.trySubmitJob(payloads, format, parameters);
 }
 
 } // namespace mlir

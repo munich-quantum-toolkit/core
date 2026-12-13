@@ -7,24 +7,36 @@
 # Licensed under the MIT License
 
 [build-system]
-requires = [
-  "nanobind~=3.0.1",
-  "scikit-build-core>=1.0.3",
-  "vcs-versioning>=2.3.0",
-]
 build-backend = "scikit_build_core.build"
+requires = [
+  "nanobind~=3.1.0",
+  "scikit-build-core>=1.2",
+]
+
 
 [project]
 name = "mqt-core"
+version = "4.3.0.dev0"
+import-names = [ "mqt.core" ]
+import-namespaces = [ "mqt" ]
 description = "The Backbone of the Munich Quantum Toolkit"
 readme = "README.md"
-authors = [
-    { name = "Lukas Burgholzer", email = "burgholzer@me.com" }
+keywords = [
+  "compilation",
+  "decision-diagrams",
+  "design-automation",
+  "HPCQC",
+  "MLIR",
+  "MQT",
+  "OpenQASM",
+  "QDMI",
+  "QIR",
+  "Qiskit",
+  "quantum-computing",
 ]
-keywords = ["MQT", "quantum-computing", "design-automation", "decision-diagrams"]
 license = "MIT"
-license-files = ["LICENSE"]
-
+license-files = [ "LICENSE" ]
+requires-python = ">=3.11.5"
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Information Technology",
@@ -47,26 +59,73 @@ classifiers = [
   "Topic :: Software Development :: Compilers",
   "Typing :: Typed",
 ]
-requires-python = ">=3.11"
-dynamic = ["version"]
 dependencies = [
-  "nanobind-backend>=1.0",
+  "nanobind-backend>=1",
+  "typing-extensions>=4.7; python_version<'3.15'",
+  "typing-extensions>=4.14; python_version>='3.15'",
 ]
+
+[[project.authors]]
+name = "Lukas Burgholzer"
+email = "burgholzer@me.com"
+
+[[project.authors]]
+name = "Daniel Haag"
+email = "daniel@mq.sc"
+
+[[project.authors]]
+name = "Simon Hofmann"
+email = "simon@mq.sc"
+
+[[project.authors]]
+name = "Yannick Stade"
+email = "yannick.stade@tum.de"
+
+[[project.authors]]
+name = "Damian Rovara"
+email = "damian.rovara@tum.de"
+
+[[project.authors]]
+name = "Matthias Reumann"
+email = "matthias.reumann@tum.de"
+
+[[project.authors]]
+name = "Patrick Hopf"
+email = "patrick.hopf@tum.de"
+
+[[project.authors]]
+name = "Marcel Walter"
+email = "marcel@mq.sc"
 
 [project.optional-dependencies]
+catalyst = [
+  # Catalyst and its pinned JAX wheels support these platforms on CPython 3.11-3.14.
+  """\
+  pennylane-catalyst>=0.15,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
+  platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
+  """,
+]
+cudaq = [
+  """\
+  cudaq>=0.17,<1; python_version<'3.15' and ((sys_platform=='linux' and (platform_machine=='x86_64' or \
+  platform_machine=='aarch64')) or (sys_platform=='darwin' and platform_machine=='arm64'))\
+  """,
+]
 pennylane = [
-  "pennylane>=0.45.1,<0.46",
+  "numpy>=2",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "numpy>=2.5.2; python_version>='3.15'",
+  "packaging>=23.2",
+  "pennylane>=0.45.1,<1",
 ]
 qiskit = [
-  "qiskit[qasm3-import]>=2.1.0",
+  "numpy>=2",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "numpy>=2.5.2; python_version>='3.15'",
+  "qiskit>=2.5,<3",
 ]
-
-[project.entry-points."pennylane.plugins"]
-"mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
-
-[project.scripts]
-mqt-core-bench = "mqt.core._bench:main"
-mqt-core-cli = "mqt.core.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/munich-quantum-toolkit/core"
@@ -76,62 +135,86 @@ Issues = "https://github.com/munich-quantum-toolkit/core/issues"
 Discussions = "https://github.com/munich-quantum-toolkit/core/discussions"
 PyPI = "https://pypi.org/project/mqt-core/"
 
+[project.scripts]
+mqt-core = "mqt.core.__main__:main"
+
+[project.entry-points."pennylane.plugins"]
+"mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+
+
+[dependency-groups]
+dev = [
+  { include-group = "build" },
+  { include-group = "test" },
+  "mqt-nox~=1.0.2",
+  "nox>=2026.10.20",
+]
+test = [
+  { include-group = "test-base" },
+  "qirrunner~=0.9.6",
+]
+docs = [
+  "furo>=2025.12.19",
+  "mlir-pygments>=1",
+  "myst-nb>=1.4",
+  "ninja>=1.13",
+  "openqasm-pygments>=0.2",
+  "pennylane>=0.45.1,<1",
+  "pygraphviz>=2",
+  "qiskit[visualization]>=2.5,<3",
+  "sphinx>=9",
+  "sphinx-autoapi>=3.6.1",
+  "sphinx-copybutton>=0.5.2",
+  "sphinx-design>=0.7",
+  "sphinx-llm>=1",
+  "sphinxcontrib-bibtex>=2.7",
+  "sphinxext-opengraph>=0.13",
+]
+build = [
+  "cmake>=4.4.1",
+  "nanobind~=3.1.0",
+  "scikit-build-core>=1.2",
+]
+catalyst = [ "mqt-core[catalyst]" ]
+cpp-lint = [
+  "cpp-linter==1.16.1",
+  "nanobind~=3.1.0",
+]
+test-base = [
+  { include-group = "test-runner" },
+  "networkx>=2.6.2",
+  "numpy>=2.1; python_version>='3.13'",
+  "numpy>=2.3.2; python_version>='3.14'",
+  "numpy>=2.5.2; python_version>='3.15'",
+  "packaging>=23.2",
+  "pennylane>=0.45.1,<1",
+  "pygraphviz>=2.0.2",
+  "pytest-console-scripts>=1.4.1",
+  "qiskit>=2.5,<3",
+]
+test-runner = [
+  "coverage>=7.10.6",
+  "pytest>=9.0.1",
+  "pytest-cov>=7.1",
+  "pytest-xdist>=3.8",
+]
+
 
 [tool.scikit-build]
 # Protect the configuration against future changes in scikit-build-core
 minimum-version = "build-system.requires"
-
-# Set the wheel install directory
-wheel.install-dir = "mqt/core"
-
-# Explicitly set the package directory
-wheel.packages = ["python/mqt"]
-
-# Build one split-mode Stable ABI wheel for GIL-enabled CPython 3.11+
-wheel.py-api = "cp311"
-
-# Set required Ninja version
-ninja.version = ">=1.10"
-
-# CMake 4.4 detects free-threaded Python and supplies Py_GIL_DISABLED on Windows
-cmake.version = ">=4.4.1"
-
 # Setuptools-style build caching in a local directory
 build-dir = "build/python/{build_type}"
 
+[tool.scikit-build.build]
+
 # All the targets to build
-build.targets = ["mqt-core-wheel"]
+targets = [ "mqt-core-wheel" ]
 
-install.components = [
-  "mqt-core_Runtime",
-  "mqt-core_Development",
-  "mqt-core_Python",
-  "qdmi_Development",
-]
+[tool.scikit-build.cmake]
 
-sdist.include = ["python/mqt/core/_version.py"]
-sdist.exclude = [
-    "**/.github",
-    "**/doc",
-    "**/docs",
-    "**/meta",
-    "**/paper",
-    "**/plots",
-    "**/test",
-    "**/tests",
-]
-
-[[tool.dynamic-metadata]]
-provider = "vcs_versioning"
-
-
-[tool.check-sdist]
-sdist-only = ["python/mqt/core/_version.py"]
-git-only = [
-    "docs/*",
-    "test/*",
-    "mlir/*",
-]
+# CMake 4.4 detects free-threaded Python and supplies Py_GIL_DISABLED on Windows
+version = ">=4.4.1"
 
 [tool.scikit-build.cmake.define]
 BUILD_MQT_CORE_BINDINGS = "ON"
@@ -139,129 +222,188 @@ BUILD_MQT_CORE_TESTS = "OFF"
 BUILD_MQT_CORE_SHARED_LIBS = "ON"
 CMAKE_UNITY_BUILD = "ON"
 
+[tool.scikit-build.ninja]
+
+# Set required Ninja version
+version = ">=1.10"
+
+[tool.scikit-build.sdist]
+
+include = [ "mlir/lib/**" ]
+exclude = [
+  "**/.github",
+  "**/doc",
+  "**/docs",
+  "**/meta",
+  "**/paper",
+  "**/plots",
+  "**/test",
+  "**/tests",
+  "/CMakeUserPresets.json",
+  "/vendor/cudaq/stubs",
+]
+
+[tool.scikit-build.wheel]
+
+# Set the wheel install directory
+install-dir = "mqt/core"
+
+# Explicitly set the package directory
+packages = [ "python/mqt" ]
+
+# Build one split-mode Stable ABI wheel for GIL-enabled CPython 3.11+
+py-api = "cp311"
+
+[tool.scikit-build.install]
+
+components = [
+  "mqt-core_Runtime",
+  "mqt-core_Python",
+  "qdmi_Development",
+]
+
 [[tool.scikit-build.overrides]]
 if.python-version = ">=3.15"
 if.abi-flags = "t"
 wheel.py-api = "cp315t"
 
-[tool.vcs-versioning]
-write_to = "python/mqt/core/_version.py"
+# Build with clang-cl like the released wheels whenever a Visual Studio
+# developer environment is active; CMake needs it to find the compiler.
+[[tool.scikit-build.overrides]]
+if.platform-system = "win32"
+if.env.VSINSTALLDIR = true
+cmake.args = [ "--preset=windows-clang" ]
 
 
-[tool.check-wheel-contents]
-ignore = [
-  "W002", # Wheel contains duplicate files (.so symlinks)
-  "W004", # Module is not located at importable path (/lib/mqt-core-*.so)
+[tool.uv]
+required-version = ">=0.13.4"
+cache-keys = [
+  { file = "pyproject.toml" },
+  { git = { commit = true } },
+  { file = "CMakeLists.txt" },
+  { file = "cmake/**/*" },
+  { file = "bindings/**/*" },
+  { file = "include/**/*" },
+  { file = "src/**/*" },
+  { file = "mlir/CMakeLists.txt" },
+  { file = "mlir/include/**/*" },
+  { file = "mlir/lib/**/*" },
+  { file = "mlir/bench/**/*" },
+  { file = "mlir/tools/**/*" },
+  { file = "vendor/**/*" },
+  { file = "json/**/*" },
+  { env = "SKBUILD_CMAKE_ARGS" },
+  { env = "SKBUILD_CMAKE_BUILD_TYPE" },
+  { env = "CI" },
+  { env = "DEPLOY" },
 ]
 
-
-[tool.pytest]
-minversion = "9.0"
-strict = true
-addopts = [
-  "-ra",
-  "--numprocesses=auto", # Automatically use all available CPU cores for parallel testing
-]
-filterwarnings = [
-  "error",
-  'ignore:\s.*Pyarrow.*:DeprecationWarning:',
-  'ignore:.*datetime\.datetime\.utcfromtimestamp.*:DeprecationWarning:',
-  # Autograd 1.8 uses control flow that Python 3.14 reports while compiling the module.
-  "ignore:'return' in a 'finally' block:SyntaxWarning",
-  # Qiskit 1.2 deprecations
-  'ignore:.*no need for these schema-conformant objects.*:DeprecationWarning:',
-  # Qiskit 1.3 deprecations
-  'ignore:.*``qiskit.dagcircuit.dagcircuit.DAGCircuit.*`` is deprecated as of qiskit 1.3.0.*:DeprecationWarning:',
-  'ignore:.*``qiskit.circuit.library.standard_gates.x.*`` is pending deprecation as of qiskit 1.3.*:PendingDeprecationWarning:',
-  'ignore:.*``qiskit.circuit.instruction.Instruction.condition`` is deprecated as of qiskit 1.3.0.*:DeprecationWarning:',
-]
-log_level = "INFO"
-testpaths = ["test/python"]
+[tool.uv.sources]
+mqt-core = { workspace = true }
 
 
-[tool.coverage]
-run.source = ["mqt.core"]
-run.core = "sysmon"
-run.parallel = true
-run.disable_warnings = [
-  "no-sysmon",
+[tool.cibuildwheel]
+build = "cp3*"
+skip = [ "*-musllinux_*", "cp314t-*" ]
+archs = "auto64"
+build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
+config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
+environment = { DEPLOY = "ON" }
+before-build = 'uv pip install --project "{package}" --group build'
+test-command = "pytest test/python --maxprocesses=4"
+test-groups = [ "test" ]
+test-sources = [
+  "bindings/mlir/Target/Qiskit/SupportedVersions.inc",
+  "json",
+  "mlir/unittests/Compiler/compile",
+  "pyproject.toml",
+  "test/circuits",
+  "test/python",
 ]
-report.exclude_also = [
-  '\.\.\.',
-  'if TYPE_CHECKING:',
-  'raise AssertionError',
-  'raise NotImplementedError',
-  'def __dir__()',  # Ignore __dir__ method that exists mainly for better IDE support
-  '@overload'  # Overloads are only for static typing
+
+[tool.cibuildwheel.windows]
+# Preserve bundled DLL names and locations for CMake imports and standalone tools.
+repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg mqt --ignore-existing"
+
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_*"
+config-settings = { "cmake.define.MQT_CORE_USE_SDK_MOLD" = "ON" }
+environment = { CC = "clang", CXX = "clang++", PATH = "/opt/clang/bin:$PATH:/root/.local/bin" }
+before-all = [
+  "manylinux-install-clang -v 23.1.7.0 -c 6b24acdb2ce67fc4fc6aa18d1533c6c6398572bb5f3df6aaee9e894252396cd2",
+  "uv tool install ninja",
+  "uv tool install 'sccache>=0.10.0'",
 ]
+before-test = "uvx sccache --show-stats"
+# QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
+# containers used to build and test MQT Core's broadly compatible wheels.
+test-groups = [ "test-base" ]
+inherit.config-settings = "append"
+inherit.environment = "append"
+
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_*"
+environment = { MACOSX_DEPLOYMENT_TARGET = "13.3" }
+inherit.environment = "append"
+
+[[tool.cibuildwheel.overrides]]
+select = [ "cp*-win_arm64", "cp3??t-*" ]
+test-command = 'python -c "import mqt.core.dd, mqt.core.mlir, mqt.core.qdmi"'
+test-groups = []
+test-sources = []
+
+[[tool.cibuildwheel.overrides]]
+# Native executables are shared by all interpreters using the same ABI3 wheel.
+select = [ "cp311-*", "cp3??t-*" ]
+test-command = "python scripts/check_wheel_runtime.py"
+test-sources = [ "docs/cpp_api.md", "scripts/check_wheel_runtime.py" ]
+inherit.test-command = "prepend"
+inherit.test-sources = "append"
 
 
 [tool.ruff]
 line-length = 120
-namespace-packages = ["mqt"]
+namespace-packages = [ "python/mqt" ]
+src = [ "python" ]
 preview = true
 fix = true
 unsafe-fixes = true
 show-fixes = true
-src = ["python"]
-
-[tool.ruff.per-file-target-version]
-"scripts/qiskit_c_api_adopt.py" = "py314"
 
 [tool.ruff.format]
 preview = true
 docstring-code-format = true
 
-[tool.ruff.lint]
-select = ["ALL"]
-ignore = [
-    "C90",     # <...> too complex
-    "COM812",  # Conflicts with formatter
-    "PLR09",   # Too many <...>
-    "PLR2004", # Magic value used in comparison
-    "S101",    # Use of assert detected
-    "S404",    # `subprocess` module is possibly insecure
-    "TID252"   # Prefer absolute imports over relative imports from parent modules
-]
-future-annotations = true
+[tool.ruff.lint.per-file-ignores]
+# Import SDKs where tests use them to keep pytest collection cheap.
+"test/python/**" = [ "INP001", "PLC0415", "T20", "TID252" ]
+"docs/**" = [ "INP001", "T20" ]
+"noxfile.py" = [ "PLC0415", "T20", "TID251" ]
+"*.pyi" = [ "D301", "D418", "E501", "PYI011", "PYI021" ]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.ruff.lint.isort]
-known-first-party = ["mqt.core"]
-
-[tool.ruff.lint.per-file-ignores]
-"test/python/**" = ["T20", "INP001"]
-"test/slurm/**" = ["DOC201", "DOC501", "INP001"]
-"docs/**" = ["T20", "INP001"]
-"noxfile.py" = ["T20", "TID251", "PLC0415"]
-"mlir/unittests/**/*.py" = ["INP001", "T201"]
-"*.pyi" = ["D301", "D418", "E501", "PYI021", "PYI011"]
-"*.ipynb" = [
-    "D",    # pydocstyle
-    "E402", # Allow imports to appear anywhere in Jupyter notebooks
-    "I002", # Allow missing `from __future__ import annotations` import
-]
-"python/mqt/core/__main__.py" = ["T201"]
+known-first-party = [ "mqt.core" ]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
-
-[tool.typos]
-default.extend-ignore-re = [
-  "(?Rm)^.*(#|//)\\s*spellchecker:disable-line$",  # ignore line
-  "(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on", # ignore block
-  "FoMaC"
+[tool.ruff.lint]
+select = [ "ALL" ]
+ignore = [
+  "C90",     # <...> too complex
+  "COM812",  # Conflicts with formatter
+  "PLR09",   # Too many <...>
+  "PLR2004", # Magic value used in comparison
+  "S101",    # Use of assert detected
+  "S404",    # `subprocess` module is possibly insecure
 ]
+future-annotations = true
 
-[tool.typos.default.extend-words]
-wille = "wille"
-anc = "anc"
-braket = "braket"
-mch = "mch"
-ket = "ket"
-optin = "optin"
-nd = "nd"
-olt = "olt"
+[tool.ruff.per-file-target-version]
+"scripts/qiskit_c_api_adopt.py" = "py314"
 
 
 [tool.repo-review.ignore]
@@ -270,117 +412,109 @@ PC160 = "We use a mirror of crate-ci/typos"
 PC170 = "We do not use rST files anymore"
 
 
-[tool.cibuildwheel]
-build = "cp3*"
-skip = ["*-musllinux_*", "cp314t-*"]
-archs = "auto64"
-test-groups = ["test"]
-test-sources = [
-  "test/python",
-  "test/circuits",
-  "json",
-  "scripts/qiskit_c_api_adopt.py",
-  "vendor/qiskit-c-api/2.5.0",
-]
-test-command = "pytest test/python"
-build-frontend = "uv"
-
-[[tool.cibuildwheel.overrides]]
-select = ["cp*-win_arm64", "cp315*"]
-before-test = ""
-test-groups = []
-test-sources = []
-test-command = "python -c \"import mqt.core.dd, mqt.core.mlir, mqt.core.qdmi\""
-
-[tool.cibuildwheel.linux]
-before-all = """
-uv tool install sccache>=0.10.0
-curl -LsSf https://github.com/munich-quantum-software/setup-mlir/releases/download/v1.4.2/setup-mlir.sh | bash -s -- -v 23.1.0 -p /opt/llvm-23.1.0
-"""
-before-test = "uvx sccache --show-stats"
-environment = { DEPLOY = "ON", PATH="$PATH:/root/.local/bin", MLIR_DIR="/opt/llvm-23.1.0/lib/cmake/mlir" }
-# QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
-# containers used to build and test MQT Core's broadly compatible wheels.
-test-groups = ["test-base"]
-
-[tool.cibuildwheel.macos]
-environment = { MACOSX_DEPLOYMENT_TARGET = "13.3" }
-
-[tool.cibuildwheel.windows]
-repair-wheel-command = "delvewheel repair -w {dest_dir} {wheel} --namespace-pkg mqt --ignore-existing"
-# cibuildwheel 4.2 passes expanded dependency groups through cmd.exe, which interprets version
-# operators as redirections. Let uv resolve the group itself.
-test-groups = []
-before-test = "uv pip install --group test"
-
-[tool.uv]
-required-version = ">=0.5.20"
-cache-keys = [
-  { file = "pyproject.toml" },
-  { git = { commit = true, tags = true } },
-  { file = "bindings/**/*.cpp"},
+[tool.check-sdist]
+git-only = [
+  "docs/*",
+  "test/*",
+  "mlir/*",
 ]
 
-[tool.uv.sources]
-mqt-core = { workspace = true }
+
+[tool.check-wheel-contents]
+ignore = [
+  "W004", # Module is not located at importable path (/lib/mqt-core-*.so)
+]
 
 
-[tool.ty.terminal]
-# Error if ty emits any warning-level diagnostics.
-error-on-warning = true
+[tool.pyproject-fmt]
+generate_python_version_classifiers = false
+table_format = "long"
+sub_table_spacing = "\n"
+separate_root_table = "\n\n"
+
+
+[tool.typos]
+
+[tool.typos.default]
+extend-ignore-re = [
+  "(?Rm)^.*(#|//)\\s*spellchecker:disable-line$",                      # ignore line
+  "(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on", # ignore block
+  "FoMaC",
+]
+
+[tool.typos.default.extend-identifiers]
+MemCpyOptPass = "MemCpyOptPass"
+
+[tool.typos.default.extend-words]
+countr = "countr"  # C++20 std::countr_zero
+wille = "wille"
+braket = "braket"
+mch = "mch"
+ket = "ket"
+optin = "optin"
+nd = "nd"
+olt = "olt"
+
 
 [tool.ty.src]
 exclude = [
-    "docs/**",
-    "mlir/**",
+  "docs/**",
 ]
 
+[tool.ty.environment]
+# MQT Core's stubs describe the CUDA-Q endpoint on platforms without CUDA-Q wheels.
+extra-paths = [ "vendor/cudaq/stubs" ]
 
-[dependency-groups]
-build = [
-  "cmake>=4.4.1",
-  "nanobind~=3.0.1",
-  "scikit-build-core>=1.0.3",
-  "vcs-versioning>=2.3.0",
+[tool.ty.rules]
+all = "error"
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+strict-generic-narrowing = true
+
+
+[tool.pytest]
+addopts = [
+  "-ra",
+  "--numprocesses=auto",                             # Automatically use all available CPU cores for parallel testing
+  "--dist=worksteal",                                # Let idle workers take queued tests so slow neighboring tests do not form a serial tail
+  "-m",
+  "not (linkcheck or qiskit_c_api or catalyst_abi)",
 ]
-cpp-lint = [
-  "cpp-linter==1.13.0",
-  "nanobind~=3.0.1",
+filterwarnings = [
+  "error",
+  "default:.* is newer than the .*tested:UserWarning",
+  # Autograd 1.8 uses control flow that Python 3.14 reports while compiling the module.
+  "ignore:'return' in a 'finally' block:SyntaxWarning",
 ]
-docs = [
-  "furo>=2025.09.25",
-  "myst-nb>=1.3.0",
-  "sphinx-autoapi>=3.6.1",
-  "sphinx-copybutton>=0.5.2",
-  "sphinx-design>=0.6.1",
-  "sphinx-llm>=0.4.1",
-  "sphinxcontrib-bibtex>=2.6.5",
-  "sphinxext-opengraph>=0.13.0",
-  "qiskit[visualization]>=2.1.0",
-  "openqasm-pygments>=0.2.0",
-  "pennylane>=0.45.1,<0.46",
-  "qirrunner~=0.9.6",
-  "graphviz>=0.21.0",
-  "sphinx>=9.0",
-  "mlir-pygments>=1.0.0",
+log_level = "INFO"
+markers = [
+  "linkcheck: documentation link-checker tests (requires a source checkout)",
+  "qiskit_c_api: Qiskit C API adoption-script tests (requires a source checkout)",
+  "catalyst_abi: Catalyst ABI maintenance-script tests (requires a source checkout)",
 ]
-test-base = [
-  "pytest>=9.0.1",
-  "pytest-console-scripts>=1.4.1",
-  "pytest-cov>=7.1.0",
-  "pytest-sugar>=1.1.1",
-  "pytest-xdist>=3.8.0",
-  "pennylane>=0.45.1,<0.46",
-  "qiskit[qasm3-import]>=2.1.0",
-  "numpy>=2.1; python_version >= '3.13'",
-  "numpy>=2.3.2; python_version >= '3.14'",
+minversion = "9.0"
+strict = true
+testpaths = [ "test/python" ]
+
+
+[tool.coverage.run]
+source = [ "mqt.core" ]
+parallel = true
+disable_warnings = [
+  "no-sysmon",
 ]
-test = [
-  {include-group = "test-base"},
-  "qirrunner~=0.9.6",
+core = "sysmon"
+
+[tool.coverage.report]
+precision = 1
+exclude_also = [
+  "@overload",                 # Overloads are only for static typing
+  '\.\.\.',
+  "def __dir__()",             # Ignore __dir__ method that exists mainly for better IDE support
+  "if TYPE_CHECKING:",
+  "raise AssertionError",
+  "raise NotImplementedError",
 ]
-dev = [
-  {include-group = "build"},
-  {include-group = "test"},
-  "nox>=2025.11.12"
-]
+skip_empty = true
+show_missing = true

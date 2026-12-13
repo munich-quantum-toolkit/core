@@ -8,16 +8,21 @@
  * Licensed under the MIT License
  */
 
-#include "OpenQASMTestUtils.h"
-#include "mlir/Dialect/QC/Translation/StandardGate.h"
-#include "mlir/Target/OpenQASM/Frontend.h"
-#include "mlir/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Dialect/QC/Translation/StandardGate.h"
+#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/GateCatalog.h"
 
-#include <gtest/gtest.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/StringRef.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/SourceMgr.h>
+#include "OpenQASMTestUtils.h"
+
+#include "gtest/gtest.h"
+
+#include "mlir/IR/BuiltinTypes.h"
+
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 
 #include <array>
 #include <cmath>
@@ -30,32 +35,757 @@
 #include <vector>
 
 using namespace mlir;
-using namespace mlir::oq3::test;
+using namespace mlir::openqasm::test;
 
 namespace {
 
-TEST(OpenQASMFrontendTest, ContinuePreservesDefiniteInitialization) {
+TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
+  for (const auto* source : {
+           "def f(int x) -> int {}",
+           "def f() -> int { return; }",
+           "def f() { return 1; }",
+           "def f(int x) -> int { return x; } int y = f();",
+           "def f(int x) -> int { return x; } int y = f(1, 2);",
+           "def f(int x) -> int { return x; } int x; int y = f(x);",
+           "def f() {} int y = f();",
+           "def f() -> int { return f(); }",
+           R"(def f() -> int { return 1; }
+              def g() -> int { int f = 2; return f(); })",
+           "def f() -> int { return g(); } def g() -> int { return 1; }",
+           "int x = 1; def f() -> int { return x; }",
+           "duration t = 1ns; def f() { duration local = t; }",
+           "bit[2] x = 0; def f() -> bit[2] { return x; }",
+           "array[int, 1] x = {1}; def f() -> int { return x[0]; }",
+           "def f(int x, int x) {}",
+           "def f() {} def f() {}",
+           "def f() { def g() {} }",
+           "def f() { array[int, 1] x; }",
+           "def f() { qubit q; }",
+           "def f() { delay[1ns] $0; }",
+           "def f(qubit q) {}",
+           "def f(angle x) {}",
+           "def f() -> angle { return pi; }",
+           "def f(float[32] x) {}",
+           "def f(bit[0] x) {}",
+           "def f(bit[2] x) {} bit[3] x = 0; f(x);",
+           "def f(bit[1] x) {} f(2);",
+           "def f() -> bit[1] { return 2; }",
+           "def f() -> int { return 1; } if (f()) {}",
+           "def f() -> float { return 1.0; } if (f()) {}",
+           "def f() -> bit[2] { return \"01\"; } if (f()) {}",
+           "def f(bool x) -> int { if (x) { return 1; } return 0; }",
+           "def f() -> int { for int i in [0:1] { return i; } return 0; }",
+           "def f() { return; int x = 1; }",
+           "def f() { for int i in [0:1] { break; return; } }",
+           "def f() { for int i in [0:1] { break; gphase(pi); } }",
+           "return;",
+       }) {
+    SCOPED_TRACE(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.1; ") + source);
+    EXPECT_FALSE(analyzed);
+    EXPECT_FALSE(analyzed.diagnostics.empty());
+  }
+}
+
+TEST(OpenQASMFrontendTest, ResolvesBorrowedArraySubroutines) {
+  using namespace openqasm::frontend;
+  auto analyzed = analyzeOpenQASM(R"(OPENQASM 3.1;
+    def read(readonly array[int[8], #dim = 1] a) -> int[8] {
+      return a[sizeof(a) - 1];
+    }
+    def update(mutable array[int[8], #dim = 2] a) -> int[8] {
+      a[0, 0] = read(a[1, :]);
+      return a[0, 0];
+    }
+    array[int[8], 2, 3] a = {{1, 2, 3}, {4, 5, 6}};
+    int[8] result = update(a);
+  )");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  ASSERT_EQ(analyzed.program->subroutines.size(), 2);
+  const auto& read = analyzed.program->subroutines[0];
+  ASSERT_TRUE(read.parameters[0].type.array);
+  EXPECT_TRUE(read.parameters[0].type.array->readonly);
+  EXPECT_EQ(read.parameters[0].type.array->shape, std::vector<int64_t>({-1}));
+  const auto& update = analyzed.program->subroutines[1];
+  EXPECT_FALSE(update.parameters[0].type.array->readonly);
+  EXPECT_EQ(update.parameters[0].type.array->shape,
+            std::vector<int64_t>({-1, -1}));
+  ASSERT_EQ(analyzed.program->calls.size(), 2);
+  const auto& selected =
+      std::get<ArrayCopySource>(analyzed.program->calls[0].arguments[0]);
+  EXPECT_EQ(selected.array, update.parameters[0].symbol);
+  EXPECT_TRUE(selected.indices[0].isScalar());
+  EXPECT_TRUE(selected.indices[1].runtime);
+  ASSERT_EQ(analyzed.program->arraySizeQueries.size(), 1);
+  EXPECT_EQ(analyzed.program->arraySizeQueries[0].extent, -1);
+  EXPECT_EQ(analyzed.program->arraySizeQueries[0].array,
+            read.parameters[0].symbol);
+}
+
+TEST(OpenQASMFrontendTest, ValidatesArrayReferenceArguments) {
+  using namespace openqasm::frontend;
+  for (const auto* source : {
+           R"(def f(readonly array[int, 2] a, readonly array[int, 2] b) {}
+              array[int, 2] a = {1, 2}; f(a, a);)",
+           R"(def f(mutable array[int, 2] a, mutable array[int, 2] b) {}
+              array[int, 4] a = {1, 2, 3, 4}; f(a[0:2:3], a[1:2:3]);)",
+           R"(def f(mutable array[int, 1] a, readonly array[int, 1] b) {}
+              array[int, 2] a = {1, 2}; f(a[0:0], a[1:1]);)",
+           R"(def f(readonly array[int, 1] a) {}
+              array[int, 2] a; a[1] = 1; f(a[1:1]);)",
+           R"(def f(mutable array[int, 1] a) { a[0] = 2; }
+              array[int, 2] a; a[1] = 1; f(a[1:1]); int x = a[1];)",
+           R"(def f(readonly array[bool, #dim = 1] a) -> bool { return a[0]; }
+              def g(mutable array[bool, 1] a) { a[0] = f(a); }
+              array[bool, 1] a = {true}; g(a);)",
+           R"(def f(mutable array[angle[32], #dim = 1] a) { a[0] = pi; }
+              array[angle[32], 1] a = {0.0}; f(a);)",
+           R"(def f(mutable array[int, 0] a, mutable array[int, 0] b) {}
+              array[int, 0] a = {}; f(a, a);)",
+       }) {
+    SCOPED_TRACE(source);
+    auto analyzed = analyzeOpenQASM(std::string("OPENQASM 3.1; ") + source);
+    EXPECT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  }
+
+  for (const auto* source : {
+           "def f(array[int, 1] a) {}",
+           "def f(readonly array[int, #dim = 0] a) {}",
+           "def f(readonly array[int, #dim = 8] a) {}",
+           "input int n; def f(readonly array[int, #dim = n] a) {}",
+           "def f() -> readonly array[int, 1] {}",
+           "def f(readonly array[int, 1] a) -> int { return a; }",
+           "def f(readonly array[int, 1] a) { a[0] = 1; }",
+           "def f(readonly array[int, 1] a) { a[:] = a[:]; }",
+           R"(def f(mutable array[int, #dim = 1] a) {}
+              def g(readonly array[int, 1] a) { f(a); })",
+           R"(def f(readonly array[int, 1] a) {}
+              array[uint, 1] a = {1}; f(a);)",
+           R"(def f(readonly array[int[8], 1] a) {}
+              array[int[16], 1] a = {1}; f(a);)",
+           R"(def f(readonly array[int, 1] a) {}
+              array[int, 1, 1] a = {{1}}; f(a);)",
+           R"(def f(readonly array[int, 1] a) {}
+              array[int, 2] a = {1, 2}; f(a);)",
+           R"(def f(readonly array[int, 1] a) {}
+              def g(readonly array[int, #dim = 1] a) { f(a); })",
+           "def f(readonly array[int, 1] a) {} f(1);",
+           R"(def f(readonly array[int, 1] a) {}
+              array[int, 1] a; f(a);)",
+           R"(def f(mutable array[int, 1] a) { a[0] = 1; }
+              array[int, 1] a; f(a);)",
+           R"(def f(readonly array[int, 1] a) {}
+              array[int, 2] a; a[1] = 1; f(a[0:0]);)",
+           R"(def f(mutable array[int, #dim = 1] a) {}
+              array[int, 2] a; a[1] = 1; int i = 1; f(a[i:i]);)",
+           R"(def f(mutable array[int, 1] a) { a[0] = 2; }
+              array[int, 2] a; a[1] = 1; f(a[1:1]); int x = a[0];)",
+           R"(def f(mutable array[int, 2] a, mutable array[int, 2] b) {}
+              array[int, 2] a = {1, 2}; f(a, a);)",
+           R"(def f(readonly array[int, 2] a, mutable array[int, 2] b) {}
+              array[int, 2] a = {1, 2}; f(a, a);)",
+           R"(def f(mutable array[int, #dim = 1] a,
+                    mutable array[int, #dim = 1] b) {}
+              def g(mutable array[int, #dim = 1] a, int i) {
+                f(a[:i], a[i:]);
+              })",
+           R"(def f(mutable array[int, #dim = 1] a,
+                    mutable array[int, #dim = 1] b) {}
+              def g(mutable array[int, #dim = 2] a) {
+                f(a[-1, :], a[0, :]);
+              })",
+       }) {
+    SCOPED_TRACE(source);
+    auto analyzed = analyzeOpenQASM(std::string("OPENQASM 3.1; ") + source);
+    EXPECT_FALSE(analyzed);
+    EXPECT_FALSE(analyzed.diagnostics.empty());
+  }
+}
+
+TEST(OpenQASMFrontendTest, OpaqueGateDeclarations) {
+  auto result = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 2.0; opaque hop(theta) a,b; qreg q[2]; hop(0.125) q[1],q[0];");
+  ASSERT_TRUE(result);
+  ASSERT_EQ(result.program->gates.size(), 1);
+  const auto& gate = result.program->gates.front();
+  EXPECT_TRUE(gate.opaque);
+  EXPECT_TRUE(gate.body.empty());
+  EXPECT_EQ(gate.parameterCount, 1);
+  EXPECT_EQ(gate.qubitCount, 2);
+  for (const auto* name : {"sx", "cx"}) {
+    auto custom = openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 2.0; opaque ") + name + "(theta) q; qreg q[1]; " +
+        name + "(0.125) q[0];");
+    ASSERT_TRUE(custom);
+    ASSERT_EQ(custom.program->gates.size(), 1);
+    EXPECT_TRUE(custom.program->gates.front().opaque);
+    EXPECT_EQ(custom.program->gates.front().parameterCount, 1);
+  }
+  for (const auto* source : {
+           "OPENQASM 3.1; opaque hop a;",
+           "OPENQASM 2.0; include \"qelib1.inc\"; opaque cx a,b;",
+           "OPENQASM 2.0; opaque hop(a,a) q;",
+           "OPENQASM 2.0; opaque hop(a) a;",
+           "OPENQASM 2.0; opaque hop(a) q; qreg q[1]; hop q[0];",
+           "OPENQASM 2.0; opaque hop a,b; qreg q[1]; hop q[0];",
+       }) {
+    SCOPED_TRACE(source);
+    EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(source));
+  }
+}
+
+TEST(OpenQASMFrontendTest, ResolvesRegisterSlicesInSelectionOrder) {
+  using namespace openqasm::frontend;
+  const auto cases =
+      std::to_array<std::pair<StringRef, std::vector<uint64_t>>>({
+          {"0:2", {0, 1, 2}},
+          {"1::5", {1, 2, 3, 4, 5}},
+          {"::2", {0, 1, 2}},
+          {"1:2:5", {1, 3, 5}},
+          {"5:-2:0", {5, 3, 1}},
+          {"-3:-1", {3, 4, 5}},
+          {":", {0, 1, 2, 3, 4, 5}},
+          {":-2:", {5, 3, 1}},
+          {"2:2", {2}},
+          {"0:9223372036854775807:5", {0}},
+          {"5:(-9223372036854775807 - 1):0", {5}},
+          {"0:uint(-1):5", {0}},
+      });
+  for (const auto& [slice, expected] : cases) {
+    SCOPED_TRACE(slice.str());
+    auto analyzed =
+        analyzeOpenQASM("OPENQASM 3.1; qubit[6] q; x q[" + slice.str() +
+                        "]; "
+                        "reset q[" +
+                        slice.str() + "]; barrier q[" + slice.str() +
+                        "]; "
+                        "bit[6] c = 0; measure q[" +
+                        slice.str() + "] -> c[" + slice.str() + "];");
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+    std::vector<uint64_t> actual;
+    for (const auto& statement : analyzed.program->statements) {
+      if (const auto* gate = std::get_if<GateApplication>(&statement.data)) {
+        actual.push_back(gate->qubits.front().index);
+      }
+      if (const auto* measure =
+              std::get_if<MeasurementStatement>(&statement.data)) {
+        ASSERT_EQ(measure->qubits.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i) {
+          EXPECT_EQ(measure->qubits[i].index, expected[i]);
+          EXPECT_EQ(measure->targets[i].index, expected[i]);
+        }
+      }
+    }
+    EXPECT_EQ(actual, expected);
+  }
+}
+
+TEST(OpenQASMFrontendTest, RejectsInvalidRegisterSlices) {
+  const auto cases = std::to_array<std::pair<StringRef, StringRef>>({
+      {"if (c[0:1]) { x q[0]; }", "condition must have bool type"},
+      {"x q[0:0:2];", "step must not be zero"},
+      {"x q[2:0];", "must not be empty"},
+      {"x q[0:-1:2];", "must not be empty"},
+      {"x q[-4:1];", "out of bounds"},
+      {"x q[0:3];", "out of bounds"},
+      {"x q[0:1.5];", "integer expression"},
+      {"x q[0:true:2];", "integer expression"},
+      {"cx q[0:1], q[0:1];", "distinct qubits"},
+      {"cx q[0:1], r[0:2];", "same width"},
+      {"cx q[0:0], r[0:2];", "same width"},
+      {"cx q[0:2], r[0:0];", "same width"},
+      {"measure q[0:1] -> c;", "same width"},
+      {"qubit scalar; x scalar[:];", "scalar qubit"},
+      {"bit scalar = 0; measure q[0:0] -> scalar[:];", "scalar bit"},
+      {"c[0:1] = c[0:2];", "widths must match"},
+      {"c[0:0:2] = 0;", "step must not be zero"},
+      {"bit scalar = 0; scalar[:] = 0;", "scalar bit"},
+      {"float last = 2; x q[0:last];", "integer expression"},
+      {"for int i in [0:2] { x q[0:i]; }", "length must be statically known"},
+      {
+          "bit selector = measure q[0]; int i = int(selector); x q[i:i];",
+          "index is in bounds",
+      },
+      {"int step = int(c[0]); x q[0:step:2];", "step must be statically known"},
+      {"for int i in [0:2] { x q[i:i+1]; }", "index is in bounds"},
+      {"for int i in [0:1] { cx q[i:i+1], q[i:i+1]; }", "distinct qubits"},
+      {"c[2:-1:0] ^= \"001\";", "indexed compound assignments"},
+      {"int step = 0; x q[0:step:2];", "step must not be zero"},
+      {"c[:] = c[:, 0];", "only arrays support multiple indices"},
+      {"int first = 2; x q[first:0];", "must not be empty"},
+      {"int last = 2; bit[2] out = measure q[0:last];", "same width"},
+      {"int last = 1; c[0:last] = \"111\";", "width must match"},
+      {"int last = 1; c[0:last] = 4;", "must be nonnegative and fit"},
+      {"int last = 1; uint[3] v = uint[3](c[0:last]);", "width must match"},
+      {"gate local a { x a[:]; }", "cannot be indexed"},
+      {"ctrl(2) @ x q[0:1], r[0];", "qubit operands"},
+  });
+  for (const auto& [statement, diagnostic] : cases) {
+    SCOPED_TRACE(statement.str());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        "OPENQASM 3.1; qubit[3] q; qubit[3] r; bit[3] c = 0; " +
+        statement.str());
+    ASSERT_FALSE(analyzed);
+    ASSERT_FALSE(analyzed.diagnostics.empty());
+    EXPECT_NE(analyzed.diagnostics.front().message.find(diagnostic.str()),
+              std::string::npos)
+        << analyzed.diagnostics.front().message;
+  }
+}
+
+TEST(OpenQASMFrontendTest, KnownMeasurementSlicesInitializeSelectedBits) {
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; qubit[3] q; int last = 2; bit[3] c; "
+      "c[0:last] = measure q[0:last]; bit[3] copy = c;",
+      openqasm::frontend::GatePolicy::Strict);
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, ClassicalArrays) {
+  for (const auto* source : {
+           "array[int, 1] a; a[0] = 1; array[int[64], 1] b = a; b = b;",
+           "array[angle, 1] a = {pi}; array[angle[52], 1] b = a;",
+           "array[int, 2, 1] a; a[1, 0] = 2; array[int, 1] row = a[-1]; "
+           "array[int, 2, 1] b; bool c = true; "
+           "if (c) { b[1] = row; } else { b[1] = a[1]; } int x = b[1, 0];",
+           "array[int, 1] a = {1}; array[int, 1] b; "
+           "for int i in [0:1] { b = a; } int x = b[0];",
+           "array[int, 2, 3] a; a[1, 2] = 4; int result = a[-1, -1];",
+           "input float selector; int i = int(selector); "
+           "array[int, 2] a = {1, 2}; "
+           "if (selector > 0) { a[0] = 3; } else { a[1] = 4; } "
+           "int result = a[i];",
+           "input float selector; int i = int(selector); "
+           "array[int, 2] a; a[0] = 1; "
+           "if (selector > 0) { a[0] = 2; a[1] = 3; } "
+           "else { a[1] = 4; } int result = a[i];",
+           "array[int, 1] a; for int i in [0:1] { a[0] = 1; } "
+           "int result = a[0];",
+           "array[int, 400, 400, 0] a;",
+           "array[int, 2] a = {1, 2}; array[int, 2] b = a[::]; "
+           "b[::1] = a[0::1];",
+           "array[int, 2, 3] a; a[0, 1] = 1; a[1, 1] = 2; "
+           "array[int, 2] b = a[:-1:, 1]; a[0, 2:-2:0] = b; int x = a[0, 0];",
+           "array[int, 2] a = {1, 2}; "
+           "array[int, 1] b = a[0:9223372036854775807:1]; "
+           "b = a[1:-9223372036854775807-1:0];",
+           "array[int, 2, 3] a; a[1, 2] = 7; int result; "
+           "for int x in a[1, 2:2] { result = x; } int copy = result;",
+           "array[int, 1, 1, 1, 1, 1, 1, 1,] a = {{{{{{{7,},},},},},},}; "
+           "int result = a[0, 0, 0, 0, 0, 0, -1,];",
+       }) {
+    SCOPED_TRACE(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.0; ") + source);
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  }
+  const auto sizes = std::to_array<std::pair<llvm::StringLiteral, int64_t>>({
+      {"sizeof(a, sizeof(a) - 1)", 3},
+      {"sizeof(a[i])", 3},
+      {"sizeof(a[:i], 1)", 3},
+      {"sizeof(a[:, i])", 2},
+      {"sizeof(a[:, 0:2:2], 1)", 2},
+  });
+  for (const auto& [query, expected] : sizes) {
+    SCOPED_TRACE(query.str());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        "OPENQASM 3.0; array[int, 2, 3] a; int i = 0; const uint n = " +
+        query.str() + "; array[bool, n] result;");
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+    ASSERT_EQ(analyzed.program->arrays.size(), 2);
+    EXPECT_EQ(analyzed.program->arrays.back().shape,
+              (std::vector<int64_t>{expected}));
+  }
+}
+
+TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
+  const auto cases =
+      std::to_array<std::pair<llvm::StringLiteral, llvm::StringLiteral>>({
+          {"array[int, -1] a;", "non-negative"},
+          {"array[int, 1, 1] a = {{1}}; for int x in a {}", "one-dimensional"},
+          {"array[int, 1] a = {1}; for int x in a[0] {}", "one-dimensional"},
+          {"int a = 1; for int x in a {}", "one-dimensional"},
+          {"array[int, 1] a; for int x in a {}", "uninitialized"},
+          {"array[int, 1] a; a[0] += 1;", "uninitialized"},
+          {
+              "array[int, 2] a; a[0] = 1; int i = 0; for int x in a[:i] {}",
+              "uninitialized",
+          },
+          {
+              "array[int, 0] a; int result; "
+              "for int x in a { result = 1; } int y = result;",
+              "uninitialized",
+          },
+          {
+              "array[int, 1] a = {1}; int result; "
+              "for int x in a { break; result = 1; } int y = result;",
+              "uninitialized",
+          },
+          {"array[int, 1] a = {1}; for int x in a {} int y = x;", "unknown"},
+          {"array[int, 1] a = {1}; for bool x in a {}", "cannot be converted"},
+          {"array[int, 1] a = {1}; for float[32] x in a {}", "float[64]"},
+          {"array[int, 1] a = {1}; for int[0] x in a {}", "width"},
+          {
+              "array[angle[8], 1] a = {pi}; for angle[4] x in a {}",
+              "cannot be converted",
+          },
+          {
+              "array[float, 1] a = {1.0}; for angle x in a {}",
+              "cannot be converted",
+          },
+          {
+              "array[angle[8], 1] a = {pi}; for angle[8] x in a { x += pi; }",
+              "compile-time",
+          },
+          {
+              "array[int, 1] a = {1}; gate g q { for int x in a {} }",
+              "cannot capture",
+          },
+          {
+              "uint n = sizeof(missing) + sizeof(missing);",
+              "array or subarray",
+          },
+          {"uint n = sizeof(1);", "array or subarray"},
+          {
+              "array[int, 2, 3] a; uint n = sizeof(a[0, 0]);",
+              "array or subarray",
+          },
+          {
+              "array[int, 2, 3] a; uint n = sizeof(a, -1);",
+              "dimension is out of bounds",
+          },
+          {
+              "array[int, 2, 3] a; uint n = sizeof(a[0], 1);",
+              "dimension is out of bounds",
+          },
+          {
+              "array[int, 2] a; uint n = sizeof(a, 18446744073709551615);",
+              "integer that fits in i64",
+          },
+          {"array[int, 2] a; uint n = sizeof(a, true);", "must be an integer"},
+          {
+              "array[int, 2] a; int i = 0; uint n = sizeof(a, i);",
+              "compile-time integer",
+          },
+          {
+              "array[int, 2] a; int i = 0; "
+              "uint n = sizeof(a[:i], sizeof(a[:i]));",
+              "compile-time integer",
+          },
+          {
+              "array[int, 2] a; int i; uint n = sizeof(a[:i]);",
+              "uninitialized",
+          },
+          {
+              "array[int, 2] a; int i = 1; const uint n = sizeof(a[:i]) + 1;",
+              "constant",
+          },
+          {
+              "array[int, 2] a; int i = 1; array[int, sizeof(a[:i])] b;",
+              "constant",
+          },
+          {
+              "array[int, 2] a; int i = 1; int[sizeof(a[:i])] n;",
+              "constant",
+          },
+          {
+              "array[int, 2] a; uint n = sizeof(a); int x = a[0];",
+              "uninitialized",
+          },
+          {"array[int, 2] a = {1, 2}; a = a ++ a;", "matching shapes"},
+          {
+              "array[int, 1] a = {1}; array[uint, 2] b = a ++ a;",
+              "element types",
+          },
+          {
+              "array[int[8], 1] a = {1}; array[int[16], 2] b = a ++ a;",
+              "element types",
+          },
+          {
+              "array[int, 1, 2] a = {{1, 2}}; array[int, 2, 1] b = a ++ a;",
+              "matching shapes",
+          },
+          {
+              "array[int, 1] a = {1}; array[int, 2] b = a ++ 2;",
+              "array or subarray",
+          },
+          {
+              "array[int, 1] a = {1}; array[int, 2] b = a[0] ++ a;",
+              "matching shapes",
+          },
+          {"array[int, 2] a; a[0] = 1; a = a[0:0] ++ a[1:1];", "uninitialized"},
+          {"int a = 1 ++ 2;", "scalar arithmetic expression"},
+          {"array[int, 2] a = {1, 2}; a = a[1:0];", "must not be empty"},
+          {"array[int, 2] a = {1, 2}; a = a[0:-1:1];", "must not be empty"},
+          {"array[int, 2] a = {1, 2}; a = a[0:0:1];", "must not be zero"},
+          {"array[int, 2] a = {1, 2}; a = a[0:2];", "out of bounds"},
+          {"array[int, 2] a = {1, 2}; a = a[-3:1];", "out of bounds"},
+          {"array[int, 2] a = {1, 2}; a = a[0.0:1];", "requires integers"},
+          {
+              "array[int, 2] a = {1, 2}; float n = 1.0; a = a[0:n:1];",
+              "step must be an integer",
+          },
+          {
+              "array[int, 2] a = {1, 2}; int n = 1; a = a[0:0:n];",
+              "step must not be zero",
+          },
+          {
+              "array[int, 2] a; a[0] = 1; int n = 0; "
+              "array[int, 1] b = a[:n];",
+              "uninitialized",
+          },
+          {
+              "array[int, 2] a; array[int, 2] b = {1, 2}; int n = 1; "
+              "a[:n] = b; int x = a[0];",
+              "uninitialized",
+          },
+          {"array[int, 2] a = {1, 2}; int n = a[0:0];", "not a scalar"},
+          {
+              "array[int, 2] a = {1, 2}; a[:] += a;",
+              "indexed compound assignments",
+          },
+          {
+              "array[int, 3] a; a[0] = 1; a[2] = 2; a[0:1] = a[1:2];",
+              "uninitialized",
+          },
+          {
+              "array[int, 3] a; a[0] = 1; a[2] = 2; a[0:2:2] = a[0:2:2]; "
+              "int x = a[1];",
+              "uninitialized",
+          },
+          {"array[int, 0] a; a[0] = 1;", "out of bounds"},
+          {"array[int, 100001] a;", "exceeds the limit"},
+          {"array[int, 60000] a; array[int, 60000] b;", "exceed the limit"},
+          {"int n = 2; array[int, n] a;", "constant integer"},
+          {"array[int, 2] a = {1};", "initializer length"},
+          {"array[bool[2], 1] a;", "do not have a width"},
+          {"array[float[32], 1] a;", "only width 64"},
+          {"array[angle, 1] a = {0.0}; a[0] = a[0];", "compile-time values"},
+          {"array[angle, 1] a = {1};", "float or angle"},
+          {
+              "array[angle, 1] a = {pi}; qubit q; U(-a[0], 0, 0) q;",
+              "runtime fixed-width angle arithmetic",
+          },
+          {
+              "array[angle, 1] a = {pi}; qubit q; U(a[0] + a[0], 0, 0) q;",
+              "runtime fixed-width angle arithmetic",
+          },
+          {"array[angle, 1] a = {pi}; int b = int(a[0]);", "to float"},
+          {"array[angle, 1] a = {pi}; bool b = a[0] == pi;", "to float"},
+          {"int i = 0; array[int, 1] a = {a[i]};", "uninitialized"},
+          {"array[int, 1] a; int b = a[0];", "uninitialized"},
+          {
+              "array[int, 2] a; a[0] = 1; int i = 0; int b = a[i];",
+              "uninitialized",
+          },
+          {
+              "array[int, 1] a; int i = 0; a[i] = 1; int b = a[0];",
+              "uninitialized",
+          },
+          {
+              "input float selector; int i = int(selector); "
+              "array[int, 2] a; a[0] = 1; "
+              "if (selector > 0) { a[1] = 2; int value = a[i]; } "
+              "int result = a[i];",
+              "uninitialized",
+          },
+          {
+              "input float selector; int i = int(selector); "
+              "array[int, 2] a; array[int, 1] b = {1}; "
+              "if (selector > 0) { a[0:0] = b; } else { a[1:1] = b; } "
+              "int result = a[i];",
+              "uninitialized",
+          },
+          {
+              "array[int, 1] a; while (false) { a[0] = 1; } int b = a[0];",
+              "uninitialized",
+          },
+          {
+              "array[int, 1] a; for int i in [0:1] { continue; a[0] = 1; } "
+              "int b = a[0];",
+              "uninitialized",
+          },
+          {"array[int, 1] a = {0}; int b = a[1];", "out of bounds"},
+          {"array[int, 1] a = {0}; a[-2] = 1;", "out of bounds"},
+          {
+              "array[int, 1] a = {0}; float i = 0; int b = a[i];",
+              "integer expression",
+          },
+          {"array[int, 1] a = {0}; if (a[0]) {}", "bool type"},
+          {"array[int, 4] a; int i = 1; if (sizeof(a[:i])) {}", "bool type"},
+          {"array[int, 1] a; if (a ++ missing) {}", "bool type"},
+          {"array[int, 1] a = {0}; a = 1;", "array or subarray source"},
+          {
+              "int value = 1; array[int, 1] a = value;",
+              "array or subarray source",
+          },
+          {"array[int, 1] a = missing;", "array or subarray source"},
+          {"array[int, 1] a = a;", "uninitialized"},
+          {"array[int, 1] a = {1}; array[int, 1] b = a[0];", "matching shapes"},
+          {"array[int, 2] a; a[0] = 1; array[int, 2] b = a;", "uninitialized"},
+          {
+              "array[int, 1, 2] a = {{1, 2}}; array[int, 2, 1] b = a;",
+              "matching shapes",
+          },
+          {
+              "array[int[8], 1] a = {1}; array[int[16], 1] b = a;",
+              "element types",
+          },
+          {
+              "array[int, 1, 1] a = {{1}}; array[uint, 1] b = a[0];",
+              "element types",
+          },
+          {"array[float, 1] a = {1}; array[angle, 1] b = a;", "element types"},
+          {
+              "array[int, 1] a = {1}; array[int, 1] b; b += a;",
+              "array or subarray source",
+          },
+          {
+              "array[int, 1] a = {1}; array[int, 1] b; bool c = true; "
+              "if (c) { b = a; } int x = b[0];",
+              "uninitialized",
+          },
+          {
+              "array[int, 1] a = {1}; array[int, 1] b; "
+              "while (false) { b = a; } int x = b[0];",
+              "uninitialized",
+          },
+          {"array[int, 1] a = {0}; int b = a;", "not a scalar"},
+          {"if (true) { array[int, 1] a; }", "global scope"},
+          {
+              "array[float, 1] a = {0}; gate g q { U(a[0], 0, 0) q; }",
+              "cannot capture",
+          },
+          {"array[int, 0, -1] a;", "non-negative"},
+          {"array[int, 100000, 100000] a;", "element count exceeds"},
+          {"array[int, 1, 1, 1, 1, 1, 1, 1, 1] a;", "at most 7"},
+          {"array[int, 2, 2] a = {{1, 2}, {3}};", "initializer length"},
+          {"array[int, 2, 2] a = {1, 2};", "initializer length"},
+          {"array[int, 2] a = {{1}, {2}};", "scalar element"},
+          {"array[int, 1] a = {{{{{{{{1}}}}}}}};", "nesting exceeds"},
+          {"array[int, 2, 2] a; a[0] = 1;", "array or subarray source"},
+          {
+              "array[int, 2, 2] a; a[1, 0] = 1; array[int, 2] b = a[1];",
+              "uninitialized",
+          },
+          {
+              "array[int, 2] a = {1, 2}; array[int, 2, 2] b; "
+              "b[1] = a; int x = b[0, 0];",
+              "uninitialized",
+          },
+          {
+              "array[int, 2] a = {1, 2}; array[int, 2, 2] b; int i = 1; "
+              "b[i] = a; int x = b[1, 0];",
+              "uninitialized",
+          },
+          {
+              "array[int, 2] a = {1, 2}; array[int, 2, 2] b; b[1] = a; "
+              "int i = 1; a = b[i];",
+              "uninitialized",
+          },
+          {
+              "array[int, 2, 2] a = {{1, 2}, {3, 4}}; array[int, 3] b = a[0];",
+              "matching shapes",
+          },
+          {
+              "array[int, 2, 2] a = {{1, 2}, {3, 4}}; array[int, 2] b = a[2];",
+              "out of bounds",
+          },
+          {
+              "array[int, 2, 0] a; array[int, 0] b = a[2, :];",
+              "out of bounds",
+          },
+          {
+              "array[int, 2, 2] a = {{1, 2}, {3, 4}}; "
+              "array[int, 2] b; b = a[-3];",
+              "out of bounds",
+          },
+          {
+              "array[int, 2, 2] a = {{1, 2}, {3, 4}}; array[int, 2] b; "
+              "float i = 0; b = a[i];",
+              "integer expression",
+          },
+          {"array[int, 2] a; a[0, 0] = 1;", "one index per dimension"},
+          {"array[int, 2, 2] a; a[0, 2] = 1;", "out of bounds"},
+          {"array[int, 2, 2] a; a[-3, 0] = 1;", "out of bounds"},
+          {"array[int, 2, 2] a; a[0, 0.5] = 1;", "integer expression"},
+          {
+              "array[int, 2, 2] a; a[0, 1] = 1; int b = a[1, 0];",
+              "uninitialized",
+          },
+          {
+              "array[int, 1, 2] a; a[0, 0] = 1; int i = 0; int b = a[0, i];",
+              "uninitialized",
+          },
+          {"array[int, 2, 2] a; a[0, 0, 0, 0, 0, 0, 0, 0] = 1;", "at most 7"},
+          {"bit[2] c = 0; c[0, 1] = true;", "only arrays"},
+          {"bit[2] c = 0; bool b = c[0, 1];", "only arrays"},
+          {"bit[2] c = 0; if (c[0, 1]) {}", "only arrays"},
+          {"array[bit, 1] a;", "unsupported array element type"},
+      });
+  for (const auto& [source, diagnostic] : cases) {
+    SCOPED_TRACE(source.str());
+    auto analyzed =
+        openqasm::frontend::analyzeOpenQASM("OPENQASM 3.0; " + source.str());
+    ASSERT_FALSE(analyzed);
+    ASSERT_FALSE(analyzed.diagnostics.empty());
+    EXPECT_NE(analyzed.diagnostics.front().message.find(diagnostic),
+              std::string::npos)
+        << analyzed.diagnostics.front().message;
+  }
+  EXPECT_FALSE(
+      openqasm::frontend::analyzeOpenQASM("OPENQASM 2.0; array[int, 1] a;"));
+  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
+      "OPENQASM 3.0; output array[int, 1] a = {1};"));
+}
+
+TEST(OpenQASMFrontendTest, OutputArraysRequireEveryElementOnAllPaths) {
+  for (const auto* body :
+       {"", "a[0, 0] = 1;", "a[0, 0] = 1; if (flag) { a[0, 1] = 2; }"}) {
+    SCOPED_TRACE(body);
+    auto result = openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.0; qubit q; bit flag = measure q; "
+                    "output array[int, 1, 2] a; ") +
+        body);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find("not fully initialized"),
+              std::string::npos)
+        << result.diagnostics.front().message;
+  }
+}
+
+TEST(OpenQASMFrontendTest, LoopExitsPreserveDefiniteInitialization) {
   for (const auto* source : {
            "OPENQASM 3.0; continue;",
+           "OPENQASM 3.0; if (true) { continue; }",
+           "OPENQASM 3.0; if (true) { break; }",
            "OPENQASM 3.0; int x; for int i in [0:1] { "
            "continue; x = 1; } int y = x;",
            "OPENQASM 3.0; bool c = true; int x; while (c) { c "
            "= false; continue; x = 1; } int y = x;",
        }) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     EXPECT_FALSE(analyzed);
   }
-  auto analyzed =
-      oq3::frontend::analyzeOpenQASM("OPENQASM 3.0; int x; for int i in [0:1] "
-                                     "{ x = 1; continue; } int y = x;");
-  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  for (const auto* source : {
+           "OPENQASM 3.0; int x; for int i in [0:1] "
+           "{ x = 1; continue; } int y = x;",
+           "OPENQASM 3.1; output bit c; output int x; for int i in [0:0] { "
+           "switch (i) { case 0 { c = true; x = 1; break; } "
+           "default { c = false; x = 2; break; } } }",
+       }) {
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  }
 }
 
 TEST(OpenQASMFrontendTest, SemanticAnalysisIsIndependentOfMLIR) {
-  auto parsed = oq3::frontend::parseOpenQASM(BROADCAST_PROGRAM);
+  auto parsed = openqasm::frontend::parseOpenQASM(BROADCAST_PROGRAM);
   ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(*parsed.program);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->registers.size(), 2);
   EXPECT_EQ(analyzed.program->body.size(), 5);
@@ -69,8 +799,8 @@ include "stdgates.inc";
 qubit q;
 x q;
 )qasm";
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(BROADCAST_PROGRAM));
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(v31));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(BROADCAST_PROGRAM));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(v31));
 }
 
 TEST(OpenQASMFrontendTest, AcceptsSizedIntegerDeclarations) {
@@ -78,7 +808,7 @@ TEST(OpenQASMFrontendTest, AcceptsSizedIntegerDeclarations) {
 OPENQASM 3.1;
 int[32] counter = 0;
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed);
   EXPECT_EQ(analyzed.program->scalars.front().integerWidth, 32);
 }
@@ -89,7 +819,7 @@ OPENQASM 3.1;
 qubit q;
 mcx q;
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("qubit operands"),
@@ -102,7 +832,7 @@ OPENQASM 3.1;
 qubit q;
 cx q, q;
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("distinct qubits"),
@@ -137,9 +867,10 @@ for int i in [0:3] {
 }
 int stride = 2;
 for int i in [0:stride:6] { x q[i]; }
+for int i in [1:0] { x q[i - i + 8]; }
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 }
 
@@ -154,13 +885,89 @@ if (choose) { i = i + 1; } else { i = 1; }
 x q[i];
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, PreservesStateAcrossSuccessiveLocalScopes) {
+  constexpr llvm::StringLiteral source = R"qasm(
+OPENQASM 3.1;
+qubit[4] q;
+bit choose = measure q[0];
+output bit result;
+int index = 0;
+if (choose) {
+  int local = 1; bit scratch = true;
+  index = local; result = scratch;
+} else {
+  int local = 1; bit scratch = false;
+  index = local; result = scratch;
+}
+int after_if = index;
+x q[after_if];
+for int i in [0:1] {
+  int local = i; bit scratch = true;
+  x q[local]; result = scratch;
+}
+bit after_for = result;
+while (true) {
+  int local = 3; bit scratch = true;
+  x q[local]; result = scratch; break;
+}
+bit after_while = result;
+switch (int(choose)) {
+  case 0 { int local = 2; bit scratch = true;
+           index = local; result = scratch; }
+  default { int local = 2; bit scratch = false;
+            index = local; result = scratch; }
+}
+int after_switch = index;
+x q[after_switch];
+)qasm";
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, DoesNotInheritFactsFromExpiredLocalDeclarations) {
+  constexpr auto bodies = std::to_array<llvm::StringLiteral>({
+      "if (choose) { int old = 1; } int value; result = value;",
+      "if (choose) { bit old = true; } bit value; if (value) { result = 1; }",
+      "int value; if (choose) { int value = 1; } else { int value = 2; } "
+      "result = value;",
+      "int index; if (choose) { int local = 0; index = local; } "
+      "else { int local = 1; index = local; } x q[index];",
+      "for int i in [0:1] { int value = i; } "
+      "int value = int(choose); x q[value];",
+  });
+  for (auto body : bodies) {
+    SCOPED_TRACE(body.str());
+    const std::string source =
+        "OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "
+        "bit choose = measure q[0]; "
+        "output int result; result = 0; " +
+        body.str();
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        source, openqasm::frontend::GatePolicy::Strict);
+    ASSERT_FALSE(analyzed);
+    ASSERT_FALSE(analyzed.diagnostics.empty());
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsUnprovedQuantumIndices) {
   constexpr auto rejections =
       std::to_array<std::pair<llvm::StringRef, llvm::StringRef>>({
+          {
+              "OPENQASM 3.1; qubit[2] q; int n = 0; int a = 0; "
+              "for int outer in [0:0] { for int inner in [0:n] { a = 1; } } "
+              "x q[a];",
+              "cannot prove that qubit index is in bounds",
+          },
+          {
+              "OPENQASM 3.1; qubit[2] q; int n = 0; int a = 0; "
+              "while (true) { for int inner in [0:n] { a = 1; } break; } "
+              "x q[a];",
+              "cannot prove that qubit index is in bounds",
+          },
           {
               "OPENQASM 3.1; qubit[4] q; for int i in [0:3] { for int j in "
               "[0:3] { cx q[i], q[j]; } }",
@@ -223,7 +1030,7 @@ TEST(OpenQASMFrontendTest, RejectsUnprovedQuantumIndices) {
 
   for (const auto& [source, diagnostic] : rejections) {
     SCOPED_TRACE(source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(diagnostic),
@@ -244,7 +1051,7 @@ TEST(OpenQASMFrontendTest, BoundsNontrivialAffineDistinctnessProofWork) {
   }
   source += "; }";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("distinct qubits"),
@@ -258,8 +1065,105 @@ qubit[2] q;
 qubit[2048] other;
 for int i in [0:0] { pair q[i], q[i + 1], other; }
 )qasm";
-  auto broadcast = oq3::frontend::analyzeOpenQASM(broadcastSource);
+  auto broadcast = openqasm::frontend::analyzeOpenQASM(broadcastSource);
   ASSERT_TRUE(broadcast) << broadcast.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, AcceptsWideBarrierWithUnrelatedAffineOperand) {
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; qubit[64000] q; qubit[2] r; "
+      "for int i in [0:1] { barrier q, r[i]; }");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  for (const auto& statement : analyzed.program->statements) {
+    if (const auto* barrier = std::get_if<openqasm::frontend::BarrierStatement>(
+            &statement.data)) {
+      ASSERT_EQ(barrier->qubits.size(), 64001);
+      EXPECT_NE(barrier->qubits.front().symbol, barrier->qubits.back().symbol);
+      EXPECT_TRUE(barrier->qubits.back().provenIndex.has_value());
+      return;
+    }
+  }
+  FAIL() << "expected a barrier";
+}
+
+TEST(OpenQASMFrontendTest, PreservesTicksInScientificAndDecimalLiterals) {
+  const auto result = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3; delay[9.007199254740993e15dt] $0; delay[.5 µs] $0;");
+  ASSERT_TRUE(result) << result.diagnostics.front().message;
+  const auto& statements = result.program->statements;
+  ASSERT_EQ(statements.size(), 2);
+  const auto& ticks =
+      std::get<openqasm::frontend::DelayStatement>(statements.front().data);
+  const auto& time =
+      std::get<openqasm::frontend::DelayStatement>(statements.back().data);
+  EXPECT_EQ(std::get<uint64_t>(ticks.duration), 9007199254740993ULL);
+  EXPECT_EQ(time.unit, "us");
+  EXPECT_EQ(std::get<double>(time.duration), 0.5);
+}
+
+TEST(OpenQASMFrontendTest, ResolvesConstantDurationsInSubroutines) {
+  const auto result = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3;
+const duration tick = 1dt;
+def f() { const duration local = tick; }
+f();
+)qasm");
+  ASSERT_TRUE(result) << result.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, ReportsInvalidDurationReferencesAtUse) {
+  for (const auto* source : {
+           "OPENQASM 3; int value = 1;\ndelay[value] $0;",
+           "OPENQASM 3; int value = 1;\nduration t = value;",
+           "OPENQASM 3; const duration value = 1ns;\nconst int n = value;",
+       }) {
+    SCOPED_TRACE(source);
+    const auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    const auto& diagnostic = result.diagnostics.front();
+    EXPECT_EQ(diagnostic.location.line, 2U);
+    EXPECT_EQ(diagnostic.location.column,
+              StringRef(source).split('\n').second.find("value") + 1);
+    EXPECT_NE(diagnostic.message.find("duration"), std::string::npos);
+  }
+}
+
+TEST(OpenQASMFrontendTest, DiagnosesUnsupportedDelayForms) {
+  constexpr auto cases =
+      std::to_array<std::pair<llvm::StringLiteral, llvm::StringLiteral>>({
+          {"OPENQASM 2.0; qreg q[1]; delay[1dt] q[0];", "requires OpenQASM 3"},
+          {"OPENQASM 3; qubit[2] q; delay[1ns] q;", "single qubit"},
+          {"OPENQASM 3; delay[1ps] $0;", "time unit"},
+          {"OPENQASM 2.0; duration t = 1ns;", "requires OpenQASM 3"},
+          {"OPENQASM 3; duration t = 10;", "time unit"},
+          {"OPENQASM 3; duration t = 0.5dt;", "unsigned 64-bit integer"},
+          {"OPENQASM 3; duration t = 1ns; int t;", "already declared"},
+          {
+              "OPENQASM 3; duration t = 1ns; const duration u = t;",
+              "constant initializer",
+          },
+          {"OPENQASM 3; duration t = 1ns; float f = t;", "duration 't'"},
+          {"OPENQASM 3; duration t = 1ns; t = t;", "cannot assign"},
+          {"OPENQASM 3; delay[missing] $0;", "unknown duration"},
+          {
+              "OPENQASM 3; if (true) { duration t = 1ns; } delay[t] $0;",
+              "unknown duration",
+          },
+          {"OPENQASM 3; delay[1.5dt] $0;", "unsigned 64-bit integer"},
+          {
+              "OPENQASM 3; delay[18446744073709551616dt] $0;",
+              "unsigned 64-bit integer",
+          },
+      });
+  for (const auto& [source, diagnostic] : cases) {
+    SCOPED_TRACE(source.str());
+    const auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    EXPECT_NE(result.diagnostics.front().message.find(diagnostic.str()),
+              std::string::npos);
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
@@ -272,7 +1176,7 @@ TEST(OpenQASMFrontendTest, RejectsDuplicateBarrierQubits) {
 
   for (const auto source : sources) {
     SCOPED_TRACE(source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("same qubit"),
@@ -286,11 +1190,10 @@ OPENQASM 3.0;
 qubit[2] q;
 cu3(0.1, 0.2, 0.3) q[0], q[1];
 )qasm";
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(source));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
 
-  oq3::frontend::FrontendOptions strict;
-  strict.gatePolicy = oq3::frontend::GatePolicy::Strict;
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source, strict);
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source, strict);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("No OpenQASM definition"),
@@ -298,10 +1201,9 @@ cu3(0.1, 0.2, 0.3) q[0], q[1];
 }
 
 TEST(OpenQASMFrontendTest, PreservesStandardLibraryIdentity) {
-  oq3::frontend::FrontendOptions strict;
-  strict.gatePolicy = oq3::frontend::GatePolicy::Strict;
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
 
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(R"qasm(
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit[2] q;
@@ -309,51 +1211,50 @@ phase(0.5) q[0];
 u1(0.5) q[0];
 CX q[0], q[1];
 )qasm",
-                                             strict));
-  EXPECT_FALSE(oq3::frontend::analyzeOpenQASM(R"qasm(
+                                                  strict));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit q;
 r(0.5, 0.25) q;
 )qasm",
-                                              strict));
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(R"qasm(
+                                                   strict));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "qelib1.inc";
 qubit[2] q;
 crz(0.5) q[0], q[1];
 cu1(0.5) q[0], q[1];
 )qasm",
-                                             strict));
-  EXPECT_FALSE(oq3::frontend::analyzeOpenQASM(R"qasm(
+                                                  strict));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit[2] q;
 cu1(0.5) q[0], q[1];
 )qasm",
-                                              strict));
-  EXPECT_FALSE(oq3::frontend::analyzeOpenQASM(R"qasm(
+                                                   strict));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "qelib1.inc";
 qubit[2] q;
 swap q[0], q[1];
 )qasm",
-                                              strict));
+                                                   strict));
 }
 
 TEST(OpenQASMFrontendTest, AcceptsHybridOpenQASM2Libraries) {
-  oq3::frontend::FrontendOptions strict;
-  strict.gatePolicy = oq3::frontend::GatePolicy::Strict;
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(R"qasm(
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 2.0;
 include "stdgates.inc";
 qreg q[1];
 sx q[0];
 )qasm",
-                                             strict));
+                                                  strict));
 }
 
-TEST(OpenQASMFrontendTest, StrictPolicyAllowsUserDefinedGateNames) {
+TEST(OpenQASMFrontendTest, AllowsUndeclaredStandardLibraryGateNames) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.0;
 gate x q {
@@ -362,9 +1263,16 @@ gate x q {
 qubit q;
 x q;
 )qasm";
-  oq3::frontend::FrontendOptions strict;
-  strict.gatePolicy = oq3::frontend::GatePolicy::Strict;
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM(source, strict));
+  for (const auto policy : {
+           openqasm::frontend::GatePolicy::Strict,
+           openqasm::frontend::GatePolicy::MQTCompatibility,
+       }) {
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source, policy);
+    ASSERT_TRUE(analyzed);
+    ASSERT_EQ(analyzed.program->gates.size(), 1);
+    EXPECT_EQ(analyzed.program->gates.front().name, "x");
+    EXPECT_FALSE(analyzed.program->gates.front().body.empty());
+  }
 }
 
 TEST(OpenQASMFrontendTest, RequiresGateDefinitionScopes) {
@@ -372,7 +1280,7 @@ TEST(OpenQASMFrontendTest, RequiresGateDefinitionScopes) {
 OPENQASM 3.1;
 gate unbraced q x q;
 )qasm";
-  auto parsed = oq3::frontend::parseOpenQASM(source);
+  auto parsed = openqasm::frontend::parseOpenQASM(source);
   ASSERT_FALSE(parsed);
   ASSERT_FALSE(parsed.diagnostics.empty());
   EXPECT_NE(parsed.diagnostics.front().message.find("expected '{'"),
@@ -389,17 +1297,18 @@ gate trailing(theta,) control, target, {
 qubit[2] q;
 trailing(0.5) q[0], q[1];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 }
 
 TEST(OpenQASMFrontendTest, CanonicalGateNamesRoundTripThroughTheCatalog) {
-  for (const auto& entry : oq3::frontend::getGateCatalog()) {
-    const auto& descriptor = qc::getStandardGateDescriptor(entry.lowering);
-    const auto canonicalName = oq3::frontend::canonicalGateName(entry.lowering);
-    const auto* canonicalEntry = oq3::frontend::lookupGate(canonicalName);
+  for (const auto& entry : openqasm::frontend::getGateCatalog()) {
+    const auto& descriptor = qc::getStandardGateDescriptor(entry.gate);
+    const auto canonicalName =
+        openqasm::frontend::canonicalGateName(entry.gate);
+    const auto* canonicalEntry = openqasm::frontend::lookupGate(canonicalName);
     ASSERT_NE(canonicalEntry, nullptr) << canonicalName.str();
-    EXPECT_EQ(canonicalEntry->lowering, entry.lowering) << entry.name.str();
+    EXPECT_EQ(canonicalEntry->gate, entry.gate) << entry.name.str();
     EXPECT_EQ(canonicalEntry->parameterCount, descriptor.parameterCount)
         << entry.name.str();
     EXPECT_EQ(canonicalEntry->controlCount, descriptor.controlCount)
@@ -417,7 +1326,7 @@ TEST(OpenQASMFrontendTest, RestrictsMathBuiltinsOnGateAngles) {
        }) {
     const auto source = "OPENQASM 3.1; gate invalid(theta) q { rx(" +
                         function.str() + "(theta)) q; }";
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed) << function.str();
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("angle"),
@@ -427,20 +1336,24 @@ TEST(OpenQASMFrontendTest, RestrictsMathBuiltinsOnGateAngles) {
 }
 
 TEST(OpenQASMFrontendTest, AcceptsLogAndRejectsLnBuiltInSpelling) {
-  auto log = oq3::frontend::analyzeOpenQASM(
+  auto log = openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; const float value = log(2.0);");
   ASSERT_TRUE(log) << log.diagnostics.front().message;
 
-  auto nonstandardLn = oq3::frontend::parseOpenQASM(
-      "OPENQASM 3.1; const float value = ln(2.0);");
+  auto qasm2Ln = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 2.0; qreg q[1]; U(ln(2.0),0,0) q[0];");
+  ASSERT_TRUE(qasm2Ln) << qasm2Ln.diagnostics.front().message;
+
+  auto nonstandardLn = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; float value = ln(2.0);");
   ASSERT_FALSE(nonstandardLn);
   ASSERT_FALSE(nonstandardLn.diagnostics.empty());
   EXPECT_NE(
-      nonstandardLn.diagnostics.front().message.find("unknown function 'ln'"),
+      nonstandardLn.diagnostics.front().message.find("unknown subroutine 'ln'"),
       std::string::npos);
 }
 
-TEST(OpenQASMFrontendTest, RejectsUninitializedOutputsAndInvalidConditions) {
+TEST(OpenQASMFrontendTest, ChecksUninitializedBitsAccordingToPolicy) {
   constexpr llvm::StringLiteral unmeasuredOutput = R"qasm(
 OPENQASM 3.1;
 qubit q;
@@ -448,18 +1361,26 @@ output bit result;
 )qasm";
   constexpr llvm::StringLiteral unmeasuredCondition = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 qubit q;
 bit c;
 if (c) { x q; }
 )qasm";
   constexpr llvm::StringLiteral unmeasuredRegisterCondition = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 qubit q;
 bit[2] c;
 if (c >= 1) { x q; }
 )qasm";
 
-  auto uninitializedOutput = oq3::frontend::analyzeOpenQASM(unmeasuredOutput);
+  for (const auto source :
+       {unmeasuredOutput, unmeasuredCondition, unmeasuredRegisterCondition}) {
+    EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source)) << source.str();
+  }
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
+  auto uninitializedOutput =
+      openqasm::frontend::analyzeOpenQASM(unmeasuredOutput, strict);
   ASSERT_FALSE(uninitializedOutput);
   ASSERT_FALSE(uninitializedOutput.diagnostics.empty());
   EXPECT_NE(uninitializedOutput.diagnostics.front().message.find(
@@ -467,7 +1388,7 @@ if (c >= 1) { x q; }
             std::string::npos);
 
   auto uninitializedCondition =
-      oq3::frontend::analyzeOpenQASM(unmeasuredCondition);
+      openqasm::frontend::analyzeOpenQASM(unmeasuredCondition, strict);
   ASSERT_FALSE(uninitializedCondition);
   ASSERT_FALSE(uninitializedCondition.diagnostics.empty());
   EXPECT_NE(uninitializedCondition.diagnostics.front().message.find(
@@ -475,7 +1396,7 @@ if (c >= 1) { x q; }
             std::string::npos);
 
   auto uninitializedRegister =
-      oq3::frontend::analyzeOpenQASM(unmeasuredRegisterCondition);
+      openqasm::frontend::analyzeOpenQASM(unmeasuredRegisterCondition, strict);
   ASSERT_FALSE(uninitializedRegister);
   ASSERT_FALSE(uninitializedRegister.diagnostics.empty());
   EXPECT_NE(uninitializedRegister.diagnostics.front().message.find(
@@ -485,14 +1406,14 @@ if (c >= 1) { x q; }
 
 TEST(OpenQASMFrontendTest, RejectsUninitializedScalarOutputs) {
   auto analyzed =
-      oq3::frontend::analyzeOpenQASM("OPENQASM 3.1; output int result;");
+      openqasm::frontend::analyzeOpenQASM("OPENQASM 3.1; output int result;");
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("Output scalar 'result'"),
             std::string::npos);
 }
 
-TEST(OpenQASMFrontendTest, RejectsRecursiveCustomGatesAfterBodyAnalysis) {
+TEST(OpenQASMFrontendTest, RejectsRecursiveCustomGates) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
 gate recursive q {
@@ -500,7 +1421,7 @@ gate recursive q {
 }
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_EQ(analyzed.diagnostics.size(), 1);
   EXPECT_EQ(analyzed.diagnostics.front().message,
@@ -536,7 +1457,7 @@ int d = 3;
 mcx q[a], q[b], q[c], q[d];
 )qasm";
 
-  auto zeroControlResult = oq3::frontend::analyzeOpenQASM(zeroControl);
+  auto zeroControlResult = openqasm::frontend::analyzeOpenQASM(zeroControl);
   ASSERT_FALSE(zeroControlResult);
   ASSERT_FALSE(zeroControlResult.diagnostics.empty());
   EXPECT_NE(
@@ -544,7 +1465,7 @@ mcx q[a], q[b], q[c], q[d];
       std::string::npos);
 
   auto mismatchedBroadcastResult =
-      oq3::frontend::analyzeOpenQASM(mismatchedBroadcast);
+      openqasm::frontend::analyzeOpenQASM(mismatchedBroadcast);
   ASSERT_FALSE(mismatchedBroadcastResult);
   ASSERT_FALSE(mismatchedBroadcastResult.diagnostics.empty());
   EXPECT_NE(
@@ -552,7 +1473,7 @@ mcx q[a], q[b], q[c], q[d];
       std::string::npos);
 
   auto overflowingControlCountResult =
-      oq3::frontend::analyzeOpenQASM(overflowingControlCount);
+      openqasm::frontend::analyzeOpenQASM(overflowingControlCount);
   ASSERT_FALSE(overflowingControlCountResult);
   ASSERT_FALSE(overflowingControlCountResult.diagnostics.empty());
   EXPECT_NE(overflowingControlCountResult.diagnostics.front().message.find(
@@ -560,7 +1481,7 @@ mcx q[a], q[b], q[c], q[d];
             std::string::npos);
 
   auto excessiveDispatch =
-      oq3::frontend::analyzeOpenQASM(excessiveDynamicDispatch);
+      openqasm::frontend::analyzeOpenQASM(excessiveDynamicDispatch);
   EXPECT_TRUE(excessiveDispatch);
 }
 
@@ -576,6 +1497,21 @@ TEST(OpenQASMFrontendTest, RejectsMutableGlobalCapturesInGateBodies) {
               "OPENQASM 3.1; bit[2] c; c[0] = true; c[1] = false; "
               "gate g q { rz(uint[2](c)) q; }",
           },
+          {
+              "scalar-bit-condition",
+              "OPENQASM 3.1; bit flag; "
+              "gate g q { while (flag) {} }",
+          },
+          {
+              "indexed-bit-condition",
+              "OPENQASM 3.1; bit[2] c; "
+              "gate g q { while (c[0]) {} }",
+          },
+          {
+              "register-condition",
+              "OPENQASM 3.1; bit[2] c; "
+              "gate g q { while (c == 0) {} }",
+          },
           {"declaration", "OPENQASM 3.1; gate g q { int i = 0; }"},
           {"measurement", "OPENQASM 3.1; bit c; gate g q { measure q -> c; }"},
           {"reset", "OPENQASM 3.1; gate g q { reset q; }"},
@@ -583,9 +1519,9 @@ TEST(OpenQASMFrontendTest, RejectsMutableGlobalCapturesInGateBodies) {
       });
   for (const auto& [name, source] : fixtures) {
     SCOPED_TRACE(name.str());
-    auto parsed = oq3::frontend::parseOpenQASM(source);
+    auto parsed = openqasm::frontend::parseOpenQASM(source);
     ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
-    auto analyzed = oq3::frontend::analyzeOpenQASM(*parsed.program);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
   }
@@ -599,7 +1535,7 @@ bit[1] vector;
 vector[0] = scalar;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->registers.size(), 2);
   EXPECT_EQ(analyzed.program->registers[0].width, 1);
@@ -621,7 +1557,6 @@ value[1] = true;
 uint distance = 1;
 value = rotl(value, distance);
 )qasm",
-      "OPENQASM 3.1; bit[2] value; value = rotl(value, 1);",
       R"qasm(OPENQASM 3.1;
 bit[2] source;
 source[0] = false;
@@ -646,19 +1581,26 @@ if (rotr(value, 1)) { x q; }
 )qasm",
   };
   for (const auto source : invalidSources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     EXPECT_FALSE(analyzed) << source.str();
   }
 
-  EXPECT_FALSE(oq3::frontend::parseOpenQASM(
+  constexpr llvm::StringLiteral readBeforeWrite =
+      "OPENQASM 3.1; bit[2] value; value = rotl(value, 1);";
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
+      readBeforeWrite, openqasm::frontend::GatePolicy::Strict));
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(readBeforeWrite));
+
+  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
       "OPENQASM 3.1; bit[2] value; value = rotl(value);"));
-  EXPECT_FALSE(oq3::frontend::parseOpenQASM(
+  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
       "OPENQASM 3.1; bit[2] value; uint n = popcount(value, 1);"));
 }
 
-TEST(OpenQASMFrontendTest, InvalidatesPopcountIndexFactsOnBitMutation) {
+TEST(OpenQASMFrontendTest, RequiresFullInitializationForPopcountIndices) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 bit[2] source;
 source[0] = false;
 source[1] = true;
@@ -671,7 +1613,8 @@ output bit out;
 out = true;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("uninitialized bit"),
@@ -679,6 +1622,7 @@ out = true;
 
   constexpr llvm::StringLiteral noMutation = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 bit[2] source;
 source[0] = false;
 source[1] = true;
@@ -689,13 +1633,16 @@ if (target[popcount(source)]) { x q; }
 output bit out;
 out = true;
 )qasm";
-  auto preserved = oq3::frontend::analyzeOpenQASM(noMutation);
-  EXPECT_TRUE(preserved) << preserved.diagnostics.front().message;
+  auto preserved = openqasm::frontend::analyzeOpenQASM(
+      noMutation, openqasm::frontend::GatePolicy::Strict);
+  EXPECT_FALSE(preserved);
 }
 
-TEST(OpenQASMFrontendTest, InvalidatesBitRegisterCastIndexFactsOnBitMutation) {
+TEST(OpenQASMFrontendTest,
+     RequiresFullInitializationForBitRegisterCastIndices) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 bit[2] source;
 source[0] = true;
 source[1] = false;
@@ -708,7 +1655,8 @@ output bit out;
 out = true;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("uninitialized bit"),
@@ -716,6 +1664,7 @@ out = true;
 
   constexpr llvm::StringLiteral noMutation = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 bit[2] source;
 source[0] = true;
 source[1] = false;
@@ -726,8 +1675,9 @@ if (target[uint[2](source)]) { x q; }
 output bit out;
 out = true;
 )qasm";
-  auto preserved = oq3::frontend::analyzeOpenQASM(noMutation);
-  EXPECT_TRUE(preserved) << preserved.diagnostics.front().message;
+  auto preserved = openqasm::frontend::analyzeOpenQASM(
+      noMutation, openqasm::frontend::GatePolicy::Strict);
+  EXPECT_FALSE(preserved);
 }
 
 TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
@@ -740,7 +1690,7 @@ TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
   });
   for (const auto source : sourcePrograms) {
     SCOPED_TRACE(source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(
@@ -755,7 +1705,7 @@ TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
           "measured = measure q;\n",
           "bool-measurement.qasm"),
       llvm::SMLoc());
-  auto located = oq3::frontend::analyzeOpenQASM(sourceManager);
+  auto located = openqasm::frontend::analyzeOpenQASM(sourceManager);
   ASSERT_FALSE(located);
   ASSERT_FALSE(located.diagnostics.empty());
   EXPECT_EQ(located.diagnostics.front().location.filename,
@@ -764,17 +1714,19 @@ TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
   EXPECT_EQ(located.diagnostics.front().location.column, 1);
 }
 
-TEST(OpenQASMFrontendTest, InvalidatesDynamicBitFactsOnIndexChanges) {
+TEST(OpenQASMFrontendTest, RejectsDynamicReadsOfPartiallyInitializedRegisters) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 qubit[2] q;
 bit[2] c;
-int i = 0;
-c[i] = measure q[i];
-i = 1;
-if (c[i]) { x q[i]; }
+c[0] = measure q[0];
+bit selected = measure q[1];
+int i = selected;
+if (c[i]) { x q[0]; }
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("uninitialized bit"),
@@ -786,29 +1738,77 @@ TEST(OpenQASMFrontendTest, RejectsAConstantZeroRangeStep) {
 OPENQASM 3.1;
 for int i in [0:0:3] {}
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("must not be zero"),
             std::string::npos);
 }
 
-TEST(OpenQASMFrontendTest, BoundsRegisterStorageBeforeAllocation) {
-  EXPECT_TRUE(oq3::frontend::analyzeOpenQASM("OPENQASM 3.1; qubit[100000] q;"));
-
-  for (const auto* const source : {
-           "OPENQASM 3.1; qubit[100001] q;",
-           "OPENQASM 3.1; qubit[18446744073709551615] q;",
-           "OPENQASM 3.1; qubit[60000] q; bit[40001] c;",
+TEST(OpenQASMFrontendTest, LargeRegistersDoNotConsumeArrayStorageBudget) {
+  for (const auto* source : {
+           "OPENQASM 2.0; qreg q[80001]; creg c[80000];",
+           "OPENQASM 3.1; qubit[2000001] q; bit[2000000] c = 0; "
+           "array[int, 100000] a;",
        }) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
-    ASSERT_FALSE(analyzed) << source;
-    ASSERT_FALSE(analyzed.diagnostics.empty());
-    EXPECT_NE(analyzed.diagnostics.front().message.find("limit"),
-              std::string::npos);
-    EXPECT_EQ(analyzed.diagnostics.front().location.filename, "<input>");
-    EXPECT_EQ(analyzed.diagnostics.front().location.line, 1);
+    SCOPED_TRACE(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   }
+}
+
+TEST(OpenQASMFrontendTest, BoundsRegisterWidthsByTheirRepresentation) {
+  const auto largestBits = "OPENQASM 3.1; bit[" +
+                           std::to_string(IntegerType::kMaxWidth) + "] c = 0;";
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(largestBits));
+  const auto oversizedBits = "OPENQASM 3.1; bit[" +
+                             std::to_string(IntegerType::kMaxWidth + 1) +
+                             "] c = 0;";
+  auto analyzedBits = openqasm::frontend::analyzeOpenQASM(oversizedBits);
+  ASSERT_FALSE(analyzedBits);
+  ASSERT_FALSE(analyzedBits.diagnostics.empty());
+  EXPECT_NE(analyzedBits.diagnostics.front().message.find(
+                "bit register width exceeds the limit"),
+            std::string::npos);
+
+  auto analyzedQubits = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; qubit[9223372036854775808] q;");
+  ASSERT_FALSE(analyzedQubits);
+  ASSERT_FALSE(analyzedQubits.diagnostics.empty());
+  EXPECT_NE(analyzedQubits.diagnostics.front().message.find("limit"),
+            std::string::npos);
+  EXPECT_EQ(analyzedQubits.diagnostics.front().location.filename, "<input>");
+  EXPECT_EQ(analyzedQubits.diagnostics.front().location.line, 1);
+}
+
+TEST(OpenQASMFrontendTest, PreservesWideBitStringValues) {
+  std::string digits(100'001, '0');
+  digits.front() = digits.back() = digits[digits.size() - 65] = '1';
+  digits.insert(1, "_");
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; bit[100001] c = \"" + digits + "\";");
+  ASSERT_TRUE(analyzed);
+  ASSERT_EQ(analyzed.program->bitVectorExpressions.size(), 1);
+  EXPECT_EQ(analyzed.program->bitVectorExpressions.front().constant,
+            (llvm::APInt(100'001, 1) << 100'000) +
+                (llvm::APInt(100'001, 1) << 64) + 1);
+}
+
+TEST(OpenQASMFrontendTest, BoundsLargeRegisterExpansionBeforeAllocation) {
+  for (const auto* operation : {"reset q;", "reset q[:];", "barrier;"}) {
+    SCOPED_TRACE(operation);
+    const auto source = std::string("OPENQASM 3.1; "
+                                    "qubit[9223372036854775807] q; ") +
+                        operation;
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(analyzed);
+    ASSERT_FALSE(analyzed.diagnostics.empty());
+    EXPECT_NE(analyzed.diagnostics.front().message.find(
+                  "register operand expansion exceeds"),
+              std::string::npos);
+  }
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; qubit[9223372036854775807] q; reset q[-2:-1];"));
 }
 
 TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
@@ -817,7 +1817,7 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
     flatExpression += " + 1";
   }
   flatExpression += ';';
-  auto flat = oq3::frontend::analyzeOpenQASM(flatExpression);
+  auto flat = openqasm::frontend::analyzeOpenQASM(flatExpression);
   ASSERT_FALSE(flat);
   ASSERT_FALSE(flat.diagnostics.empty());
   EXPECT_NE(flat.diagnostics.front().message.find("expression depth"),
@@ -828,7 +1828,7 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
   nestedExpression += '1';
   nestedExpression.append(257, ')');
   nestedExpression += ';';
-  auto nested = oq3::frontend::parseOpenQASM(nestedExpression);
+  auto nested = openqasm::frontend::parseOpenQASM(nestedExpression);
   ASSERT_FALSE(nested);
   ASSERT_FALSE(nested.diagnostics.empty());
   EXPECT_NE(nested.diagnostics.front().message.find("expression nesting"),
@@ -840,34 +1840,23 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
   }
   nestedBlocks += "int value = 0;";
   nestedBlocks.append(65, '}');
-  auto blocks = oq3::frontend::parseOpenQASM(nestedBlocks);
+  auto blocks = openqasm::frontend::parseOpenQASM(nestedBlocks);
   ASSERT_FALSE(blocks);
   ASSERT_FALSE(blocks.diagnostics.empty());
   EXPECT_NE(blocks.diagnostics.front().message.find("block depth"),
             std::string::npos);
 }
 
-TEST(OpenQASMFrontendTest, BoundsModifiersAndGateDependencies) {
+TEST(OpenQASMFrontendTest, BoundsModifierDepth) {
   std::string modifiers = "OPENQASM 3.1; qubit[66] q;";
   for (size_t depth = 0; depth < 65; ++depth) {
     modifiers += "ctrl @ ";
   }
   modifiers += "x q;";
-  auto parsed = oq3::frontend::parseOpenQASM(modifiers);
+  auto parsed = openqasm::frontend::parseOpenQASM(modifiers);
   ASSERT_FALSE(parsed);
   ASSERT_FALSE(parsed.diagnostics.empty());
   EXPECT_NE(parsed.diagnostics.front().message.find("modifier depth"),
-            std::string::npos);
-
-  std::string gates = "OPENQASM 3.1; gate g0 q { U(0, 0, 0) q; }\n";
-  for (size_t depth = 1; depth < 65; ++depth) {
-    gates += "gate g" + std::to_string(depth) + " q { g" +
-             std::to_string(depth - 1) + " q; }\n";
-  }
-  auto analyzed = oq3::frontend::analyzeOpenQASM(gates);
-  ASSERT_FALSE(analyzed);
-  ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_NE(analyzed.diagnostics.front().message.find("dependency depth"),
             std::string::npos);
 }
 
@@ -878,7 +1867,7 @@ TEST(OpenQASMFrontendTest, RejectsShadowingBuiltInConstants) {
       "OPENQASM 3.1; gate g(euler) q { U(euler, 0, 0) q; }",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed) << source.str();
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("already declared"),
@@ -886,26 +1875,31 @@ TEST(OpenQASMFrontendTest, RejectsShadowingBuiltInConstants) {
   }
 }
 
-TEST(OpenQASMFrontendTest, PropagatesDynamicBitFactsThroughKnownControlFlow) {
+TEST(OpenQASMFrontendTest, DynamicWritesDoNotProveWholeRegisterInitialization) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 qubit[2] q;
 bit[2] c;
-int i = 1;
-if (true) { c[i] = measure q[i]; }
+bit selected = measure q[1];
+int i = selected;
+if (true) { c[i] = measure q[0]; }
 if (c[i]) { x q[0]; }
 output bit result;
 result = measure q[0];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
-  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
+  ASSERT_FALSE(analyzed);
+  EXPECT_NE(analyzed.diagnostics.front().message.find("uninitialized bit"),
+            std::string::npos);
 }
 
 TEST(OpenQASMFrontendTest, SelectsKnownBranchStateForWideRegisters) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
 qubit q;
-bit[99998] c;
+bit[99998] c = 0;
 int i = 99997;
 int selected;
 if (true) {
@@ -924,12 +1918,12 @@ if (c[i]) {}
 output bit result;
 result = measure q;
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 }
 
 TEST(OpenQASMFrontendTest, DiagnosesUnselectedKnownBranches) {
-  auto analyzed = oq3::frontend::analyzeOpenQASM(R"qasm(
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 if (true) {
   int valid = 1;
@@ -946,27 +1940,26 @@ if (true) {
 }
 
 TEST(OpenQASMFrontendTest, ActivatesStandardGatesSequentially) {
-  oq3::frontend::FrontendOptions strict;
-  strict.gatePolicy = oq3::frontend::GatePolicy::Strict;
-  auto beforeInclude = oq3::frontend::analyzeOpenQASM(R"qasm(
+  const auto strict = openqasm::frontend::GatePolicy::Strict;
+  auto beforeInclude = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 qubit q;
 x q;
 include "stdgates.inc";
 )qasm",
-                                                      strict);
+                                                           strict);
   ASSERT_FALSE(beforeInclude);
 
-  auto afterInclude = oq3::frontend::analyzeOpenQASM(R"qasm(
+  auto afterInclude = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit q;
 x q;
 )qasm",
-                                                     strict);
+                                                          strict);
   ASSERT_TRUE(afterInclude) << afterInclude.diagnostics.front().message;
 
-  auto collision = oq3::frontend::analyzeOpenQASM(R"qasm(
+  auto collision = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 gate x q { U(0, 0, 0) q; }
 include "stdgates.inc";
@@ -983,7 +1976,7 @@ OPENQASM 3.1;
 qubit ;
 bit ;
 )qasm";
-  auto parsed = oq3::frontend::parseOpenQASM(source);
+  auto parsed = openqasm::frontend::parseOpenQASM(source);
   ASSERT_FALSE(parsed);
   EXPECT_EQ(parsed.diagnostics.size(), 2);
   EXPECT_EQ(parsed.diagnostics[0].location.line, 3);
@@ -1009,7 +2002,7 @@ const int integer_arithmetic =
     (1 + 2) - (3 * 1) + (8 / 2) + (5 % 2) + pow(2, 3);
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   EXPECT_TRUE(analyzed.program->body.empty());
 }
@@ -1059,7 +2052,7 @@ rx(sin(angle[4](pi / 8.0))) q;
 if (a > b && b < a && a == 7.0 * pi / 8.0) { x q; }
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 
   const auto defaultStep = std::ldexp(2.0 * std::numbers::pi, -52);
@@ -1088,26 +2081,27 @@ if (a > b && b < a && a == 7.0 * pi / 8.0) { x q; }
   for (const auto statement : analyzed.program->body) {
     const auto& data = analyzed.program->statements[statement].data;
     if (const auto* application =
-            std::get_if<oq3::frontend::GateApplication>(&data);
-        application != nullptr && application->callee == "rx") {
+            std::get_if<openqasm::frontend::GateApplication>(&data);
+        application != nullptr && !application->parameters.empty()) {
       ASSERT_LT(parameterIndex, expectedParameters.size());
       const auto& parameter =
           analyzed.program->expressions.at(application->parameters.front());
-      ASSERT_EQ(parameter.type, oq3::frontend::ScalarType::Angle);
-      const auto& value = parameter.kind == oq3::frontend::ExpressionKind::Cast
-                              ? analyzed.program->expressions.at(parameter.lhs)
-                              : parameter;
-      ASSERT_EQ(value.kind, oq3::frontend::ExpressionKind::Constant);
+      ASSERT_EQ(parameter.type, openqasm::frontend::ScalarType::Angle);
+      const auto& value =
+          parameter.kind == openqasm::frontend::ExpressionKind::Cast
+              ? analyzed.program->expressions.at(parameter.lhs)
+              : parameter;
+      ASSERT_EQ(value.kind, openqasm::frontend::ExpressionKind::Constant);
       EXPECT_DOUBLE_EQ(std::get<double>(value.constant),
                        expectedParameters[parameterIndex]);
       ++parameterIndex;
     }
     if (const auto* conditional =
-            std::get_if<oq3::frontend::IfStatement>(&data)) {
+            std::get_if<openqasm::frontend::IfStatement>(&data)) {
       const auto& condition =
           analyzed.program->conditions.at(conditional->condition);
       sawTrueCondition =
-          condition.kind == oq3::frontend::ConditionKind::Literal &&
+          condition.kind == openqasm::frontend::ConditionKind::Literal &&
           condition.literal;
     }
   }
@@ -1138,7 +2132,7 @@ TEST(OpenQASMFrontendTest, RejectsUnsupportedFixedAnglePrograms) {
 
   for (const auto source : sources) {
     SCOPED_TRACE(source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
   }
@@ -1150,7 +2144,7 @@ OPENQASM 3.1;
 const float circle = pi + tau;
 const float inverse = arccos(0.5) + arcsin(0.5) + arctan(0.5);
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   EXPECT_TRUE(analyzed.program->body.empty());
 }
@@ -1159,45 +2153,21 @@ TEST(OpenQASMFrontendTest, AppliesC99SignedUnsignedConstantPromotion) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
 const uint maximum = 18446744073709551615;
-const uint wrapped_add = maximum + 1;
 const uint one = 1;
-const uint wrapped_negation = -one;
-const bool mixed_order = -1 < maximum;
-qubit q;
-rx(wrapped_add) q;
-if (mixed_order) { x q; }
+output bool result;
+result = maximum + 1 == 0 && -one == maximum &&
+         !(-1 < maximum) && -uint[8](1) < 0 &&
+         float(-uint[8](1)) == -1.0;
 )qasm";
-
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
-
-  bool sawWrappedParameter = false;
-  bool sawFalseCondition = false;
-  for (const auto statement : analyzed.program->body) {
-    const auto& data = analyzed.program->statements[statement].data;
-    if (const auto* application =
-            std::get_if<oq3::frontend::GateApplication>(&data);
-        application != nullptr && application->callee == "rx") {
-      ASSERT_EQ(application->parameters.size(), 1);
-      const auto& parameter =
-          analyzed.program->expressions[application->parameters.front()];
-      ASSERT_EQ(parameter.kind, oq3::frontend::ExpressionKind::Cast);
-      ASSERT_EQ(parameter.type, oq3::frontend::ScalarType::Angle);
-      const auto& operand = analyzed.program->expressions[parameter.lhs];
-      sawWrappedParameter = operand.type == oq3::frontend::ScalarType::Uint &&
-                            std::get<uint64_t>(operand.constant) == 0;
-    }
-    if (const auto* conditional =
-            std::get_if<oq3::frontend::IfStatement>(&data)) {
-      const auto& condition =
-          analyzed.program->conditions[conditional->condition];
-      sawFalseCondition =
-          condition.kind == oq3::frontend::ConditionKind::Literal &&
-          !condition.literal;
-    }
-  }
-  EXPECT_TRUE(sawWrappedParameter);
-  EXPECT_TRUE(sawFalseCondition);
+  const auto& assignment =
+      std::get<openqasm::frontend::ScalarAssignmentStatement>(
+          analyzed.program->statements[analyzed.program->body.back()].data);
+  ASSERT_TRUE(assignment.condition);
+  const auto& result = analyzed.program->conditions[*assignment.condition];
+  ASSERT_EQ(result.kind, openqasm::frontend::ConditionKind::Literal);
+  EXPECT_TRUE(result.literal);
 }
 
 TEST(OpenQASMFrontendTest, FoldsUnsignedAndMixedNumericConstantOperators) {
@@ -1228,7 +2198,7 @@ if (10.0 > operand) { x q; }
 if (operand >= 9.0) { x q; }
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 
   constexpr std::array<uint64_t, 8> expectedParameters{
@@ -1239,26 +2209,26 @@ if (operand >= 9.0) { x q; }
   for (const auto statement : analyzed.program->body) {
     const auto& data = analyzed.program->statements[statement].data;
     if (const auto* application =
-            std::get_if<oq3::frontend::GateApplication>(&data);
-        application != nullptr && application->callee == "rx") {
+            std::get_if<openqasm::frontend::GateApplication>(&data);
+        application != nullptr && !application->parameters.empty()) {
       ASSERT_LT(parameterIndex, expectedParameters.size());
       ASSERT_EQ(application->parameters.size(), 1);
       const auto& parameter =
           analyzed.program->expressions[application->parameters.front()];
-      ASSERT_EQ(parameter.kind, oq3::frontend::ExpressionKind::Cast);
-      ASSERT_EQ(parameter.type, oq3::frontend::ScalarType::Angle);
+      ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Cast);
+      ASSERT_EQ(parameter.type, openqasm::frontend::ScalarType::Angle);
       const auto& operand = analyzed.program->expressions[parameter.lhs];
-      ASSERT_EQ(operand.kind, oq3::frontend::ExpressionKind::Constant);
-      ASSERT_EQ(operand.type, oq3::frontend::ScalarType::Uint);
+      ASSERT_EQ(operand.kind, openqasm::frontend::ExpressionKind::Constant);
+      ASSERT_EQ(operand.type, openqasm::frontend::ScalarType::Uint);
       EXPECT_EQ(std::get<uint64_t>(operand.constant),
                 expectedParameters[parameterIndex]);
       ++parameterIndex;
     }
     if (const auto* conditional =
-            std::get_if<oq3::frontend::IfStatement>(&data)) {
+            std::get_if<openqasm::frontend::IfStatement>(&data)) {
       const auto& condition =
           analyzed.program->conditions[conditional->condition];
-      ASSERT_EQ(condition.kind, oq3::frontend::ConditionKind::Literal);
+      ASSERT_EQ(condition.kind, openqasm::frontend::ConditionKind::Literal);
       trueConditions += static_cast<size_t>(condition.literal);
     }
   }
@@ -1288,7 +2258,7 @@ const float float_value = 4.0;
 const float float_copy = float_value;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   EXPECT_TRUE(analyzed.program->body.empty());
 }
@@ -1329,14 +2299,14 @@ TEST(OpenQASMFrontendTest, RejectsInvalidConstInitializerPromotions) {
 
   for (const auto& promotion : promotions) {
     SCOPED_TRACE(promotion.source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(promotion.source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(promotion.source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(promotion.diagnostic),
               std::string::npos);
   }
 
-  auto nonConstant = oq3::frontend::analyzeOpenQASM(
+  auto nonConstant = openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; int source = 1; const int value = source;");
   ASSERT_FALSE(nonConstant);
   ASSERT_FALSE(nonConstant.diagnostics.empty());
@@ -1361,21 +2331,23 @@ rx(mutable_int + mutable_float) q;
 if (mutable_bool) { x q; }
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_GE(analyzed.program->statements.size(), 5);
 
-  const auto& declaration = std::get<oq3::frontend::ScalarDeclarationStatement>(
-      analyzed.program->statements[0].data);
+  const auto& declaration =
+      std::get<openqasm::frontend::ScalarDeclarationStatement>(
+          analyzed.program->statements[0].data);
   ASSERT_TRUE(declaration.initializer);
   EXPECT_EQ(analyzed.program->expressions[*declaration.initializer].kind,
-            oq3::frontend::ExpressionKind::Cast);
+            openqasm::frontend::ExpressionKind::Cast);
 
-  const auto& assignment = std::get<oq3::frontend::ScalarAssignmentStatement>(
-      analyzed.program->statements[4].data);
+  const auto& assignment =
+      std::get<openqasm::frontend::ScalarAssignmentStatement>(
+          analyzed.program->statements[4].data);
   ASSERT_TRUE(assignment.value);
   EXPECT_EQ(analyzed.program->expressions[*assignment.value].kind,
-            oq3::frontend::ExpressionKind::Cast);
+            openqasm::frontend::ExpressionKind::Cast);
 }
 
 TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
@@ -1501,8 +2473,8 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
           .source = "OPENQASM 3.1; gate custom q {} gate custom q {}",
       },
       {
-          .name = "custom-gate-conflicts-with-catalog",
-          .source = "OPENQASM 3.1; gate x q {}",
+          .name = "custom-gate-conflicts-with-import",
+          .source = "OPENQASM 3.1; include \"stdgates.inc\"; gate x q {}",
       },
       {
           .name = "wrong-gate-parameter-count",
@@ -1582,9 +2554,9 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
 
   for (const auto& fixture : fixtures) {
     SCOPED_TRACE(fixture.name.str());
-    auto parsed = oq3::frontend::parseOpenQASM(fixture.source);
+    auto parsed = openqasm::frontend::parseOpenQASM(fixture.source);
     ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
-    auto analyzed = oq3::frontend::analyzeOpenQASM(*parsed.program);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_FALSE(analyzed.diagnostics.front().message.empty());
@@ -1594,6 +2566,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
 TEST(OpenQASMFrontendTest, TracksDefiniteStateAndBlockLocalBits) {
   constexpr llvm::StringLiteral source = R"qasm(
 OPENQASM 3.1;
+include "stdgates.inc";
 qubit[2] q;
 int fromTrueBranch;
 if (true) { fromTrueBranch = 1; }
@@ -1619,11 +2592,12 @@ output bit[2] result;
 result = measure q;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->outputs.size(), 1);
   EXPECT_EQ(analyzed.program->outputs.front().kind,
-            oq3::frontend::OutputKind::BitRegister);
+            openqasm::frontend::OutputKind::BitRegister);
   EXPECT_EQ(
       analyzed.program->registers[analyzed.program->outputs.front().symbol]
           .name,
@@ -1638,7 +2612,7 @@ TEST(OpenQASMFrontendTest, RejectsSignedMinimumDivisionAndModuloOverflow) {
       "const int value = minimum % -1;",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("overflows"),
@@ -1703,12 +2677,12 @@ output bit[4] result;
 result = measure q;
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 }
 
 TEST(OpenQASMFrontendTest, ConstantEvaluationShortCircuitsLogicalOperands) {
-  auto analyzed = oq3::frontend::analyzeOpenQASM(R"qasm(
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
 OPENQASM 3.1;
 bool andValue = false && (1 / 0 == 0);
 bool orValue = true || (1 / 0 == 0);
@@ -1717,13 +2691,13 @@ bool orValue = true || (1 / 0 == 0);
   ASSERT_EQ(analyzed.program->scalars.size(), 2);
   ASSERT_EQ(analyzed.program->conditions.size(), 2);
   EXPECT_EQ(analyzed.program->conditions[0].kind,
-            oq3::frontend::ConditionKind::Literal);
+            openqasm::frontend::ConditionKind::Literal);
   EXPECT_FALSE(analyzed.program->conditions[0].literal);
   EXPECT_EQ(analyzed.program->conditions[1].kind,
-            oq3::frontend::ConditionKind::Literal);
+            openqasm::frontend::ConditionKind::Literal);
   EXPECT_TRUE(analyzed.program->conditions[1].literal);
 
-  auto invalid = oq3::frontend::analyzeOpenQASM(
+  auto invalid = openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; const bool value = false && (1 / 0);");
   ASSERT_FALSE(invalid);
   ASSERT_FALSE(invalid.diagnostics.empty());
@@ -1742,7 +2716,7 @@ TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {
       "OPENQASM 3.1; qubit q; bit value; value += measure q;",
   });
   for (const auto source : sources) {
-    auto parsed = oq3::frontend::parseOpenQASM(source);
+    auto parsed = openqasm::frontend::parseOpenQASM(source);
     ASSERT_FALSE(parsed) << source.str();
     ASSERT_FALSE(parsed.diagnostics.empty());
   }
@@ -1754,7 +2728,7 @@ TEST(OpenQASMFrontendTest, AcceptsMixedPhysicalAndDeclaredQubits) {
       "OPENQASM 3.1; x $0; qubit q; x q;",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     EXPECT_TRUE(analyzed) << source.str();
   }
 }
@@ -1769,7 +2743,7 @@ qreg q[1];
 gate sx a { U(pi/2, -pi/2, pi/2) a; }
 sx q[0];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   EXPECT_TRUE(llvm::none_of(analyzed.program->gates, [](const auto& gate) {
     return gate.name == "sx";
@@ -1783,7 +2757,7 @@ include "stdgates.inc";
 qubit q;
 gate sx a { U(pi/2, -pi/2, pi/2) a; }
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("already declared"),
@@ -1801,13 +2775,13 @@ qubit q;
 r(0.5, 0.25) q;
 )qasm";
 
-  auto compatible = oq3::frontend::analyzeOpenQASM(source);
+  auto compatible = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(compatible) << compatible.diagnostics.front().message;
   EXPECT_TRUE(llvm::none_of(compatible.program->gates,
                             [](const auto& gate) { return gate.name == "r"; }));
 
-  auto strict = oq3::frontend::analyzeOpenQASM(
-      source, {.gatePolicy = oq3::frontend::GatePolicy::Strict});
+  auto strict = openqasm::frontend::analyzeOpenQASM(
+      source, openqasm::frontend::GatePolicy::Strict);
   ASSERT_TRUE(strict) << strict.diagnostics.front().message;
   EXPECT_TRUE(llvm::any_of(strict.program->gates,
                            [](const auto& gate) { return gate.name == "r"; }));
@@ -1823,7 +2797,7 @@ gate r(theta, phi) q0, q1 {}
 )qasm",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed) << source.str();
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(
@@ -1843,26 +2817,39 @@ h q[0];
 measure q[0] -> c[0];
 if(c==1) x q[1];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
 }
 
-TEST(OpenQASMFrontendTest, AcceptsWideIntegerLiteralInOpenQASM2If) {
-  // 2^70 + 9 fits in an 80-bit register but exceeds uint64_t.
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[1];
-creg c[80];
-measure q[0] -> c[0];
-if(c==1180591620717411303433) x q[0];
-)qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
-  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
-  EXPECT_TRUE(llvm::any_of(analyzed.program->conditions, [](const auto& c) {
-    return c.kind == oq3::frontend::ConditionKind::RegisterComparison &&
-           c.expected[70];
-  }));
+TEST(OpenQASMFrontendTest, AcceptsWideIntegerLiterals) {
+  constexpr const char* binary = "0b1000000_00000000_00000000_00000000_"
+                                 "00000000_00000000_00000000_00000000_00001001";
+  for (const auto* literal : {
+           "1180591620717411303433",
+           "1_180_591_620_717_411_303_433",
+           "01180591620717411303433",
+           "0X40_0000000000000009",
+           "0x40_0000000000000009",
+           "0o200000000000000000000011",
+           binary,
+       }) {
+    for (const auto& source : {
+             std::string("OPENQASM 2.0; qreg q[1]; creg c[80]; if(c == ") +
+                 literal + ") U(0,0,0) q[0];",
+             std::string("OPENQASM 3.1; bit[80] c = ") + literal + ";",
+         }) {
+      SCOPED_TRACE(source);
+      auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+      ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+      EXPECT_TRUE(llvm::any_of(
+          analyzed.program->bitVectorExpressions, [](const auto& value) {
+            return value.kind ==
+                       openqasm::frontend::BitVectorExpressionKind::Constant &&
+                   value.width == 80 &&
+                   value.constant == ((llvm::APInt(80, 1) << 70) + 9);
+          }));
+    }
+  }
 }
 
 TEST(OpenQASMFrontendTest, PromotesNarrowUnsignedBitRegisterCastToInt) {
@@ -1873,17 +2860,17 @@ bit[2] value = measure q;
 if (uint[2](value) < -1) {}
 )qasm";
 
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   const auto comparison =
       llvm::find_if(analyzed.program->conditions, [](const auto& condition) {
-        return condition.kind == oq3::frontend::ConditionKind::Comparison;
+        return condition.kind == openqasm::frontend::ConditionKind::Comparison;
       });
   ASSERT_NE(comparison, analyzed.program->conditions.end());
   EXPECT_EQ(analyzed.program->expressions[comparison->comparisonLhs].type,
-            oq3::frontend::ScalarType::Int);
+            openqasm::frontend::ScalarType::Int);
   EXPECT_EQ(analyzed.program->expressions[comparison->comparisonRhs].type,
-            oq3::frontend::ScalarType::Int);
+            openqasm::frontend::ScalarType::Int);
 }
 
 TEST(OpenQASMFrontendTest, RejectsUnsupportedBitRegisterExpressionOperands) {
@@ -1912,7 +2899,7 @@ TEST(OpenQASMFrontendTest, RejectsUnsupportedBitRegisterExpressionOperands) {
 
   for (const auto& invalid : invalidExpressions) {
     SCOPED_TRACE(invalid.source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(invalid.source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(invalid.source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(invalid.diagnostic),
@@ -1935,6 +2922,21 @@ TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
       {
           .source = "OPENQASM 3.1; qubit[65] q; bit[65] value = measure q; "
                     "uint result = uint[65](value);",
+          .diagnostic = "supports widths from 1 through 64",
+      },
+      {
+          .source = "OPENQASM 3.1; qubit[65] q; bit[65] value = measure q; "
+                    "uint result = uint[64](uint[66](value));",
+          .diagnostic = "must match the bit-register width",
+      },
+      {
+          .source = "OPENQASM 3.1; bit[65] value; "
+                    "uint result = uint[64](uint[65](value));",
+          .diagnostic = "has not been initialized",
+      },
+      {
+          .source = "OPENQASM 3.1; bit[65] value; "
+                    "uint result = uint[64](uint[65](value) + 1);",
           .diagnostic = "supports widths from 1 through 64",
       },
       {
@@ -1961,32 +2963,14 @@ TEST(OpenQASMFrontendTest, RejectsInvalidSizedBitRegisterCasts) {
 
   for (const auto& invalid : invalidCasts) {
     SCOPED_TRACE(invalid.source.str());
-    auto analyzed = oq3::frontend::analyzeOpenQASM(invalid.source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(
+        invalid.source, openqasm::frontend::GatePolicy::Strict);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find(invalid.diagnostic),
               std::string::npos)
         << analyzed.diagnostics.front().message;
   }
-}
-
-TEST(OpenQASMFrontendTest,
-     AcceptsWideIntegerLiteralWithDigitSeparatorsInOpenQASM2If) {
-  // Same value as above, spelled with grammar-legal digit separators.
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 2.0;
-include "qelib1.inc";
-qreg q[1];
-creg c[80];
-measure q[0] -> c[0];
-if(c==1_180_591_620_717_411_303_433) x q[0];
-)qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
-  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
-  EXPECT_TRUE(llvm::any_of(analyzed.program->conditions, [](const auto& c) {
-    return c.kind == oq3::frontend::ConditionKind::RegisterComparison &&
-           c.expected[70];
-  }));
 }
 
 TEST(OpenQASMFrontendTest,
@@ -1999,11 +2983,11 @@ creg c[80];
 measure q[0] -> c[0];
 if(c==123456789012345678901234567890) x q[0];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
-  const oq3::frontend::IfStatement* conditional = nullptr;
+  const openqasm::frontend::IfStatement* conditional = nullptr;
   for (const auto statement : analyzed.program->body) {
-    conditional = std::get_if<oq3::frontend::IfStatement>(
+    conditional = std::get_if<openqasm::frontend::IfStatement>(
         &analyzed.program->statements[statement].data);
     if (conditional != nullptr) {
       break;
@@ -2011,7 +2995,7 @@ if(c==123456789012345678901234567890) x q[0];
   }
   ASSERT_NE(conditional, nullptr);
   const auto& condition = analyzed.program->conditions[conditional->condition];
-  ASSERT_EQ(condition.kind, oq3::frontend::ConditionKind::Literal);
+  ASSERT_EQ(condition.kind, openqasm::frontend::ConditionKind::Literal);
   EXPECT_FALSE(condition.literal);
 }
 
@@ -2025,13 +3009,15 @@ creg c[80];
 measure q[0] -> c[0];
 if(c==1) x q[0];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
-  /// Truncating to 64 bits would omit the leading zero bits.
-  EXPECT_TRUE(llvm::any_of(analyzed.program->conditions, [](const auto& c) {
-    return c.kind == oq3::frontend::ConditionKind::RegisterComparison &&
-           c.expected.getBitWidth() == 80U && c.expected == 1U;
-  }));
+  // Truncating to 64 bits would omit the leading zero bits.
+  EXPECT_TRUE(
+      llvm::any_of(analyzed.program->bitVectorExpressions, [](const auto& c) {
+        return c.kind ==
+                   openqasm::frontend::BitVectorExpressionKind::Constant &&
+               c.constant.getBitWidth() == 80U && c.constant == 1U;
+      }));
 }
 
 TEST(OpenQASMFrontendTest, RejectsNegativeOpenQASM2RegisterCondition) {
@@ -2042,7 +3028,7 @@ qreg q[1];
 creg c[2];
 if(c==-1) x q[0];
 )qasm";
-  auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
   EXPECT_NE(analyzed.diagnostics.front().message.find("unsigned integer"),
@@ -2055,7 +3041,7 @@ TEST(OpenQASMFrontendTest, RejectsWideIntegerLiteralInOrdinaryConstants) {
       "OPENQASM 3.1; int value = 999_999_999_999_999_999_999_999_999_999;",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed) << source.str();
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("exceeds 64-bit"),
@@ -2073,7 +3059,7 @@ TEST(OpenQASMFrontendTest,
       "(999999999999999999999999999999 == 0);",
   });
   for (const auto source : sources) {
-    auto analyzed = oq3::frontend::analyzeOpenQASM(source);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed) << source.str();
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_NE(analyzed.diagnostics.front().message.find("exceeds 64-bit"),
@@ -2082,4 +3068,80 @@ TEST(OpenQASMFrontendTest,
   }
 }
 
+TEST(OpenQASMFrontendTest, BoundsAffineProofWorkAcrossAssignments) {
+  std::string source = "OPENQASM 3.1; int a = 1;";
+  for (size_t i = 0; i < 60; ++i) {
+    source += "a = a + a;";
+  }
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, DeduplicatesLargeStaticControlledGateOperands) {
+  constexpr size_t width = 16000;
+  std::string source = "OPENQASM 3.1; qubit[" + std::to_string(width) +
+                       "] q; ctrl(" + std::to_string(width - 1) + ") @ x ";
+  for (size_t i = 0; i < width; ++i) {
+    source += "q[" + std::to_string(i) + "]" + (i + 1 == width ? ";" : ",");
+  }
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
+  source.replace(source.rfind("q["), std::string::npos, "q[0];");
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(source));
+}
+
+TEST(OpenQASMFrontendTest, AcceptsExactWidthBitStringsAndFloatCasts) {
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; bit[5] b = \"10_001\"; float f = float(int[64](1));"));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; bit[4] b = \"10_001\";"));
+  EXPECT_FALSE(
+      openqasm::frontend::analyzeOpenQASM("OPENQASM 3.1; bit[3] b = \"102\";"));
+  EXPECT_FALSE(
+      openqasm::frontend::analyzeOpenQASM("OPENQASM 3.1; bit b = \"_\";"));
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; float f = float[32](1);"));
+}
+
 } // namespace
+
+TEST(OpenQASMFrontendTest, RoundsDecimalFloatLiteralsCorrectly) {
+  struct Literal {
+    llvm::StringLiteral spelling;
+    double value;
+  };
+  // Compiler literals are correctly rounded; subnormals and underflow take
+  // the out-of-range path of the conversion.
+  constexpr auto literals = std::to_array<Literal>({
+      {"0.1", 0.1},
+      {".5", 0.5},
+      {"5.", 5.0},
+      {"1E+3", 1e3},
+      {"1e-3", 1e-3},
+      {"1_2.3_4e+1_0", 12.34e10},
+      {"3.14159265358979323846264338327950288", std::numbers::pi},
+      {"0.30000000000000004", 0.30000000000000004},
+      {"1.7976931348623157e308", 1.7976931348623157e308},
+      {"2.2250738585072014e-308", 2.2250738585072014e-308},
+      {"4.9e-324", 4.9e-324},
+      {"1e-400", 0.0},
+  });
+  for (const auto& literal : literals) {
+    SCOPED_TRACE(literal.spelling.str());
+    const std::string source = "OPENQASM 3.1; include \"stdgates.inc\"; "
+                               "qubit q; rx(" +
+                               literal.spelling.str() + ") q;";
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+    const auto* application = std::get_if<openqasm::frontend::GateApplication>(
+        &analyzed.program->statements[analyzed.program->body.back()].data);
+    ASSERT_NE(application, nullptr);
+    const auto& parameter =
+        analyzed.program->expressions.at(application->parameters.front());
+    const auto& value =
+        parameter.kind == openqasm::frontend::ExpressionKind::Cast
+            ? analyzed.program->expressions.at(parameter.lhs)
+            : parameter;
+    ASSERT_EQ(value.kind, openqasm::frontend::ExpressionKind::Constant);
+    EXPECT_EQ(std::get<double>(value.constant), literal.value);
+  }
+}

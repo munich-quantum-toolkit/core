@@ -10,395 +10,505 @@
 
 #include "DeviceRegistry.hpp"
 
-#include "qdmi/driver/Driver.hpp"
+#include "qdmi/common/Common.hpp"
+#include "qdmi/common/DeviceConfiguration.hpp"
 
-#include <nlohmann/json.hpp> // NOLINT(misc-include-cleaner)
+#include "Driver.hpp"
+
+#include "qdmi/constants.h"
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <initializer_list>
 #include <map>
+#include <mutex>
 #include <optional>
-#include <set>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+using llvm::Error;
+using llvm::Expected;
 
-namespace qdmi::detail {
+namespace qdmi {
 namespace {
-using Json = nlohmann::json; // NOLINT(misc-include-cleaner)
-
-struct SessionPatch {
-  std::optional<std::string> baseUrl;
-  std::optional<std::string> token;
-  std::optional<std::filesystem::path> authFile;
-  std::optional<std::string> authUrl;
-  std::optional<std::string> username;
-  std::optional<std::string> password;
-  std::optional<DeviceConfigurationSource> deviceConfiguration;
-  std::optional<std::string> custom1;
-  std::optional<std::string> custom2;
-  std::optional<std::string> custom3;
-  std::optional<std::string> custom4;
-  std::optional<std::string> custom5;
+struct SessionStringField {
+  std::string_view key;
+  std::optional<std::string> DeviceSessionConfig::* member;
 };
+
+constexpr auto SESSION_STRING_FIELDS = std::to_array<SessionStringField>({
+    {"base-url", &DeviceSessionConfig::baseUrl},
+    {"token", &DeviceSessionConfig::token},
+    {"auth-url", &DeviceSessionConfig::authUrl},
+    {"username", &DeviceSessionConfig::username},
+    {"password", &DeviceSessionConfig::password},
+    {"project-id", &DeviceSessionConfig::projectId},
+    {"backend", &DeviceSessionConfig::backend},
+    {"custom1", &DeviceSessionConfig::custom1},
+    {"custom2", &DeviceSessionConfig::custom2},
+    {"custom3", &DeviceSessionConfig::custom3},
+    {"custom4", &DeviceSessionConfig::custom4},
+    {"custom5", &DeviceSessionConfig::custom5},
+});
+
+template <class T>
+void applyOverride(std::optional<T>& value,
+                   const std::optional<T>& overrideValue) {
+  if (overrideValue) {
+    value = overrideValue;
+  }
+}
+} // namespace
+
+void DeviceSessionConfig::applyOverrides(const DeviceSessionConfig& overrides) {
+  applyOverride(requestTimeoutMs, overrides.requestTimeoutMs);
+  applyOverride(authFile, overrides.authFile);
+  applyOverride(deviceConfiguration, overrides.deviceConfiguration);
+  for (const auto& field : SESSION_STRING_FIELDS) {
+    applyOverride(this->*field.member, overrides.*field.member);
+  }
+}
+
+namespace detail {
+Error validateDeviceId(const std::string_view id) {
+  if (id.empty()) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Device definition ID must not be empty");
+  }
+  if (id.find('\0') != std::string_view::npos) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Device definition ID must not contain NUL");
+  }
+  return Error::success();
+}
+
+namespace {
+using Json = llvm::json::Value;
 
 struct DefinitionPatch {
   std::string id;
   std::optional<std::filesystem::path> library;
   std::optional<std::string> prefix;
   std::optional<bool> enabled;
-  SessionPatch session;
-  std::filesystem::path source;
+  DeviceSessionConfig session;
+  std::string source;
 };
 
-[[nodiscard]] auto sourceLabel(const std::filesystem::path& source,
-                               const std::string_view path) -> std::string {
-  return source.string() + ":" + std::string(path);
+struct DeviceManifestState {
+  std::mutex mutex;
+  std::vector<std::filesystem::path> paths;
+  llvm::StringSet<> ids;
+  bool frozen = false;
+};
+
+[[nodiscard]] DeviceManifestState& deviceManifestState() {
+  static DeviceManifestState state;
+  return state;
 }
 
-void requireObject(const Json& value, const std::filesystem::path& source,
-                   const std::string_view path) {
-  if (!value.is_object()) {
-    throw std::invalid_argument(sourceLabel(source, path) +
-                                " must be an object");
+[[nodiscard]] std::string sourceLabel(const std::string_view source,
+                                      const std::string_view path) {
+  return std::string(source) + ":" + std::string(path);
+}
+
+Error requireObject(const Json& value, const std::string_view source,
+                    const std::string_view path) {
+  if (value.getAsObject() == nullptr) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, path) + " must be an object");
   }
+  return Error::success();
 }
 
-void rejectUnknownKeys(const Json& value,
-                       const std::initializer_list<std::string_view> allowed,
-                       const std::filesystem::path& source,
-                       const std::string_view path) {
-  const std::set<std::string_view> known(allowed);
-  for (const auto& [key, unused] : value.items()) {
-    static_cast<void>(unused);
-    if (!known.contains(key)) {
-      throw std::invalid_argument(sourceLabel(source, path) +
-                                  " contains unknown key '" + key + "'");
+Error rejectUnknownKeys(const Json& value,
+                        const llvm::ArrayRef<std::string_view> allowed,
+                        const std::string_view source,
+                        const std::string_view path,
+                        llvm::ArrayRef<SessionStringField> strings = {}) {
+  for (const auto& entry : *value.getAsObject()) {
+    const std::string_view key = llvm::StringRef(entry.first);
+    if (std::ranges::find(allowed, key) == allowed.end() &&
+        std::ranges::find(strings, key, &SessionStringField::key) ==
+            strings.end()) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path) +
+                                 " contains unknown key '" + std::string(key) +
+                                 "'");
     }
   }
+  return Error::success();
 }
 
-[[nodiscard]] auto optionalString(const Json& value, const std::string& key,
-                                  const std::filesystem::path& source,
-                                  const std::string& path)
-    -> std::optional<std::string> {
-  const auto it = value.find(key);
-  if (it == value.end()) {
-    return std::nullopt;
+[[nodiscard]] Expected<std::optional<std::string>>
+optionalString(const Json& value, const std::string_view key,
+               const std::string_view source, const std::string& path) {
+  const auto* const it = value.getAsObject()->get(key);
+  if (it == nullptr) {
+    return std::optional<std::string>{};
   }
-  if (!it->is_string()) {
-    throw std::invalid_argument(sourceLabel(source, path + "." + key) +
-                                " must be a string");
+  if (!it->getAsString()) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, path + "." + std::string(key)) +
+                               " must be a string");
   }
-  return it->get<std::string>();
+  return std::optional<std::string>{it->getAsString()->str()};
 }
 
-[[nodiscard]] auto resolvePath(std::filesystem::path path,
-                               const std::filesystem::path& base)
-    -> std::filesystem::path {
+[[nodiscard]] std::filesystem::path
+resolvePath(std::filesystem::path path, const std::filesystem::path& base) {
   if (path.is_relative()) {
     path = base / path;
   }
   return path.lexically_normal();
 }
 
-[[nodiscard]] auto absolutePath(const std::filesystem::path& path)
-    -> std::filesystem::path {
-  if (path.empty()) {
-    return {};
+[[nodiscard]] Expected<DeviceSessionConfig>
+parseSessionPatch(const Json& value, const std::string_view source,
+                  const std::string& path, const std::filesystem::path& base) {
+  if (auto error = requireObject(value, source, path)) {
+    return error;
   }
-  return std::filesystem::absolute(path).lexically_normal();
-}
-
-[[nodiscard]] auto
-parseSessionPatch(const Json& value, const std::filesystem::path& source,
-                  const std::string& path, const std::filesystem::path& base)
-    -> SessionPatch {
-  requireObject(value, source, path);
-  rejectUnknownKeys(value,
-                    {
-                        "base-url",
-                        "token",
-                        "auth-file",
-                        "auth-url",
-                        "username",
-                        "password",
-                        "custom1",
-                        "custom2",
-                        "custom3",
-                        "custom4",
-                        "custom5",
-                        "device-config",
-                    },
-                    source, path);
-  SessionPatch patch;
-  patch.baseUrl = optionalString(value, "base-url", source, path);
-  patch.token = optionalString(value, "token", source, path);
-  patch.authUrl = optionalString(value, "auth-url", source, path);
-  patch.username = optionalString(value, "username", source, path);
-  patch.password = optionalString(value, "password", source, path);
-  patch.custom1 = optionalString(value, "custom1", source, path);
-  patch.custom2 = optionalString(value, "custom2", source, path);
-  patch.custom3 = optionalString(value, "custom3", source, path);
-  patch.custom4 = optionalString(value, "custom4", source, path);
-  patch.custom5 = optionalString(value, "custom5", source, path);
-  if (const auto config = value.find("device-config"); config != value.end()) {
-    const auto configPath = path + ".device-config";
-    requireObject(*config, source, configPath);
-    rejectUnknownKeys(*config, {"inline", "file"}, source, configPath);
-    const auto inlineConfig = config->find("inline");
-    const auto fileConfig = config->find("file");
-    if ((inlineConfig == config->end()) == (fileConfig == config->end())) {
-      throw std::invalid_argument(sourceLabel(source, configPath) +
-                                  " must contain exactly one of 'inline' and "
-                                  "'file'");
+  if (auto error = rejectUnknownKeys(
+          value, {"request-timeout-ms", "auth-file", "device-config"}, source,
+          path, SESSION_STRING_FIELDS)) {
+    return error;
+  }
+  DeviceSessionConfig patch;
+  if (const auto* timeout = value.getAsObject()->get("request-timeout-ms")) {
+    patch.requestTimeoutMs = timeout->getAsUINT64();
+    if (!patch.requestTimeoutMs) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path + ".request-timeout-ms") +
+                                 " must be a positive integer");
     }
-    if (inlineConfig != config->end()) {
-      if (!inlineConfig->is_object()) {
-        throw std::invalid_argument(
-            sourceLabel(source, configPath + ".inline") + " must be an object");
+  }
+  for (const auto& [key, member] : SESSION_STRING_FIELDS) {
+    auto result = optionalString(value, key, source, path);
+    if (!result) {
+      return result.takeError();
+    }
+    patch.*member = std::move(*result);
+  }
+  if (const auto* const config = value.getAsObject()->get("device-config");
+      config != nullptr) {
+    const auto configPath = path + ".device-config";
+    if (auto error = requireObject(*config, source, configPath)) {
+      return error;
+    }
+    if (auto error = rejectUnknownKeys(*config, {"inline", "file"}, source,
+                                       configPath)) {
+      return error;
+    }
+    const auto* const inlineConfig = config->getAsObject()->get("inline");
+    const auto* const fileConfig = config->getAsObject()->get("file");
+    if ((inlineConfig == nullptr) == (fileConfig == nullptr)) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, configPath) +
+                                 " must contain exactly one of 'inline' and "
+                                 "'file'");
+    }
+    if (inlineConfig != nullptr) {
+      if (inlineConfig->getAsObject() == nullptr) {
+        return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                               sourceLabel(source, configPath + ".inline") +
+                                   " must be an object");
       }
-      patch.deviceConfiguration =
-          InlineDeviceConfiguration{.json = inlineConfig->dump()};
+      patch.deviceConfiguration = InlineDeviceConfiguration{
+          .json = llvm::formatv("{0}", *inlineConfig).str(),
+      };
     } else {
-      if (!fileConfig->is_string() ||
-          fileConfig->get_ref<const std::string&>().empty()) {
-        throw std::invalid_argument(sourceLabel(source, configPath + ".file") +
-                                    " must be a non-empty string");
+      if (!fileConfig->getAsString() || fileConfig->getAsString()->empty() ||
+          fileConfig->getAsString()->contains('\0')) {
+        return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                               sourceLabel(source, configPath + ".file") +
+                                   " must be a non-empty string");
+      }
+      auto filePath = pathFromString(*fileConfig->getAsString());
+      if (!filePath) {
+        return filePath.takeError();
       }
       patch.deviceConfiguration = FileDeviceConfiguration{
-          .path = resolvePath(fileConfig->get<std::string>(), base),
+          .path = resolvePath(std::move(*filePath), base),
       };
     }
   }
-  if (auto authFile = optionalString(value, "auth-file", source, path)) {
-    patch.authFile = resolvePath(*authFile, base);
+  auto authFile = optionalString(value, "auth-file", source, path);
+  if (!authFile) {
+    return authFile.takeError();
+  }
+  if (*authFile) {
+    if ((*authFile)->empty() || (*authFile)->find('\0') != std::string::npos) {
+      return qdmi::makeError(
+          QDMI_ERROR_INVALIDARGUMENT,
+          sourceLabel(source, path + ".auth-file") +
+              " must be a non-empty path without null bytes");
+    }
+    auto filePath = pathFromString(**authFile);
+    if (!filePath) {
+      return filePath.takeError();
+    }
+    patch.authFile = resolvePath(std::move(*filePath), base);
+  }
+  if (auto error = patch.validate(llvm::Twine(source) + ":" + path)) {
+    return error;
   }
   return patch;
 }
 
-[[nodiscard]] auto
-parseDevicePatch(const Json& value, const std::filesystem::path& source,
-                 const std::string& path, const std::filesystem::path& base)
-    -> DefinitionPatch {
-  requireObject(value, source, path);
-  rejectUnknownKeys(value, {"id", "library", "prefix", "enabled", "session"},
-                    source, path);
-  const auto id = optionalString(value, "id", source, path);
+[[nodiscard]] Expected<DefinitionPatch>
+parseDevicePatch(const Json& value, const std::string_view source,
+                 const std::string& path, const std::filesystem::path& base) {
+  if (auto error = requireObject(value, source, path)) {
+    return error;
+  }
+  if (auto error = rejectUnknownKeys(
+          value, {"id", "library", "prefix", "enabled", "session"}, source,
+          path)) {
+    return error;
+  }
+  auto idResult = optionalString(value, "id", source, path);
+  if (!idResult) {
+    return idResult.takeError();
+  }
+  const auto& id = (*idResult);
   if (!id || id->empty()) {
-    throw std::invalid_argument(sourceLabel(source, path + ".id") +
-                                " must be a non-empty string");
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, path + ".id") +
+                               " must be a non-empty string");
+  }
+  if (auto error = validateDeviceId(*id)) {
+    return error;
   }
   DefinitionPatch patch;
   patch.id = *id;
   patch.source = source;
-  if (auto library = optionalString(value, "library", source, path)) {
-    patch.library = resolvePath(*library, base);
+  auto library = optionalString(value, "library", source, path);
+  if (!library) {
+    return library.takeError();
   }
-  patch.prefix = optionalString(value, "prefix", source, path);
-  if (const auto it = value.find("enabled"); it != value.end()) {
-    if (!it->is_boolean()) {
-      throw std::invalid_argument(sourceLabel(source, path + ".enabled") +
-                                  " must be a boolean");
+  if (*library) {
+    if ((*library)->empty() || (*library)->find('\0') != std::string::npos) {
+      return qdmi::makeError(
+          QDMI_ERROR_INVALIDARGUMENT,
+          sourceLabel(source, path + ".library") +
+              " must be a non-empty path without null bytes");
     }
-    patch.enabled = it->get<bool>();
+    auto libraryPath = pathFromString(**library);
+    if (!libraryPath) {
+      return libraryPath.takeError();
+    }
+    patch.library = resolvePath(std::move(*libraryPath), base);
   }
-  if (const auto it = value.find("session"); it != value.end()) {
-    patch.session = parseSessionPatch(*it, source, path + ".session", base);
+  auto prefix = optionalString(value, "prefix", source, path);
+  if (!prefix) {
+    return prefix.takeError();
+  }
+  patch.prefix = std::move(*prefix);
+  if (patch.prefix && patch.prefix->find('\0') != std::string::npos) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, path + ".prefix") +
+                               " must not contain null bytes");
+  }
+  if (const auto* const it = value.getAsObject()->get("enabled");
+      it != nullptr) {
+    if (!it->getAsBoolean()) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path + ".enabled") +
+                                 " must be a boolean");
+    }
+    patch.enabled = it->getAsBoolean();
+  }
+  if (const auto* const it = value.getAsObject()->get("session");
+      it != nullptr) {
+    auto session = parseSessionPatch(*it, source, path + ".session", base);
+    if (!session) {
+      return session.takeError();
+    }
+    patch.session = std::move(*session);
   }
   return patch;
 }
 
-[[nodiscard]] auto parseConfiguration(const Json& root,
-                                      const std::filesystem::path& source,
-                                      const std::filesystem::path& base)
-    -> std::vector<DefinitionPatch> {
-  requireObject(root, source, "$");
-  rejectUnknownKeys(root, {"schema-version", "qdmi"}, source, "$");
-  const auto version = root.find("schema-version");
-  if (version == root.end() || !version->is_number_integer() ||
-      version->get<int>() != 1) {
-    throw std::invalid_argument(sourceLabel(source, "$.schema-version") +
-                                " must be the integer 1");
+[[nodiscard]] Expected<std::vector<DefinitionPatch>>
+parseConfiguration(const Json& root, const std::string_view source,
+                   const std::filesystem::path& base) {
+  if (auto error = requireObject(root, source, "$")) {
+    return error;
   }
-  const auto qdmiConfig = root.find("qdmi");
-  if (qdmiConfig == root.end()) {
-    return {};
+  if (auto error =
+          rejectUnknownKeys(root, {"schema-version", "qdmi"}, source, "$")) {
+    return error;
   }
-  requireObject(*qdmiConfig, source, "$.qdmi");
-  rejectUnknownKeys(*qdmiConfig, {"devices"}, source, "$.qdmi");
-  const auto devices = qdmiConfig->find("devices");
-  if (devices == qdmiConfig->end()) {
-    return {};
+  const auto* const version = root.getAsObject()->get("schema-version");
+  if (version == nullptr || version->getAsUINT64() != 1) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, "$.schema-version") +
+                               " must be the integer 1");
   }
-  if (!devices->is_array()) {
-    throw std::invalid_argument(sourceLabel(source, "$.qdmi.devices") +
-                                " must be an array");
+  const auto* const qdmiConfig = root.getAsObject()->get("qdmi");
+  if (qdmiConfig == nullptr) {
+    return std::vector<DefinitionPatch>{};
   }
-  std::set<std::string> ids;
+  if (auto error = requireObject(*qdmiConfig, source, "$.qdmi")) {
+    return error;
+  }
+  if (auto error =
+          rejectUnknownKeys(*qdmiConfig, {"devices"}, source, "$.qdmi")) {
+    return error;
+  }
+  const auto* const devices = qdmiConfig->getAsObject()->get("devices");
+  if (devices == nullptr) {
+    return std::vector<DefinitionPatch>{};
+  }
+  if (devices->getAsArray() == nullptr) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           sourceLabel(source, "$.qdmi.devices") +
+                               " must be an array");
+  }
+  llvm::StringSet<> ids;
   std::vector<DefinitionPatch> patches;
-  patches.reserve(devices->size());
-  for (size_t i = 0; i < devices->size(); ++i) {
-    auto patch =
-        parseDevicePatch((*devices)[i], source,
+  patches.reserve(devices->getAsArray()->size());
+  for (size_t i = 0; i < devices->getAsArray()->size(); ++i) {
+    auto result =
+        parseDevicePatch((*devices->getAsArray())[i], source,
                          "$.qdmi.devices[" + std::to_string(i) + "]", base);
-    if (!ids.emplace(patch.id).second) {
-      throw std::invalid_argument(sourceLabel(source, "$.qdmi.devices") +
-                                  " contains duplicate id '" + patch.id + "'");
+    if (!result) {
+      return result.takeError();
+    }
+    auto& patch = (*result);
+    if (!ids.insert(patch.id).second) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, "$.qdmi.devices") +
+                                 " contains duplicate id '" + patch.id + "'");
     }
     patches.emplace_back(std::move(patch));
   }
   return patches;
 }
 
-[[nodiscard]] auto readJson(const std::filesystem::path& path) -> Json {
-  std::ifstream stream(path);
-  if (!stream) {
-    throw std::runtime_error("Cannot open QDMI configuration file: " +
-                             path.string());
+[[nodiscard]] Expected<Json> parseJson(std::string_view text,
+                                       const std::string_view source) {
+  auto value = llvm::json::parse(text);
+  if (!value) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           std::string(source) + ": " +
+                               llvm::toString(value.takeError()));
   }
-  try {
-    return Json::parse(stream);
-  } catch (const Json::parse_error& error) {
-    throw std::invalid_argument(path.string() +
-                                ": invalid JSON: " + error.what());
-  }
+  return std::move(*value);
 }
 
-template <class T>
-void mergeOptional(std::optional<T>& target, const std::optional<T>& source) {
-  if (source) {
-    target = source;
+[[nodiscard]] Expected<Json> readJson(const std::filesystem::path& path) {
+  auto source = pathToString(path);
+  if (!source) {
+    return source.takeError();
   }
-}
-
-void mergeSession(SessionPatch& target, const SessionPatch& source) {
-  mergeOptional(target.baseUrl, source.baseUrl);
-  mergeOptional(target.token, source.token);
-  mergeOptional(target.authFile, source.authFile);
-  mergeOptional(target.authUrl, source.authUrl);
-  mergeOptional(target.username, source.username);
-  mergeOptional(target.password, source.password);
-  mergeOptional(target.deviceConfiguration, source.deviceConfiguration);
-  mergeOptional(target.custom1, source.custom1);
-  mergeOptional(target.custom2, source.custom2);
-  mergeOptional(target.custom3, source.custom3);
-  mergeOptional(target.custom4, source.custom4);
-  mergeOptional(target.custom5, source.custom5);
+  auto buffer = llvm::MemoryBuffer::getFile(*source);
+  if (!buffer) {
+    return qdmi::makeError(QDMI_ERROR_FATAL,
+                           *source + ": " + buffer.getError().message());
+  }
+  return parseJson((*buffer)->getBuffer(), *source);
 }
 
 void mergePatch(DefinitionPatch& target, const DefinitionPatch& source) {
-  mergeOptional(target.library, source.library);
-  mergeOptional(target.prefix, source.prefix);
-  mergeOptional(target.enabled, source.enabled);
-  mergeSession(target.session, source.session);
+  applyOverride(target.library, source.library);
+  applyOverride(target.prefix, source.prefix);
+  applyOverride(target.enabled, source.enabled);
+  target.session.applyOverrides(source.session);
   target.source = source.source;
 }
 
-[[nodiscard]] auto moduleDirectory() -> std::filesystem::path {
-#ifdef _WIN32
-  HMODULE module = nullptr;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                         reinterpret_cast<LPCWSTR>(&moduleDirectory),
-                         &module) == 0) {
-    return {};
-  }
-  std::wstring buffer(MAX_PATH, L'\0');
-  while (true) {
-    const auto size = GetModuleFileNameW(module, buffer.data(),
-                                         static_cast<DWORD>(buffer.size()));
-    if (size == 0) {
-      return {};
-    }
-    if (size < buffer.size()) {
-      buffer.resize(size);
-      return std::filesystem::path(buffer).parent_path();
-    }
-    buffer.resize(buffer.size() * 2);
-  }
-#else
-  Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(&moduleDirectory), &info) == 0 ||
-      info.dli_fname == nullptr) {
-    return {};
-  }
-  return std::filesystem::path(info.dli_fname).parent_path();
-#endif
-}
-
-[[nodiscard]] auto environment(const char* name) -> std::optional<std::string> {
-#ifdef _WIN32
-  char* raw = nullptr;
-  size_t size = 0;
-  if (_dupenv_s(&raw, &size, name) != 0 || raw == nullptr) {
-    return std::nullopt;
-  }
-  const std::unique_ptr<char, decltype(&std::free)> value(raw, &std::free);
-  if (*value == '\0') {
-    return std::nullopt;
-  }
-  return std::string(value.get());
-#else
-  if (const auto* value = std::getenv(name);
-      value != nullptr && *value != '\0') {
-    return std::string(value);
-  }
-  return std::nullopt;
-#endif
-}
-
-void appendIfFile(std::vector<std::filesystem::path>& files,
-                  const std::filesystem::path& path) {
-  const auto absolute = absolutePath(path);
+Error appendIfFile(std::vector<std::filesystem::path>& files,
+                   const std::filesystem::path& path) {
+  const auto& absolute = path;
   if (absolute.empty()) {
-    return;
+    return Error::success();
   }
-  std::error_code error;
-  if (std::filesystem::is_regular_file(absolute, error)) {
+  auto filename = pathToString(absolute);
+  if (!filename) {
+    return filename.takeError();
+  }
+  if (llvm::sys::fs::is_regular_file(*filename)) {
     files.emplace_back(absolute);
   }
+  return Error::success();
 }
 
-void appendFragments(std::vector<std::filesystem::path>& files,
-                     const std::filesystem::path& directory) {
-  const auto absolute = absolutePath(directory);
+Error appendFragments(std::vector<std::filesystem::path>& files,
+                      const std::filesystem::path& directory) {
+  const auto& absolute = directory;
   if (absolute.empty()) {
-    return;
+    return Error::success();
   }
-  std::error_code error;
-  if (!std::filesystem::is_directory(absolute, error)) {
-    return;
+  auto filename = pathToString(absolute);
+  if (!filename) {
+    return filename.takeError();
+  }
+  if (!llvm::sys::fs::is_directory(*filename)) {
+    return Error::success();
   }
   std::vector<std::filesystem::path> found;
-  for (const auto& entry : std::filesystem::directory_iterator(absolute)) {
-    if (entry.is_regular_file() &&
-        entry.path().filename().string().ends_with(".qdmi.json")) {
-      found.emplace_back(entry.path());
+  std::error_code error;
+  for (llvm::sys::fs::directory_iterator entry(*filename, error), end;
+       !error && entry != end; entry.increment(error)) {
+    const auto status = entry->status();
+    if (!status) {
+      return qdmi::makeError(QDMI_ERROR_FATAL, entry->path() + ": " +
+                                                   status.getError().message());
     }
+    if (llvm::sys::fs::is_regular_file(*status) &&
+        llvm::StringRef(entry->path()).ends_with(".qdmi.json")) {
+      auto foundPath = pathFromString(entry->path());
+      if (!foundPath) {
+        return foundPath.takeError();
+      }
+      found.emplace_back(std::move(*foundPath));
+    }
+  }
+  if (error) {
+    return qdmi::makeError(QDMI_ERROR_FATAL,
+                           *filename + ": " + error.message());
   }
   std::ranges::sort(found);
   files.insert(files.end(), found.begin(), found.end());
+  return Error::success();
 }
 
-[[nodiscard]] auto nearestProjectConfiguration(std::filesystem::path directory)
-    -> std::optional<std::filesystem::path> {
+[[nodiscard]] Expected<std::optional<std::filesystem::path>>
+nearestProjectConfiguration(std::filesystem::path directory) {
   while (!directory.empty()) {
     auto dedicated = directory / "qdmi.json";
-    if (std::filesystem::is_regular_file(dedicated)) {
-      return dedicated;
+    auto filename = pathToString(dedicated);
+    if (!filename) {
+      return filename.takeError();
+    }
+    bool regular = false;
+    const auto error = llvm::sys::fs::is_regular_file(*filename, regular);
+    if (regular) {
+      return std::optional<std::filesystem::path>{std::move(dedicated)};
+    }
+    if (error && error != std::errc::no_such_file_or_directory &&
+        error != std::errc::not_a_directory) {
+      return qdmi::makeError(QDMI_ERROR_FATAL,
+                             *filename + ": " + error.message());
     }
     const auto parent = directory.parent_path();
     if (parent == directory) {
@@ -406,129 +516,326 @@ void appendFragments(std::vector<std::filesystem::path>& files,
     }
     directory = parent;
   }
-  return std::nullopt;
+  return std::optional<std::filesystem::path>{};
 }
 
-[[nodiscard]] auto discoverFiles() -> std::vector<std::filesystem::path> {
+[[nodiscard]] Expected<std::vector<std::filesystem::path>>
+discoverFiles(const std::filesystem::path& cwd) {
   std::vector<std::filesystem::path> files;
-  const auto root = moduleDirectory();
-  appendFragments(files, root);
-  appendFragments(files, root / "bin");
-  appendFragments(files, root / "lib");
-  appendFragments(files, root / "mqt-core" / "qdmi");
-  appendFragments(files, root / "qdmi");
+  auto module = moduleDirectory(reinterpret_cast<const void*>(&discoverFiles));
+  if (!module) {
+    return module.takeError();
+  }
+  const auto root = resolvePath(*module, cwd);
+  for (const auto& directory : {
+           root,
+           root / "bin",
+           root / "lib",
+           root / "mqt-core" / "qdmi",
+           root / "qdmi",
+       }) {
+    if (auto error = appendFragments(files, directory)) {
+      return error;
+    }
+  }
+
+  if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_MANIFEST_DIRS")) {
+    llvm::SmallVector<llvm::StringRef> directories;
+    llvm::StringRef(*value).split(directories, llvm::sys::EnvPathSeparator,
+                                  /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    for (const auto directory : directories) {
+      auto path = pathFromString(directory);
+      if (!path) {
+        return path.takeError();
+      }
+      if (auto error =
+              appendFragments(files, resolvePath(std::move(*path), cwd))) {
+        return error;
+      }
+    }
+  }
 
   std::optional<std::filesystem::path> explicitFile;
-  if (auto value = environment("MQT_CORE_QDMI_CONFIG_FILE")) {
-    explicitFile = *value;
+  if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_CONFIG_FILE")) {
+    auto filename = pathFromString(*value);
+    if (!filename) {
+      return filename.takeError();
+    }
+    explicitFile = std::move(*filename);
   }
   if (explicitFile) {
-    const auto resolved =
-        resolvePath(*explicitFile, std::filesystem::current_path());
-    if (!std::filesystem::is_regular_file(resolved)) {
-      throw std::runtime_error("Explicit QDMI configuration file does not "
-                               "exist: " +
-                               resolved.string());
+    const auto resolved = resolvePath(*explicitFile, cwd);
+    auto filename = pathToString(resolved);
+    if (!filename) {
+      return filename.takeError();
+    }
+    if (!llvm::sys::fs::is_regular_file(*filename)) {
+      return qdmi::makeError(QDMI_ERROR_FATAL,
+                             "Explicit QDMI configuration file does not "
+                             "exist: " +
+                                 *filename);
     }
     files.emplace_back(resolved);
     return files;
   }
 
 #ifdef _WIN32
-  if (auto programData = environment("PROGRAMDATA")) {
-    appendIfFile(files, std::filesystem::path(*programData) / "mqt-core" /
-                            "qdmi.json");
-  }
-  if (auto appData = environment("APPDATA")) {
-    appendIfFile(files,
-                 std::filesystem::path(*appData) / "mqt-core" / "qdmi.json");
+  for (const auto* variable : {"PROGRAMDATA", "APPDATA"}) {
+    if (auto value = llvm::sys::Process::GetEnv(variable)) {
+      auto directory = pathFromString(*value);
+      if (!directory) {
+        return directory.takeError();
+      }
+      if (auto error =
+              appendIfFile(files, *directory / "mqt-core" / "qdmi.json")) {
+        return error;
+      }
+    }
   }
 #else
-  appendIfFile(files, "/etc/mqt-core/qdmi.json");
-  if (auto xdg = environment("XDG_CONFIG_HOME")) {
-    appendIfFile(files, std::filesystem::path(*xdg) / "mqt-core" / "qdmi.json");
-  } else if (auto home = environment("HOME")) {
-    appendIfFile(files, std::filesystem::path(*home) / ".config" / "mqt-core" /
-                            "qdmi.json");
+  if (auto error = appendIfFile(files, "/etc/mqt-core/qdmi.json")) {
+    return error;
+  }
+  if (auto xdg = llvm::sys::Process::GetEnv("XDG_CONFIG_HOME");
+      xdg && !xdg->empty()) {
+    if (auto error = appendIfFile(files, std::filesystem::path(*xdg) /
+                                             "mqt-core" / "qdmi.json")) {
+      return error;
+    }
+  } else if (auto home = llvm::sys::Process::GetEnv("HOME")) {
+    if (auto error =
+            appendIfFile(files, std::filesystem::path(*home) / ".config" /
+                                    "mqt-core" / "qdmi.json")) {
+      return error;
+    }
   }
 #endif
-  if (auto project =
-          nearestProjectConfiguration(std::filesystem::current_path())) {
-    files.emplace_back(std::move(*project));
+  auto project = nearestProjectConfiguration(cwd);
+  if (!project) {
+    return project.takeError();
+  }
+  if ((*project)) {
+    files.emplace_back(*(*project));
+  }
+  for (auto& file : files) {
+    file = resolvePath(std::move(file), cwd);
   }
   return files;
 }
 
-[[nodiscard]] auto materialize(const DefinitionPatch& patch)
-    -> std::optional<qdmi::DeviceDefinition> {
-  if (!patch.enabled.value_or(true)) {
-    return std::nullopt;
-  }
+[[nodiscard]] Expected<qdmi::DeviceDefinition>
+materialize(const DefinitionPatch& patch) {
   if (!patch.library || patch.library->empty()) {
-    throw std::invalid_argument(patch.source.string() + ": enabled device '" +
-                                patch.id + "' is missing library");
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           patch.source + ": enabled device '" + patch.id +
+                               "' is missing library");
   }
   if (!patch.prefix || patch.prefix->empty()) {
-    throw std::invalid_argument(patch.source.string() + ": enabled device '" +
-                                patch.id + "' is missing prefix");
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           patch.source + ": enabled device '" + patch.id +
+                               "' is missing prefix");
   }
   qdmi::DeviceDefinition definition;
   definition.id = patch.id;
   definition.library = *patch.library;
   definition.prefix = *patch.prefix;
-  definition.session.baseUrl = patch.session.baseUrl;
-  definition.session.token = patch.session.token;
-  if (patch.session.authFile) {
-    definition.session.authFile = patch.session.authFile;
-  }
-  definition.session.authUrl = patch.session.authUrl;
-  definition.session.username = patch.session.username;
-  definition.session.password = patch.session.password;
-  definition.session.deviceConfiguration = patch.session.deviceConfiguration;
-  definition.session.custom1 = patch.session.custom1;
-  definition.session.custom2 = patch.session.custom2;
-  definition.session.custom3 = patch.session.custom3;
-  definition.session.custom4 = patch.session.custom4;
-  definition.session.custom5 = patch.session.custom5;
+  definition.session = patch.session;
   return definition;
 }
 
 } // namespace
 
-DeviceRegistry::DeviceRegistry() {
+int stageDeviceManifest(const std::filesystem::path& path) {
+  if (path.empty()) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+
+  std::error_code error;
+  const auto canonical = std::filesystem::weakly_canonical(path, error);
+  if (error) {
+    return QDMI_ERROR_LIBNOTFOUND;
+  }
+
+  auto& state = deviceManifestState();
+  {
+    const std::scoped_lock lock(state.mutex);
+    if (std::ranges::find(state.paths, canonical) != state.paths.end()) {
+      return QDMI_SUCCESS;
+    }
+    if (state.frozen) {
+      return QDMI_ERROR_BADSTATE;
+    }
+  }
+  auto filename = pathToString(canonical);
+  if (!filename) {
+    return qdmi::toStatus(filename.takeError());
+  }
+  if (!llvm::sys::fs::is_regular_file(*filename)) {
+    return QDMI_ERROR_LIBNOTFOUND;
+  }
+
+  auto root = readJson(canonical);
+  if (!root) {
+    return qdmi::toStatus(root.takeError());
+  }
+  auto patches = parseConfiguration(*root, *filename, canonical.parent_path());
+  if (!patches) {
+    return qdmi::toStatus(patches.takeError());
+  }
+  for (const auto& patch : *patches) {
+    if (!patch.enabled.value_or(true)) {
+      continue;
+    }
+    auto definition = materialize(patch);
+    if (!definition) {
+      return qdmi::toStatus(definition.takeError());
+    }
+    bool regular = false;
+    auto libraryPath = pathToString(definition->library);
+    if (!libraryPath) {
+      return qdmi::toStatus(libraryPath.takeError());
+    }
+    error = llvm::sys::fs::is_regular_file(*libraryPath, regular);
+    if (error && error != std::errc::no_such_file_or_directory &&
+        error != std::errc::not_a_directory) {
+      return QDMI_ERROR_FATAL;
+    }
+    if (!regular) {
+      return QDMI_ERROR_LIBNOTFOUND;
+    }
+  }
+
+  const std::scoped_lock lock(state.mutex);
+  if (std::ranges::find(state.paths, canonical) != state.paths.end()) {
+    return QDMI_SUCCESS;
+  }
+  if (state.frozen) {
+    return QDMI_ERROR_BADSTATE;
+  }
+  for (const auto& patch : *patches) {
+    if (state.ids.contains(patch.id)) {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+  }
+  state.paths.emplace_back(canonical);
+  for (const auto& patch : *patches) {
+    state.ids.insert(patch.id);
+  }
+  return QDMI_SUCCESS;
+}
+
+int parseDeviceSessionJson(const char* const data, const size_t size,
+                           DeviceSessionConfig& config) {
+  config = {};
+  if (data == nullptr && size == 0) {
+    return QDMI_SUCCESS;
+  }
+
+  auto value = parseJson(std::string_view{data, size}, "<device-session-json>");
+  if (!value) {
+    return qdmi::toStatus(value.takeError());
+  }
+  llvm::SmallString<256> cwd;
+  if (llvm::sys::fs::current_path(cwd)) {
+    return QDMI_ERROR_FATAL;
+  }
+  auto directory = pathFromString(cwd.str());
+  if (!directory) {
+    return qdmi::toStatus(directory.takeError());
+  }
+  auto parsed =
+      parseSessionPatch(*value, "<device-session-json>", "$", *directory);
+  if (!parsed) {
+    return qdmi::toStatus(parsed.takeError());
+  }
+  config = std::move(*parsed);
+  return QDMI_SUCCESS;
+}
+
+std::vector<std::filesystem::path> freezeDeviceManifests() {
+  auto& state = deviceManifestState();
+  const std::scoped_lock lock(state.mutex);
+  state.frozen = true;
+  return state.paths;
+}
+
+void rollbackDeviceManifestFreeze() {
+  auto& state = deviceManifestState();
+  const std::scoped_lock lock(state.mutex);
+  state.frozen = false;
+}
+
+Expected<DeviceRegistry> DeviceRegistry::discover() {
+  llvm::SmallString<256> directory;
+  if (const auto filesystemError = llvm::sys::fs::current_path(directory)) {
+    return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot read current directory: " +
+                                                 filesystemError.message());
+  }
+  auto cwd = pathFromString(directory.str());
+  if (!cwd) {
+    return cwd.takeError();
+  }
+  auto files = discoverFiles(*cwd);
+  if (!files) {
+    return files.takeError();
+  }
   std::map<std::string, DefinitionPatch> merged;
-  const auto mergePatches = [&merged](std::vector<DefinitionPatch> patches) {
-    for (auto& patch : patches) {
+  const auto mergePatches =
+      [&merged](const Json& root, const std::string_view source,
+                const std::filesystem::path& base) -> Error {
+    auto result = parseConfiguration(root, source, base);
+    if (!result) {
+      return result.takeError();
+    }
+    for (auto& patch : (*result)) {
       if (auto const it = merged.find(patch.id); it != merged.end()) {
         mergePatch(it->second, patch);
       } else {
         merged.emplace(patch.id, std::move(patch));
       }
     }
+    return Error::success();
   };
-
-  for (const auto& file : discoverFiles()) {
-    mergePatches(parseConfiguration(readJson(file), file, file.parent_path()));
-  }
-  const auto inlineBase = std::filesystem::current_path();
-  if (auto inlineJson = environment("MQT_CORE_QDMI_CONFIG_JSON")) {
-    try {
-      mergePatches(parseConfiguration(
-          Json::parse(*inlineJson), "<MQT_CORE_QDMI_CONFIG_JSON>", inlineBase));
-    } catch (const Json::parse_error& error) {
-      throw std::invalid_argument(
-          std::string("<MQT_CORE_QDMI_CONFIG_JSON>: invalid JSON: ") +
-          error.what());
+  auto staged = freezeDeviceManifests();
+  files->insert(files->begin(), staged.begin(), staged.end());
+  for (const auto& file : (*files)) {
+    auto root = readJson(file);
+    if (!root) {
+      return root.takeError();
+    }
+    auto source = pathToString(file);
+    if (!source) {
+      return source.takeError();
+    }
+    if (auto error = mergePatches((*root), *source, file.parent_path())) {
+      return error;
     }
   }
+  if (auto inlineJson =
+          llvm::sys::Process::GetEnv("MQT_CORE_QDMI_CONFIG_JSON")) {
+    auto root = parseJson(*inlineJson, "<MQT_CORE_QDMI_CONFIG_JSON>");
+    if (!root) {
+      return root.takeError();
+    }
+    if (auto error =
+            mergePatches((*root), "<MQT_CORE_QDMI_CONFIG_JSON>", *cwd)) {
+      return error;
+    }
+  }
+  DeviceRegistry registry;
   for (auto& [unused, patch] : merged) {
-    static_cast<void>(unused);
     if (!patch.enabled.value_or(true)) {
-      disabledIds_.emplace_back(std::move(patch.id));
-    } else if (auto definition = materialize(patch)) {
-      definitions_.emplace_back(std::move(*definition));
+      registry.disabledIds_.emplace_back(std::move(patch.id));
+    } else {
+      auto definition = materialize(patch);
+      if (!definition) {
+        return definition.takeError();
+      }
+      registry.definitions_.emplace_back(std::move(*definition));
     }
   }
+  return registry;
 }
 
-} // namespace qdmi::detail
+} // namespace detail
+} // namespace qdmi

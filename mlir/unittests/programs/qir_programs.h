@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include <mlir/IR/Value.h>
+#include "mlir/IR/Value.h"
 
 namespace mlir::qir {
 class QIRProgramBuilder;
@@ -74,10 +74,14 @@ Value staticQubitsCanonical(QIRProgramBuilder& b);
 
 // --- Invalid / mixed addressing (unit tests) --------------------------------
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: static then dynamic
 /// alloc.
 Value mixedStaticThenDynamicQubit(QIRProgramBuilder& b);
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: dynamic register then
 /// static.
 Value mixedDynamicRegisterThenStaticQubit(QIRProgramBuilder& b);
@@ -96,15 +100,10 @@ Value repeatedMeasurementToDifferentBits(QIRProgramBuilder& b);
 /// Measures multiple qubits into multiple classical bits.
 Value multipleClassicalRegistersAndMeasurements(QIRProgramBuilder& b);
 
-/// Measures one bit of a two-bit register.
-Value partialMeasurementToRegister(QIRProgramBuilder& b);
-
-/// Measures qubits into a classical register at a dynamic bit index.
-Value dynamicallyIndexedMeasurement(QIRProgramBuilder& b);
-
 /// Measures a single qubit into a single classical bit, without explicitly
 /// allocating a quantum or classical register.
 Value measurementWithoutRegisters(QIRProgramBuilder& b);
+Value measurementWithoutRegistersBase(QIRProgramBuilder& b);
 
 // --- ResetOp -------------------------------------------------------------- //
 
@@ -212,6 +211,7 @@ Value multipleControlledH(QIRProgramBuilder& b);
 
 /// Creates a circuit with just an H gate and no qubit register.
 Value hWithoutRegister(QIRProgramBuilder& b);
+Value hWithoutRegisterBase(QIRProgramBuilder& b);
 
 // --- SOp ------------------------------------------------------------------ //
 
@@ -541,9 +541,6 @@ Value ifElse(QIRProgramBuilder& b);
 /// Creates a circuit with an if operation with two qubits.
 Value ifTwoQubits(QIRProgramBuilder& b);
 
-/// Creates a circuit that measures a qubit inside an if operation.
-Value ifWithMeasurement(QIRProgramBuilder& b);
-
 /// Creates a circuit with an if operation conditioned on a bit loaded from a
 /// classical bit register.
 Value ifWithCreg(QIRProgramBuilder& b);
@@ -599,10 +596,10 @@ template <bool IntoRegister = false> Value ctrlTwo(QIRProgramBuilder& b);
 /// measurement in between.
 Value hGatesAndResetsOnOneQubit(QIRProgramBuilder& b);
 
-/// Creates a circuit with a reused implementation of a single CX gate.
-Value reusedCX(QIRProgramBuilder& b);
+/// Reproduce the two Bell measurements by reusing one qubit.
+Value reusedBellPair(QIRProgramBuilder& b);
 
-/// Creates a circuit with a single controlled X gate on two individual qubits.
-Value singleControlledXOnIndividualQubits(QIRProgramBuilder& b);
+/// Prepare a Bell pair and measure both qubits.
+Value measuredBellPair(QIRProgramBuilder& b);
 
 } // namespace mlir::qir

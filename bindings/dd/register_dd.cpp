@@ -10,9 +10,9 @@
 
 #include "dd/DDDefinitions.hpp"
 
-#include <nanobind/nanobind.h>
-#include <nanobind/operators.h>
-#include <nanobind/stl/string.h> // NOLINT(misc-include-cleaner)
+#include "nanobind/nanobind.h"
+#include "nanobind/operators.h"
+#include "nanobind/stl/string.h" // NOLINT(misc-include-cleaner)
 
 namespace mqt {
 
@@ -54,11 +54,11 @@ Args:
 }
 } // namespace
 
-/// NOLINTNEXTLINE(performance-unnecessary-value-param)
-NB_MODULE(MQT_CORE_MODULE_NAME, m) {
+// NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
+void registerDD(const nb::module_& m) {
   m.doc() = "MQT Core decision diagram module.";
 
-  /// Controls for raw matrix DD construction.
+  // Controls for raw matrix DD construction.
   registerControl(m);
 
   // Vector Decision Diagrams

@@ -8,218 +8,92 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QIR/Transforms/Passes.h"
-#include "mlir/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Dialect/QIR/Transforms/Passes.h"
+#include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/StringRef.h>
-#include <mlir/Dialect/LLVMIR/LLVMDialect.h>
-#include <mlir/IR/Attributes.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinAttributes.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/SymbolTable.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Transforms/GreedyPatternRewriteDriver.h>
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Transforms/RegionUtils.h"
 
-#include <utility>
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLExtras.h"
+
+#include <tuple>
 
 namespace mlir::qir {
 
 #define GEN_PASS_DEF_QIRCLEANUPPASS
-#include "mlir/Dialect/QIR/Transforms/Passes.h.inc"
+#include "mqt/Dialect/QIR/Transforms/Passes.h.inc"
 
-[[nodiscard]] static StringAttr getMetadataKey(const Attribute attr) {
-  auto pair = dyn_cast<ArrayAttr>(attr);
-  if (!pair || pair.size() != 2) {
-    return {};
+/// Preserve the low bits without a value-changing QIR truncation.
+static void legalizeTruncation(LLVM::TruncOp op, IRRewriter& rewriter) {
+  auto target = dyn_cast<IntegerType>(op.getType());
+  if (!target) {
+    return;
   }
-  auto key = dyn_cast<StringAttr>(pair[0]);
-  if (!key || !isa<StringAttr>(pair[1])) {
-    return {};
-  }
-  return key;
-}
-
-[[nodiscard]] static StringRef getCalleeName(LLVM::CallOp callOp) {
-  auto calleeAttr = callOp.getCalleeAttr();
-  auto flatRef = calleeAttr;
-  if (!flatRef) {
-    return {};
-  }
-  return flatRef.getValue();
-}
-
-[[nodiscard]] static bool moduleHasDynamicQubitRuntimeCalls(ModuleOp module) {
-  return llvm::any_of(module.getOps<LLVM::CallOp>(), [](LLVM::CallOp callOp) {
-    const auto callee = getCalleeName(callOp);
-    return callee == QIR_QUBIT_ALLOC || callee == QIR_QUBIT_ARRAY_ALLOC;
-  });
-}
-
-[[nodiscard]] static bool moduleHasDynamicResultRuntimeCalls(ModuleOp module) {
-  return llvm::any_of(module.getOps<LLVM::CallOp>(), [](LLVM::CallOp callOp) {
-    const auto callee = getCalleeName(callOp);
-    return callee == QIR_RESULT_ALLOC || callee == QIR_RESULT_ARRAY_ALLOC;
-  });
-}
-
-static void dropUnusedExternalDeclarations(ModuleOp module) {
-  for (auto funcOp :
-       llvm::make_early_inc_range(module.getOps<LLVM::LLVMFuncOp>())) {
-    if (!funcOp.isExternal()) {
-      continue;
-    }
-    if (!SymbolTable::symbolKnownUseEmpty(funcOp, module)) {
-      continue;
-    }
-    funcOp.erase();
-  }
-}
-
-static void normalizeQIRMetadata(ModuleOp module) {
-  auto main = getMainFunction(module);
-  if (!main) {
+  const auto width = target.getWidth();
+  auto input = op.getArg();
+  auto source = cast<IntegerType>(input.getType());
+  // A previous cleanup may already have masked the input to fit both
+  // signed and unsigned interpretations of the destination.
+  if (auto mask = input.getDefiningOp<LLVM::AndOp>();
+      mask && llvm::any_of(mask->getOperands(), [width](Value operand) {
+        APInt bits;
+        return matchPattern(operand, m_ConstantInt(&bits)) &&
+               bits.getActiveBits() < width;
+      })) {
+    op.setOverflowFlags(LLVM::IntegerOverflowFlags::none);
     return;
   }
 
-  auto passthroughAttr = main->getAttrOfType<ArrayAttr>("passthrough");
-  if (!passthroughAttr) {
+  rewriter.setInsertionPoint(op);
+  auto loc = op.getLoc();
+  const auto masked = [&](const APInt& mask) {
+    auto bits = LLVM::ConstantOp::create(rewriter, loc, source, mask);
+    return LLVM::AndOp::create(rewriter, loc, input, bits);
+  };
+  // Restore the sign bit separately so that the truncation preserves the
+  // value for both signed and unsigned integers.
+  const auto high = APInt::getOneBitSet(source.getWidth(), width - 1);
+  auto bit = masked(high);
+  auto zero = LLVM::ConstantOp::create(rewriter, loc, source, 0);
+  auto set =
+      LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ne, bit, zero);
+  if (width == 1) {
+    rewriter.replaceOp(op, set);
     return;
   }
-
-  const bool hasDynamicQubit = moduleHasDynamicQubitRuntimeCalls(module);
-  const bool hasDynamicResult = moduleHasDynamicResultRuntimeCalls(module);
-  if (hasDynamicQubit && hasDynamicResult) {
-    return;
-  }
-
-  ArrayAttr requiredNumQubitsAttr = nullptr;
-  ArrayAttr requiredNumResultsAttr = nullptr;
-  for (const auto attr : passthroughAttr) {
-    const auto key = getMetadataKey(attr);
-    if (!key) {
-      continue;
-    }
-    if (key.getValue() == "required_num_qubits") {
-      requiredNumQubitsAttr = cast<ArrayAttr>(attr);
-    } else if (key.getValue() == "required_num_results") {
-      requiredNumResultsAttr = cast<ArrayAttr>(attr);
-    }
-  }
-
-  OpBuilder builder(module.getContext());
-  SmallVector<Attribute> updatedMetadata;
-  updatedMetadata.reserve(passthroughAttr.size() + 2);
-
-  for (const auto attr : passthroughAttr) {
-    const auto key = getMetadataKey(attr);
-    if (!key) {
-      updatedMetadata.push_back(attr);
-      continue;
-    }
-
-    if (key.getValue() == "dynamic_qubit_management" && !hasDynamicQubit) {
-      if (requiredNumQubitsAttr) {
-        updatedMetadata.push_back(requiredNumQubitsAttr);
-      }
-      continue;
-    }
-    if (key.getValue() == "dynamic_result_management" && !hasDynamicResult) {
-      if (requiredNumResultsAttr) {
-        updatedMetadata.push_back(requiredNumResultsAttr);
-      }
-      continue;
-    }
-
-    updatedMetadata.push_back(attr);
-  }
-
-  main->setAttr("passthrough", builder.getArrayAttr(updatedMetadata));
+  auto low = masked(high - 1);
+  auto narrowed = LLVM::TruncOp::create(rewriter, loc, target, low);
+  auto signBit =
+      LLVM::ConstantOp::create(rewriter, loc, target, high.trunc(width));
+  auto clear = LLVM::ConstantOp::create(rewriter, loc, target, 0);
+  auto sign = LLVM::SelectOp::create(rewriter, loc, set, signBit, clear);
+  rewriter.replaceOpWithNewOp<LLVM::OrOp>(op, narrowed, sign);
 }
 
 namespace {
 
-/**
- * @brief Remove matching allocation-release pairs of qubit arrays.
- * @details Matches an unused
- * `__quantum__rt__qubit_array_allocate`-`__quantum__rt__qubit_array_release`
- * pair on the same stack slot.
- */
-struct RemoveDeadQubitArrayPair final : OpRewritePattern<LLVM::CallOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(LLVM::CallOp releaseCall,
-                                PatternRewriter& rewriter) const override {
-    if (getCalleeName(releaseCall) != QIR_QUBIT_ARRAY_RELEASE ||
-        releaseCall.getNumOperands() < 2) {
-      return failure();
-    }
-
-    auto allocaOp = releaseCall.getOperand(1).getDefiningOp<LLVM::AllocaOp>();
-    if (!allocaOp) {
-      return failure();
-    }
-
-    LLVM::CallOp allocCall = nullptr;
-    for (Operation* user : allocaOp.getResult().getUsers()) {
-      auto callOp = dyn_cast<LLVM::CallOp>(user);
-      if (!callOp) {
-        return failure();
-      }
-
-      if (callOp == releaseCall) {
-        continue;
-      }
-
-      if (getCalleeName(callOp) != QIR_QUBIT_ARRAY_ALLOC ||
-          callOp.getNumOperands() < 2 ||
-          callOp.getOperand(1) != allocaOp.getResult()) {
-        return failure();
-      }
-      if (allocCall != nullptr) {
-        return failure();
-      }
-      allocCall = callOp;
-    }
-
-    if (!allocCall) {
-      return failure();
-    }
-
-    rewriter.eraseOp(releaseCall);
-    rewriter.eraseOp(allocCall);
-    if (allocaOp->use_empty()) {
-      rewriter.eraseOp(allocaOp);
-    }
-    return success();
-  }
-};
-
-/**
- * @brief Clean up QIR.
- * @details Removes dead allocation-release pairs of qubit arrays, drops unused
- * external declarations, and normalizes QIR metadata.
- */
 struct QIRCleanupPass final : impl::QIRCleanupPassBase<QIRCleanupPass> {
 protected:
   void runOnOperation() override {
-    auto module = getOperation();
-    RewritePatternSet patterns(&getContext());
-    patterns.add<RemoveDeadQubitArrayPair>(&getContext());
-
-    if (failed(applyPatternsGreedily(module, std::move(patterns)))) {
-      signalPassFailure();
-      return;
+    auto moduleOp = getOperation();
+    // The cleanup canonicalizer skips region simplification, whose dead-value
+    // analysis dominates large programs; erasing unreachable blocks suffices.
+    IRRewriter rewriter(moduleOp.getContext());
+    for (auto function : moduleOp.getOps<LLVM::LLVMFuncOp>()) {
+      std::ignore = eraseUnreachableBlocks(rewriter, function.getBody());
+      function.walk(
+          [&](LLVM::TruncOp op) { legalizeTruncation(op, rewriter); });
     }
-
-    dropUnusedExternalDeclarations(module);
-    normalizeQIRMetadata(module);
+    removeUnusedDeclarations(moduleOp);
   }
 };
 
 } // namespace
-
 } // namespace mlir::qir

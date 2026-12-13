@@ -9,50 +9,33 @@
  */
 
 #include "DeviceRegistry.hpp"
-#include "qdmi/TestUtils.hpp"
-#include "qdmi/driver/Driver.hpp"
+#include "Driver.hpp"
+#include "support/TestSupport.hpp"
 
-#include <gtest/gtest.h>
+#include "gtest/gtest.h"
+#include "qdmi/constants.h"
+
+#include "llvm/Support/Program.h"
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <random>
-#include <stdexcept>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+using mqt::test::errorStatus;
+using mqt::test::value;
+
 namespace {
 
-class TemporaryDirectory {
-public:
-  TemporaryDirectory() {
-    path_ = std::filesystem::temp_directory_path() /
-            ("mqt-core-qdmi-registry-test-" +
-             std::to_string(std::random_device{}()));
-    std::filesystem::remove_all(path_);
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TemporaryDirectory() { std::filesystem::remove_all(path_); }
-
-  [[nodiscard]] const std::filesystem::path& path() const { return path_; }
-
-  [[nodiscard]] std::filesystem::path
-  write(const std::filesystem::path& relative,
-        const std::string& contents) const {
-    const auto path = path_ / relative;
-    std::filesystem::create_directories(path.parent_path());
-    std::ofstream output(path);
-    output << contents;
-    return path;
-  }
-
-private:
-  std::filesystem::path path_;
-};
+using mqt::test::TemporaryDirectory;
 
 using mqt::test::ScopedEnvironmentVariable;
 
@@ -97,11 +80,11 @@ TEST(DeviceRegistry, ParsesEnvironmentConfigurationWithoutLoadingLibraries) {
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "example.device", "library": "libexample.so", "prefix": "EXAMPLE",
-      "session": {"auth-file": "secret.json", "custom1": "value"}
+      "session": {"auth-file": "secret.json", "custom1": "value", "request-timeout-ms": 1250}
     }]}
   })");
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "example.device");
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(std::filesystem::weakly_canonical(definition->library),
@@ -112,6 +95,7 @@ TEST(DeviceRegistry, ParsesEnvironmentConfigurationWithoutLoadingLibraries) {
             std::filesystem::weakly_canonical(directory.path()) /
                 "secret.json");
   EXPECT_EQ(definition->session.custom1, "value");
+  EXPECT_EQ(definition->session.requestTimeoutMs, 1250U);
 }
 
 TEST(DeviceRegistry, RejectsDuplicateIdsAndUnsupportedKeys) {
@@ -125,28 +109,92 @@ TEST(DeviceRegistry, RejectsDuplicateIdsAndUnsupportedKeys) {
         {"id": "duplicate", "library": "two", "prefix": "TWO"}
       ]}
     })");
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::invalid_argument);
+    EXPECT_EQ(
+        errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+        QDMI_ERROR_INVALIDARGUMENT);
   }
   {
     const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", R"({
       "schema-version": 1,
       "qdmi": {"device-config": {"model": "unused"}}
     })");
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::invalid_argument);
+    EXPECT_EQ(
+        errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+        QDMI_ERROR_INVALIDARGUMENT);
   }
 }
 
-TEST(DeviceRegistry, MergesEnvironmentJsonOverExplicitFile) {
+TEST(DeviceRegistry, RejectsInvalidCStringAndPathFields) {
   const TemporaryDirectory directory;
-  const auto path = directory.write("environment.json", R"({
+  const auto configFile = emptyConfig(directory);
+  for (
+      const auto* document : {
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.alias\u0000hidden","library":"device","prefix":"TEST"}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.library","library":"device\u0000alias","prefix":"TEST"}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.prefix","library":"device","prefix":"TEST\u0000ALIAS"}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.auth","library":"device","prefix":"TEST","session":{"auth-file":"auth\u0000alias"}}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.backend","library":"device","prefix":"TEST","session":{"backend":"name\u0000alias"}}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.config","library":"device","prefix":"TEST","session":{"device-config":{"file":"config\u0000alias"}}}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.empty-library","library":"","prefix":"TEST"}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.empty-auth","library":"device","prefix":"TEST","session":{"auth-file":""}}]}})",
+          R"({"schema-version":1,"qdmi":{"devices":[{"id":"test.conflict","library":"device","prefix":"TEST","session":{"device-config":{"inline":{}},"custom1":"raw"}}]}})",
+      }) {
+    SCOPED_TRACE(document);
+    const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                               document);
+    EXPECT_TRUE(errorStatus([&] {
+                  return qdmi::detail::DeviceRegistry::discover();
+                }).has_value());
+  }
+}
+
+TEST(DeviceRegistry, PreservesEmbeddedNullInLengthDelimitedSessionValues) {
+  constexpr std::string_view json = R"({"custom3":"x\u0000y"})";
+  qdmi::DeviceSessionConfig config;
+
+  ASSERT_EQ(
+      qdmi::detail::parseDeviceSessionJson(json.data(), json.size(), config),
+      QDMI_SUCCESS);
+  ASSERT_TRUE(config.custom3.has_value());
+  EXPECT_EQ(*config.custom3, std::string("x\0y", 3));
+
+  constexpr std::string_view malformed = "{";
+  EXPECT_EQ(qdmi::detail::parseDeviceSessionJson(malformed.data(),
+                                                 malformed.size(), config),
+            QDMI_ERROR_INVALIDARGUMENT);
+  constexpr std::string_view wrongShape = "[]";
+  EXPECT_EQ(qdmi::detail::parseDeviceSessionJson(wrongShape.data(),
+                                                 wrongShape.size(), config),
+            QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST(DeviceRegistry, MergesInstalledManifestsAndExplicitConfiguration) {
+  const TemporaryDirectory directory;
+  const ScopedCurrentPath currentPath(directory.path());
+  std::ignore = directory.write("ignored.qdmi.json", "{");
+  const auto manifest = directory.write("provider/device.qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "environment", "library": "file.so", "prefix": "FILE",
-      "session": {"custom1": "from-file", "custom2": "preserved"}
+      "session": {"backend": "default", "custom1": "from-manifest", "custom2": "preserved", "custom3": "installed"}
     }]}
   })");
+  const auto later = directory.write("other/device.qdmi.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{
+      "id": "environment", "session": {"backend": "selected", "custom2": "from-second-directory"}
+    }]}
+  })");
+  const auto path = directory.write("environment.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{
+      "id": "environment", "session": {"custom1": "from-file", "custom3": "explicit"}
+    }]}
+  })");
+  const ScopedEnvironmentVariable manifestPath(
+      "MQT_CORE_QDMI_MANIFEST_DIRS",
+      manifest.parent_path().string() + llvm::sys::EnvPathSeparator +
+          llvm::sys::EnvPathSeparator + later.parent_path().string());
   const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
                                              path.string());
   const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", R"({
@@ -156,13 +204,15 @@ TEST(DeviceRegistry, MergesEnvironmentJsonOverExplicitFile) {
     }]}
   })");
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "environment");
   ASSERT_NE(definition, nullptr);
-  EXPECT_EQ(definition->library, directory.path() / "file.so");
+  EXPECT_EQ(definition->library, manifest.parent_path() / "file.so");
   EXPECT_EQ(definition->prefix, "FILE");
+  EXPECT_EQ(definition->session.backend, "selected");
   EXPECT_EQ(definition->session.custom1, "from-json");
-  EXPECT_EQ(definition->session.custom2, "preserved");
+  EXPECT_EQ(definition->session.custom2, "from-second-directory");
+  EXPECT_EQ(definition->session.custom3, "explicit");
 }
 
 TEST(DeviceRegistry, DeviceConfigurationSourceReplacesAtomically) {
@@ -187,7 +237,7 @@ TEST(DeviceRegistry, DeviceConfigurationSourceReplacesAtomically) {
     }]}
   })");
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "environment");
   ASSERT_NE(definition, nullptr);
   ASSERT_TRUE(definition->session.deviceConfiguration);
@@ -212,7 +262,7 @@ TEST(DeviceRegistry, SerializesInlineDeviceConfigurationCompactly) {
     }]}
   })");
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "inline");
   ASSERT_NE(definition, nullptr);
   ASSERT_TRUE(definition->session.deviceConfiguration);
@@ -241,8 +291,9 @@ TEST(DeviceRegistry, RejectsInvalidDeviceConfigurationSources) {
         std::string(source) + "}}]}}";
     const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
                                                json);
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::invalid_argument);
+    EXPECT_EQ(
+        errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+        QDMI_ERROR_INVALIDARGUMENT);
   }
 }
 
@@ -261,7 +312,7 @@ TEST(DeviceRegistry, DisabledEnvironmentEntryMasksExplicitDefinition) {
     "qdmi": {"devices": [{"id": "masked", "enabled": false}]}
   })");
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   EXPECT_EQ(findDefinition(registry, "masked"), nullptr);
   ASSERT_EQ(registry.disabledIds().size(), 1);
   EXPECT_EQ(registry.disabledIds().front(), "masked");
@@ -283,7 +334,7 @@ TEST(DeviceRegistry, HigherPrecedenceDefinitionMustExplicitlyReenableDevice) {
             "id": "masked", "library": "device.so", "prefix": "DEVICE"
           }]}
         })");
-    const qdmi::detail::DeviceRegistry registry;
+    const auto registry = value(qdmi::detail::DeviceRegistry::discover());
     EXPECT_EQ(findDefinition(registry, "masked"), nullptr);
     ASSERT_EQ(registry.disabledIds().size(), 1);
     EXPECT_EQ(registry.disabledIds().front(), "masked");
@@ -297,7 +348,7 @@ TEST(DeviceRegistry, HigherPrecedenceDefinitionMustExplicitlyReenableDevice) {
             "enabled": true
           }]}
         })");
-    const qdmi::detail::DeviceRegistry registry;
+    const auto registry = value(qdmi::detail::DeviceRegistry::discover());
     const auto* definition = findDefinition(registry, "masked");
     ASSERT_NE(definition, nullptr);
     EXPECT_EQ(definition->library,
@@ -309,7 +360,7 @@ TEST(DeviceRegistry, HigherPrecedenceDefinitionMustExplicitlyReenableDevice) {
 
 TEST(DeviceRegistry, ResolvesRelativeConfigurationPathsBeforeCwdChanges) {
   const TemporaryDirectory directory;
-  directory.write("config/device.json", R"({
+  std::ignore = directory.write("config/device.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "relative", "library": "libdevice.so", "prefix": "RELATIVE",
@@ -323,8 +374,9 @@ TEST(DeviceRegistry, ResolvesRelativeConfigurationPathsBeforeCwdChanges) {
     const ScopedCurrentPath currentPath(directory.path());
     const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
                                                "config/device.json");
-    const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "");
-    const qdmi::detail::DeviceRegistry registry;
+    const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                               std::nullopt);
+    const auto registry = value(qdmi::detail::DeviceRegistry::discover());
     const auto* definition = findDefinition(registry, "relative");
     ASSERT_NE(definition, nullptr);
     library = definition->library;
@@ -345,24 +397,20 @@ TEST(DeviceRegistry, ResolvesRelativeConfigurationPathsBeforeCwdChanges) {
 TEST(DeviceRegistry, DiscoversGeneratedBuildTreeManifests) {
   const TemporaryDirectory directory;
   const auto configFile = emptyConfig(directory);
-  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "");
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                             std::nullopt);
 
-  const qdmi::detail::DeviceRegistry registry;
-#ifdef MQT_CORE_QDMI_HAS_DDSIM_DEVICE
-  ASSERT_EQ(registry.definitions().size(), 4);
-  EXPECT_EQ(registry.definitions().at(0).id, "mqt.ddsim.default");
-  EXPECT_EQ(registry.definitions().at(1).id, "mqt.sc.default");
-  EXPECT_EQ(registry.definitions().at(2).id, "mqt.sc.iqm.emerald");
-  EXPECT_EQ(registry.definitions().at(3).id, "mqt.sc.iqm.garnet");
-#else
-  ASSERT_EQ(registry.definitions().size(), 3);
-  EXPECT_EQ(registry.definitions().at(0).id, "mqt.sc.default");
-  EXPECT_EQ(registry.definitions().at(1).id, "mqt.sc.iqm.emerald");
-  EXPECT_EQ(registry.definitions().at(2).id, "mqt.sc.iqm.garnet");
-#endif
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
+  const std::vector<std::string> expectedIds{
+      "mqt.ddsim.default",    "mqt.sc.default",     "mqt.sc.ibm.heron",
+      "mqt.sc.ibm.nighthawk", "mqt.sc.iqm.emerald", "mqt.sc.iqm.garnet",
+  };
+  std::vector<std::string> ids;
   for (const auto& definition : registry.definitions()) {
+    ids.push_back(definition.id);
     EXPECT_TRUE(std::filesystem::is_regular_file(definition.library));
   }
+  EXPECT_EQ(ids, expectedIds);
 
   const auto assertPackagedModel = [&](const std::string_view id,
                                        const std::string_view filename) {
@@ -376,23 +424,27 @@ TEST(DeviceRegistry, DiscoversGeneratedBuildTreeManifests) {
     EXPECT_EQ(file->path.parent_path(), definition->library.parent_path());
     EXPECT_TRUE(std::filesystem::is_regular_file(file->path));
   };
+  assertPackagedModel("mqt.sc.ibm.heron", "ibm-heron.json");
+  assertPackagedModel("mqt.sc.ibm.nighthawk", "ibm-nighthawk.json");
   assertPackagedModel("mqt.sc.iqm.garnet", "iqm-garnet.json");
   assertPackagedModel("mqt.sc.iqm.emerald", "iqm-emerald.json");
 }
 
 TEST(DeviceRegistry, ReadsProjectConfigurationFromNearestQdmiJson) {
   const TemporaryDirectory directory;
-  directory.write("qdmi.json", R"({
+  std::ignore = directory.write("qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [
       {"id": "json", "library": "device.so", "prefix": "JSON"}
     ]}
   })");
   const ScopedCurrentPath currentPath(directory.path());
-  const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE", "");
-  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "");
+  const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
+                                             std::nullopt);
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                             std::nullopt);
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "json");
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(std::filesystem::weakly_canonical(definition->library),
@@ -401,20 +453,22 @@ TEST(DeviceRegistry, ReadsProjectConfigurationFromNearestQdmiJson) {
 
 TEST(DeviceRegistry, MergesProjectConfigurationOverUserConfiguration) {
   const TemporaryDirectory directory;
-  directory.write("user/mqt-core/qdmi.json", R"({
+  std::ignore = directory.write("user/mqt-core/qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{
       "id": "layered", "library": "user.so", "prefix": "USER",
       "session": {"custom1": "user-default"}
     }]}
   })");
-  directory.write("project/qdmi.json", R"({
+  std::ignore = directory.write("project/qdmi.json", R"({
     "schema-version": 1,
     "qdmi": {"devices": [{"id": "layered", "prefix": "PROJECT"}]}
   })");
   const ScopedCurrentPath currentPath(directory.path() / "project");
-  const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE", "");
-  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "");
+  const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
+                                             std::nullopt);
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                             std::nullopt);
 #ifdef _WIN32
   const ScopedEnvironmentVariable programData("PROGRAMDATA",
                                               directory.path().string());
@@ -425,7 +479,7 @@ TEST(DeviceRegistry, MergesProjectConfigurationOverUserConfiguration) {
       "XDG_CONFIG_HOME", (directory.path() / "user").string());
 #endif
 
-  const qdmi::detail::DeviceRegistry registry;
+  const auto registry = value(qdmi::detail::DeviceRegistry::discover());
   const auto* definition = findDefinition(registry, "layered");
   ASSERT_NE(definition, nullptr);
   EXPECT_EQ(definition->library,
@@ -433,6 +487,31 @@ TEST(DeviceRegistry, MergesProjectConfigurationOverUserConfiguration) {
   EXPECT_EQ(definition->prefix, "PROJECT");
   EXPECT_EQ(definition->session.custom1, "user-default");
 }
+
+#ifndef _WIN32
+TEST(DeviceRegistry, UsesHomeWhenXdgConfigHomeIsUnsetOrEmpty) {
+  const TemporaryDirectory directory;
+  std::ignore = directory.write(".config/mqt-core/qdmi.json", R"({
+    "schema-version": 1,
+    "qdmi": {"devices": [{
+      "id": "home.device", "library": "home.so", "prefix": "HOME"
+    }]}
+  })");
+  const ScopedCurrentPath currentPath(directory.path());
+  const ScopedEnvironmentVariable home("HOME", directory.path().string());
+  const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
+                                             std::nullopt);
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
+                                             std::nullopt);
+  for (const auto& value :
+       {std::optional<std::string>{}, std::optional<std::string>{""}}) {
+    const ScopedEnvironmentVariable xdg("XDG_CONFIG_HOME", value);
+    const auto registry =
+        mqt::test::value(qdmi::detail::DeviceRegistry::discover());
+    EXPECT_NE(findDefinition(registry, "home.device"), nullptr);
+  }
+}
+#endif
 
 TEST(DeviceRegistry, ReportsInvalidDocumentsAndDefinitionTypes) {
   const TemporaryDirectory directory;
@@ -446,13 +525,30 @@ TEST(DeviceRegistry, ReportsInvalidDocumentsAndDefinitionTypes) {
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "invalid", "library": "device", "prefix": "P", "enabled": "yes"}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "invalid", "library": "device", "prefix": "P", "session": {"token": 42}}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "missing", "prefix": "P"}]}})",
+          R"({"schema-version": 1, "qdmi": {"devices": [{"id": "missing-prefix", "library": "device"}]}})",
           R"({"schema-version": 1, "qdmi": {"devices": [{"id": "unknown", "library": "device", "prefix": "P", "unexpected": true}]}})",
       }) {
     const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON",
                                                document);
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::invalid_argument);
+    EXPECT_EQ(
+        errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+        QDMI_ERROR_INVALIDARGUMENT);
   }
+}
+
+TEST(DeviceRegistry, RejectsEmptyEnvironmentJson) {
+  const TemporaryDirectory directory;
+  const auto configFile = emptyConfig(directory);
+#ifdef _WIN32
+  // Keep a CRT entry so the guard also restores the Windows environment.
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "{}");
+  ASSERT_NE(SetEnvironmentVariableW(L"MQT_CORE_QDMI_CONFIG_JSON", L""), 0);
+#else
+  const ScopedEnvironmentVariable configJson("MQT_CORE_QDMI_CONFIG_JSON", "");
+#endif
+  EXPECT_EQ(
+      errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+      QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST(DeviceRegistry, ReportsInvalidExplicitJson) {
@@ -461,15 +557,17 @@ TEST(DeviceRegistry, ReportsInvalidExplicitJson) {
     const ScopedEnvironmentVariable configFile(
         "MQT_CORE_QDMI_CONFIG_FILE",
         (directory.path() / "missing.json").string());
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::runtime_error);
+    EXPECT_TRUE(errorStatus([&] {
+                  return qdmi::detail::DeviceRegistry::discover();
+                }).has_value());
   }
   {
     const auto invalid = directory.write("invalid.json", "{");
     const ScopedEnvironmentVariable configFile("MQT_CORE_QDMI_CONFIG_FILE",
                                                invalid.string());
-    EXPECT_THROW(static_cast<void>(qdmi::detail::DeviceRegistry()),
-                 std::invalid_argument);
+    EXPECT_EQ(
+        errorStatus([&] { return qdmi::detail::DeviceRegistry::discover(); }),
+        QDMI_ERROR_INVALIDARGUMENT);
   }
 }
 

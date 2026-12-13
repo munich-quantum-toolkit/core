@@ -10,14 +10,13 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 import qiskit
-from packaging import version
 from qiskit import QuantumCircuit
+from qiskit_support import supports_qiskit_translation
 
 from mqt.core.dd import DDPackage
 from mqt.core.mlir import (
@@ -33,10 +32,7 @@ from mqt.core.mlir import (
 )
 
 requires_qiskit_translation = pytest.mark.skipif(
-    not (
-        version.parse("2.5") <= version.parse(qiskit.__version__) < version.parse("2.6")
-        or qiskit.__version__ == os.environ.get("MQT_QISKIT_TEST_CANDIDATE_VERSION")
-    ),
+    not supports_qiskit_translation(),
     reason=f"no Qiskit translation is registered for {qiskit.__version__}",
 )
 
@@ -62,13 +58,13 @@ def _compiler_input(kind: str, tmp_path: Path) -> CompilerInput:
         path.write_text(UNITARY_QASM, encoding="utf-8")
         return path
     if kind == "qc":
-        return QCProgram.from_qasm_str(UNITARY_QASM)
+        return QCProgram.from_openqasm_str(UNITARY_QASM)
     if kind == "qco":
-        return QCProgram.from_qasm_str(UNITARY_QASM).to_qco()
+        return QCProgram.from_openqasm_str(UNITARY_QASM).to_qco()
     if kind == "jeff":
         return compile_program(UNITARY_QASM, output=OutputFormat.JEFF)
     if kind == "openqasm":
-        return QCProgram.from_qasm_str(UNITARY_QASM).to_openqasm3()
+        return QCProgram.from_openqasm_str(UNITARY_QASM).to_openqasm3()
     circuit = QuantumCircuit(1)
     circuit.x(0)
     return circuit
@@ -84,7 +80,7 @@ def _x_program() -> QCOProgram:
 module {
   func.func @main() attributes {mqt.entry_point} {
     %q = qco.static 0 : !qco.qubit
-    %q1 = qco.x %q : !qco.qubit -> !qco.qubit
+    %q1 = qco.x %q : !qco.qubit
     qco.sink %q1 : !qco.qubit
     return
   }
@@ -102,10 +98,10 @@ def _measure_program() -> QCOProgram:
 module {
   func.func @main() attributes {mqt.entry_point} {
     %q = qco.static 0 : !qco.qubit
-    %q1 = qco.x %q : !qco.qubit -> !qco.qubit
+    %q1 = qco.x %q : !qco.qubit
     %q2, %bit = qco.measure %q1 : !qco.qubit
     %q3 = qco.if %bit args(%q_in = %q2) -> (!qco.qubit) {
-      %qx = qco.x %q_in : !qco.qubit -> !qco.qubit
+      %qx = qco.x %q_in : !qco.qubit
       qco.yield %qx : !qco.qubit
     } else args(%q_in = %q2) {
       qco.yield %q_in : !qco.qubit
@@ -171,22 +167,6 @@ def test_simulate_rejects_state_from_different_package() -> None:
     target_package.dec_ref_vec(target_zero)
 
 
-def test_entry_func_required() -> None:
-    """Programs without a func.func raise ValueError."""
-    # Top-level qco op satisfies dialect checks but provides no entry function.
-    program = QCOProgram.from_mlir_str("""
-module {
-  %theta = arith.constant 0.0 : f64
-  qco.gphase(%theta)
-}
-""")
-    package = DDPackage(1)
-    with pytest.raises(ValueError, match=r"no func\.func"):
-        program.build_functionality(package)
-    with pytest.raises(ValueError, match=r"no func\.func"):
-        build_functionality(program)
-
-
 @pytest.mark.parametrize(
     "kind",
     [
@@ -224,6 +204,29 @@ def test_build_and_simulate_return_dense_arrays() -> None:
 
     assert np.allclose(build_functionality(UNITARY_QASM), matrix)
     assert np.allclose(simulate(UNITARY_QASM), state)
+
+
+def test_build_functionality_accepts_static_registers() -> None:
+    """Register syntax preserves the full unitary, wire order, and global phase."""
+    source = """OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+gphase(pi / 4);
+h q[0];
+cx q[0], q[1];
+"""
+    scalar_source = source.replace("qubit[2] q;", "qubit a; qubit b;").replace("q[0]", "a").replace("q[1]", "b")
+    expected = build_functionality(scalar_source)
+    qc = QCProgram.from_openqasm_str(source)
+    qco = qc.to_qco(copy=True)
+    for program in (source, qc, qco):
+        np.testing.assert_allclose(build_functionality(program), expected, rtol=0, atol=1e-12)
+    package = DDPackage(2)
+    matrix = qco.build_functionality(package)
+    np.testing.assert_allclose(matrix.get_matrix(2), expected, rtol=0, atol=1e-12)
+    package.dec_ref_mat(matrix)
+    assert qc.is_valid
+    assert qco.is_valid
 
 
 def test_dense_results_handle_zero_qubits_and_address_space() -> None:

@@ -1,18 +1,30 @@
 # Superconducting QDMI device
 
-The MQT Core superconducting (SC) provider builds a session-owned runtime model
-from strict JSON. Separate sessions using the same provider library and prefix
-can expose different names, capacities, topology, operations, and calibration.
+This device supplies **compilation-only hardware models**. Use their topology,
+native operations, and calibration for target compilation; they do not execute
+submitted quantum programs. Use {doc}`ddsim_device` for local execution.
+
+The MQT Core superconducting (SC) device builds a session-owned runtime model
+from JSON. Separate sessions using the same device library and prefix can expose
+different names, capacities, topology, operations, and calibration.
+
+The device builds without C++ exceptions or RTTI. Session and job handle
+allocation failures return `QDMI_ERROR_OUTOFMEM`; memory exhaustion while
+building the runtime model is not recoverable. Sessions own their sites,
+operations, and outstanding jobs until freed.
+
+Decimal numbers in JSON configuration require the C numeric locale
+(`LC_NUMERIC=C`).
 
 ## Configuration sources
 
-The provider selects the first available source in this order:
+The device selects the first available source in this order:
 
 1. QDMI CUSTOM1 containing NUL-terminated inline JSON;
 2. QDMI CUSTOM2 containing a NUL-terminated JSON file path;
 3. `MQT_CORE_QDMI_SC_CONFIG_JSON`;
 4. `MQT_CORE_QDMI_SC_CONFIG_FILE`;
-5. `mqt-core-qdmi-sc-device.json` beside the provider shared library.
+5. `mqt-core-qdmi-sc-device.json` beside the device shared library.
 
 When direct QDMI callers populate both explicit slots, inline JSON wins. Setting
 both SC environment sources is an error. Configuration cannot be changed after
@@ -57,7 +69,8 @@ and fidelity, and optional tuple-specific overrides.
 is positive and finite. Couplings contain distinct, valid, non-self tuples.
 Their order is significant; list both orientations if an operation supports
 both. Operation names are unique, durations are non-negative, and fidelities are
-finite values in the inclusive range `[0, 1]`.
+finite values in the inclusive range `[0, 1]`. Device, qubit, and operation
+names must be non-empty and contain no NUL bytes.
 
 The `sites` member may be omitted for one-qubit operations to support every
 qubit, or for two-qubit operations to use the coupling map. Higher-arity
@@ -77,7 +90,7 @@ physical hardware.
 
 ## Bundled IQM models
 
-The SC provider also installs `json/sc/iqm-garnet.json` and
+The SC device also installs `json/sc/iqm-garnet.json` and
 `json/sc/iqm-emerald.json`. They model the 20-qubit, 30-edge Garnet and
 54-qubit, 90-edge Emerald architectures and expose the portable IQM operation
 set `r`, `cz`, and `measure`. Their stable registry IDs are `mqt.sc.iqm.garnet`
@@ -95,3 +108,19 @@ claims about current hardware calibration.
 
 The IQM interface did not report operation durations, so the files intentionally
 omit them.
+
+## Bundled IBM models
+
+`mqt.sc.ibm.heron` and `mqt.sc.ibm.nighthawk` provide compilation-only models of
+the 156-qubit Heron heavy-hex topology and 120-qubit Nighthawk 12-by-10 grid.
+They expose `id`, `x`, `sx`, arbitrary `rz`, `cz`, measurement, and reset,
+without calibration data. Connectivity and gate sets follow IBM Runtime's
+[Heron](https://github.com/Qiskit/qiskit-ibm-runtime/blob/main/qiskit_ibm_runtime/fake_provider/backends/fez/conf_fez.json)
+and
+[Nighthawk](https://github.com/Qiskit/qiskit-ibm-runtime/blob/main/qiskit_ibm_runtime/fake_provider/backends/nighthawk/conf_nighthawk.json)
+snapshots. Nighthawk's programmable qubit count is 120; Heron's is 156.
+
+For fractional Heron gates, import a Qiskit `Target` using
+{py:meth}`~mqt.core.mlir.CompilerTarget.from_qiskit`. QDMI currently does not
+expose parameter bounds, so these SC models omit fractional gates rather than
+advertise unrestricted RZZ support.

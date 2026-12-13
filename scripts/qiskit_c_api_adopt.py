@@ -10,12 +10,11 @@
 # /// script
 # requires-python = ">=3.14"
 # dependencies = [
-#   "nanobind~=3.0.1",
+#   "nanobind~=3.1.0",
 #   "packaging>=24",
 #   "pytest>=9.0.1",
 #   "pytest-xdist>=3.8.0",
-#   "scikit-build-core>=1.0.3",
-#   "vcs-versioning>=2.3.0",
+#   "scikit-build-core>=1.2",
 # ]
 # ///
 
@@ -47,9 +46,9 @@ from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR_ROOT = ROOT / "vendor" / "qiskit-c-api"
-REGISTRY = ROOT / "bindings" / "mlir" / "qiskit" / "SupportedVersions.inc"
-TRANSLATION_TEMPLATE = ROOT / "bindings" / "mlir" / "qiskit" / "QiskitMinor.cpp.in"
-TRANSLATION_IMPLEMENTATION = ROOT / "bindings" / "mlir" / "qiskit" / "Qiskit2_5.cpp"
+REGISTRY = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "SupportedVersions.inc"
+TRANSLATION_TEMPLATE = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "QiskitMinor.cpp.in"
+TRANSLATION_IMPLEMENTATION = ROOT / "bindings" / "mlir" / "Target" / "Qiskit" / "QiskitAdapter.h"
 LOGGER = logging.getLogger(__name__)
 BUILD_TIMEOUT = 3600
 GIT_TIMEOUT = 30
@@ -229,56 +228,38 @@ def api_surface(include: Path) -> dict[str, Any]:
 
     Returns:
         The capsule functions, native declarations, and public types.
+
+    Raises:
+        RuntimeError: A raw capsule access has no matching header declaration.
     """
     qiskit = include / "qiskit"
-    implementation = TRANSLATION_IMPLEMENTATION.read_text()
-    used_function_names = sorted(set(re.findall(r"\bqk_[A-Za-z0-9_]+", implementation)))
-    capsule = capsule_functions((qiskit / "funcs_py_generated.h").read_text())
-    declarations = function_declarations((qiskit / "funcs.h").read_text() + "\n" + (qiskit / "funcs_py.h").read_text())
-    types = typedefs((qiskit / "types.h").read_text())
-    used_type_names = sorted(set(re.findall(r"\bQk[A-Z][A-Za-z0-9_]+", implementation)) & types.keys())
-    return {
-        "functions": {
-            name: {
-                "capsule": capsule.get(name),
-                "declaration": declarations.get(name),
-            }
-            for name in used_function_names
-        },
-        "types": {name: types.get(name) for name in used_type_names},
+    implementation = TRANSLATION_IMPLEMENTATION.read_text(encoding="utf-8")
+    used_function_names = set(re.findall(r"\bqk_[A-Za-z0-9_]+", strip_comments(implementation)))
+    capsule = capsule_functions((qiskit / "funcs_py_generated.h").read_text(encoding="utf-8"))
+    for table, slot in re.findall(r"(_Qk_API_\w+)\[(\d+)\]", strip_comments(implementation)):
+        matches = {name for name, entry in capsule.items() if entry["table"] == table and entry["slot"] == int(slot)}
+        if not matches:
+            msg = f"unresolved raw capsule access: {table}[{slot}]"
+            raise RuntimeError(msg)
+        used_function_names.update(matches)
+    declarations = function_declarations(
+        (qiskit / "funcs.h").read_text(encoding="utf-8") + "\n" + (qiskit / "funcs_py.h").read_text(encoding="utf-8")
+    )
+    types = typedefs("\n".join(header.read_text(encoding="utf-8") for header in sorted(qiskit.glob("*.h"))))
+    functions = {
+        name: {
+            "capsule": capsule.get(name),
+            "declaration": declarations.get(name),
+        }
+        for name in sorted(used_function_names)
     }
-
-
-def surface_diff(previous: dict[str, Any], current: dict[str, Any]) -> str:
-    """Render symbol-level additions, removals, and changes for review.
-
-    Returns:
-        A Markdown review report for the two API surfaces.
-    """
-    lines = ["# Qiskit C API surface comparison", ""]
-    changed = False
-    for section in ("functions", "types"):
-        before = previous.get(section, {})
-        after = current.get(section, {})
-        added = sorted(after.keys() - before.keys())
-        removed = sorted(before.keys() - after.keys())
-        modified = sorted(name for name in before.keys() & after.keys() if before[name] != after[name])
-        lines.extend([f"## {section.replace('_', ' ').title()}", ""])
-        if not (added or removed or modified):
-            lines.extend(["No changes.", ""])
-            continue
-        changed = True
-        for label, names in (("Added", added), ("Removed", removed), ("Changed", modified)):
-            if names:
-                lines.extend([f"- {label}: " + ", ".join(f"`{name}`" for name in names)])
-        lines.append("")
-    if changed:
-        lines.extend([
-            "Any changed or removed surface used by the translation requires human review,",
-            "even when the compilation and focused tests below succeed.",
-            "",
-        ])
-    return "\n".join(lines)
+    used_type_names: set[str] = set()
+    pending = [implementation, json.dumps(functions)]
+    while pending:
+        for name in set(re.findall(r"\bQk[A-Z][A-Za-z0-9_]+", pending.pop())) & types.keys() - used_type_names:
+            used_type_names.add(name)
+            pending.append(types[name])
+    return {"functions": functions, "types": {name: types[name] for name in sorted(used_type_names)}}
 
 
 def directory_contents(root: Path) -> dict[Path, bytes]:
@@ -303,7 +284,7 @@ def vendored_files(root: Path) -> dict[Path, bytes]:
     if not provenance_path.is_file():
         msg = f"vendored snapshot has no provenance: {root}"
         raise RuntimeError(msg)
-    provenance = json.loads(provenance_path.read_text())
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     files = provenance.get("files")
     if not isinstance(files, dict) or not all(isinstance(path, str) for path in files):
         msg = f"vendored snapshot has invalid file provenance: {root}"
@@ -332,12 +313,12 @@ def populate_vendor_tree(target: Path, version: str, wheel: Path, artifact: Json
         RuntimeError: If the wheel does not contain the required exact release files.
     """
     target.mkdir(parents=True)
-    prefix = "qiskit/include/"
     hashes: dict[str, str] = {}
     with zipfile.ZipFile(wheel) as archive:
+        prefix = "qiskit/capi/include/" if "qiskit/capi/include/qiskit.h" in archive.namelist() else "qiskit/include/"
         header_names = sorted(name for name in archive.namelist() if name.startswith(prefix) and name.endswith(".h"))
-        if "qiskit/include/qiskit.h" not in header_names:
-            msg = "wheel does not contain qiskit/include/qiskit.h"
+        if f"{prefix}qiskit.h" not in header_names:
+            msg = "wheel does not contain Qiskit C API headers"
             raise RuntimeError(msg)
         for archive_name in header_names:
             data = archive.read(archive_name)
@@ -358,7 +339,7 @@ def populate_vendor_tree(target: Path, version: str, wheel: Path, artifact: Json
         (target / "LICENSE").write_bytes(license_text)
         hashes["LICENSE"] = hashlib.sha256(license_text).hexdigest()
 
-    version_header = (target / "include" / "qiskit" / "version.h").read_text()
+    version_header = (target / "include" / "qiskit" / "version.h").read_text(encoding="utf-8")
     embedded_match = re.search(r'^#define QISKIT_VERSION "([^"]+)"$', version_header, re.MULTILINE)
     if embedded_match is None or embedded_match.group(1) != version:
         msg = "wheel C API headers do not embed the requested Qiskit version"
@@ -367,25 +348,6 @@ def populate_vendor_tree(target: Path, version: str, wheel: Path, artifact: Json
 
     surface = api_surface(target / "include")
     atomic_write_text(target / "API_SURFACE.json", json.dumps(surface, indent=2, sort_keys=True) + "\n")
-    previous_dirs: list[Path] = []
-    for path in VENDOR_ROOT.iterdir():
-        if not path.is_dir() or path.name == version:
-            continue
-        try:
-            Version(path.name)
-        except ValueError:
-            continue
-        previous_dirs.append(path)
-    previous_dirs.sort(key=lambda path: Version(path.name))
-    if previous_dirs:
-        previous_path = previous_dirs[-1] / "API_SURFACE.json"
-        previous = (
-            json.loads(previous_path.read_text())
-            if previous_path.exists()
-            else api_surface(previous_dirs[-1] / "include")
-        )
-        atomic_write_text(target / "API_DIFF.md", surface_diff(previous, surface))
-
     provenance = {
         "component": "Qiskit C API headers",
         "embedded_version": embedded_version,
@@ -425,29 +387,10 @@ def write_vendor_tree(version: str, wheel: Path, artifact: JsonObject) -> Path:
         return target
 
 
-def build_and_test(version: str, include: Path, build_dir: Path, *, candidate: bool) -> None:
+def build_and_test(build_dir: Path) -> None:
     """Build a clean binding and run the focused translation tests."""
     env = os.environ.copy()
     env["SKBUILD_BUILD_DIR"] = str(build_dir)
-    cmake_args = [
-        argument
-        for argument in env.get("SKBUILD_CMAKE_ARGS", "").split(";")
-        if argument
-        and not argument.startswith("-DMQT_QISKIT_CAPI_CANDIDATE_INCLUDE=")
-        and not argument.startswith("-DMQT_QISKIT_CAPI_CANDIDATE_VERSION=")
-    ]
-    if candidate:
-        cmake_args.extend([
-            f"-DMQT_QISKIT_CAPI_CANDIDATE_INCLUDE={include}",
-            f"-DMQT_QISKIT_CAPI_CANDIDATE_VERSION={version}",
-        ])
-        env["MQT_QISKIT_TEST_CANDIDATE_VERSION"] = version
-    else:
-        env.pop("MQT_QISKIT_TEST_CANDIDATE_VERSION", None)
-    if cmake_args:
-        env["SKBUILD_CMAKE_ARGS"] = ";".join(cmake_args)
-    else:
-        env.pop("SKBUILD_CMAKE_ARGS", None)
     run(
         "uv",
         "pip",
@@ -467,26 +410,19 @@ def build_and_test(version: str, include: Path, build_dir: Path, *, candidate: b
         "-n0",
         "-q",
         "test/python/test_mlir_qiskit_translation.py",
+        "test/python/test_mlir_loops.py",
+        "test/python/test_mlir_integer_interchange.py",
         env=env,
     )
 
 
 def translation_artifacts(version: Version) -> tuple[Path, str, str]:
     """Return the generated translation path, contents, and registration."""
-    major, minor, patch = version.release
-    suffix = f"{major}_{minor}"
-    next_minor = minor + 1
-    supported_range = f">={version},<{major}.{next_minor}.0"
-    registration = f'MQT_QISKIT_VERSION({major}, {minor}, {suffix}, {patch}, {version}, "{supported_range}")'
-    source = (
-        TRANSLATION_TEMPLATE
-        .read_text()
-        .replace("@QISKIT_FACTORY@", f"createQiskit{suffix}")
-        .replace("@QISKIT_MAJOR@", str(major))
-        .replace("@QISKIT_MINOR@", str(minor))
-        .replace("@QISKIT_EXACT_API@", "0")
-        .replace("@QISKIT_LABEL@", f"{major}.{minor}")
-    )
+    _, minor, patch = version.release
+    suffix = f"2_{minor}"
+    supported_range = f">={version},<3.0.0"
+    registration = f'MQT_QISKIT_VERSION({minor}, {patch}, {version}, "{supported_range}")'
+    source = TRANSLATION_TEMPLATE.read_text(encoding="utf-8").replace("@QISKIT_FACTORY@", f"createQiskit{suffix}")
     return TRANSLATION_TEMPLATE.with_name(f"Qiskit{suffix}.cpp"), source, registration
 
 
@@ -496,15 +432,15 @@ def register_translation(version: Version) -> None:
     Raises:
         RuntimeError: If existing generated state is inconsistent.
     """
-    major, minor, _ = version.release
+    minor = version.minor
     destination, source, registration = translation_artifacts(version)
-    current = REGISTRY.read_text()
-    existing = re.search(rf"^MQT_QISKIT_VERSION\({major}, *{minor},.*$", current, re.MULTILINE)
+    current = REGISTRY.read_text(encoding="utf-8")
+    existing = re.search(rf"^MQT_QISKIT_VERSION\({minor},.*$", current, re.MULTILINE)
     if existing is not None and existing.group(0) != registration:
-        msg = f"Qiskit {major}.{minor} has a conflicting translation registration"
+        msg = f"Qiskit 2.{minor} has a conflicting translation registration"
         raise RuntimeError(msg)
     if destination.exists():
-        if destination.read_text() != source:
+        if destination.read_text(encoding="utf-8") != source:
             msg = f"existing translation source is not the generated source: {destination}"
             raise RuntimeError(msg)
     else:
@@ -512,7 +448,7 @@ def register_translation(version: Version) -> None:
     if existing is None:
         atomic_write_text(REGISTRY, current.rstrip() + "\n" + registration + "\n")
     else:
-        LOGGER.info("Reusing exact Qiskit %s.%s translation registration", major, minor)
+        LOGGER.info("Reusing exact Qiskit 2.%s translation registration", minor)
 
 
 def require_restartable_worktree(git: str, version: Version) -> None:
@@ -544,7 +480,7 @@ def require_restartable_worktree(git: str, version: Version) -> None:
     if unrelated:
         msg = "Qiskit C API adoption found unrelated worktree changes: " + ", ".join(unrelated)
         raise RuntimeError(msg)
-    if destination.exists() and destination.read_text() != source:
+    if destination.exists() and destination.read_text(encoding="utf-8") != source:
         msg = f"existing translation source is not the generated source: {destination}"
         raise RuntimeError(msg)
     registry_path = REGISTRY.relative_to(ROOT).as_posix()
@@ -559,30 +495,31 @@ def require_restartable_worktree(git: str, version: Version) -> None:
         timeout=GIT_TIMEOUT,
     ).stdout
     resumed = head.rstrip() + "\n" + registration + "\n"
-    if REGISTRY.read_text() not in {head, resumed}:
+    if REGISTRY.read_text(encoding="utf-8") not in {head, resumed}:
         msg = "existing translation registry contains changes unrelated to this adoption"
         raise RuntimeError(msg)
     LOGGER.info("Resuming Qiskit C API adoption from exact generated artifacts")
 
 
 def exact_release(text: str) -> Version:
-    """Parse an exact public Qiskit release with three numeric components.
+    """Parse an exact public Qiskit 2 release with three numeric components.
 
     Returns:
         The exact release version.
 
     Raises:
-        argparse.ArgumentTypeError: If the text is not an exact public release.
+        argparse.ArgumentTypeError: If the text is not an exact public Qiskit 2 release.
     """
     parsed = Version(text)
     if (
-        str(parsed) != text
+        parsed.major != 2
+        or str(parsed) != text
         or len(parsed.release) != 3
         or parsed.is_prerelease
         or parsed.is_devrelease
         or parsed.local is not None
     ):
-        msg = "expected an exact Qiskit release such as 2.6.0"
+        msg = "expected an exact Qiskit 2 release such as 2.6.0"
         raise argparse.ArgumentTypeError(msg)
     return parsed
 
@@ -640,11 +577,10 @@ def main() -> None:
         temporary_path = Path(temporary)
         wheel = temporary_path / artifact["filename"]
         download_wheel(artifact, wheel)
-        vendor = write_vendor_tree(str(parsed), wheel, artifact)
+        write_vendor_tree(str(parsed), wheel, artifact)
         run("uv", "pip", "install", "--python", sys.executable, "--reinstall", str(wheel))
-        build_and_test(str(parsed), vendor / "include", temporary_path / "candidate", candidate=True)
         register_translation(parsed)
-        build_and_test(str(parsed), vendor / "include", temporary_path / "shipping", candidate=False)
+        build_and_test(temporary_path / "shipping")
 
 
 if __name__ == "__main__":

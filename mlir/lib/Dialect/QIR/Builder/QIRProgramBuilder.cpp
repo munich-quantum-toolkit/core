@@ -8,47 +8,60 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QIR/Builder/QIRProgramBuilder.h"
+#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 
-#include "mlir/Dialect/QIR/QIRDefinitions.h"
-#include "mlir/Dialect/QIR/Transforms/Passes.h"
-#include "mlir/Dialect/QIR/Utils/QIRUtils.h"
-#include "mlir/Support/Passes.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QIR/Transforms/Passes.h"
+#include "mqt/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Support/Passes.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/StringMap.h>
-#include <llvm/Support/ErrorHandling.h>
-#include <llvm/Support/FormatVariadic.h>
-#include <mlir/Dialect/LLVMIR/LLVMAttrs.h>
-#include <mlir/Dialect/LLVMIR/LLVMDialect.h>
-#include <mlir/Dialect/LLVMIR/LLVMTypes.h>
-#include <mlir/Dialect/MemRef/IR/MemRef.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/BuiltinTypes.h>
-#include <mlir/IR/Location.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OwningOpRef.h>
-#include <mlir/IR/Types.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 #include <variant>
 
 namespace mlir::qir {
 
-static void validateRegisterIndex(const ClassicalRegister& reg,
-                                  const std::variant<int64_t, Value>& index) {
+static Value registerStorage(const ClassicalRegister& reg) {
+  if (reg.array || reg.results.empty()) {
+    return reg.array;
+  }
+  return reg.results.front();
+}
+
+const ClassicalRegister& QIRProgramBuilder::resolveRegister(
+    const ClassicalRegister& handle,
+    const std::variant<int64_t, Value>& index) const {
+  const auto* const it = cregs.find(registerStorage(handle));
+  if (it == cregs.end()) {
+    llvm::reportFatalUsageError("Register does not belong to this builder");
+  }
+  const auto& reg = it->second;
   const auto* constant = std::get_if<int64_t>(&index);
   if (constant == nullptr) {
-    return;
+    return reg;
   }
   if (*constant < 0) {
     llvm::reportFatalUsageError("Register index must be non-negative");
@@ -57,22 +70,24 @@ static void validateRegisterIndex(const ClassicalRegister& reg,
   if (size != nullptr && *constant >= *size) {
     llvm::reportFatalUsageError("Register index is out of bounds");
   }
+  return reg;
 }
 
 QIRProgramBuilder::QIRProgramBuilder(MLIRContext* context)
     : ImplicitLocOpBuilder(
           FileLineColLoc::get(context, "<qir-program-builder>", 1, 1), context),
-      module(ModuleOp::create(*this)),
-      ptrType(LLVM::LLVMPointerType::get(context)),
-      voidType(LLVM::LLVMVoidType::get(context)) {
-  getContext()->loadDialect<LLVM::LLVMDialect>();
+      moduleOp_(ModuleOp::create(*this)) {
+  context->loadDialect<LLVM::LLVMDialect>();
+  ptrType = LLVM::LLVMPointerType::get(context);
+  voidType = LLVM::LLVMVoidType::get(context);
 }
 
 void QIRProgramBuilder::initialize() { initialize(getI64Type()); }
 
 void QIRProgramBuilder::initialize(Type returnType) {
+  checkFinalized();
   // Set insertion point to the module body
-  setInsertionPointToStart(cast<ModuleOp>(module).getBody());
+  setInsertionPointToStart(moduleOp_->getBody());
 
   // Create main function: () -> i64
   auto funcType = LLVM::LLVMFunctionType::get(returnType, {});
@@ -109,8 +124,8 @@ void QIRProgramBuilder::initialize(Type returnType) {
 
   // Add initialize call
   auto initSig = LLVM::LLVMFunctionType::get(voidType, ptrType);
-  auto initDec =
-      getOrCreateFunctionDeclaration(*this, module, QIR_INITIALIZE, initSig);
+  auto initDec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
+                                                QIR_INITIALIZE, initSig);
   auto zero = LLVM::ZeroOp::create(*this, ptrType);
   LLVM::CallOp::create(*this, initDec, zero.getResult());
 
@@ -119,15 +134,6 @@ void QIRProgramBuilder::initialize(Type returnType) {
 
   // Set insertion point to body block for user operations
   setInsertionPointToStart(bodyBlock);
-}
-
-void QIRProgramBuilder::retype(Type returnType) {
-  auto mainFn = dyn_cast<LLVM::LLVMFuncOp>(mainFunc);
-  if (!mainFn) {
-    llvm::reportFatalUsageError("Main function not found for retyping");
-  }
-  auto funcType = LLVM::LLVMFunctionType::get(returnType, {});
-  mainFn.setType(funcType);
 }
 
 Value QIRProgramBuilder::intConstant(const int64_t value) {
@@ -148,16 +154,15 @@ Value QIRProgramBuilder::allocQubit() {
     ensureAllocationMode(AllocationMode::Dynamic);
 
     auto fnSig = LLVM::LLVMFunctionType::get(ptrType, {ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(*this, module, QIR_QUBIT_ALLOC, fnSig);
+    auto fnDec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
+                                                QIR_QUBIT_ALLOC, fnSig);
 
     auto zero = LLVM::ZeroOp::create(*this, ptrType);
     qubit = LLVM::CallOp::create(*this, fnDec, zero.getResult()).getResult();
+    qubitPtrs.push_back(qubit);
   } else {
     qubit = staticQubit(static_cast<int64_t>(numQubits));
   }
-
-  qubitPtrs.insert(qubit);
 
   return qubit;
 }
@@ -166,7 +171,6 @@ Value QIRProgramBuilder::staticQubit(const int64_t index) {
   checkFinalized();
   ensureAllocationMode(AllocationMode::Static);
 
-  // Save current insertion point
   InsertionGuard guard(*this);
 
   // Insert allocations and constants in entry block
@@ -193,10 +197,15 @@ Value QIRProgramBuilder::staticQubit(const int64_t index) {
   return qubit;
 }
 
-Value QIRProgramBuilder::staticResult(const int64_t index, const bool record) {
-  checkFinalized();
+Value QIRProgramBuilder::staticResult(int64_t index, bool record) {
+  return getResult(index, record, AllocationMode::Static);
+}
 
-  // Save current insertion point
+Value QIRProgramBuilder::getResult(int64_t index, bool record,
+                                   AllocationMode mode) {
+  checkFinalized();
+  ensureResultAllocationMode(mode);
+
   InsertionGuard guard(*this);
 
   // Insert allocations and constants in entry block
@@ -207,21 +216,30 @@ Value QIRProgramBuilder::staticResult(const int64_t index, const bool record) {
   }
 
   Value result;
-  if (const auto it = staticResults.find(index); it != staticResults.end()) {
+  if (const auto it = scalarResults.find(index); it != scalarResults.end()) {
     result = it->second.pointer;
     if (record) {
       it->second.record = true;
     }
   } else {
-    result = createPointerFromIndex(*this, getLoc(), index);
-    staticResults.try_emplace(
+    if (mode == AllocationMode::Dynamic) {
+      auto signature = LLVM::LLVMFunctionType::get(ptrType, {ptrType});
+      auto declaration = getOrCreateFunctionDeclaration(
+          *this, *moduleOp_, QIR_RESULT_ALLOC, signature);
+      auto zero = LLVM::ZeroOp::create(*this, ptrType);
+      result = LLVM::CallOp::create(*this, declaration, zero.getResult())
+                   .getResult();
+      dynamicResultIndices.push_back(index);
+    } else {
+      result = createPointerFromIndex(*this, getLoc(), index);
+    }
+    scalarResults.try_emplace(
         index, qir::StaticResult{.pointer = result, .record = record});
-    resultPtrs.insert(result);
   }
 
   // Update result count
   if (std::cmp_greater_equal(index, numResults)) {
-    numResults = static_cast<size_t>(index) + 1;
+    numResults = static_cast<uint64_t>(index) + 1;
   }
 
   return result;
@@ -254,19 +272,19 @@ QIRProgramBuilder::allocQubitRegister(const int64_t size) {
         LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(getContext()),
                                     {getI64Type(), ptrType, ptrType});
     auto allocFnDecl = getOrCreateFunctionDeclaration(
-        *this, module, QIR_QUBIT_ARRAY_ALLOC, allocFnSignature);
+        *this, *moduleOp_, QIR_QUBIT_ARRAY_ALLOC, allocFnSignature);
 
-    array = LLVM::AllocaOp::create(*this, ptrType, ptrType, intConstant(size))
-                .getResult();
+    auto sizeValue = intConstant(size);
+    array =
+        LLVM::AllocaOp::create(*this, ptrType, ptrType, sizeValue).getResult();
     auto zero = LLVM::ZeroOp::create(*this, ptrType).getResult();
     LLVM::CallOp::create(*this, allocFnDecl,
-                         ValueRange{intConstant(size), array, zero});
+                         ValueRange{sizeValue, array, zero});
 
-    qubitArrays.insert(array);
+    qubitArrays.push_back(array);
 
     for (int64_t i = 0; i < size; ++i) {
       auto index = intConstant(i);
-      loadedQubits[array].insert(index);
       auto elementptr =
           LLVM::GEPOp::create(*this, ptrType, ptrType, array, ValueRange{index})
               .getResult();
@@ -290,12 +308,6 @@ Value QIRProgramBuilder::loadQubit(Value reg, Value index) {
     llvm::reportFatalUsageError("Arrays cannot be used in the Base Profile");
   }
 
-  if (loadedQubits[reg].contains(index)) {
-    llvm::reportFatalUsageError(
-        "Qubit was already extracted from the register at this index");
-  }
-  loadedQubits[reg].insert(index);
-
   auto elementptr =
       LLVM::GEPOp::create(*this, ptrType, ptrType, reg, index).getResult();
   return LLVM::LoadOp::create(*this, ptrType, elementptr).getResult();
@@ -310,44 +322,55 @@ QIRProgramBuilder::allocClassicalBitRegister(const int64_t size,
     llvm::reportFatalUsageError("Size must be positive");
   }
 
-  const std::string label = "c" + std::to_string(cregs.size());
-  auto& reg = cregs.try_emplace(label).first->second;
-  reg.label = label;
+  if (std::cmp_greater(numResults,
+                       std::numeric_limits<int64_t>::max() - (size - 1))) {
+    llvm::reportFatalUsageError(
+        "Classical register exceeds the result slot range");
+  }
+  ClassicalRegister reg;
+  reg.label = "c" + std::to_string(cregs.size());
   reg.size = size;
-  reg.results.assign(size, Value{});
   reg.record = record;
 
-  // Save current insertion point
   InsertionGuard guard(*this);
 
   // Insert allocations and constants in entry block
   setInsertionPoint(entryBlock->getTerminator());
 
-  if (profile == Profile::Adaptive) {
-    // Adaptive Profile: Create a dynamic result array
-    auto fnSig =
-        LLVM::LLVMFunctionType::get(voidType, {getI64Type(), ptrType, ptrType});
-    auto fnDec = getOrCreateFunctionDeclaration(*this, module,
-                                                QIR_RESULT_ARRAY_ALLOC, fnSig);
-
-    auto array =
-        LLVM::AllocaOp::create(*this, ptrType, ptrType, intConstant(size))
-            .getResult();
-    auto zero = LLVM::ZeroOp::create(*this, ptrType).getResult();
-    LLVM::CallOp::create(*this, fnDec,
-                         ValueRange{intConstant(size), array, zero});
-
-    resultArrays.insert(array);
-    reg.array = array;
-  } else {
-    // Base Profile: Create static result pointers
+  if (profile == Profile::Base) {
+    reg.results.reserve(static_cast<size_t>(size));
     for (int64_t i = 0; i < size; ++i) {
-      // The results are recorded as part of the register
-      reg.results[i] = staticResult(static_cast<int64_t>(numResults), false);
+      reg.results.push_back(
+          staticResult(static_cast<int64_t>(numResults), false));
+    }
+  } else {
+    reg.resultOffset = static_cast<int64_t>(numResults);
+    numResults += static_cast<uint64_t>(size);
+    auto sizeValue = intConstant(size);
+    reg.array = LLVM::AllocaOp::create(*this, ptrType, ptrType, sizeValue);
+    if (staticResults) {
+      ensureResultAllocationMode(AllocationMode::Static);
+      for (int64_t i = 0; i < size; ++i) {
+        auto result =
+            createPointerFromIndex(*this, getLoc(), reg.resultOffset + i);
+        auto element = LLVM::GEPOp::create(*this, ptrType, ptrType, reg.array,
+                                           intConstant(i));
+        auto store = LLVM::StoreOp::create(*this, result, element);
+        store->setAttr(QIR_RESULT_STORE_ATTR, getUnitAttr());
+      }
+    } else {
+      ensureResultAllocationMode(AllocationMode::Dynamic);
+      auto signature = LLVM::LLVMFunctionType::get(
+          voidType, {getI64Type(), ptrType, ptrType});
+      auto allocate = getOrCreateFunctionDeclaration(
+          *this, *moduleOp_, QIR_RESULT_ARRAY_ALLOC, signature);
+      auto zero = LLVM::ZeroOp::create(*this, ptrType);
+      LLVM::CallOp::create(*this, allocate,
+                           ValueRange{sizeValue, reg.array, zero});
     }
   }
-
-  return reg;
+  auto storage = registerStorage(reg);
+  return cregs.try_emplace(storage, std::move(reg)).first->second;
 }
 
 Value QIRProgramBuilder::loadClassicalBit(
@@ -357,15 +380,10 @@ Value QIRProgramBuilder::loadClassicalBit(
     llvm::reportFatalUsageError("Arrays cannot be used in the Base Profile");
   }
 
-  const auto it = cregs.find(reg.label);
-  if (it == cregs.end()) {
-    llvm::reportFatalUsageError("Register does not belong to this builder");
-  }
-  validateRegisterIndex(it->second, index);
-
+  const auto& live = resolveRegister(reg, index);
   auto indexValue = resolveIntVariant(*this, getLoc(), index);
   auto elementptr =
-      LLVM::GEPOp::create(*this, ptrType, ptrType, it->second.array, indexValue)
+      LLVM::GEPOp::create(*this, ptrType, ptrType, live.array, indexValue)
           .getResult();
   return LLVM::LoadOp::create(*this, ptrType, elementptr).getResult();
 }
@@ -374,31 +392,29 @@ Value QIRProgramBuilder::measure(Value qubit, const int64_t index,
                                  bool record) {
   checkFinalized();
 
-  if (index < 0) {
-    llvm::reportFatalUsageError("Result index must be non-negative");
+  if (profile == Profile::Adaptive && std::cmp_less(index, numResults)) {
+    // Registers reserve increasing, disjoint ranges in allocation order.
+    const auto* const next =
+        llvm::upper_bound(cregs, index, [](int64_t slot, const auto& entry) {
+          return slot < entry.second.resultOffset;
+        });
+    if (next != cregs.begin()) {
+      const auto& reg = std::prev(next)->second;
+      if (index - reg.resultOffset < std::get<int64_t>(reg.size)) {
+        llvm::reportFatalUsageError("Scalar result slot belongs to a classical "
+                                    "register; use measure(qubit, reg, index)");
+      }
+    }
   }
-
-  // Save current insertion point
-  InsertionGuard guard(*this);
-  auto insertionPoint = saveInsertionPoint();
-
-  // Insert allocations and constants in entry block
-  setInsertionPoint(entryBlock->getTerminator());
-
-  // Get or create result pointer
-  auto result = staticResult(index, record);
-
-  // Only set the insertion point if the Base Profile is used
-  if (profile == Profile::Base) {
-    setInsertionPoint(measurementsBlock->getTerminator());
-  } else {
-    restoreInsertionPoint(insertionPoint);
-  }
+  auto result = getResult(index, record,
+                          profile == Profile::Adaptive && !staticResults
+                              ? AllocationMode::Dynamic
+                              : AllocationMode::Static);
 
   // Create measure call
   const auto mzSig = LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});
   auto mzDec =
-      getOrCreateFunctionDeclaration(*this, module, QIR_MEASURE, mzSig);
+      getOrCreateFunctionDeclaration(*this, *moduleOp_, QIR_MEASURE, mzSig);
   LLVM::CallOp::create(*this, mzDec, ValueRange{qubit, result});
 
   return result;
@@ -407,14 +423,8 @@ Value QIRProgramBuilder::measure(Value qubit, const int64_t index,
 Value QIRProgramBuilder::measure(Value qubit, const ClassicalRegister& reg,
                                  const std::variant<int64_t, Value>& index) {
   checkFinalized();
-  InsertionGuard guard(*this);
 
-  const auto it = cregs.find(reg.label);
-  if (it == cregs.end()) {
-    llvm::reportFatalUsageError("Register does not belong to this builder");
-  }
-  auto& live = it->second;
-  validateRegisterIndex(live, index);
+  const auto& live = resolveRegister(reg, index);
 
   Value result;
   if (profile == Profile::Adaptive) {
@@ -430,13 +440,12 @@ Value QIRProgramBuilder::measure(Value qubit, const ClassicalRegister& reg,
           "Dynamic indices cannot be used in the Base Profile");
     }
     result = live.results[*indexValue];
-    setInsertionPoint(measurementsBlock->getTerminator());
   }
 
   // Create measure call
   const auto fnSig = LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});
   auto fnDec =
-      getOrCreateFunctionDeclaration(*this, module, QIR_MEASURE, fnSig);
+      getOrCreateFunctionDeclaration(*this, *moduleOp_, QIR_MEASURE, fnSig);
   LLVM::CallOp::create(*this, fnDec, ValueRange{qubit, result});
 
   return result;
@@ -451,8 +460,8 @@ QIRProgramBuilder& QIRProgramBuilder::reset(Value qubit) {
 
   // Create reset call
   const auto qirSignature = LLVM::LLVMFunctionType::get(voidType, ptrType);
-  auto fnDecl =
-      getOrCreateFunctionDeclaration(*this, module, QIR_RESET, qirSignature);
+  auto fnDecl = getOrCreateFunctionDeclaration(*this, *moduleOp_, QIR_RESET,
+                                               qirSignature);
   LLVM::CallOp::create(*this, fnDecl, ValueRange{qubit});
 
   return *this;
@@ -462,12 +471,11 @@ QIRProgramBuilder& QIRProgramBuilder::reset(Value qubit) {
 // Unitary Operations
 //===----------------------------------------------------------------------===//
 
-void QIRProgramBuilder::createCallOp(
-    const SmallVector<std::variant<double, Value>>& parameters,
-    ValueRange controls, const SmallVector<Value>& targets, StringRef fnName) {
+void QIRProgramBuilder::createCallOp(ArrayRef<mqt::FloatParameter> parameters,
+                                     ValueRange controls, ValueRange targets,
+                                     StringRef fnName) {
   checkFinalized();
 
-  // Save current insertion point
   InsertionGuard guard(*this);
   auto insertionPoint = saveInsertionPoint();
 
@@ -477,25 +485,19 @@ void QIRProgramBuilder::createCallOp(
   SmallVector<Value> parameterOperands;
   parameterOperands.reserve(parameters.size());
   for (const auto& parameter : parameters) {
-    Value parameterOperand;
-    if (std::holds_alternative<double>(parameter)) {
-      parameterOperand = doubleConstant(std::get<double>(parameter));
-    } else {
-      parameterOperand = std::get<Value>(parameter);
-    }
-    parameterOperands.push_back(parameterOperand);
+    parameterOperands.push_back(mqt::variantToValue(
+        parameter, [this](double value) { return doubleConstant(value); }));
   }
   // Restore insertion point
   restoreInsertionPoint(insertionPoint);
 
-  emitQISCall(*this, module, getLoc(), parameterOperands, controls, targets,
+  emitQISCall(*this, *moduleOp_, getLoc(), parameterOperands, controls, targets,
               fnName);
 }
 
 // GPhaseOp
 
-QIRProgramBuilder&
-QIRProgramBuilder::gphase(const std::variant<double, Value>& theta) {
+QIRProgramBuilder& QIRProgramBuilder::gphase(const mqt::FloatParameter& theta) {
   createCallOp({theta}, {}, {}, QIR_GPHASE);
   return *this;
 }
@@ -537,19 +539,17 @@ DEFINE_ONE_TARGET_ZERO_PARAMETER(SXDG, sxdg)
 
 #define DEFINE_ONE_TARGET_ONE_PARAMETER(OP_NAME_BIG, OP_NAME_SMALL, PARAM)     \
   QIRProgramBuilder& QIRProgramBuilder::OP_NAME_SMALL(                         \
-      const std::variant<double, Value>&(PARAM), Value qubit) {                \
+      const mqt::FloatParameter&(PARAM), Value qubit) {                        \
     createCallOp({PARAM}, {}, {qubit}, getFnName##OP_NAME_BIG(0));             \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::c##OP_NAME_SMALL(                      \
-      const std::variant<double, Value>&(PARAM), Value control,                \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
     createCallOp({PARAM}, {control}, {target}, getFnName##OP_NAME_BIG(1));     \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::mc##OP_NAME_SMALL(                     \
-      const std::variant<double, Value>&(PARAM), ValueRange controls,          \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
     createCallOp({PARAM}, controls, {target},                                  \
                  getFnName##OP_NAME_BIG(controls.size()));                     \
     return *this;                                                              \
@@ -567,23 +567,21 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(P, p, theta)
 #define DEFINE_ONE_TARGET_TWO_PARAMETER(OP_NAME_BIG, OP_NAME_SMALL, PARAM1,    \
                                         PARAM2)                                \
   QIRProgramBuilder& QIRProgramBuilder::OP_NAME_SMALL(                         \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), Value qubit) {               \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      Value qubit) {                                                           \
     createCallOp({PARAM1, PARAM2}, {}, {qubit}, getFnName##OP_NAME_BIG(0));    \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::c##OP_NAME_SMALL(                      \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), Value control,               \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      Value control, Value target) {                                           \
     createCallOp({PARAM1, PARAM2}, {control}, {target},                        \
                  getFnName##OP_NAME_BIG(1));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::mc##OP_NAME_SMALL(                     \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), ValueRange controls,         \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      ValueRange controls, Value target) {                                     \
     createCallOp({PARAM1, PARAM2}, controls, {target},                         \
                  getFnName##OP_NAME_BIG(controls.size()));                     \
     return *this;                                                              \
@@ -599,27 +597,22 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2, u2, phi, lambda)
 #define DEFINE_ONE_TARGET_THREE_PARAMETER(OP_NAME_BIG, OP_NAME_SMALL, PARAM1,  \
                                           PARAM2, PARAM3)                      \
   QIRProgramBuilder& QIRProgramBuilder::OP_NAME_SMALL(                         \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2),                              \
-      const std::variant<double, Value>&(PARAM3), Value qubit) {               \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      const mqt::FloatParameter&(PARAM3), Value qubit) {                       \
     createCallOp({PARAM1, PARAM2, PARAM3}, {}, {qubit},                        \
                  getFnName##OP_NAME_BIG(0));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::c##OP_NAME_SMALL(                      \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2),                              \
-      const std::variant<double, Value>&(PARAM3), Value control,               \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
     createCallOp({PARAM1, PARAM2, PARAM3}, {control}, {target},                \
                  getFnName##OP_NAME_BIG(1));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::mc##OP_NAME_SMALL(                     \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2),                              \
-      const std::variant<double, Value>&(PARAM3), ValueRange controls,         \
-      Value target) {                                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      const mqt::FloatParameter&(PARAM3), ValueRange controls, Value target) { \
     createCallOp({PARAM1, PARAM2, PARAM3}, controls, {target},                 \
                  getFnName##OP_NAME_BIG(controls.size()));                     \
     return *this;                                                              \
@@ -662,21 +655,20 @@ DEFINE_TWO_TARGET_ZERO_PARAMETER(ECR, ecr)
 
 #define DEFINE_TWO_TARGET_ONE_PARAMETER(OP_NAME_BIG, OP_NAME_SMALL, PARAM)     \
   QIRProgramBuilder& QIRProgramBuilder::OP_NAME_SMALL(                         \
-      const std::variant<double, Value>&(PARAM), Value target0,                \
-      Value target1) {                                                         \
+      const mqt::FloatParameter&(PARAM), Value target0, Value target1) {       \
     createCallOp({PARAM}, {}, {target0, target1}, getFnName##OP_NAME_BIG(0));  \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::c##OP_NAME_SMALL(                      \
-      const std::variant<double, Value>&(PARAM), Value control, Value target0, \
+      const mqt::FloatParameter&(PARAM), Value control, Value target0,         \
       Value target1) {                                                         \
     createCallOp({PARAM}, {control}, {target0, target1},                       \
                  getFnName##OP_NAME_BIG(1));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::mc##OP_NAME_SMALL(                     \
-      const std::variant<double, Value>&(PARAM), ValueRange controls,          \
-      Value target0, Value target1) {                                          \
+      const mqt::FloatParameter&(PARAM), ValueRange controls, Value target0,   \
+      Value target1) {                                                         \
     createCallOp({PARAM}, controls, {target0, target1},                        \
                  getFnName##OP_NAME_BIG(controls.size()));                     \
     return *this;                                                              \
@@ -694,25 +686,22 @@ DEFINE_TWO_TARGET_ONE_PARAMETER(RZZ, rzz, theta)
 #define DEFINE_TWO_TARGET_TWO_PARAMETER(OP_NAME_BIG, OP_NAME_SMALL, PARAM1,    \
                                         PARAM2)                                \
   QIRProgramBuilder& QIRProgramBuilder::OP_NAME_SMALL(                         \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), Value target0,               \
-      Value target1) {                                                         \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      Value target0, Value target1) {                                          \
     createCallOp({PARAM1, PARAM2}, {}, {target0, target1},                     \
                  getFnName##OP_NAME_BIG(0));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::c##OP_NAME_SMALL(                      \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), Value control,               \
-      Value target0, Value target1) {                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      Value control, Value target0, Value target1) {                           \
     createCallOp({PARAM1, PARAM2}, {control}, {target0, target1},              \
                  getFnName##OP_NAME_BIG(1));                                   \
     return *this;                                                              \
   }                                                                            \
   QIRProgramBuilder& QIRProgramBuilder::mc##OP_NAME_SMALL(                     \
-      const std::variant<double, Value>&(PARAM1),                              \
-      const std::variant<double, Value>&(PARAM2), ValueRange controls,         \
-      Value target0, Value target1) {                                          \
+      const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
+      ValueRange controls, Value target0, Value target1) {                     \
     createCallOp({PARAM1, PARAM2}, controls, {target0, target1},               \
                  getFnName##OP_NAME_BIG(controls.size()));                     \
     return *this;                                                              \
@@ -863,8 +852,8 @@ QIRProgramBuilder::scfIf(const std::variant<bool, Value>& cond,
     }
 
     const auto fnSig = LLVM::LLVMFunctionType::get(getI1Type(), {ptrType});
-    auto fnDec =
-        getOrCreateFunctionDeclaration(*this, module, QIR_READ_RESULT, fnSig);
+    auto fnDec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
+                                                QIR_READ_RESULT, fnSig);
     auto readOp = LLVM::CallOp::create(*this, fnDec, std::get<Value>(cond));
     branchCondition = readOp.getResult();
   }
@@ -918,7 +907,7 @@ QIRProgramBuilder::scfWhile(const function_ref<Value()>& beforeBody,
   }
   const auto fnSig = LLVM::LLVMFunctionType::get(getI1Type(), {ptrType});
   auto fnDec =
-      getOrCreateFunctionDeclaration(*this, module, QIR_READ_RESULT, fnSig);
+      getOrCreateFunctionDeclaration(*this, *moduleOp_, QIR_READ_RESULT, fnSig);
   auto readOp = LLVM::CallOp::create(*this, fnDec, condition);
 
   // Build the after body if it exists
@@ -941,41 +930,58 @@ QIRProgramBuilder::scfWhile(const function_ref<Value()>& beforeBody,
 //===----------------------------------------------------------------------===//
 
 void QIRProgramBuilder::checkFinalized() const {
-  if (isFinalized) {
+  if (!moduleOp_) {
     llvm::reportFatalUsageError(
-        "QIRProgramBuilder instance has been finalized");
+        "QIRProgramBuilder instance has been finalized or moved from");
   }
 }
 
 void QIRProgramBuilder::ensureAllocationMode(
     const AllocationMode requestedMode) {
-  if (allocationMode == AllocationMode::Unset) {
-    allocationMode = requestedMode;
-    return;
+  if (requestedMode == AllocationMode::Dynamic &&
+      getInsertionBlock() != entryBlock && getInsertionBlock() != bodyBlock) {
+    llvm::reportFatalUsageError(
+        "Allocate dynamic qubits before building control flow");
   }
-  if (allocationMode == requestedMode) {
-    return;
+  if (allocationMode != AllocationMode::Unset &&
+      allocationMode != requestedMode) {
+    llvm::reportFatalUsageError(
+        "Cannot mix static and dynamic qubit allocation modes");
   }
-
-  const char* const existingName =
-      allocationMode == AllocationMode::Static ? "static" : "dynamic";
-  const char* const requestedName =
-      requestedMode == AllocationMode::Static ? "static" : "dynamic";
-
-  const std::string message =
-      llvm::formatv("Cannot mix {0} and {1} qubit allocation modes in "
-                    "QIRProgramBuilder",
-                    existingName, requestedName)
-          .str();
-  llvm::reportFatalUsageError(message.c_str());
+  allocationMode = requestedMode;
 }
 
-void QIRProgramBuilder::generateOutputRecording() {
-  InsertionGuard guard(*this);
-  setInsertionPoint(outputBlock->getTerminator());
-  emitOutputRecording(*this, module,
-                      llvm::to_vector(llvm::make_second_range(cregs)),
-                      staticResults);
+void QIRProgramBuilder::ensureResultAllocationMode(
+    AllocationMode requestedMode) {
+  if (resultAllocationMode != AllocationMode::Unset &&
+      resultAllocationMode != requestedMode) {
+    llvm::reportFatalUsageError("Cannot mix static and dynamic result "
+                                "allocation modes in QIRProgramBuilder");
+  }
+  resultAllocationMode = requestedMode;
+}
+
+LogicalResult QIRProgramBuilder::generateOutputRecording() {
+  SmallVector<OutputRecord> outputs;
+  for (const auto& [storage, reg] : cregs) {
+    if (reg.record) {
+      outputs.push_back({.label = reg.label, .value = &reg});
+    }
+  }
+  SmallVector<int64_t> indices;
+  for (const auto& [index, result] : scalarResults) {
+    if (result.record) {
+      indices.push_back(index);
+    }
+  }
+  llvm::sort(indices);
+  for (auto index : indices) {
+    outputs.push_back({
+        .label = "__unnamed__" + std::to_string(index),
+        .value = scalarResults.at(index).pointer,
+    });
+  }
+  return emitOutputRecording(*this, *moduleOp_, outputs);
 }
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::finalize() {
@@ -987,76 +993,107 @@ OwningOpRef<ModuleOp> QIRProgramBuilder::finalize() {
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::finalize(Value returnValue) {
   checkFinalized();
+  if (!returnValue || !returnValue.getType().isSignlessInteger(64)) {
+    moduleOp_->emitError("QIR entry points must return an i64 exit code");
+    clearInsertionPoint();
+    moduleOp_ = {};
+    return {};
+  }
   const bool isAdaptive = (profile == Profile::Adaptive);
 
-  // Save current insertion point
-  InsertionGuard guard(*this);
-
-  // Add return statement with the given return values to the main function
-  setInsertionPointToEnd(outputBlock);
-  LLVM::ReturnOp::create(*this, returnValue);
-
-  // Release resources in output block
-  setInsertionPoint(outputBlock->getTerminator());
-
+  // Release owned qubits at the finalization point, before leaving the body.
   if (isAdaptive) {
-    for (auto qubit : qubitPtrs) {
+    if (!qubitPtrs.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {ptrType});
-      auto dec =
-          getOrCreateFunctionDeclaration(*this, module, QIR_QUBIT_RELEASE, sig);
-      LLVM::CallOp::create(*this, dec, ValueRange{qubit});
+      auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
+                                                QIR_QUBIT_RELEASE, sig);
+      for (auto qubit : qubitPtrs) {
+        LLVM::CallOp::create(*this, dec, ValueRange{qubit});
+      }
     }
 
-    for (auto array : qubitArrays) {
+    if (!qubitArrays.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {getI64Type(), ptrType});
-      auto dec = getOrCreateFunctionDeclaration(*this, module,
+      auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
                                                 QIR_QUBIT_ARRAY_RELEASE, sig);
-      auto size = array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
-      LLVM::CallOp::create(*this, dec, ValueRange{size, array});
+      for (auto array : qubitArrays) {
+        auto size = array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
+        LLVM::CallOp::create(*this, dec, ValueRange{size, array});
+      }
     }
   }
 
-  // Generate output recording in output block
-  generateOutputRecording();
+  auto beforeOutput = saveInsertionPoint();
+  setInsertionPointToEnd(outputBlock);
+  LLVM::ReturnOp::create(*this, returnValue);
+  setInsertionPoint(outputBlock->getTerminator());
 
-  if (isAdaptive) {
-    for (auto result : resultPtrs) {
+  if (failed(generateOutputRecording())) {
+    clearInsertionPoint();
+    moduleOp_ = {};
+    return {};
+  }
+
+  if (resultAllocationMode == AllocationMode::Dynamic) {
+    // Output calls read their handles. All other results can be released
+    // before entering the output block.
+    const auto setReleasePoint = [&](bool recorded) {
+      if (recorded) {
+        setInsertionPoint(outputBlock->getTerminator());
+      } else {
+        restoreInsertionPoint(beforeOutput);
+      }
+    };
+    if (!dynamicResultIndices.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {ptrType});
-      auto dec = getOrCreateFunctionDeclaration(*this, module,
+      auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
                                                 QIR_RESULT_RELEASE, sig);
-      LLVM::CallOp::create(*this, dec, result);
+      for (auto index : dynamicResultIndices) {
+        const auto& result = scalarResults.at(index);
+        setReleasePoint(result.record);
+        LLVM::CallOp::create(*this, dec, result.pointer);
+      }
     }
 
-    for (auto array : resultArrays) {
+    if (!cregs.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {getI64Type(), ptrType});
-      auto dec = getOrCreateFunctionDeclaration(*this, module,
+      auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
                                                 QIR_RESULT_ARRAY_RELEASE, sig);
-      auto size = array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
-      LLVM::CallOp::create(*this, dec, ValueRange{size, array});
+      for (const auto& [storage, reg] : cregs) {
+        auto size = reg.array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
+        setReleasePoint(reg.record);
+        LLVM::CallOp::create(*this, dec, ValueRange{size, reg.array});
+      }
     }
   }
 
   // Attach attributes
-  auto m = cast<ModuleOp>(module);
-  std::ignore = runWithPassManager(
-      m,
-      [&](OpPassManager& pm) {
-        pm.addPass(qir::createQIRSetAttributesAndMetadata({isAdaptive}));
-      },
-      "Failed to attach attributes");
-  isFinalized = true;
-
-  return m;
+  auto moduleOp = std::move(moduleOp_);
+  clearInsertionPoint();
+  if (!isAdaptive &&
+      failed(moveTerminalMeasurements(*bodyBlock, *measurementsBlock))) {
+    return {};
+  }
+  if (failed(runWithPassManager(
+          *moduleOp,
+          [&](OpPassManager& pm) {
+            pm.addPass(qir::createQIRSetAttributesAndMetadata({profile}));
+          },
+          "Failed to attach attributes"))) {
+    return {};
+  }
+  return moduleOp;
 }
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::build(
     MLIRContext* context,
-    const function_ref<Value(QIRProgramBuilder&)>& buildFunc, Profile profile) {
+    const function_ref<Value(QIRProgramBuilder&)>& buildFunc, Profile profile,
+    bool staticResults) {
   QIRProgramBuilder builder(context);
   builder.profile = profile;
+  builder.staticResults = staticResults;
   builder.initialize();
   auto result = buildFunc(builder);
-  builder.retype(result.getType());
   return builder.finalize(result);
 }
 

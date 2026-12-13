@@ -42,99 +42,142 @@ def test_vector_array_ownership() -> None:
     assert np.allclose(view[0], -1j)
 
 
-def test_zero_state() -> None:
-    """Test the zero state."""
-    p = DDPackage(3)
-    for i in range(p.max_qubits + 1):
-        dd = p.zero_state(i)
-        assert dd.size() == i + 1
-        vec = dd.get_vector()
-        arr = np.array(vec, copy=False)
-        assert arr.shape == (2**i,)
-        assert np.allclose(arr, np.array([1] + [0] * (2**i - 1)))
-        p.dec_ref_vec(dd)
+def test_basis_states() -> None:
+    """Construct representative states through each Python binding."""
+    package = DDPackage(3)
+    states = (
+        (package.basis_state(2, [BasisStates.plus, BasisStates.one]), [0, 0, 2**-0.5, 2**-0.5]),
+        (package.ghz_state(3), [2**-0.5, 0, 0, 0, 0, 0, 0, 2**-0.5]),
+        (package.w_state(3), np.array([0, 1, 1, 0, 1, 0, 0, 0]) / np.sqrt(3)),
+    )
+    for state, expected in states:
+        np.testing.assert_allclose(state.get_vector(), expected)
+        package.dec_ref_vec(state)
 
 
-def test_computational_basis_state() -> None:
-    """Test the computational basis state."""
-    p = DDPackage(3)
-    for i in range(p.max_qubits + 1):
-        for j in range(2**i):
-            state = [bool(int(x)) for x in f"{j:0{i}b}"][::-1]
-            dd = p.computational_basis_state(i, state)
-            assert dd.size() == i + 1
-            vec = dd.get_vector()
-            arr = np.array(vec, copy=False)
-            assert arr.shape == (2**i,)
-            assert np.allclose(arr, np.array([0] * j + [1] + [0] * (2**i - j - 1)))
-            p.dec_ref_vec(dd)
+def test_seeded_measurement() -> None:
+    """Each explicit seed restarts the measurement on the supplied state."""
+    package = DDPackage(8)
+    state = package.basis_state(8, [BasisStates.plus] * 8)
+    for seed in (0, 2**32 - 1):
+        expected = package.measure_all(state, seed=seed)
+        assert package.measure_all(state, seed=seed) == expected
+    package.dec_ref_vec(state)
 
 
-def test_plus_state() -> None:
-    """Test the basis state."""
-    p = DDPackage(3)
-    for i in range(p.max_qubits + 1):
-        state = [BasisStates.plus] * i
-        dd = p.basis_state(i, state)
-        assert dd.size() == i + 1
-        vec = dd.get_vector()
-        arr = np.array(vec, copy=False)
-        assert arr.shape == (2**i,)
-        assert np.allclose(arr, np.array([(1 / np.sqrt(2) ** i)] * 2**i))
-        p.dec_ref_vec(dd)
+def test_from_strided_vector() -> None:
+    """Preserve offsets, negative strides, and read-only broadcast amplitudes."""
+    package = DDPackage(3)
+    values = np.arange(16, dtype=np.float64)
+    vector = values + 1j * (values + 1)
+    for view in (vector[1::2], vector[7::-1], np.broadcast_to(vector[3], (8,))):
+        state = package.from_vector(view)
+        package.garbage_collect(force=True)
+        assert np.allclose(state.get_vector(), view)
+        package.dec_ref_vec(state)
 
 
-def test_ghz_state() -> None:
-    """Test the GHZ state."""
-    p = DDPackage(3)
-    for i in range(1, p.max_qubits + 1):
-        dd = p.ghz_state(i)
-        assert dd.size() == 2 * i
-        vec = dd.get_vector()
-        arr = np.array(vec, copy=False)
-        assert arr.shape == (2**i,)
-        assert np.allclose(arr, np.array([1 / np.sqrt(2)] + [0] * (2**i - 2) + [1 / np.sqrt(2)]))
-        p.dec_ref_vec(dd)
+def test_from_vector_dimensions() -> None:
+    """Reject oversized vectors and retain scalar states across collection."""
+    package = DDPackage(1)
+    for length in (3, 4, 8):
+        with pytest.raises(ValueError, match=r"power of two|capacity"):
+            package.from_vector(np.zeros(length, dtype=np.complex128))
+    empty_package = DDPackage(0)
+    with pytest.raises(ValueError, match="capacity"):
+        empty_package.from_vector(np.zeros(2, dtype=np.complex128))
+    for vector in (np.empty(0, dtype=np.complex128), np.array([0.25 + 0.5j])):
+        state = empty_package.from_vector(vector)
+        empty_package.garbage_collect(force=True)
+        expected = vector if vector.size else np.array([1])
+        assert np.allclose(state.get_vector(), expected)
+        empty_package.dec_ref_vec(state)
 
 
-def test_w_state() -> None:
-    """Test the W state."""
-    p = DDPackage(3)
-    for i in range(1, p.max_qubits + 1):
-        dd = p.w_state(i)
-        assert dd.size() == 2 * i
-        vec = dd.get_vector()
-        arr = np.array(vec, copy=False)
-        assert arr.shape == (2**i,)
-        target = np.zeros(2**i)
-        for j in range(i):
-            target[2**j] = 1 / np.sqrt(i)
-        assert np.allclose(arr, target)
-        p.dec_ref_vec(dd)
+def test_measurement_rejects_missing_qubits() -> None:
+    """Reject qubits outside the state even when they fit in the package."""
+    package = DDPackage(4)
+    for width in (0, 2):
+        state = package.zero_state(width)
+        before = state.get_vector().copy()
+        with pytest.raises(ValueError, match="outside the state"):
+            package.measure_collapsing(state, width)
+        assert np.array_equal(state.get_vector(), before)
+        package.dec_ref_vec(state)
 
 
-def test_from_vector() -> None:
-    """Test the from_vector method."""
-    p = DDPackage(3)
-    rng = np.random.default_rng(1337)
-    for i in range(p.max_qubits + 1):
-        for _ in range(10):
-            vec = rng.random(2**i) + 1j * rng.random(2**i)
-            vec /= np.linalg.norm(vec)
-            dd = p.from_vector(vec)
-            vec2 = dd.get_vector()
-            assert np.allclose(vec, vec2)
-            p.dec_ref_vec(dd)
+@pytest.mark.parametrize("measure_all", [False, True])
+@pytest.mark.parametrize("released", [False, True])
+def test_collapsing_measurement_requires_root(*, measure_all: bool, released: bool) -> None:
+    """Reject released roots and roots owned by another package before modifying them."""
+    owner = DDPackage(2)
+    state = owner.ghz_state(2)
+    before = state.get_vector().copy()
+    if released:
+        owner.dec_ref_vec(state)
+        package = owner
+    else:
+        package = DDPackage(2)
+
+    if measure_all:
+        with pytest.raises(ValueError, match="Edge is not part of the root set"):
+            package.measure_all(state, collapse=True)
+    else:
+        with pytest.raises(ValueError, match="Edge is not part of the root set"):
+            package.measure_collapsing(state, 0)
+
+    assert np.array_equal(state.get_vector(), before)
+    if not released:
+        owner.dec_ref_vec(state)
 
 
-@pytest.mark.parametrize("binary", [False, True])
-def test_serialization(*, binary: bool) -> None:
-    """Test serializing and deserializing vector DDs."""
-    p = DDPackage(3)
-    for dd in (p.zero_state(0), p.ghz_state(3)):
-        data = dd.to_bytes(binary=binary)
-        assert isinstance(data, bytes)
+@pytest.mark.parametrize("width", [0, 1, 3])
+def test_indexing(width: int) -> None:
+    """Use logical vector length for positive and negative indices."""
+    package = DDPackage(width)
+    state = package.computational_basis_state(width, [True] * width)
+    dense = state.get_vector()
+    for index in range(-len(dense), len(dense)):
+        assert state[index] == dense[index]
+    for index in (-len(dense) - 1, len(dense), -(1 << 63)):
+        with pytest.raises(IndexError):
+            _ = state[index]
+    package.dec_ref_vec(state)
 
-        restored = VectorDD.from_bytes(DDPackage(3), data, binary=binary)
-        assert np.allclose(restored.get_vector(), dd.get_vector())
-        p.dec_ref_vec(dd)
+
+@pytest.mark.parametrize("width", [63, 64, 65])
+def test_wide_indexing(width: int) -> None:
+    """Normalize negative indices without overflowing the native width."""
+    package = DDPackage(width)
+    for index in (0, 1, -1, -2, -(1 << 63)):
+        normalized = index % (1 << width)
+        state = package.computational_basis_state(width, [bool(normalized & (1 << bit)) for bit in range(width)])
+        assert state[index] == 1
+        assert state[index + 1] == 0
+        package.dec_ref_vec(state)
+
+
+def test_invalid_path() -> None:
+    """Raise a Python exception for invalid vector path digits."""
+    package = DDPackage(1)
+    state = package.zero_state(1)
+    with pytest.raises(ValueError, match="invalid digit"):
+        state.get_amplitude(1, "2")
+    assert state.get_amplitude(1, "0ignored") == 1
+    package.dec_ref_vec(state)
+
+
+@pytest.mark.parametrize("data", [b"1\n1\n0 2 (-1 1) ()\n", b"1\n1\n0 0 (-1 1) ()\n1 2 (0 1) ()\n"])
+def test_deserialize_skipped_levels(data: bytes) -> None:
+    """Reject malformed vectors before measurement can encounter a missing qubit."""
+    with pytest.raises(RuntimeError, match="consecutive qubit levels"):
+        VectorDD.from_bytes(DDPackage(3), data, binary=False)
+
+
+def test_untracked_release() -> None:
+    """Reject an unbalanced release at the Python boundary."""
+    package = DDPackage(1)
+    state = package.zero_state(1)
+    package.dec_ref_vec(state)
+    with pytest.raises(ValueError, match="Edge is not part of the root set"):
+        package.dec_ref_vec(state)

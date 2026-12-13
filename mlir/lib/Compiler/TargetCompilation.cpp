@@ -8,36 +8,911 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Compiler/TargetCompilation.h"
+#include "mqt/Compiler/TargetCompilation.h"
 
-#include "mlir/Compiler/Target.h"
-#include "mlir/Dialect/QCO/Transforms/Mapping/Mapping.h"
-#include "mlir/Dialect/QCO/Transforms/Passes.h"
-#include "mlir/Support/Passes.h"
+#include "mqt/Compiler/Programs.h"
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Mapping/Mapping.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Dialect/QTensor/Transforms/Passes.h"
+#include "mqt/Support/Passes.h"
 
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Transforms/Passes.h>
+#include "Export.h"
+#include "ResonatorRouting.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Threading.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Pass/PassRegistry.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/Passes.h"
+
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/Error.h"
+
+#include <cinttypes>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace mlir {
 
-void populateTargetCompilationPipeline(OpPassManager& pm,
-                                       const CompilerTarget& target) {
-  populateQCOCleanupPipeline(pm);
-  pm.addPass(qco::createDecomposeMultiControlled(target));
-  populateDefaultQCOOptimizationPipeline(pm);
-  pm.addPass(qco::createFuseTwoQubitGates());
-  switch (target.connectivityKind()) {
-  case CompilerTarget::Connectivity::Kind::Explicit:
-    pm.addPass(qco::createMappingPass(qco::MappingPassOptions{}));
-    break;
-  case CompilerTarget::Connectivity::Kind::AllToAll:
-    pm.addPass(qco::createPlacementPass(target));
-    break;
+static llvm::Expected<CompilerTarget>
+projectPlacementTarget(const CompilerTarget& target,
+                       ArrayRef<CompilerTarget::SiteId> computational,
+                       ArrayRef<CompilerTarget::SiteId> placeable) {
+  DenseSet<CompilerTarget::SiteId> selected(placeable.begin(), placeable.end());
+  SmallVector<CompilerTarget::Coupling> edges;
+  for (const auto& edge : target.couplings()) {
+    if (selected.contains(edge.first) && selected.contains(edge.second)) {
+      edges.push_back(edge);
+    }
   }
-  populateQCOCleanupPipeline(pm);
-  pm.addPass(qco::createTargetNativeSynthesis());
-  pm.addPass(createCSEPass());
-  pm.addPass(qco::createVerifyTargetConformance());
+  std::set<CompilerTarget::Coupling> virtualPairs;
+  forEachVirtualCZ(target, computational, [&](auto a, auto b, auto, bool) {
+    if (!selected.contains(a) || !selected.contains(b)) {
+      return;
+    }
+    virtualPairs.emplace(a, b);
+    virtualPairs.emplace(b, a);
+  });
+  if (target.connectivityKind() !=
+      CompilerTarget::Connectivity::Kind::AllToAll) {
+    for (const auto& [a, b] : virtualPairs) {
+      if (a < b) {
+        edges.emplace_back(a, b);
+      }
+    }
+    llvm::EquivalenceClasses<CompilerTarget::SiteId> components;
+    for (const auto site : placeable) {
+      components.insert(site);
+    }
+    for (const auto& [a, b] : edges) {
+      components.unionSets(a, b);
+    }
+    llvm::SmallDenseSet<CompilerTarget::SiteId> visited;
+    auto largest = placeable.front();
+    size_t largestSize = 0;
+    for (const auto site : placeable) {
+      if (visited.insert(components.getLeaderValue(site)).second) {
+        const auto size = llvm::range_size(components.members(site));
+        if (size > largestSize) {
+          largest = site;
+          largestSize = size;
+        }
+      }
+    }
+    for (const auto site : placeable) {
+      if (!components.isEquivalent(largest, site)) {
+        selected.erase(site);
+      }
+    }
+    llvm::erase_if(edges, [&](const auto& edge) {
+      return !selected.contains(edge.first) || !selected.contains(edge.second);
+    });
+  }
+  std::vector<CompilerTarget::Site> sites;
+  for (const auto& site : target.sites()) {
+    if (selected.contains(site.id())) {
+      sites.push_back(site);
+    }
+  }
+  using Capability = CompilerTarget::OperationCapability;
+  std::vector<Capability> operations;
+  for (const auto& op : target.operations()) {
+    if (op.arity().value() > selected.size()) {
+      continue;
+    }
+    if (op.siteTuples().empty()) {
+      operations.push_back(op);
+      continue;
+    }
+    std::vector<CompilerTarget::SiteTuple> tuples;
+    for (const auto& tuple : op.siteTuples()) {
+      if (llvm::all_of(tuple.sites(),
+                       [&](auto site) { return selected.contains(site); })) {
+        tuples.push_back(tuple);
+      }
+    }
+    if (tuples.empty()) {
+      continue;
+    }
+    operations.push_back(llvm::cantFail(Capability::create(
+        op.name().str(), op.arity(), op.numParameters(), std::move(tuples),
+        op.duration(), op.fidelity(),
+        {op.fixedParameters().begin(), op.fixedParameters().end()},
+        op.canonicalName().str(),
+        {op.parameterBounds().begin(), op.parameterBounds().end()})));
+  }
+  std::vector<CompilerTarget::SiteTuple> virtualCZs;
+  for (const auto& [a, b] : virtualPairs) {
+    if (selected.contains(a) && selected.contains(b)) {
+      virtualCZs.push_back(
+          llvm::cantFail(CompilerTarget::SiteTuple::create({a, b})));
+    }
+  }
+  if (!virtualCZs.empty()) {
+    const auto* const nativeCZ =
+        llvm::find_if(target.operations(), [](const auto& op) {
+          return op.canonicalName() == "cz" &&
+                 op.arity() == Capability::Arity::fixed(2) &&
+                 op.numParameters() == 0;
+        });
+    const auto spelling =
+        nativeCZ == target.operations().end() ? "cz" : nativeCZ->name();
+    operations.push_back(llvm::cantFail(
+        Capability::create(spelling.str(), 2, 0, std::move(virtualCZs),
+                           std::nullopt, std::nullopt, {}, "cz")));
+  }
+  auto connectivity =
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::AllToAll
+          ? CompilerTarget::Connectivity::allToAll()
+          : CompilerTarget::Connectivity::fromCouplings(edges);
+  auto native = CompilerTarget::NativeOperations::fromOperations(operations);
+  if (const auto name = target.name()) {
+    return CompilerTarget::create(name->str(), std::move(sites),
+                                  std::move(connectivity), std::move(native),
+                                  target.durationUnit());
+  }
+  return CompilerTarget::create(std::move(sites), std::move(connectivity),
+                                std::move(native), target.durationUnit());
+}
+
+static llvm::Expected<CompilerTarget>
+placementTarget(const CompilerTarget& target,
+                ArrayRef<CompilerTarget::SiteId> candidates) {
+  if (candidates.empty()) {
+    return llvm::createStringError(
+        std::errc::invalid_argument,
+        "no site supports the operations required for qubit placement");
+  }
+  auto projected = candidates.size() == target.numSites()
+                       ? llvm::Expected<CompilerTarget>(target)
+                       : projectPlacementTarget(target, candidates, candidates);
+  if (!projected || projected->synthesisBasis()) {
+    return projected;
+  }
+  // Removing an incompletely calibrated site can split the routing graph.
+  // Reconsider the original candidates before selecting a connected component.
+  const auto calibrated = target.singleQubitSynthesisSites(candidates);
+  if (calibrated.empty() || calibrated.size() == candidates.size()) {
+    return projected;
+  }
+  return projectPlacementTarget(target, candidates, calibrated);
+}
+
+static llvm::Expected<std::optional<CompilerTarget>>
+createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
+  if (!physical.hasDeviceConstraints()) {
+    return std::nullopt;
+  }
+  const auto subset = physical.placeableSiteSubset();
+  // A site may support readout and a gate but lack a complete unary basis.
+  if (!subset &&
+      (physical.synthesisBasis() || physical.hasUniformOperationSupport())) {
+    return std::nullopt;
+  }
+  const QuantumProgramAnalysis program(moduleOp);
+  if (program.info().numQubits == 0) {
+    return std::nullopt;
+  }
+  const auto candidates =
+      subset ? ArrayRef<CompilerTarget::SiteId>(*subset) : physical.siteIds();
+  auto routing = placementTarget(physical, candidates);
+  if (!routing) {
+    return routing.takeError();
+  }
+  if (routing->numSites() == physical.numSites()) {
+    return std::nullopt;
+  }
+  for (const auto index : program.info().staticQubits) {
+    const auto site = static_cast<CompilerTarget::SiteId>(index);
+    if (physical.vertexForSite(site) && !routing->vertexForSite(site)) {
+      return llvm::createStringError(
+          std::errc::invalid_argument,
+          "static site %" PRIu64 " is unavailable for qubit placement", index);
+    }
+  }
+  return *routing;
+}
+
+// Keep the physical target and payload on the module while passes route.
+static llvm::Expected<TargetEnvironment>
+attachRoutingTarget(ModuleOp moduleOp, const TargetEnvironment& physical,
+                    mqt::TargetEnvAttr original) {
+  auto routing = createRoutingTarget(moduleOp, physical.target());
+  if (!routing) {
+    return routing.takeError();
+  }
+  if (!*routing) {
+    return physical;
+  }
+  moduleOp->setAttr(mqt::TargetEnvAttr::name,
+                    original.withRoutingTarget(
+                        (*routing)->materialize(*moduleOp.getContext())));
+  return TargetEnvironment(**routing, physical.payloadSpecification());
+}
+
+/// Retain source order before cleanup removes idle inputs or shrinks tensors.
+static LogicalResult prepareLayout(ModuleOp moduleOp,
+                                   const TargetEnvironment& environment) {
+  const auto& target = environment.target();
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !llvm::hasSingleElement(entry.getBody()) ||
+      llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType)) {
+    moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
+    return success();
+  }
+  SmallVector<std::pair<Operation*, size_t>> roots;
+  size_t count = 0;
+  bool invalid = false;
+  const auto result = moduleOp.walk([&](Operation* op) {
+    if (op->hasAttr(mqt::kSourceQubitIndicesAttr)) {
+      op->emitError("layout preparation requires input without source tags");
+      invalid = true;
+      return WalkResult::interrupt();
+    }
+    if (!isa<qco::AllocOp, qtensor::AllocOp>(op)) {
+      return WalkResult::advance();
+    }
+    if (op->getBlock() != &entry.getBody().front()) {
+      return WalkResult::interrupt();
+    }
+    size_t size = 1;
+    if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
+      const auto extent = getConstantIntValue(tensor.getSize());
+      if (!extent || *extent <= 0) {
+        return WalkResult::interrupt();
+      }
+      size = static_cast<size_t>(*extent);
+    }
+    if (size > target.numSites() - count) {
+      return WalkResult::interrupt();
+    }
+    roots.emplace_back(op, size);
+    count += size;
+    return WalkResult::advance();
+  });
+  if (invalid) {
+    return failure();
+  }
+  moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
+  if (result.wasInterrupted() || count == 0) {
+    return success();
+  }
+  Builder builder(moduleOp.getContext());
+  int64_t offset = 0;
+  for (auto [op, size] : roots) {
+    SmallVector<int64_t> indices(size);
+    std::iota(indices.begin(), indices.end(), offset);
+    offset += static_cast<int64_t>(size);
+    op->setAttr(mqt::kSourceQubitIndicesAttr,
+                builder.getDenseI64ArrayAttr(indices));
+  }
+  moduleOp->setAttr(mqt::kSourceQubitCountAttr,
+                    builder.getI64IntegerAttr(static_cast<int64_t>(count)));
+  return success();
+}
+
+/// Accept only a circuit-wire layout that placement can compose.
+static LogicalResult verifyInputLayout(ModuleOp moduleOp) {
+  if (!moduleOp->hasAttr(mqt::kLayoutAttr)) {
+    return success();
+  }
+  auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  if (!count) {
+    return moduleOp.emitError("only programs with allocated qubits can compose "
+                              "an attached layout; discard it");
+  }
+  return mqt::getCircuitLayout(moduleOp, count.getInt());
+}
+
+static void populateTargetPreparationCleanup(OpPassManager& pm) {
+  // The module cleanup owns canonicalization and dead symbols.
+  pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  // Defer tensor shrinking until decomposition and placement.
+  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+}
+
+namespace {
+
+enum class TargetSource : uint8_t { Explicit, Attached };
+enum class TargetPipeline : uint8_t { Compile, Synthesize };
+
+class PrepareTargetCompilationPass
+    : public PassWrapper<PrepareTargetCompilationPass,
+                         OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareTargetCompilationPass)
+
+  explicit PrepareTargetCompilationPass(TargetEnvironment environment,
+                                        TargetPipeline pipeline,
+                                        const MappingOptions& mapping,
+                                        TargetSource source)
+      : environment_(std::move(environment)), mapping_(mapping),
+        pipeline_(pipeline), source_(source) {}
+
+protected:
+  void runOnOperation() override {
+    if (mapping_.trials == 0) {
+      getOperation().emitError("mapping trials must be greater than zero");
+      signalPassFailure();
+      return;
+    }
+    const auto& target = environment_.target();
+    if (target.nativeOperationsKind() ==
+            CompilerTarget::NativeOperations::Kind::Explicit &&
+        !target.synthesisBasis()) {
+      getOperation().emitError(
+          "target compilation requires a single-qubit synthesis basis");
+      signalPassFailure();
+      return;
+    }
+    if (failed(mqt::verifyEntryBlockQuantumAllocations(getOperation()))) {
+      signalPassFailure();
+      return;
+    }
+    bool hasStatic = false;
+    const auto staticSites = getOperation().walk([&](qco::StaticOp op) {
+      hasStatic = true;
+      const auto site = static_cast<CompilerTarget::SiteId>(op.getIndex());
+      if (environment_.target().vertexForSite(site)) {
+        return WalkResult::advance();
+      }
+      if (!target.hasDeviceConstraints()) {
+        op.emitError("gate-set synthesis requires allocated program qubits");
+      } else {
+        op.emitError() << "target does not contain static site " << site;
+      }
+      return WalkResult::interrupt();
+    });
+    if (staticSites.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
+    if (pipeline_ == TargetPipeline::Synthesize &&
+        environment_.target().connectivityKind() !=
+            CompilerTarget::Connectivity::Kind::AllToAll &&
+        !hasStatic) {
+      getOperation().emitError(
+          "target synthesis requires all-to-all connectivity; use target "
+          "compilation for routing");
+      signalPassFailure();
+      return;
+    }
+    if (source_ == TargetSource::Explicit) {
+      getAnalysis<TargetEnvironmentAnalysis>().initialize(environment_);
+    }
+    auto result = getOperation().walk([](Operation* operation) {
+      if (operation->getNumSuccessors() == 0) {
+        return WalkResult::advance();
+      }
+      operation->emitError(
+          "target compilation requires structured QCO/SCF input; normalize "
+          "CFG branches before compilation");
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
+    if (!target.hasDeviceConstraints()) {
+      auto entry = mqt::getEntryPoint(getOperation());
+      if (!entry || !entry.getBody().hasOneBlock() ||
+          llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType)) {
+        getOperation().emitError(
+            "gate-set synthesis requires fixed-width entry-block allocations");
+        signalPassFailure();
+        return;
+      }
+      const auto allocations = getOperation().walk([&](Operation* op) {
+        if (!isa<qco::AllocOp, qtensor::AllocOp>(op)) {
+          return WalkResult::advance();
+        }
+        if (op->getBlock() != &entry.getBody().front()) {
+          op->emitError("gate-set synthesis requires entry-block allocations");
+          return WalkResult::interrupt();
+        }
+        if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
+          const auto extent = getConstantIntValue(tensor.getSize());
+          if (!extent || *extent < 0) {
+            tensor.emitError(
+                "gate-set synthesis requires fixed-width allocations");
+            return WalkResult::interrupt();
+          }
+        }
+        return WalkResult::advance();
+      });
+      if (allocations.wasInterrupted()) {
+        signalPassFailure();
+        return;
+      }
+    } else if (hasStatic) {
+      getOperation()->removeAttr(mqt::kSourceQubitCountAttr);
+    } else if (failed(prepareLayout(getOperation(), environment_))) {
+      signalPassFailure();
+      return;
+    }
+    if (failed(verifyInputLayout(getOperation()))) {
+      signalPassFailure();
+    }
+  }
+
+private:
+  TargetEnvironment environment_;
+  MappingOptions mapping_;
+  TargetPipeline pipeline_;
+  TargetSource source_;
+};
+
+class PrepareStagedTargetCompilationPass final
+    : public PassWrapper<PrepareStagedTargetCompilationPass,
+                         OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
+      PrepareStagedTargetCompilationPass)
+
+  [[nodiscard]] StringRef getArgument() const override {
+    return "mqt-target-prepare";
+  }
+  [[nodiscard]] StringRef getDescription() const override {
+    return "Prepare source wire order and the routing target for custom QCO "
+           "compilation";
+  }
+
+  void getDependentDialects(DialectRegistry& registry) const override {
+    registry.insert<mqt::MQTDialect>();
+    OpPassManager pm(ModuleOp::getOperationName());
+    populateTargetPreparationCleanup(pm);
+    pm.getDependentDialects(registry);
+  }
+
+protected:
+  void runOnOperation() override {
+    auto moduleOp = getOperation();
+    const auto original =
+        moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+    if (original && original.getRoutingTarget()) {
+      moduleOp.emitError("target compilation is already prepared");
+      signalPassFailure();
+      return;
+    }
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    if (!analysis) {
+      moduleOp.emitError() << "expected a valid mqt.target_env: "
+                           << analysis.error();
+      signalPassFailure();
+      return;
+    }
+    auto working =
+        attachRoutingTarget(moduleOp, analysis.environment(), original);
+    if (!working) {
+      moduleOp.emitError() << llvm::toString(working.takeError());
+      signalPassFailure();
+      return;
+    }
+    OpPassManager pm(ModuleOp::getOperationName());
+    pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+        *working, TargetPipeline::Compile, MappingOptions{},
+        TargetSource::Attached));
+    populateTargetPreparationCleanup(pm);
+    if (failed(runPipeline(pm, moduleOp))) {
+      moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
+      signalPassFailure();
+    }
+  }
+};
+
+class FinalizeStagedTargetCompilationPass final
+    : public PassWrapper<FinalizeStagedTargetCompilationPass,
+                         OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
+      FinalizeStagedTargetCompilationPass)
+
+  [[nodiscard]] StringRef getArgument() const override {
+    return "mqt-target-finalize";
+  }
+  [[nodiscard]] StringRef getDescription() const override {
+    return "Synthesize native QCO operations, verify conformance, and restore "
+           "the execution target";
+  }
+
+  void getDependentDialects(DialectRegistry& registry) const override {
+    OpPassManager pm(ModuleOp::getOperationName());
+    qco::populateTargetNativeSynthesisPipeline(pm);
+    pm.getDependentDialects(registry);
+  }
+
+protected:
+  void runOnOperation() override {
+    auto moduleOp = getOperation();
+    const auto environment =
+        moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+    OpPassManager pm(ModuleOp::getOperationName());
+    qco::populateTargetNativeSynthesisPipeline(pm);
+    if (failed(runPipeline(pm, moduleOp))) {
+      signalPassFailure();
+      return;
+    }
+    qco::cancelCommutingPairs(moduleOp);
+    if (environment && environment.getRoutingTarget()) {
+      moduleOp->setAttr(mqt::TargetEnvAttr::name,
+                        environment.withRoutingTarget({}));
+    }
+  }
+};
+
+} /* namespace */
+
+static bool needsSitesForDecomposition(const CompilerTarget& target) {
+  return target.connectivityKind() ==
+             CompilerTarget::Connectivity::Kind::AllToAll &&
+         llvm::any_of(target.operations(), [](const auto& capability) {
+           return !capability.siteTuples().empty() &&
+                  capability.arity().value() >= 3;
+         });
+}
+
+static void prepareSynthesis(OpPassManager& pm, const CompilerTarget& target) {
+  if (!target.hasDeviceConstraints()) {
+    pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
+    return;
+  }
+  // Drop unused slots before placement checks target capacity.
+  pm.addPass(mqt::createRemoveUnusedQubits());
+  pm.addPass(qtensor::createShrinkQTensorToFitPass());
+  // Source SWAPs before later interactions can already route explicit graphs.
+  pm.addPass(qco::createElidePermutations({
+      .terminalOnly = target.connectivityKind() ==
+                      CompilerTarget::Connectivity::Kind::Explicit,
+  }));
+  pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
+}
+
+static void populatePlacement(OpPassManager& pm, const CompilerTarget& target) {
+  if (!target.hasDeviceConstraints()) {
+    return;
+  }
+  if (target.connectivityKind() ==
+      CompilerTarget::Connectivity::Kind::AllToAll) {
+    pm.addPass(qco::createPlacementPass());
+  }
+  if (needsSitesForDecomposition(target)) {
+    pm.addPass(qco::createDecomposeMultiControlled(target));
+  }
+}
+
+// A virtual CZ may incur additional MOVEs after QCO lowering.
+static bool canCompareNativeCircuits(const CompilerTarget& target,
+                                     const CompilerTarget& physical) {
+  const auto basis = target.synthesisBasis();
+  return basis && basis->entangler && !needsSitesForDecomposition(target) &&
+         llvm::none_of(physical.operations(), [](const auto& op) {
+           return op.canonicalName() == "move";
+         });
+}
+
+bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!target.hasDeviceConstraints() ||
+      !canCompareNativeCircuits(target, target) || !entry ||
+      !entry.getBody().hasOneBlock() || entry.getNumArguments() != 0 ||
+      entry.getNumResults() != 0 ||
+      !llvm::hasSingleElement(*moduleOp.getBody())) {
+    return false;
+  }
+  auto result = entry.walk([](Operation* op) {
+    const bool simple =
+        TypeSwitch<Operation*, bool>(op)
+            .Case([](qco::GPhaseOp) { return true; })
+            .Case<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(
+                [](auto gate) {
+                  return gate.isSingleQubit() || gate.isTwoQubit();
+                })
+            .Case([](memref::AllocOp alloc) {
+              return isa<qc::QubitType>(alloc.getType().getElementType());
+            })
+            .Default([](Operation* other) {
+              return isa<func::FuncOp, func::ReturnOp, arith::ConstantOp,
+                         memref::LoadOp, memref::DeallocOp, qc::YieldOp,
+                         qco::YieldOp, qc::AllocOp, qc::DeallocOp, qco::AllocOp,
+                         qco::SinkOp, qtensor::AllocOp, qtensor::DeallocOp,
+                         qtensor::ExtractOp, qtensor::InsertOp>(other);
+            });
+    return simple ? WalkResult::advance() : WalkResult::interrupt();
+  });
+  return !result.wasInterrupted();
+}
+
+static void populateTargetPreparation(
+    OpPassManager& pm, const TargetEnvironment& environment,
+    const MappingOptions& mapping, TargetSource source, TargetPipeline pipeline,
+    ModuleOp input = {}, bool gatesOnly = false) {
+  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+      environment, pipeline, mapping, source));
+  const auto& target = environment.target();
+  if (gatesOnly) {
+    auto hasPhase =
+        input.walk([](qco::GPhaseOp) { return WalkResult::interrupt(); });
+    if (hasPhase.wasInterrupted()) {
+      pm.addPass(mqt::createNormalizeGlobalPhases());
+    }
+    pm.addPass(createCanonicalizerPass(
+        CanonicalizerPassOptions{.cseBetweenIterations = true}));
+  } else {
+    populateTargetPreparationCleanup(pm);
+  }
+  pm.addPass(qco::createCombineControlledGates(target));
+  pm.addPass(mqt::createSimplifyQuantum());
+  if (gatesOnly) {
+    return prepareSynthesis(pm, target);
+  }
+  // Remove identity branches and loops before checking payload support or
+  // applying the unroll budget.
+  pm.addPass(createCanonicalizerPass());
+  if (pipeline == TargetPipeline::Compile) {
+    pm.addPass(createSCCPPass());
+    const auto controlFlow = [](RegionBranchOpInterface) {
+      return WalkResult::interrupt();
+    };
+    if (!input || input.walk(controlFlow).wasInterrupted()) {
+      pm.addPass(qco::createUnrollLoopsForPayload());
+      pm.addPass(createSCCPPass());
+    }
+    // Unrolling exposes static register indices and tensor slots.
+    populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+  }
+  pm.addPass(qco::createLegalizeControlFlow());
+  // Borrow before placement while allocations still prove clean states.
+  if (!needsSitesForDecomposition(target)) {
+    pm.addPass(qco::createDecomposeMultiControlled(target));
+  }
+  prepareSynthesis(pm, target);
+}
+
+static void populateTargetMapping(OpPassManager& pm,
+                                  const CompilerTarget& target,
+                                  const MappingOptions& mapping,
+                                  TargetPipeline pipeline) {
+  populatePlacement(pm, target);
+  pm.addPass(qco::createFuseTwoQubitGates(target));
+  // U fusion shrinks runs before routing. Other bases can expand symbolic
+  // runs, so emit them once during native synthesis, after cleanup.
+  if (const auto basis = target.synthesisBasis();
+      basis && basis->singleQubit == CompilerTarget::SingleQubitBasis::U) {
+    pm.addPass(qco::createFuseSingleQubitUnitaryRuns(target));
+  }
+  // Keep native controlled U bodies; distribute other composites for lowering.
+  pm.addPass(mqt::createUnrollModifiers());
+  if (pipeline == TargetPipeline::Compile &&
+      target.connectivityKind() ==
+          CompilerTarget::Connectivity::Kind::Explicit) {
+    qco::MappingPassOptions mappingOptions;
+    if (mapping.trials) {
+      mappingOptions.ntrials = *mapping.trials;
+    }
+    mappingOptions.niterations = mapping.iterations;
+    mappingOptions.nlookahead = mapping.lookahead;
+    mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
+    pm.addPass(qco::createMappingPass(mappingOptions));
+  }
+}
+
+void populateTargetCompilationPipeline(OpPassManager& pm,
+                                       const TargetEnvironment& environment,
+                                       const MappingOptions& mapping) {
+  populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
+                            TargetPipeline::Compile);
+  populateTargetMapping(pm, environment.target(), mapping,
+                        TargetPipeline::Compile);
+  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
+}
+
+void populateTargetSynthesisPipeline(OpPassManager& pm,
+                                     const TargetEnvironment& environment,
+                                     const MappingOptions& mapping) {
+  populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
+                            TargetPipeline::Synthesize);
+  populateTargetMapping(pm, environment.target(), mapping,
+                        TargetPipeline::Synthesize);
+  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
+}
+
+namespace {
+
+/// Compile a QCO module for its attached target environment.
+///
+/// Device targets select their routing environment from the program and run
+/// the target compilation pipeline; other targets run target synthesis. The
+/// selected pipeline runs as a dynamic pipeline of this pass. Afterwards, the
+/// physical environment remains attached for execution.
+class CompileForTargetPass final
+    : public PassWrapper<CompileForTargetPass, OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CompileForTargetPass)
+
+  CompileForTargetPass() = default;
+  CompileForTargetPass(const CompileForTargetPass& other)
+      : PassWrapper(other) {}
+
+  explicit CompileForTargetPass(const MappingOptions& mapping) {
+    if (mapping.trials) {
+      trials = *mapping.trials;
+    }
+    iterations = mapping.iterations;
+    lookahead = mapping.lookahead;
+    searchMemoryLimit = mapping.searchMemoryLimit;
+  }
+
+  [[nodiscard]] StringRef getArgument() const override {
+    return "mqt-compile-for-target";
+  }
+  [[nodiscard]] StringRef getDescription() const override {
+    return "Compile QCO for the attached mqt.target_env and keep it as the "
+           "execution target";
+  }
+
+  void getDependentDialects(DialectRegistry& registry) const override {
+    // A routed device target schedules every target-dependent pass.
+    const TargetEnvironment environment(
+        llvm::cantFail(CompilerTarget::create(
+            2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
+            CompilerTarget::NativeOperations::unrestricted())),
+        llvm::cantFail(
+            PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
+    OpPassManager pm(ModuleOp::getOperationName());
+    populateTargetCompilationPipeline(pm, environment);
+    pm.getDependentDialects(registry);
+  }
+
+protected:
+  void runOnOperation() override {
+    auto moduleOp = getOperation();
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    if (!analysis) {
+      moduleOp.emitError() << "expected a valid mqt.target_env: "
+                           << analysis.error();
+      signalPassFailure();
+      return;
+    }
+    const auto original =
+        moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+    auto working =
+        attachRoutingTarget(moduleOp, analysis.environment(), original);
+    if (!working) {
+      moduleOp.emitError() << llvm::toString(working.takeError());
+      signalPassFailure();
+      return;
+    }
+    const MappingOptions mapping{
+        .trials = trials,
+        .iterations = iterations,
+        .lookahead = lookahead,
+        .searchMemoryLimit = searchMemoryLimit,
+    };
+    const auto restore = llvm::scope_exit(
+        [&] { moduleOp->setAttr(mqt::TargetEnvAttr::name, original); });
+    const auto& target = working->target();
+    const auto pipeline = target.hasDeviceConstraints()
+                              ? TargetPipeline::Compile
+                              : TargetPipeline::Synthesize;
+    const auto& physical = analysis.environment().target();
+    const bool compare = canCompareNativeCircuits(target, physical);
+    OpPassManager preparation(ModuleOp::getOperationName());
+    populateTargetPreparation(preparation, *working, mapping,
+                              TargetSource::Attached, pipeline, moduleOp,
+                              isFlatDeviceCircuit(moduleOp, physical));
+    if (failed(runPipeline(preparation, moduleOp))) {
+      return signalPassFailure();
+    }
+    auto candidate = compare ? qco::createCNOTPhaseCandidate(moduleOp)
+                             : OwningOpRef<ModuleOp>{};
+    const auto lower = [&](OpPassManager& pm) {
+      populateTargetMapping(pm, target, mapping, pipeline);
+      qco::populateTargetNativeSynthesisPipeline(pm);
+    };
+    auto ordinary = failure();
+    auto alternative = failure();
+    auto* context = moduleOp.getContext();
+    parallelFor(context, 0, candidate ? 2 : 1, [&](size_t i) {
+      if (i == 0) {
+        OpPassManager pm(ModuleOp::getOperationName());
+        lower(pm);
+        ordinary = runPipeline(pm, moduleOp);
+        return;
+      }
+      // Discard only diagnostics from the speculative lowering.
+      const auto worker = std::this_thread::get_id();
+      ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
+        return success(std::this_thread::get_id() == worker);
+      });
+      alternative = runWithPassManager(*candidate, lower,
+                                       "failed to lower CNOT-phase alternative",
+                                       {}, /*preservesLayout=*/true);
+      if (succeeded(alternative)) {
+        alternative = qco::verifyLinearity(*candidate);
+      }
+    });
+    if (failed(ordinary)) {
+      return signalPassFailure();
+    }
+    if (succeeded(alternative)) {
+      qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
+    }
+    // Cancel only in the winner. Shortening one candidate first can change
+    // the depth comparison and rule out a circuit with fewer entanglers.
+    qco::cancelCommutingPairs(moduleOp);
+  }
+
+private:
+  Option<size_t> trials{*this, "trials",
+                        llvm::cl::desc("Maximum number of starting layouts"),
+                        llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
+  Option<size_t> iterations{
+      *this, "iterations",
+      llvm::cl::desc("Forward/backward layout refinement rounds"),
+      llvm::cl::init(MappingOptions{}.iterations)};
+  Option<size_t> lookahead{
+      *this, "lookahead",
+      llvm::cl::desc("Additional two-qubit gates considered during routing"),
+      llvm::cl::init(MappingOptions{}.lookahead)};
+  Option<size_t> searchMemoryLimit{
+      *this, "search-memory-limit",
+      llvm::cl::desc("Estimated node and layout bytes per routing search"),
+      llvm::cl::init(MappingOptions{}.searchMemoryLimit)};
+};
+
+} // namespace
+
+std::unique_ptr<Pass>
+createCompileForTargetPass(const MappingOptions& mapping) {
+  return std::make_unique<CompileForTargetPass>(mapping);
+}
+
+void registerTargetCompilationPasses() {
+  static const auto REGISTERED = [] {
+    PassRegistration<PrepareStagedTargetCompilationPass>();
+    PassRegistration<FinalizeStagedTargetCompilationPass>();
+    PassRegistration<CompileForTargetPass>();
+    registerPass(createLowerResonatorCZPass);
+    return true;
+  }();
+  static_cast<void>(REGISTERED);
 }
 
 } // namespace mlir

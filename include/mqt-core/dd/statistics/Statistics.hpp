@@ -8,13 +8,13 @@
  * Licensed under the MIT License
  */
 
-/** @file Statistics.hpp
- * @brief Base interface for decision-diagram statistics.
- */
+/// @file Statistics.hpp
+/// Base interface for decision-diagram statistics.
 
 #pragma once
 
-#include <ostream>
+#include "llvm/Support/raw_ostream.h"
+
 #include <string>
 
 namespace dd {
@@ -30,16 +30,18 @@ struct Statistics {
   /// Reset all statistics (except for peak values)
   virtual void reset() noexcept {};
 
-  /// Get a JSON-formatted string representation of the statistics
+  /// Returns a JSON-formatted string representation of the statistics.
+  ///
+  /// The base class returns a JSON null value.
   [[nodiscard]] virtual std::string toString() const;
 
-  /**
-   * @brief Write a string representation to an output stream
-   * @param os The output stream
-   * @param stats The statistics
-   * @return The output stream
-   */
-  friend std::ostream& operator<<(std::ostream& os, const Statistics& stats) {
+  /// Write a string representation to an output stream
+  ///
+  /// @param os The output stream
+  /// @param stats The statistics
+  /// @return The output stream
+  friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
+                                       const Statistics& stats) {
     return os << stats.toString();
   }
 };

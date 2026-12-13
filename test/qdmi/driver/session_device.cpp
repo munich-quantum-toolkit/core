@@ -8,16 +8,20 @@
  * Licensed under the MIT License
  */
 
-#include <qdmi/device.h>
+#include "qdmi/device.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct QDMI_Child_Device_impl_d {};
@@ -39,12 +43,37 @@ struct QDMI_Device_Job_impl_d {
   bool retrieved = false;
   bool submitted = false;
   std::string id = "session-job";
-  QDMI_Program_Format format{};
+  QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_MAX;
+  std::array<std::vector<std::byte>, 5> customParameters;
   size_t shots = 0U;
-  std::vector<std::byte> program;
+  std::vector<std::vector<std::byte>> programs;
 };
 
 namespace {
+[[nodiscard]] auto initializations() -> std::atomic_size_t& {
+  static std::atomic_size_t count = 0;
+  return count;
+}
+
+using InitializeCallback = int (*)();
+
+auto initializeCallback() -> std::atomic<InitializeCallback>& {
+  static std::atomic<InitializeCallback> callback = nullptr;
+  return callback;
+}
+
+[[nodiscard]] auto finalizations() -> std::atomic_size_t& {
+  static std::atomic_size_t count = 0;
+  return count;
+}
+
+constexpr auto FAILURE_MODE = "MQT_CORE_QDMI_TEST_DEVICE_FAILURE";
+
+[[nodiscard]] auto failureMode() -> std::string_view {
+  const auto* const value = std::getenv(FAILURE_MODE);
+  return value == nullptr ? std::string_view{} : std::string_view{value};
+}
+
 [[nodiscard]] auto activeSessions() -> std::atomic_size_t& {
   static std::atomic_size_t sessions = 0;
   return sessions;
@@ -72,18 +101,6 @@ namespace {
   }
   if (configuredStatus == "offline") {
     return QDMI_DEVICE_STATUS_OFFLINE;
-  }
-  if (configuredStatus == "error") {
-    return QDMI_DEVICE_STATUS_ERROR;
-  }
-  if (configuredStatus == "maintenance") {
-    return QDMI_DEVICE_STATUS_MAINTENANCE;
-  }
-  if (configuredStatus == "calibration") {
-    return QDMI_DEVICE_STATUS_CALIBRATION;
-  }
-  if (configuredStatus == "max") {
-    return QDMI_DEVICE_STATUS_MAX;
   }
   return QDMI_DEVICE_STATUS_IDLE;
 }
@@ -138,22 +155,6 @@ auto queryString(const std::string& result, const size_t size, void* value,
   return QDMI_SUCCESS;
 }
 
-template <typename T>
-auto queryValue(const T& result, const size_t size, void* value,
-                size_t* sizeRet) -> int {
-  if (sizeRet != nullptr) {
-    *sizeRet = sizeof(T);
-  }
-  if (value == nullptr) {
-    return QDMI_SUCCESS;
-  }
-  if (size < sizeof(T)) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  std::memcpy(value, &result, sizeof(T));
-  return QDMI_SUCCESS;
-}
-
 auto queryBytes(const std::span<const std::byte> result, const size_t size,
                 void* value, size_t* sizeRet) -> int {
   if (sizeRet != nullptr) {
@@ -170,18 +171,59 @@ auto queryBytes(const std::span<const std::byte> result, const size_t size,
   }
   return QDMI_SUCCESS;
 }
+
+template <typename T>
+auto queryValue(const T& result, const size_t size, void* value,
+                size_t* sizeRet) -> int {
+  if (sizeRet != nullptr) {
+    *sizeRet = sizeof(T);
+  }
+  if (value == nullptr) {
+    return QDMI_SUCCESS;
+  }
+  if (size < sizeof(T)) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  std::memcpy(value, &result, sizeof(T));
+  return QDMI_SUCCESS;
+}
 } // namespace
 
 // QDMI requires these exported C symbols to use the configured device prefix.
 // NOLINTBEGIN(readability-identifier-naming)
-extern "C" int TEST_SESSION_QDMI_device_initialize() { return QDMI_SUCCESS; }
+extern "C" int TEST_SESSION_QDMI_device_initialize() {
+  ++initializations();
+  if (const auto callback = initializeCallback().load()) {
+    return callback();
+  }
+  if (const auto* status = std::getenv("MQT_CORE_QDMI_TEST_DEVICE_INIT_STATUS");
+      status != nullptr && status == std::string_view{"permission-denied"}) {
+    return QDMI_ERROR_PERMISSIONDENIED;
+  }
+  return QDMI_SUCCESS;
+}
 
-extern "C" int TEST_SESSION_QDMI_device_finalize() { return QDMI_SUCCESS; }
+/// Tests install a callback before opening sessions to coordinate
+/// initialization.
+extern "C" void
+TEST_SESSION_set_initialize_callback(InitializeCallback callback) {
+  initializeCallback() = callback;
+}
+
+extern "C" int TEST_SESSION_QDMI_device_finalize() {
+  ++finalizations();
+  return QDMI_SUCCESS;
+}
 
 extern "C" int
 TEST_SESSION_QDMI_device_session_alloc(QDMI_Device_Session* session) {
   if (session == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  const auto mode = failureMode();
+  if (mode == "alloc-null") {
+    *session = nullptr;
+    return QDMI_SUCCESS;
   }
   // The QDMI C API transfers this allocation through an opaque raw handle.
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
@@ -190,6 +232,9 @@ TEST_SESSION_QDMI_device_session_alloc(QDMI_Device_Session* session) {
     return QDMI_ERROR_OUTOFMEM;
   }
   ++activeSessions();
+  if (mode == "alloc-error-handle") {
+    return QDMI_ERROR_PERMISSIONDENIED;
+  }
   return QDMI_SUCCESS;
 }
 
@@ -201,6 +246,25 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
   }
   if (session->initialized) {
     return QDMI_ERROR_BADSTATE;
+  }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    if (value != nullptr) {
+      uint64_t timeout = 0;
+      if (size != sizeof(timeout)) {
+        return QDMI_ERROR_INVALIDARGUMENT;
+      }
+      std::memcpy(&timeout, value, size);
+      session->parameters[param] = std::to_string(timeout);
+    }
+    return QDMI_SUCCESS;
+  }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_TOKEN) {
+    if (failureMode() == "token-unsupported") {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    if (failureMode() == "token-denied") {
+      return QDMI_ERROR_PERMISSIONDENIED;
+    }
   }
   if (param == QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE) {
     if (value == nullptr || size != sizeof(QDMI_Child_Device)) {
@@ -215,6 +279,14 @@ extern "C" int TEST_SESSION_QDMI_device_session_set_parameter(
     return QDMI_SUCCESS;
   }
   if (value != nullptr) {
+    if (param == QDMI_DEVICE_SESSION_PARAMETER_BACKEND) {
+      if (std::memchr(value, '\0', size) == nullptr) {
+        return QDMI_ERROR_INVALIDARGUMENT;
+      }
+      // This provider also accepts the base URL as a legacy backend selector.
+      session->parameters[QDMI_DEVICE_SESSION_PARAMETER_BASEURL] =
+          static_cast<const char*>(value);
+    }
     session->parameters[param] = static_cast<const char*>(value);
   }
   return QDMI_SUCCESS;
@@ -249,7 +321,57 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
   if (session == nullptr || !session->initialized) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (prop == QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES ||
+      prop == QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS) {
+    const auto mode = parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1);
+    if (!mode.starts_with("capabilities-")) {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    if (prop == QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS) {
+      if (mode == "capabilities-invalid-format") {
+        return queryValue(QDMI_PROGRAM_FORMAT_MAX, size, value, sizeRet);
+      }
+      return queryValue(QDMI_PROGRAM_FORMAT_QASM3, size, value, sizeRet);
+    }
+    if (mode == "capabilities-legacy" ||
+        (mode == "capabilities-read-error" && value != nullptr)) {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+    if (mode == "capabilities-empty") {
+      if (sizeRet != nullptr) {
+        *sizeRet = 0;
+      }
+      return QDMI_SUCCESS;
+    }
+    constexpr QDMI_Program_Capability version{
+        .format = QDMI_PROGRAM_FORMAT_QASM3,
+        .kind = QDMI_PROGRAM_CAPABILITY_VERSION,
+        .constraint = QDMI_PROGRAM_CONSTRAINT_NONE,
+        .value = QDMI_MAKE_VERSION(3, 1, 0),
+    };
+    QDMI_Program_Capability feature{
+        .format = QDMI_PROGRAM_FORMAT_QASM3,
+        .kind = QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION,
+        .constraint = QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT,
+        .value = 4,
+    };
+    if (mode == "capabilities-duplicate") {
+      feature = version;
+    } else if (mode == "capabilities-unadvertised") {
+      feature.format = QDMI_PROGRAM_FORMAT_QASM2;
+    } else if (mode == "capabilities-zero") {
+      feature.value = 0;
+    }
+    return queryValue(std::array{version, feature}, size, value, sizeRet);
+  }
+  if (prop == QDMI_DEVICE_PROPERTY_ID) {
+    return queryString("test.device-default", size, value, sizeRet);
+  }
   if (prop == QDMI_DEVICE_PROPERTY_CHILDDEVICES) {
+    if (parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM5) ==
+        "permission-denied") {
+      return QDMI_ERROR_PERMISSIONDENIED;
+    }
     if (session->child != nullptr ||
         parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM5) !=
             "with-child") {
@@ -265,10 +387,20 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
     if (size < required) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
+    if (failureMode() == "children-null") {
+      return QDMI_SUCCESS;
+    }
     const auto* const child = childDeviceHandle();
     std::memcpy(value, static_cast<const void*>(&child),
                 sizeof(QDMI_Child_Device));
     return QDMI_SUCCESS;
+  }
+  if (prop == QDMI_DEVICE_PROPERTY_CUSTOM4 &&
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) ==
+          "lifetime-counts") {
+    return queryValue(
+        std::array{initializations().load(), finalizations().load()}, size,
+        value, sizeRet);
   }
   if (prop == QDMI_DEVICE_PROPERTY_CUSTOM1) {
     const auto& operations = customOperationHandles();
@@ -318,14 +450,14 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
       ";token=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_TOKEN) +
       ";custom1=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) +
       ";custom2=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2) +
+      ";backend=" + parameter(session, QDMI_DEVICE_SESSION_PARAMETER_BACKEND) +
+      ";project=" +
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_PROJECTID) +
       ";active=" + std::to_string(activeSessions().load());
-  return queryString(name, size, value, sizeRet);
-}
-
-extern "C" int TEST_SESSION_QDMI_device_session_query_program_features(
-    QDMI_Device_Session /*session*/, const QDMI_Program_Format* /*format*/,
-    size_t /*size*/, void* /*value*/, size_t* /*sizeRet*/) {
-  return QDMI_ERROR_NOTSUPPORTED;
+  const auto timeout =
+      parameter(session, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT);
+  return queryString(timeout.empty() ? name : name + ";timeout=" + timeout,
+                     size, value, sizeRet);
 }
 
 extern "C" int TEST_SESSION_QDMI_device_session_query_site_property(
@@ -377,8 +509,7 @@ extern "C" int TEST_SESSION_QDMI_device_session_retrieve_device_job_by_id(
       *jobId == '\0' || job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
-  if (std::strcmp(jobId, "session-job") != 0 &&
-      std::strcmp(jobId, "malformed-text-job") != 0) {
+  if (std::strcmp(jobId, "session-job") != 0) {
     return QDMI_ERROR_NOTFOUND;
   }
   // The QDMI C API transfers this allocation through an opaque raw handle.
@@ -389,17 +520,14 @@ extern "C" int TEST_SESSION_QDMI_device_session_retrieve_device_job_by_id(
     return QDMI_ERROR_OUTOFMEM;
   }
   retrieved->id = jobId;
-  retrieved->format = {
-      .version = QDMI_MAKE_VERSION(3U, 0U, 0U),
-      .encoding = QDMI_PROGRAM_ENCODING_TEXT,
-      .id = "openqasm",
-      .profile = "",
-  };
-  retrieved->program = {
-      std::byte{'x'},
-      std::byte{0},
-      std::byte{'y'},
-      std::byte{0},
+  retrieved->format = QDMI_PROGRAM_FORMAT_QIRBASEMODULE;
+  retrieved->shots = 2U;
+  retrieved->programs = {
+      {std::byte{'x'}, std::byte{0}, std::byte{'y'}, std::byte{0}},
+      {
+          std::byte{'z'},
+          std::byte{0},
+      },
   };
   *job = retrieved;
   return QDMI_SUCCESS;
@@ -414,25 +542,21 @@ extern "C" int TEST_SESSION_QDMI_device_job_set_parameter(
   if (job->retrieved || job->submitted) {
     return QDMI_ERROR_BADSTATE;
   }
-  if (parameter == QDMI_DEVICE_JOB_PARAMETER_PROGRAMFORMAT) {
-    if (value == nullptr || size != sizeof(QDMI_Program_Format)) {
+  if (parameter >= QDMI_DEVICE_JOB_PARAMETER_CUSTOM1 &&
+      parameter <= QDMI_DEVICE_JOB_PARAMETER_CUSTOM5) {
+    if (value == nullptr || size == 0) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
-    job->format = *static_cast<const QDMI_Program_Format*>(value);
+    const auto bytes = std::span{static_cast<const std::byte*>(value), size};
+    job->customParameters[parameter - QDMI_DEVICE_JOB_PARAMETER_CUSTOM1].assign(
+        bytes.begin(), bytes.end());
     return QDMI_SUCCESS;
   }
-  if (parameter == QDMI_DEVICE_JOB_PARAMETER_PROGRAM) {
-    if (value == nullptr) {
-      return QDMI_SUCCESS;
-    }
-    const std::span bytes{static_cast<const std::byte*>(value), size};
-    job->program.assign(bytes.begin(), bytes.end());
-    return QDMI_SUCCESS;
+  if (parameter == QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM &&
+      job->format == QDMI_PROGRAM_FORMAT_CUSTOM1) {
+    return QDMI_ERROR_NOTSUPPORTED;
   }
   if (parameter == QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM) {
-    if (job->format.encoding == QDMI_PROGRAM_ENCODING_BINARY) {
-      return QDMI_ERROR_NOTSUPPORTED;
-    }
     if (value == nullptr || size != sizeof(size_t)) {
       return QDMI_ERROR_INVALIDARGUMENT;
     }
@@ -440,6 +564,62 @@ extern "C" int TEST_SESSION_QDMI_device_job_set_parameter(
     return QDMI_SUCCESS;
   }
   return QDMI_ERROR_NOTSUPPORTED;
+}
+
+extern "C" int TEST_SESSION_QDMI_device_job_set_programs(
+    QDMI_Device_Job job, const QDMI_Program_Format format, const size_t count,
+    const size_t* sizes, const void* const* programs) {
+  if (job == nullptr || count == 0U) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  if (job->retrieved || job->submitted) {
+    return QDMI_ERROR_BADSTATE;
+  }
+  // Like provider program sets, accept at most eight configured shots in total.
+  if (job->shots > 8U / count) {
+    return QDMI_ERROR_NOTSUPPORTED;
+  }
+  if (programs == nullptr) {
+    return QDMI_SUCCESS;
+  }
+  if (sizes == nullptr) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  const std::span programSizes{sizes, count};
+  const std::span programPointers{programs, count};
+  std::vector<std::vector<std::byte>> copies;
+  copies.reserve(count);
+  for (size_t index = 0U; index < count; ++index) {
+    if (programSizes[index] == 0U || programPointers[index] == nullptr) {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+    const std::span bytes{static_cast<const std::byte*>(programPointers[index]),
+                          programSizes[index]};
+    copies.emplace_back(bytes.begin(), bytes.end());
+  }
+  job->format = format;
+  job->programs = std::move(copies);
+  return QDMI_SUCCESS;
+}
+
+extern "C" int TEST_SESSION_QDMI_device_job_get_program(
+    QDMI_Device_Job job, const size_t programIndex, const size_t size,
+    void* data, size_t* sizeRet) {
+  if (job == nullptr) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  if (job->programs.empty()) {
+    return QDMI_ERROR_BADSTATE;
+  }
+  if (programIndex >= job->programs.size()) {
+    return QDMI_ERROR_OUTOFRANGE;
+  }
+  return queryBytes(job->programs[programIndex], size, data, sizeRet);
+}
+
+extern "C" int TEST_SESSION_QDMI_device_job_get_program_status(
+    QDMI_Device_Job job, size_t /*programIndex*/, QDMI_Job_Status* /*status*/) {
+  return job == nullptr ? QDMI_ERROR_INVALIDARGUMENT : QDMI_ERROR_NOTSUPPORTED;
 }
 
 extern "C" int TEST_SESSION_QDMI_device_job_query_property(
@@ -454,14 +634,17 @@ extern "C" int TEST_SESSION_QDMI_device_job_query_property(
   if (prop == QDMI_DEVICE_JOB_PROPERTY_ID) {
     return queryString(job->id, size, value, sizeRet);
   }
-  if (prop == QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM && !job->retrieved) {
+  if (prop == QDMI_DEVICE_JOB_PROPERTY_PROGRAMSNUM) {
+    if (job->programs.empty()) {
+      return QDMI_ERROR_BADSTATE;
+    }
+    return queryValue(job->programs.size(), size, value, sizeRet);
+  }
+  if (prop == QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM) {
     return queryValue(job->shots, size, value, sizeRet);
   }
   if (prop == QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT) {
     return queryValue(job->format, size, value, sizeRet);
-  }
-  if (prop == QDMI_DEVICE_JOB_PROPERTY_PROGRAM) {
-    return queryBytes(job->program, size, value, sizeRet);
   }
   return QDMI_ERROR_NOTSUPPORTED;
 }
@@ -473,7 +656,7 @@ extern "C" int TEST_SESSION_QDMI_device_job_submit(QDMI_Device_Job job) {
   if (job->retrieved || job->submitted) {
     return QDMI_ERROR_BADSTATE;
   }
-  if (job->program.empty()) {
+  if (job->programs.empty()) {
     return QDMI_ERROR_BADSTATE;
   }
   job->submitted = true;
@@ -502,32 +685,39 @@ extern "C" int TEST_SESSION_QDMI_device_job_wait(QDMI_Device_Job job,
 }
 
 extern "C" int TEST_SESSION_QDMI_device_job_get_results(
-    QDMI_Device_Job job, const QDMI_Job_Result result, const size_t size,
-    void* value, size_t* sizeRet) {
+    QDMI_Device_Job job, const size_t programIndex,
+    const QDMI_Job_Result result, const size_t size, void* value,
+    size_t* sizeRet) {
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   if (!job->retrieved && !job->submitted) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (programIndex >= job->programs.size()) {
+    return QDMI_ERROR_OUTOFRANGE;
+  }
+  if (result >= QDMI_JOB_RESULT_CUSTOM1 && result <= QDMI_JOB_RESULT_CUSTOM5) {
+    const auto& bytes = job->customParameters[result - QDMI_JOB_RESULT_CUSTOM1];
+    return queryBytes(bytes, size, value, sizeRet);
+  }
   if (result == QDMI_JOB_RESULT_SHOTS) {
-    return queryString("10,01", size, value, sizeRet);
+    return queryString(programIndex == 0U ? "10,01" : "11,00", size, value,
+                       sizeRet);
+  }
+  if (job->programs.size() == 1 && result == QDMI_JOB_RESULT_HIST_KEYS) {
+    return queryBytes(job->customParameters.front(), size, value, sizeRet);
+  }
+  if (job->programs.size() == 1 && result == QDMI_JOB_RESULT_HIST_VALUES) {
+    return queryValue(size_t{5}, size, value, sizeRet);
   }
   if (result == QDMI_JOB_RESULT_HIST_KEYS) {
-    constexpr std::array MALFORMED_KEYS{
-        std::byte{'1'},
-        std::byte{0},
-        std::byte{'0'},
-        std::byte{0},
-    };
-    return queryBytes(MALFORMED_KEYS, size, value, sizeRet);
+    return queryString(programIndex == 0U ? "10,01,10" : "11,11,", size, value,
+                       sizeRet);
   }
   if (result == QDMI_JOB_RESULT_HIST_VALUES) {
-    constexpr std::array<size_t, 2> VALUES{1U, 1U};
+    constexpr std::array<size_t, 3> VALUES{0U, 1U, 1U};
     return queryBytes(std::as_bytes(std::span{VALUES}), size, value, sizeRet);
-  }
-  if (result == QDMI_JOB_RESULT_PROGRAMOUTPUT) {
-    return queryBytes(job->program, size, value, sizeRet);
   }
   return QDMI_ERROR_NOTSUPPORTED;
 }

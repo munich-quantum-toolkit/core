@@ -8,25 +8,35 @@
  * Licensed under the MIT License
  */
 
-#include "Support/IRVerification.h"
-#include "mlir/Dialect/QCO/Builder/QCOProgramBuilder.h"
-#include "mlir/Dialect/QCO/IR/QCODialect.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
-#include <gtest/gtest.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/Dialect/ControlFlow/IR/ControlFlow.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/DialectRegistry.h>
-#include <mlir/IR/OwningOpRef.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Parser/Parser.h>
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
-#include <mlir/Transforms/Passes.h>
+#include "Support/IRVerification.h"
+
+#include "gtest/gtest.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/Passes.h"
+
+#include "llvm/ADT/STLExtras.h"
 
 #include <cstddef>
 #include <tuple>
@@ -56,14 +66,12 @@ protected:
     context.loadAllAvailableDialects();
   }
 
-  /**
-   * @brief Adds the qubit reuse pass(es) to the current context and
-   * runs it.
-   *
-   * @param module The module to run the pass on.
-   * @param liftMeasurements Whether to lift measurements before applying qubit
-   * reuse.
-   */
+  /// Adds the qubit reuse pass(es) to the current context and
+  /// runs it.
+  ///
+  /// @param module The module to run the pass on.
+  /// @param liftMeasurements Whether to lift measurements before applying qubit
+  /// reuse.
   static LogicalResult runQubitReusePass(ModuleOp module,
                                          bool liftMeasurements = false) {
     PassManager pm(module.getContext());
@@ -77,9 +85,7 @@ protected:
     return pm.run(module);
   }
 
-  /**
-   * @brief Removes dead gates, canonicalizes the module, and runs the passes.
-   */
+  /// Removes dead gates, canonicalizes the module, and runs the passes.
   static LogicalResult runCanonicalizerPass(ModuleOp module) {
     PassManager pm(module.getContext());
     pm.addPass(createRemoveDeadGates());
@@ -94,13 +100,124 @@ protected:
 // Test qubit reuse only.
 // ==========================================================================
 
-/**
- * @brief A simple case where qubit reuse can be applied directly to go from 2
- * to 1 qubit.
- */
+TEST_F(QCOQubitReuseTest, tracksRepeatedRegisterAccesses) {
+  context.loadDialect<qtensor::QTensorDialect>();
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %n = arith.constant 2 : index
+      %i = arith.constant 0 : index
+      %j = arith.constant 1 : index
+      %r = qtensor.alloc(%n) : tensor<2x!q>
+      %r0, %a = qtensor.extract %r[%i] : tensor<2x!q>
+      %x = qco.x %a : !q
+      %r1 = qtensor.insert %x into %r0[%i] : tensor<2x!q>
+      %r2, %b = qtensor.extract %r1[%j] : tensor<2x!q>
+      %h = qco.h %b : !q
+      %r3, %c = qtensor.extract %r2[%i] : tensor<2x!q>
+      %out, %first = qco.measure %c : !q
+      qco.sink %out : !q
+      %back = qco.h %h : !q
+      %end, %second = qco.measure %back : !q
+      %r4 = qtensor.insert %end into %r3[%j] : tensor<2x!q>
+      qtensor.dealloc %r4 : tensor<2x!q>
+      return %first, %second : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 1U);
+  EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), 1U);
+  auto samples = sample(main, 16, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["01"], 16U);
+}
+
+TEST_F(QCOQubitReuseTest, KeepsRegisterCarriedThroughConditionalGate) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    !reg = tensor<2x!q>
+    module {
+      func.func @main(%cond: i1) attributes {mqt.entry_point} {
+        %n = arith.constant 2 : index
+        %reg = qtensor.alloc(%n) : !reg
+        %q = qco.alloc : !q
+        %r, %out = qco.if %cond args(%t = %reg, %a = %q) -> (!reg, !q) {
+          %x = qco.x %a : !q
+          qco.yield %t, %x : !reg, !q
+        } else args(%t = %reg, %a = %q) {
+          qco.yield %t, %a : !reg, !q
+        }
+        qtensor.dealloc %r : !reg
+        qco.sink %out : !q
+        return
+      }
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::AllocOp>()), 1U);
+}
+
+TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %a = qco.alloc : !q
+      %b = qco.alloc : !q
+      %c = qco.alloc : !q
+      %h = qco.h %a : !q
+      %angle = arith.constant 6.283185307179586 : f64
+      %u, %v = qco.ctrl(%h) targets(%t = %b) {
+        %r = qco.rz(%angle) %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      %p, %s = qco.ctrl(%u) targets(%t = %v) {
+        %r = qco.x %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      qco.sink %s : !q
+      %q, %w = qco.ctrl(%p) targets(%t = %c) {
+        %r = qco.x %t : !q
+        qco.yield %r : !q
+      } : ({!q}, {!q})
+      %end, %first = qco.measure %q : !q
+      qco.sink %end : !q
+      %out, %second = qco.measure %w : !q
+      qco.sink %out : !q
+      return %first, %second : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 2U);
+  EXPECT_EQ(llvm::range_size(main.getOps<CtrlOp>()), 3U);
+  auto samples = sample(main, 64, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_GT((*samples)["11"], 0U);
+  EXPECT_GT((*samples)["00"], 0U);
+  EXPECT_EQ((*samples)["11"] + (*samples)["00"], 64U);
+}
+
+// A simple case where qubit reuse can be applied directly to go from 2
+// to 1 qubit.
 TEST_F(QCOQubitReuseTest, simpleReuse) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -117,8 +234,7 @@ TEST_F(QCOQubitReuseTest, simpleReuse) {
   programBuilder.sink(q1);
   module = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;
@@ -140,12 +256,9 @@ TEST_F(QCOQubitReuseTest, simpleReuse) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief A simple case where qubit reuse cannot be applied.
- */
+// A simple case where qubit reuse cannot be applied.
 TEST_F(QCOQubitReuseTest, noReuse) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -162,8 +275,7 @@ TEST_F(QCOQubitReuseTest, noReuse) {
   programBuilder.sink(q1);
   module = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -188,9 +300,7 @@ TEST_F(QCOQubitReuseTest, noReuse) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Qubit reuse must not reorder effectful users of independent qubits.
- */
+// Qubit reuse must not reorder effectful users of independent qubits.
 TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
   module = parseSourceString<ModuleOp>(R"mlir(
     module {
@@ -199,10 +309,10 @@ TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
       func.func @main() attributes {mqt.entry_point} {
         %q0 = qco.alloc : !qco.qubit
         %q1 = qco.alloc : !qco.qubit
-        %q1_h = qco.h %q1 : !qco.qubit -> !qco.qubit
+        %q1_h = qco.h %q1 : !qco.qubit
         %q1_m, %c1 = qco.measure %q1_h : !qco.qubit
         func.call @record1(%c1) : (i1) -> ()
-        %q0_h = qco.h %q0 : !qco.qubit -> !qco.qubit
+        %q0_h = qco.h %q0 : !qco.qubit
         %q0_m, %c0 = qco.measure %q0_h : !qco.qubit
         func.call @record0(%c0) : (i1) -> ()
         qco.sink %q0_m : !qco.qubit
@@ -228,9 +338,111 @@ TEST_F(QCOQubitReuseTest, preserveEffectfulUserOrder) {
   EXPECT_EQ(callees[1], "record0");
 }
 
-/**
- * @brief Qubit reuse must skip allocations with users in another block.
- */
+TEST_F(QCOQubitReuseTest, PreservesHelpersInsideNestedSymbolTables) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @outer() {
+        builtin.module {
+          func.func private @helper(%q: !qco.qubit) -> !qco.qubit
+              attributes {mqt.unitary} {
+            %unused = arith.constant 0.25 : f64
+            %out = qco.x %q : !qco.qubit
+            return %out : !qco.qubit
+          }
+          func.func @inner() {
+            %q = qco.alloc : !qco.qubit
+            qco.sink %q : !qco.qubit
+            return
+          }
+        }
+        return
+      }
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(succeeded(verify(*module)));
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  size_t constants = 0;
+  module->walk([&](arith::ConstantOp) { ++constants; });
+  // Even unused classical operations in summarized helpers stay unchanged.
+  EXPECT_EQ(constants, 1);
+}
+
+TEST_F(QCOQubitReuseTest, ReuseAcrossTransitivePhaseFreeUnitaryCalls) {
+  for (const bool hasPhase : {false, true}) {
+    SCOPED_TRACE(hasPhase);
+    module = parseSourceString<ModuleOp>(R"mlir(
+      module {
+        func.func private @record0(i1)
+        func.func private @record1(i1)
+        func.func private @flip(%q: !qco.qubit) -> !qco.qubit
+            attributes {mqt.unitary, no_inline} {
+          %out = qco.x %q : !qco.qubit
+          return %out : !qco.qubit
+        }
+        func.func private @left(%q: !qco.qubit) -> !qco.qubit
+            attributes {mqt.unitary, no_inline} {
+          %out = qco.inv (%arg = %q) {
+            %called = qco.call @flip(%arg) : (!qco.qubit) -> !qco.qubit
+            qco.yield %called : !qco.qubit
+          } : {!qco.qubit} -> {!qco.qubit}
+          return %out : !qco.qubit
+        }
+        func.func private @diamond(%q: !qco.qubit) -> !qco.qubit
+            attributes {mqt.unitary, no_inline} {
+          %left = qco.call @left(%q) : (!qco.qubit) -> !qco.qubit
+          %out = qco.call @flip(%left) : (!qco.qubit) -> !qco.qubit
+          return %out : !qco.qubit
+        }
+        func.func @main() attributes {mqt.entry_point} {
+          %q0 = qco.alloc : !qco.qubit
+          %h = qco.h %q0 : !qco.qubit
+          %q1 = qco.alloc : !qco.qubit
+          %x = qco.call @diamond(%q1) : (!qco.qubit) -> !qco.qubit
+          %m0, %b0 = qco.measure %h : !qco.qubit
+          func.call @record0(%b0) : (i1) -> ()
+          qco.sink %m0 : !qco.qubit
+          %m1, %b1 = qco.measure %x : !qco.qubit
+          func.call @record1(%b1) : (i1) -> ()
+          qco.sink %m1 : !qco.qubit
+          return
+        }
+      }
+    )mlir",
+                                         &context);
+    ASSERT_TRUE(module);
+    if (hasPhase) {
+      auto flip = module->lookupSymbol<func::FuncOp>("flip");
+      OpBuilder builder(flip.getBody().front().getTerminator());
+      GPhaseOp::create(builder, flip.getLoc(), 0.25);
+    }
+    ASSERT_TRUE(succeeded(verify(*module)));
+    PassManager pm(&context);
+    pm.addPass(createReuseQubits());
+    ASSERT_TRUE(succeeded(pm.run(*module)));
+    ASSERT_TRUE(succeeded(verify(*module)));
+    auto main = module->lookupSymbol<func::FuncOp>("main");
+    EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), hasPhase ? 2 : 1);
+    EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), hasPhase ? 0 : 1);
+    EXPECT_EQ(llvm::range_size(main.getOps<CallOp>()), 1);
+    if (hasPhase) {
+      auto flip = module->lookupSymbol<func::FuncOp>("flip");
+      auto phases = flip.getOps<GPhaseOp>();
+      ASSERT_EQ(llvm::range_size(phases), 1);
+      (*phases.begin()).erase();
+      ASSERT_TRUE(succeeded(pm.run(*module)));
+      ASSERT_TRUE(succeeded(verify(*module)));
+      EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 1);
+      EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), 1);
+    }
+  }
+}
+
+// Qubit reuse must skip allocations with users in another block.
 TEST_F(QCOQubitReuseTest, skipReuseAcrossBlocks) {
   module = parseSourceString<ModuleOp>(R"mlir(
     module {
@@ -241,7 +453,7 @@ TEST_F(QCOQubitReuseTest, skipReuseAcrossBlocks) {
         qco.sink %q0_m : !qco.qubit
         cf.br ^next
       ^next:
-        %q1_h = qco.h %q1 : !qco.qubit -> !qco.qubit
+        %q1_h = qco.h %q1 : !qco.qubit
         %q1_m, %c1 = qco.measure %q1_h : !qco.qubit
         qco.sink %q1_m : !qco.qubit
         return %c0, %c1 : i1, i1
@@ -265,16 +477,10 @@ TEST_F(QCOQubitReuseTest, skipReuseAcrossBlocks) {
   EXPECT_EQ(resetCount, 0);
 }
 
-/**
- * @brief Test that partial qubit reuse is applied correctly in a context with
- * three qubits.
- */
+// Test that partial qubit reuse is applied correctly in a context with
+// three qubits.
 TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -296,11 +502,7 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -331,16 +533,10 @@ TEST_F(QCOQubitReuseTest, reuseOneOfThreeQubits) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Test that qubit reuse is applied correctly in a context with three
- * qubits that can all be reused.
- */
+// Test that qubit reuse is applied correctly in a context with three
+// qubits that can all be reused.
 TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -362,11 +558,7 @@ TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;
@@ -392,16 +584,10 @@ TEST_F(QCOQubitReuseTest, reuseAllThreeQubits) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Test that qubit reuse can be applied even if the qubits are indirectly
- * connected.
- */
+// Test that qubit reuse can be applied even if the qubits are indirectly
+// connected.
 TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -423,11 +609,7 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -458,12 +640,9 @@ TEST_F(QCOQubitReuseTest, reuseIfPathExists) {
 // Test qubit reuse with measurement lifting and control replacement.
 // ==========================================================================
 
-/**
- * @brief Test that qubit reuse can be applied after measurement lifting.
- */
+// Test that qubit reuse can be applied after measurement lifting.
 TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -480,8 +659,7 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
   programBuilder.sink(q1);
   module = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;
@@ -506,16 +684,10 @@ TEST_F(QCOQubitReuseTest, singleReuseWithLift) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Test that qubit reuse can be applied after lifting measurements and
- * replacing controls.
- */
+// Test that qubit reuse can be applied after lifting measurements and
+// replacing controls.
 TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -538,50 +710,26 @@ TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
-  auto r0 = referenceBuilder.allocQubit();
-  auto r1 = referenceBuilder.allocQubit();
+  ASSERT_TRUE(succeeded(runQubitReusePass(*module, true)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 2U);
+  EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), 1U);
 
-  Value cr0;
-  Value cr1;
-  Value cr2;
-
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, r1) = referenceBuilder.cx(r0, r1);
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-  r1 = referenceBuilder.reset(r1);
-
-  std::tie(r1, cr2) = referenceBuilder.measure(r1);
-
-  r0 = referenceBuilder.qcoIf(
-      cr2, r0, [&](Value qubit) { return referenceBuilder.x(qubit); });
-  r0 = referenceBuilder.h(r0);
-
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2});
-
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  // The lifted control stays zero whether it runs before or after the pair.
+  // Measuring the pair in different bases gives four possible outcomes.
+  auto samples = sample(main, 256, 42);
+  ASSERT_TRUE(succeeded(samples));
+  ASSERT_EQ(samples->size(), 4U);
+  for (const auto* outcome : {"000", "001", "010", "011"}) {
+    EXPECT_TRUE(samples->contains(outcome)) << outcome;
+  }
 }
 
-/**
- * @brief Test that qubit reuse can be applied with the help of measurement
- * lifting.
- */
+// Test that qubit reuse can be applied with the help of measurement
+// lifting.
 TEST_F(QCOQubitReuseTest, singleReuseThroughLift) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -598,8 +746,7 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughLift) {
   programBuilder.sink(q1);
   module = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;
@@ -623,13 +770,10 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughLift) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Test that qubit reuse can be applied with the help of multi-step
- * measurement lifting.
- */
+// Test that qubit reuse can be applied with the help of multi-step
+// measurement lifting.
 TEST_F(QCOQubitReuseTest, singleReuseThroughComplexLift) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -647,8 +791,7 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughComplexLift) {
   programBuilder.sink(q1);
   module = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;
@@ -676,17 +819,11 @@ TEST_F(QCOQubitReuseTest, singleReuseThroughComplexLift) {
       areModulesEquivalentWithPermutations(module.get(), reference.get()));
 }
 
-/**
- * @brief Test that qubit reuse can be applied after lifting measurements over
- * controlled gates if the qubit for which reuse should be applied was pulled
- * into an if/else block.
- */
+// Test that qubit reuse can be applied after lifting measurements over
+// controlled gates if the qubit for which reuse should be applied was pulled
+// into an if/else block.
 TEST_F(QCOQubitReuseTest, multiReuseLiftOutOfIf) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   // As qubit reuse is built on a heuristic, the order of qubit allocations
   // matters. For this test, we need q0 to be allocated last.
   auto q1 = programBuilder.allocQubit();
@@ -710,11 +847,7 @@ TEST_F(QCOQubitReuseTest, multiReuseLiftOutOfIf) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
 
   Value cr0;

@@ -8,22 +8,29 @@
  * Licensed under the MIT License
  */
 
-#include "Support/IRVerification.h"
-#include "mlir/Dialect/QCO/Builder/QCOProgramBuilder.h"
-#include "mlir/Dialect/QCO/IR/QCODialect.h"
-#include "mlir/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 
-#include <gtest/gtest.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/DialectRegistry.h>
-#include <mlir/IR/OwningOpRef.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
-#include <mlir/Transforms/Passes.h>
+#include "Support/IRVerification.h"
+
+#include "gtest/gtest.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/Passes.h"
 
 #include <numbers>
 #include <tuple>
@@ -53,9 +60,7 @@ protected:
     context.loadAllAvailableDialects();
   }
 
-  /**
-   * @brief Adds the measurementLiftingPass to the current context and runs it.
-   */
+  /// Adds the measurementLiftingPass to the current context and runs it.
   static LogicalResult runMeasurementLiftingPass(ModuleOp program) {
     PassManager pm(program.getContext());
     pm.addPass(createMeasurementLifting());
@@ -64,9 +69,7 @@ protected:
     return pm.run(program);
   }
 
-  /**
-   * @brief Removes dead gates, canonicalizes the program, and runs the passes.
-   */
+  /// Removes dead gates, canonicalizes the program, and runs the passes.
   static LogicalResult runCanonicalizerPass(ModuleOp program) {
     PassManager pm(program.getContext());
     pm.addPass(createRemoveDeadGates());
@@ -77,13 +80,41 @@ protected:
 
 } // namespace
 
-/**
- * @brief Test: Measurements on control bits can be lifted over the controlled
- * gates.
- */
+TEST_F(QCOMeasurementLiftingTest, MeasuresBlockArguments) {
+  auto parsed = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @direct(%q: !qco.qubit) -> (i1, !qco.qubit) {
+        %out, %bit = qco.measure %q : !qco.qubit
+        return %bit, %out : i1, !qco.qubit
+      }
+      func.func @hadamard(%q: !qco.qubit) -> (i1, !qco.qubit) {
+        %h = qco.h %q : !qco.qubit
+        %out, %bit = qco.measure %h : !qco.qubit
+        return %bit, %out : i1, !qco.qubit
+      }
+    }
+  )mlir",
+                                            &context);
+  ASSERT_TRUE(parsed);
+  ASSERT_TRUE(succeeded(verify(*parsed)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*parsed)));
+  PassManager pm(&context);
+  pm.addPass(createMeasurementLifting());
+  ASSERT_TRUE(succeeded(pm.run(*parsed)));
+  EXPECT_TRUE(succeeded(verify(*parsed)));
+  EXPECT_TRUE(succeeded(verifyLinearity(*parsed)));
+  auto direct = parsed->lookupSymbol<func::FuncOp>("direct");
+  auto measurement = *direct.getOps<MeasureOp>().begin();
+  EXPECT_EQ(measurement.getQubitIn(), direct.getArgument(0));
+  auto hadamard = parsed->lookupSymbol<func::FuncOp>("hadamard");
+  auto h = *hadamard.getOps<HOp>().begin();
+  EXPECT_EQ(h.getQubitIn(), hadamard.getArgument(0));
+}
+
+// Test: Measurements on control bits can be lifted over the controlled
+// gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
 
@@ -100,8 +131,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -125,16 +155,10 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPositiveControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests that lifting also works if there are multiple controls in
- * a controlled gate.
- */
+// Test: Tests that lifting also works if there are multiple controls in
+// a controlled gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
-  programBuilder.initialize({
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-      programBuilder.getI1Type(),
-  });
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -169,11 +193,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
 
   program = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize({
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-      referenceBuilder.getI1Type(),
-  });
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -215,15 +235,12 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverOneOfMultipleControls) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests that multiple measurements that each target a control
- * qubit of a controlled gate can be lifted over the controlled gate.
- */
+// Test: Tests that multiple measurements that each target a control
+// qubit of a controlled gate can be lifted over the controlled gate.
 TEST_F(QCOMeasurementLiftingTest,
        liftMeasurementMultipleOverOneControlledGate) {
 
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0 = programBuilder.allocQubit();
   auto q1 = programBuilder.allocQubit();
   auto q2 = programBuilder.allocQubit();
@@ -243,8 +260,7 @@ TEST_F(QCOMeasurementLiftingTest,
   programBuilder.sink(q2);
   program = programBuilder.finalize({c1, c2});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
   auto r2 = referenceBuilder.allocQubit();
@@ -271,14 +287,11 @@ TEST_F(QCOMeasurementLiftingTest,
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests that a measurement can also be lifted over the control of
- * a parametrized gate.
- */
+// Test: Tests that a measurement can also be lifted over the control of
+// a parametrized gate.
 TEST_F(QCOMeasurementLiftingTest,
        liftMeasurementOverControlledParametrizedGate) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
   auto [q0, q1] = programBuilder.crx(std::numbers::pi / 2, q0Input, q1Input);
@@ -292,8 +305,7 @@ TEST_F(QCOMeasurementLiftingTest,
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -316,13 +328,11 @@ TEST_F(QCOMeasurementLiftingTest,
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over a single X (anti-diagonal)
- * gate.
- */
+// Test: Tests lifting a measurement over a single X (anti-diagonal)
+// gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleX) {
 
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.allocQubit();
   q = programBuilder.x(q);
   Value c;
@@ -331,7 +341,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleX) {
   programBuilder.sink(q);
   program = programBuilder.finalize(c);
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r = referenceBuilder.allocQubit();
   auto trueConstant = referenceBuilder.boolConstant(true);
   Value cr;
@@ -350,12 +360,10 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleX) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over a single Y (anti-diagonal)
- * gate.
- */
+// Test: Tests lifting a measurement over a single Y (anti-diagonal)
+// gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.allocQubit();
   q = programBuilder.y(q);
   Value c;
@@ -363,7 +371,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
   programBuilder.sink(q);
   program = programBuilder.finalize({c});
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r = referenceBuilder.allocQubit();
   auto trueConstant = referenceBuilder.boolConstant(true);
   Value cr;
@@ -380,11 +388,9 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverSingleY) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over different diagonal phase-gates.
- */
+// Test: Tests lifting a measurement over different diagonal phase-gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.allocQubit();
   q = programBuilder.id(q);
   q = programBuilder.z(q);
@@ -399,7 +405,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
   programBuilder.sink(q);
   program = programBuilder.finalize({c});
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   const auto rInput = referenceBuilder.allocQubit();
   auto [r, cr] = referenceBuilder.measure(rInput);
   referenceBuilder.sink(r);
@@ -412,13 +418,10 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverPhaseGates) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: An RZ immediately before a measurement is removed even when the
- * measured qubit remains observable afterward.
- */
+// Test: An RZ immediately before a measurement is removed even when the
+// measured qubit remains observable afterward.
 TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.h(programBuilder.allocQubit());
   q = programBuilder.rz(0.789, q);
   Value firstOutcome;
@@ -429,8 +432,7 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
   programBuilder.sink(q);
   program = programBuilder.finalize({firstOutcome, secondOutcome});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   const auto rInput = referenceBuilder.h(referenceBuilder.allocQubit());
   auto [r, referenceFirstOutcome] = referenceBuilder.measure(rInput);
   r = referenceBuilder.h(r);
@@ -446,11 +448,9 @@ TEST_F(QCOMeasurementLiftingTest, removeRZBeforeObservedMeasurement) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over multiple anti-diagonal gates.
- */
+// Test: Tests lifting a measurement over multiple anti-diagonal gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.allocQubit();
   q = programBuilder.x(q);
   q = programBuilder.y(q);
@@ -459,7 +459,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
   programBuilder.sink(q);
   program = programBuilder.finalize({c});
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   const auto rInput = referenceBuilder.allocQubit();
   auto [r, cr] = referenceBuilder.measure(rInput);
   referenceBuilder.sink(r);
@@ -472,12 +472,10 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverMultipleXY) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over multiple anti-diagonal and
- * controlled gates.
- */
+// Test: Tests lifting a measurement over multiple anti-diagonal and
+// controlled gates.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
   auto [q0, q1] = programBuilder.cy(q0Input, q1Input);
@@ -492,7 +490,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0});
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -514,12 +512,9 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverXAndControlledGates) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over a controlled diagonal gate.
- */
+// Test: Tests lifting a measurement over a controlled diagonal gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   const auto q0Input = programBuilder.allocQubit();
   const auto q1Input = programBuilder.allocQubit();
   auto [q0, q1] = programBuilder.cz(q0Input, q1Input);
@@ -533,8 +528,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
   programBuilder.sink(q1);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), programBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0 = referenceBuilder.allocQubit();
   auto r1 = referenceBuilder.allocQubit();
 
@@ -554,13 +548,10 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverDiagonalGateInControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: A controlled diagonal gate is preserved when lifting a target
- * measurement because it can kick phase back to the control.
- */
+// Test: A controlled diagonal gate is preserved when lifting a target
+// measurement because it can kick phase back to the control.
 TEST_F(QCOMeasurementLiftingTest, preserveControlledPhaseKickback) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), programBuilder.getI1Type()});
+  programBuilder.initialize();
   const auto controlInput = programBuilder.h(programBuilder.allocQubit());
   const auto targetInput = programBuilder.x(programBuilder.allocQubit());
   auto [control, target] = programBuilder.cz(controlInput, targetInput);
@@ -574,8 +565,7 @@ TEST_F(QCOMeasurementLiftingTest, preserveControlledPhaseKickback) {
   programBuilder.sink(target);
   program = programBuilder.finalize({targetOutcome, controlOutcome});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto referenceControl = referenceBuilder.h(referenceBuilder.allocQubit());
   const auto referenceTargetInput = referenceBuilder.allocQubit();
   auto [referenceTarget, rawTargetOutcome] =
@@ -602,13 +592,10 @@ TEST_F(QCOMeasurementLiftingTest, preserveControlledPhaseKickback) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests that a measurement is not lifted over a controlled
- * sequence gate if there are multiple gates inside the control block.
- */
+// Test: Tests that a measurement is not lifted over a controlled
+// sequence gate if there are multiple gates inside the control block.
 TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
-  programBuilder.initialize(
-      {programBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q0S0 = programBuilder.allocQubit();
   auto q1S0 = programBuilder.allocQubit();
 
@@ -624,8 +611,7 @@ TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
   programBuilder.sink(q1S2);
   program = programBuilder.finalize({c0, c1});
 
-  referenceBuilder.initialize(
-      {referenceBuilder.getI1Type(), referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   auto r0S0 = referenceBuilder.allocQubit();
   auto r1S0 = referenceBuilder.allocQubit();
 
@@ -649,11 +635,9 @@ TEST_F(QCOMeasurementLiftingTest, dontLiftMeasurementMultipleGatesInControl) {
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
 
-/**
- * @brief Test: Tests lifting a measurement over an inverted phase gate.
- */
+// Test: Tests lifting a measurement over an inverted phase gate.
 TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
-  programBuilder.initialize({programBuilder.getI1Type()});
+  programBuilder.initialize();
   auto q = programBuilder.allocQubit();
 
   q = programBuilder.inv(
@@ -664,7 +648,7 @@ TEST_F(QCOMeasurementLiftingTest, liftMeasurementOverInvertedPhaseGates) {
   programBuilder.sink(q);
   program = programBuilder.finalize({c});
 
-  referenceBuilder.initialize({referenceBuilder.getI1Type()});
+  referenceBuilder.initialize();
   const auto rInput = referenceBuilder.allocQubit();
   auto [r, cr] = referenceBuilder.measure(rInput);
   referenceBuilder.sink(r);

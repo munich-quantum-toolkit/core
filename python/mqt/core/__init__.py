@@ -10,25 +10,8 @@
 
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
+__lazy_modules__ = {"mqt.core._warnings"}
 
-# under Windows, make sure to add the appropriate DLL directory to the PATH
-if sys.platform == "win32":  # ruff:ignore[non-empty-init-module] This is actually required on Windows
+from mqt.core._warnings import UntestedVersionWarning
 
-    def _dll_patch() -> None:
-        """Add the DLL directory to the PATH."""
-        import sysconfig  # ruff:ignore[import-outside-top-level] only used in Windows
-
-        bin_dir = Path(sysconfig.get_paths()["purelib"]) / "mqt" / "core" / "bin"
-        os.add_dll_directory(str(bin_dir))
-
-    _dll_patch()
-    del _dll_patch
-
-
-from ._version import version as __version__
-from ._version import version_tuple as version_info
-
-__all__ = ["__version__", "version_info"]
+__all__ = ["UntestedVersionWarning"]

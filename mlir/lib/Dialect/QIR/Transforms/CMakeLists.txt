@@ -10,9 +10,12 @@ file(GLOB_RECURSE PASSES_SOURCES *.cpp)
 
 add_mlir_library(
   MLIRQIRTransforms
+  EXCLUDE_FROM_LIBMLIR
   ${PASSES_SOURCES}
   LINK_LIBS
   PRIVATE
+  MLIRAnalysis
+  MLIRTransforms
   MLIRLLVMDialect
   MLIRMQTDialect
   MLIRQIRUtils
@@ -21,24 +24,12 @@ add_mlir_library(
 
 mqt_mlir_target_use_project_options(MLIRQIRTransforms)
 
-# collect header files
 file(GLOB_RECURSE PASSES_HEADERS_SOURCE
-     ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Dialect/QIR/Transforms/*.h)
-file(GLOB_RECURSE PASSES_HEADERS_BUILD
-     ${MQT_MLIR_BUILD_INCLUDE_DIR}/mlir/Dialect/QIR/Transforms/*.inc)
+     ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QIR/Transforms/*.h)
 
-# add public headers using file sets
 target_sources(
   MLIRQIRTransforms
-  PUBLIC FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-         FILES
-         ${PASSES_HEADERS_SOURCE}
-         FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_BUILD_INCLUDE_DIR}
-         FILES
-         ${PASSES_HEADERS_BUILD})
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${PASSES_HEADERS_SOURCE})

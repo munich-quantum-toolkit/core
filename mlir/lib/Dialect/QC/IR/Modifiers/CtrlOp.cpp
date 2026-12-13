@@ -8,35 +8,34 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/QC/IR/QCDialect.h"
+#include "mqt/Dialect/QC/IR/QCInterfaces.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
+
 #include "ModifierUtils.h"
-#include "mlir/Dialect/MQT/Utils/Modifiers.h"
-#include "mlir/Dialect/QC/IR/QCDialect.h"
-#include "mlir/Dialect/QC/IR/QCInterfaces.h"
-#include "mlir/Dialect/QC/IR/QCOps.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVectorExtras.h>
-#include <mlir/IR/Block.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinAttributes.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 
-#include <cassert>
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVectorExtras.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 
 using namespace mlir;
 using namespace mlir::qc;
 
 namespace {
 
-/**
- * @brief Merge nested control modifiers into a single one.
- */
+/// Merge nested control modifiers into a single one.
 struct MergeNestedCtrl final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
   LogicalResult matchAndRewrite(CtrlOp op,
@@ -44,11 +43,6 @@ struct MergeNestedCtrl final : OpRewritePattern<CtrlOp> {
     // Require at least one control
     // Trivial case is handled by ReduceCtrl
     if (op.getNumControls() == 0) {
-      return failure();
-    }
-
-    // Only proceed if body contains only one operation besides terminator
-    if (op.getBody()->getOperations().size() != 2) {
       return failure();
     }
 
@@ -77,97 +71,58 @@ struct MergeNestedCtrl final : OpRewritePattern<CtrlOp> {
           return mqt::getValueFromBlockArgument(t, outerTargets);
         });
 
+    mqt::hoistSupportingOpsBefore(*op.getBody(), innerCtrlOp, op, rewriter);
+
     CtrlOp::create(rewriter, op.getLoc(), controls, targets,
                    [&](ValueRange mergedTargets) {
-                     mqt::inlineBodyReturningYields(*innerCtrlOp.getBody(),
-                                                    mergedTargets, rewriter);
+                     std::ignore = mqt::inlineBodyReturningYields(
+                         *innerCtrlOp.getBody(), mergedTargets, rewriter);
                    });
     rewriter.eraseOp(op);
     return success();
   }
 };
 
-/**
- * @brief Reduce controls for well-known gates.
- * @details Removes empty control ops and handles controlled IdOp, GPhaseOp and
- * BarrierOp.
- */
+/// Reduce controls for well-known gates.
+///
+/// Removes empty control ops and handles controlled IdOp, GPhaseOp and
+/// BarrierOp.
 struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
   LogicalResult matchAndRewrite(CtrlOp op,
                                 PatternRewriter& rewriter) const override {
+    if (op.getNumControls() == 0) {
+      mqt::inlineModifierBody(op, *op.getBody(), op.getTargets(), rewriter);
+      return success();
+    }
+
     auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
     if (!inner) {
       return failure();
     }
     auto* innerOp = inner.getOperation();
 
-    // Inline ops from empty control modifiers, IdOp and BarrierOp
-    if (op.getNumControls() == 0 || isa<IdOp, BarrierOp>(innerOp)) {
+    // Control does not change an identity gate or barrier.
+    if (isa<IdOp, BarrierOp>(innerOp)) {
       mqt::inlineModifierBody(op, *op.getBody(), op.getTargets(), rewriter);
       return success();
     }
 
-    // The remaining code explicitly handles GPhaseOp and nothing else
     auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
     if (!gPhaseOp) {
       return failure();
     }
 
-    // Only proceed if the GPhaseOp is the only operation besides the terminator
-    if (op.getBody()->getOperations().size() != 2) {
-      return failure();
-    }
+    mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
 
-    // Special case for single control: replace with a single POp
-    if (op.getNumControls() == 1) {
-      rewriter.replaceOpWithNewOp<POp>(op, op.getControl(0),
-                                       gPhaseOp.getTheta());
-      return success();
-    }
-
-    // Reinterpret the last control as a target qubit and apply a phase gate to
-    // it inside the (smaller) controlled region
-    const auto opSegmentsAttrName = CtrlOp::getOperandSegmentSizeAttr();
-    auto segmentsAttr =
-        op->getAttrOfType<DenseI32ArrayAttr>(opSegmentsAttrName);
-    auto newSegments = DenseI32ArrayAttr::get(
-        rewriter.getContext(), {segmentsAttr[0] - 1, segmentsAttr[1] + 1});
-    op->setAttr(opSegmentsAttrName, newSegments);
-
-    // Add a block argument for the target qubit
-    auto arg = op.getBody()->addArgument(QubitType::get(rewriter.getContext()),
-                                         op.getLoc());
-
-    // Replace the current GPhaseOp with a PhaseOp
-    const OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(gPhaseOp);
-    POp::create(rewriter, gPhaseOp.getLoc(), arg, gPhaseOp.getTheta());
-    rewriter.eraseOp(gPhaseOp);
-
+    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
+        rewriter, op.getLoc(), op.getControls(), gPhaseOp.getTheta());
+    rewriter.replaceOp(op, relative);
     return success();
   }
 };
 
-/**
- * @brief Erase control modifiers without unitary operations in the body.
- */
-struct EraseEmptyCtrl final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (op.getNumBodyUnitaries() != 0) {
-      return failure();
-    }
-
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-/**
- * @brief Drop the target qubits that the body does not use.
- */
+/// Drop the target qubits that the body does not use.
 struct DropUnusedTargets final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -237,22 +192,17 @@ void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
 }
 
 LogicalResult CtrlOp::verify() {
-  if (failed(detail::verifyModifierBody(getOperation(), *getBody()))) {
-    return failure();
-  }
+  return detail::verifyModifierBody(getOperation(), *getBody());
+}
 
-  SmallPtrSet<Value, 4> uniqueQubits;
-  for (auto qubit : getQubits()) {
-    if (!uniqueQubits.insert(qubit).second) {
-      return emitOpError("duplicate qubit found");
-    }
-  }
-
-  return success();
+void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
+                                 MLIRContext* context) {
+  results.add<MergeNestedCtrl, ReduceCtrl>(context);
+  getCanonicalizationPatterns(results, context);
 }
 
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
-  results.add<MergeNestedCtrl, ReduceCtrl, EraseEmptyCtrl, DropUnusedTargets>(
-      context);
+  results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
+  results.add<DropUnusedTargets>(context);
 }

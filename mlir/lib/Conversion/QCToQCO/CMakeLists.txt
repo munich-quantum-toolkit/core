@@ -10,11 +10,11 @@ file(GLOB CONVERSION_SOURCES *.cpp)
 
 add_mlir_conversion_library(
   MLIRQCToQCO
+  EXCLUDE_FROM_LIBMLIR
   ${CONVERSION_SOURCES}
   DEPENDS
   QCToQCOIncGen
   LINK_LIBS
-  MLIRCBitDialect
   MLIRQCDialect
   MLIRQCODialect
   MLIRQTensorDialect
@@ -23,7 +23,7 @@ add_mlir_conversion_library(
   MLIRSCFDialect
   MLIRMemRefDialect
   MLIRMQTDialect
-  MLIRTransforms
-  MLIRFuncTransforms)
+  MLIRMQTUtils
+  MLIRTransformUtils)
 
 mqt_mlir_target_use_project_options(MLIRQCToQCO)

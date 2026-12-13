@@ -4,478 +4,262 @@ kernelspec:
   name: python3
 mystnb:
   number_source_lines: true
+  output_stderr: remove
 ---
 
 # Qiskit Backend Integration
 
-The {py:mod}`mqt.core.plugins.qiskit` module provides a Qiskit
-{py:class}`~qiskit.providers.BackendV2`-compatible interface to QDMI devices via
-the MQT Core QDMI bindings. This integration lets you execute Qiskit circuits on
-QDMI devices with a standard Qiskit workflow.
+{py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend` exposes a QDMI device
+as a Qiskit {py:class}`~qiskit.providers.BackendV2`. Compile circuits for that
+backend before calling
+{py:meth}`~mqt.core.plugins.qiskit.backend.QDMIBackend.run`.
 
 ## Installation
-
-Install MQT Core with Qiskit support:
-
-::::{tab-set}
-:sync-group: installer
-
-:::{tab-item} {code}`uv` _(recommended)_
-:sync: uv
 
 ```console
 uv pip install "mqt-core[qiskit]"
 ```
 
-:::
-
-:::{tab-item} {code}`pip`
-:sync: pip
-
-```console
-python -m pip install "mqt-core[qiskit]"
-```
-
-:::
-
-::::
-
 ## Quickstart
 
 ```{code-cell} ipython3
-from mqt.core.plugins.qiskit import QDMIBackend
 from qiskit import QuantumCircuit
+from mqt.core.plugins.qiskit import DDSIMBackend
 
-# Open the registered DDSIM device by its stable ID
-backend = QDMIBackend.from_device_id("mqt.ddsim.default")
-
-# Create a simple circuit
+backend = DDSIMBackend(num_qubits=2, max_workers=1)
 qc = QuantumCircuit(2)
 qc.h(0)
 qc.cx(0, 1)
 qc.measure_all()
-
-# Execute the circuit
-job = backend.run(qc, shots=1024)
+native = backend.compile(qc)
+job = backend.run(native, shots=1024, memory=True, seed_simulator=71)
 result = job.result()
-counts = result.get_counts()
-
-print(f"Results: {counts}")
+print(f"Bell counts: {result.get_counts()}")
 ```
 
+`DDSIMBackend` opens the built-in DD simulator. `seed_simulator` accepts `None`
+for fresh randomness or an unsigned 32-bit integer. `max_workers=0` selects
+automatic concurrency and `1` runs serially. Set it on the backend or override
+it for a single `run`. Circuit `i` uses `(seed_simulator + i) % 2**32`,
+including on retry. Each run starts again at `seed_simulator`. Fixed seeds
+reproduce samples with the same program, build, execution path, shot count, and
+worker configuration. Use `backend.sampler()` and `backend.estimator()` for
+Qiskit V2 primitives.
+
+Choose `num_qubits` to cover the circuit width. It limits target construction
+and the idle qubits added by Qiskit for an explicit layout. Omitting it selects
+all 65,535 sites. See {doc}`ddsim_device` for session configuration.
+
+`run` expects gates and qubit placements that the device can execute. It checks
+the circuit and submits it, so compile first with Qiskit's `transpile` or
+`backend.compile`. Bind parameters before compilation when the device restricts
+their values. Some services require a provider-specific backend.
+
 ## Provider and Device Discovery
-
-### Using the Provider
-
-The {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider` discovers
-registered QDMI devices. Use it when an application must enumerate backends.
 
 ```{code-cell} ipython3
 from mqt.core.plugins.qiskit import QDMIProvider
 
-# Create a provider
 provider = QDMIProvider()
-
-# List all available backends
-backends = provider.backends()
-for backend in backends:
-    print(f"{backend.name}: {backend.target.num_qubits} qubits")
+print([backend.name for backend in provider.backends()])
 ```
 
-### Getting a Specific Backend
-
-```{code-cell} ipython3
-# Open a backend directly by stable device ID
-from mqt.core.plugins.qiskit import QDMIBackend
-
-backend = QDMIBackend.from_device_id("mqt.ddsim.default")
-print(f"Backend: {backend.name}")
-print(f"Qubits: {backend.target.num_qubits}")
-```
-
-Optional session keywords apply explicit overrides to this fresh device session.
-Their names and value types are described by
-{py:class}`mqt.core.typing.QDMISessionParameters`; persistent configuration
-remains the default:
-
-```python
-backend = QDMIBackend.from_device_id(
-    "provider.device",
-    token="access-token",
-    custom1="provider-specific-value",
-)
-```
-
-### Filtering Backends
-
-```python
-# Filter backends by name substring
-filtered_qdmi = provider.backends(name="QDMI")  # Matches all backends with "QDMI" in name
-filtered_ddsim = provider.backends(name="DDSIM")  # Matches "MQT Core DDSIM QDMI Device"
-
-# Filter by full name also works
-exact = provider.backends(name="MQT Core DDSIM QDMI Device")
-```
+`provider.backends(name="DDSIM")` filters names. Open a known device directly
+with `QDMIBackend.from_device_id`. For registry setup, see {doc}`configuration`.
 
 ## Authentication
 
-{py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider` does not define a
-generic credential interface. It opens each registered device with its
-persistent definition. Configure credentials through the selected QDMI device
-implementation. For example, a provider can use a credential file, an
-environment variable, or a platform credential-provider chain. See
-[QDMI device configuration](configuration.md) for persistent session settings.
+`QDMIBackend.from_device_id` and `QDMIProvider.get_backend_by_device_id` accept
+{py:class}`~mqt.core.typing.QDMISessionParameters`, including `base_url`,
+`token`, and `auth_file`. The driver defines their meaning and precedence;
+provider libraries may also use environment variables or credential stores.
+Discovery opens fresh sessions without explicit authentication parameters.
 
 ## Device Capabilities and Target
 
-The backend automatically introspects the QDMI device and constructs a Qiskit
-{py:class}`~qiskit.transpiler.Target` object describing device capabilities.
+Use `backend.target` to inspect the gates and placements available to Qiskit's
+transpiler. Qubit indices are physical site IDs and can have gaps. Placement
+requires a native single-qubit gate on the site. If the device supports
+measurement, that site must also support readout. Qiskit reports durations and
+coherence times in seconds when the device supplies a physical time unit.
 
-```{code-cell} ipython3
-# Access device properties via the Target
-print(f"Number of qubits: {backend.target.num_qubits}")
-print(f"Supported operations: {backend.target.operation_names}")
+The target gives distinct names to fixed-parameter variants. It represents
+unrecognized fixed-arity operations as opaque gates. Control flow and classical
+assignment follow the capabilities of the selected payload format. Query an
+instruction with `backend.target.instruction_supported(...)`.
 
-# Check coupling map (if device has limited connectivity)
-coupling_map = backend.target.build_coupling_map()
-if coupling_map:
-    print(f"Coupling map: {coupling_map}")
-```
+To check an already-placed circuit and prepare its payload and readout layout,
+use {py:func}`~mqt.core.mlir.serialize_program` with `target=backend.device`.
+Pass the resulting program to `backend.run` to submit it. Native circuits can
+use device operations that Qiskit's transpiler cannot represent, including
+device-specific gates with a variable number of operands.
 
-The backend maps QDMI device operations to corresponding Qiskit gates,
-including:
-
-- **Single-qubit Pauli gates**: `x`, `y`, `z`, `id`/`i`
-- **Hadamard**: `h`
-- **Phase gates**: `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, `p`, `phase`, `gphase`
-- **Rotation gates (parametric)**: `rx`, `ry`, `rz`, `r`/`prx`
-- **Universal gates (parametric)**: `u`, `u1`, `u2`, `u3`
-- **Two-qubit gates**: `cx`/`cnot`, `cy`, `cz`, `ch`, `cs`, `csdg`, `csx`,
-  `swap`, `iswap`, `dcx`, `ecr`
-- **Two-qubit parametric gates**: `cp`, `cu1`, `cu3`, `crx`, `cry`, `crz`,
-  `rxx`, `ryy`, `rzz`, `rzx`, `xx_plus_yy`, `xx_minus_yy`
-- **Three-qubit gates**: `ccx`, `ccz`, `cswap`, `rccx`
-- **Multi-controlled gates**: `mcx`, `mcz`, `mcp`, `mcrx`, `mcry`, `mcrz`
-- **Non-unitary operations**: `reset`, `measure`
+Devices with computational resonators expose single-qubit gates and measurement
+in the Qiskit target. Use `backend.run(backend.compile(qc))` for circuits with
+two-qubit gates; MQT Core inserts the required MOVE operations. Qiskit
+`transpile` and primitives with two-qubit gates are unsupported on these
+devices. See
+[resonator routing](../mlir/target_compilation.md).
 
 ## Circuit Execution
 
-```{code-cell} ipython3
-from qiskit import QuantumCircuit
+All parameters must be bound before submission. `parameter_values` can bind
+already-native parameterized circuits; it cannot make a non-native angle legal.
+`shots` and `max_retries` must be nonnegative integers; `memory` is boolean. The
+backend exposes `seed_simulator` in `backend.options` when the device supports
+the QDMI seed parameter. Passing `None` clears a seed configured with
+`set_options` for that run.
 
-# Create a circuit
-qc = QuantumCircuit(2)
-qc.h(0)
-qc.cx(0, 1)
-qc.measure_all()
+Pass a list of circuits to submit a batch. Equal-format, equal-shot circuits use
+a native program list when the device supports it. The backend validates the
+whole batch before submission and returns results in input order. For devices
+that limit the size of a list, see
+[multi-program jobs](driver.md#multi-program-jobs).
 
-# Run on the backend
-job = backend.run(qc, shots=500)
-result = job.result()
-counts = result.get_counts()
+### Optional retries
 
-print(f"Counts: {counts}")
-print(f"Total shots: {sum(counts.values())}")
-```
-
-Circuits must meet the following requirements before execution:
-
-1. **All parameters must be bound**: Circuits with unbound parameters raise
-   {py:class}`~mqt.core.plugins.qiskit.exceptions.CircuitValidationError`
-2. **Only supported operations**: Operations not supported by the device raise
-   {py:class}`~mqt.core.plugins.qiskit.exceptions.UnsupportedOperationError`
-3. **Valid shots value**: Must be a non-negative integer
-
-### Parameter Binding
-
-The backend supports automatic parameter binding through the `parameter_values`
-argument. You can pass parameter values either as dictionaries or as sequences
-of values:
-
-```python
-from qiskit.circuit import Parameter
-
-# Option 1: Bind parameters manually
-theta = Parameter("theta")
-qc = QuantumCircuit(1)
-qc.ry(theta, 0)
-qc.measure_all()
-
-qc_bound = qc.assign_parameters({theta: 1.5708})
-job = backend.run(qc_bound, shots=100)
-
-# Option 2: Use parameter_values argument (recommended)
-job = backend.run(qc, parameter_values=[{theta: 1.5708}], shots=100)
-
-# For multiple circuits with different parameters
-circuits = [qc, qc, qc]
-param_values = [{theta: 0.5}, {theta: 1.0}, {theta: 1.5}]
-job = backend.run(circuits, parameter_values=param_values, shots=100)
-```
+Retries are disabled by default. `max_retries=3` retries confirmed failed jobs
+up to three times and can incur additional charges. Successful results are
+reused. Use `backend.set_options(...)` to change defaults for subsequent runs
+and primitives.
 
 ## Job Handling
 
-### Job Status
+`job.status()` returns Qiskit's job status. `job.result()` waits and returns
+counts, optional shot memory, and the original circuit/register metadata. The
+adapter checks widths, binary digits, and shot totals. When shot memory is
+requested for a circuit with classical bits, the adapter derives counts from the
+individual samples. A circuit with no classical bits returns empty counts and,
+when requested, an empty memory list.
 
-The {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob` wraps a QDMI job and
-provides status tracking:
+Results use Qiskit's classical-bit order (`clbits[0]` on the right), preserving
+leading zeros and correlations across registers. Classical registers must
+partition `circuit.clbits` in register order; loose, aliased, and reordered bits
+are rejected. Compiled programs retain a result layout that maps measured site
+results to the input circuit's classical bits; see
+[terminal readout](../mlir/target_compilation.md#terminal-readout-and-results).
 
-```python
-from qiskit.providers import JobStatus
-
-job = backend.run(qc, shots=1024)
-
-# Check job status
-status = job.status()
-print(f"Job status: {status}")
-```
-
-### Retrieving Results
-
-Results are lazily fetched when you call `result()`:
+### Recovering a failed batch
 
 ```python
-# Run the circuit
-job = backend.run(qc, shots=1024)
+from mqt.core.plugins.qiskit import JobExecutionError, JobSubmissionError
 
-# Get results (waits for completion if needed)
-result = job.result()
-
-# Access measurement counts
-counts = result.get_counts()
-
-# Access result metadata
-exp_result = result.results[0]
-print(f"Circuit name: {exp_result.header['name']}")
-print(f"Shots: {exp_result.shots}")
-print(f"Success: {exp_result.success}")
-```
-
-## Multi-Circuit Execution
-
-The backend supports both single-circuit and multi-circuit execution. You can
-submit multiple circuits in a single call:
-
-```python
-# Create multiple circuits
-qc1 = QuantumCircuit(2)
-qc1.h(0)
-qc1.cx(0, 1)
-qc1.measure_all()
-
-qc2 = QuantumCircuit(2)
-qc2.x(0)
-qc2.cx(0, 1)
-qc2.measure_all()
-
-qc3 = QuantumCircuit(2)
-qc3.h([0, 1])
-qc3.measure_all()
-
-# Submit all circuits at once
-circuits = [qc1, qc2, qc3]
-job = backend.run(circuits, shots=1000)
-
-# Get aggregated results
-result = job.result()
-
-# Process results for each circuit
-for idx in range(len(circuits)):
-    counts = result.get_counts(idx)
-    print(f"Circuit {idx} results: {counts}")
-```
-
-Alternatively, you can still submit circuits individually:
-
-```python
-results = []
-for qc in circuits:
-    job = backend.run(qc, shots=1000)
+try:
+    job = backend.run([native, native], shots=64)
     result = job.result()
-    results.append(result)
+except (JobSubmissionError, JobExecutionError) as error:
+    job = error.job
+    entries = job.collect()
 ```
+
+After an interruption, `backend.last_job` retains the most recently prepared
+batch. `collect()` reads accepted work without starting executions. A repeated
+`result()` reuses successful results; `submit()` submits untouched inputs and
+`resubmit([index])` replaces failed or cancelled attempts. Recovery currently
+requires the same Python process. See
+{py:class}`~mqt.core.plugins.qiskit.job.QDMIJob` for uncertain submissions and
+cancellation.
 
 ## Qiskit Primitives
 
-Use Qiskit's
-[BackendSamplerV2](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.primitives.BackendSamplerV2)
-and
-[BackendEstimatorV2](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.primitives.BackendEstimatorV2).
-The backend factories construct these native objects with typed keyword options.
-Qiskit supplies the defaults and validates the options:
-
-```python
-sampler = backend.sampler(default_shots=1024)
-estimator = backend.estimator(default_precision=0.1, abelian_grouping=True)
-
-samples = sampler.run([measured_circuit]).result()[0]
-counts = samples.data.meas.get_counts()
-estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
-expectation, standard_error = estimate.data.evs, estimate.data.stds
-```
-
-Sampler defaults to 1024 shots. Estimator requires positive precision and
-defaults to `1/64` (4096 shots); it groups qubit-wise commuting measurements.
-Both use Qiskit's broadcasting, metadata, and asynchronous primitive jobs.
-Calling `result()` waits for completion. PUBs with equal shot counts share a
-backend batch; different shot counts or precisions follow Qiskit's scheduling.
-Primitive-job cancellation follows Qiskit's future semantics: it does not abort
-an already-running backend call.
-
-### Backend requirements
-
-| Feature                                    | Required QDMI result support  |
-| ------------------------------------------ | ----------------------------- |
-| Counts-only execution and native Estimator | `HIST_KEYS` and `HIST_VALUES` |
-| `memory=True` and native Sampler           | `SHOTS`                       |
-
-Native Sampler requests memory automatically. DDSIM supports both primitives;
-counts-only devices must add `SHOTS` support to run Sampler. The backend never
-reconstructs shots from counts; when memory is requested, it derives counts from
-those same genuine shots.
+The factories return Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` with
+Qiskit's own options and PUB broadcasting. The Bell circuit above already uses
+DDSIM's native gates:
 
 ```{code-cell} ipython3
-sampler = backend.sampler(default_shots=100)
+from qiskit.quantum_info import SparsePauliOp
+
+sampler = backend.sampler(default_shots=128)
 samples = sampler.run([qc]).result()[0]
-print(samples.data.meas.get_counts())
+print(f"Sample counts: {samples.data.meas.get_counts()}")
+
+circuit = qc.remove_final_measurements(inplace=False)
+estimator = backend.estimator(default_precision=0.1)
+estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
+print(f"Sampled ZZ expectation: {estimate.data.evs}")
 ```
 
-A device must advertise its supported operations and accept OpenQASM 2, OpenQASM
-3, or a [registered program format](#program-serializers). Transpile circuits to
-the backend target before submission. Estimator also needs the basis rotations
-and measurements that Qiskit generates for the observables. Use the provider's
-specialized backend when its program dialect requires one, such as
-`amazon.braket.qdmi.qiskit.AmazonBraketBackend` for Braket.
+Estimator also needs the basis rotations and measurements generated for its
+observables. Apply the circuit's layout to logical observables after routing.
+Sampler requires QDMI `SHOTS`; counts-only execution and sampled Estimator
+require `HIST_KEYS` / `HIST_VALUES`. DDSIM supports both.
 
-Results must contain one binary digit per classical bit, with `clbits[0]` on the
-right, including unmeasured bits initialized to zero. Classical registers must
-partition `circuit.clbits` in register order; loose, aliased, and reordered bits
-are rejected. Serializers and providers must preserve this mapping. Shot order
-is unchanged across registers, so joint samples and postselection remain valid.
+### Exact local expectations
 
-The backend accepts nonnegative integer `shots` and boolean `memory` options.
-QDMI has no standard seed parameter, so the generic backend rejects non-`None`
-`seed_simulator`. DDSIM's [custom seed parameter](ddsim_device.md) is available
-through direct QDMI job submission; other providers can define different custom
-parameters. Other execution options are unsupported. The backend validates the
-whole batch before submission, submits jobs in circuit order, and collects
-results in that order. Remote IDs are queried only when needed. Submission or
-collection failure triggers best-effort cancellation of submitted jobs;
-cancellation errors do not replace the original error. Missing memory, invalid
-bitstrings or shot totals, and failed or canceled jobs raise instead of yielding
-partial or zero-filled samples. Successful repeated reads reuse the result.
+{py:class}`~mqt.core.plugins.qiskit.estimator.DDEstimator` evaluates real sparse
+Pauli sums with MQT Core's local DD engine. It imports each PUB once, then
+prepares one state per parameter binding for all its broadcast observables
+without materializing a dense state or observable matrix. This entry point does
+not use a QDMI device; `backend.estimator()` remains the sampled estimator
+above.
 
-## Error Handling
+```{code-cell} ipython3
+from mqt.core.plugins.qiskit import DDEstimator
 
-The module provides specific exceptions for different error conditions:
-
-```python
-from mqt.core.plugins.qiskit import (
-    CircuitValidationError,
-    UnsupportedOperationError,
-    UnsupportedDeviceError,
-    JobSubmissionError,
-    TranslationError,
-    UnsupportedFormatError,
-)
-
-try:
-    job = backend.run(qc, shots=1024)
-    result = job.result()
-except CircuitValidationError as e:
-    # Invalid circuit (unbound parameters, invalid shots, etc.)
-    print(f"Circuit validation failed: {e}")
-except UnsupportedOperationError as e:
-    # Circuit contains operations not supported by device
-    print(f"Unsupported operation: {e}")
-except UnsupportedDeviceError as e:
-    # Device cannot be represented in Qiskit's Target model
-    print(f"Unsupported device: {e}")
-except JobSubmissionError as e:
-    # Failed to submit job to device
-    print(f"Job submission failed: {e}")
-except TranslationError as e:
-    # Failed to convert circuit to supported program format
-    print(f"Translation error: {e}")
-except UnsupportedFormatError as e:
-    # No supported program format available
-    print(f"Unsupported format: {e}")
+exact = DDEstimator().run([(circuit, ["XX", "ZZ"])]).result()[0]
+print(f"Exact XX and ZZ expectations: {exact.data.evs}")
 ```
 
-## Implementation Details
+Qiskit's PUB parameter ordering and observable/binding broadcasting apply. PUB
+precision overrides run precision, which overrides `default_precision=0`. Every
+finite nonnegative precision uses the same exact numerical calculation. Zero
+`stds` means zero sampling uncertainty, not zero quantum variance or
+floating-point error. Metadata records the requested precision and circuit
+metadata without a shot count.
 
-### Circuit Serialization
+Eligible terminal measurements are deferred, so expectations describe the
+uncollapsed state before readout. Resets, feedback and other nonterminal
+measurements are rejected. For bound OpenQASM or existing compiler programs,
+{py:func}`~mqt.core.mlir.expectation_values` exposes the same native calculation
+with a sequence of mappings from Pauli strings to real coefficients. Labels span
+all program wires; the rightmost character acts on wire zero.
 
-When you run a circuit, the backend:
+## Compiled programs
 
-1. Validates the circuit (checks for unbound parameters, supported operations,
-   valid options)
-2. Serializes the circuit into the first supported format that the backend owns
-3. Submits the program to the QDMI device via `device.submit_job()`
-4. Returns a {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob`
+The backend keeps one device environment and uses MQT Core's format selection.
+`backend.compile(circuit)` returns a {py:class}`~mqt.core.mlir.CompiledProgram`;
+`backend.run(backend.compile(circuit))` compiles and submits it. A sequence
+returns an ordered list of programs. The lower-level
+{py:func}`~mqt.core.mlir.compile_program` also accepts `target=backend`.
 
-### Program Serializers
+`run()` also accepts native `QuantumCircuit` inputs. It serializes them with
+{py:func}`~mqt.core.mlir.serialize_program` without synthesis or routing.
+Serialization checks operations, parameter values, and placements against the
+device snapshot, including operations on resonators that Qiskit cannot place. An
+unsupported operation raises `UnsupportedOperationError`. For devices that
+advertise `delay`, native Qiskit circuits can be serialized to QPY or OpenQASM 3
+with constant delays in device clock ticks or SI time units. Bind the duration
+before submission. Use `run()` directly to preserve an existing physical
+schedule. `compile()` can also map a circuit that contains explicit delays.
+Compiled programs retain their exact serialized program and result layout.
+Programs from another environment are checked for compatibility before any job
+in the batch is submitted.
 
-A _program serializer_ turns one circuit into one program in one exact program
-format. `QDMIBackend` provides serializers for OpenQASM 3 and OpenQASM 2. It
-tries formats in the order reported by the device. A subclass can own a vendor
-format by overriding `_program_serializer` and delegating other formats to the
-base implementation.
+Serialized programs, result layouts, and copied circuit headers survive retries
+without reserialization. Persist all three for cross-process recovery; a remote
+job ID alone cannot recover frontend outputs.
 
-A format fixes the kind of payload it carries, so there are two signatures. A
-text format takes a serializer that returns `str`:
+### Device-specific execution options
 
-```python
-def serialize(circuit: QuantumCircuit, backend: QDMIBackend) -> str: ...
-```
+For a generic `QDMIBackend`, including one returned by discovery, pass a slot
+mapping with `backend.run(circuit, custom_parameters=parameters)`. The job keeps
+a copy for retries. Provider backends expose named options instead, for example
+`DDSIMBackend(max_workers=1)` or `backend.run(circuit, max_workers=1)`.
 
-A binary format takes one that returns `bytes`:
+Backend subclasses declare named defaults in `_job_options`. The backend passes
+their effective values as keyword arguments to `_job_parameters` once per run. A
+provider can use its direct submission helper here, as DDSIM does with
+`_job_parameters = staticmethod(ddsim.job_parameters)`. The helper returns a
+mapping keyed by `CustomJobParameter`. Invalid options raise
+`CircuitValidationError` before submission. The backend handles `shots`,
+`memory`, `seed_simulator`, and `max_retries` itself.
 
-```python
-def serialize(circuit: QuantumCircuit, backend: QDMIBackend) -> bytes: ...
-```
-
-{py:func}`~mqt.core.qdmi.is_binary_program_format` states which kind a format
-carries. The backend checks the returned type against the format and raises
-{py:class}`~mqt.core.plugins.qiskit.exceptions.TranslationError` on a mismatch.
-A serializer reads the device through
-{py:attr}`~mqt.core.plugins.qiskit.backend.QDMIBackend.device` and the supported
-operations through
-{py:attr}`~mqt.core.plugins.qiskit.backend.QDMIBackend.target`.
-
-```python
-class VendorBackend(QDMIBackend):
-    def _program_serializer(self, program_format):
-        if program_format == VENDOR_FORMAT:
-            return serialize_vendor_program
-        return super()._program_serializer(program_format)
-
-    def _decode_counts(self, job):
-        if self.payload_descriptor == VENDOR_FORMAT:
-            return decode_vendor_counts(job)
-        return super()._decode_counts(job)
-```
-
-The same backend owns vendor result decoding through `_decode_counts`. The base
-implementation uses the standard QDMI counts result.
-
-### Device Introspection
-
-The backend builds its {py:class}`~qiskit.transpiler.Target` by:
-
-1. Querying the QDMI device for available operations
-2. Mapping each operation to the corresponding Qiskit gate
-3. Determining qubit connectivity from the device's coupling map
-4. Including operation properties (duration, fidelity) if available
+`backend.set_options(...)` also sets defaults for primitives. Sampler accepts
+`run_options={...}`; Estimator uses backend defaults.
 
 ## API Reference
 
-For complete API documentation, see:
-
-- {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider` — Device provider
-  interface
-- {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend` — BackendV2
-  implementation
-- {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob` — Job wrapper and result
-  handling
-- {py:mod}`~mqt.core.plugins.qiskit.exceptions` — Exception types
+- {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider`
+- {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend`
+- {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob`
+- {py:mod}`~mqt.core.plugins.qiskit.exceptions`

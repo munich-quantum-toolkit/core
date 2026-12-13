@@ -8,10 +8,8 @@
  * Licensed under the MIT License
  */
 
-/**
- * @file UniqueTable.hpp
- * @brief Data structure for uniquely storing DD nodes
- */
+/// @file UniqueTable.hpp
+/// Data structure for uniquely storing DD nodes
 
 #pragma once
 
@@ -20,64 +18,76 @@
 #include "dd/Node.hpp"
 #include "dd/statistics/UniqueTableStatistics.hpp"
 
+#include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/Format.h"
+#include "llvm/Support/raw_ostream.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iostream>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <type_traits>
 #include <vector>
 
 namespace dd {
 
-/**
- * @brief Data structure for uniquely storing DD nodes
- */
+/// Data structure for uniquely storing DD nodes
 class UniqueTable {
 public:
-  /**
-   * @brief The initial garbage collection limit.
-   * @details The initial garbage collection limit is the number of entries that
-   * must be present in the table before garbage collection is triggered.
-   * Increasing this number reduces the number of garbage collections, but
-   * increases the memory usage.
-   */
+  /// The initial garbage collection limit.
+  ///
+  /// The initial garbage collection limit is the number of entries that
+  /// must be present in the table before garbage collection is triggered.
+  /// Increasing this number reduces the number of garbage collections, but
+  /// increases the memory usage.
   static constexpr std::size_t INITIAL_GC_LIMIT = 131072U;
 
   struct UniqueTableConfig {
     /// The number of variables
     std::size_t nVars = 0U;
 
-    /// The number of hash buckets to use (has to be a power of two)
-    std::size_t nBuckets = 32768;
+    /// Initial buckets per level (must be a power of two).
+    std::size_t nBuckets = 64U;
 
     /// The initial garbage collection limit
     std::size_t initialGCLimit = INITIAL_GC_LIMIT;
+
+    /// Per-level bucket ceiling; must be a power of two and at least nBuckets.
+    ///
+    /// Set equal to nBuckets for fixed sizing. clear() retains grown
+    /// capacities.
+    size_t maxBuckets = 1048576U;
   };
 
-  /**
-   * @brief The default constructor
-   * @param manager The memory manager to use
-   * @param config The configuration for the unique table
-   * @details The MemoryManager shall be constructed from the same type that the
-   * unique table is then used for in the lookup method.
-   */
-  UniqueTable(MemoryManager& manager, const UniqueTableConfig& config);
+  /// Validate capacities and create a table.
+  ///
+  /// The manager must allocate the node type used in lookup and outlive the
+  /// table.
+  [[nodiscard]] static llvm::Expected<UniqueTable>
+  create(MemoryManager& manager, const UniqueTableConfig& config);
 
-  void resize(std::size_t nVars);
+  /// Grow the table without invalidating existing entries.
+  ///
+  /// @param nVars The requested number of levels.
+  /// Returns an error if nVars is less than the current number of
+  /// levels.
+  [[nodiscard]] llvm::Error resize(std::size_t nVars);
 
-  /**
-   * @brief The hash function for the hash table.
-   * @details The hash function just combines the hashes of the edges of the
-   * node. The hash value is masked to ensure that it is in the range
-   * [0, nBuckets - 1].
-   * @param p The node to hash.
-   * @returns The hash value of the node.
-   */
+  /// The hash function for the hash table.
+  ///
+  /// The hash function just combines the hashes of the edges of the
+  /// node. The hash value is masked to ensure that it is in the range
+  /// [0, number of buckets at p.v - 1].
+  /// @pre p.v names an allocated level.
+  /// @param p The node to hash.
+  /// @returns The hash value of the node.
   template <class Node> [[nodiscard]] std::size_t hash(const Node& p) const {
     static_assert(std::is_base_of_v<NodeBase, Node>,
                   "Node must be derived from NodeBase");
-    const std::size_t mask = cfg.nBuckets - 1;
+    const auto mask = tables[p.v].size() - 1;
     std::size_t key = 0U;
     for (const auto& succ : p.e) {
       hashCombine(key, std::hash<Edge<Node>>{}(succ));
@@ -101,7 +111,7 @@ public:
       return p;
     }
 
-    const auto key = hash(*p);
+    auto key = hash(*p);
     const auto v = p->v;
     ++stats[v].lookups;
 
@@ -112,23 +122,43 @@ public:
       return hashedNode;
     }
 
-    // if node not found -> add it to front of unique table bucket
+    // Grow only this populated level; node addresses and roots stay valid.
+    if (stats[v].numEntries >= tables[v].size() &&
+        tables[v].size() < cfg.maxBuckets) {
+      grow<Node>(v);
+      key = hash(*p);
+    }
+
+    // if node not found → add it to front of unique table bucket
+    if (p->id == 0U) {
+      if (nextId_ == std::numeric_limits<uint32_t>::max()) {
+        llvm::report_fatal_error("Unique table node IDs exhausted.");
+      }
+      p->id = ++nextId_;
+    }
     p->setNext(tables[v][key]);
     tables[v][key] = p;
     stats[v].trackInsert();
+    ++entryCount_;
 
     return p;
   }
 
-  /// Get a reference to the table
+  /// Get a reference to the tables.
+  ///
+  /// Bucket storage may change after insertion or resize; node addresses stay
+  /// valid.
   [[nodiscard]] const auto& getTables() const { return tables; }
 
   /// Get a reference to the statistics
   [[nodiscard]] const auto& getStats() const noexcept { return stats; }
 
-  /// Get a reference to individual statistics
-  [[nodiscard]] const UniqueTableStatistics&
-  getStats(std::size_t idx) const noexcept;
+  /// Get a reference to the statistics for a level.
+  ///
+  /// @param idx The level index.
+  /// Returns an error if idx does not name an allocated level.
+  [[nodiscard]] llvm::Expected<const UniqueTableStatistics&>
+  getStats(std::size_t idx) const;
 
   /// Get the total number of entries
   [[nodiscard]] std::size_t getNumEntries() const noexcept;
@@ -136,36 +166,45 @@ public:
   /// Count the number of marked entries
   [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
 
-  /**
-   * @brief Determine whether the table possibly requires garbage collection.
-   */
+  /// Determine whether the table possibly requires garbage collection.
   [[nodiscard]] bool possiblyNeedsCollection() const;
 
   std::size_t garbageCollect(bool force = false);
 
   void clear();
 
+  /// Restart ID assignment after the associated memory manager has reset.
+  void resetIds() noexcept { nextId_ = 0U; }
+
   template <class Node> void print() const {
     static_assert(std::is_base_of_v<NodeBase, Node>,
                   "Node must be derived from NodeBase");
     auto q = cfg.nVars - 1U;
     for (const auto& table : std::ranges::reverse_view(tables)) {
-      std::cout << "\tq" << q << ":" << "\n";
+      llvm::outs() << "\tq" << q << ":" << "\n";
       for (std::size_t key = 0; key < table.size(); ++key) {
-        auto* p = static_cast<Node*>(table[key]);
+        const auto* p = static_cast<Node*>(table[key]);
         if (p != nullptr) {
-          std::cout << "\tkey=" << key << ": ";
+          llvm::outs() << "\tkey=" << key << ": ";
         }
 
         while (p != nullptr) {
-          std::cout << "\t\t" << std::hex
-                    << reinterpret_cast<std::uintptr_t>(p);
+          llvm::outs() << "\t\t"
+                       << llvm::format_hex_no_prefix(
+                              reinterpret_cast<std::uintptr_t>(p), 0);
           for (const auto& e : p->e) {
-            std::cout << " p" << reinterpret_cast<std::uintptr_t>(e.p) << "(r"
-                      << reinterpret_cast<std::uintptr_t>(e.w.r) << " i"
-                      << reinterpret_cast<std::uintptr_t>(e.w.i) << ")";
+            llvm::outs() << " p"
+                         << llvm::format_hex_no_prefix(
+                                reinterpret_cast<std::uintptr_t>(e.p), 0)
+                         << "(r"
+                         << llvm::format_hex_no_prefix(
+                                reinterpret_cast<std::uintptr_t>(e.w.r), 0)
+                         << " i"
+                         << llvm::format_hex_no_prefix(
+                                reinterpret_cast<std::uintptr_t>(e.w.i), 0)
+                         << ")";
           }
-          std::cout << std::dec << "\n";
+          llvm::outs() << "\n";
           p = p->next();
         }
       }
@@ -174,6 +213,11 @@ public:
   }
 
 private:
+  friend class Package;
+  UniqueTable(MemoryManager& manager, const UniqueTableConfig& config);
+  [[nodiscard]] static llvm::Error checkCapacity(size_t initial,
+                                                 size_t maximum);
+
   /// Typedef for a bucket in the table
   using Bucket = NodeBase*;
   /// Typedef for the table
@@ -187,23 +231,43 @@ private:
   /// A pointer to the memory manager for the nodes stored in the table.
   MemoryManager* memoryManager;
 
-  /**
-   * @brief The actual tables (one for each variable)
-   * @details Each hash table is an array of buckets. Each bucket is a linked
-   * list of entries. The linked list is implemented by using the next pointer
-   * of the entries.
-   */
+  /// The actual tables (one for each variable)
+  ///
+  /// Each hash table is an array of buckets. Each bucket is a linked
+  /// list of entries. The linked list is implemented by using the next pointer
+  /// of the entries.
   std::vector<Table> tables;
 
   /// A collection of statistics
   std::vector<UniqueTableStatistics> stats;
 
-  /**
-   * @brief Search for a node in the hash table with the given key.
-   * @param p The node to search for.
-   * @param key The hashed value used to search the table.
-   * @returns A pointer to the node if found or Node::getTerminal() otherwise.
-   */
+  /// Total entries across all levels, used by per-operation collection checks.
+  std::size_t entryCount_ = 0U;
+
+  /// IDs belong to memory slots and persist across GC and slot reuse.
+  uint32_t nextId_ = 0U;
+
+  template <class Node> void grow(const size_t v) {
+    Table old(tables[v].size() * 2U);
+    tables[v].swap(old);
+    for (auto* bucket : old) {
+      auto* node = static_cast<Node*>(bucket);
+      while (node != nullptr) {
+        auto* next = node->next();
+        const auto key = hash(*node);
+        node->setNext(tables[v][key]);
+        tables[v][key] = node;
+        node = next;
+      }
+    }
+    stats[v].numBuckets = tables[v].size();
+  }
+
+  /// Search for a node in the hash table with the given key.
+  ///
+  /// @param p The node to search for.
+  /// @param key The hashed value used to search the table.
+  /// @returns A pointer to the node if found or Node::getTerminal() otherwise.
   template <class Node>
   [[nodiscard]] Node* searchTable(Node& p, const std::size_t& key) {
     static_assert(std::is_base_of_v<NodeBase, Node>,

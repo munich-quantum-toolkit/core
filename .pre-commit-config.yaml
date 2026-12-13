@@ -2,11 +2,13 @@
 #
 #     uvx prek run -a
 #
-# To install pre-commit hooks that run every time you commit:
+# To install or update prek and set up hooks that run every time you commit:
 #
-#     uv tool install prek
+#     uv tool install --upgrade prek
 #     prek install
 #
+
+minimum_prek_version: "0.6.0"
 
 ci:
   autoupdate_commit_msg: "⬆️🪝 update pre-commit hooks"
@@ -26,13 +28,15 @@ repos:
       - id: end-of-file-fixer
         exclude: ^vendor/
         priority: 1
+        stage_fixed: true
       - id: trailing-whitespace
         exclude: ^vendor/
         priority: 2
+        stage_fixed: true
 
   ## Check JSON schemata
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.38.0
+    rev: 0.40.0
     hooks:
       - id: check-codecov
         priority: 0
@@ -45,7 +49,7 @@ repos:
 
   ## Check for security issues in GitHub Actions workflows
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: v1.29.0
+    rev: v1.33.1
     hooks:
       - id: zizmor
         priority: 0
@@ -60,14 +64,14 @@ repos:
 
   ## Check pyproject.toml file
   - repo: https://github.com/henryiii/validate-pyproject-schema-store
-    rev: 2026.08.28
+    rev: 2026.12.02
     hooks:
       - id: validate-pyproject
         priority: 0
 
   ## Ensure uv.lock is up to date
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.12.7
+    rev: 0.13.13
     hooks:
       - id: uv-lock
         priority: 0
@@ -78,7 +82,7 @@ repos:
       - id: disallow-caps
         name: Disallow improper capitalization
         language: pygrep
-        entry: \b(Nanobind|Numpy|Cmake|CCache|Github|PyTest|Mqt|Tum)\b
+        entry: \b(Nanobind|Numpy|Cmake|CCache|Github|PyTest|Tum)\b|\b(Mqt|Cudaq|Qdmi)(?=\b|[A-Z])
         exclude: ^(\.pre-commit-config\.yaml|vendor/)
         priority: 0
       - id: disallow-const-mlir-handles
@@ -90,10 +94,29 @@ repos:
           (?:(?:::)?mlir::)?TypedValue\s*<[^;\n]+>\s+const\b )
         files: ^(mlir|bindings/mlir)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$
         priority: 0
+      - id: disallow-stl-streams
+        name: Use LLVM streams in C++
+        language: pygrep
+        entry: '^\s*#\s*include\s*[<"](?:ios|iosfwd|iostream|istream|ostream|fstream|sstream|streambuf|iomanip|syncstream|strstream|spanstream)[>"]'
+        files: ^(include|src|bindings|mlir|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc)$
+        priority: 0
+      - id: disallow-parent-relative-includes
+        name: Use configured include roots in C++
+        language: pygrep
+        entry: '^\s*#\s*include\s*[<"](?:[^">]*/)?\.\./'
+        files: ^(include|src|bindings|mlir|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc)$
+        priority: 0
+      - id: cpp-documentation-style
+        name: Use LLVM-style C++ documentation comments
+        language: pygrep
+        # Continued macros require block comments to preserve declarations.
+        entry: '(/\*\*|[\\@](brief|details)\b)(?!.*\\$)|///.*\bNOLINT(?:BEGIN|END|NEXTLINE)?\b'
+        files: ^(include|src|mlir|bindings|test)/.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|cu|cuh)$
+        priority: 0
 
   ## Check for typos
   - repo: https://github.com/adhtruong/mirrors-typos
-    rev: v1.50.0
+    rev: v1.53.0
     hooks:
       - id: typos
         exclude: ^vendor/
@@ -101,7 +124,7 @@ repos:
 
   ## Check license headers
   - repo: https://github.com/emzeat/mz-lictools
-    rev: v2.9.0
+    rev: v2.10.0
     hooks:
       - id: license-tools
         exclude: ^vendor/
@@ -109,7 +132,7 @@ repos:
 
   ## Format BibTeX files with bibtex-tidy
   - repo: https://github.com/FlamingTempura/bibtex-tidy
-    rev: v1.14.0
+    rev: v1.16.1
     hooks:
       - id: bibtex-tidy
         args:
@@ -128,7 +151,7 @@ repos:
 
   ## Format configuration files with prettier
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.9.6
+    rev: v3.10.2
     hooks:
       - id: prettier
         types_or: [yaml, html, css, scss, javascript, json, json5]
@@ -136,7 +159,7 @@ repos:
 
   ## Format Markdown files with rumdl
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.2.62
+    rev: v0.3.11
     hooks:
       - id: rumdl
         args: [--fix]
@@ -144,19 +167,26 @@ repos:
       - id: rumdl-fmt
         priority: 6
 
-  ## Format CMake files with cmake-format
-  - repo: https://github.com/cheshirekow/cmake-format-precommit
-    rev: v0.6.13
+  ## Format pyproject.toml with pyproject-fmt
+  - repo: https://github.com/tox-dev/pyproject-fmt
+    rev: v2.31.4
     hooks:
-      - id: cmake-format
-        additional_dependencies: [pyyaml]
+      - id: pyproject-fmt
+        priority: 5
+
+  ## Format CMake files with cmakefmt
+  - repo: https://github.com/cmakefmt/cmakefmt
+    rev: v2.4.0
+    hooks:
+      - id: cmakefmt-fix
+        language: python # Build with cmakefmt's Cargo.lock on pre-commit.ci.
         types: [file]
-        files: (\.cmake|CMakeLists.txt)(.in)?$
+        files: (\.cmake|CMakeLists\.txt)(\.in)?$
         priority: 5
 
   ## Format C++ files with clang-format
   - repo: https://github.com/pre-commit/mirrors-clang-format
-    rev: v23.1.0
+    rev: v23.1.5
     hooks:
       - id: clang-format
         types_or: [c++, c, cuda]
@@ -170,19 +200,28 @@ repos:
 
   ## Format and lint Python files with ruff
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.5
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         require_serial: true
         priority: 6
       - id: ruff-format
         types_or: [python, pyi, jupyter, markdown]
+        priority: 8
+
+  ## Keep deferred Python imports in sync with their uses
+  - repo: https://github.com/henryiii/flake8-lazy
+    rev: v1.0.0
+    hooks:
+      - id: flake8-lazy
+        files: ^python/
+        args: [--apply=set, --line-length=120]
         priority: 7
 
   ## Check Python types with ty
   - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v0.0.75
+    rev: v1.4.0
     hooks:
       - id: ty
-        args: [--only-dev]
-        priority: 8
+        args: [--no-install-project, --fix]
+        priority: 9

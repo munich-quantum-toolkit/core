@@ -8,37 +8,21 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/QCOUtils.h"
-#include "mlir/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/Support/LogicalResult.h>
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Support/LogicalResult.h"
 
 using namespace mlir;
 using namespace mlir::qco;
 
-namespace {
-
-/**
- * @brief Remove subsequent RCCX operations on the same qubits.
- */
-struct RemoveSubsequentRCCX final : OpRewritePattern<RCCXOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(RCCXOp op,
-                                PatternRewriter& rewriter) const override {
-    return removeInversePairThreeTargetZeroParameter<RCCXOp>(op, rewriter);
-  }
-};
-
-} // namespace
-
-void RCCXOp::getCanonicalizationPatterns(RewritePatternSet& results,
-                                         MLIRContext* context) {
-  results.add<RemoveSubsequentRCCX>(context);
+void RCCXOp::getOptimizationPatterns(RewritePatternSet& results,
+                                     MLIRContext* /*context*/) {
+  results.add(&removeInversePairThreeTargetZeroParameter<RCCXOp, RCCXOp>);
 }
 
 Matrix8x8 RCCXOp::getUnitaryMatrix() {

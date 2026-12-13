@@ -13,15 +13,16 @@
 #include "mqt_ddsim_qdmi/constants.h"
 #include "mqt_ddsim_qdmi/device.h"
 
-#include <gtest/gtest.h>
+#include "gtest/gtest.h"
+
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 #include <cassert>
 #include <complex>
-#include <cstring>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,11 +30,16 @@
 
 namespace qdmi_test {
 
-SessionGuard::SessionGuard() {
+SessionGuard::SessionGuard(const size_t numQubits) {
   auto rc = MQT_DDSIM_QDMI_device_initialize();
   EXPECT_EQ(rc, QDMI_SUCCESS);
   rc = MQT_DDSIM_QDMI_device_session_alloc(&session);
   EXPECT_EQ(rc, QDMI_SUCCESS);
+  const auto width = std::to_string(numQubits);
+  EXPECT_EQ(MQT_DDSIM_QDMI_device_session_set_parameter(
+                session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1,
+                width.size() + 1, width.c_str()),
+            QDMI_SUCCESS);
   rc = MQT_DDSIM_QDMI_device_session_init(session);
   EXPECT_EQ(rc, QDMI_SUCCESS);
 }
@@ -99,17 +105,15 @@ int setProgram(MQT_DDSIM_QDMI_Device_Job job, const QDMI_Program_Format fmt,
   // The `+1` is safe here because every existing call to `setProgram` with a
   // text format passes a `program` with a string literal or `std::string`, both
   // of which guarantee `'\0'` at `data()[size()]`.
-  const bool isTextProgramFormat = fmt.encoding == QDMI_PROGRAM_ENCODING_TEXT;
+  const bool isTextProgramFormat = fmt == QDMI_PROGRAM_FORMAT_QASM2 ||
+                                   fmt == QDMI_PROGRAM_FORMAT_QASM3 ||
+                                   fmt == QDMI_PROGRAM_FORMAT_QIRBASESTRING ||
+                                   fmt == QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING;
   const auto bytesToSend =
       isTextProgramFormat ? program.size() + 1 : program.size();
   const void* const programData = program.data();
-  const auto result = MQT_DDSIM_QDMI_device_job_set_parameter(
-      job, QDMI_DEVICE_JOB_PARAMETER_PROGRAMFORMAT, sizeof(fmt), &fmt);
-  if (result != QDMI_SUCCESS) {
-    return result;
-  }
-  return MQT_DDSIM_QDMI_device_job_set_parameter(
-      job, QDMI_DEVICE_JOB_PARAMETER_PROGRAM, bytesToSend, programData);
+  return MQT_DDSIM_QDMI_device_job_set_programs(job, fmt, 1U, &bytesToSend,
+                                                &programData);
 }
 
 int setShots(MQT_DDSIM_QDMI_Device_Job job, const size_t shots) {
@@ -120,12 +124,12 @@ int setShots(MQT_DDSIM_QDMI_Device_Job job, const size_t shots) {
       job, QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM, sizeof(size_t), &shots);
 }
 
-int setSeed(MQT_DDSIM_QDMI_Device_Job job, const int seed) {
+int setSeed(MQT_DDSIM_QDMI_Device_Job job, const uint32_t seed) {
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   return MQT_DDSIM_QDMI_device_job_set_parameter(
-      job, QDMI_DEVICE_JOB_PARAMETER_CUSTOM1, sizeof(int), &seed);
+      job, QDMI_DEVICE_JOB_PARAMETER_SEED, sizeof(seed), &seed);
 }
 
 int submitAndWait(MQT_DDSIM_QDMI_Device_Job job, size_t timeoutSeconds) {
@@ -142,123 +146,80 @@ int submitAndWait(MQT_DDSIM_QDMI_Device_Job job, size_t timeoutSeconds) {
 size_t querySize(MQT_DDSIM_QDMI_Device_Job job, QDMI_Job_Result result) {
   size_t sz = 0;
   const auto rc =
-      MQT_DDSIM_QDMI_device_job_get_results(job, result, 0, nullptr, &sz);
+      MQT_DDSIM_QDMI_device_job_get_results(job, 0U, result, 0, nullptr, &sz);
   EXPECT_EQ(rc, QDMI_SUCCESS);
   return sz;
 }
 
 std::string getQIRProgram(const std::string_view file) {
   const auto path = std::filesystem::path(QIR_FILES_DIR) / file;
-  std::ifstream stream(path);
-  EXPECT_TRUE(stream.is_open()) << "Failed to open " << path;
-  return {std::istreambuf_iterator<char>{stream}, {}};
+  auto buffer = llvm::MemoryBuffer::getFile(path.string());
+  if (!buffer) {
+    ADD_FAILURE() << "Failed to open " << path << ": "
+                  << buffer.getError().message();
+    return {};
+  }
+  return (*buffer)->getBuffer().str();
 }
 
 std::vector<std::string> splitCSV(const std::string& csv) {
   std::vector<std::string> out;
-  std::stringstream ss(csv);
-  std::string tok;
-  while (std::getline(ss, tok, ',')) {
+  for (const auto tok : llvm::split(csv, ',')) {
     if (!tok.empty()) {
-      out.emplace_back(tok);
+      out.emplace_back(tok.str());
     }
   }
   return out;
 }
 
+namespace {
+template <typename T>
+std::vector<T> getResult(MQT_DDSIM_QDMI_Device_Job job,
+                         const QDMI_Job_Result result) {
+  std::vector<T> values(querySize(job, result) / sizeof(T));
+  if (!values.empty()) {
+    EXPECT_EQ(MQT_DDSIM_QDMI_device_job_get_results(job, 0U, result,
+                                                    values.size() * sizeof(T),
+                                                    values.data(), nullptr),
+              QDMI_SUCCESS);
+  }
+  return values;
+}
+
+std::vector<std::string> getKeys(MQT_DDSIM_QDMI_Device_Job job,
+                                 const QDMI_Job_Result result) {
+  const auto keys = getResult<char>(job, result);
+  return splitCSV(keys.empty() ? std::string{}
+                               : std::string(keys.data(), keys.size() - 1));
+}
+} // namespace
+
 std::pair<std::vector<std::string>, std::vector<size_t>>
 getHistogram(MQT_DDSIM_QDMI_Device_Job job) {
-  const size_t ks = querySize(job, QDMI_JOB_RESULT_HIST_KEYS);
-  std::string keys(ks > 0 ? ks - 1 : 0, '\0');
-  if (ks > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_HIST_KEYS, ks, keys.data(), nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  auto keyVec = splitCSV(keys);
-  const size_t vs = querySize(job, QDMI_JOB_RESULT_HIST_VALUES);
-  std::vector<size_t> vals(vs / sizeof(size_t));
-  if (vs > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_HIST_VALUES, vs, vals.data(), nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  return {std::move(keyVec), std::move(vals)};
+  return {getKeys(job, QDMI_JOB_RESULT_HIST_KEYS),
+          getResult<size_t>(job, QDMI_JOB_RESULT_HIST_VALUES)};
 }
 
 std::vector<std::complex<double>> getDenseState(MQT_DDSIM_QDMI_Device_Job job) {
-  const size_t sz = querySize(job, QDMI_JOB_RESULT_STATEVECTOR_DENSE);
-  std::vector<double> buf(sz / sizeof(double));
-  if (sz > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_STATEVECTOR_DENSE, sz, buf.data(), nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  std::vector<std::complex<double>> out;
-  out.reserve(buf.size() / 2);
-  for (size_t i = 0; i + 1 < buf.size(); i += 2) {
-    out.emplace_back(buf[i], buf[i + 1]);
-  }
-  return out;
+  return getResult<std::complex<double>>(job,
+                                         QDMI_JOB_RESULT_STATEVECTOR_DENSE);
 }
 
 std::pair<std::vector<std::string>, std::vector<std::complex<double>>>
 getSparseState(MQT_DDSIM_QDMI_Device_Job job) {
-  const size_t ks = querySize(job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_KEYS);
-  std::string keys(ks > 0 ? ks - 1 : 0, '\0');
-  if (ks > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_KEYS, ks, keys.data(), nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  auto keyVec = splitCSV(keys);
-  const size_t vs = querySize(job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_VALUES);
-  std::vector<double> vals(vs / sizeof(double));
-  if (vs > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_VALUES, vs, vals.data(),
-        nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  std::vector<std::complex<double>> out;
-  out.reserve(vals.size() / 2);
-  for (size_t i = 0; i + 1 < vals.size(); i += 2) {
-    out.emplace_back(vals[i], vals[i + 1]);
-  }
-  return {std::move(keyVec), std::move(out)};
+  return {getKeys(job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_KEYS),
+          getResult<std::complex<double>>(
+              job, QDMI_JOB_RESULT_STATEVECTOR_SPARSE_VALUES)};
 }
 
 std::vector<double> getDenseProbabilities(MQT_DDSIM_QDMI_Device_Job job) {
-  const size_t sz = querySize(job, QDMI_JOB_RESULT_PROBABILITIES_DENSE);
-  std::vector<double> out(sz / sizeof(double));
-  if (sz > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_PROBABILITIES_DENSE, sz, out.data(), nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  return out;
+  return getResult<double>(job, QDMI_JOB_RESULT_PROBABILITIES_DENSE);
 }
 
 std::pair<std::vector<std::string>, std::vector<double>>
 getSparseProbabilities(MQT_DDSIM_QDMI_Device_Job job) {
-  const size_t ks = querySize(job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_KEYS);
-  std::string keys(ks > 0 ? ks - 1 : 0, '\0');
-  if (ks > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_KEYS, ks, keys.data(),
-        nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  auto keyVec = splitCSV(keys);
-  const size_t vs = querySize(job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_VALUES);
-  std::vector<double> vals(vs / sizeof(double));
-  if (vs > 0) {
-    const auto rc = MQT_DDSIM_QDMI_device_job_get_results(
-        job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_VALUES, vs, vals.data(),
-        nullptr);
-    EXPECT_EQ(rc, QDMI_SUCCESS);
-  }
-  return {std::move(keyVec), std::move(vals)};
+  return {getKeys(job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_KEYS),
+          getResult<double>(job, QDMI_JOB_RESULT_PROBABILITIES_SPARSE_VALUES)};
 }
 
 } // namespace qdmi_test

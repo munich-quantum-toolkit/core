@@ -10,63 +10,54 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
-#include "dd/Export.hpp"
 #include "dd/Node.hpp"
-#include "dd/Package.hpp"
 
-#include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
-#include <nanobind/stl/complex.h> // NOLINT(misc-include-cleaner)
-#include <nanobind/stl/string.h>  // NOLINT(misc-include-cleaner)
-#include <nanobind/stl/vector.h>  // NOLINT(misc-include-cleaner)
+#include "Dense.hpp"
+#include "Result.hpp"
+#include "register_dd_export.hpp"
 
-#include <cmath>
+#include "nanobind/nanobind.h"
+#include "nanobind/stl/complex.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h"  // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/vector.h"  // NOLINT(misc-include-cleaner)
+
 #include <complex>
 #include <cstddef>
-#include <ios>
+#include <limits>
 #include <memory>
-#include <sstream>
-#include <string>
 
 namespace mqt {
 
 namespace nb = nanobind;
 using namespace nb::literals;
 
-using Matrix = nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::ndim<2>>;
+using bindings::bindResult;
+using bindings::unwrap;
 
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-Matrix getMatrix(const dd::mEdge& m, const size_t numQubits,
-                 const dd::fp threshold) {
-  if (numQubits > 20U) {
-    throw nb::value_error("num_qubits exceeds practical limit of 20");
+DenseMatrix toDenseMatrix(const dd::MatrixDD& matrix, size_t numQubits,
+                          dd::fp threshold) {
+  if (numQubits >= std::numeric_limits<size_t>::digits) {
+    throw nb::value_error("dense unitary dimensions exceed addressable memory");
   }
 
-  if (numQubits == 0U) {
-    auto dataPtr = std::make_unique<std::complex<dd::fp>>(m.w);
-    auto* const data = dataPtr.get();
-    const nb::capsule owner(data, [](void* ptr) noexcept {
-      delete static_cast<std::complex<dd::fp>*>(ptr);
-    });
-    [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-    return Matrix(data, {1, 1}, owner);
+  const size_t dim = size_t{1} << numQubits;
+  if (dim >
+      std::numeric_limits<size_t>::max() / sizeof(std::complex<dd::fp>) / dim) {
+    throw nb::value_error("dense unitary dimensions exceed addressable memory");
   }
-
-  const auto dim = 1ULL << numQubits;
   auto dataPtr = std::make_unique<dd::CVec>(dim * dim);
-  m.traverseMatrix(
-      std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
-      [&dataPtr, dim](const std::size_t i, const std::size_t j,
-                      const std::complex<dd::fp>& c) {
-        (*dataPtr)[(i * dim) + j] = c;
-      },
-      numQubits, threshold);
   auto* const data = dataPtr->data();
+  unwrap(dd::traverseMatrix(
+      matrix, std::complex<dd::fp>{1., 0.}, 0ULL, 0ULL,
+      [&dataPtr, dim](size_t i, size_t j, const std::complex<dd::fp>& value) {
+        (*dataPtr)[(i * dim) + j] = value;
+      },
+      numQubits, threshold));
   const nb::capsule owner(dataPtr.get(), [](void* ptr) noexcept {
     delete static_cast<dd::CVec*>(ptr);
   });
   [[maybe_unused]] const auto* const releasedDataPtr = dataPtr.release();
-  return Matrix(data, {dim, dim}, owner);
+  return DenseMatrix(data, {dim, dim}, owner);
 }
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
@@ -79,7 +70,9 @@ void registerMatrixDDs(const nb::module_& m) {
   mat.def("is_zero_terminal", &dd::mEdge::isZeroTerminal,
           "Check if the DD is a zero terminal node.");
 
-  mat.def("is_identity", &dd::mEdge::isIdentity, "up_to_global_phase"_a = true,
+  mat.def("is_identity",
+          nb::overload_cast<const dd::mEdge&, bool>(&dd::isIdentity),
+          "up_to_global_phase"_a = true,
           R"pb(Check if the DD represents the identity matrix.
 
 Args:
@@ -91,28 +84,40 @@ Returns:
   mat.def("size", nb::overload_cast<>(&dd::mEdge::size, nb::const_),
           "Get the size of the DD by traversing it once.");
 
-  mat.def("get_entry",
-          nb::overload_cast<size_t, size_t, size_t>(&dd::mEdge::getValueByIndex,
-                                                    nb::const_),
-          "num_qubits"_a, "row"_a, "col"_a,
-          "Get the entry of the matrix by row and column index.");
+  mat.def(
+      "get_entry",
+      bindResult(nb::overload_cast<const dd::mEdge&, size_t, size_t, size_t>(
+          &dd::getValueByIndex)),
+      "num_qubits"_a, "row"_a, "col"_a,
+      "Get the entry of the matrix by row and column index.");
 
-  mat.def("get_entry_by_path", &dd::mEdge::getValueByPath, "num_qubits"_a,
-          "decisions"_a, R"pb(Get the entry of the matrix by decisions.
+  mat.def("get_entry_by_path", bindResult(&dd::mEdge::getValueByPath),
+          "num_qubits"_a, "decisions"_a,
+          R"pb(Get the entry of the matrix by decisions.
 
 Args:
-    num_qubits: The number of qubits.
+    num_qubits: The number of qubits; must cover the matrix DD.
     decisions: The decisions as a string of `0`, `1`, `2`, or `3`, where `decisions[i]` corresponds to the successor to follow at level `i` of the DD.
         Must be at least `num_qubits` long.
 
 Returns:
     The entry of the matrix.)pb");
 
-  mat.def("get_matrix", &getMatrix, "num_qubits"_a, "threshold"_a = 0.,
-          R"pb(Get the matrix represented by the DD.
+  mat.def(
+      "get_matrix",
+      [](const dd::mEdge& m, size_t numQubits, dd::fp threshold) {
+        unwrap(m.checkWidth(numQubits));
+        if (numQubits > 20U) {
+          throw nb::value_error(
+              "num_qubits exceeds the 20-qubit dense matrix limit");
+        }
+        return toDenseMatrix(m, numQubits, numQubits == 0 ? 0. : threshold);
+      },
+      "num_qubits"_a, "threshold"_a = 0.,
+      R"pb(Get the matrix represented by the DD.
 
 Args:
-    num_qubits: The number of qubits.
+    num_qubits: The number of qubits; must cover the matrix DD and be at most 20.
     threshold: The threshold for not including entries in the matrix. Defaults to 0.0.
 
 Returns:
@@ -121,96 +126,6 @@ Returns:
 Raises:
     MemoryError: If the memory allocation fails.)pb");
 
-  mat.def(
-      "to_bytes",
-      [](const dd::mEdge& e, const bool binary = true) {
-        std::ostringstream os(std::ios::out | std::ios::binary);
-        serialize(e, os, binary);
-        const auto data = os.view();
-        return nb::bytes(data.data(), data.size());
-      },
-      "binary"_a = true, R"pb(Serialize the DD to bytes.
-
-Args:
-    binary: Whether to use the binary serialization format. Defaults to True.
-        If False, the textual serialization format is used.
-
-Returns:
-    The serialized DD.
-
-Notes:
-    The binary format is not portable across different architectures or platforms.)pb");
-
-  mat.def_static(
-      "from_bytes",
-      [](dd::Package& p, const nb::bytes& data, const bool binary = true) {
-        std::istringstream is(std::string(data.c_str(), data.size()),
-                              std::ios::in | std::ios::binary);
-        return p.deserialize<dd::mNode>(is, binary);
-      },
-      "dd_package"_a, "data"_a, "binary"_a = true,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Deserialize a DD from bytes.
-
-Args:
-    dd_package: The DD package that owns the deserialized DD.
-    data: The serialized DD.
-    binary: Whether the data uses the binary serialization format. Defaults to True.
-        If False, the textual serialization format is expected.
-
-Returns:
-    The deserialized DD.
-
-Notes:
-    The binary format is not portable across different architectures or platforms.)pb");
-
-  mat.def(
-      "to_dot",
-      [](const dd::mEdge& e, const bool colored = true,
-         const bool edgeLabels = false, const bool classic = false,
-         const bool memory = false, const bool formatAsPolar = true) {
-        std::ostringstream os;
-        toDot(e, os, colored, edgeLabels, classic, memory, formatAsPolar);
-        return os.str();
-      },
-      "colored"_a = true, "edge_labels"_a = false, "classic"_a = false,
-      "memory"_a = false, "format_as_polar"_a = true,
-      R"pb(Convert the DD to a DOT graph that can be plotted via Graphviz.
-
-Args:
-    colored: Whether to use colored edge weights
-    edge_labels: Whether to include edge weights as labels.
-    classic: Whether to use the classic DD visualization style.
-    memory: Whether to include memory information. For debugging purposes only.
-    format_as_polar: Whether to format the edge weights in polar coordinates.
-
-Returns:
-    The DOT graph.)pb");
-
-  mat.def(
-      "to_svg",
-      [](const dd::mEdge& e, const std::string& filename,
-         const bool colored = true, const bool edgeLabels = false,
-         const bool classic = false, const bool memory = false,
-         const bool formatAsPolar = true) {
-        // replace the filename extension with .dot
-        const auto dotFilename =
-            filename.substr(0, filename.find_last_of('.')) + ".dot";
-        export2Dot(e, dotFilename, colored, edgeLabels, classic, memory, true,
-                   formatAsPolar);
-      },
-      "filename"_a, "colored"_a = true, "edge_labels"_a = false,
-      "classic"_a = false, "memory"_a = false, "format_as_polar"_a = true,
-      R"pb(Convert the DD to an SVG file that can be viewed in a browser.
-
-Requires the `dot` command from Graphviz to be installed and available in the PATH.
-
-Args:
-    filename: The filename of the SVG file. Any file extension will be replaced by `.dot` and then `.svg`.
-    colored: Whether to use colored edge weights.
-    edge_labels: Whether to include edge weights as labels.
-    classic: Whether to use the classic DD visualization style.
-    memory: Whether to include memory information. For debugging purposes only.
-    format_as_polar: Whether to format the edge weights in polar coordinates.)pb");
+  registerDDExport(mat);
 }
 } // namespace mqt

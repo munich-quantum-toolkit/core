@@ -8,35 +8,42 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
-#include "mlir/Dialect/MQT/Transforms/Passes.h"
-#include "mlir/Dialect/MQT/Utils/Angles.h"
-#include "mlir/Dialect/MQT/Utils/ConstantFolding.h"
-#include "mlir/Dialect/MQT/Utils/GatePowering.h"
-#include "mlir/Dialect/MQT/Utils/Modifiers.h"
-#include "mlir/Dialect/MQT/Utils/Parameters.h"
-#include "mlir/Dialect/QC/IR/QCOps.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/IR/Block.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/Location.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/Operation.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Region.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Interfaces/SideEffectInterfaces.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/RegionUtils.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <numbers>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -44,105 +51,73 @@
 namespace mlir::mqt {
 
 #define GEN_PASS_DEF_NORMALIZEGLOBALPHASES
-#include "mlir/Dialect/MQT/Transforms/Passes.h.inc"
+#include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
 
 namespace {
 
 struct Add final {};
 struct Negate final {};
-struct Scale final {
-  double factor;
-};
 
-using PhaseInstruction = std::variant<double, Value, Add, Negate, Scale>;
+using PhaseInstruction = std::variant<Value, Add, Negate>;
 
-/// A postfix phase expression. Keeping modifier transformations symbolic avoids
-/// repeatedly walking and moving an ever-growing SSA arithmetic chain through
-/// nested modifiers. The expression is materialized exactly once at the scope
-/// where the phase stops bubbling.
+/// A constant offset and a postfix expression for the symbolic terms.
+///
+/// Keeping modifier transformations symbolic avoids repeatedly walking and
+/// moving an ever-growing SSA arithmetic chain through nested modifiers. The
+/// expression is materialized exactly once at the scope where the phase stops
+/// bubbling.
 class PhaseExpression final {
 public:
-  explicit PhaseExpression(Value angle) {
-    if (const auto constant = valueToConstantDouble(angle)) {
-      instructions.emplace_back(normalizeAngle(*constant));
-    } else {
-      instructions.emplace_back(angle);
-      leaves.push_back(angle);
+  PhaseExpression(Value angle, std::optional<double> constant)
+      : constant_{constant.value_or(0.0)} {
+    if (!constant) {
+      instructions_.emplace_back(angle);
     }
   }
 
-  [[nodiscard]] bool isZero() const {
-    const auto constant = getConstant();
-    return constant && *constant == 0.0;
+  [[nodiscard]] bool needsNormalization() const {
+    return instructions_.empty() &&
+           (constant_.angle == 0.0 || constant_.angle <= -std::numbers::pi ||
+            constant_.angle > std::numbers::pi);
   }
 
-  void add(PhaseExpression&& other) {
-    if (isZero()) {
-      *this = std::move(other);
+  void add(PhaseExpression& other) {
+    constant_.add(other.constant_);
+    if (other.instructions_.empty()) {
       return;
     }
-    if (other.isZero()) {
+    if (instructions_.empty()) {
+      instructions_ = std::move(other.instructions_);
       return;
     }
-    const auto lhs = getConstant();
-    const auto rhs = other.getConstant();
-    if (lhs && rhs) {
-      instructions.clear();
-      instructions.emplace_back(normalizeAngle(*lhs + *rhs));
-      leaves.clear();
-      return;
-    }
-    instructions.append(std::make_move_iterator(other.instructions.begin()),
-                        std::make_move_iterator(other.instructions.end()));
-    leaves.append(std::make_move_iterator(other.leaves.begin()),
-                  std::make_move_iterator(other.leaves.end()));
-    instructions.emplace_back(Add{});
+    instructions_.append(other.instructions_.begin(),
+                         other.instructions_.end());
+    instructions_.emplace_back(Add{});
   }
 
   void negate() {
-    if (const auto constant = getConstant()) {
-      instructions.front() = normalizeAngle(-*constant);
-      return;
-    }
-    instructions.emplace_back(Negate{});
-  }
-
-  void scale(const double factor) {
-    if (factor == 0.0) {
-      instructions.clear();
-      instructions.emplace_back(0.0);
-      leaves.clear();
-      return;
-    }
-    if (factor == 1.0) {
-      return;
-    }
-    if (const auto constant = getConstant()) {
-      instructions.front() = normalizeAngle(*constant * factor);
-      return;
-    }
-    instructions.emplace_back(Scale{factor});
-  }
-
-  void forEachValue(const llvm::function_ref<void(Value)> callback) const {
-    for (auto value : leaves) {
-      callback(value);
+    constant_ = {-constant_.angle, -constant_.error};
+    if (!instructions_.empty()) {
+      instructions_.emplace_back(Negate{});
     }
   }
 
+  // A null value means the entire phase cancels.
   [[nodiscard]] Value materialize(RewriterBase& rewriter,
                                   const Location loc) const {
-    SmallVector<Value, 4> stack;
-    for (const auto& instruction : instructions) {
-      if (const auto* constant = std::get_if<double>(&instruction)) {
-        stack.push_back(constantFromScalar(rewriter, loc, *constant));
-        continue;
-      }
+    const double offset = constant_.reduced();
+    if (instructions_.empty()) {
+      return offset == 0. ? Value{} : constantFromScalar(rewriter, loc, offset);
+    }
+    SmallVector<Value> stack;
+    bool hasSum = false;
+    for (const auto& instruction : instructions_) {
       if (const auto* value = std::get_if<Value>(&instruction)) {
         stack.push_back(*value);
         continue;
       }
       if (std::holds_alternative<Add>(instruction)) {
+        hasSum = true;
         assert(stack.size() >= 2);
         auto rhs = stack.pop_back_val();
         auto lhs = stack.pop_back_val();
@@ -151,37 +126,27 @@ public:
       }
       assert(!stack.empty());
       auto operand = stack.pop_back_val();
-      if (std::holds_alternative<Negate>(instruction)) {
-        stack.push_back(rewriter.createOrFold<arith::NegFOp>(loc, operand));
-        continue;
-      }
-      const auto factor = std::get<Scale>(instruction).factor;
-      auto factorValue = constantFromScalar(rewriter, loc, factor);
-      stack.push_back(
-          rewriter.createOrFold<arith::MulFOp>(loc, factorValue, operand));
+      stack.push_back(rewriter.createOrFold<arith::NegFOp>(loc, operand));
     }
     assert(stack.size() == 1);
     Value result = stack.front();
-    // Fold pure constant arith trees back to a single normalized angle so
-    // merged exit phases stay within the GPhase verifier contract.
-    if (const auto constant = valueToConstantDouble(result)) {
-      return constantFromScalar(rewriter, loc, normalizeAngle(*constant));
+    if (hasSum || offset != 0.) {
+      // Reduce the symbolic subtotal before adding a possibly tiny offset.
+      rewriter.getContext()->getOrLoadDialect<math::MathDialect>();
+      const FloatExpression angle(rewriter, loc, result);
+      const auto two = FloatExpression::constant(rewriter, loc, 2.0);
+      result = (two * (angle / two).tan().atan()).getValue();
+    }
+    if (offset != 0.) {
+      result = rewriter.createOrFold<arith::AddFOp>(
+          loc, result, constantFromScalar(rewriter, loc, offset));
     }
     return result;
   }
 
 private:
-  [[nodiscard]] std::optional<double> getConstant() const {
-    if (instructions.size() == 1) {
-      if (const auto* constant = std::get_if<double>(&instructions.front())) {
-        return *constant;
-      }
-    }
-    return std::nullopt;
-  }
-
-  SmallVector<PhaseInstruction, 4> instructions;
-  SmallVector<Value, 2> leaves;
+  ConstantPhase constant_;
+  SmallVector<PhaseInstruction> instructions_;
 };
 
 enum class PhaseDialect : std::uint8_t { QC, QCO };
@@ -191,207 +156,111 @@ struct PhaseContribution final {
   Location loc;
   PhaseExpression expression;
 
-  void add(PhaseContribution other) {
+  void add(PhaseContribution& other) {
     assert(dialect == other.dialect &&
            "QC and QCO operations cannot occur in the same program");
-    expression.add(std::move(other.expression));
+    expression.add(other.expression);
   }
 };
 
-} // namespace
-
-/// Collect a pure, body-local dependency slice in topological order.
-static bool collectHoistableSlice(Value value, Block& body,
-                                  SmallPtrSetImpl<Operation*>& visiting,
-                                  SmallPtrSetImpl<Operation*>& collected,
-                                  SmallVectorImpl<Operation*>& ordered) {
-  if (auto blockArg = dyn_cast<BlockArgument>(value)) {
-    return blockArg.getOwner() != &body;
-  }
-
-  auto* definingOp = value.getDefiningOp();
-  if (definingOp == nullptr || definingOp->getBlock() != &body) {
-    return true;
-  }
-  if (collected.contains(definingOp)) {
-    return true;
-  }
-  if (!visiting.insert(definingOp).second || definingOp->getNumRegions() != 0 ||
-      !isPure(definingOp) || !isSpeculatable(definingOp)) {
-    return false;
-  }
-  for (auto operand : definingOp->getOperands()) {
-    if (!collectHoistableSlice(operand, body, visiting, collected, ordered)) {
-      return false;
-    }
-  }
-  visiting.erase(definingOp);
-  collected.insert(definingOp);
-  ordered.push_back(definingOp);
-  return true;
-}
-
-/// Make all dynamic leaves of @p expression available before @p modifier.
-static bool hoistExpressionBefore(const PhaseExpression& expression,
-                                  Block& body, Operation* modifier,
-                                  RewriterBase& rewriter) {
-  SmallPtrSet<Operation*, 8> visiting;
-  SmallPtrSet<Operation*, 8> collected;
-  SmallVector<Operation*, 8> ordered;
-  bool hoistable = true;
-  expression.forEachValue([&](Value value) {
-    if (hoistable &&
-        !collectHoistableSlice(value, body, visiting, collected, ordered)) {
-      hoistable = false;
-    }
-  });
-  if (hoistable) {
-    for (auto* op : ordered) {
-      rewriter.moveOpBefore(op, modifier);
-    }
-  }
-  return hoistable;
-}
-
-namespace {
-
 class GlobalPhaseNormalizer final {
 public:
-  explicit GlobalPhaseNormalizer(MLIRContext* context) : rewriter(context) {}
+  GlobalPhaseNormalizer(RewriterBase& rewriter, Operation* entryToDrop)
+      : rewriter(rewriter), entryToDrop_(entryToDrop) {}
 
-  void normalize(Region& region) { normalizeRegion(region); }
+  LogicalResult run(ModuleOp moduleOp) {
+    normalizeRegion(moduleOp.getRegion());
+    return success();
+  }
 
 private:
+  [[nodiscard]] std::optional<double> getConstantAngle(Value angle) {
+    if (const auto constant = valueToDouble(angle)) {
+      return constant;
+    }
+    return attributeToDouble(valueToConstantAttr(angle, constants_));
+  }
+
   [[nodiscard]] std::optional<PhaseContribution>
-  normalizeOperation(Operation* op) {
+  normalizeOperation(Operation* op, Operation* hoistBefore) {
+    if (hoistBefore == nullptr) {
+      hoistBefore = op;
+    }
     if (auto inv = dyn_cast<qc::InvOp>(op)) {
-      return factorInverse(inv);
+      return factorInverse(inv, hoistBefore);
     }
     if (auto inv = dyn_cast<qco::InvOp>(op)) {
-      return factorInverse(inv);
+      return factorInverse(inv, hoistBefore);
     }
-    if (auto pow = dyn_cast<qc::PowOp>(op)) {
-      return factorPower(pow);
-    }
-    if (auto pow = dyn_cast<qco::PowOp>(op)) {
-      return factorPower(pow);
+    // Phase rounding inside a power can be amplified by an arbitrary exponent.
+    if (isa<qc::PowOp, qco::PowOp>(op)) {
+      return std::nullopt;
     }
     if (auto ctrl = dyn_cast<qc::CtrlOp>(op)) {
-      return factorControl(ctrl);
+      return factorControl(ctrl, hoistBefore);
     }
     if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
-      return factorControl(ctrl);
+      return factorControl(ctrl, hoistBefore);
     }
-    for (auto& nested : op->getRegions()) {
-      normalizeRegion(nested);
+    if (op->hasTrait<OpTrait::IsIsolatedFromAbove>()) {
+      GlobalPhaseNormalizer isolated(rewriter,
+                                     op == entryToDrop_ ? op : nullptr);
+      for (auto& nested : op->getRegions()) {
+        isolated.normalizeRegion(nested);
+        if (isolated.discarded_) {
+          // A discarded angle can leave an otherwise unexportable calculation.
+          eliminateTriviallyDeadOps(rewriter, nested);
+        }
+      }
+    } else {
+      for (auto& nested : op->getRegions()) {
+        normalizeRegion(nested);
+      }
     }
     return std::nullopt;
   }
 
   template <typename InvOp>
-  [[nodiscard]] std::optional<PhaseContribution> factorInverse(InvOp op) {
-    auto phase = normalizeBlock(*op.getBody(), op);
+  [[nodiscard]] std::optional<PhaseContribution>
+  factorInverse(InvOp op, Operation* hoistBefore) {
+    auto phase = normalizeBlock(*op.getBody(), hoistBefore);
     if (phase) {
       phase->expression.negate();
+      if (llvm::hasSingleElement(*op.getBody())) {
+        inlineModifierBody(op, *op.getBody(), op->getOperands(), rewriter);
+      }
     }
     return phase;
   }
 
-  template <typename PowOp>
-  [[nodiscard]] std::optional<PhaseContribution> factorPower(PowOp op) {
-    const auto exponent = op.getExponentValue();
-    if (!exponent || !isIntegerExponent(*exponent)) {
-      normalizeRegion(op->getRegion(0));
-      return std::nullopt;
+  template <typename CtrlOp>
+  [[nodiscard]] std::optional<PhaseContribution>
+  factorControl(CtrlOp op, Operation* hoistBefore) {
+    auto phase = normalizeBlock(*op.getBody(), hoistBefore);
+    if (phase && op.getNumControls() != 0) {
+      rewriter.setInsertionPoint(hoistBefore);
+      if (auto angle = phase->expression.materialize(rewriter, phase->loc)) {
+        rewriter.setInsertionPointAfter(op);
+        if constexpr (std::same_as<CtrlOp, qc::CtrlOp>) {
+          createControlledPhase<CtrlOp, qc::POp>(rewriter, phase->loc,
+                                                 op.getControls(), angle);
+        } else {
+          auto controls = op.getOutputControls();
+          auto* relative = createControlledPhase<CtrlOp, qco::POp>(
+              rewriter, phase->loc, controls, angle);
+          for (auto [oldControl, newControl] :
+               llvm::zip_equal(controls, relative->getResults())) {
+            rewriter.replaceAllUsesExcept(oldControl, newControl, relative);
+          }
+        }
+      }
+      phase.reset();
     }
-    auto phase = normalizeBlock(*op.getBody(), op);
-    if (phase) {
-      phase->expression.scale(*exponent);
+    if (llvm::hasSingleElement(*op.getBody())) {
+      // QCO yields must continue the targets positionally. QC has no results.
+      rewriter.replaceOp(op, op->getOperands().take_back(op->getNumResults()));
     }
     return phase;
-  }
-
-  void eraseDeadBodyOps(Block& body) {
-    for (auto* op = body.getTerminator()->getPrevNode(); op != nullptr;) {
-      auto* previous = op->getPrevNode();
-      if (!isa<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(op) &&
-          isOpTriviallyDead(op)) {
-        rewriter.eraseOp(op);
-      }
-      op = previous;
-    }
-  }
-
-  [[nodiscard]] std::optional<PhaseContribution> factorControl(qc::CtrlOp op) {
-    auto phase = normalizeBlock(*op.getBody(), op);
-    const bool releasePhase = phase.has_value() && op.getNumControls() == 0;
-    if (phase && !releasePhase && !phase->expression.isZero()) {
-      rewriter.setInsertionPoint(op);
-      auto angle = phase->expression.materialize(rewriter, phase->loc);
-      rewriter.setInsertionPointAfter(op);
-      if (op.getNumControls() == 1) {
-        qc::POp::create(rewriter, phase->loc, op.getControl(0), angle);
-      } else {
-        auto controls = op.getControls();
-        qc::CtrlOp::create(rewriter, phase->loc, controls.drop_back(),
-                           controls.back(), [&](Value target) {
-                             qc::POp::create(rewriter, phase->loc, target,
-                                             angle);
-                           });
-      }
-    }
-    if (phase) {
-      eraseDeadBodyOps(*op.getBody());
-    }
-    if (llvm::hasSingleElement(*op.getBody())) {
-      rewriter.eraseOp(op);
-    }
-    return releasePhase ? phase : std::nullopt;
-  }
-
-  [[nodiscard]] std::optional<PhaseContribution> factorControl(qco::CtrlOp op) {
-    auto phase = normalizeBlock(*op.getBody(), op);
-    const bool releasePhase = phase.has_value() && op.getNumControls() == 0;
-    if (phase && !releasePhase && !phase->expression.isZero()) {
-      rewriter.setInsertionPoint(op);
-      auto angle = phase->expression.materialize(rewriter, phase->loc);
-      rewriter.setInsertionPointAfter(op);
-      SmallVector<Value> oldControls(op.getOutputControls());
-      SmallVector<Value> newControls;
-      Operation* relativePhase = nullptr;
-      if (op.getNumControls() == 1) {
-        auto p =
-            qco::POp::create(rewriter, phase->loc, oldControls.front(), angle);
-        newControls.push_back(p.getOutputTarget(0));
-        relativePhase = p;
-      } else {
-        auto relative = qco::CtrlOp::create(
-            rewriter, phase->loc, ValueRange(oldControls).drop_back(),
-            oldControls.back(), [&](Value target) {
-              return qco::POp::create(rewriter, phase->loc, target, angle)
-                  .getOutputTarget(0);
-            });
-        llvm::append_range(newControls, relative.getOutputQubits());
-        relativePhase = relative;
-      }
-
-      for (auto [oldControl, newControl] :
-           llvm::zip_equal(oldControls, newControls)) {
-        rewriter.replaceAllUsesExcept(oldControl, newControl, relativePhase);
-      }
-    }
-    if (phase) {
-      eraseDeadBodyOps(*op.getBody());
-    }
-    if (llvm::hasSingleElement(*op.getBody())) {
-      SmallVector<Value> replacements(op.getInputControls());
-      for (auto yielded : op.getBody()->getTerminator()->getOperands()) {
-        replacements.push_back(
-            getValueFromBlockArgument(yielded, op.getInputTargets()));
-      }
-      rewriter.replaceOp(op, replacements);
-    }
-    return releasePhase ? phase : std::nullopt;
   }
 
   void normalizeRegion(Region& region) {
@@ -402,77 +271,110 @@ private:
 
   [[nodiscard]] std::optional<PhaseContribution>
   normalizeBlock(Block& block, Operation* extractionBoundary) {
-    std::optional<PhaseContribution> aggregate;
-    SmallVector<Operation*, 4> directPhases;
-    bool hasNestedContribution = false;
+    SmallVector<PhaseContribution> contributions;
+    size_t phaseCount = 0;
+    const auto mergeLastPair = [&] {
+      contributions[contributions.size() - 2].add(contributions.back());
+      contributions.pop_back();
+    };
+    SmallVector<Operation*> directPhases;
+    auto insertionPoint = block.end();
+    const bool discard = extractionBoundary == nullptr &&
+                         entryToDrop_ != nullptr &&
+                         entryToDrop_->isAncestor(block.getParentOp());
 
     for (auto& op : llvm::make_early_inc_range(block.without_terminator())) {
+      auto* current = &op;
+      auto next = std::next(op.getIterator());
+      const bool atInsertionPoint = insertionPoint == op.getIterator();
+      if (extractionBoundary != nullptr &&
+          !isa<qc::UnitaryOpInterface, qco::UnitaryOpInterface>(op)) {
+        // Hoist once, in source order, across the full eager modifier nest.
+        rewriter.moveOpBefore(&op, extractionBoundary);
+        continue;
+      }
       std::optional<PhaseContribution> phase;
-      if (auto gphase = dyn_cast<qc::GPhaseOp>(&op)) {
-        phase.emplace(PhaseDialect::QC, gphase.getLoc(),
-                      PhaseExpression(gphase.getTheta()));
-        directPhases.push_back(gphase);
-      } else if (auto gphase = dyn_cast<qco::GPhaseOp>(&op)) {
-        phase.emplace(PhaseDialect::QCO, gphase.getLoc(),
-                      PhaseExpression(gphase.getTheta()));
-        directPhases.push_back(gphase);
-      } else {
-        phase = normalizeOperation(&op);
-        hasNestedContribution |= phase.has_value();
+      if (isa<qc::GPhaseOp, qco::GPhaseOp>(op)) {
+        if (discard) {
+          rewriter.eraseOp(&op);
+          discarded_ = true;
+          continue;
+        }
+        auto angle = op.getOperand(0);
+        const auto constant = getConstantAngle(angle);
+        // Leave invalid expressions for dead-code removal or diagnostics.
+        if (constant && !isValidGlobalPhaseAngle(*constant)) {
+          continue;
+        }
+        phase.emplace(isa<qc::GPhaseOp>(op) ? PhaseDialect::QC
+                                            : PhaseDialect::QCO,
+                      op.getLoc(), PhaseExpression(angle, constant));
+        directPhases.push_back(&op);
+      } else if (op.getNumRegions() != 0) {
+        phase = normalizeOperation(&op, extractionBoundary);
+      }
+      // A following modifier may disappear or emit a relative phase.
+      if (atInsertionPoint &&
+          (next == block.begin() || &*std::prev(next) != current)) {
+        insertionPoint = next;
       }
       if (!phase) {
         continue;
       }
-      if (aggregate) {
-        aggregate->add(std::move(*phase));
-      } else {
-        aggregate = std::move(phase);
+      if (discard) {
+        discarded_ = true;
+        continue;
+      }
+      insertionPoint = next;
+      contributions.push_back(std::move(*phase));
+      // Merge adjacent groups of equal size. Each set bit in the count
+      // represents one remaining subtotal.
+      for (size_t n = ++phaseCount; n % 2 == 0; n /= 2) {
+        mergeLastPair();
       }
     }
 
-    if (!aggregate) {
+    if (contributions.empty()) {
       return std::nullopt;
     }
-    if (extractionBoundary != nullptr &&
-        hoistExpressionBefore(aggregate->expression, block, extractionBoundary,
-                              rewriter)) {
+    while (contributions.size() > 1) {
+      mergeLastPair();
+    }
+    auto aggregate = std::move(contributions.front());
+    if (extractionBoundary != nullptr) {
       for (auto* phase : directPhases) {
         rewriter.eraseOp(phase);
       }
       return aggregate;
     }
 
-    // Preserve already-normalized exit phases, including dynamic angles.
-    if (extractionBoundary == nullptr && !hasNestedContribution &&
-        directPhases.size() == 1 &&
-        directPhases.front()->getNextNode() == block.getTerminator()) {
-      auto angle = dyn_cast<qc::GPhaseOp>(directPhases.front())
-                       ? cast<qc::GPhaseOp>(directPhases.front()).getTheta()
-                       : cast<qco::GPhaseOp>(directPhases.front()).getTheta();
-      const auto constant = valueToConstantDouble(angle);
-      if (!constant ||
-          (normalizeAngle(*constant) == *constant && *constant != 0.0)) {
-        return std::nullopt;
-      }
+    // Preserve a single normalized phase, including dynamic angles.
+    if (phaseCount == 1 && directPhases.size() == 1 &&
+        !aggregate.expression.needsNormalization()) {
+      return std::nullopt;
     }
 
     for (auto* phase : directPhases) {
       rewriter.eraseOp(phase);
     }
-    if (aggregate->expression.isZero()) {
+    rewriter.setInsertionPoint(&block, insertionPoint);
+    auto angle = aggregate.expression.materialize(rewriter, aggregate.loc);
+    if (!angle) {
       return std::nullopt;
     }
-    rewriter.setInsertionPoint(block.getTerminator());
-    auto angle = aggregate->expression.materialize(rewriter, aggregate->loc);
-    if (aggregate->dialect == PhaseDialect::QC) {
-      qc::GPhaseOp::create(rewriter, aggregate->loc, angle);
+    if (aggregate.dialect == PhaseDialect::QC) {
+      qc::GPhaseOp::create(rewriter, aggregate.loc, angle);
     } else {
-      qco::GPhaseOp::create(rewriter, aggregate->loc, angle);
+      qco::GPhaseOp::create(rewriter, aggregate.loc, angle);
     }
     return std::nullopt;
   }
 
-  IRRewriter rewriter;
+  RewriterBase& rewriter;
+  Operation* entryToDrop_;
+  bool discarded_ = false;
+  // Scalar values retain their meaning; each isolated scope owns its cache.
+  DenseMap<Value, Attribute> constants_;
 };
 
 struct NormalizeGlobalPhases final
@@ -481,7 +383,10 @@ struct NormalizeGlobalPhases final
 
 protected:
   void runOnOperation() override {
-    if (failed(normalizeGlobalPhases(getOperation()))) {
+    IRRewriter rewriter(&getContext());
+    auto moduleOp = getOperation();
+    auto entry = dropEntryPhase ? getEntryPoint(moduleOp) : nullptr;
+    if (failed(GlobalPhaseNormalizer(rewriter, entry).run(moduleOp))) {
       signalPassFailure();
     }
   }
@@ -490,9 +395,22 @@ protected:
 } // namespace
 
 LogicalResult normalizeGlobalPhases(ModuleOp moduleOp) {
-  GlobalPhaseNormalizer normalizer(moduleOp.getContext());
-  normalizer.normalize(moduleOp.getRegion());
-  return success();
+  IRRewriter rewriter(moduleOp.getContext());
+  return normalizeGlobalPhases(moduleOp, rewriter);
+}
+
+LogicalResult normalizeGlobalPhases(ModuleOp moduleOp, RewriterBase& rewriter) {
+  return GlobalPhaseNormalizer(rewriter, nullptr).run(moduleOp);
+}
+
+LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp) {
+  IRRewriter rewriter(moduleOp.getContext());
+  return normalizeAndDropEntryPhase(moduleOp, rewriter);
+}
+
+LogicalResult normalizeAndDropEntryPhase(ModuleOp moduleOp,
+                                         RewriterBase& rewriter) {
+  return GlobalPhaseNormalizer(rewriter, getEntryPoint(moduleOp)).run(moduleOp);
 }
 
 } // namespace mlir::mqt

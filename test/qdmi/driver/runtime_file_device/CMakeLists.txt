@@ -6,7 +6,7 @@
 #
 # Licensed under the MIT License
 
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.28)
 project(mqt-core-qdmi-runtime-file-device-test LANGUAGES CXX)
 
 if(NOT MQT_CORE_QDMI_HELPER OR NOT MQT_CORE_QDMI_TEST_SOURCE_DIR)
@@ -14,10 +14,13 @@ if(NOT MQT_CORE_QDMI_HELPER OR NOT MQT_CORE_QDMI_TEST_SOURCE_DIR)
 endif()
 
 set(QDMI_VERSION "test")
+set(MQT_CORE_INSTALL ON)
+set(MQT_CORE_TARGET_NAME mqt-core)
 include("${MQT_CORE_QDMI_HELPER}")
 
-add_library(mqt-core-qdmi-runtime-file-device SHARED
-            "${MQT_CORE_QDMI_TEST_SOURCE_DIR}/metadata_device.cpp")
+add_library(
+  mqt-core-qdmi-runtime-file-device
+  SHARED "${MQT_CORE_QDMI_TEST_SOURCE_DIR}/metadata_device.cpp")
 set(configurations "test.runtime-file.variant|metadata-runtime.json")
 if(MQT_CORE_QDMI_INVALID_CONFIGURATION STREQUAL "empty-id")
   set(configurations "|metadata-runtime.json")
@@ -27,7 +30,7 @@ elseif(MQT_CORE_QDMI_INVALID_CONFIGURATION STREQUAL "duplicate-base-id")
   set(configurations "test.runtime-file|metadata-runtime.json")
 elseif(MQT_CORE_QDMI_INVALID_CONFIGURATION STREQUAL "duplicate-configured-id")
   set(configurations "test.runtime-file.variant|metadata-runtime.json"
-                     "test.runtime-file.variant|metadata-runtime.json")
+      "test.runtime-file.variant|metadata-runtime.json")
 endif()
 mqt_configure_qdmi_device(
   mqt-core-qdmi-runtime-file-device

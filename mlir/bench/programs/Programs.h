@@ -10,44 +10,24 @@
 
 #pragma once
 
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 
 namespace mlir::qc {
 class QCProgramBuilder;
 } // namespace mlir::qc
 
 namespace mqt::bench {
-class BV;
-class GHZ;
-class Grover;
-class Multiplexer;
-class QFT;
-class QPE;
-} // namespace mqt::bench
-
-namespace mqt::bench {
 
 using namespace mlir;
 
-/// Emit one configured Bernstein--Vazirani benchmark.
-SmallVector<Value> bv(qc::QCProgramBuilder& builder, const BV& benchmark);
-
-/// Emit one configured GHZ benchmark.
-SmallVector<Value> ghz(qc::QCProgramBuilder& builder, const GHZ& benchmark);
-
-/// Emit one configured Grover benchmark.
-SmallVector<Value> grover(qc::QCProgramBuilder& builder,
-                          const Grover& benchmark);
-
-/// Emit one configured quantum multiplexer benchmark.
-SmallVector<Value> multiplexer(qc::QCProgramBuilder& builder,
-                               const Multiplexer& benchmark);
-
-/// Emit one configured QFT benchmark.
-SmallVector<Value> qft(qc::QCProgramBuilder& builder, const QFT& benchmark);
-
-/// Emit one configured QPE benchmark.
-SmallVector<Value> qpe(qc::QCProgramBuilder& builder, const QPE& benchmark);
+// Each emitter returns the benchmark outputs, or an empty list on failure.
+// Class names in forward declarations cannot be parenthesized.
+// NOLINTBEGIN(bugprone-macro-parentheses)
+#define MQT_BENCHMARK_FAMILY(TYPE, STEM, ID, DEFINITION_VERSION)               \
+  class TYPE;                                                                  \
+  SmallVector<Value> STEM(qc::QCProgramBuilder& builder, const TYPE& benchmark);
+// NOLINTEND(bugprone-macro-parentheses)
+#include "bench/BenchmarkFamilies.inc"
 
 } // namespace mqt::bench

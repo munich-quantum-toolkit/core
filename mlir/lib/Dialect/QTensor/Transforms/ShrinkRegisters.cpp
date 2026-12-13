@@ -8,20 +8,24 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QTensor/IR/QTensorOps.h"
-#include "mlir/Dialect/QTensor/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Dialect/QTensor/Transforms/Passes.h"
 
-#include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/DenseSet.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/Dialect/Utils/StaticValueUtils.h>
-#include <mlir/IR/Operation.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Transforms/GreedyPatternRewriteDriver.h>
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,11 +34,9 @@
 namespace mlir::qtensor {
 
 #define GEN_PASS_DEF_SHRINKQTENSORTOFITPASS
-#include "mlir/Dialect/QTensor/Transforms/Passes.h.inc"
+#include "mqt/Dialect/QTensor/Transforms/Passes.h.inc"
 
-/**
- * @brief Mark a single live index.
- */
+/// Mark a single live index.
 [[nodiscard]] static LogicalResult
 markLiveIndex(int64_t index, int64_t tensorSize,
               llvm::SmallDenseSet<int64_t>& liveIndices) {
@@ -54,9 +56,7 @@ struct TensorAccess {
 
 } // namespace
 
-/**
- * @brief Walk alloc->dealloc and plan all accesses without changing the IR.
- */
+/// Walk alloc → dealloc and plan all accesses without changing the IR.
 [[nodiscard]] static LogicalResult collectTensorChain(
     AllocOp allocOp, int64_t tensorSize, llvm::SmallDenseSet<int64_t>& live,
     SmallVectorImpl<TensorAccess>& accesses, DeallocOp& deallocOp) {
@@ -65,17 +65,11 @@ struct TensorAccess {
     auto* user = *tensor.getUsers().begin();
 
     if (auto currentDealloc = dyn_cast<DeallocOp>(user)) {
-      if (currentDealloc.getTensor() != tensor) {
-        return failure();
-      }
       deallocOp = currentDealloc;
       return success();
     }
 
     if (auto extractOp = dyn_cast<ExtractOp>(user)) {
-      if (extractOp.getTensor() != tensor) {
-        return failure();
-      }
       auto index = getConstantIntValue(extractOp.getIndex());
       if (!index || failed(markLiveIndex(*index, tensorSize, live))) {
         return failure();
@@ -86,9 +80,6 @@ struct TensorAccess {
     }
 
     if (auto insertOp = dyn_cast<InsertOp>(user)) {
-      if (insertOp.getDest() != tensor) {
-        return failure();
-      }
       auto index = getConstantIntValue(insertOp.getIndex());
       if (!index || failed(markLiveIndex(*index, tensorSize, live))) {
         return failure();
@@ -104,29 +95,31 @@ struct TensorAccess {
 
 namespace {
 
-/**
- * @brief Shrink static qtensors by removing never-accessed indices.
- * @details QTensor is linear, so this rewrite follows a single use-def chain.
- */
+/// Shrink static qtensors by removing never-accessed indices.
+///
+/// QTensor is linear, so this rewrite follows a single use-def chain.
 struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(AllocOp allocOp,
                                 PatternRewriter& rewriter) const override {
+    if (mqt::preservesProgramQubits(allocOp)) {
+      return failure();
+    }
+
     auto oldSize = getConstantIntValue(allocOp.getSize());
     if (!oldSize || *oldSize <= 0) {
       return failure();
     }
+    auto sourceIndices =
+        allocOp->getAttrOfType<DenseI64ArrayAttr>(mqt::kSourceQubitIndicesAttr);
 
     llvm::SmallDenseSet<int64_t> live;
     SmallVector<TensorAccess> accesses;
     DeallocOp oldDeallocOp{};
     if (failed(collectTensorChain(allocOp, *oldSize, live, accesses,
-                                  oldDeallocOp))) {
-      return failure();
-    }
-
-    if (!oldDeallocOp) {
+                                  oldDeallocOp)) ||
+        live.empty() || std::cmp_equal(live.size(), *oldSize)) {
       return failure();
     }
 
@@ -138,20 +131,6 @@ struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
       newIndexByOldIndex.try_emplace(oldIndex, static_cast<int64_t>(newIndex));
     }
 
-    if (newSize <= 0 || newSize == *oldSize) {
-      return failure();
-    }
-
-    SmallVector<int64_t> mappedIndices;
-    mappedIndices.reserve(accesses.size());
-    for (const auto& access : accesses) {
-      const auto mapped = newIndexByOldIndex.find(access.index);
-      if (mapped == newIndexByOldIndex.end()) {
-        return failure();
-      }
-      mappedIndices.push_back(mapped->second);
-    }
-
     rewriter.setInsertionPoint(allocOp);
     auto size =
         arith::ConstantIndexOp::create(rewriter, allocOp.getLoc(), newSize);
@@ -159,17 +138,31 @@ struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
         AllocOp::create(rewriter, allocOp.getLoc(), size.getResult());
     rewriter.modifyOpInPlace(newAlloc, [&] {
       newAlloc->setDiscardableAttrs(allocOp->getDiscardableAttrDictionary());
+      if (sourceIndices) {
+        SmallVector<int64_t> retained;
+        retained.reserve(liveIndices.size());
+        for (auto index : liveIndices) {
+          retained.push_back(sourceIndices[index]);
+        }
+        newAlloc->setAttr(mqt::kSourceQubitIndicesAttr,
+                          rewriter.getDenseI64ArrayAttr(retained));
+      }
     });
 
     auto currentTensor = newAlloc.getResult();
-    for (const auto [access, mappedIndex] :
-         llvm::zip_equal(accesses, mappedIndices)) {
-      if (auto extractOp = dyn_cast<ExtractOp>(access.operation)) {
-        rewriter.setInsertionPoint(extractOp);
-        auto index = arith::ConstantIndexOp::create(
-            rewriter, extractOp.getLoc(), mappedIndex);
+    for (const auto& access : accesses) {
+      const auto mappedIndex = newIndexByOldIndex.at(access.index);
+      auto extractOp = dyn_cast<ExtractOp>(access.operation);
+      Value index = extractOp ? extractOp.getIndex()
+                              : cast<InsertOp>(access.operation).getIndex();
+      rewriter.setInsertionPoint(access.operation);
+      if (mappedIndex != access.index) {
+        index = arith::ConstantIndexOp::create(
+            rewriter, access.operation->getLoc(), mappedIndex);
+      }
+      if (extractOp) {
         auto newExtract = ExtractOp::create(rewriter, extractOp.getLoc(),
-                                            currentTensor, index.getResult());
+                                            currentTensor, index);
         rewriter.replaceAllUsesWith(extractOp.getResult(),
                                     newExtract.getResult());
         currentTensor = newExtract.getOutTensor();
@@ -177,12 +170,9 @@ struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
       }
 
       auto insertOp = cast<InsertOp>(access.operation);
-      rewriter.setInsertionPoint(insertOp);
-      auto index = arith::ConstantIndexOp::create(rewriter, insertOp.getLoc(),
-                                                  mappedIndex);
       auto newInsert =
           InsertOp::create(rewriter, insertOp.getLoc(), insertOp.getScalar(),
-                           currentTensor, index.getResult());
+                           currentTensor, index);
 
       currentTensor = newInsert.getResult();
     }
@@ -203,10 +193,20 @@ struct ShrinkQTensorToFitPass final
     : impl::ShrinkQTensorToFitPassBase<ShrinkQTensorToFitPass> {
 protected:
   void runOnOperation() override {
+    SmallVector<Operation*> candidates;
+    getOperation()->walk([&](AllocOp op) { candidates.push_back(op); });
+    if (candidates.empty()) {
+      markAllAnalysesPreserved();
+      return;
+    }
     RewritePatternSet patterns(&getContext());
     patterns.add<ShrinkStaticQTensor>(&getContext());
 
-    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+    GreedyRewriteConfig config;
+    config.setScope(&getOperation().getRegion());
+    config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
+    if (failed(
+            applyOpPatternsGreedily(candidates, std::move(patterns), config))) {
       signalPassFailure();
     }
   }

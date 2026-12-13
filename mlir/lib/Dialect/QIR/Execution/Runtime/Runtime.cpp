@@ -8,38 +8,43 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QIR/Execution/Runtime/Runtime.h"
+#include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
 #include "dd/Operations.hpp"
 #include "dd/Package.hpp"
-#include "dd/StateGeneration.hpp"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Utils/DDAdapter.h"
-#include "mlir/Dialect/QIR/Execution/Runtime/QIR.h"
-#include "mlir/Dialect/QIR/QIRDefinitions.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
+#include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
 
-#include <llvm/ADT/ArrayRef.h>
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <iostream>
+#include <limits>
 #include <memory>
 #include <numeric>
-#include <ostream>
+#include <optional>
 #include <random>
 #include <span>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+using llvm::createStringError;
+using llvm::Error;
+using llvm::Expected;
 
 namespace qir {
 
@@ -47,15 +52,6 @@ namespace {
 thread_local Runtime* ActiveRuntime = nullptr;
 } // namespace
 
-auto Runtime::generateRandomSeed() -> uint64_t {
-  std::array<std::random_device::result_type, std::mt19937_64::state_size>
-      randomData{};
-  std::random_device rd;
-  std::ranges::generate(randomData, std::ref(rd));
-  std::seed_seq seeds(randomData.begin(), randomData.end());
-  std::mt19937_64 rng(seeds);
-  return rng();
-}
 Runtime& Runtime::getInstance() {
   if (ActiveRuntime != nullptr) {
     return *ActiveRuntime;
@@ -69,171 +65,431 @@ auto Runtime::bind(Runtime* runtime) noexcept -> Runtime* {
 }
 
 auto Runtime::reset() -> void {
-  qubitMode = ResourceMode::UNKNOWN;
-  resultMode = ResourceMode::UNKNOWN;
+  qubitMode = staticQubits_ ? ResourceMode::STATIC : ResourceMode::UNKNOWN;
+  resultMode = staticResults_ ? ResourceMode::STATIC : ResourceMode::UNKNOWN;
   qRegister.clear();
+  freeQubits_.clear();
   qubitPermutation.clear();
   rRegister.clear();
+  std::ranges::fill(resultValues_, ResultStruct{});
   measurements.clear();
+  if (deferredOutputs_ != nullptr) {
+    deferredOutputs_->clear();
+  }
+  if (samplingBranches_ != nullptr) {
+    samplingBranches_->position = 0;
+  }
+  measuredQubits_.clear();
+  invalidStateExtraction_ = false;
   currentMaxQubitAddress = MIN_DYN_QUBIT_ADDRESS;
   currentMaxQubitId = 0;
   currentMaxResultAddress = MIN_DYN_RESULT_ADDRESS;
   qState.reset();
 }
 
-auto Runtime::seed(const uint64_t randomSeed) -> void { mt.seed(randomSeed); }
-
-Runtime::Runtime() : Runtime(generateRandomSeed()) {}
-
-Runtime::Runtime(const uint64_t randomSeed)
-    : qubitMode(ResourceMode::UNKNOWN), resultMode(ResourceMode::UNKNOWN),
-      currentMaxQubitAddress(MIN_DYN_QUBIT_ADDRESS), currentMaxQubitId(0),
-      currentMaxResultAddress(MIN_DYN_RESULT_ADDRESS), mt(randomSeed) {}
-
-auto Runtime::enlargeState(const size_t maxQubit) -> void {
-  if (maxQubit >= dd::Package::MAX_POSSIBLE_QUBITS) {
-    throw std::out_of_range("QIR qubit ID exceeds the supported qubit range");
+Error Runtime::configureStaticResources(std::optional<size_t> qubits,
+                                        std::optional<size_t> results) {
+  if (qubits && *qubits > maxQubits_) {
+    return createStringError(
+        std::errc::result_out_of_range,
+        "Static QIR qubit capacity exceeds the supported range");
   }
-  if (maxQubit >= qState.numQubits) {
-    const auto d = maxQubit - qState.numQubits + 1;
-    qubitPermutation.resize(qState.numQubits + d);
-    std::iota(qubitPermutation.begin() +
-                  static_cast<ptrdiff_t>(qState.numQubits),
-              qubitPermutation.end(), static_cast<dd::Qubit>(qState.numQubits));
-    qState.numQubits += d;
-
-    // Resize the DD package only if necessary.
-    if (qState.dd->qubits() < qState.numQubits) {
-      qState.dd->resize(qState.numQubits);
-    }
-
-    // If the state is terminal, we need to create a new node.
-    if (qState.edge.isTerminal()) {
-      qState.edge = makeZeroState(d, *qState.dd);
-      return;
-    }
-
-    // Enlarge state.
-    // Each iteration adds one level above the current root, raising root.v by
-    // one. After the loop, root.v == numQubits - 1.
-    for (auto q = static_cast<size_t>(qState.edge.p->v);
-         q + 1U < qState.numQubits; ++q) {
-      auto old = qState.edge;
-      qState.edge =
-          qState.dd->makeDDNode(static_cast<dd::Qubit>(q + 1U),
-                                std::array{qState.edge, dd::vEdge::zero()});
-      qState.dd->incRef(qState.edge);
-      qState.dd->decRef(old);
-    }
+  if (results && *results > resultValues_.max_size()) {
+    return createStringError(
+        std::errc::result_out_of_range,
+        "Static QIR result capacity exceeds the supported range");
   }
+  staticQubits_ = qubits;
+  staticResults_ = results;
+  resultValues_.resize(results.value_or(0));
+  reset();
+  return Error::success();
 }
 
-auto Runtime::resolveAddress(const Qubit* qubit) -> dd::Qubit {
+auto Runtime::seed(const uint64_t randomSeed) -> void { mt.seed(randomSeed); }
+
+Runtime::Runtime(std::optional<uint64_t> randomSeed)
+    : qubitMode(ResourceMode::UNKNOWN), resultMode(ResourceMode::UNKNOWN),
+      currentMaxQubitAddress(MIN_DYN_QUBIT_ADDRESS), currentMaxQubitId(0),
+      currentMaxResultAddress(MIN_DYN_RESULT_ADDRESS),
+      mt(randomSeed ? *randomSeed : std::random_device{}()) {}
+
+auto Runtime::enlargeState(size_t maxQubit) -> Error {
+  if (maxQubit >= maxQubits_ || (staticQubits_ && maxQubit >= *staticQubits_)) {
+    return createStringError(std::errc::result_out_of_range,
+                             "QIR qubit ID exceeds the supported qubit range");
+  }
+  if (staticQubits_) {
+    maxQubit = std::max(maxQubit, *staticQubits_ - 1);
+  }
+  if (maxQubit < qState.numQubits) {
+    return Error::success();
+  }
+  const auto numQubits = maxQubit + 1;
+  const auto capacity = qState.dd ? qState.dd->qubits() : 0;
+  if (capacity < numQubits) {
+    // Declared resources fit exactly. Otherwise grow from actual demand.
+    const auto newCapacity = staticQubits_.value_or(
+        std::min(maxQubits_, std::max(numQubits, 2 * capacity)));
+    if (!qState.dd) {
+      auto package = dd::Package::create(newCapacity);
+      if (!package) {
+        return package.takeError();
+      }
+      qState.dd = std::move(*package);
+    } else {
+      if (auto error = qState.dd->resize(newCapacity)) {
+        return error;
+      }
+    }
+  }
+  qubitPermutation.resize(numQubits);
+  std::iota(qubitPermutation.begin() + static_cast<ptrdiff_t>(qState.numQubits),
+            qubitPermutation.end(), static_cast<dd::Qubit>(qState.numQubits));
+
+  // Extending the root preserves its weight, including a scalar global phase.
+  auto edge = qState.edge;
+  for (auto q = qState.numQubits; q < numQubits; ++q) {
+    edge = qState.dd->makeDDNode(static_cast<dd::Qubit>(q),
+                                 std::array{edge, dd::vEdge::zero()});
+  }
+  qState.dd->incRef(edge);
+  qState.dd->decRef(qState.edge);
+  qState.edge = edge;
+  qState.numQubits = numQubits;
+  return Error::success();
+}
+
+auto Runtime::resolveAddress(const Qubit* qubit) -> Expected<dd::Qubit> {
   if (qubitMode == ResourceMode::UNKNOWN) {
     qubitMode = ResourceMode::STATIC;
   }
   if (qubitMode == ResourceMode::STATIC) {
-    return staticQubitId(qubit);
+    auto id = staticQubitId(qubit);
+    if (!id) {
+      return id.takeError();
+    }
+    if (staticQubits_ && *id >= *staticQubits_) {
+      return createStringError(
+          std::errc::result_out_of_range,
+          "Static QIR qubit ID exceeds its declared capacity");
+    }
+    return *id;
   }
 
   const auto it = qRegister.find(qubit);
   if (it == qRegister.end()) {
-    std::ostringstream ss;
-    ss << __FILE__ << ":" << __LINE__
-       << ": Qubit not allocated (not found): " << qubit;
-    throw std::out_of_range(ss.str());
+    return createStringError(std::errc::invalid_argument,
+                             "Qubit not allocated (not found)");
   }
   return it->second;
 }
 
 auto Runtime::translateAddresses(const std::span<Qubit* const> qubits,
                                  const std::span<Qubit* const> additionalQubits)
-    -> std::vector<dd::Qubit> {
-  std::vector<dd::Qubit> qubitIds;
+    -> Expected<llvm::SmallVector<dd::Qubit>> {
+  llvm::SmallVector<dd::Qubit> qubitIds;
   qubitIds.reserve(qubits.size() + additionalQubits.size());
   for (const auto* qubit : qubits) {
-    qubitIds.push_back(resolveAddress(qubit));
+    auto id = resolveAddress(qubit);
+    if (!id) {
+      return id.takeError();
+    }
+    qubitIds.push_back(*id);
   }
   for (const auto* qubit : additionalQubits) {
-    qubitIds.push_back(resolveAddress(qubit));
+    auto id = resolveAddress(qubit);
+    if (!id) {
+      return id.takeError();
+    }
+    qubitIds.push_back(*id);
+  }
+  if (extractState_ && std::ranges::any_of(qubitIds, [&](const auto id) {
+        return measuredQubits_.contains(id);
+      })) {
+    // Report after JIT execution returns without unwinding generated frames.
+    invalidStateExtraction_ = true;
   }
   if (!qubitIds.empty()) {
-    enlargeState(*std::ranges::max_element(qubitIds));
+    if (auto error = enlargeState(*std::ranges::max_element(qubitIds))) {
+      return error;
+    }
   }
   return qubitIds;
 }
 
 auto Runtime::apply(const std::span<const std::complex<dd::fp>> matrix,
                     std::span<Qubit* const> controls,
-                    std::span<Qubit* const> targets) -> void {
+                    std::span<Qubit* const> targets) -> Error {
   auto addresses = translateAddresses(controls, targets);
-  std::ranges::transform(addresses, addresses.begin(), [&](const auto address) {
-    return qubitPermutation[address];
-  });
+  if (!addresses) {
+    return addresses.takeError();
+  }
+  if (invalidStateExtraction_) {
+    return Error::success();
+  }
+  if (!qState.dd) {
+    qState.dd = llvm::cantFail(dd::Package::create(0));
+  }
+  std::ranges::transform(
+      *addresses, addresses->begin(),
+      [&](const auto address) { return qubitPermutation[address]; });
 
-  const llvm::ArrayRef mappedAddresses(addresses);
+  const llvm::ArrayRef mappedAddresses(*addresses);
   const auto mappedTargets = mappedAddresses.drop_front(controls.size());
   const dd::Controls mappedControls(mappedAddresses.begin(),
                                     mappedTargets.begin());
-  qState.edge = qState.dd->applyOperation(
-      mlir::qco::makeGateDD(*qState.dd, matrix, qState.numQubits, mappedTargets,
-                            mappedControls),
-      qState.edge);
+  auto gate =
+      mlir::qco::makeGateDD(*qState.dd, matrix, mappedTargets, mappedControls);
+  if (!gate) {
+    return gate.takeError();
+  }
+  qState.edge = qState.dd->applyOperation(*gate, qState.edge);
+  return Error::success();
 }
 
 auto Runtime::applyGlobalPhase(dd::fp phase) -> void {
+  if (!qState.dd) {
+    qState.dd = llvm::cantFail(dd::Package::create(0));
+  }
   qState.edge = dd::applyGlobalPhase(qState.edge, phase, *qState.dd);
 }
 
-auto Runtime::reset(std::span<Qubit* const> qubits) -> void {
+auto Runtime::measure(Qubit* qubit, Result* result) -> Error {
+  auto target = resolveAddress(qubit);
+  if (!target) {
+    return target.takeError();
+  }
+  if (auto error = enlargeState(*target)) {
+    return error;
+  }
+  auto value = deref(result);
+  if (!value) {
+    return value.takeError();
+  }
+  if (extractState_) {
+    measuredQubits_.insert(*target);
+    (*value)->deferredWire = qubitPermutation[*target];
+  } else if (!deferMeasurements_) {
+    auto measured = measureQubit(qubitPermutation[*target]);
+    if (!measured) {
+      return measured.takeError();
+    }
+    (*value)->r = *measured;
+  }
+  return Error::success();
+}
+
+Expected<bool> Runtime::measureQubit(dd::Qubit target) {
+  if (samplingBranches_ == nullptr ||
+      (samplingBranches_->count == 1 &&
+       samplingBranches_->position == samplingBranches_->path.size())) {
+    auto measured = qState.dd->measureOneCollapsing(qState.edge, target, mt);
+    if (!measured) {
+      return measured.takeError();
+    }
+    return *measured == '1';
+  }
+  auto& branches = *samplingBranches_;
+  const auto [pzero, pone] =
+      dd::Package::determineMeasurementProbabilities(qState.edge, target);
+  const auto sum = pzero + pone;
+  if (std::abs(sum - 1) > 0.001) {
+    return createStringError(std::errc::invalid_argument,
+                             "Numerical instability during measurement");
+  }
+  bool one = false;
+  if (branches.position < branches.path.size()) {
+    one = branches.path[branches.position];
+  } else {
+    const auto zeros =
+        std::binomial_distribution<size_t>(branches.count, pzero / sum)(mt);
+    const auto ones = branches.count - zeros;
+    one = zeros == 0;
+    if (zeros != 0 && ones != 0) {
+      auto sibling = branches.path;
+      sibling.push_back(true);
+      branches.pending.emplace_back(std::move(sibling), ones);
+      branches.count = zeros;
+    }
+    branches.path.push_back(one);
+  }
+  ++branches.position;
+  qState.dd->performCollapsingMeasurement(qState.edge, target,
+                                          one ? pone : pzero, !one);
+  return one;
+}
+
+auto Runtime::sampleMeasurements(
+    std::span<const uintptr_t> qubits, size_t shots,
+    llvm::function_ref<void(std::string_view)> emit) -> Error {
+  measurements.clear();
+  if (qubits.empty()) {
+    for (size_t i = 0; i < shots; ++i) {
+      emit({});
+    }
+    return Error::success();
+  }
+  const auto width = qState.edge.minWidth();
+  llvm::SmallVector<dd::Qubit> positions;
+  positions.reserve(qubits.size());
+  bool ascending = width == qubits.size();
+  for (auto qubit : qubits) {
+    const auto wire = qubitPermutation[qubit];
+    ascending = ascending && wire == positions.size();
+    positions.push_back(static_cast<dd::Qubit>(width - 1 - wire));
+  }
+  std::string basis;
+  measurements.resize(positions.size());
+  for (size_t i = 0; i < shots; ++i) {
+    if (auto error = dd::Package::sampleBasis(qState.edge, basis, mt)) {
+      return error;
+    }
+    if (ascending) {
+      std::ranges::reverse_copy(basis, measurements.begin());
+    } else {
+      std::ranges::transform(positions, measurements.begin(),
+                             [&](dd::Qubit index) { return basis[index]; });
+    }
+    emit(measurements);
+  }
+  return Error::success();
+}
+
+auto Runtime::reset(std::span<Qubit* const> qubits) -> Error {
+  if (extractState_) {
+    invalidStateExtraction_ = true;
+    return Error::success();
+  }
   auto targets = translateAddresses(qubits);
-  std::ranges::transform(targets, targets.begin(), [&](const auto target) {
+  if (!targets) {
+    return targets.takeError();
+  }
+  std::ranges::transform(*targets, targets->begin(), [&](const auto target) {
     return qubitPermutation[target];
   });
-  const auto matrix = mlir::qco::getStandardGateMatrix<mlir::qco::XOp>({});
-  for (const auto target : targets) {
-    if (qState.dd->measureOneCollapsing(qState.edge, target, mt) == '1') {
+  const auto matrix = mlir::qco::XOp::getUnitaryMatrix();
+  for (const auto target : *targets) {
+    if (samplingBranches_ != nullptr && samplingBranches_->count > 1 &&
+        samplingBranches_->position == samplingBranches_->path.size()) {
+      const auto [pzero, pone] =
+          dd::Package::determineMeasurementProbabilities(qState.edge, target);
+      if (pzero > 0 && pone > 0) {
+        auto zero = qState.edge;
+        auto one = qState.edge;
+        qState.dd->incRef(zero);
+        qState.dd->incRef(one);
+        qState.dd->performCollapsingMeasurement(zero, target, pzero, true);
+        qState.dd->performCollapsingMeasurement(one, target, pone, false);
+        one = qState.dd->applyOperation(
+            llvm::cantFail(
+                mlir::qco::makeGateDD(*qState.dd, matrix, std::array{target})),
+            one);
+        // Reset outcomes with equal normalized states can keep one population.
+        const bool equal = zero.p == one.p;
+        qState.dd->decRef(one);
+        if (equal) {
+          qState.dd->decRef(qState.edge);
+          qState.edge = zero;
+          samplingBranches_->path.push_back(false);
+          ++samplingBranches_->position;
+          continue;
+        }
+        qState.dd->decRef(zero);
+      }
+    }
+    auto measured = measureQubit(target);
+    if (!measured) {
+      return measured.takeError();
+    }
+    if (*measured) {
       const std::array targetArray{target};
-      qState.edge = qState.dd->applyOperation(
-          mlir::qco::makeGateDD(*qState.dd, matrix, qState.numQubits,
-                                targetArray),
-          qState.edge);
+      qState.edge =
+          qState.dd->applyOperation(llvm::cantFail(mlir::qco::makeGateDD(
+                                        *qState.dd, matrix, targetArray)),
+                                    qState.edge);
     }
   }
+  return Error::success();
 }
 
-// NOLINTNEXTLINE(bugprone-exception-escape)
-auto Runtime::swap(Qubit* qubit1, Qubit* qubit2) -> void {
-  const auto targets = translateAddresses(std::array{qubit1, qubit2});
-  std::swap(qubitPermutation[targets[0]], qubitPermutation[targets[1]]);
+auto Runtime::swap(Qubit* qubit1, Qubit* qubit2) -> Error {
+  auto targets = translateAddresses(std::array{qubit1, qubit2});
+  if (!targets) {
+    return targets.takeError();
+  }
+  if (invalidStateExtraction_) {
+    return Error::success();
+  }
+  std::swap(qubitPermutation[(*targets)[0]], qubitPermutation[(*targets)[1]]);
+  return Error::success();
 }
 
-auto Runtime::qAlloc() -> Qubit* {
+auto Runtime::qAlloc() -> Expected<Qubit*> {
   if (qubitMode == ResourceMode::STATIC) {
-    throw std::logic_error(
+    return createStringError(
+        std::errc::invalid_argument,
         "Cannot dynamically allocate qubits after using static qubit IDs");
   }
   qubitMode = ResourceMode::DYNAMIC;
-  if (currentMaxQubitId >= dd::Package::MAX_POSSIBLE_QUBITS) {
-    throw std::out_of_range("QIR runtime exceeds the supported qubit range");
+  if ((freeQubits_.empty() && currentMaxQubitId >= maxQubits_) ||
+      currentMaxQubitAddress == std::numeric_limits<uintptr_t>::max()) {
+    return createStringError(std::errc::result_out_of_range,
+                             "QIR runtime exceeds the supported qubit range");
   }
   auto* qubit = reinterpret_cast<Qubit*>(currentMaxQubitAddress++);
-  qRegister.emplace(qubit, static_cast<dd::Qubit>(currentMaxQubitId++));
+  const auto id = freeQubits_.empty()
+                      ? static_cast<dd::Qubit>(currentMaxQubitId++)
+                      : freeQubits_.back();
+  if (!freeQubits_.empty()) {
+    if (deferredOutputs_ != nullptr) {
+      invalidStateExtraction_ = true;
+    }
+    freeQubits_.pop_back();
+  }
+  qRegister.try_emplace(qubit, id);
+  if (extractState_) {
+    if (auto error = enlargeState(id)) {
+      return error;
+    }
+  }
   return qubit;
 }
 
-auto Runtime::qFree(Qubit* qubit) -> void {
-  if (qubitMode != ResourceMode::DYNAMIC || !qRegister.contains(qubit)) {
-    throw std::out_of_range("QIR qubit was not dynamically allocated");
+auto Runtime::qFree(Qubit* qubit) -> Error {
+  const auto it = qRegister.find(qubit);
+  if (qubitMode != ResourceMode::DYNAMIC || it == qRegister.end()) {
+    return createStringError(std::errc::result_out_of_range,
+                             "QIR qubit was not dynamically allocated");
   }
-  reset(std::array{qubit});
-  qRegister.erase(qubit);
+  const auto id = it->second;
+  // Extraction retains released wires as part of the exported state.
+  if (!extractState_) {
+    if (id < qState.numQubits) {
+      if (auto error = reset(std::array{qubit})) {
+        return error;
+      }
+    }
+    freeQubits_.push_back(id);
+  } else if (deferredOutputs_ != nullptr) {
+    // A sampling trial must stay within the original allocation bound.
+    // Reusing a released wire invalidates deferral and triggers ordinary
+    // sampling.
+    freeQubits_.push_back(id);
+  }
+  qRegister.erase(it);
+  return Error::success();
 }
 
-auto Runtime::rAlloc() -> Result* {
+auto Runtime::rAlloc() -> Expected<Result*> {
   if (resultMode == ResourceMode::STATIC) {
-    throw std::logic_error(
+    return createStringError(
+        std::errc::invalid_argument,
         "Cannot dynamically allocate results after using static result IDs");
+  }
+  if (currentMaxResultAddress == std::numeric_limits<uintptr_t>::max()) {
+    return createStringError(std::errc::result_out_of_range,
+                             "QIR runtime exceeds the supported result range");
   }
   resultMode = ResourceMode::DYNAMIC;
   auto* result = reinterpret_cast<Result*>(currentMaxResultAddress++);
@@ -241,47 +497,95 @@ auto Runtime::rAlloc() -> Result* {
   return result;
 }
 
-auto Runtime::rFree(Result* result) -> void {
+auto Runtime::rFree(Result* result) -> Error {
   if (resultMode != ResourceMode::DYNAMIC || rRegister.erase(result) == 0) {
-    throw std::out_of_range("QIR result was not dynamically allocated");
+    return createStringError(std::errc::result_out_of_range,
+                             "QIR result was not dynamically allocated");
   }
+  return Error::success();
 }
 
-auto Runtime::deref(Result* result) -> ResultStruct& {
+auto Runtime::deref(Result* result) -> Expected<ResultStruct*> {
+  if (staticResults_) {
+    const auto id = reinterpret_cast<uintptr_t>(result);
+    if (id >= *staticResults_) {
+      return createStringError(
+          std::errc::result_out_of_range,
+          "Static QIR result ID exceeds its declared capacity");
+    }
+    return &resultValues_[id];
+  }
   auto it = rRegister.find(result);
   if (it == rRegister.end()) {
     if (resultMode == ResourceMode::DYNAMIC) {
-      std::stringstream ss;
-      ss << __FILE__ << ":" << __LINE__
-         << ": Result not allocated (not found): " << result;
-      throw std::out_of_range(ss.str());
+      return createStringError(std::errc::invalid_argument,
+                               "Result not allocated (not found)");
     }
     resultMode = ResourceMode::STATIC;
     it = rRegister.emplace(result, ResultStruct{.r = false}).first;
   }
-  return it->second;
+  return &it->second;
 }
 
-auto Runtime::appendMeasurementBit(bool result) -> void {
-  measurements.push_back(result ? '1' : '0');
+auto Runtime::appendMeasurementBit(const bool result,
+                                   const std::optional<dd::Qubit> deferredWire)
+    -> void {
+  if (deferredOutputs_ != nullptr) {
+    if (deferredWire) {
+      deferredOutputs_->emplace_back(*deferredWire);
+    } else {
+      deferredOutputs_->emplace_back(result);
+    }
+  }
+  if (!extractState_) {
+    measurements.push_back(result ? '1' : '0');
+  }
 }
 
 auto Runtime::getMeasurements() const -> const std::string& {
   return measurements;
 }
 
-auto Runtime::takeState() -> QState {
+auto Runtime::takeState() -> Expected<QState> {
+  if (invalidStateExtraction_) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "QIR state extraction cannot reset or operate on a measured qubit");
+  }
+  if (staticQubits_ && *staticQubits_ != 0) {
+    llvm::cantFail(enlargeState(*staticQubits_ - 1));
+  }
+  const auto matrix = mlir::qco::SWAPOp::getUnitaryMatrix();
+  for (size_t q = 0; q < qubitPermutation.size(); ++q) {
+    // Each transposition places at least one logical wire at its own index.
+    while (qubitPermutation[q] != q) {
+      const auto other = qubitPermutation[q];
+      const std::array targets{other, qubitPermutation[other]};
+      qState.edge = qState.dd->applyOperation(
+          llvm::cantFail(mlir::qco::makeGateDD(*qState.dd, matrix, targets)),
+          qState.edge);
+      std::swap(qubitPermutation[q], qubitPermutation[other]);
+    }
+  }
+  if (!qState.dd) {
+    qState.dd = llvm::cantFail(dd::Package::create(0));
+  }
   QState ret = std::move(qState);
   reset();
   return ret;
 }
 
-auto Runtime::setOstream(std::ostream& other) -> void { os = &other; }
+auto Runtime::setOstream(llvm::raw_ostream& other) -> void { os = &other; }
 
-auto Runtime::resetOstream() -> void { os = &std::cout; }
+auto Runtime::resetOstream() -> void { os = &llvm::outs(); }
+
+auto Runtime::disableOutput() -> void { os = nullptr; }
 
 void Runtime::outputType(const char* type, std::string_view value,
                          const char* label) const {
+  if (!hasOutput()) {
+    return;
+  }
   *os << "OUTPUT\t" << type << "\t" << value;
   if (label != nullptr && outputSchema == OutputSchema::Labeled) {
     *os << "\t" << label;
@@ -290,6 +594,10 @@ void Runtime::outputType(const char* type, std::string_view value,
 }
 
 auto Runtime::outputResult(bool value, const char* label) const -> void {
+  if (outputResultPositions_ != nullptr) {
+    outputResultPositions_->push_back(
+        os->tell() + std::string_view("OUTPUT\tRESULT\t").size());
+  }
   outputType("RESULT", value ? "1" : "0", label);
 }
 
@@ -303,36 +611,52 @@ auto Runtime::outputBool(bool value, const char* label) const -> void {
 }
 
 auto Runtime::outputInt(int64_t value, const char* label) const -> void {
+  if (!hasOutput()) {
+    return;
+  }
   outputType("INT", std::to_string(value), label);
 }
 
 auto Runtime::outputFloat(double value, const char* label) const -> void {
-  // Use std::ostringstream rather than std::to_string.
-  // std::to_string formats with six digits after the decimal point and
-  // can print 0.000000 for very small numbers.
-  // std::ostringstream uses six significant digits by default and
-  // outputs very small numbers with scientific notation.
-  std::ostringstream oss;
-  oss << value;
-  outputType("DOUBLE", oss.str(), label);
+  if (!hasOutput()) {
+    return;
+  }
+  // A shortest double fits in 24 characters, including sign and exponent.
+  std::array<char, 32> text{};
+  const auto result =
+      std::to_chars(text.data(), text.data() + text.size(), value);
+  assert(result.ec == std::errc{});
+  outputType("DOUBLE", std::string_view(text.data(), result.ptr), label);
 }
 
 auto Runtime::outputTuple(int64_t elementCount, const char* label) const
     -> void {
+  if (!hasOutput()) {
+    return;
+  }
   outputType("TUPLE", std::to_string(elementCount), label);
 }
 
 auto Runtime::outputArray(int64_t elementCount, const char* label) const
     -> void {
+  if (!hasOutput()) {
+    return;
+  }
   outputType("ARRAY", std::to_string(elementCount), label);
 }
 
 auto Runtime::outputProgramHeader() const -> void {
+  if (!hasOutput()) {
+    return;
+  }
   *os << "HEADER\tschema_id\t" << outputSchema << "\n";
   *os << "HEADER\tschema_version\t2.1\n";
 }
 
 auto Runtime::outputShotStart() const -> void {
+  if (!hasOutput()) {
+    return;
+  }
   *os << "START\n";
   if (metadata.empty()) {
     *os << "METADATA\toutput_labeling_schema\t" << outputSchema << "\n";
@@ -348,6 +672,9 @@ auto Runtime::outputShotStart() const -> void {
 }
 
 auto Runtime::outputShotEnd(const int64_t exitCode) const -> void {
+  if (!hasOutput()) {
+    return;
+  }
   *os << "END\t" << exitCode << "\n";
 }
 
@@ -363,8 +690,8 @@ auto Runtime::setMetadata(
   metadata = std::move(entryPointMetadata);
 }
 
-auto operator<<(std::ostream& os, const Runtime::OutputSchema schema)
-    -> std::ostream& {
+auto operator<<(llvm::raw_ostream& os, const Runtime::OutputSchema schema)
+    -> llvm::raw_ostream& {
   return os << (schema == Runtime::OutputSchema::Labeled ? LABELED_SCHEMA
                                                          : ORDERED_SCHEMA);
 }

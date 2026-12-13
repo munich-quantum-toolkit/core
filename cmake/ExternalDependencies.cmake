@@ -15,74 +15,56 @@ set(FETCH_PACKAGES "")
 if(BUILD_MQT_CORE_BINDINGS)
   # Detect the installed nanobind package and import it into CMake
   execute_process(
-    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
-    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir OUTPUT_STRIP_TRAILING_WHITESPACE
     OUTPUT_VARIABLE nanobind_ROOT)
   find_package(nanobind CONFIG REQUIRED)
 endif()
 
-if(BUILD_MQT_CORE_MLIR)
-  # Fetch jeff-mlir
-  FetchContent_Declare(
-    jeff-mlir
-    GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git
-    GIT_TAG d214dc5c1c18c48b197c122f06f12cf44f49831a)
-  function(_mqt_core_make_jeff_available)
-    # Cap'n Proto, which is fetched transitively by jeff-mlir, uses the generic BUILD_TESTING option
-    # and defines a global `check` target when it is enabled. Do not let an embedding project's test
-    # setting leak into this third-party dependency.
-    set(BUILD_TESTING OFF)
-    # jeff's transitive Cap'n Proto dependency contains source files that cannot share a unity
-    # translation unit. Keep the complete dependency subtree out of unity builds.
-    set(CMAKE_UNITY_BUILD OFF)
-    FetchContent_MakeAvailable(jeff-mlir)
-  endfunction()
-  _mqt_core_make_jeff_available()
+# Fetch jeff-mlir
+fetchcontent_declare(
+  jeff-mlir
+  GIT_REPOSITORY https://github.com/unitaryfoundation/jeff-mlir.git
+  GIT_TAG cc16c6f19e23b152ac1abbb67a06110a53c8f72d
+  EXCLUDE_FROM_ALL)
+block()
+  # Cap'n Proto defines a global `check` target when BUILD_TESTING is enabled.
+  # Keep the embedding project's test setting out of this dependency.
+  set(BUILD_TESTING OFF)
+  # jeff's transitive Cap'n Proto dependency contains source files that cannot share a unity
+  # translation unit. Keep the complete dependency subtree out of unity builds.
+  set(CMAKE_UNITY_BUILD OFF)
+  # Cap'n Proto requires compiler extensions.
+  set(CMAKE_CXX_EXTENSIONS ON)
+  fetchcontent_makeavailable(jeff-mlir)
+endblock()
+if(MSVC AND TARGET capnp)
+  # shortcut: Cap'n Proto has GCC-only pragmas; remove when guarded upstream.
+  target_compile_options(capnp PRIVATE /wd4068)
 endif()
 
-set(JSON_VERSION
-    3.12.0
-    CACHE STRING "nlohmann_json version")
-set(JSON_URL https://github.com/nlohmann/json/releases/download/v${JSON_VERSION}/json.tar.xz)
-set(JSON_SystemInclude
-    ON
-    CACHE INTERNAL "Treat the library headers like system headers")
-FetchContent_Declare(nlohmann_json URL ${JSON_URL} FIND_PACKAGE_ARGS ${JSON_VERSION})
-list(APPEND FETCH_PACKAGES nlohmann_json)
-
 if(BUILD_MQT_CORE_TESTS)
-  set(gtest_force_shared_crt
-      ON
-      CACHE BOOL "" FORCE)
-  # Disable the install instructions for GTest, as we do not need them.
-  set(INSTALL_GTEST
-      OFF
-      CACHE BOOL "" FORCE)
-  set(GTEST_VERSION
-      1.17.0
-      CACHE STRING "Google Test version")
-  set(GTEST_URL https://github.com/google/googletest/archive/refs/tags/v${GTEST_VERSION}.tar.gz)
-  FetchContent_Declare(googletest URL ${GTEST_URL} FIND_PACKAGE_ARGS ${GTEST_VERSION} NAMES GTest)
+  set(GTEST_VERSION 1.18.0 CACHE STRING "Minimum installed GoogleTest version")
+  # renovate: datasource=github-tags depName=google/googletest
+  set(GTEST_REV
+      "063de7e9578f82b369302001269680b4b1553359" # tag=v1.18.0
+      CACHE STRING "GoogleTest source revision")
+  fetchcontent_declare(
+    googletest
+    URL https://github.com/google/googletest/archive/${GTEST_REV}.tar.gz
+    EXCLUDE_FROM_ALL
+    FIND_PACKAGE_ARGS ${GTEST_VERSION} NAMES GTest)
   list(APPEND FETCH_PACKAGES googletest)
 endif()
 
-# cmake-format: off
-set(QDMI_MINIMUM_VERSION 1.4.0
-        CACHE STRING "Minimum QDMI version")
-set(QDMI_VERSION 1.4.0
-        CACHE STRING "QDMI version")
-set(QDMI_REV "91955f3e878890e8038005929bd75024e8216ba4"
-        CACHE STRING "QDMI identifier (tag, branch or commit hash)")
-set(QDMI_REPO_OWNER "Munich-Quantum-Software-Stack"
-        CACHE STRING "QDMI repository owner (change when using a fork)")
+set(QDMI_MINIMUM_VERSION 1.4.1)
+set(QDMI_REV "4fd0caef6094e67505d20eff97495a3b02d5cfeb"
+    CACHE STRING "QDMI identifier (tag, branch or commit hash)")
+set(QDMI_REPO_OWNER "simon1hofmann" CACHE STRING "QDMI repository owner (change when using a fork)")
 cmake_dependent_option(INSTALL_QDMI "Install QDMI library" ON "MQT_CORE_INSTALL" OFF)
-# cmake-format: on
-FetchContent_Declare(
+fetchcontent_declare(
   qdmi
   GIT_REPOSITORY https://github.com/${QDMI_REPO_OWNER}/qdmi.git
-  GIT_TAG ${QDMI_REV}
-  FIND_PACKAGE_ARGS ${QDMI_MINIMUM_VERSION})
+  GIT_TAG ${QDMI_REV})
 list(APPEND FETCH_PACKAGES qdmi)
 
-# Make all declared dependencies available.
-FetchContent_MakeAvailable(${FETCH_PACKAGES})
+fetchcontent_makeavailable(${FETCH_PACKAGES})

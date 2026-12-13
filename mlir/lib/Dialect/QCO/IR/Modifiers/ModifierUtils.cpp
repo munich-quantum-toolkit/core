@@ -10,52 +10,91 @@
 
 #include "ModifierUtils.h"
 
-#include "mlir/Dialect/CBit/IR/CBitDialect.h"
-#include "mlir/Dialect/MQT/Utils/Modifiers.h"
-#include "mlir/Dialect/QCO/IR/QCODialect.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVectorExtras.h>
-#include <mlir/IR/Block.h>
-#include <mlir/IR/Operation.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/ValueRange.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
-#include <mlir/Support/WalkResult.h>
-#include <mlir/Transforms/RegionUtils.h>
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 
 #include <cstddef>
 
 namespace mlir::qco::detail {
 
+/// Follow unitary ties only after nested operations have been verified.
+static bool hasPositionalBodyYields(Block& body) {
+  // A valid modifier cannot permute fewer than two wires.
+  if (body.getNumArguments() < 2) {
+    return true;
+  }
+
+  for (auto [argument, yielded] : llvm::zip_equal(
+           body.getArguments(), body.getTerminator()->getOperands())) {
+    Value origin = yielded;
+    Operation* previous = body.getTerminator();
+    while (origin != argument) {
+      auto unitary = origin.getDefiningOp<UnitaryOpInterface>();
+      // SSA dominance is checked after operation verification.
+      if (!unitary || unitary->getBlock() != &body ||
+          !unitary->isBeforeInBlock(previous)) {
+        return false;
+      }
+      previous = unitary;
+      origin = unitary.getInputForOutput(origin);
+    }
+  }
+  return true;
+}
+
 LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
+  auto unitary = cast<UnitaryOpInterface>(modifierOp);
+  if (!llvm::equal(body.getArgumentTypes(),
+                   unitary.getInputTargets().getTypes())) {
+    return modifierOp->emitOpError("body argument types must match targets");
+  }
+  if (!llvm::equal(body.getTerminator()->getOperandTypes(),
+                   body.getArgumentTypes())) {
+    return modifierOp->emitOpError("yield types must match body arguments");
+  }
+
   const auto hasNonUnitaryOperation =
-      body.walk([](Operation* operation) {
-            return operation->getName().getDialectNamespace() ==
-                               cbit::CBitDialect::getDialectNamespace() ||
-                           isa<AllocOp, SinkOp, StaticOp, MeasureOp, ResetOp>(
-                               operation)
-                       ? WalkResult::interrupt()
-                       : WalkResult::advance();
-          })
-          .wasInterrupted();
+      llvm::any_of(body.without_terminator(), [](Operation& operation) {
+        if (isa<UnitaryOpInterface>(operation)) {
+          return false;
+        }
+        const auto isQubit = [](Type type) { return isa<QubitType>(type); };
+        return operation.getNumRegions() != 0 ||
+               !isMemoryEffectFree(&operation) ||
+               llvm::any_of(operation.getOperandTypes(), isQubit) ||
+               llvm::any_of(operation.getResultTypes(), isQubit);
+      });
   if (hasNonUnitaryOperation) {
-    return modifierOp->emitOpError(
-        "body must not contain non-unitary operations or access registers");
+    return modifierOp->emitOpError("body must contain only unitary operations "
+                                   "and memory-effect-free classical "
+                                   "operations without regions");
   }
 
-  SetVector<Value> captures;
-  getUsedValuesDefinedAbove(modifierOp->getRegions(), captures);
-  if (llvm::any_of(captures, [](Value value) {
-        return isa<QubitType>(value.getType());
-      })) {
+  if (!hasPositionalBodyYields(body)) {
     return modifierOp->emitOpError(
-        "body must not capture qubits from above; use only its aliased block "
-        "arguments");
+        "yielded qubits must continue body arguments positionally");
   }
 
+  SmallPtrSet<Value, 4> uniqueQubits;
+  for (auto qubit : unitary.getInputQubits()) {
+    if (!uniqueQubits.insert(qubit).second) {
+      return modifierOp->emitOpError("duplicate qubit found");
+    }
+  }
   return success();
 }
 
@@ -64,7 +103,7 @@ SmallVector<size_t> getUsedQubitIndices(Block& body) {
   for (auto [index, arg, yielded] : llvm::enumerate(
            body.getArguments(), body.getTerminator()->getOperands())) {
     // A qubit that the body only yields back is not acted upon.
-    if (!arg.hasOneUse() || yielded != arg) {
+    if (yielded != arg) {
       used.push_back(index);
     }
   }
@@ -110,6 +149,20 @@ SmallVector<Value> inlineNarrowedBody(Block& body, ValueRange qubits,
       mqt::inlineBodyReturningYields(body, replacements, rewriter);
   return llvm::map_to_vector(
       used, [&](const size_t index) { return yielded[index]; });
+}
+
+void replacePermutedModifier(UnitaryOpInterface original,
+                             UnitaryOpInterface replacement,
+                             RewriterBase& rewriter) {
+  DenseMap<Value, Value> outputs;
+  for (auto [input, output] : llvm::zip_equal(replacement.getInputQubits(),
+                                              replacement.getOutputQubits())) {
+    outputs.try_emplace(input, output);
+  }
+  rewriter.replaceOp(original, llvm::map_to_vector(original.getInputQubits(),
+                                                   [&](Value input) {
+                                                     return outputs.at(input);
+                                                   }));
 }
 
 } // namespace mlir::qco::detail

@@ -8,24 +8,37 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Target/OpenQASM/Detail/OpenQASMLexer.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 
-#include "mlir/Target/OpenQASM/Detail/OpenQASMUnicode.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMUnicode.h"
 
-#include <llvm/ADT/SmallString.h>
-#include <llvm/ADT/StringRef.h>
-#include <llvm/ADT/StringSwitch.h>
-#include <llvm/Support/ConvertUTF.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/ConvertUTF.h"
+#include "llvm/Support/Error.h"
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
+#include <system_error>
 #include <utility>
 
-namespace mlir::oq3::frontend::detail {
+#ifdef __APPLE__
+#include <cerrno>
+#include <xlocale.h>
+#endif
+
+namespace mlir::openqasm::frontend::detail {
 
 [[nodiscard]] static bool canStartIdentifier(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -93,15 +106,20 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("OPENQASM", TokenKind::OpenQASM)
       .Case("include", TokenKind::Include)
       .Case("const", TokenKind::Const)
+      .Case("array", TokenKind::Array)
+      .Case("readonly", TokenKind::Readonly)
+      .Case("mutable", TokenKind::Mutable)
       .Case("qubit", TokenKind::Qubit)
       .Case("qreg", TokenKind::Qreg)
       .Case("bit", TokenKind::Bit)
       .Case("creg", TokenKind::CReg)
       .Case("gate", TokenKind::Gate)
       .Case("opaque", TokenKind::Opaque)
+      .Case("input", TokenKind::Input)
       .Case("output", TokenKind::Output)
       .Case("barrier", TokenKind::Barrier)
       .Case("reset", TokenKind::Reset)
+      .Case("delay", TokenKind::Delay)
       .Case("measure", TokenKind::Measure)
       .Case("if", TokenKind::If)
       .Case("else", TokenKind::Else)
@@ -116,6 +134,7 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("gphase", TokenKind::Gphase)
       .Case("inv", TokenKind::Inv)
       .Case("pow", TokenKind::Pow)
+      .Case("sizeof", TokenKind::SizeOf)
       .Case("ctrl", TokenKind::Ctrl)
       .Case("negctrl", TokenKind::NegCtrl)
       .Case("int", TokenKind::Int)
@@ -126,16 +145,41 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("duration", TokenKind::Duration)
       .Case("true", TokenKind::True)
       .Case("false", TokenKind::False)
-      .Cases({"defcalgrammar", "def", "cal", "defcal"},
-             TokenKind::UnsupportedKeyword)
+      .Case("def", TokenKind::Def)
+      .Case("return", TokenKind::Return)
+      .Cases({"defcalgrammar", "cal", "defcal"}, TokenKind::UnsupportedKeyword)
       .Cases({"extern", "box", "let"}, TokenKind::UnsupportedKeyword)
-      .Cases({"end", "return"}, TokenKind::UnsupportedKeyword)
-      .Cases({"pragma", "input", "readonly", "mutable"},
-             TokenKind::UnsupportedKeyword)
-      .Cases({"complex", "array", "void", "stretch"},
-             TokenKind::UnsupportedKeyword)
-      .Cases({"durationof", "delay", "im"}, TokenKind::UnsupportedKeyword)
+      .Case("end", TokenKind::UnsupportedKeyword)
+      .Case("pragma", TokenKind::UnsupportedKeyword)
+      .Cases({"complex", "void", "stretch"}, TokenKind::UnsupportedKeyword)
+      .Cases({"durationof", "im"}, TokenKind::UnsupportedKeyword)
       .Default(TokenKind::Identifier);
+}
+
+std::optional<uint64_t> Token::exactUnsignedValue() const {
+  if (kind == TokenKind::IntegerLiteral && !wideInteger) {
+    return intValue;
+  }
+  if (kind != TokenKind::FloatLiteral) {
+    return std::nullopt;
+  }
+  // Binary128 represents every uint64_t exactly, including integer-valued
+  // decimal or scientific literals that lose precision in binary64.
+  llvm::SmallString<32> digits;
+  llvm::copy_if(spelling, std::back_inserter(digits),
+                [](char ch) { return ch != '_'; });
+  APFloat number(APFloat::IEEEquad());
+  const auto status = llvm::expectedToOptional(
+      number.convertFromString(digits, APFloat::rmNearestTiesToEven));
+  llvm::APSInt ticks(64);
+  bool exact = false;
+  if (status != APFloat::opOK ||
+      number.convertToInteger(ticks, APFloat::rmTowardZero, &exact) !=
+          APFloat::opOK ||
+      !exact) {
+    return std::nullopt;
+  }
+  return ticks.getZExtValue();
 }
 
 StringRef describe(const TokenKind kind) {
@@ -248,99 +292,102 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
   return token;
 }
 
+/// Convert decimal floating-point digits without separators, correctly
+/// rounded. Return false if `digits` is not a complete decimal literal.
+static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+// libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
+// in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
+#if (defined(_LIBCPP_VERSION) &&                                               \
+     defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) &&            \
+     _LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) ||                    \
+    (!defined(_LIBCPP_VERSION) && defined(__cpp_lib_to_chars))
+  const auto [end, error] =
+      std::from_chars(digits.begin(), digits.end(), value);
+  if (error != std::errc::result_out_of_range) {
+    return error == std::errc{} && end == digits.end();
+  }
+#elif defined(__APPLE__)
+  // Older macOS targets lack it; strtod_l rounds correctly, too, and a null
+  // locale selects the C locale (xlocale(3)).
+  errno = 0;
+  char* end = nullptr;
+  value = strtod_l(digits.c_str(), &end, nullptr);
+  if (errno != ERANGE) {
+    return end == digits.end();
+  }
+#endif
+  // APFloat keeps the previous underflow and overflow results.
+  return !StringRef(digits).getAsDouble(value);
+}
+
 Token Lexer::lexNumber(const char* start) {
   const auto isSeparator = [](const char value) { return value == '_'; };
+  unsigned radix = 10;
+  bool isFloat = false;
+  const char* digits = start;
   if (*start == '0' && (peek() == 'b' || peek() == 'B' || peek() == 'o' ||
                         peek() == 'O' || peek() == 'x' || peek() == 'X')) {
     const char prefix = peek();
+    radix = prefix == 'b' || prefix == 'B'   ? 2
+            : prefix == 'o' || prefix == 'O' ? 8
+                                             : 16;
     cur += 2;
-    unsigned radix = 16;
-    if (prefix == 'b' || prefix == 'B') {
-      radix = 2;
-    } else if (prefix == 'o' || prefix == 'O') {
-      radix = 8;
-    }
-    const char* digits = cur;
+    digits = cur;
     while (!atEnd() && ((std::isalnum(static_cast<unsigned char>(*cur)) != 0) ||
                         isSeparator(*cur))) {
       ++cur;
     }
-    const StringRef text(start, static_cast<size_t>(cur - start));
-    const StringRef digitText(digits, static_cast<size_t>(cur - digits));
-    Token token{
-        .kind = TokenKind::IntegerLiteral,
-        .loc = SMLoc::getFromPointer(start),
-        .identifier = {},
-        .stringValue = {},
-        .spelling = text,
-        .intValue = 0,
-        .floatValue = 0.0,
-        .wideInteger = false,
-    };
-    llvm::SmallString<32> normalized;
-    for (const char value : digitText) {
-      if (!isSeparator(value)) {
-        normalized.push_back(value);
+  } else {
+    while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
+      ++cur;
+    }
+    if (!atEnd() && *cur == '.') {
+      isFloat = true;
+      ++cur;
+      while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
+        ++cur;
       }
     }
-    if (digitText.empty() ||
-        !hasValidSeparators(digitText,
-                            [radix](const char value) {
-                              return isDigitForRadix(value, radix);
-                            }) ||
-        StringRef(normalized).getAsInteger(radix, token.intValue)) {
-      token.kind = TokenKind::Error;
-    }
-    return token;
-  }
-
-  bool isFloat = false;
-  while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
-    ++cur;
-  }
-  if (!atEnd() && *cur == '.') {
-    isFloat = true;
-    ++cur;
-    while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
+    if (!atEnd() && (*cur == 'e' || *cur == 'E')) {
+      isFloat = true;
       ++cur;
+      if (!atEnd() && (*cur == '+' || *cur == '-')) {
+        ++cur;
+      }
+      while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
+        ++cur;
+      }
     }
   }
-  if (!atEnd() && (*cur == 'e' || *cur == 'E')) {
-    isFloat = true;
-    ++cur;
-    if (!atEnd() && (*cur == '+' || *cur == '-')) {
-      ++cur;
-    }
-    while (!atEnd() && (isDigit(*cur) || isSeparator(*cur))) {
-      ++cur;
-    }
-  }
-  const StringRef text(start, static_cast<size_t>(cur - start));
   Token token;
   token.loc = SMLoc::getFromPointer(start);
-  token.spelling = text;
+  token.spelling = StringRef(start, static_cast<size_t>(cur - start));
+  const StringRef digitText(digits, static_cast<size_t>(cur - digits));
   llvm::SmallString<32> normalized;
-  for (const char value : text) {
+  bool invalidDigits = digitText.empty();
+  for (const char value : digitText) {
     if (!isSeparator(value)) {
       normalized.push_back(value);
+      invalidDigits |= !isFloat && !isDigitForRadix(value, radix);
     }
   }
-  const bool invalidSeparators = !hasValidSeparators(
-      text, [](const char value) { return isDigit(value); });
+  const bool invalidSeparators =
+      !hasValidSeparators(digitText, [radix](const char value) {
+        return isDigitForRadix(value, radix);
+      });
   if (isFloat) {
     token.kind = TokenKind::FloatLiteral;
-    if (invalidSeparators ||
-        StringRef(normalized).getAsDouble(token.floatValue) ||
+    if (invalidSeparators || !parseDecimalFloat(normalized, token.floatValue) ||
         !std::isfinite(token.floatValue)) {
       token.kind = TokenKind::Error;
     }
   } else {
     token.kind = TokenKind::IntegerLiteral;
-    if (invalidSeparators) {
+    if (invalidDigits || invalidSeparators) {
       token.kind = TokenKind::Error;
-    } else if (StringRef(normalized).getAsInteger(10, token.intValue)) {
+    } else if (StringRef(normalized).getAsInteger(radix, token.intValue)) {
       token.wideInteger = true;
-      token.stringValue = text;
+      token.stringValue = token.spelling;
       token.intValue = 0;
     }
   }
@@ -423,9 +470,13 @@ Token Lexer::next() {
   size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
-    unsupportedHashKeywordWidth = 4;
-  } else if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
-             (remaining == 7 || !canContinueIdentifier(cur[7]))) {
+    cur += 4;
+    token.kind = TokenKind::Dim;
+    token.spelling = StringRef(start, 4);
+    return token;
+  }
+  if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
+      (remaining == 7 || !canContinueIdentifier(cur[7]))) {
     unsupportedHashKeywordWidth = 7;
   }
   if (unsupportedHashKeywordWidth != 0) {
@@ -522,6 +573,9 @@ Token Lexer::next() {
     return peek() == '=' ? twoChar(TokenKind::GreaterEquals)
                          : single(TokenKind::Greater);
   case '+':
+    if (peek() == '+') {
+      return twoChar(TokenKind::DoublePlus);
+    }
     return peek() == '=' ? twoChar(TokenKind::CompoundAssign)
                          : single(TokenKind::Plus);
   case '-':
@@ -572,4 +626,4 @@ Token Lexer::next() {
   return single(TokenKind::Error);
 }
 
-} // namespace mlir::oq3::frontend::detail
+} // namespace mlir::openqasm::frontend::detail

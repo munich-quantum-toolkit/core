@@ -11,12 +11,13 @@
 #include "dd/RealNumber.hpp"
 
 #include "dd/DDDefinitions.hpp"
+#include "dd/LinkedListBase.hpp"
+
+#include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
-#include <istream>
-#include <ostream>
 
 namespace dd {
 namespace {
@@ -27,6 +28,12 @@ constexpr std::uintptr_t IMMORTAL_FLAG = std::uintptr_t{1} << 2U;
 
 RealNumber* RealNumber::next() const noexcept {
   return RealNumber::getAlignedPointer(reinterpret_cast<RealNumber*>(next_));
+}
+
+void RealNumber::setNext(LLBase* next) noexcept {
+  const auto flags =
+      reinterpret_cast<uintptr_t>(next_) & (MARK_FLAG | IMMORTAL_FLAG);
+  next_ = reinterpret_cast<LLBase*>(reinterpret_cast<uintptr_t>(next) | flags);
 }
 
 RealNumber* RealNumber::getAlignedPointer(const RealNumber* e) noexcept {
@@ -48,21 +55,32 @@ RealNumber* RealNumber::flipPointerSign(const RealNumber* e) noexcept {
                                        NEG_FLAG);
 }
 
+// Only package-owned entries participate in collection. Independent packages
+// share the static numbers, including their sign-tagged aliases.
 void RealNumber::mark(RealNumber* e) noexcept {
-  RealNumber* p = getAlignedPointer(e);
-  p->next_ = reinterpret_cast<RealNumber*>(
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
+  p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) | MARK_FLAG);
 }
 
 void RealNumber::unmark(RealNumber* e) noexcept {
-  RealNumber* p = getAlignedPointer(e);
-  p->next_ = reinterpret_cast<RealNumber*>(
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
+  p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) & ~MARK_FLAG);
 }
 
 void RealNumber::immortalize(RealNumber* e) noexcept {
-  RealNumber* p = +getAlignedPointer(e);
-  p->next_ = reinterpret_cast<RealNumber*>(
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
+  p->next_ = reinterpret_cast<LLBase*>(
       reinterpret_cast<std::uintptr_t>(p->next_) | IMMORTAL_FLAG);
 }
 
@@ -105,17 +123,13 @@ bool RealNumber::approximatelyZero(const RealNumber* e) noexcept {
   return e == &constants::zero || approximatelyZero(val(e));
 }
 
-void RealNumber::writeBinary(const RealNumber* e, std::ostream& os) {
+void RealNumber::writeBinary(const RealNumber* e, llvm::raw_ostream& os) {
   const auto temp = val(e);
   writeBinary(temp, os);
 }
 
-void RealNumber::writeBinary(const fp num, std::ostream& os) {
+void RealNumber::writeBinary(const fp num, llvm::raw_ostream& os) {
   os.write(reinterpret_cast<const char*>(&num), sizeof(fp));
-}
-
-void RealNumber::readBinary(dd::fp& num, std::istream& is) {
-  is.read(reinterpret_cast<char*>(&num), sizeof(fp));
 }
 
 namespace constants {

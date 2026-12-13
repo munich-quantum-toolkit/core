@@ -8,27 +8,23 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 
-#include "mlir/Dialect/QCO/IR/QCOInterfaces.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/DenseSet.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/TypeSwitch.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/Dialect/MQT/IR/MQTDialect.h>
-#include <mlir/Dialect/QCO/IR/QCODialect.h>
-#include <mlir/IR/Block.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/Diagnostics.h>
-#include <mlir/IR/Operation.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/Visitors.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/WalkResult.h>
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/TypeID.h"
+#include "mlir/Transforms/RegionUtils.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -36,58 +32,34 @@
 
 namespace mlir::qco {
 
-[[nodiscard]] static LogicalResult verifyLinearValue(Value value) {
-  if (!isLinearQubitType(value.getType()) || value.hasOneUse()) {
-    return success();
-  }
-  return emitError(value.getLoc())
-         << "expected linear QCO value to have exactly one use, but found "
-         << value.getNumUses();
+std::optional<TypeID> getFixedGateInverseType(Operation* op) {
+  return llvm::TypeSwitch<Operation*, std::optional<TypeID>>(op)
+      .Case<HOp, XOp, YOp, ZOp, SWAPOp, ECROp, RCCXOp>(
+          [](auto gate) { return gate->getName().getTypeID(); })
+      .Case([](SOp) { return TypeID::get<SdgOp>(); })
+      .Case([](SdgOp) { return TypeID::get<SOp>(); })
+      .Case([](TOp) { return TypeID::get<TdgOp>(); })
+      .Case([](TdgOp) { return TypeID::get<TOp>(); })
+      .Case([](SXOp) { return TypeID::get<SXdgOp>(); })
+      .Case([](SXdgOp) { return TypeID::get<SXOp>(); })
+      .Default([](auto*) { return std::nullopt; });
 }
 
-LogicalResult verifyLinearity(Operation* root) {
-  func::FuncOp entryPoint;
-  if (auto moduleOp = dyn_cast<ModuleOp>(root)) {
-    entryPoint = mqt::getEntryPoint(moduleOp);
-  }
-
-  DenseSet<uint64_t> staticIndices;
-  const auto walkResult = root->walk([&](Operation* op) {
-    if (auto staticOp = dyn_cast<StaticOp>(op)) {
-      if (entryPoint &&
-          (entryPoint.isDeclaration() ||
-           staticOp->getBlock() != &entryPoint.getBody().front())) {
-        staticOp.emitError()
-            << "expected static qubits in the entry block of program entry "
-               "function @"
-            << entryPoint.getSymName();
-        return WalkResult::interrupt();
-      }
-      if (!staticIndices.insert(staticOp.getIndex()).second) {
-        staticOp.emitError()
-            << "expected each static qubit index to identify one linear "
-               "value, but found duplicate index "
-            << staticOp.getIndex();
-        return WalkResult::interrupt();
-      }
-    }
-    for (auto result : op->getResults()) {
-      if (failed(verifyLinearValue(result))) {
-        return WalkResult::interrupt();
-      }
-    }
-    for (Region& region : op->getRegions()) {
-      for (Block& block : region) {
-        for (auto argument : block.getArguments()) {
-          if (failed(verifyLinearValue(argument))) {
-            return WalkResult::interrupt();
-          }
-        }
-      }
-    }
-    return WalkResult::advance();
+bool hasLinearQubitCapture(Operation* operation) {
+  bool hasCapture = false;
+  visitUsedValuesDefinedAbove(operation->getRegions(), [&](OpOperand* operand) {
+    hasCapture |= isLinearQubitType(operand->get().getType());
   });
-  return walkResult.wasInterrupted() ? failure() : success();
+  return hasCapture;
+}
+
+LogicalResult verifyQubitScope(Operation* operation) {
+  if (hasLinearQubitCapture(operation)) {
+    return operation->emitOpError(
+        "regions must not capture QCO linear values from above; pass them as "
+        "region arguments");
+  }
+  return success();
 }
 
 /// Returns the wire index for @p wire in @p wireIds, or `std::nullopt` if
@@ -111,50 +83,77 @@ static void propagateWireIds(UnitaryOpInterface unitary,
   }
 }
 
-/// Returns the @p unitary embedded on @p numTargets modifier wires using @p
-/// wireIds.
-[[nodiscard]] static std::optional<DynamicMatrix>
-embedUnitaryInBody(UnitaryOpInterface unitary, size_t numTargets,
-                   const DenseMap<Value, size_t>& wireIds) {
+/// Embed the first unitary, then premultiply subsequent gates in place.
+[[nodiscard]] static bool
+premultiplyUnitaryInBody(UnitaryOpInterface unitary, size_t numTargets,
+                         const DenseMap<Value, size_t>& wireIds,
+                         std::optional<DynamicMatrix>& acc) {
   const auto numOpQubits = unitary.getNumQubits();
   if (numOpQubits == 0 || numOpQubits > 2) {
-    return std::nullopt;
+    if (numOpQubits != numTargets ||
+        !llvm::all_of(
+            llvm::enumerate(unitary.getInputQubits()), [&](auto entry) {
+              return lookupWireId(wireIds, entry.value()) == entry.index();
+            })) {
+      return false;
+    }
+    auto matrix = unitary.getUnitaryMatrix<DynamicMatrix>();
+    if (!matrix) {
+      return false;
+    }
+    if (acc) {
+      acc->premultiplyBy(*matrix);
+    } else {
+      acc.swap(matrix);
+    }
+    return true;
   }
 
   if (numOpQubits == 1) {
     const auto wire = lookupWireId(wireIds, unitary.getInputQubit(0));
     if (!wire.has_value()) {
-      return std::nullopt;
+      return false;
     }
     const auto matrix = unitary.getUnitaryMatrix<Matrix2x2>();
     if (!matrix) {
-      return std::nullopt;
+      return false;
     }
-    return matrix->embedInNqubit(numTargets, *wire);
+    if (acc) {
+      acc->premultiplyByEmbedded1Q(*matrix, numTargets, *wire);
+    } else {
+      acc = matrix->embedInNqubit(numTargets, *wire);
+    }
+    return true;
   }
 
   const auto q0 = lookupWireId(wireIds, unitary.getInputQubit(0));
   const auto q1 = lookupWireId(wireIds, unitary.getInputQubit(1));
   if (!q0.has_value() || !q1.has_value()) {
-    return std::nullopt;
+    return false;
   }
   const auto matrix = unitary.getUnitaryMatrix<Matrix4x4>();
   if (!matrix) {
-    return std::nullopt;
+    return false;
   }
-  return matrix->embedInNqubit(numTargets, *q0, *q1);
+  if (!acc) {
+    acc = matrix->embedInNqubit(numTargets, *q0, *q1);
+  } else if (numTargets == 2) {
+    acc->premultiplyByEmbedded2Q(matrix->reorderForQubits(*q0, *q1), 2, 0, 1);
+  } else {
+    acc->premultiplyByEmbedded2Q(*matrix, numTargets, *q0, *q1);
+  }
+  return true;
 }
 
 std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
                                                size_t numTargets) {
-  if (numTargets == 0 || numTargets > kMaxModifierTargetQubits ||
+  if (numTargets > kMaxModifierTargetQubits ||
       block.getNumArguments() != numTargets) {
     return std::nullopt;
   }
 
   std::optional<DynamicMatrix> acc;
   Complex global{1.0, 0.0};
-  bool found = false;
 
   DenseMap<Value, size_t> wireIds;
   for (size_t i = 0; i < numTargets; ++i) {
@@ -174,20 +173,13 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
                 return false;
               }
               global *= matrix->value;
-              found = true;
               return true;
             })
             .Case([&](UnitaryOpInterface unitary) {
-              auto embedded = embedUnitaryInBody(unitary, numTargets, wireIds);
-              if (!embedded.has_value()) {
+              if (!premultiplyUnitaryInBody(unitary, numTargets, wireIds,
+                                            acc)) {
                 return false;
               }
-              if (!acc.has_value()) {
-                acc.swap(embedded);
-              } else {
-                acc->premultiplyBy(*embedded);
-              }
-              found = true;
               propagateWireIds(unitary, wireIds);
               return true;
             })
@@ -204,7 +196,11 @@ std::optional<DynamicMatrix> composeBodyMatrix(Block& block,
     }
   }
 
-  if (!found) {
+  auto yield = dyn_cast<YieldOp>(block.getTerminator());
+  if (!yield || yield.getTargets().size() != numTargets ||
+      !llvm::all_of(llvm::enumerate(yield.getTargets()), [&](auto entry) {
+        return lookupWireId(wireIds, entry.value()) == entry.index();
+      })) {
     return std::nullopt;
   }
   if (!acc.has_value()) {

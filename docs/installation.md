@@ -1,6 +1,3 @@
-<!--- This file has been generated from an external template. Please do not modify it directly. -->
-<!--- Changes should be contributed to https://github.com/munich-quantum-toolkit/templates. -->
-
 # Installation
 
 MQT Core is primarily developed as a C++20 library with Python bindings. The
@@ -72,15 +69,150 @@ downloaded and installed.
 Verify the installation:
 
 ```console
-python -c "import mqt.core; print(mqt.core.__version__)"
+python -c "from importlib.metadata import version; print(version('mqt.core'))"
 ```
 
 This prints the installed package version.
 
-## Building from Source for Performance
+## Build performance
 
-To get the best performance and enable platform-specific optimizations not
-available in portable wheels, we recommend building the library from source:
+Prebuilt wheels include the compiler, simulator, QDMI driver, and device
+bundles. They also provide the `mqt-core` command with `compile`, `bench`,
+`simulate`, and `run` subcommands. You can use the bundled QDMI C interfaces
+from a CMake application without installing an LLVM SDK; see {doc}`cpp_api`. C++
+development libraries and headers require a source installation.
+
+The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
+assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
+using Clang 23.1.7, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
+and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
+Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
+`cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
+shell with Clang and the MSVC 14.52 or newer C++ libraries installed. Python
+package builds in such a shell select this preset automatically.
+
+### Command-line tools
+
+Run MQT Core in an isolated tool environment with
+[uv](https://docs.astral.sh/uv/guides/tools/):
+
+```sh
+uvx mqt-core bench list
+uvx mqt-core bench describe ghz
+uvx mqt-core compile input.qasm --qdmi-device=mqt.ddsim.default -o output.bc
+uvx mqt-core simulate output.bc --shots 1024
+```
+
+`uvx` installs and caches the package and runs its `mqt-core` entry point. For a
+persistent command, use `uv tool install mqt-core` or `pipx install mqt-core`. A
+regular package installation also provides `mqt-core` and `python -m mqt.core`,
+with the same arguments:
+
+```sh
+mqt-core --help
+mqt-core compile --help
+mqt-core bench --help
+mqt-core simulate --help
+mqt-core run --help
+mqt-core --version
+mqt-core --include-dir
+mqt-core --cmake-dir
+```
+
+The path options report directories in the installed package and fail if those
+directories are missing. `--include-dir` selects the native headers and
+`--cmake-dir` locates the CMake package root, including bundled dependencies,
+for `find_package(mqt-core)`.
+
+`mqt-core simulate circuit.qasm` compiles the source and runs DDSIM in a
+separate worker process. Use `--shots` to set the number of samples (default
+1024). You can also simulate QC MLIR (`.mlir`), Quake (`.qke`), and `jeff`
+(`.jeff`) sources or submit QIR text (`.ll`) and bitcode (`.bc`) with one Base
+or Adaptive entry point. See the
+[benchmark workflow](benchmarks.md#run-the-command-line-workflow) for
+generation, compilation, simulation, and evaluation.
+
+### Run on a QDMI device
+
+The Python command discovers manifests advertised by installed provider
+packages, using the same mechanism as the Python QDMI API. For example,
+`iqm-qdmi` registers `iqm.emerald`. List available IDs without opening device
+sessions:
+
+```sh
+uvx --with iqm-qdmi mqt-core compile --qdmi-list-devices
+```
+
+To compile and submit through one device session:
+
+```sh
+export IQM_TOKEN='<your token>'
+uvx --with iqm-qdmi mqt-core run circuit.qasm --qdmi-device=iqm.emerald --shots=1024
+```
+
+`run` and `simulate` print counts as JSON. Both accept `--seed` for reproducible
+sampling on devices that support the QDMI seed parameter.
+
+For OpenQASM, QC MLIR, Quake (`.qke`), and `jeff` sources, the compiler restores
+logical output order and repeated measurements through the result layout. Return
+at least one classical bit to obtain counts. To sample the final qubits of an
+OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`.
+
+QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files go directly to
+the device, which must support the format. These files omit the compiler's
+result layout, so the commands return raw device counts.
+
+To keep the compiled IQM circuit for inspection or repeated submission:
+
+```sh
+uvx --with iqm-qdmi mqt-core compile circuit.qasm --qdmi-device=iqm.emerald -o circuit.json
+uvx --with iqm-qdmi mqt-core run circuit.json --qdmi-device=iqm.emerald --shots=1024
+```
+
+The IQM provider reads `IQM_TOKEN` and supplies the device's supported formats
+and hardware information. The compiler selects IQM JSON for this device. Each
+command opens its own device session; the single `run` command shares one
+session between compilation and submission. These examples submit to the
+selected IQM device. For local execution, use `simulate` instead.
+
+For a persistent installation, use `uv tool install --with iqm-qdmi mqt-core`,
+then invoke `mqt-core` directly. Provider discovery also works with regular
+Python installations. A standalone native executable uses the configured
+[QDMI registry](qdmi/driver.md); Python package discovery belongs to the Python
+launcher.
+
+### Export jeff and QPY
+
+The native compiler can export `jeff`. The Python command can additionally
+export Qiskit's QPY format when Qiskit is installed:
+
+```sh
+uvx mqt-core compile circuit.qasm -o circuit.jeff
+uvx --with=qiskit mqt-core compile circuit.qasm -o circuit.qpy
+```
+
+When `--emit` is omitted, `.jeff`, `.qasm`, `.ll`, `.bc`, and `.qpy` select
+jeff, OpenQASM 3, textual QIR, QIR bitcode, and QPY respectively. Untargeted QIR
+defaults to the Adaptive profile; use `--emit=qir-base` to select Base. For a
+QDMI device, QIR uses Adaptive when supported and Base otherwise, with the
+encoding selected by the extension. `.json` selects IQM JSON and requires a
+suitable target. Explicit `--emit` or `--payload-spec` settings take precedence.
+Without a recognized extension, untargeted compilation defaults to QC MLIR and
+device compilation selects a supported execution format.
+
+`--with=qiskit` installs the optional serializer directly. Installing
+`mqt-core[qiskit]` instead also applies MQT Core's Qiskit dependency
+requirements. QPY output preserves target gate aliases, physical qubit
+addresses, and layout metadata. QPY submission does not require Qiskit on the
+client when the destination device accepts QPY directly.
+
+The Python command runs the shared native compiler and Qiskit's serializer in
+one process. Native compilation options also apply to QPY output. Reoptimizing
+previously mapped MLIR discards its existing layout metadata.
+
+### Building from source
+
+Build from source to tune MQT Core for the machine that will run it:
 
 ::::{tab-set}
 :sync-group: installer
@@ -105,9 +237,51 @@ pip install mqt.core --no-binary mqt.core
 
 ::::
 
-This requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.24 or newer.
+You need a C++20 compiler and [CMake](https://cmake.org/) 3.29 or newer. The
+contributing guide lists the {ref}`compilers we test <tested-compilers>`. CMake
+downloads a compatible LLVM/MLIR SDK when none is available. See
+{ref}`setting-up-mlir` for supported platforms and offline builds.
+
+Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
+tuning and LTO when the compiler supports them. To use mold from the SDK with
+matching Clang 23.1.7 on Linux, pass the same setting as the release wheels.
+
+```console
+CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
+  -Ccmake.define.MQT_CORE_USE_SDK_MOLD=ON
+```
+
+Keep native builds on compatible CPUs. For redistribution, set
+`-Ccmake.define.DEPLOY=ON` and choose the target platform's compiler and system
+baseline. Cibuildwheel sets deployment mode explicitly for release wheels. The
+`DEPLOY` environment variable overrides the CMake setting. Deployment builds use
+the pinned LLVM/MLIR SDK unless `MLIR_DIR` or `LLVM_DIR` selects one, and
+require it without assertions or ABI-breaking checks.
+
+Clang and Apple Clang use ThinLTO through CMake's `ENABLE_IPO` option. For a
+local C++ build, `cmake --preset release` selects the same release defaults;
+pass `-DENABLE_IPO=OFF` to disable LTO. GCC can use mold 3 or newer with
+`-DCMAKE_LINKER_TYPE=MOLD`. Clang with mold also needs a matching LLVM LTO
+plugin; LLD includes the required support. MSVC IPO applies to static libraries
+and DLLs with explicit exports; CMake cannot extract automatic exports from MSVC
+IPO objects. MSVC builds with native tests default IPO off because each test
+link otherwise repeats code generation from the libraries. Windows native CI
+also disables IPO to shorten test links. Use `-DENABLE_IPO=ON` to test IPO
+explicitly. Local Windows Clang Release builds and release wheels enable IPO.
+
+On Linux, Clang caches ThinLTO results when using LLD or mold from the SDK.
+Windows and macOS also cache ThinLTO with their linkers. The linkers prune the
+`thinlto-cache-<configuration>` directory automatically. Linux uses a 1 GiB
+cache limit and enables safe identical code folding outside Debug builds with
+these linkers. `-DENABLE_CACHE=OFF` disables automatic compiler and linker
+caching. Explicit `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER`
+settings take precedence over compiler-cache detection, including an empty value
+to disable it for one language.
+
+Native tuning and LTO apply to the MQT Core code being compiled. Prebuilt
+LLVM/MLIR SDK libraries retain their own build settings, and LTO does not
+optimize across separate shared libraries. Benchmark your application before
+changing the compiler or LTO settings.
 
 ## Integrating MQT Core into Your Project
 
@@ -175,7 +349,7 @@ flexibility in how the library is integrated into the project.
 include(FetchContent)
 set(FETCH_PACKAGES "")
 
-# cmake-format: off
+# cmakefmt: off
 set(MQT_CORE_MINIMUM_VERSION "<minimum_version>"
     CACHE STRING "MQT Core minimum version")
 set(MQT_CORE_VERSION "<version>"
@@ -184,12 +358,12 @@ set(MQT_CORE_REV "<revision>"
     CACHE STRING "MQT Core identifier (tag, branch or commit hash)")
 set(MQT_CORE_REPO_OWNER "munich-quantum-toolkit"
     CACHE STRING "MQT Core repository owner (change when using a fork)")
-# cmake-format: on
+# cmakefmt: on
 FetchContent_Declare(
   mqt-core
   GIT_REPOSITORY https://github.com/${MQT_CORE_REPO_OWNER}/core.git
   GIT_TAG ${MQT_CORE_REV}
-  FIND_PACKAGE_ARGS ${MQT_CORE_MINIMUM_VERSION})
+  FIND_PACKAGE_ARGS ${MQT_CORE_MINIMUM_VERSION} COMPONENTS Development)
 list(APPEND FETCH_PACKAGES mqt-core)
 
 # Make all declared dependencies available.
@@ -234,7 +408,7 @@ Then, in your project's {code}`CMakeLists.txt`, use {code}`find_package()` to
 locate the installed library:
 
 ```cmake
-find_package(mqt-core <version> REQUIRED)
+find_package(mqt-core <version> REQUIRED COMPONENTS Development)
 ```
 
 :::
@@ -249,7 +423,7 @@ Set up a reproducible development environment for MQT Core. This is the
 recommended starting point for both bug fixes and new features. For detailed
 guidelines and workflows, see {doc}`contributing`.
 
-1. Get the code: <!-- rumdl-disable-line MD013 -->
+1. Get the code:
 
    ::::{tab-set}
 
@@ -274,7 +448,7 @@ guidelines and workflows, see {doc}`contributing`.
    repository, clone the repository locally.
 
    ```console
-   git clone git@github.com/munich-quantum-toolkit/core.git mqt-core
+   git clone git@github.com:munich-quantum-toolkit/core.git mqt-core
    ```
 
    :::
@@ -295,14 +469,13 @@ guidelines and workflows, see {doc}`contributing`.
 
    Now you can make your changes locally.
 
-4. Install the project and its development dependencies: <!-- rumdl-disable-line MD013 -->
+4. Install the project and its development dependencies:
 
    We highly recommend using modern, fast tooling for the development workflow.
-   We recommend using [{code}`uv`][uv].
-   If you don't have {code}`uv`,
-   follow the installation instructions in the recommendation above
-   (see {ref}`tip above <uv-recommendation>`).
-   See the [uv documentation][uv] for more information.
+   We recommend using [{code}`uv`][uv]. If you don't have {code}`uv`, follow the
+   installation instructions in the recommendation above (see
+   {ref}`tip above <uv-recommendation>`). See the [uv documentation][uv] for
+   more information.
 
    ::::{tab-set}
    :sync-group: installer
@@ -310,7 +483,8 @@ guidelines and workflows, see {doc}`contributing`.
    :::{tab-item} {code}`uv` _(recommended)_
    :sync: uv
 
-   Install the project (including development dependencies) with [{code}`uv`][uv]:
+   Install the project (including development dependencies) with
+   [{code}`uv`][uv]:
 
    ```console
    uv sync
@@ -336,17 +510,18 @@ guidelines and workflows, see {doc}`contributing`.
 
    ::::
 
-5. Install pre-commit hooks to ensure code quality: <!-- rumdl-disable-line MD013 -->
+5. Install pre-commit hooks to ensure code quality:
 
-   The project uses pre-commit hooks for running linters and formatting tools on each commit.
-   These checks can be run manually via [{code}`nox`][nox], by running:
+   The project uses pre-commit hooks for running linters and formatting tools on
+   each commit. These checks can be run manually via [{code}`nox`][nox], by
+   running:
 
    ```console
-   nox -s lint
+   uvx nox -s lint
    ```
 
-   They can also be run automatically on every commit via [{code}`prek`][prek] (recommended). To set
-   this up, install {code}`prek`, e.g., via:
+   They can also be run automatically on every commit via [{code}`prek`][prek]
+   (recommended). To set this up, install {code}`prek`, e.g., via:
 
    ::::{tab-set}
 
@@ -382,97 +557,73 @@ guidelines and workflows, see {doc}`contributing`.
    prek install
    ```
 
-6. Install LLVM/MLIR as described below. It is required to build MQT Core from
-   source.
-
 (setting-up-mlir)=
 
 ## Setting Up MLIR
 
-MQT Core requires [MLIR](https://mlir.llvm.org/), which is part of the
-[LLVM](https://llvm.org/) project, to be available when building from source. To
-successfully build MQT Core, you must make an installation of MLIR available to
-the C++ builds on your platform.
+All MQT Core source builds require
+[LLVM](https://llvm.org/)/[MLIR](https://mlir.llvm.org/) 23.1.x, including
+embedded builds using `FetchContent` or `add_subdirectory`. CMake first searches
+for a compatible installed SDK. If none is available, it downloads a prebuilt
+SDK from [`portable-mlir-toolchain`] using a pinned [`setup-mlir`] installer and
+version manifest. The wheel's
+[Runtime component](cpp_api.md#use-the-wheels-native-runtime) needs no SDK.
 
-We highly recommend using the prebuilt MLIR distribution provided by the
-[`portable-mlir-toolchain`] project. These can be conveniently installed with
-the [`setup-mlir`] scripts as described below.
+### Automatic installation
 
-### Downloading the MLIR Distribution
+The first configure downloads the SDK into `_deps/llvm-<version>-<assertions>`
+inside the build directory. Subsequent configures reuse that installation. These
+CMake settings control the fallback:
 
-The [`setup-mlir`] repository provides installation scripts for all supported
-operating systems. You must pass the LLVM version (e.g., `23.1.0`) and the
-installation prefix (directory) where MLIR should be extracted. The scripts
-download a platform-specific archive. The only requirement is that the `tar`
-command is available on the system.
+| Setting                      | Default         | Effect                                               |
+| ---------------------------- | --------------- | ---------------------------------------------------- |
+| `MQT_CORE_AUTO_INSTALL_MLIR` | `ON`            | Download an SDK when none is available.              |
+| `MQT_CORE_MLIR_VERSION`      | `23.1.7`        | Select a version from the pinned installer manifest. |
+| `MQT_CORE_MLIR_ASSERTIONS`   | Build-dependent | Select an SDK with LLVM assertions enabled.          |
 
-::::{note}
-:name: tar-requirement
+All automatic downloads use Release SDKs. Assertions default to `ON` for
+single-config `Debug` and `RelWithDebInfo` builds, and `OFF` otherwise,
+including multi-config generators. Explicit settings take precedence. CMake
+caches this choice; after changing the build type in an existing build
+directory, use `-UMQT_CORE_MLIR_ASSERTIONS` to recompute the default or set it
+explicitly.
 
-`tar` is included by default on Windows 10 and Windows 11. On older Windows
-versions, you can install it, for example, via
-[Chocolatey](https://chocolatey.org/): `choco install tar`.
-::::
+Version overrides must use `X.Y.Z` syntax, belong to the LLVM 23.1 series, and
+exist in the pinned manifest; commit hashes are not accepted. These options do
+not replace or alter a compatible installed SDK. For example,
+`-DMQT_CORE_MLIR_ASSERTIONS=OFF` selects the assertion-free download; it does
+not change assertions in an SDK selected through `MLIR_DIR`. For Python builds,
+pass CMake settings as `-Ccmake.define.<setting>=<value>` to `uv pip install` or
+`pip install`.
 
-::::{tab-set}
+Automatic installation supports native Linux x86_64 and AArch64 with glibc,
+macOS AArch64, and Windows x86_64 and ARM64. Linux and macOS require Bash,
+`curl`, and `tar`; Windows requires PowerShell 7.4 or newer (`pwsh`) and `tar`.
+The installer selects the host architecture. Cross-compilation (including
+same-OS architecture changes), Intel macOS, universal2, and musl builds require
+a compatible SDK supplied by the user with automatic installation disabled. A
+compiler compatible with the SDK is still required.
 
-:::{tab-item} Linux and macOS
-
-Run the Bash script with the desired LLVM version and installation path:
-
-```console
-curl -LsSf https://github.com/munich-quantum-software/setup-mlir/releases/latest/download/setup-mlir.sh | bash -s -- -v 23.1.0 -p /path/to/installation
-```
-
-Replace `/path/to/installation` with the directory where the LLVM distribution
-should be installed (e.g., `/opt/llvm-23.1.0`).
-
-:::
-
-:::{tab-item} Windows (PowerShell)
-
-Run the PowerShell script with the desired LLVM version and installation path:
-
-```console
-powershell -ExecutionPolicy ByPass -c "& ([scriptblock]::Create((irm https://github.com/munich-quantum-software/setup-mlir/releases/latest/download/setup-mlir.ps1))) -llvm_version 23.1.0 -install_prefix \path\to\installation"
-```
-
-Replace `\path\to\installation` with the directory where the LLVM distribution
-should be installed (e.g., `C:\llvm-23.1.0`). For debug builds on Windows, add
-the `-use_debug` flag to the script invocation.
-
-:::
-
-::::
-
-For supported LLVM versions, commit hashes, and other options, see the
-[`setup-mlir`] repository and its
-[`version-manifest.json`](https://github.com/munich-quantum-software/setup-mlir/blob/main/version-manifest.json).
-
-::::{note}
-:name: mlir-build-note
-
-If you want to build MLIR from source, you can follow the instructions in the
-[`portable-mlir-toolchain`] repository. This is not recommended unless you need
-a specific configuration that is not available in the prebuilt distributions, as
-building MLIR from source can be complex and time-consuming.
-::::
+To disable LLVM/MLIR downloads, including for offline builds, set
+`-DMQT_CORE_AUTO_INSTALL_MLIR=OFF`. A completed SDK installation in the build
+directory can still be reused; otherwise, make an SDK available as shown below.
+Other build dependencies must also be available offline. For manual SDK
+installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
+[`portable-mlir-toolchain`] instructions.
 
 ### Making MLIR Available to the Build
 
-After installing MLIR, point the build system to it by setting the CMake
-variable {code}`MLIR_DIR` to the **CMake configuration directory** of the
-installation:
+Set `MLIR_DIR` to the directory that contains `MLIRConfig.cmake`. For a portable
+SDK, you can also set `LLVM_DIR` to the adjacent `llvm` directory. MQT Core uses
+the SDK already loaded by an embedding CMake project.
 
 ```console
 cmake -S . -B build -DMLIR_DIR=/path/to/installation/lib/cmake/mlir
 ```
 
-Replace `/path/to/installation` with the actual path to the MLIR installation
-from the previous step.
-
-Alternatively, you can set the {code}`MLIR_DIR` environment variable to the same
-path before running CMake:
+You can also set `MLIR_DIR` in the environment before running CMake. A
+repository-local `.env` file can supply `MLIR_DIR` when neither CMake nor the
+environment selects an SDK.
 
 ::::{tab-set}
 
