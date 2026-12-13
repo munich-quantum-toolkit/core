@@ -427,6 +427,35 @@ static FailureOr<Wires> applyPlacement(Region& body,
                        [](Value qubit) { return WireIterator(qubit); });
 }
 
+LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,
+                           DenseMap<Value, size_t> sites) {
+  if (!sites.empty() && (failed(mqt::verifyEntryBlockQuantumAllocations(
+                             entry->getParentOfType<ModuleOp>())) ||
+                         failed(validateRoutingOperations(entry)))) {
+    return failure();
+  }
+  const auto computation = discoverComputation(entry);
+  if (failed(computation) ||
+      failed(checkCapacity(entry, target, *computation))) {
+    return failure();
+  }
+  const auto& wires = computation->wires;
+  auto layout = Layout<QubitIndex>::identity(sites.empty() ? wires.size()
+                                                           : target.numSites());
+  for (size_t i = 0; i < wires.size() && !sites.empty(); ++i) {
+    if (auto it = sites.find(wires[i].qubit()); it != sites.end()) {
+      layout.swap(layout.getHardwareIndex(i), it->second);
+      sites.erase(it);
+    }
+  }
+  if (!sites.empty()) {
+    return entry.emitError("cannot identify the roots of the placed qubits");
+  }
+  IRRewriter rewriter(entry.getContext());
+  return success(succeeded(applyPlacement(entry.getFunctionBody(), target,
+                                          layout, *computation, rewriter)));
+}
+
 /// Assign allocation slots to sites without traversing or expanding their uses.
 static LogicalResult placeIndexedAllocations(func::FuncOp func,
                                              const CompilerTarget& target,
@@ -541,16 +570,7 @@ protected:
       return;
     }
 
-    const auto computation = discoverComputation(func);
-    if (failed(computation) ||
-        failed(checkCapacity(func, target, *computation))) {
-      signalPassFailure();
-      return;
-    }
-
-    const auto layout = Layout<QubitIndex>::identity(computation->wires.size());
-    if (failed(applyPlacement(func.getFunctionBody(), target, layout,
-                              *computation, rewriter))) {
+    if (failed(placeOnSites(func, target, DenseMap<Value, size_t>()))) {
       signalPassFailure();
     }
   }

@@ -10,9 +10,13 @@
 
 #pragma once
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
@@ -39,6 +43,10 @@ struct Interaction {
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
                    const CompilerTarget& target, size_t& budget,
                    size_t cutoff = 0, bool attachLeaf = false);
+
+/// Place the roots of the given wires at distinct vertices and fill idle sites.
+LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,
+                           DenseMap<Value, size_t> sites);
 
 } // namespace qco
 } // namespace mlir

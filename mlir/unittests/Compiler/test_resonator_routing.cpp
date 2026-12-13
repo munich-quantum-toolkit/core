@@ -139,6 +139,17 @@ const std::vector<Scenario> SCENARIOS{
         BELL_SOURCE,
     },
     PATCH_BRIDGE,
+    {
+        "Clifford",
+        {5, 17, 19},
+        {{5, 2}, {17, 2}, {19, 2}},
+        {{5, 2}, {17, 2}, {19, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "for int i in [0:8] { h q[0]; s q[1]; cx q[0], q[1]; "
+        "cx q[1], q[2]; h q[2]; cx q[2], q[0]; }"
+        "cz q[0], q[2]; c = measure q;",
+    },
+
     // Both the first pair and the last pair of CZs have disjoint endpoints.
     // Emitting them in input order takes at least three load/unload pairs.
     {

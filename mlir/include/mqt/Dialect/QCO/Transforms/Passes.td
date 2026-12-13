@@ -43,6 +43,19 @@ def CombineControlledGates
   }];
 }
 
+def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
+  let dependentDialects = ["mlir::qco::QCODialect",
+                           "mlir::arith::ArithDialect"];
+  let summary = "Reduce multi-qubit Clifford blocks on scalar QCO wires";
+  let description = [{
+    Reduce Clifford blocks and sparse constant Pauli rotations inside each
+    SSA block. Preserve wire order and phase, including in modifier bodies.
+    After QCO cleanup, save entanglers without increasing two-qubit depth.
+    With `use-target`, honor the prepared phase policy and allow placement
+    of dense whole circuits on uniform CX or CZ graphs before routing.
+  }];
+}
+
 def ResynthesizeCNOTPhase : Pass<"resynthesize-cnot-phase", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
   let summary = "Reduce CNOT counts by resynthesizing parity networks";

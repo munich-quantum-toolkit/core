@@ -184,28 +184,29 @@ c = measure q;
   for (const auto seed : {7ULL, 99ULL}) {
     SCOPED_TRACE(seed);
     const CompilationOptions options{.seed = seed, .mapping = {.trials = 2}};
-    auto expected = input->copy();
-    ASSERT_TRUE(
-        mlir::succeeded(expected.compileForTarget(environment, options)));
     for (const bool lowLevel : {false, true}) {
       SCOPED_TRACE(lowLevel);
+      // Only compileForTarget compares a second CNOT-phase candidate.
+      // Compare equal seeds within each pipeline.
+      const auto compile = [&](QCOProgram& program) {
+        if (!lowLevel) {
+          return program.compileForTarget(environment, options);
+        }
+        auto moduleOp = program.module();
+        PassManager pm(moduleOp.getContext());
+        populateTargetCompilationPipeline(pm, environment, options.mapping);
+        return runWithCompilationOptions(pm, moduleOp, options);
+      };
+      auto expected = input->copy();
+      ASSERT_TRUE(succeeded(compile(expected)));
       auto program = input->copy();
       auto moduleOp = program.module();
       const auto previousSeed =
           Builder(moduleOp.getContext()).getI64IntegerAttr(99);
       moduleOp->setAttr(COMPILATION_SEED_ATTR, previousSeed);
-      if (lowLevel) {
-        PassManager pm(moduleOp.getContext());
-        populateTargetCompilationPipeline(pm, environment, options.mapping);
-        ASSERT_TRUE(
-            succeeded(runWithCompilationOptions(pm, moduleOp, options)));
-      } else {
-        ASSERT_TRUE(
-            mlir::succeeded(program.compileForTarget(environment, options)));
-      }
+      ASSERT_TRUE(succeeded(compile(program)));
       EXPECT_EQ(moduleOp->getAttr(COMPILATION_SEED_ATTR), previousSeed);
       moduleOp->removeAttr(COMPILATION_SEED_ATTR);
-      // Different seeds may select the same layout; compare equal seeds only.
       EXPECT_EQ(program.str(), expected.str());
     }
   }
@@ -487,6 +488,174 @@ TEST_F(CompilerPipelineTest, TerminalSwapElisionAcrossRegisters) {
   }
 }
 
+static void checkPlacedUnitary(ModuleOp before, ModuleOp after,
+                               const mlir::mqt::QubitLayout& layout) {
+  const auto width = layout.initial.size();
+  auto package = llvm::cantFail(dd::Package::create(width));
+  auto input =
+      qco::buildFunctionality(mlir::mqt::getEntryPoint(before), *package);
+  auto output =
+      qco::buildFunctionality(mlir::mqt::getEntryPoint(after), *package);
+  ASSERT_TRUE(succeeded(input));
+  ASSERT_TRUE(succeeded(output));
+  const auto expected = llvm::cantFail(dd::getMatrix(*input, width));
+  const auto actual = llvm::cantFail(dd::getMatrix(*output, width));
+  package->decRef(*input);
+  package->decRef(*output);
+  const auto physicalIndex = [](size_t basis,
+                                const std::vector<int64_t>& sites) {
+    size_t physical = 0;
+    for (auto [qubit, site] : llvm::enumerate(sites)) {
+      physical |= ((basis >> qubit) & 1U) << static_cast<size_t>(site);
+    }
+    return physical;
+  };
+  auto final = layout.initial;
+  if (layout.routing) {
+    for (auto& site : final) {
+      site = (*layout.routing)[site];
+    }
+  }
+  for (size_t row = 0; row < expected.size(); ++row) {
+    for (size_t column = 0; column < expected[row].size(); ++column) {
+      EXPECT_LE(std::abs(actual[physicalIndex(row, final)]
+                               [physicalIndex(column, layout.initial)] -
+                         expected[row][column]),
+                1e-12);
+    }
+  }
+}
+
+static std::string cliffordCycle() {
+  // Nine rounds act as -i I. A signed tableau alone cannot see this phase.
+  std::string source;
+  for (size_t i = 0; i < 9; ++i) {
+    source += "h q[0]; s q[1]; cx q[0], q[1]; cx q[1], q[2]; "
+              "h q[2]; cx q[2], q[0];";
+  }
+  return source;
+}
+
+TEST_F(CompilerPipelineTest, CliffordSynthesisInsideLoopAndBranch) {
+  // Fusing H and S into U2 first would hide these Clifford blocks.
+  std::string block;
+  for (unsigned i = 0; i < 9; ++i) {
+    block += "h q[0]; s q[0]; s q[1]; cx q[0], q[1]; cx q[1], q[2]; "
+             "h q[2]; cx q[2], q[0];";
+  }
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[4] q; bit m; "
+      "for int i in [0:3] {" +
+      block + "cx q[1], q[2]; } h q[3]; m = measure q[3]; if (m) {" + block +
+      "cx q[1], q[2]; }");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->runPassPipeline("mqt-qco-default")));
+  EXPECT_TRUE(succeeded(verifyLinearity(program->module())));
+  size_t loops = 0;
+  size_t branches = 0;
+  size_t controls = 0;
+  program->module().walk([&](scf::ForOp) { ++loops; });
+  program->module().walk([&](qco::IfOp) { ++branches; });
+  program->module().walk([&](CtrlOp) { ++controls; });
+  EXPECT_EQ(loops, 1U);
+  EXPECT_EQ(branches, 1U);
+  EXPECT_GE(controls, 2U);
+  EXPECT_LE(controls, 10U);
+}
+
+static CompilerTarget cliffordTarget(StringRef mode) {
+  using SiteTuple = CompilerTarget::SiteTuple;
+  using Capability = CompilerTarget::OperationCapability;
+  const bool all = mode == "all-to-all";
+  std::vector<SiteTuple> pairs;
+  if (!all) {
+    const auto fidelity =
+        mode == "calibrated" ? std::optional(0.99) : std::nullopt;
+    pairs.push_back(llvm::cantFail(SiteTuple::create({0, 1}, {}, fidelity)));
+    pairs.push_back(llvm::cantFail(SiteTuple::create({1, 2})));
+  }
+  std::vector<SiteTuple> readout;
+  if (mode == "restricted") {
+    readout.push_back(llvm::cantFail(SiteTuple::create({2})));
+  }
+  return llvm::cantFail(CompilerTarget::create(
+      3,
+      all ? CompilerTarget::Connectivity::allToAll()
+          : CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cx", 2, 0, std::move(pairs))),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+          llvm::cantFail(
+              Capability::create("measure", 1, 0, std::move(readout))),
+      })));
+}
+
+TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
+  const auto source =
+      R"(OPENQASM 3.0; include "stdgates.inc"; qubit[3] q;)" + cliffordCycle();
+  for (StringRef mode : {"directed", "calibrated", "all-to-all"}) {
+    SCOPED_TRACE(mode.str());
+    const auto target = cliffordTarget(mode);
+    const bool mixed = mode == "directed";
+    // Conjugating RX through the triangle makes a three-site rotation.
+    const auto* const rotations =
+        mixed ? "rx(0.037) q[0]; rz(-0.23) q[0];" : "";
+    auto qc = QCProgram::fromOpenQASMString(
+        source + rotations +
+        "cz q[0], q[1]; cz q[1], q[2]; cz q[2], q[0]; x q;");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    // Three entanglers suffice for the triangle and four for parity.
+    EXPECT_LE(program->numTwoQubitGates(), mixed                  ? 7U
+                                           : mode == "all-to-all" ? 3U
+                                                                  : 9U);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 3U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, CliffordSynthesisRespectsTerminalReadout) {
+  for (bool restricted : {false, true}) {
+    SCOPED_TRACE(restricted);
+    const auto target = cliffordTarget(restricted ? "restricted" : "directed");
+    auto qc = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3; include "stdgates.inc"; qubit[3] q; bit c;)" +
+        cliffordCycle() +
+        "cz q[0], q[1]; cz q[1], q[2]; cz q[2], q[0]; x q; "
+        "c = measure q[0]; gphase(0.23);");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto moduleOp = program->module();
+    const TargetEnvironment environment(target, makePayloadSpecification());
+    PassManager pm(moduleOp.getContext());
+    const CompilationOptions options{.seed = 42, .mapping = {.trials = 8}};
+    populateTargetCompilationPipeline(pm, environment, options.mapping);
+    ASSERT_TRUE(succeeded(runWithCompilationOptions(pm, moduleOp, options)));
+    if (!restricted) {
+      EXPECT_LE(program->numTwoQubitGates(), 3U);
+      continue;
+    }
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        moduleOp->getAttr("mqt.layout"), [&] { return moduleOp.emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 3U);
+    const auto site = layout->initial.front();
+    EXPECT_EQ(layout->routing ? (*layout->routing)[site] : site, 2);
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetLayoutRecoversRoutedUnitary) {
   for (const llvm::StringRef mode :
        {"routed", "placed", "indexed", "synthesis"}) {
@@ -515,13 +684,7 @@ TEST_F(CompilerPipelineTest, TargetLayoutRecoversRoutedUnitary) {
       MQT_ASSERT_SUCCESS(qc);
       auto program = std::move(*qc).intoQCO();
       ASSERT_TRUE(mlir::succeeded(program));
-      auto package = llvm::cantFail(dd::Package::create(4));
-      const auto expectedDD = qco::buildFunctionality(
-          mlir::mqt::getEntryPoint(program->module()), *package);
-      ASSERT_TRUE(succeeded(expectedDD));
-      const auto expected = llvm::cantFail(dd::getMatrix(*expectedDD, 4));
-      package->decRef(*expectedDD);
-
+      auto expected = program->copy();
       const auto payload = llvm::cantFail(PayloadSpecification::create(
           {
               .id = "qir",
@@ -543,31 +706,7 @@ TEST_F(CompilerPipelineTest, TargetLayoutRecoversRoutedUnitary) {
       if (mode != "routed" && llvm::StringRef(gates).contains("swap")) {
         ASSERT_TRUE(layout->routing);
       }
-      const auto actualDD = qco::buildFunctionality(
-          mlir::mqt::getEntryPoint(program->module()), *package);
-      ASSERT_TRUE(succeeded(actualDD));
-      const auto actual = llvm::cantFail(dd::getMatrix(*actualDD, 4));
-      package->decRef(*actualDD);
-      const auto physicalIndex = [](size_t basis,
-                                    const std::vector<int64_t>& sites) {
-        size_t physical = 0;
-        for (auto [qubit, site] : llvm::enumerate(sites)) {
-          physical |= ((basis >> qubit) & 1U) << static_cast<size_t>(site);
-        }
-        return physical;
-      };
-      std::vector<int64_t> final;
-      for (const auto site : layout->initial) {
-        final.push_back(layout->routing ? (*layout->routing)[site] : site);
-      }
-      for (size_t row = 0; row < 16; ++row) {
-        for (size_t column = 0; column < 16; ++column) {
-          EXPECT_LE(std::abs(actual[physicalIndex(row, final)]
-                                   [physicalIndex(column, layout->initial)] -
-                             expected[row][column]),
-                    1e-12);
-        }
-      }
+      checkPlacedUnitary(expected.module(), program->module(), *layout);
       EXPECT_EQ(program->str().find("source_qubit_"), std::string::npos);
     }
   }
