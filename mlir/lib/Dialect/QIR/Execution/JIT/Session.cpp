@@ -24,6 +24,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/ExecutionEngine/JITSymbol.h"
@@ -897,6 +898,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   SelectedSymbols runtimeSymbols;
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
+  bool hasLoops = false;
   auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
                                                    -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
@@ -940,6 +942,15 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         }
       }
     }
+    hasLoops = llvm::any_of(module, [](const llvm::Function& function) {
+      llvm::SmallVector<
+          std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
+          backEdges;
+      if (!function.isDeclaration()) {
+        llvm::FindFunctionBackedges(function, backEdges);
+      }
+      return !backEdges.empty();
+    });
     shareCompiledCode_ =
         execution == Execution::Sampling &&
         // A shared entry point skips each peer runtime's lifecycle hooks.
@@ -1058,6 +1069,12 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
           "QIR target triple must match the execution host");
     }
     host->getTargetTriple() = *tt;
+  }
+  // Loop-free code runs at most once per shot, mostly as runtime calls:
+  // optimized instruction selection and register allocation cost more than
+  // they save. Classical loops still benefit from them.
+  if (!hasLoops) {
+    host->setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
   }
   builder.setJITTargetMachineBuilder(*host);
 
