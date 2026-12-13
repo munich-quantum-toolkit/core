@@ -569,6 +569,7 @@ protected:
       signalPassFailure();
       return;
     }
+    qco::cancelCommutingPairs(moduleOp);
     if (environment && environment.getRoutingTarget()) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name,
                         environment.withRoutingTarget({}));
@@ -704,10 +705,10 @@ static void populateTargetPreparation(
   prepareSynthesis(pm, target);
 }
 
-static void populateTargetLowering(OpPassManager& pm,
-                                   const CompilerTarget& target,
-                                   const MappingOptions& mapping,
-                                   TargetPipeline pipeline) {
+static void populateTargetMapping(OpPassManager& pm,
+                                  const CompilerTarget& target,
+                                  const MappingOptions& mapping,
+                                  TargetPipeline pipeline) {
   populatePlacement(pm, target);
   pm.addPass(qco::createFuseTwoQubitGates(target));
   // U fusion shrinks runs before routing. Other bases can expand symbolic
@@ -730,7 +731,6 @@ static void populateTargetLowering(OpPassManager& pm,
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
     pm.addPass(qco::createMappingPass(mappingOptions));
   }
-  qco::populateTargetNativeSynthesisPipeline(pm);
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
@@ -738,8 +738,9 @@ void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const MappingOptions& mapping) {
   populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
                             TargetPipeline::Compile);
-  populateTargetLowering(pm, environment.target(), mapping,
-                         TargetPipeline::Compile);
+  populateTargetMapping(pm, environment.target(), mapping,
+                        TargetPipeline::Compile);
+  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
 }
 
 void populateTargetSynthesisPipeline(OpPassManager& pm,
@@ -747,8 +748,9 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const MappingOptions& mapping) {
   populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
                             TargetPipeline::Synthesize);
-  populateTargetLowering(pm, environment.target(), mapping,
-                         TargetPipeline::Synthesize);
+  populateTargetMapping(pm, environment.target(), mapping,
+                        TargetPipeline::Synthesize);
+  pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
 }
 
 namespace {
@@ -841,7 +843,8 @@ protected:
     auto candidate = compare ? qco::createCNOTPhaseCandidate(moduleOp)
                              : OwningOpRef<ModuleOp>{};
     const auto lower = [&](OpPassManager& pm) {
-      populateTargetLowering(pm, target, mapping, pipeline);
+      populateTargetMapping(pm, target, mapping, pipeline);
+      qco::populateTargetNativeSynthesisPipeline(pm);
     };
     auto ordinary = failure();
     auto alternative = failure();
@@ -871,13 +874,9 @@ protected:
     if (succeeded(alternative)) {
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
-    // Cancel pairs only in the selected circuit. Shortening one candidate's
-    // critical path beforehand can rule out a circuit with fewer entanglers.
-    const auto& basis = target.synthesisBasis();
-    if (basis && basis->entangler &&
-        basis->entangler->gate == CompilerTarget::GateKind::CZ) {
-      qco::cancelCommutingCZs(moduleOp);
-    }
+    // Cancel only in the winner. Shortening one candidate first can change
+    // the depth comparison and rule out a circuit with fewer entanglers.
+    qco::cancelCommutingPairs(moduleOp);
   }
 
 private:

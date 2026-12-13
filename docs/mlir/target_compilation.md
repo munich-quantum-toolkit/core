@@ -364,6 +364,19 @@ memory use. The comparison requires straight-line code, allocated qubits and a
 synthesis basis with an entangler. Fixed sites, site-dependent multi-qubit
 decomposition and targets with MOVE operations keep the ordinary path.
 
+### Cancellation of controlled gates
+
+After selecting a native circuit, MQT Core removes pairs of CX, CY and CZ gates
+when the intervening operations commute with them on both wires. For example,
+two CX gates can cancel across an RZ on their control and an RX on their target.
+An RZ on the target blocks that cancellation. Only CZ allows the two gates to
+use their operands in opposite order.
+
+This cleanup preserves the selected layout and stays within each block.
+Barriers, measurements and resets stop the search on the affected wires. MQT
+Core skips this step when routing on a subset of a target with MOVE operations.
+Removing a virtual CZ can force the resonator scheduler to insert extra MOVEs.
+
 ### Routing trials
 
 On an explicit coupling graph, the mapper first tries to place interacting

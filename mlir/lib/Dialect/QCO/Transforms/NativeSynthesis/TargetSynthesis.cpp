@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
@@ -28,6 +29,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/Pauli.h"
 #include "mqt/Support/RandomSeed.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
@@ -45,6 +47,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
@@ -1993,52 +1996,111 @@ protected:
 
 } // namespace
 
-/// Cancel CZs that share an uninterrupted wire after Z-frame propagation.
-static void cancelCommutingCZ(IRRewriter& rewriter, CtrlOp last) {
-  const auto isCZ = [](CtrlOp gate) {
-    return gate && gate.getNumControls() == 1 && gate.getNumTargets() == 1 &&
-           llvm::hasSingleElement(gate.getBody()->without_terminator()) &&
-           isa<ZOp>(gate.getBody()->front());
-  };
-  if (last.getNumControls() != 1 || last.getNumTargets() != 1) {
-    return;
+/// Return the axis preserved on every operand of a known Pauli rotation.
+static mqt::PauliAxis commutingAxis(Operation* op) {
+  using enum mqt::PauliAxis;
+  if (isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp, RZZOp>(op)) {
+    return Z;
   }
-  // Bound searches on long chains with different partners. CZ is symmetric,
-  // so the shared wire can be either operand of either gate.
-  constexpr size_t maxSteps = 8;
-  for (unsigned i = 0; i < 2; ++i) {
-    auto first = last.getInputQubit(i).getDefiningOp<CtrlOp>();
-    if (!first || first->getBlock() != last->getBlock()) {
-      continue;
-    }
-    auto wire = last.getInputQubit(1 - i);
-    for (size_t step = 0; step < maxSteps; ++step) {
-      if (auto rz = wire.getDefiningOp<RZOp>()) {
-        wire = rz.getQubitIn();
+  if (isa<XOp, SXOp, SXdgOp, RXOp, RXXOp>(op)) {
+    return X;
+  }
+  return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
+}
+
+/// Give each stretch of wire preserving the same Pauli a distinct ID.
+/// Two controlled Paulis on the same pair of segments cancel exactly.
+static void cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
+  using enum mqt::PauliAxis;
+  struct Segment {
+    size_t id;
+    mqt::PauliAxis axis;
+  };
+  // Operand addresses stay valid when we replace their incoming SSA values.
+  DenseMap<OpOperand*, Segment> active;
+  DenseMap<std::pair<size_t, size_t>, CtrlOp> pending;
+  size_t next = 0;
+  for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+    // Never erase a modifier containing additional classical computations.
+    auto* body =
+        gate.getNumTargets() == 1 &&
+                llvm::hasSingleElement(gate.getBody()->without_terminator())
+            ? &gate.getBody()->front()
+            : nullptr;
+    const auto targetAxis = body != nullptr ? commutingAxis(body) : I;
+    const bool candidate =
+        gate.getNumControls() == 1 && isa_and_present<XOp, YOp, ZOp>(body);
+    std::pair<size_t, size_t> key;
+    bool continues = true;
+    for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
+      const bool control = i < gate.getNumControls();
+      const auto axis = control ? Z : targetAxis;
+      auto it = active.find(&input);
+      const auto id =
+          it != active.end() && it->second.axis == axis ? it->second.id : 0;
+      if (it != active.end()) {
+        active.erase(it);
+      }
+      if (id == 0 && !candidate) {
         continue;
       }
-      auto gate = wire.getDefiningOp<CtrlOp>();
-      if (!isCZ(gate)) {
-        break;
+      const auto segment = id != 0 ? id : ++next;
+      (control ? key.first : key.second) = segment;
+
+      // Each wire has one user. Visit each intervening edge at most once.
+      auto wire = gate.getOutputQubit(i);
+      auto* user = *wire.user_begin();
+      while (user->getBlock() == &block && commutingAxis(user) == axis) {
+        wire = cast<UnitaryOpInterface>(user).getOutputForInput(wire);
+        user = *wire.user_begin();
       }
-      if (gate == first && isCZ(last)) {
-        rewriter.replaceOp(last, last.getInputQubits());
-        rewriter.replaceOp(first, first.getInputQubits());
-        return;
+      if (user->getBlock() == &block && isa<CtrlOp>(user)) {
+        active.try_emplace(&*wire.use_begin(),
+                           Segment{.id = segment, .axis = axis});
+      } else {
+        continues = false;
       }
-      wire = gate.getInputForOutput(wire);
+    }
+    if (!candidate) {
+      continue;
+    }
+    // A segment has a fixed axis. Only CZ has two Z segments.
+    if (targetAxis == Z && key.second < key.first) {
+      std::swap(key.first, key.second);
+    }
+    if (auto it = pending.find(key); it != pending.end()) {
+      auto first = it->second;
+      pending.erase(it);
+      rewriter.replaceOp(first, first.getInputQubits());
+      rewriter.replaceOp(gate, gate.getInputQubits());
+    } else if (continues) {
+      pending.try_emplace(key, gate);
     }
   }
 }
 
-void cancelCommutingCZs(ModuleOp moduleOp) {
+void cancelCommutingPairs(ModuleOp moduleOp) {
+  // Removing a virtual CZ can force extra MOVEs after QCO lowering.
+  auto env =
+      moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+  if (env && env.getRoutingTarget() &&
+      llvm::any_of(env.getCompilationTarget().getOperations(), [](auto op) {
+        auto name =
+            op.getCanonicalName() ? op.getCanonicalName() : op.getName();
+        return name.getValue().trim().equals_insensitive("move");
+      })) {
+    return;
+  }
   IRRewriter rewriter(moduleOp.getContext());
   for (auto function : moduleOp.getOps<func::FuncOp>()) {
-    for (auto& block : function.getBody()) {
-      for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
-        cancelCommutingCZ(rewriter, gate);
+    function.walk<WalkOrder::PreOrder>([&](Block* block) {
+      if (isa<CtrlOp, InvOp, PowOp>(block->getParentOp()) ||
+          mayBeGraphRegion(*block->getParent())) {
+        return WalkResult::skip();
       }
-    }
+      cancelCommutingPairs(*block, rewriter);
+      return WalkResult::advance();
+    });
   }
 }
 
