@@ -34,7 +34,6 @@ RealNumberUniqueTable::RealNumberUniqueTable(MemoryManager& manager,
     : memoryManager(&manager), initialGCLimit(initialGCLim) {
   stats.entrySize = sizeof(Bucket);
   stats.numBuckets = NBUCKET + exactRoots.bucket_count();
-  RealNumber::immortalize(lookupNonNegative(0.5));
 }
 
 size_t RealNumberUniqueTable::hash(const fp val) const noexcept {
@@ -202,7 +201,7 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
   const auto before = stats.numEntries;
   std::erase_if(exactRoots, [&](const auto& item) {
     auto* entry = item.second;
-    if (RealNumber::isImmortal(entry) || RealNumber::isMarked(entry)) {
+    if (RealNumber::isMarked(entry)) {
       return false;
     }
     memoryManager->returnEntry(*entry);
@@ -213,7 +212,7 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
     RealNumber* curr = bucket;
     RealNumber* prev = nullptr;
     while (curr != nullptr) {
-      if (!RealNumber::isImmortal(curr) && !RealNumber::isMarked(curr)) {
+      if (!RealNumber::isMarked(curr)) {
         RealNumber* next = curr->next();
         if (prev == nullptr) {
           bucket = next;

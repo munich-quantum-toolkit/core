@@ -143,7 +143,6 @@ TEST_F(CNTest, ReusesLargeFiniteValues) {
 
 TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
   const auto initialBuckets = ut.getTable().size();
-  auto* half = ut.lookup(0.5);
   std::vector<RealNumber*> retained;
   for (size_t i = 0; i <= initialBuckets; ++i) {
     auto* entry = ut.lookup(2. + (static_cast<fp>(i) / 1024.));
@@ -153,28 +152,26 @@ TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
     }
   }
   ASSERT_GT(ut.getTable().size(), initialBuckets);
-  EXPECT_TRUE(RealNumber::isImmortal(half));
   const auto before = ut.getStats().numEntries;
   for (auto* entry : retained) {
     EXPECT_TRUE(RealNumber::isMarked(entry));
     EXPECT_EQ(ut.lookup(entry->value), entry);
   }
-  EXPECT_EQ(ut.garbageCollect(true), before - retained.size() - 1);
-  EXPECT_EQ(ut.getStats().numEntries, retained.size() + 1);
-  EXPECT_EQ(ut.lookup(0.5), half);
+  EXPECT_EQ(ut.garbageCollect(true), before - retained.size());
+  EXPECT_EQ(ut.getStats().numEntries, retained.size());
   for (auto* entry : retained) {
     EXPECT_EQ(ut.lookup(entry->value), entry);
     RealNumber::unmark(entry);
   }
   EXPECT_EQ(ut.garbageCollect(true), retained.size());
-  EXPECT_EQ(ut.getStats().numEntries, 1U);
+  EXPECT_EQ(ut.getStats().numEntries, 0U);
   ut.clear();
   mm.reset();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
   EXPECT_EQ(ut.lookup(0.25)->value, 0.25);
 }
 
-TEST_F(CNTest, CollectsSingleEntryWithoutDynamicImmortals) {
+TEST_F(CNTest, CollectsSingleEntry) {
   ut.clear();
   mm.reset();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
@@ -459,36 +456,29 @@ TEST(RealNumberTest, CollectionLeavesSharedConstantsUnmarked) {
 TEST(DDComplexTest, PreservesFlagsWhenRelinkingNumbers) {
   RealNumber entry{};
   RealNumber neighbor{};
-  RealNumber::immortalize(&entry);
   RealNumber::mark(&entry);
   entry.setNext(&neighbor);
   EXPECT_EQ(entry.next(), &neighbor);
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
   EXPECT_TRUE(RealNumber::isMarked(&entry));
   entry.setNext(nullptr);
   EXPECT_EQ(entry.next(), nullptr);
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
   EXPECT_TRUE(RealNumber::isMarked(&entry));
   RealNumber::unmark(&entry);
   EXPECT_FALSE(RealNumber::isMarked(&entry));
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
 }
 
 TEST_F(CNTest, ClearsFlagsWhenReusingNumbers) {
   auto* entry = mm.get<RealNumber>();
   RealNumber::mark(entry);
-  RealNumber::immortalize(entry);
   mm.returnEntry(*entry);
   auto* reused = ut.lookup(0.123);
   ASSERT_EQ(reused, entry);
   EXPECT_FALSE(RealNumber::isMarked(reused));
-  EXPECT_FALSE(RealNumber::isImmortal(reused));
 
   ut.clear();
   mm.reset();
   reused = ut.lookup(0.321);
   EXPECT_FALSE(RealNumber::isMarked(reused));
-  EXPECT_FALSE(RealNumber::isImmortal(reused));
 }
 
 TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {

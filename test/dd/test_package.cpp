@@ -3368,7 +3368,7 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(second);
   package->garbageCollect(true);
-  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 1U);
+  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 0U);
   package->reset();
   EXPECT_EQ(RealNumber::val(package->cn.lookupRoot(1e-100).r), 1e-100);
 

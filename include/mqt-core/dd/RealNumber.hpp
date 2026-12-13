@@ -160,12 +160,6 @@ struct RealNumber final : LLBase {
   /// @param e The number to unmark.
   static void unmark(RealNumber* e) noexcept;
 
-  /// Immortalize @p e.
-  ///
-  /// Sets the 3rd least significant bit of the next_ pointer.
-  /// @param e The number to immortalize.
-  static void immortalize(RealNumber* e) noexcept;
-
   /// Check whether the number is flagged as negative.
   ///
   /// @param e The number to check.
@@ -177,12 +171,6 @@ struct RealNumber final : LLBase {
   /// @param e The number to check.
   /// @returns Whether the number is marked.
   [[nodiscard]] static bool isMarked(const RealNumber* e) noexcept;
-
-  /// Check whether the number is flagged as immortal.
-  ///
-  /// @param e The number to check.
-  /// @returns Whether the number is immortal.
-  [[nodiscard]] static bool isImmortal(const RealNumber* e) noexcept;
 
   /// The value of the number.
   ///
