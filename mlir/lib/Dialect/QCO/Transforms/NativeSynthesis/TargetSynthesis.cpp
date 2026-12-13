@@ -1043,10 +1043,13 @@ void NativeCostTracker::append(Operation* operation,
   if (!available_ || cancellations_.erase(operation)) {
     return;
   }
-  SmallVector<CompilerTarget::SiteId, 2> sites;
-  for (size_t vertex : vertices) {
-    sites.push_back(target_.siteForVertex(vertex));
-  }
+  const auto sites = [&] {
+    SmallVector<CompilerTarget::SiteId, 2> result;
+    for (size_t vertex : vertices) {
+      result.push_back(target_.siteForVertex(vertex));
+    }
+    return result;
+  };
   auto unitary = dyn_cast<UnitaryOpInterface>(operation);
   if (!unitary || isa<BarrierOp>(operation)) {
     size_t depth = 0;
@@ -1061,8 +1064,37 @@ void NativeCostTracker::append(Operation* operation,
       depths_[vertex] = depth;
     }
     if (isa<MeasureOp, ResetOp, DelayOp>(operation) &&
-        !target_.supports(operation, sites)) {
+        !target_.supports(operation, sites())) {
       available_ = false;
+    }
+    return;
+  }
+  if (unitary.isSingleQubit()) {
+    const size_t vertex = vertices.front();
+    const auto matrix = oneQubitRunMemberMatrix(unitary);
+    // A numeric one-qubit run member has zero native entangler cost
+    // whenever a synthesis basis exists. Reuse its matrix for fusion.
+    if ((!matrix || !target_.synthesisBasis()) &&
+        !analysis_.operationCost(unitary, target_, sites())) {
+      available_ = false;
+      return;
+    }
+    if (!matrix) {
+      flush(vertex);
+      if (direction_ == WireDirection::Backward) {
+        trailingGates_[vertex].reset();
+      }
+    } else if (direction_ == WireDirection::Backward) {
+      auto& trailing = trailingGates_[vertex];
+      trailing = trailing ? *trailing * *matrix : *matrix;
+    } else if (const size_t partner = partners_[vertex];
+               partner != partners_.size()) {
+      auto& run = runs_[std::min(vertex, partner)];
+      run.matrix.premultiplyBy(
+          matrix->embedInTwoQubit(vertex < partner ? 0 : 1));
+      if (run.fusion == Fusion::Single) {
+        run.fusion = Fusion::Composed;
+      }
     }
     return;
   }
@@ -1096,31 +1128,9 @@ void NativeCostTracker::append(Operation* operation,
       }
     }
   }
-  const auto cost = analysis_.operationCost(unitary, target_, sites);
+  const auto cost = analysis_.operationCost(unitary, target_, sites());
   if (!cost) {
     available_ = false;
-    return;
-  }
-  if (unitary.isSingleQubit()) {
-    const size_t vertex = vertices.front();
-    const auto matrix = oneQubitRunMemberMatrix(unitary);
-    if (!matrix) {
-      flush(vertex);
-      if (direction_ == WireDirection::Backward) {
-        trailingGates_[vertex].reset();
-      }
-    } else if (direction_ == WireDirection::Backward) {
-      auto& trailing = trailingGates_[vertex];
-      trailing = trailing ? *trailing * *matrix : *matrix;
-    } else if (const size_t partner = partners_[vertex];
-               partner != partners_.size()) {
-      auto& run = runs_[std::min(vertex, partner)];
-      run.matrix.premultiplyBy(
-          matrix->embedInTwoQubit(vertex < partner ? 0 : 1));
-      if (run.fusion == Fusion::Single) {
-        run.fusion = Fusion::Composed;
-      }
-    }
     return;
   }
   const size_t a = vertices[0];
