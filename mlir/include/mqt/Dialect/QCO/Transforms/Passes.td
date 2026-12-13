@@ -906,6 +906,32 @@ def QuantumArgumentPromotion
                            "mlir::qco::QCODialect"];
 }
 
+def AuxiliaryQubitHoisting
+    : Pass<"quantum-auxiliary-qubit-hoisting", "mlir::ModuleOp"> {
+  let summary = "Move helper scratch allocations to their callers";
+  let description = [{
+    A helper may allocate a temporary qubit and release it before returning.
+    This pass moves the allocation just before each call and the release just
+    after it. The helper takes the temporary qubit as an extra argument and
+    returns it with its other results. At a call inside a loop, allocation
+    and release still run in each iteration.
+
+    When one temporary qubit is released before another is allocated, the
+    helper can reset and reuse the same slot. The caller then supplies just
+    one qubit for both lifetimes. The pass leaves scratch in place if keeping
+    the slots live across the whole call could raise peak qubit use.
+
+    The pass processes private, single-block helpers with direct calls.
+    It starts with callees and skips recursion. This can move scratch
+    through several levels toward the entry block required for mapping
+    and QIR lowering. A module-wide budget limits how many extra call
+    operands it introduces. Gate-set targets retain their program qubits.
+  }];
+
+  let dependentDialects = ["::mlir::func::FuncDialect",
+                           "mlir::qco::QCODialect"];
+}
+
 //===----------------------------------------------------------------------===//
 // Verification Passes
 //===----------------------------------------------------------------------===//
