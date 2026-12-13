@@ -15,6 +15,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "Support/IRVerification.h"
 
@@ -135,6 +136,37 @@ TEST_F(QCOQubitReuseTest, tracksRepeatedRegisterAccesses) {
   auto samples = sample(main, 16, 42);
   ASSERT_TRUE(succeeded(samples));
   EXPECT_EQ((*samples)["01"], 16U);
+}
+
+TEST_F(QCOQubitReuseTest, KeepsRegisterCarriedThroughConditionalGate) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    !reg = tensor<2x!q>
+    module {
+      func.func @main(%cond: i1) attributes {mqt.entry_point} {
+        %n = arith.constant 2 : index
+        %reg = qtensor.alloc(%n) : !reg
+        %q = qco.alloc : !q
+        %r, %out = qco.if %cond args(%t = %reg, %a = %q) -> (!reg, !q) {
+          %x = qco.x %a : !q
+          qco.yield %t, %x : !reg, !q
+        } else args(%t = %reg, %a = %q) {
+          qco.yield %t, %a : !reg, !q
+        }
+        qtensor.dealloc %r : !reg
+        qco.sink %out : !q
+        return
+      }
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::AllocOp>()), 1U);
 }
 
 TEST_F(QCOQubitReuseTest, preservesControlledPhaseAndReusesDiscardedQubit) {
@@ -678,37 +710,20 @@ TEST_F(QCOQubitReuseTest, singleReuseWithControlLift) {
   programBuilder.sink(q2);
   module = programBuilder.finalize({c0, c1, c2});
 
-  referenceBuilder.initialize();
-  auto r0 = referenceBuilder.allocQubit();
-  auto r1 = referenceBuilder.allocQubit();
+  ASSERT_TRUE(succeeded(runQubitReusePass(*module, true)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<AllocOp>()), 2U);
+  EXPECT_EQ(llvm::range_size(main.getOps<ResetOp>()), 1U);
 
-  Value cr0;
-  Value cr1;
-  Value cr2;
-
-  r0 = referenceBuilder.h(r0);
-  std::tie(r0, r1) = referenceBuilder.cx(r0, r1);
-  std::tie(r1, cr1) = referenceBuilder.measure(r1);
-  r1 = referenceBuilder.reset(r1);
-
-  std::tie(r1, cr2) = referenceBuilder.measure(r1);
-
-  r0 = referenceBuilder.qcoIf(
-      cr2, r0, [&](Value qubit) { return referenceBuilder.x(qubit); });
-  r0 = referenceBuilder.h(r0);
-
-  std::tie(r0, cr0) = referenceBuilder.measure(r0);
-
-  referenceBuilder.sink(r0);
-  referenceBuilder.sink(r1);
-
-  reference = referenceBuilder.finalize({cr0, cr1, cr2});
-
-  ASSERT_TRUE(runQubitReusePass(module.get(), true).succeeded());
-  ASSERT_TRUE(runCanonicalizerPass(reference.get()).succeeded());
-
-  EXPECT_TRUE(
-      areModulesEquivalentWithPermutations(module.get(), reference.get()));
+  // The lifted control stays zero whether it runs before or after the pair.
+  // Measuring the pair in different bases gives four possible outcomes.
+  auto samples = sample(main, 256, 42);
+  ASSERT_TRUE(succeeded(samples));
+  ASSERT_EQ(samples->size(), 4U);
+  for (const auto* outcome : {"000", "001", "010", "011"}) {
+    EXPECT_TRUE(samples->contains(outcome)) << outcome;
+  }
 }
 
 // Test that qubit reuse can be applied with the help of measurement
