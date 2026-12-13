@@ -221,12 +221,12 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
              cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
              cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2];)qasm",
                       0U, "100"},
-           // A three-cycle without a local SWAP pattern. Its inverse
-           // would move the marked input to q[1] instead of q[2].
+           // A three-cycle followed by a CZ. Only the CZ must remain.
+           // The inverse cycle would move the marked input to q[1].
            std::tuple{R"qasm(x q[0];
              cx q[0], q[1]; cx q[1], q[0]; cx q[2], q[1];
-             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1];)qasm",
-                      0U, "100"},
+             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1]; cz q[0], q[2];)qasm",
+                      1U, "100"},
            std::tuple{R"qasm(x q[1];
              cx q[0], q[1]; rz(0.13) q[0];
              cx q[0], q[1]; rz(0.27) q[0];
@@ -243,11 +243,7 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
     ASSERT_TRUE(mlir::succeeded(program));
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
         makeSparseUCZTarget(true), makePayloadSpecification()))));
-    size_t twoQubitGates = 0;
-    program->module().walk([&](qco::UnitaryOpInterface unitary) {
-      twoQubitGates += unitary.isTwoQubit();
-    });
-    EXPECT_EQ(twoQubitGates, expectedTwoQubitGates);
+    EXPECT_EQ(program->numTwoQubitGates(), expectedTwoQubitGates);
     const auto counts =
         qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
     ASSERT_TRUE(succeeded(counts));
@@ -285,11 +281,7 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
 
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
-    size_t twoQubitGates = 0;
-    program->module().walk([&](qco::UnitaryOpInterface unitary) {
-      twoQubitGates += unitary.isTwoQubit();
-    });
-    EXPECT_EQ(twoQubitGates, 1U);
+    EXPECT_EQ(program->numTwoQubitGates(), 1U);
     const auto counts =
         qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
     ASSERT_TRUE(succeeded(counts));
@@ -454,6 +446,20 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
       cx q[3],q[0]; cx q[0],q[3];)qasm",
                                                4, reversalGates));
     EXPECT_EQ(reversalGates, 0U);
+    // A fermionic reversal leaves a CZ on every pair. A parity tree
+    // implements these phases with two CX gates per edge.
+    constexpr size_t width = 16;
+    std::string network;
+    llvm::raw_string_ostream stream(network);
+    for (size_t layer = 0; layer < width; ++layer) {
+      for (size_t i = layer % 2; i + 1 < width; i += 2) {
+        stream << "cx q[" << i << "],q[" << i + 1 << "]; cx q[" << i + 1
+               << "],q[" << i << "]; cx q[" << i << "],q[" << i + 1
+               << "]; cz q[" << i << "],q[" << i + 1 << "];";
+      }
+    }
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(network, width, reversalGates));
+    EXPECT_LE(reversalGates, 2 * (width - 1));
     // Each adjacent SWAP+CX needs two CZ gates when executed. All-to-all
     // targets elide the SWAPs; lines keep source SWAPs that already route.
     size_t chainGates = 0;

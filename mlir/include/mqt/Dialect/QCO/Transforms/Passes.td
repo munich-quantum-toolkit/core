@@ -54,10 +54,11 @@ def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
     With `use-target`, honor the prepared phase policy and allow placement
     of dense whole circuits on uniform CX or CZ graphs before routing.
     In a prepared straight-line circuit with uniform operation support, a
-    terminal Clifford block can also reduce to single-qubit gates and an
-    output permutation. This requires both Pauli images of every output to
-    act on the same single input. Non-Clifford rotations inside the block
-    prevent recovery, but local rotations may follow the last interaction.
+    terminal Clifford block can include an output permutation. If the inverse
+    X and Z images of each output anticommute on a unique input, factor out
+    the permutation and synthesize the remaining interactions. Non-Clifford
+    rotations inside the block prevent recovery. Local rotations may follow
+    the last interaction.
     The same circuit restrictions apply as for decomposed SWAP recovery
     in `elide-permutations`.
   }];

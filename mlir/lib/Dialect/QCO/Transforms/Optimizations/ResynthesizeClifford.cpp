@@ -197,35 +197,88 @@ struct CliffordBlock {
   SmallVector<std::pair<size_t, Gate>> rotations;
   unsigned phase = 0;
   size_t entanglers = 0;
-  bool terminalClifford = false;
+  const CompilerTarget* terminalTarget = nullptr;
   SmallVector<std::pair<size_t, size_t>> exchanges;
 
-  // If both inverse Pauli images of each output live on one input, the
-  // block is a tensor product of local Cliffords followed by a permutation.
-  // Distinct pairs commute, so they cannot occupy the same input.
-  void extractPermutation(MutableArrayRef<PauliRow> rows) {
-    SmallVector<size_t> inputsForOutput;
-    for (size_t i = 0; i < inputs.size(); ++i) {
-      auto support = rows[2 * i].x;
-      support |= rows[2 * i].z;
-      support |= rows[2 * i + 1].x;
-      support |= rows[2 * i + 1].z;
-      if (support.count() != 1) {
+  // Each pair of inverse X and Z images anticommutes on an odd number of
+  // inputs. Each input occurs an odd number of times, too, since symplectic
+  // inversion transposes the 2x2 blocks and exchanges X and Z. A unique
+  // anticommuting input per output therefore defines a permutation.
+  void extractPermutation(MutableArrayRef<PauliRow> rows, bool allToAll,
+                          size_t budget) {
+    const auto n = inputs.size();
+    SmallVector<size_t> wires;
+    size_t coupled = 0;
+    for (size_t i = 0; i < n; ++i) {
+      const auto& x = rows[2 * i];
+      const auto& z = rows[2 * i + 1];
+      auto pivots = x.x;
+      pivots &= z.z;
+      auto cross = x.z;
+      cross &= z.x;
+      pivots ^= cross;
+      if (pivots.count() != 1) {
         return;
       }
-      inputsForOutput.push_back(static_cast<size_t>(support.find_first()));
+      wires.push_back(static_cast<size_t>(pivots.find_first()));
+      auto support = x.x;
+      support |= x.z;
+      support |= z.x;
+      support |= z.z;
+      coupled += static_cast<size_t>(support.count() > 1);
     }
-    // Undo the output permutation in both the tableau and the circuit used
-    // to recover the scalar phase. The remaining pivots are all local.
-    for (size_t i = 0; i < inputs.size(); ++i) {
-      while (inputsForOutput[i] != i) {
-        const auto j = inputsForOutput[i];
+    // A single interacting pair fits on an edge. For larger blocks require
+    // direct placement with no idle wires. At least half the budget must
+    // come from source gates after discounting local fusion.
+    if (!allToAll && coupled > 2 &&
+        (coupled != n || budget > 2 * (entanglers / 3))) {
+      return;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      while (wires[i] != i) {
+        const auto j = wires[i];
         exchanges.emplace_back(i, j);
-        std::swap(inputsForOutput[i], inputsForOutput[j]);
+        std::swap(wires[i], wires[j]);
         std::swap(rows[2 * i], rows[2 * j]);
         std::swap(rows[2 * i + 1], rows[2 * j + 1]);
+        // Keep the scalar phase and trailing rotation axes in the same order.
         source.append({{CX, i, j}, {CX, j, i}, {CX, i, j}});
       }
+    }
+    if (coupled <= 2 && !exchanges.empty()) {
+      sites.clear();
+    }
+  }
+
+  // A complete CZ layer equals S on each wire and Sdg on their parity.
+  // Compute and uncompute the parity in logarithmic depth. Charge each CX
+  // for two possible basis changes before replacing the pairwise gates.
+  void extractParityPhase(MutableArrayRef<PauliRow> rows, size_t& budget) {
+    const auto n = inputs.size();
+    const auto cost = 2 * (n - 1);
+    if (distinct.size() <= 3 * cost + n + 1) {
+      return;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const auto& x = rows[2 * i];
+      // Z stays local. X gains Z on every other wire. Allow local phases.
+      if (rows[2 * i + 1].x.any() || !x.x[i] || x.x.count() != 1 ||
+          x.z.count() != n - static_cast<size_t>(!x.z[i])) {
+        return;
+      }
+    }
+    for (size_t d = 1; d < n; d *= 2) {
+      for (size_t i = d; i < n; i += 2 * d) {
+        gates.push_back({CX, i, i - d});
+      }
+    }
+    gates.push_back({Sdg, 0});
+    for (auto i = gates.size() - 1; i > 0; --i) {
+      gates.push_back(gates[i - 1]);
+    }
+    budget -= cost;
+    for (auto gate : gates) {
+      llvm::for_each(rows, [&](auto& row) { row.conjugate(gate); });
     }
   }
 
@@ -331,7 +384,7 @@ struct CliffordBlock {
   bool plan(const CompilerTarget* target, bool preserve) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
-    if ((!terminalClifford && n < 3) || entanglers <= n ||
+    if ((terminalTarget == nullptr && n < 3) || entanglers <= n ||
         rotations.size() > n || rotations.size() * n > entanglers ||
         n * n * n > 4096ULL * entanglers) {
       return false;
@@ -385,11 +438,14 @@ struct CliffordBlock {
       const auto inverse = gate.inverse();
       llvm::for_each(rows, [&](auto& row) { row.conjugate(inverse); });
     }
-    if (terminalClifford) {
-      extractPermutation(rows);
-      if (!exchanges.empty()) {
-        // Only local gates remain. Leave placement to the mapper.
-        sites.clear();
+    if (terminalTarget != nullptr) {
+      const bool allToAll = terminalTarget->connectivityKind() ==
+                            CompilerTarget::Connectivity::Kind::AllToAll;
+      extractPermutation(rows, allToAll, budget);
+      if (allToAll) {
+        extractParityPhase(rows, budget);
+      } else if (sites.empty()) {
+        graph = {};
       }
     }
     if (width < 3 && exchanges.empty()) {
@@ -597,7 +653,6 @@ protected:
       }
     }
     bool changed = false;
-    bool permuted = false;
     const bool direct = entry && entry.getBody().hasOneBlock() &&
                         moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
                         llvm::hasSingleElement(*moduleOp.getBody());
@@ -619,9 +674,8 @@ protected:
               region.collect(gate)) {
             // Later rotations are local. Their axes follow the permutation
             // through the same conjugation as in ordinary resynthesis.
-            if (&op == last) {
-              region.terminalClifford = region.rotations.empty();
-              last = nullptr;
+            if (&op == last && region.rotations.empty()) {
+              region.terminalTarget = permutationTarget;
             }
             continue;
           }
@@ -645,8 +699,11 @@ protected:
             return WalkResult::interrupt();
           }
           region.replace();
-          permuted |= !region.exchanges.empty();
           changed = true;
+          if (!region.exchanges.empty() &&
+              failed(elidePermutations(moduleOp, /*terminalOnly=*/true))) {
+            return WalkResult::interrupt();
+          }
           if (!region.sites.empty()) {
             DenseMap<Value, size_t> layout;
             for (auto [input, site] :
@@ -656,6 +713,8 @@ protected:
             if (failed(placeOnSites(entry, *topology, std::move(layout)))) {
               return WalkResult::interrupt();
             }
+          }
+          if (!region.exchanges.empty() || !region.sites.empty()) {
             break;
           }
         }
@@ -664,10 +723,6 @@ protected:
       return WalkResult::advance();
     });
     if (result.wasInterrupted()) {
-      return signalPassFailure();
-    }
-    if (permuted &&
-        failed(elidePermutations(moduleOp, /*terminalOnly=*/true))) {
       return signalPassFailure();
     }
     if (!changed) {

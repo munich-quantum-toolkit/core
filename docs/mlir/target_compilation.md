@@ -343,13 +343,19 @@ devices and targets with resonator MOVE operations. To run the pass separately
 with the attached target environment, set `use-target=true`. By default, the
 standalone pass preserves global phase and leaves placement to the mapper.
 
-Under the same conditions as decomposed SWAP recovery, a final Clifford block
-can reduce to single-qubit gates and an output permutation. For example, an
-exchange network expressed with CZ and Hadamard gates can disappear before
-routing. The compiler checks that the X and Z operators of each output both map
-back to one input wire. This check uses the existing Clifford synthesis budget.
-Non-Clifford rotations inside the block prevent recovery. Local rotations may
-follow the final interaction.
+The compiler can also separate a wire permutation from the interactions in a
+final Clifford block. For each output, it finds the inputs where the inverse
+images of X and Z anticommute. If each output has exactly one such input, these
+inputs define a permutation. The compiler records it in the layout and
+synthesizes the remaining interactions within the existing gate and depth
+budgets. The restrictions for decomposed SWAP recovery also apply here.
+Non-Clifford rotations may follow the final interaction.
+
+For example, exchanging every pair of fermionic modes leaves a CZ on each pair
+after the compiler removes the wire reversal. On all-to-all targets, the
+compiler can replace a dense layer of these phases with single-qubit phases and
+a phase on the parity of all the qubits. A balanced tree computes and uncomputes
+that parity in logarithmic depth.
 
 On an explicit graph with CX or CZ as the sole synthesis entangler, the compiler
 can also synthesize a dense block directly on connected sites. The block must

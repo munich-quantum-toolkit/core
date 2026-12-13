@@ -979,18 +979,14 @@ static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
   auto* end = entry.front().getTerminator();
   for (auto* op = skipLocalGates(end->getPrevNode(), false); op != nullptr;
        op = skipLocalGates(first->getPrevNode(), true)) {
-    if (isa<SWAPOp>(op)) {
-      first = op;
-    } else if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+    if (auto ctrl = dyn_cast<CtrlOp>(op)) {
       // Recovery can erase predecessors. Continue from the replacement.
-      auto swap = recover(ctrl);
-      if (!swap) {
-        break;
-      }
-      first = swap;
-    } else {
+      op = recover(ctrl);
+    }
+    if (!isa_and_present<SWAPOp>(op)) {
       break;
     }
+    first = op;
   }
   return first;
 }
