@@ -26,16 +26,12 @@
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
-#include "llvm/CodeGen/CommandFlags.h"
-#include "llvm/ExecutionEngine/JITEventListener.h"
 #include "llvm/ExecutionEngine/JITSymbol.h"
 #include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/CoreContainers.h"
-#include "llvm/ExecutionEngine/Orc/Debugging/DebuggerSupport.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
-#include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/IR/Attributes.h"
@@ -57,7 +53,6 @@
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Casting.h"
-#include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -177,27 +172,6 @@ static auto readOutputSchema(const llvm::Function& entryPoint)
     return Runtime::OutputSchema::Ordered;
   }
   return Runtime::OutputSchema::Labeled;
-}
-
-static int mingwNoopMain() {
-  // Cygwin and MinGW insert calls from the main function to the runtime
-  // function __main. The __main function is responsible for setting up main's
-  // environment (e.g. running static constructors), however this is not needed
-  // when running under lli: the executor process will have run non-JIT ctors,
-  // and ORC will take care of running JIT'd ctors. To avoid a missing symbol
-  // error we just implement __main as a no-op.
-  return 0;
-}
-
-// Try to enable debugger support for the given instance.
-// This always returns success, but prints a warning if it's not able to enable
-// debugger support.
-static Error tryEnableDebugSupport(llvm::orc::LLJIT& jit) {
-  if (auto err = enableDebuggerSupport(jit)) {
-    [[maybe_unused]] const std::string errMsg = toString(std::move(err));
-    LLVM_DEBUG(llvm::dbgs() << DEBUG_TYPE ": " << errMsg << "\n");
-  }
-  return Error::success();
 }
 
 namespace {
@@ -755,8 +729,6 @@ JitSession::makeWorkerRuntime(uint64_t seed) const {
 void JitSession::initNativeTargets() {
   static std::once_flag flag;
   std::call_once(flag, [] {
-    static const llvm::codegen::RegisterCodeGenFlags CGF;
-
     // If we have a native target, initialize it to ensure it is linked in and
     // usable by the JIT.
     llvm::InitializeNativeTarget();
@@ -1094,24 +1066,6 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     builder.setDataLayout(dl);
   }
 
-  // Optional architecture override from the -march codegen flag.
-  if (!llvm::codegen::getMArch().empty()) {
-    builder.getJITTargetMachineBuilder()->getTargetTriple().setArchName(
-        llvm::codegen::getMArch());
-  }
-
-  // Apply CPU, features, relocation model, and code model from codegen flags.
-  if (const auto cpu = llvm::codegen::getCPUStr(); !cpu.empty()) {
-    builder.getJITTargetMachineBuilder()->setCPU(cpu);
-  }
-  builder.getJITTargetMachineBuilder()
-      ->addFeatures(llvm::codegen::getFeatureList())
-      .setRelocationModel(llvm::codegen::getExplicitRelocModel())
-      .setCodeModel(llvm::codegen::getExplicitCodeModel());
-
-  // Enable debugging of JIT'd code (only works on JITLink for ELF and MachO).
-  builder.setPrePlatformSetup(tryEnableDebugSupport);
-
   // Build the JIT.
   auto expectedJit = builder.create();
   if (!expectedJit) {
@@ -1129,33 +1083,6 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   if (auto err =
           jd.define(llvm::orc::absoluteSymbols(std::move(hostSymbols)))) {
     return err;
-  }
-
-  // GDB listener (no error path)
-  auto* objLayer = &jit_->getObjLinkingLayer();
-  if (auto* rtDyldObjLayer =
-          dyn_cast<llvm::orc::RTDyldObjectLinkingLayer>(objLayer)) {
-    rtDyldObjLayer->registerJITEventListener(
-        *llvm::JITEventListener::createGDBRegistrationListener());
-  }
-
-  // If this is a Mingw or Cygwin executor then we need to alias __main to
-  // orc_rt_int_void_return_0.
-  if (jit_->getTargetTriple().isOSCygMing()) {
-    auto& workaroundJD = jit_->getProcessSymbolsJITDylib()
-                             ? *jit_->getProcessSymbolsJITDylib()
-                             : jit_->getMainJITDylib();
-    if (auto err = workaroundJD.define(llvm::orc::absoluteSymbols({
-            {
-                jit_->mangleAndIntern("__main"),
-                {
-                    llvm::orc::ExecutorAddr::fromPtr(mingwNoopMain),
-                    llvm::JITSymbolFlags::Exported,
-                },
-            },
-        }))) {
-      return err;
-    }
   }
 
   // Avoid optimizer startup for programs eligible for terminal sampling.
