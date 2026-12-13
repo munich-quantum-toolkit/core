@@ -70,15 +70,14 @@ using mqt::test::value;
 
 namespace dd {
 namespace {
-template <class Node>
-void checkDotFile(const Edge<Node>& edge, const std::string& filename) {
+template <class Node> void checkDotFile(const Edge<Node>& edge) {
+  const TemporaryDirectory temp;
+  const auto filename = (temp.path() / "edge.dot").string();
   MQT_ASSERT_SUCCESS(
       exportToDot(edge, filename, true, true, false, false, false));
   auto input = llvm::MemoryBuffer::getFile(filename);
   ASSERT_TRUE(input);
   EXPECT_FALSE((*input)->getBuffer().empty());
-  input->reset();
-  std::filesystem::remove(filename);
 }
 
 template <class Node> void checkDotIds() {
@@ -346,7 +345,7 @@ TEST(DDPackageTest, BellState) {
 
   ASSERT_DOUBLE_EQ(dd->fidelity(zeroState, bellState), 0.5);
 
-  checkDotFile(bellState, "bell_state.dot");
+  checkDotFile(bellState);
 }
 
 TEST(DDPackageTest, QFTState) {
@@ -664,17 +663,12 @@ TEST(DDPackageTest, VectorSerializationTest) {
 
   auto const bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
 
-  MQT_ASSERT_SUCCESS(serialize(bellState, "bell_state.dd", false));
-  auto deserializedBellState =
-      value(dd->deserializeFile<vNode>("bell_state.dd", false));
-  EXPECT_EQ(bellState, deserializedBellState);
-  std::filesystem::remove("bell_state.dd");
-
-  MQT_ASSERT_SUCCESS(serialize(bellState, "bell_state_binary.dd", true));
-  deserializedBellState =
-      value(dd->deserializeFile<vNode>("bell_state_binary.dd", true));
-  EXPECT_EQ(bellState, deserializedBellState);
-  std::filesystem::remove("bell_state_binary.dd");
+  const TemporaryDirectory temp;
+  const auto filename = (temp.path() / "bell_state.dd").string();
+  for (const bool binary : {false, true}) {
+    MQT_ASSERT_SUCCESS(serialize(bellState, filename, binary));
+    EXPECT_EQ(value(dd->deserializeFile<vNode>(filename, binary)), bellState);
+  }
 }
 
 TEST(DDPackageTest, BellMatrix) {
@@ -697,7 +691,7 @@ TEST(DDPackageTest, BellMatrix) {
   auto const goalMatrix = CMat{goalRow0, goalRow1, goalRow2, goalRow3};
   ASSERT_EQ(value(dd::getMatrix(bellMatrix, dd->qubits())), goalMatrix);
 
-  checkDotFile(bellMatrix, "bell_matrix.dot");
+  checkDotFile(bellMatrix);
 }
 
 TEST(DDPackageTest, MatrixSerializationTest) {
@@ -716,17 +710,12 @@ TEST(DDPackageTest, MatrixSerializationTest) {
 
   auto const bellMatrix = dd->multiply(cxGate, hGate);
 
-  MQT_ASSERT_SUCCESS(serialize(bellMatrix, "bell_matrix.dd", false));
-  auto deserializedBellMatrix =
-      value(dd->deserializeFile<mNode>("bell_matrix.dd", false));
-  EXPECT_EQ(bellMatrix, deserializedBellMatrix);
-  std::filesystem::remove("bell_matrix.dd");
-
-  MQT_ASSERT_SUCCESS(serialize(bellMatrix, "bell_matrix_binary.dd", true));
-  deserializedBellMatrix =
-      value(dd->deserializeFile<mNode>("bell_matrix_binary.dd", true));
-  EXPECT_EQ(bellMatrix, deserializedBellMatrix);
-  std::filesystem::remove("bell_matrix_binary.dd");
+  const TemporaryDirectory temp;
+  const auto filename = (temp.path() / "bell_matrix.dd").string();
+  for (const bool binary : {false, true}) {
+    MQT_ASSERT_SUCCESS(serialize(bellMatrix, filename, binary));
+    EXPECT_EQ(value(dd->deserializeFile<mNode>(filename, binary)), bellMatrix);
+  }
 }
 
 TEST(DDPackageTest, SerializationErrors) {
