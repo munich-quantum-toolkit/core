@@ -1195,6 +1195,78 @@ static bool canLowerSwapToCX(const CompilerTarget& target,
          target.supports(cx, std::array{(*sites)[1], (*sites)[0]});
 }
 
+/// Use CZ or CP(π) with local factors chosen for the target's Euler basis.
+static std::optional<decomposition::TwoQubitNativeDecomposition>
+czFactors(UnitaryOpInterface op, const CompilerTarget::SynthesisBasis& basis) {
+  using Gate = CompilerTarget::GateKind;
+  using Basis = CompilerTarget::SingleQubitBasis;
+  if (basis.entangler->gate != Gate::CZ && basis.entangler->gate != Gate::CP) {
+    return std::nullopt;
+  }
+  const auto id = Matrix2x2::identity();
+  const bool useY = llvm::is_contained(
+      std::array{Basis::ZYZ, Basis::XYX, Basis::GPI}, basis.singleQubit);
+  constexpr double halfPi = std::numbers::pi / 2.;
+  if (isa_and_present<XOp>(singleControlledGate(op.getOperation()))) {
+    // Both choices satisfy V Z V† = X.
+    const auto v = useY ? RYOp::unitaryMatrix(halfPi) : HOp::getUnitaryMatrix();
+    return decomposition::TwoQubitNativeDecomposition{
+        .numBasisUses = 1,
+        .singleQubitFactors = {v.adjoint(), id, v, id},
+    };
+  }
+  if (!isa<SWAPOp>(op.getOperation())) {
+    return std::nullopt;
+  }
+
+  // (CZ (V ⊗ V))³ is SWAP for H and -SWAP for an X or Y quarter turn.
+  const auto& quarter = basis.quarterTurnGates;
+  const auto angle =
+      quarter ? quarter->quarterTurnAngle : (basis.useSXdg ? -halfPi : halfPi);
+  const bool rotateY = useY || (quarter && quarter->gate == Gate::RY);
+  const auto v = basis.xRotationViaHadamard ? HOp::getUnitaryMatrix()
+                 : rotateY                  ? RYOp::unitaryMatrix(angle)
+                                            : RXOp::unitaryMatrix(angle);
+  decomposition::TwoQubitNativeDecomposition result{
+      .numBasisUses = 3,
+      .singleQubitFactors = {v, v, v, v, v, v, id, id},
+      .globalPhase = basis.xRotationViaHadamard ? 0. : std::numbers::pi,
+  };
+
+  // SWAP exchanges wires, so the first factor can pair with a pulse
+  // on the opposite output. Layers store q1 first.
+  auto& factors = result.singleQubitFactors;
+  for (unsigned i = 0; i != 2; ++i) {
+    auto after = uniqueUnitaryUser(op.getOutputQubit(i));
+    if (!after || after->getBlock() != op->getBlock() ||
+        !after.isSingleQubit() ||
+        isa<BarrierOp, RZOp, POp>(after.getOperation())) {
+      continue;
+    }
+    auto before = op.getInputQubit(1 - i).getDefiningOp<UnitaryOpInterface>();
+    if (basis.singleQubit == Basis::ZSXX && before && before.isSingleQubit()) {
+      // Preserve input pairs, including cancellation through Z (V Z V = Z).
+      const auto phase =
+          isa<RZOp, POp>(before.getOperation())
+              ? mqt::valueToConstantDouble(before.getParameter(0))
+              : std::nullopt;
+      if (!phase || mqt::classifyPhaseGate(*phase) == mqt::PhaseGate::Z) {
+        continue;
+      }
+    }
+    auto& out = factors.rbegin()[i];
+    if (basis.hasHalfTurn) {
+      std::swap(factors[i], out);
+    } else if (basis.phaseRotation) {
+      // Paired Zs cancel across SWAP and let equal pulses cancel via V Z V.
+      // P stays local. A propagated RZ could extend the critical path.
+      factors[i] = ZOp::getUnitaryMatrix();
+      out = factors[i] * v;
+    }
+  }
+  return result;
+}
+
 static LogicalResult synthesizeTargetOperation(
     IRRewriter& rewriter, UnitaryOpInterface op, const CompilerTarget& target,
     std::optional<CompilerTarget::SynthesisBasis> basis,
@@ -1296,11 +1368,11 @@ static LogicalResult synthesizeTargetOperation(
       return success();
     }
   }
-  Matrix4x4 matrix;
-  if (!op.getUnitaryMatrix4x4(matrix)) {
+  const auto matrix = gateMatrix4x4(op);
+  if (!matrix) {
     return unsupported("its unitary matrix is not available at compile time");
   }
-  const auto selected = analysis.decompose(matrix, target, sites);
+  const auto selected = analysis.decompose(*matrix, target, sites);
   if (!selected) {
     return unsupported("its unitary matrix could not be numerically decomposed "
                        "in a supported placement");
@@ -1312,8 +1384,10 @@ static LogicalResult synthesizeTargetOperation(
   if (reverseEntangler) {
     std::swap(input0, input1);
   }
-  const auto synthesized = emitUnitary2QWeyl(
-      rewriter, operation->getLoc(), input0, input1, *selected->native, *basis);
+  const auto compact = czFactors(op, *basis);
+  const auto synthesized =
+      emitUnitary2QWeyl(rewriter, operation->getLoc(), input0, input1,
+                        compact ? *compact : *selected->native, *basis);
   decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
                                     synthesized.globalPhase, &phases);
   if (reverseEntangler) {
@@ -1776,7 +1850,8 @@ protected:
       signalPassFailure();
       return;
     }
-    if (needsOrientation &&
+    // Uniform capabilities cover both directions of every legal coupling.
+    if (needsOrientation && !target.hasUniformOperationSupport() &&
         llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;

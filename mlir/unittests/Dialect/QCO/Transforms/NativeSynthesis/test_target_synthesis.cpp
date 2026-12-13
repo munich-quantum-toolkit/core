@@ -2305,6 +2305,61 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, synthesized);
 }
 
+TEST_F(TargetSynthesisTest, LowersSwapAndCxWithCompactLocalGatesAndExactPhase) {
+  for (const auto& [bidirectional, pulse] : {
+           std::pair{false, "sx"},
+           std::pair{true, "sx"},
+           std::pair{false, "sxdg"},
+           std::pair{false, "h"},
+       }) {
+    const bool hadamard = std::string_view(pulse) == "h";
+    SCOPED_TRACE(pulse);
+    SCOPED_TRACE(bidirectional);
+    std::vector placements{valid(SiteTuple::create({1, 0}))};
+    if (bidirectional) {
+      placements.push_back(valid(SiteTuple::create({0, 1})));
+    }
+    const auto target = valid(Target::create(
+        2, Connectivity::allToAll(),
+        NativeOperations::fromOperations({
+            valid(OperationCapability::create("rz", 1, 1)),
+            valid(OperationCapability::create(pulse, 1, 0)),
+            valid(OperationCapability::create(hadamard ? "cp" : "cz", 2,
+                                              hadamard ? 1 : 0,
+                                              std::move(placements))),
+            valid(OperationCapability::create("gphase", 0, 1)),
+        })));
+    for (const bool swap : {false, true}) {
+      SCOPED_TRACE(swap ? "SWAP" : "CX");
+      auto expected = build([&](QCOProgramBuilder& builder) {
+        auto a = builder.staticQubit(0);
+        auto b = builder.staticQubit(1);
+        if (swap) {
+          auto [first, second] = builder.swap(a, b);
+          // One trailing H can cancel on the opposite SWAP wire.
+          builder.sink(hadamard ? builder.h(first) : first);
+          builder.sink(second);
+        } else {
+          static_cast<void>(builder.cx(a, b));
+        }
+        return llvm::SmallVector<Value>{};
+      });
+      const OwningOpRef<ModuleOp> actual = expected->clone();
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, target, mlir::qco::createTargetNativeSynthesis())));
+      ASSERT_TRUE(mlir::succeeded(
+          runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+      expectEquivalent(expected, actual);
+      EXPECT_EQ(countOps<CtrlOp>(*actual), swap ? 3U : 1U);
+      const auto pulses = countOps<mlir::qco::SXOp>(*actual) +
+                          countOps<mlir::qco::SXdgOp>(*actual) +
+                          countOps<HOp>(*actual);
+      EXPECT_LE(pulses, swap ? (hadamard ? 5U : 6U) : 2U);
+      EXPECT_LE(countOps<RZOp>(*actual), swap || hadamard ? 0U : 3U);
+    }
+  }
+}
+
 TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
   const auto target = makeUCxLineTarget();
   for (const auto& [first, second, bidirectional] : {
