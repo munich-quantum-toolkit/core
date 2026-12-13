@@ -195,7 +195,7 @@ static UnitaryOpInterface previousRunBoundary(Value wire) {
   return gate;
 }
 
-static bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
+bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
   auto gate = previousRunBoundary(op.getInputQubit(0));
   return gate && gate.isTwoQubit() &&
          gate == previousRunBoundary(op.getInputQubit(1)) &&
