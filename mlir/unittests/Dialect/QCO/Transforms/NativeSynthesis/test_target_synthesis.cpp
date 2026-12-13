@@ -2306,7 +2306,12 @@ TEST_F(TargetSynthesisTest,
 }
 
 TEST_F(TargetSynthesisTest, LowersSwapAndCxToCzAndSxWithExactPhase) {
-  for (const bool bidirectional : {false, true}) {
+  for (const auto& [bidirectional, pulse] : {
+           std::pair{false, "sx"},
+           std::pair{true, "sx"},
+           std::pair{false, "sxdg"},
+       }) {
+    SCOPED_TRACE(pulse);
     SCOPED_TRACE(bidirectional);
     std::vector placements{valid(SiteTuple::create({1, 0}))};
     if (bidirectional) {
@@ -2316,7 +2321,7 @@ TEST_F(TargetSynthesisTest, LowersSwapAndCxToCzAndSxWithExactPhase) {
         Target::create(2, Connectivity::allToAll(),
                        NativeOperations::fromOperations({
                            valid(OperationCapability::create("rz", 1, 1)),
-                           valid(OperationCapability::create("sx", 1, 0)),
+                           valid(OperationCapability::create(pulse, 1, 0)),
                            valid(OperationCapability::create(
                                "cz", 2, 0, std::move(placements))),
                            valid(OperationCapability::create("gphase", 0, 1)),
@@ -2340,7 +2345,9 @@ TEST_F(TargetSynthesisTest, LowersSwapAndCxToCzAndSxWithExactPhase) {
           runPass(*actual, mlir::qco::createVerifyTargetConformance())));
       expectEquivalent(expected, actual);
       EXPECT_EQ(countOps<CtrlOp>(*actual), swap ? 3U : 1U);
-      EXPECT_LE(countOps<mlir::qco::SXOp>(*actual), swap ? 6U : 2U);
+      EXPECT_LE(countOps<mlir::qco::SXOp>(*actual) +
+                    countOps<mlir::qco::SXdgOp>(*actual),
+                swap ? 6U : 2U);
       EXPECT_LE(countOps<RZOp>(*actual), swap ? 0U : 3U);
     }
   }

@@ -1215,7 +1215,13 @@ static bool lowerSwapOrCXToCZ(IRRewriter& rewriter, UnitaryOpInterface op,
   auto loc = op.getLoc();
   auto a = op.getInputQubit(0);
   auto b = op.getInputQubit(1);
+  // CX, SWAP and CZ are real. Conjugate the pulses and phase together
+  // when the target supplies only the inverse square root of X.
+  const double quarterTurn = (basis.useSXdg ? -0.5 : 0.5) * std::numbers::pi;
   const auto sx = [&](Value wire) {
+    if (basis.useSXdg) {
+      return SXdgOp::create(rewriter, loc, wire).getQubitOut();
+    }
     return SXOp::create(rewriter, loc, wire).getQubitOut();
   };
   const auto cz = [&] {
@@ -1225,7 +1231,6 @@ static bool lowerSwapOrCXToCZ(IRRewriter& rewriter, UnitaryOpInterface op,
     a = gate.getOutputControl(0);
     b = gate.getOutputTarget(0);
   };
-  constexpr double halfPi = std::numbers::pi / 2.;
   if (swap) {
     // (CZ (SX ⊗ SX))³ = i SWAP.
     for (unsigned layer = 0; layer < 3; ++layer) {
@@ -1238,14 +1243,14 @@ static bool lowerSwapOrCXToCZ(IRRewriter& rewriter, UnitaryOpInterface op,
     // RZ(π/2) SX RZ(π/2) = exp(-iπ/4) H. Frame propagation combines
     // the two inner RZ gates across CZ after local fusion.
     const auto rotate = [&](Value wire) {
-      return RZOp::create(rewriter, loc, wire, halfPi).getQubitOut();
+      return RZOp::create(rewriter, loc, wire, quarterTurn).getQubitOut();
     };
     b = rotate(sx(rotate(b)));
     cz();
     b = rotate(sx(rotate(b)));
   }
-  decomposition::emitGPhaseIfNeeded(rewriter, loc, swap ? -halfPi : halfPi,
-                                    &phases);
+  decomposition::emitGPhaseIfNeeded(rewriter, loc,
+                                    swap ? -quarterTurn : quarterTurn, &phases);
   rewriter.replaceOp(op.getOperation(), ValueRange{a, b});
   return true;
 }
