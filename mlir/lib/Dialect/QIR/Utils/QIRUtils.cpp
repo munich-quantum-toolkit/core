@@ -486,7 +486,8 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
       continue;
     }
     const auto& reg = *std::get<const ClassicalRegister*>(output.value);
-    auto size = resolveIntVariant(builder, loc, reg.size);
+    auto size = LLVM::ConstantOp::create(builder, loc,
+                                         builder.getI64IntegerAttr(reg.size));
 
     // Adaptive Profile: emit `__quantum__rt__result_array_record_output`
     if (reg.array && !reg.booleanStorage) {
@@ -502,7 +503,7 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
       return failure();
     }
     if (reg.booleanStorage) {
-      for (int64_t index = 0; index < std::get<int64_t>(reg.size); ++index) {
+      for (int64_t index = 0; index < reg.size; ++index) {
         Value bit;
         {
           // QIR requires output recording to follow all computation.

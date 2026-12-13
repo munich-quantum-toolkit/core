@@ -226,7 +226,7 @@ struct ClassicalRegister {
   /// Adaptive Profile: a fixed-size computed register uses i1 storage.
   bool booleanStorage = false;
   /// Number of bits in the register.
-  std::variant<int64_t, Value> size = int64_t{0};
+  int64_t size = 0;
   /// Adaptive Profile: first static result ID for a returned register.
   int64_t resultOffset = 0;
   /// Base Profile: Pre-allocated result pointer for each bit.

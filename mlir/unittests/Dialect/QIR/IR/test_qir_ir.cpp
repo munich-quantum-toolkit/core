@@ -311,7 +311,7 @@ TEST_F(QIRTest, AdaptiveBuilderUsesAnArrayForWideClassicalRegisters) {
   auto reg = builder.allocClassicalBitRegister(1000000);
   EXPECT_TRUE(reg.results.empty());
   EXPECT_TRUE(reg.array);
-  EXPECT_EQ(std::get<int64_t>(reg.size), 1000000);
+  EXPECT_EQ(reg.size, 1000000);
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));

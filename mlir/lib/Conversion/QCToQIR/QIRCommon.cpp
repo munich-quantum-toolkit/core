@@ -609,20 +609,6 @@ struct ConvertQCGPhaseOp final : StatefulOpConversionPattern<GPhaseOp> {
   }
 };
 
-// BarrierOp
-
-/// Erases qc.barrier operation, as it is a no-op in QIR
-struct ConvertQCBarrierOp final : StatefulOpConversionPattern<BarrierOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(BarrierOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 /// Inlines qc.ctrl region removes the operation
 struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -658,18 +644,6 @@ struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
     // Inline block and remove operation
     rewriter.inlineBlockBefore(&op.getRegion().front(), op,
                                adaptor.getTargets());
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
-/// Erases qc.yield operation
-struct ConvertQCYieldOp final : StatefulOpConversionPattern<YieldOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(YieldOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
     rewriter.eraseOp(op);
     return success();
   }
@@ -744,9 +718,10 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
                                                           &state);
 #include "mqt/Conversion/GateTable.def"
 
-  patterns.add<ConvertQCBarrierOp, ConvertQCCtrlOp, ConvertQCYieldOp,
-               ConvertQCStaticOp, ConvertQCGPhaseOp>(typeConverter, ctx,
-                                                     &state);
+  patterns.add<ConvertQCCtrlOp, ConvertQCStaticOp, ConvertQCGPhaseOp>(
+      typeConverter, ctx, &state);
+  // Barriers have no QIR counterpart; ctrl bodies are inlined without yields.
+  patterns.add<EraseOp<BarrierOp>, EraseOp<YieldOp>>(typeConverter, ctx);
 }
 
 Value getResultPtr(LoweringState& state, Operation* op,

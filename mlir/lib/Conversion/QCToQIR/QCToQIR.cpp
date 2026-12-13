@@ -121,23 +121,12 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto* const it = state.cregs.find(op.getOperation());
-    if (it == state.cregs.end()) {
-      return op.emitError(
-          "QIR conversion requires CBit allocations in the entry function");
-    }
-    auto& reg = it->second;
-    const auto* size = std::get_if<int64_t>(&reg.size);
-    if (size == nullptr) {
-      op.emitError(
-          "QIR Base Profile requires statically sized classical registers");
-      return failure();
-    }
+    auto& reg = state.lookupRegister(op);
 
     OpBuilder::InsertionGuard guard(rewriter);
     rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-    reg.results.reserve(static_cast<size_t>(*size));
-    for (int64_t i = 0; i < *size; ++i) {
+    reg.results.reserve(static_cast<size_t>(reg.size));
+    for (int64_t i = 0; i < reg.size; ++i) {
       const auto index = static_cast<int64_t>(state.numScalarResults++);
       auto result = createPointerFromIndex(rewriter, op.getLoc(), index);
       reg.results.push_back(result);
@@ -178,18 +167,6 @@ struct RejectCBitWriteOp final : OpConversionPattern<cbit::WriteOp> {
                   ConversionPatternRewriter& /*rewriter*/) const override {
     return op.emitError(
         "QIR Base Profile does not support classical-register writes");
-  }
-};
-
-struct ConvertMemRefAllocOp final
-    : StatefulOpConversionPattern<memref::AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
   }
 };
 
@@ -243,19 +220,6 @@ struct ConvertMemRefLoadOp final : StatefulOpConversionPattern<memref::LoadOp> {
   }
 };
 
-/// Erases memref.dealloc during the QIR Base Profile conversion
-struct ConvertMemRefDeallocOp final
-    : StatefulOpConversionPattern<memref::DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(memref::DeallocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 /// Converts qc.alloc to llvm.inttoptr
 ///
 /// Converts a qubit allocation to an LLVM pointer by creating a constant
@@ -288,18 +252,6 @@ struct ConvertQCAllocOp final : StatefulOpConversionPattern<AllocOp> {
     state.staticQubits.try_emplace(static_cast<int64_t>(nqubits), qubit);
     rewriter.replaceOp(op, qubit);
 
-    return success();
-  }
-};
-
-/// Erases qc.dealloc during the QIR Base Profile conversion
-struct ConvertQCDeallocOp final : StatefulOpConversionPattern<DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(DeallocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.eraseOp(op);
     return success();
   }
 };
@@ -368,11 +320,12 @@ struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
 static void populatePatterns(RewritePatternSet& patterns,
                              QCToQIRTypeConverter& typeConverter,
                              MLIRContext* ctx, LoweringState& state) {
-  patterns.add<ConvertCBitAllocOp, ConvertMemRefAllocOp, ConvertMemRefLoadOp,
-               ConvertMemRefDeallocOp, ConvertQCAllocOp, ConvertQCMeasureOp,
-               ConvertQCDeallocOp>(typeConverter, ctx, &state);
-  patterns.add<RejectCBitLoadOp, RejectCBitReadOp, RejectCBitWriteOp>(
-      typeConverter, ctx);
+  patterns.add<ConvertCBitAllocOp, ConvertMemRefLoadOp, ConvertQCAllocOp,
+               ConvertQCMeasureOp>(typeConverter, ctx, &state);
+  // Static qubit and result IDs need no storage or release.
+  patterns.add<EraseOp<memref::AllocOp>, EraseOp<memref::DeallocOp>,
+               EraseOp<DeallocOp>, RejectCBitLoadOp, RejectCBitReadOp,
+               RejectCBitWriteOp>(typeConverter, ctx);
 }
 
 /// Arrange the entry point into initialization, gates, measurements, and
@@ -586,12 +539,7 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto* const it = state.cregs.find(op.getOperation());
-    if (it == state.cregs.end()) {
-      return op.emitError(
-          "QIR conversion requires CBit allocations in the entry function");
-    }
-    auto& reg = it->second;
+    auto& reg = state.lookupRegister(op);
 
     auto loc = op.getLoc();
     auto* ctx = op.getContext();
@@ -1104,12 +1052,11 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
       continue;
     }
     reg.resultOffset = state.staticRegisterResults;
-    const auto width = std::get<int64_t>(reg.size);
-    if (width >
+    if (reg.size >
         std::numeric_limits<int64_t>::max() - state.staticRegisterResults) {
       return moduleOp.emitError("static result IDs exceed the supported range");
     }
-    state.staticRegisterResults += width;
+    state.staticRegisterResults += reg.size;
   }
   return success();
 }
@@ -1265,9 +1212,7 @@ private:
     }
 
     auto main = moduleOp.lookupSymbol<LLVM::LLVMFuncOp>(entryPointName);
-    if (!main) {
-      return moduleOp->emitError("no main function with mqt.entry_point found");
-    }
+    assert(main && "function conversion keeps the entry point");
     main.setPassthroughAttr(
         ArrayAttr::get(ctx, {StringAttr::get(ctx, ::qir::ENTRY_POINT_ATTR)}));
     mqt::removeEntryPoint(main);

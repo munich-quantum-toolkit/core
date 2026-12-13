@@ -66,8 +66,7 @@ const ClassicalRegister& QIRProgramBuilder::resolveRegister(
   if (*constant < 0) {
     llvm::reportFatalUsageError("Register index must be non-negative");
   }
-  const auto* size = std::get_if<int64_t>(&reg.size);
-  if (size != nullptr && *constant >= *size) {
+  if (*constant >= reg.size) {
     llvm::reportFatalUsageError("Register index is out of bounds");
   }
   return reg;
@@ -398,7 +397,7 @@ Value QIRProgramBuilder::measure(Value qubit, const int64_t index,
         });
     if (next != cregs.begin()) {
       const auto& reg = std::prev(next)->second;
-      if (index - reg.resultOffset < std::get<int64_t>(reg.size)) {
+      if (index - reg.resultOffset < reg.size) {
         llvm::reportFatalUsageError("Scalar result slot belongs to a classical "
                                     "register; use measure(qubit, reg, index)");
       }
