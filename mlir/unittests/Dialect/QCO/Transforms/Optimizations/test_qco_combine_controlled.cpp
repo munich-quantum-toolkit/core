@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
 
@@ -79,14 +80,93 @@ protected:
 };
 } // namespace
 
+TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
+  for (const bool input : {false, true}) {
+    SCOPED_TRACE(input);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto zero = b.reset(b.x(b.staticQubit(0)));
+          auto data = b.staticQubit(1);
+          if (input) {
+            data = b.x(data);
+          }
+          auto [controls, target] = b.mcx({data, zero}, b.staticQubit(2));
+          auto one = b.t(b.y(controls[1]));
+          auto [forwarded, flipped] = b.cx(one, target);
+          auto result = b.mcx({forwarded, controls[0]}, flipped).second;
+          return SmallVector<Value>{b.measure(result).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), 1U);
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, input ? "0" : "1");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, StopsAtSuperpositionAndBarrier) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto superposed = b.h(b.reset(b.staticQubit(0)));
+    auto fenced = b.barrier({b.reset(b.staticQubit(1))})[0];
+    b.mcx({superposed, fenced}, b.staticQubit(2));
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+  EXPECT_EQ(countControls(*moduleOp), 1U);
+  moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 2U); });
+}
+
+TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
+  for (const StringRef middle : {
+           "flips",
+           "phase",
+           "target as control",
+           "changed control",
+           "barrier",
+       }) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, target] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto control = controls[0];
+          target = b.mcx({b.staticQubit(3), b.staticQubit(4)}, target).second;
+          target = b.x(target);
+          auto other = b.staticQubit(5);
+          target = middle == "target as control" ? b.cx(target, other).first
+                                                 : b.cx(other, target).second;
+          if (middle == "phase") {
+            target = b.z(target);
+          } else if (middle == "changed control") {
+            control = b.h(control);
+          } else if (middle == "barrier") {
+            target = b.barrier({target})[0];
+          }
+          b.mcx({control, controls[1]}, target);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), middle == "flips" ? 2U : 4U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 6);
+  }
+}
+
 TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
   context.loadDialect<mlir::mqt::MQTDialect>();
   using OperationCapability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
-      2, CompilerTarget::Connectivity::allToAll(),
+      3, CompilerTarget::Connectivity::allToAll(),
       CompilerTarget::NativeOperations::fromOperations({
           llvm::cantFail(OperationCapability::create(
               "rz", OperationCapability::Arity::variadic(2), 1)),
+          llvm::cantFail(OperationCapability::create(
+              "x", OperationCapability::Arity::variadic(3), 0)),
       })));
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::create(
@@ -96,8 +176,11 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
         auto [control, qubit] =
             builder.ctrl(builder.staticQubit(0), builder.staticQubit(1),
                          [&](Value q) { return builder.rz(0.2, q); });
-        builder.ctrl(control, qubit,
-                     [&](Value q) { return builder.rz(0.3, q); });
+        auto [c, t] = builder.ctrl(control, qubit,
+                                   [&](Value q) { return builder.rz(0.3, q); });
+        auto [next, flipped] =
+            builder.mcx({c, builder.staticQubit(2)}, builder.x(t));
+        builder.mcx(next, builder.x(flipped));
         return SmallVector<Value>{};
       });
   ASSERT_TRUE(original);
@@ -114,8 +197,8 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 2U);
-    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
+    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 4U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
   }
 }
 

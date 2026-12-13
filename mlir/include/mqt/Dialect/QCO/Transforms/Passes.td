@@ -23,8 +23,18 @@ class TargetAwareQCOOptimization<string argument>
 def CombineControlledGates
     : TargetAwareQCOOptimization<"combine-controlled-gates"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "Combine gates along the same ordered control and target wires";
+  let summary =
+      "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    For controlled X gates, follows scalar control wires back to explicit
+    resets through Pauli and diagonal single-qubit gates. A zero control
+    makes the gate an identity. A one control can be removed.
+
+    Cancels a pair of multi-controlled X gates when their ordered control wires
+    connect directly and their common target passes through at most 128 X
+    or controlled X gates acting on that target. Using the target as a
+    control, applying a phase, or crossing a barrier stops the search.
+
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The
     control/target partition must match. Linear qubit values make intervening

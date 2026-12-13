@@ -17,6 +17,7 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -32,15 +33,25 @@
 
 namespace mlir::qco {
 
-/// Return the exact named inverse of a fixed QCO gate on the same wires.
-[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
+/// Match a single-qubit gate diagonal in the computational basis.
+[[nodiscard]] inline bool isDiagonalSingleQubitGate(Operation* op) {
+  return isa<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
+}
 
-/// Match a single controlled X, excluding multi-gate control bodies.
-[[nodiscard]] inline bool isCX(CtrlOp op) {
-  return op && op.getNumControls() == 1 && op.getNumTargets() == 1 &&
+/// Match a controlled X with one or more controls and no other body operations.
+[[nodiscard]] inline bool isControlledX(CtrlOp op) {
+  return op && op.getNumControls() != 0 && op.getNumTargets() == 1 &&
          llvm::hasSingleElement(op.getBody()->without_terminator()) &&
          isa<XOp>(op.getBody()->front());
 }
+
+/// Match a single controlled X, excluding multi-gate control bodies.
+[[nodiscard]] inline bool isCX(CtrlOp op) {
+  return isControlledX(op) && op.getNumControls() == 1;
+}
+
+/// Return the exact named inverse of a fixed QCO gate on the same wires.
+[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
 
 /// Eliminate a rotation within the explicit optimization tolerance.
 template <typename Op>
