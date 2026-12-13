@@ -2093,10 +2093,6 @@ build = [
     { name = "nanobind" },
     { name = "scikit-build-core" },
 ]
-build-backend = [
-    { name = "nanobind" },
-    { name = "scikit-build-core" },
-]
 catalyst = [
     { name = "mqt-core", extra = ["catalyst"] },
 ]
@@ -2203,10 +2199,6 @@ provides-extras = ["catalyst", "cudaq", "pennylane", "qiskit"]
 [package.metadata.requires-dev]
 build = [
     { name = "cmake", specifier = ">=4.4.1" },
-    { name = "nanobind", specifier = "~=3.1.0" },
-    { name = "scikit-build-core", specifier = ">=1.2" },
-]
-build-backend = [
     { name = "nanobind", specifier = "~=3.1.0" },
     { name = "scikit-build-core", specifier = ">=1.2" },
 ]
