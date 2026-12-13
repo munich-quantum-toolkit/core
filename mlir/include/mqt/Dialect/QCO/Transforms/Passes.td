@@ -31,6 +31,13 @@ def CombineControlledGates
     classical computations can be discarded. A one control can be removed
     from any controlled body. Barriers and unknown states stop propagation.
 
+    Cancels matching multi-controlled Paulis when the intervening operations
+    preserve Z on the controls and the Pauli axis on the target. Control order
+    can differ. Before routing, an intervening gate that uses a control on
+    another edge can stop cancellation to preserve the fanout for placement.
+    These rewrites run within a block before combining bodies and
+    require uniform operation support when a target is specified.
+
     Removes a shared control from Toffolis in a function block when
     the resulting CX gates preserve all wire values and phases for
     control zero. The control can appear in either position. If the
@@ -43,15 +50,8 @@ def CombineControlledGates
     swap. It recognizes explicit Toffolis and the six-CX decomposition
     with H, T and Tdg gates. Target compilation preserves native Toffolis
     even when only specific triples of sites support them. Before routing,
-    a pair with an idle target can instead be left to the commuting
-    cancellation below to preserve control fanout.
-
-    Cancels matching multi-controlled Paulis when the intervening operations
-    preserve Z on the controls and the Pauli axis on the target. Control order
-    can differ. Before routing, an intervening gate that uses a control on
-    another edge can stop cancellation to preserve the fanout for placement.
-    These rewrites run within a block before combining bodies and
-    require uniform operation support when a target is specified.
+    the pass can leave a pair with an idle target in a Toffoli chain
+    for joint decomposition after placement.
 
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The

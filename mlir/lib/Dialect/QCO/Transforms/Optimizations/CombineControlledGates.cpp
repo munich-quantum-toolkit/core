@@ -335,11 +335,6 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
       }
     }
   }
-  // Try uninterrupted Toffoli runs before crossing another control action.
-  std::ranges::stable_partition(retries, [&](auto item) {
-    return !item.first->ops.empty() &&
-           gates.contains(*item.first->outputs[item.second].user_begin());
-  });
   for (auto [gate, i] : retries) {
     if (!gate->ops.empty()) {
       InactiveControl{}.tryReduce(*gate, i, true, routing, gates, rewriter);
@@ -421,14 +416,14 @@ protected:
       if (mayBeGraphRegion(*block->getParent())) {
         return;
       }
-      if (reduce && isa<func::FuncOp>(block->getParentOp())) {
-        reduceToffoliControls(*block, rewriter, routing);
-      }
       if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
         if (!block->getOps<ResetOp>().empty()) {
           simplifyResetControls(*block, rewriter, target);
         }
         cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
+      }
+      if (reduce && isa<func::FuncOp>(block->getParentOp())) {
+        reduceToffoliControls(*block, rewriter, routing);
       }
       for (auto op : llvm::make_early_inc_range(block->getOps<CtrlOp>())) {
         combine(op, rewriter, target, nativeToffoli);

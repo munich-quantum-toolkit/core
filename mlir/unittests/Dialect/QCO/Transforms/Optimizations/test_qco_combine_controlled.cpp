@@ -162,6 +162,7 @@ TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
 
 TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
   for (const StringRef middle : {
+           "commuting pair",
            "controlled phase",
            "controlled RZ on shared",
            "balanced phases",
@@ -177,7 +178,12 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
               b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
           auto shared = controls[0];
           auto other = controls[1];
-          if (middle == "controlled swap" || middle == "overlapping pair") {
+          if (middle == "commuting pair") {
+            // Cancel both Toffolis before either becomes a CX.
+            auto [a, c] = b.cz(shared, other);
+            b.mcx({c, a}, target);
+          } else if (middle == "controlled swap" ||
+                     middle == "overlapping pair") {
             auto [next, flipped] = b.mcx({target, shared}, other);
             auto [last, out] = b.mcx({flipped, next[1]}, next[0]);
             if (middle == "overlapping pair") {
@@ -205,7 +211,9 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
     OwningOpRef<ModuleOp> original(moduleOp->clone());
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
-    if (middle == "overlapping pair") {
+    if (middle == "commuting pair") {
+      EXPECT_EQ(countControls(*moduleOp), 1U);
+    } else if (middle == "overlapping pair") {
       EXPECT_LE(countControls(*moduleOp), 2U);
     } else if (middle == "controlled phase" || middle == "balanced phases" ||
                middle == "controlled swap") {
