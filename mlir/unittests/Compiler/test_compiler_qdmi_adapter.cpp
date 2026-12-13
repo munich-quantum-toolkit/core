@@ -575,18 +575,19 @@ TEST(CompilerQDMIAdapterTest,
 
   {
     const auto resetExporter =
-        llvm::scope_exit([] { mlir::setQPYExporter(nullptr); });
-    mlir::setQPYExporter(
-        +[](mlir::QCProgram program) -> llvm::Expected<std::string> {
-          const auto expectedLayout =
-              mlir::mqt::QubitLayout{
-                  .initial = {0},
-                  .inputCount = 1,
-              }
-                  .toAttr(program.module().getContext());
-          EXPECT_EQ(program.module()->getAttr("mqt.layout"), expectedLayout);
-          return std::string("fake QPY payload");
-        });
+        llvm::scope_exit([] { mlir::setQPYExporterProvider(nullptr); });
+    mlir::setQPYExporterProvider(+[]() -> mlir::QPYExporter {
+      return +[](mlir::QCProgram program) -> llvm::Expected<std::string> {
+        const auto expectedLayout =
+            mlir::mqt::QubitLayout{
+                .initial = {0},
+                .inputCount = 1,
+            }
+                .toAttr(program.module().getContext());
+        EXPECT_EQ(program.module()->getAttr("mqt.layout"), expectedLayout);
+        return std::string("fake QPY payload");
+      };
+    });
     formats = {QDMI_PROGRAM_FORMAT_QASM3, QDMI_PROGRAM_FORMAT_QPY};
     auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
         "OPENQASM 3; include \"stdgates.inc\"; x $0;"));
@@ -602,7 +603,7 @@ TEST(CompilerQDMIAdapterTest,
     EXPECT_EQ(compiled->programFormat(), QDMI_PROGRAM_FORMAT_QPY);
     EXPECT_EQ(compiled->payload(), "fake QPY payload");
 
-    mlir::setQPYExporter(nullptr);
+    mlir::setQPYExporterProvider(nullptr);
     const auto createJob = api->device_session_create_device_job;
     const auto restoreCreateJob = llvm::scope_exit(
         [&] { api->device_session_create_device_job = createJob; });

@@ -1185,23 +1185,47 @@ exportQPY(mlir::QCProgram program) {
   }
 }
 
+/// Return the QPY exporter if the installed Qiskit supports it.
+///
+/// Reading package metadata takes longer than loading this module, so the
+/// first lookup performs the check instead of the module import.
+[[nodiscard]] static mlir::QPYExporter availableQPYExporter() {
+  enum class State : uint8_t { Unknown, Unavailable, Available };
+  // A function-local static would hold its guard across imports that can
+  // release the GIL; a repeated check is harmless instead.
+  static std::atomic<State> cached = State::Unknown;
+  auto state = cached.load();
+  if (state == State::Unknown) {
+    const nb::gil_scoped_acquire acquire;
+    // Compiler callers cannot propagate Python errors. An unexpected error is
+    // reported and leaves the state unknown, so the next lookup retries.
+    try {
+      const auto metadata = nb::module_::import_("importlib.metadata");
+      try {
+        const auto version = metadata.attr("version")("qiskit");
+        state = nb::isinstance<nb::str>(version) &&
+                        bindings::qiskit::supportsVersion(
+                            nb::cast<std::string>(version))
+                    ? State::Available
+                    : State::Unavailable;
+      } catch (nb::python_error& error) {
+        if (!error.matches(metadata.attr("PackageNotFoundError"))) {
+          throw;
+        }
+        state = State::Unavailable;
+      }
+      cached = state;
+    } catch (nb::python_error& error) {
+      error.discard_as_unraisable("checking the installed Qiskit version");
+    }
+  }
+  return state == State::Available ? &exportQPY : nullptr;
+}
+
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  const auto metadata = nb::module_::import_("importlib.metadata");
-  bool qpyAvailable = false;
-  try {
-    const auto version = metadata.attr("version")("qiskit");
-    if (nb::isinstance<nb::str>(version) &&
-        bindings::qiskit::supportsVersion(nb::cast<std::string>(version))) {
-      mlir::setQPYExporter(&exportQPY);
-      qpyAvailable = true;
-    }
-  } catch (const nb::python_error& error) {
-    if (!error.matches(metadata.attr("PackageNotFoundError"))) {
-      throw;
-    }
-  }
+  mlir::setQPYExporterProvider(&availableQPYExporter);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
@@ -3078,7 +3102,7 @@ compile it explicitly and keep the resulting :class:`CompiledProgram`.)pb");
 
   m.def(
       "_run_compiler",
-      [qpyAvailable](std::vector<std::string> arguments) {
+      [](std::vector<std::string> arguments) {
         if (arguments.empty()) {
           throw nb::value_error(
               "Compiler arguments must include the command name");
@@ -3096,8 +3120,7 @@ compile it explicitly and keep the resulting :class:`CompiledProgram`.)pb");
         }
         argv.push_back(nullptr);
         return mqtCoreRunCompiler(static_cast<int>(arguments.size()),
-                                  argv.data(),
-                                  qpyAvailable ? &exportQPY : nullptr);
+                                  argv.data(), availableQPYExporter());
       },
       "arguments"_a, nb::call_guard<nb::gil_scoped_release>(),
       "Run the compiler command once. LLVM options can terminate the process.");

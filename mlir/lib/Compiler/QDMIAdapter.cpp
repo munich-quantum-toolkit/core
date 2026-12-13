@@ -567,9 +567,16 @@ Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
   return session->getDeviceIds();
 }
 
-static std::atomic<QPYExporter> qpyExporter = nullptr;
+static std::atomic<QPYExporter (*)()> qpyExporterProvider = nullptr;
 
-void setQPYExporter(QPYExporter exporter) { qpyExporter = exporter; }
+void setQPYExporterProvider(QPYExporter (*provider)()) {
+  qpyExporterProvider = provider;
+}
+
+[[nodiscard]] static QPYExporter qpyExporter() {
+  const auto provider = qpyExporterProvider.load();
+  return provider == nullptr ? nullptr : provider();
+}
 
 constexpr std::array PROGRAM_FORMAT_PREFERENCE{
     QDMI_PROGRAM_FORMAT_QPY,
@@ -824,7 +831,7 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!supported) {
     return supported.takeError();
   }
-  const auto canUseQPY = !requireSerializer || qpyExporter.load() != nullptr;
+  const auto canUseQPY = !requireSerializer || qpyExporter() != nullptr;
   if (format) {
     if (!llvm::is_contained(*supported, *format)) {
       return createStringError(
@@ -1113,7 +1120,7 @@ CompiledProgram::serializeAttached(QCProgram program,
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
-      const auto exporter = qpyExporter.load();
+      const auto exporter = qpyExporter();
       if (exporter == nullptr) {
         return createStringError(
             std::make_error_code(std::errc::not_supported),
