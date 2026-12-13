@@ -703,13 +703,14 @@ private:
   struct Node {
     /// Positions of all original program qubits, including idle spectators.
     SmallVector<QubitIndex> programToHardware;
-    /// Complete token permutation, including unused-site labels.
+    /// Inverse layout, valid only for the root and expanded nodes.
     SmallVector<QubitIndex> hardwareToProgram;
     QubitIndexPair swap;
     Node* parent = nullptr;
     int64_t cost = 0;
     size_t layoutHash = 0;
     float f = 0;
+    bool superseded = false;
 
     /// Reuse layout capacity when starting a new search.
     void initializeRoot(const Layout<QubitIndex>& initialLayout,
@@ -718,15 +719,13 @@ private:
       programToHardware.assign(mapping.begin(),
                                mapping.begin() + programQubits);
       hardwareToProgram.resize(initialLayout.nHardwareQubits());
-      layoutHash = 0;
       for (size_t hardware = 0; hardware < hardwareToProgram.size();
            ++hardware) {
-        const auto program = initialLayout.getProgramIndex(hardware);
-        hardwareToProgram[hardware] = program;
-        if (program < programQubits) {
-          layoutHash ^= hashEntry(program, static_cast<QubitIndex>(hardware));
-        }
+        hardwareToProgram[hardware] = initialLayout.getProgramIndex(hardware);
       }
+      // Hash changes relative to the root. Omitting its hash applies the same
+      // XOR offset to every layout compared in this search.
+      layoutHash = 0;
       swap = {};
       parent = nullptr;
       cost = 0;
@@ -736,12 +735,10 @@ private:
     /// Initialize a child from its parent while reusing layout capacity.
     void initializeChild(Node* nextParent, const SwapCandidate& candidate) {
       programToHardware = nextParent->programToHardware;
-      hardwareToProgram = nextParent->hardwareToProgram;
       const auto [a, b] = candidate.indices;
-      const auto pa = hardwareToProgram[a];
-      const auto pb = hardwareToProgram[b];
+      const auto pa = nextParent->hardwareToProgram[a];
+      const auto pb = nextParent->hardwareToProgram[b];
       layoutHash = nextParent->layoutHash;
-      std::swap(hardwareToProgram[a], hardwareToProgram[b]);
       if (pa < programToHardware.size()) {
         layoutHash ^= hashEntry(pa, a) ^ hashEntry(pa, b);
         programToHardware[pa] = b;
@@ -754,6 +751,15 @@ private:
              candidate.prefix;
       swap = candidate.indices;
       parent = nextParent;
+    }
+
+    /// Only nodes that generate children need the inverse layout.
+    void prepareExpansion() {
+      if (!isRoot()) {
+        hardwareToProgram = parent->hardwareToProgram;
+        std::swap(hardwareToProgram[swap.first],
+                  hardwareToProgram[swap.second]);
+      }
     }
 
     /// Evaluate the priority of an accepted search candidate.
@@ -816,7 +822,12 @@ private:
   /// A deduplicated priority queue for A* search nodes.
   class SearchFrontier {
   public:
-    explicit SearchFrontier(Node* root) { best.try_emplace(root, root); }
+    void clear() {
+      queue.clear();
+      best.clear();
+    }
+
+    void addRoot(Node* root) { best.try_emplace(root, root); }
 
     /// Retain a candidate only if it improves the cost of its layout.
     [[nodiscard]] bool push(Node* node, size_t standalone,
@@ -824,8 +835,11 @@ private:
                             const DistanceMatrix& distances,
                             const Parameters& params) {
       auto*& incumbent = best[node];
-      if (incumbent != nullptr && node->cost >= incumbent->cost) {
-        return false;
+      if (incumbent != nullptr) {
+        if (node->cost >= incumbent->cost) {
+          return false;
+        }
+        incumbent->superseded = true;
       }
       incumbent = node;
       node->updatePriority(standalone, window, distances, params);
@@ -839,10 +853,10 @@ private:
         Node* node = queue.top();
         queue.pop();
 
-        // If the node matches the entry in the best map, it's valid.
-        // Otherwise, the node was superseded by a cheaper state. Thus, drop it.
-
-        if (best.lookup(node) == node) {
+        // A cheaper path can replace a queued layout. Keep the old node
+        // alive for the layout key and for paths through its descendants.
+        assert(node->superseded == (best.lookup(node) != node));
+        if (!node->superseded) {
           return node;
         }
       }
@@ -908,14 +922,17 @@ private:
       if (index == nodes.size()) {
         nodes.emplace_back();
       }
-      return &nodes[index++];
+      auto& node = nodes[index++];
+      node.superseded = false;
+      return &node;
     }
 
-    /// Resets the arena for a new search.
-    ///
-    /// Retains allocated storage. Only the logical size (index) is reset to
-    /// zero.
-    void reset() { index = 0; }
+    /// Drop all references to the previous search before reusing its nodes.
+    SearchFrontier& reset() {
+      frontier.clear();
+      index = 0;
+      return frontier;
+    }
 
     /// Reclaim the newest candidate before publishing it to the frontier.
     void discardLast() {
@@ -928,6 +945,7 @@ private:
     ///
     /// Uses deque for stable pointers across insertions.
     std::deque<Node> nodes;
+    SearchFrontier frontier;
     /// Maximum number of nodes permitted by the memory budget.
     size_t budget;
     /// Next available slot in nodes.
@@ -1809,7 +1827,7 @@ private:
   search(ArrayRef<QubitIndexPair> window, RoutingState& state, Arena& arena,
          const Environment& env) const {
     const Parameters params{.alpha = alpha, .lambda = lambda};
-    arena.reset();
+    auto& frontier = arena.reset();
     Node* root = arena.allocate();
     assert(root != nullptr && "expected root allocation to succeed");
 
@@ -1819,7 +1837,7 @@ private:
     }
 
     const DistanceMatrix distances(env.target);
-    SearchFrontier frontier(root);
+    frontier.addRoot(root);
     const auto standalone = env.nativeSwapCost.value_or(1L);
     for (Node* curr = root; curr != nullptr; curr = frontier.pop()) {
       if (!curr->isRoot() && curr->isGoal(window.front(), env.target)) {
@@ -1829,6 +1847,7 @@ private:
         continue;
       }
 
+      curr->prepareExpansion();
       // The nonadjacent front sites have disjoint sets of incident edges.
       for (const auto& [q0, q1] = window.front(); const auto prog : {q0, q1}) {
         const auto hw0 = curr->programToHardware[prog];
