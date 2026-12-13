@@ -32,6 +32,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
@@ -1637,164 +1638,212 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
   return false;
 }
 
-/// Follow a qubit back through gates that preserve its computational basis.
-static Value tracePhaseWire(Value value, Operation* stop = nullptr) {
-  // Bound repeated searches on long chains with shared controls.
-  constexpr size_t maxSteps = 128;
-  for (size_t step = 0; step < maxSteps; ++step) {
-    auto result = dyn_cast<OpResult>(value);
-    if (!result || result.getOwner() == stop) {
-      break;
-    }
-    auto* op = result.getOwner();
-    const auto index = result.getResultNumber();
-    if (auto ctrl = dyn_cast<CtrlOp>(op);
-        ctrl && index < ctrl.getNumControls()) {
-      value = ctrl.getInputControl(index);
-    } else if (auto gate = dyn_cast<RCCXOp>(op); gate && index < 2) {
-      value = gate.getInputQubit(index);
-    } else if (isDiagonalSingleQubitGate(op)) {
-      value = cast<UnitaryOpInterface>(op).getInputQubit(0);
-    } else {
-      break;
-    }
-  }
-  return value;
-}
-
 namespace {
 
-struct ToffoliCompute {
-  CtrlOp first;
-  CtrlOp innerFirst;
-  CtrlOp innerLast;
-};
+/// Track basis values through diagonal gates and nested reversible updates.
+class ToffoliPairs {
+  struct Pair {
+    CtrlOp first;
+    size_t reversed;
+    std::optional<size_t> drop;
+  };
+  llvm::SmallMapVector<CtrlOp, Pair, 4> pairs_;
+  DenseMap<Value, Value> bits_;
 
-using MatchedToffolis = llvm::SmallMapVector<CtrlOp, ToffoliCompute, 4>;
+  // Cache the path while all original SSA values are still live.
+  Value bit(Value v) {
+    SmallVector<Value> path;
+    while (auto op = v.getDefiningOp<UnitaryOpInterface>()) {
+      if (auto known = bits_.lookup(v)) {
+        v = known;
+        break;
+      }
+      const auto i = cast<OpResult>(v).getResultNumber();
+      if (i >= op.getNumControls() && !(isa<RCCXOp>(op) && i < 2) &&
+          !isa<RZZOp>(op) && (op.getNumTargets() != 1 || !isDiagonalGate(op))) {
+        break;
+      }
+      path.push_back(v);
+      v = op.getInputForOutput(v);
+    }
+    for (auto wire : path) {
+      bits_.try_emplace(wire, v);
+    }
+    return v;
+  }
 
-} // namespace
-
-/// Find the matching compute gate through basis-preserving operations.
-static ToffoliCompute findToffoliCompute(CtrlOp last,
-                                         const MatchedToffolis& pairs) {
-  auto wire = tracePhaseWire(last.getInputTarget(0));
-  auto first = wire.getDefiningOp<CtrlOp>();
-  if (!isControlledX(first) || first.getNumControls() != 2 ||
-      first->getBlock() != last->getBlock() ||
-      first.getOutputTarget(0) != wire) {
+  // On a = 0 the controlled operations disappear and opposite phases
+  // cancel. The two CXs on b then cancel too. On a = 1 they implement
+  // the original CCXs. Reject any other use of the target.
+  std::optional<size_t> redundantControl(CtrlOp first, CtrlOp last) {
+    Value common;
+    std::optional<double> phase;
+    for (WireIterator it(last.getInputTarget(0));
+         it.qubit() != first.getOutputTarget(0); --it) {
+      if (auto ctrl = dyn_cast<CtrlOp>(*it)) {
+        if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
+            ctrl.getOutputTarget(0) != it.qubit()) {
+          return {};
+        }
+        auto control = bit(ctrl.getInputControl(0));
+        if (common && control != common) {
+          return {};
+        }
+        common = control;
+      } else if (isa<POp, RZOp>(*it)) {
+        const auto angle = mqt::valueToDouble((*it)->getOperand(1));
+        if (!angle || (phase && *phase != -*angle)) {
+          return {};
+        }
+        phase = phase ? std::nullopt : angle;
+      } else {
+        return {};
+      }
+    }
+    for (auto [i, control] : llvm::enumerate(first.getControlsIn())) {
+      if (common && !phase && common == bit(control)) {
+        return i;
+      }
+    }
     return {};
   }
-  // Match a carry and its inverse. Each half directly connects two
-  // Toffolis on the same target through a parity of the outer controls.
-  if (const auto* match = pairs.find(first); match != pairs.end()) {
-    auto compute = match->second.first;
-    if (!compute || match->second.innerFirst != nullptr ||
-        wire != last.getInputTarget(0)) {
-      return {};
-    }
-    auto outer = compute.getInputTarget(0).getDefiningOp<CtrlOp>();
+
+  // ab XOR d(a XOR b) = a XOR (a XOR d)(a XOR b). Keep d and the
+  // parity available to the middle circuit. The unused a holds a XOR d.
+  bool factorParity(CtrlOp first, CtrlOp last, PatternRewriter& rewriter) {
     auto undo = last.getInputControl(0).getDefiningOp<CtrlOp>();
-    if (!isControlledX(outer) || outer.getNumControls() != 2 ||
-        outer->getBlock() != last->getBlock() ||
-        outer.getOutputTarget(0) != compute.getInputTarget(0) || !isCX(undo) ||
-        !llvm::equal(undo.getResults(), last.getControlsIn())) {
-      return {};
-    }
-    auto parity = undo.getInputControl(0).getDefiningOp<CtrlOp>();
-    if (!isCX(parity) ||
-        !llvm::equal(parity.getInputQubits(), outer.getControlsOut()) ||
+    auto parity = dyn_cast<CtrlOp>(*first.getOutputControl(0).user_begin());
+    if (!isCX(parity) || !isCX(undo) ||
+        *first.getOutputControl(1).user_begin() != parity ||
         parity.getOutputControl(0) != undo.getInputControl(0) ||
-        compute.getInputControl(1) != parity.getOutputTarget(0) ||
-        first.getOutputControl(1) != undo.getInputTarget(0)) {
-      return {};
+        last.getInputControl(1).getDefiningOp() != undo) {
+      return false;
     }
-    return {outer, compute, first};
-  }
-  // The relative phases depend on the order of the controls.
-  for (size_t i = 0; i < 2; ++i) {
-    if (tracePhaseWire(last.getInputControl(i), first) !=
-        first.getOutputControl(i)) {
-      return {};
+    auto innerLast = last.getInputTarget(0).getDefiningOp<CtrlOp>();
+    auto* found = pairs_.find(innerLast);
+    if (found == pairs_.end()) {
+      return false;
     }
-  }
-  return {first, {}, {}};
-}
-
-/// Compute and uncompute a majority bit with one Toffoli per half.
-///
-/// The carry ab XOR d(a XOR b) equals a XOR (a XOR d)(a XOR b).
-/// Only d, the parity a XOR b and the target reach the intervening
-/// operations. All three keep their basis values, so the RCCX phases
-/// cancel even if the target did not start in zero.
-static void decomposeCarry(ToffoliCompute pair, CtrlOp last,
-                           PatternRewriter& rewriter) {
-  auto parity = pair.innerFirst.getInputControl(1).getDefiningOp<CtrlOp>();
-  auto undo = last.getInputControl(0).getDefiningOp<CtrlOp>();
-  std::array<Value, 4> wires{
-      pair.first.getInputControl(0),
-      pair.first.getInputControl(1),
-      pair.innerFirst.getInputControl(0),
-      pair.first.getInputTarget(0),
-  };
-  rewriter.setInsertionPoint(pair.innerFirst);
-  GateEmitter compute(rewriter, pair.innerFirst.getLoc(), wires);
-  compute.cx(0, 3);
-  compute.cx(0, 1);
-  compute.cx(2, 0);
-  compute.emitRCCX(0, 1, 3);
-  rewriter.replaceOp(pair.innerFirst, {wires[2], wires[1], wires[3]});
-
-  wires[1] = pair.innerLast.getInputControl(1);
-  wires[2] = pair.innerLast.getInputControl(0);
-  wires[3] = pair.innerLast.getInputTarget(0);
-  rewriter.setInsertionPoint(pair.innerLast);
-  GateEmitter uncompute(rewriter, pair.innerLast.getLoc(), wires);
-  uncompute.emitRCCX(0, 1, 3);
-  uncompute.cx(2, 0);
-  uncompute.cx(0, 1);
-  uncompute.cx(0, 3);
-  rewriter.replaceOp(last, {wires[0], wires[1], wires[3]});
-  rewriter.eraseOp(undo);
-  rewriter.eraseOp(parity);
-  rewriter.eraseOp(pair.first);
-  rewriter.replaceOp(pair.innerLast, {wires[2], wires[1], wires[3]});
-}
-
-/// Replace a compute and uncompute pair without changing its phase.
-///
-/// The Hermitian RCCX equals D · CCX for a diagonal D. Its phases cancel
-/// around any operation that preserves the basis of all three wires.
-static void decomposeToffoliPair(CtrlOp first, CtrlOp last,
-                                 PatternRewriter& rewriter) {
-  // CCX · Z(target) · CCX = CZ(controls) · Z(target).
-  auto z = last.getInputTarget(0).getDefiningOp<ZOp>();
-  if (z && z.getQubitIn() == first.getOutputTarget(0)) {
+    auto& pair = found->second;
+    auto inner = pair.first;
+    if (!inner || inner.getInputTarget(0) != first.getOutputTarget(0) ||
+        innerLast.getOutputTarget(0) != last.getInputTarget(0)) {
+      return false;
+    }
+    const size_t p =
+        inner.getInputControl(0) == parity.getOutputTarget(0) ? 0 : 1;
+    const auto q = p ^ pair.reversed;
+    if (inner.getInputControl(p) != parity.getOutputTarget(0) ||
+        innerLast.getOutputControl(q) != undo.getInputTarget(0)) {
+      return false;
+    }
+    pair.first = {};
     rewriter.replaceOp(first, first.getInputQubits());
-    rewriter.setInsertionPoint(last);
-    auto cz = CtrlOp::create(
-        rewriter, last.getLoc(), last.getInputControl(0),
-        last.getInputControl(1), [&](Value arg) {
-          return ZOp::create(rewriter, last.getLoc(), arg).getOutputQubit(0);
-        });
-    rewriter.replaceOp(last, {
-                                 cz.getOutputControl(0),
-                                 cz.getOutputTarget(0),
-                                 last.getInputTarget(0),
-                             });
-    return;
+    rewriter.replaceOp(last, last.getInputQubits());
+    auto a = parity.getInputControl(0);
+    for (auto op : {inner, innerLast}) {
+      const auto i = op == inner ? p : q;
+      SmallVector<Value, 4> wires(op.getInputQubits());
+      wires.push_back(a);
+      rewriter.setInsertionPoint(op);
+      GateEmitter emit(rewriter, op.getLoc(), wires);
+      if (op == inner) {
+        wires[i] = parity.getInputTarget(0);
+        emit.cx(3, 2);
+        emit.cx(3, i);
+        emit.cx(1 - i, 3);
+        emit.emitRCCX(3, i, 2);
+        a = wires[3];
+      } else {
+        emit.emitRCCX(3, i, 2);
+        emit.cx(1 - i, 3);
+        emit.cx(3, i);
+        emit.cx(3, 2);
+        rewriter.replaceOp(undo, {wires[3], wires[i]});
+        rewriter.eraseOp(parity);
+      }
+      wires.pop_back();
+      rewriter.replaceOp(op, wires);
+    }
+    return true;
   }
-  for (auto op : {first, last}) {
-    rewriter.setInsertionPoint(op);
-    rewriter.replaceOpWithNewOp<RCCXOp>(
-        op, op.getInputControl(0), op.getInputControl(1), op.getInputTarget(0));
+
+public:
+  void visit(CtrlOp last, const CompilerTarget* target, StaticSites* sites) {
+    if (!isControlledX(last) || mayBeGraphRegion(*last->getParentRegion())) {
+      return;
+    }
+    auto t = bit(last.getInputTarget(0));
+    auto first = t.getDefiningOp<CtrlOp>();
+    if (!isControlledX(first) ||
+        first.getNumControls() != last.getNumControls() ||
+        first->getBlock() != last->getBlock() ||
+        first.getOutputTarget(0) != t) {
+      return;
+    }
+    auto a = bit(first.getInputControl(0));
+    const size_t reversed = a == bit(last.getInputControl(0)) ? 0 : 1;
+    if (reversed >= last.getNumControls() ||
+        a != bit(last.getInputControl(reversed)) ||
+        (last.getNumControls() == 2 &&
+         bit(first.getInputControl(1)) !=
+             bit(last.getInputControl(1 - reversed)))) {
+      return;
+    }
+    // A matched CX or CCX restores the previous value, so an enclosing
+    // pair may now match on either this target or a control.
+    bits_.try_emplace(last.getOutputTarget(0), bit(first.getInputTarget(0)));
+    if (last.getNumControls() == 2 &&
+        !isWithinTargetNativeUnitary(first, target, sites) &&
+        !isWithinTargetNativeUnitary(last, target, sites)) {
+      pairs_.try_emplace(last,
+                         Pair{first, reversed, redundantControl(first, last)});
+    }
   }
-}
 
-namespace {
-
-struct ToffoliPairs {
-  size_t count = 0;
-  MatchedToffolis pairs;
+  void lower(PatternRewriter& rewriter) {
+    // Match outside in before replacing the operations that prove a parity.
+    while (!pairs_.empty()) {
+      auto [last, pair] = pairs_.back();
+      pairs_.pop_back();
+      auto first = pair.first;
+      if (!first || factorParity(first, last, rewriter)) {
+        continue;
+      }
+      // CCX · Z(target) · CCX = CZ(controls) · Z(target).
+      auto z = last.getInputTarget(0).getDefiningOp<ZOp>();
+      if (z && z.getQubitIn() == first.getOutputTarget(0)) {
+        rewriter.replaceOp(first, first.getInputQubits());
+        rewriter.setInsertionPoint(last);
+        const auto loc = last.getLoc();
+        auto cz = CtrlOp::create(
+            rewriter, loc, last.getInputControl(0), last.getInputControl(1),
+            [&](Value arg) {
+              return ZOp::create(rewriter, loc, arg).getQubitOut();
+            });
+        rewriter.replaceOp(last, {
+                                     cz.getOutputControl(0),
+                                     cz.getOutputTarget(0),
+                                     z.getQubitOut(),
+                                 });
+        continue;
+      }
+      // RCCX differs from CCX by a diagonal phase. Use the same control
+      // order at both ends so the phases cancel on every basis input.
+      for (auto op : {first, last}) {
+        const auto i = op == last ? pair.reversed : 0;
+        rewriter.setInsertionPoint(op);
+        SmallVector<Value, 3> wires(op.getInputQubits());
+        GateEmitter emit(rewriter, op.getLoc(), wires);
+        if (pair.drop) {
+          emit.cx(1 - (*pair.drop ^ i), 2);
+        } else {
+          emit.emitRCCX(i, 1 - i, 2);
+        }
+        rewriter.replaceOp(op, wires);
+      }
+    }
+  }
 };
 
 struct ControlSelection {
@@ -2054,29 +2103,16 @@ protected:
          allocationsFitTarget(getOperation(), target->numSites()))) {
       StaticSites candidateSites;
       SmallVector<CtrlOp> candidates;
-      llvm::SmallMapVector<Block*, ToffoliPairs, 2> blocks;
+      ToffoliPairs pairs;
+      auto* sites = traceStaticSites ? &candidateSites : nullptr;
       getOperation().walk([&](CtrlOp op) {
-        if (op.getNumControls() == 2 && selection.includes(op) &&
-            isControlledX(op)) {
-          auto& block = blocks[op->getBlock()];
-          ++block.count;
-          auto match = findToffoliCompute(op, block.pairs);
-          auto first = match.first;
-          auto* sites = traceStaticSites ? &candidateSites : nullptr;
-          if (first && !block.pairs.contains(first) &&
-              !isWithinTargetNativeUnitary(first, nativeTarget, sites) &&
-              !isWithinTargetNativeUnitary(op, nativeTarget, sites)) {
-            if (match.innerLast) {
-              // Keep both pairs in the cost estimate but emit them together.
-              block.pairs[match.innerLast] = {};
-            }
-            block.pairs.try_emplace(op, match);
+        if (op.getNumQubits() <= 3) {
+          if (minQubits == 3 && minControls <= 2) {
+            pairs.visit(op, nativeTarget, sites);
           }
           return;
         }
-        // Ancillas cannot improve three-qubit gates or fit beside a full
-        // target.
-        if (op.getNumQubits() < 4 || !selection.includes(op) ||
+        if (!selection.includes(op) ||
             (target != nullptr && target->hasDeviceConstraints() &&
              op.getNumQubits() >= target->numSites())) {
           return;
@@ -2087,28 +2123,12 @@ protected:
               isa<XOp, YOp, ZOp, POp, RXOp, RYOp, RZOp>(
                   inner.getOperation())) ||
              (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation()))) &&
-            !isWithinTargetNativeUnitary(op, nativeTarget,
-                                         traceStaticSites ? &candidateSites
-                                                          : nullptr)) {
+            !isWithinTargetNativeUnitary(op, nativeTarget, sites)) {
           candidates.push_back(op);
         }
       });
       PatternRewriter rewriter(&getContext());
-      for (auto& entry : blocks) {
-        auto& block = entry.second;
-        // A pair saves six of twelve CXs but changes the interaction graph.
-        // Require a projected saving of at least a quarter of the block's
-        // Toffoli cost before disturbing the routing of unpaired gates.
-        if (4 * block.pairs.size() >= block.count) {
-          for (auto [last, match] : block.pairs) {
-            if (match.innerLast) {
-              decomposeCarry(match, last, rewriter);
-            } else if (match.first) {
-              decomposeToffoliPair(match.first, last, rewriter);
-            }
-          }
-        }
-      }
+      pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;

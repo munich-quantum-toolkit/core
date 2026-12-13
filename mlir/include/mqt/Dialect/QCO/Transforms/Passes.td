@@ -872,16 +872,17 @@ def DecomposeMultiControlled
     For example, `min-controls=256` preserves gates with up to 255 controls
     regardless of the number of targets. The `qco.rccx` gate has two controls.
 
-    Two Toffoli gates with the same ordered controls and target can use
-    relative-phase Toffolis when the intervening gates preserve the
-    computational basis of all three qubits. The relative phases then cancel
-    for every input state. When two such pairs compute and uncompute a
-    carry, the pass uses the majority identity
-    `ab XOR d(a XOR b) = a XOR (a XOR d)(a XOR b)`. Each half then needs
-    only one relative-phase Toffoli. A single Z on the target between two
-    Toffolis reduces to that Z and a CZ on the controls. To limit changes to routing,
-    the pass applies these rewrites only when at least half the Toffolis
-    in a block form disjoint pairs.
+    Matching Toffoli gates can use relative-phase Toffolis when the
+    intervening circuit preserves the computational basis values of all three
+    wires. The pass follows diagonal gates, controls and nested CX or Toffoli
+    pairs that restore their targets. Both replacements use the same control
+    order so their phases cancel. A single Z on the target reduces the pair
+    to Z and a CZ on the controls. Nested pairs that share a parity can use
+    one relative-phase Toffoli per half.
+
+    A pair can instead drop a shared control when setting it to zero leaves
+    the target unchanged. The pass proves this for target operations guarded
+    by that control and pairs of opposite P or RZ angles.
 
     HP24 borrows one of the gate's qubits as a dirty ancilla for odd control
     counts and two for even counts. The exact adjoint restores them and cancels
