@@ -35,7 +35,7 @@ namespace mlir::qco {
 
 /// Match a single-qubit gate diagonal in the computational basis.
 [[nodiscard]] inline bool isDiagonalSingleQubitGate(Operation* op) {
-  return isa<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
+  return isa_and_present<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
 }
 
 /// Match a controlled X with one or more controls and no other body operations.

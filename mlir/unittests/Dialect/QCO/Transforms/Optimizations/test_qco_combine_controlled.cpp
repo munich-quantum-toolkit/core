@@ -90,9 +90,11 @@ TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
           if (input) {
             data = b.x(data);
           }
-          auto [controls, target] = b.mcx({data, zero}, b.staticQubit(2));
+          auto [controls, target] = b.ctrl({data, zero}, b.staticQubit(2),
+                                           [&](Value q) { return b.h(q); });
           auto one = b.t(b.y(controls[1]));
-          auto [forwarded, flipped] = b.cx(one, target);
+          auto [forwarded, flipped] =
+              b.ctrl(one, target, [&](Value q) { return b.h(b.z(b.h(q))); });
           auto result = b.mcx({forwarded, controls[0]}, flipped).second;
           return SmallVector<Value>{b.measure(result).second};
         });
@@ -135,7 +137,7 @@ TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
               b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
           auto control = controls[0];
           target = b.mcx({b.staticQubit(3), b.staticQubit(4)}, target).second;
-          target = b.x(target);
+          target = b.rx(0.37, b.x(target));
           auto other = b.staticQubit(5);
           target = middle == "target as control" ? b.cx(target, other).first
                                                  : b.cx(other, target).second;
@@ -146,7 +148,7 @@ TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
           } else if (middle == "barrier") {
             target = b.barrier({target})[0];
           }
-          b.mcx({control, controls[1]}, target);
+          b.mcx({controls[1], b.s(control)}, target);
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
