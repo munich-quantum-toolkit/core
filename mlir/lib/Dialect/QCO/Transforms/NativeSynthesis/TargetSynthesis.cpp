@@ -1993,6 +1993,55 @@ protected:
 
 } // namespace
 
+/// Cancel CZs that share an uninterrupted wire after Z-frame propagation.
+static void cancelCommutingCZ(IRRewriter& rewriter, CtrlOp last) {
+  const auto isCZ = [](CtrlOp gate) {
+    return gate && gate.getNumControls() == 1 && gate.getNumTargets() == 1 &&
+           llvm::hasSingleElement(gate.getBody()->without_terminator()) &&
+           isa<ZOp>(gate.getBody()->front());
+  };
+  if (last.getNumControls() != 1 || last.getNumTargets() != 1) {
+    return;
+  }
+  // Bound searches on long chains with different partners. CZ is symmetric,
+  // so the shared wire can be either operand of either gate.
+  constexpr size_t maxSteps = 8;
+  for (unsigned i = 0; i < 2; ++i) {
+    auto first = last.getInputQubit(i).getDefiningOp<CtrlOp>();
+    if (!first || first->getBlock() != last->getBlock()) {
+      continue;
+    }
+    auto wire = last.getInputQubit(1 - i);
+    for (size_t step = 0; step < maxSteps; ++step) {
+      if (auto rz = wire.getDefiningOp<RZOp>()) {
+        wire = rz.getQubitIn();
+        continue;
+      }
+      auto gate = wire.getDefiningOp<CtrlOp>();
+      if (!isCZ(gate)) {
+        break;
+      }
+      if (gate == first && isCZ(last)) {
+        rewriter.replaceOp(last, last.getInputQubits());
+        rewriter.replaceOp(first, first.getInputQubits());
+        return;
+      }
+      wire = gate.getInputForOutput(wire);
+    }
+  }
+}
+
+void cancelCommutingCZs(ModuleOp moduleOp) {
+  IRRewriter rewriter(moduleOp.getContext());
+  for (auto function : moduleOp.getOps<func::FuncOp>()) {
+    for (auto& block : function.getBody()) {
+      for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+        cancelCommutingCZ(rewriter, gate);
+      }
+    }
+  }
+}
+
 std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
   return std::make_unique<FuseTwoQubitGatesPass>(target);
 }

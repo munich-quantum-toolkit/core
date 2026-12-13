@@ -871,6 +871,13 @@ protected:
     if (succeeded(alternative)) {
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
+    // Cancel pairs only in the selected circuit. Shortening one candidate's
+    // critical path beforehand can rule out a circuit with fewer entanglers.
+    const auto& basis = target.synthesisBasis();
+    if (basis && basis->entangler &&
+        basis->entangler->gate == CompilerTarget::GateKind::CZ) {
+      qco::cancelCommutingCZs(moduleOp);
+    }
   }
 
 private:

@@ -52,6 +52,9 @@ namespace mlir::qco {
 /// Both modules must be at the same compilation stage.
 void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
 
+/// Remove matching CZ pairs separated only by commuting CZ and RZ gates.
+void cancelCommutingCZs(ModuleOp moduleOp);
+
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>
 createCombineControlledGates(const CompilerTarget& target);

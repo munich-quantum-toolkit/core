@@ -526,6 +526,42 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, CancelCommutingCZsAfterNativeSynthesis) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("rz", 1, 1)),
+          llvm::cantFail(Capability::create("sx", 1, 0)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const bool blocked : {false, true}) {
+    SCOPED_TRACE(blocked);
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [blocked](QCOProgramBuilder& builder) {
+          auto [a, b] =
+              builder.cz(builder.staticQubit(0), builder.staticQubit(1));
+          b = builder.cz(b, builder.staticQubit(2)).first;
+          if (blocked) {
+            b = builder.sx(b);
+          }
+          builder.cz(b, builder.rz(0.37, a));
+          return SmallVector<Value>{};
+        });
+    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program->module(), 3);
+    if (!blocked) {
+      EXPECT_LE(program->numTwoQubitGates(), 1U);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
   using Capability = CompilerTarget::OperationCapability;
   for (const auto& native : {
