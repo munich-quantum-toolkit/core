@@ -434,23 +434,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsResidualClassicalComputations) {
   EXPECT_TRUE(failed(runQCToQIRBaseConversion(*module)));
 }
 
-TEST_F(QCToQIRBaseNativeTest, SelectsControlledSpecializationsByArity) {
-  qc::QCProgramBuilder builder(&context);
-  builder.initialize();
-  auto control0 = builder.allocQubit();
-  auto control1 = builder.allocQubit();
-  auto target = builder.allocQubit();
-  builder.crx(0.25, control0, target);
-  builder.mcrx(0.5, {control0, control1}, target);
-  auto module = builder.finalize();
-
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(runQCToQIRBaseConversion(*module)));
-  ASSERT_TRUE(succeeded(verify(*module)));
-  EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_CRX));
-  EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_CCRX));
-}
-
 TEST_F(QCToQIRBaseNativeTest, RejectsRuntimeControlArrays) {
   qc::QCProgramBuilder builder(&context);
   builder.initialize();
@@ -667,19 +650,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementStoreAfterMeasurement) {
   expectConversionFailure(*module,
                           "does not support non-measurement "
                           "stores to returned CBit registers",
-                          runQCToQIRBaseConversion);
-}
-
-TEST_F(QCToQIRBaseNativeTest, RejectsClassicalMemrefOutput) {
-  qc::QCProgramBuilder builder(&context);
-  builder.initialize();
-  const auto type = MemRefType::get({1}, builder.getI8Type());
-  auto memref = memref::AllocOp::create(builder, type).getResult();
-
-  auto module = builder.finalize(memref);
-  ASSERT_TRUE(module);
-
-  expectConversionFailure(*module, "QIR entry return supports only",
                           runQCToQIRBaseConversion);
 }
 

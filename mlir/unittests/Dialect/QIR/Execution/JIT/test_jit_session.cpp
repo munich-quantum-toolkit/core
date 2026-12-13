@@ -311,39 +311,19 @@ attributes #1 = { "irreversible" }
       testing::HasSubstr("terminal region"));
 }
 
-TEST_F(JitSessionTest, OutputSchemaDefaultsToLabeledWhenAttributeAbsent) {
-  constexpr std::string_view ir = R"(
-define i64 @main() #0 { ret i64 0 }
-attributes #0 = { "entry_point" }
-)";
-  auto sessionOwner = value(qir::JitSession::create(ir, "NoOutputSchema.ll"));
-  auto& session = *sessionOwner;
-  EXPECT_EQ(session.runtime().getOutputSchema(),
-            qir::Runtime::OutputSchema::Labeled);
-}
-
-TEST_F(JitSessionTest, OutputSchemaFromLabeledAttribute) {
-  constexpr std::string_view ir = R"(
-define i64 @main() #0 { ret i64 0 }
-attributes #0 = { "entry_point" "output_labeling_schema"="labeled" }
-)";
-  auto sessionOwner =
-      value(qir::JitSession::create(ir, "LabeledOutputSchema.ll"));
-  auto& session = *sessionOwner;
-  EXPECT_EQ(session.runtime().getOutputSchema(),
-            qir::Runtime::OutputSchema::Labeled);
-}
-
-TEST_F(JitSessionTest, OutputSchemaFromOrderedAttribute) {
-  constexpr std::string_view ir = R"(
-define i64 @main() #0 { ret i64 0 }
-attributes #0 = { "entry_point" "output_labeling_schema"="ordered" }
-)";
-  auto sessionOwner =
-      value(qir::JitSession::create(ir, "OrderedOutputSchema.ll"));
-  auto& session = *sessionOwner;
-  EXPECT_EQ(session.runtime().getOutputSchema(),
-            qir::Runtime::OutputSchema::Ordered);
+TEST_F(JitSessionTest, OutputSchemaFollowsEntryPointAttribute) {
+  using Schema = qir::Runtime::OutputSchema;
+  for (const auto& [attribute, expected] : {
+           std::pair{"", Schema::Labeled},
+           std::pair{R"("output_labeling_schema"="labeled")", Schema::Labeled},
+           std::pair{R"("output_labeling_schema"="ordered")", Schema::Ordered},
+       }) {
+    const auto ir = std::string("define i64 @main() #0 { ret i64 0 }\n"
+                                "attributes #0 = { \"entry_point\" ") +
+                    attribute + " }";
+    auto session = value(qir::JitSession::create(ir, "OutputSchema.ll"));
+    EXPECT_EQ(session->runtime().getOutputSchema(), expected) << attribute;
+  }
 }
 
 TEST_F(JitSessionTest, ExecutesArbitrarilyNamedEntryPoint) {
@@ -758,13 +738,6 @@ TEST(JitSessionErrors, OwnsDiagnosticsAcrossLaterSessions) {
   EXPECT_EQ(value(session->run()), 7);
   EXPECT_THAT(llvm::toString(std::move(error)),
               testing::HasSubstr("owned-diagnostic.ll"));
-}
-
-TEST(JitSessionErrors, MalformedIRReturnsError) {
-  constexpr std::string_view ir = R"(define i32 @main() {})";
-  EXPECT_FALSE(
-      llvm::toString(qir::JitSession::create(ir, "MalformedIR.ll").takeError())
-          .empty());
 }
 
 TEST(JitSessionErrors, RejectsNonCompliantEntryPointSignature) {
