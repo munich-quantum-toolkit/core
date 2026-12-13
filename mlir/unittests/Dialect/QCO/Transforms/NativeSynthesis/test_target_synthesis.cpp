@@ -720,7 +720,7 @@ TEST_F(TargetSynthesisTest, FixedRXGateRZMergingPreservesParameterDominance) {
                            })));
   auto program = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%a: f64, %b: f64) {
+      func.func @main(%a: f64, %b: f64) attributes {mqt.entry_point} {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.rz(%a) %q : !qco.qubit
         %late = arith.negf %b : f64
@@ -1546,7 +1546,7 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
     SCOPED_TRACE(name);
     std::string source;
     llvm::raw_string_ostream(source) << R"mlir(module {
-      func.func @main(%theta: f64, %beta: f64) {
+      func.func @main(%theta: f64, %beta: f64) attributes {mqt.entry_point} {
         %a = qco.static 0 : !qco.qubit
         %b = qco.static 1 : !qco.qubit
         %c, %d = qco.)mlir" << name << "(%theta"
@@ -2402,7 +2402,7 @@ TEST_F(TargetSynthesisTest, MappingLeavesDirectionRepairToSynthesis) {
 TEST_F(TargetSynthesisTest, RejectsUnknownSitesWithoutWideningNativeSupport) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main() {
+      func.func @main() attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.static 1 : !qco.qubit
         %r = scf.execute_region -> !qco.qubit {
@@ -2813,12 +2813,13 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionTouchesOnlySelectedWire) {
 TEST_F(TargetSynthesisTest, SingleQubitFusionResumesAfterSymbolicGate) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> !qco.qubit {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.u(%theta, %theta, %theta) %q0 : !qco.qubit
         %q2 = qco.h %q1 : !qco.qubit
         %q3 = qco.t %q2 : !qco.qubit
-        return %q3 : !qco.qubit
+        qco.sink %q3 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -2843,11 +2844,12 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionPreservesNativeSymbolicRuns) {
   context->loadDialect<mlir::math::MathDialect>();
   auto original = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> !qco.qubit {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.u(%theta, %theta, %theta) %q0 : !qco.qubit
         %q2 = qco.u(%theta, %theta, %theta) %q1 : !qco.qubit
-        return %q2 : !qco.qubit
+        qco.sink %q2 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -2927,7 +2929,7 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
 
 TEST_F(TargetSynthesisTest, SingleQubitFusionKeepsControlledPhaseFactors) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%phase: f64, %theta: f64) {
+    func.func @main(%phase: f64, %theta: f64) attributes {mqt.entry_point} {
       %zero = arith.constant 0. : f64
       %c = qco.static 0 : !qco.qubit
       %t = qco.static 1 : !qco.qubit
@@ -3373,7 +3375,7 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
     SCOPED_TRACE(timing);
     std::string source = R"mlir(
       module {
-        func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
           %q = qco.static 0 : !qco.qubit
           %c = qco.static 1 : !qco.qubit
           %polar = arith.constant 0.3 : f64
@@ -3395,8 +3397,8 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
       source += "%angle = math.sin %theta : f64\n"
                 "%q4 = qco.rz(%angle) %q3 : !qco.qubit\n";
     }
-    source += "return " + std::string(timing == "late" ? "%q4" : "%q3") +
-              ", %c1 : !qco.qubit, !qco.qubit\n}}";
+    source += "qco.sink " + std::string(timing == "late" ? "%q4" : "%q3") +
+              " : !qco.qubit\nqco.sink %c1 : !qco.qubit\nreturn\n}}";
     auto original = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(original);
     auto synthesized = OwningOpRef<ModuleOp>(original->clone());
@@ -3578,7 +3580,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
     const bool controlled = gate.size() < 3;
     std::string source = R"mlir(
       module {
-        func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
           %c = qco.static 0 : !qco.qubit
           %q = qco.static 1 : !qco.qubit
     )mlir";
@@ -3597,7 +3599,9 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
       )mlir";
     }
     source += R"mlir(
-          return %c1, %q1 : !qco.qubit, !qco.qubit
+          qco.sink %c1 : !qco.qubit
+          qco.sink %q1 : !qco.qubit
+          return
         }
       }
     )mlir";
@@ -3831,8 +3835,7 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
     SCOPED_TRACE(wire);
     auto original = mlir::parseSourceString<ModuleOp>(R"mlir(
       module {
-        func.func @main(%a: f64, %b: f64)
-            -> (!qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit) {
+        func.func @main(%a: f64, %b: f64) attributes {mqt.entry_point} {
           %q0 = qco.static 0 : !qco.qubit
           %q1 = qco.static 1 : !qco.qubit
           %q2 = qco.static 2 : !qco.qubit
@@ -3841,8 +3844,11 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
           %u0, %u1 = qco.rzz(%a) %q0, %q1 : !qco.qubit, !qco.qubit
           %v1, %v2 = qco.rzz(%b) %u1, %q2 : !qco.qubit, !qco.qubit
           %out0, %out1 = qco.rzz(%negative) %u0, %v1 : !qco.qubit, !qco.qubit
-          return %out0, %out1, %v2, %q3
-              : !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit
+          qco.sink %out0 : !qco.qubit
+          qco.sink %out1 : !qco.qubit
+          qco.sink %v2 : !qco.qubit
+          qco.sink %q3 : !qco.qubit
+          return
         }
       }
     )mlir",
@@ -3850,8 +3856,11 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
     ASSERT_TRUE(original);
     auto function = mainFunction(*original);
     auto first = *function.getOps<mlir::qco::RZZOp>().begin();
-    Value input = wire == 3 ? function.front().getTerminator()->getOperand(3)
-                            : first->getResult(wire);
+    auto idle = llvm::find_if(
+        function.getOps<mlir::qco::StaticOp>(),
+        [](mlir::qco::StaticOp op) { return op.getIndex() == 3; });
+    ASSERT_NE(idle, function.getOps<mlir::qco::StaticOp>().end());
+    Value input = wire == 3 ? (*idle)->getResult(0) : first->getResult(wire);
     mlir::OpBuilder builder(first);
     builder.setInsertionPointAfter(first);
     Value output;
@@ -3934,7 +3943,7 @@ TEST_F(TargetSynthesisTest,
        UnsupportedRuntimeControlledBodyPreservesNormalizedIR) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %c = qco.static 0 : !qco.qubit
         %q = qco.static 1 : !qco.qubit
         %c1, %q1 = qco.ctrl(%c) targets(%arg = %q) {
@@ -3942,7 +3951,9 @@ TEST_F(TargetSynthesisTest,
           %r = qco.r(%angle, %angle) %arg : !qco.qubit
           qco.yield %r : !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit})
-        return %c1, %q1 : !qco.qubit, !qco.qubit
+        qco.sink %c1 : !qco.qubit
+        qco.sink %q1 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -3992,7 +4003,7 @@ TEST_F(TargetSynthesisTest, SingleQubitSynthesisNeedsNoEntangler) {
 TEST_F(TargetSynthesisTest, FusionPhasePreservesFollowingControlSite) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main() -> (!qco.qubit, !qco.qubit) {
+      func.func @main() attributes {mqt.entry_point} {
         %c = qco.static 0 : !qco.qubit
         %q = qco.static 1 : !qco.qubit
         %c1, %q1 = qco.ctrl(%c) targets(%arg = %q) {
@@ -4001,7 +4012,9 @@ TEST_F(TargetSynthesisTest, FusionPhasePreservesFollowingControlSite) {
           qco.yield %y : !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit})
         %c2 = qco.h %c1 : !qco.qubit
-        return %c2, %q1 : !qco.qubit, !qco.qubit
+        qco.sink %c2 : !qco.qubit
+        qco.sink %q1 : !qco.qubit
+        return
       }
     }
   )mlir",
