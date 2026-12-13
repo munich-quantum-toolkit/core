@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
@@ -23,15 +24,20 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
+#include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
@@ -244,6 +250,113 @@ void populateTwoQubitRotationPatterns(RewritePatternSet& patterns,
           patterns.getContext(), target, sites);
 }
 
+/// Pull the Z generator of a rotation back through a short Clifford circuit.
+///
+/// A rotation can pass another RZ only if its generator commutes with that Z.
+/// Leave all Clifford gates in place so their phases and wire order are exact.
+static LogicalResult mergeCommutingZRotations(qco::RZOp rotation,
+                                              PatternRewriter& rewriter) {
+  // Only search when removing this rotation exposes two cancelling CX gates.
+  auto before = rotation.getQubitIn().getDefiningOp<qco::CtrlOp>();
+  if (!qco::isCX(before) ||
+      before.getOutputTarget(0) != rotation.getQubitIn() ||
+      !isEntryPoint(rotation->getParentOp()) ||
+      !llvm::hasSingleElement(*rotation->getParentRegion())) {
+    return failure();
+  }
+  auto after = dyn_cast<qco::CtrlOp>(*rotation->user_begin());
+  if (!qco::isCX(after) ||
+      after.getInputControl(0) != before.getOutputControl(0) ||
+      after.getInputTarget(0) != rotation.getQubitOut()) {
+    return failure();
+  }
+  const auto angle = valueToDouble(rotation.getTheta());
+  if (!angle || !std::isfinite(*angle)) {
+    return failure();
+  }
+
+  // Write the generator as (-1)^negative X^x Z^z, with all X factors first.
+  // CX preserves that order. H reverses it on one wire when both bits are set.
+  struct Pauli {
+    bool x = false;
+    bool z = false;
+  };
+  llvm::SmallDenseMap<Value, Pauli, 8> support;
+  support.try_emplace(rotation.getQubitIn(), Pauli{.z = true});
+  bool negative = false;
+  const auto take = [&](Value qubit) {
+    auto it = support.find(qubit);
+    if (it == support.end()) {
+      return Pauli{};
+    }
+    const auto pauli = it->second;
+    support.erase(it);
+    return pauli;
+  };
+  const auto put = [&](Value qubit, Pauli pauli) {
+    if (pauli.x || pauli.z) {
+      support.try_emplace(qubit, pauli);
+    }
+  };
+
+  // Bound both the work per rotation and the number of wires in its support.
+  constexpr size_t maxSteps = 128;
+  Operation* op = rotation->getPrevNode();
+  for (size_t step = 0; op != nullptr && step < maxSteps;
+       ++step, op = op->getPrevNode()) {
+    if (isa<arith::ConstantOp>(op)) {
+      continue;
+    }
+    if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
+      if (!qco::isCX(ctrl)) {
+        return failure();
+      }
+      auto control = take(ctrl.getOutputControl(0));
+      auto target = take(ctrl.getOutputTarget(0));
+      target.x = target.x != control.x;
+      control.z = control.z != target.z;
+      put(ctrl.getInputControl(0), control);
+      put(ctrl.getInputTarget(0), target);
+      continue;
+    }
+    if (!isa<qco::HOp, qco::XOp, qco::YOp, qco::ZOp, qco::RZOp>(op)) {
+      return failure();
+    }
+    auto pauli = take(op->getResult(0));
+    if (auto earlier = dyn_cast<qco::RZOp>(op)) {
+      if (pauli.x) {
+        return failure();
+      }
+      if (pauli.z && support.empty()) {
+        const auto lhs = valueToDouble(earlier.getTheta());
+        if (!lhs) {
+          return failure();
+        }
+        const auto sum = addConstantAngles(*lhs, negative ? -*angle : *angle);
+        if (!sum) {
+          return failure();
+        }
+        rewriter.setInsertionPoint(earlier);
+        auto parameter = constantFromScalar(rewriter, earlier.getLoc(), *sum);
+        rewriter.modifyOpInPlace(earlier,
+                                 [&] { earlier->setOperand(1, parameter); });
+        rewriter.replaceOp(rotation, rotation.getQubitIn());
+        return success();
+      }
+    } else if (isa<qco::HOp>(op)) {
+      negative = negative != (pauli.x && pauli.z);
+      std::swap(pauli.x, pauli.z);
+    } else {
+      const bool flip = isa<qco::XOp>(op)   ? pauli.z
+                        : isa<qco::ZOp>(op) ? pauli.x
+                                            : pauli.x != pauli.z;
+      negative = negative != flip;
+    }
+    put(op->getOperand(0), pauli);
+  }
+  return failure();
+}
+
 namespace {
 
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
@@ -279,6 +392,7 @@ protected:
       qco::RXOp::getOptimizationPatterns(patterns, &getContext());
       qco::RYOp::getOptimizationPatterns(patterns, &getContext());
       qco::RZOp::getOptimizationPatterns(patterns, &getContext());
+      patterns.add(mergeCommutingZRotations);
       qco::SOp::getOptimizationPatterns(patterns, &getContext());
       qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
       qco::SXOp::getOptimizationPatterns(patterns, &getContext());

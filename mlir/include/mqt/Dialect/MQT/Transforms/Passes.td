@@ -47,8 +47,11 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
   let summary = "Simplify quantum gates and modifiers";
   let description = [{
     Eliminates identity gates, cancels inverse pairs, combines rotations and
-    specializes gates and modifiers in QC or QCO programs. Generated arithmetic
-    is folded. Rotation elimination uses an absolute parameter tolerance of
+    specializes gates and modifiers in QC or QCO programs. In straight-line QCO
+    entry circuits, an RZ between two matching CX gates can merge into an
+    earlier RZ when their Pauli generators agree up to sign and commute with
+    intervening rotations. Generated arithmetic is folded.
+    Rotation elimination uses an absolute parameter tolerance of
     1e-15, not a circuit error bound. With a target environment on the enclosing
     module, two-qubit rotations can cancel or combine into a native or
     synthesizable rotation. Native synthesis revisits sums that depend on the
