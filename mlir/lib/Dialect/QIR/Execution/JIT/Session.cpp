@@ -899,6 +899,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
   bool hasLoops = false;
+  bool closedModule = false;
   auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
                                                    -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
@@ -951,9 +952,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
       }
       return !backEdges.empty();
     });
-    shareCompiledCode_ =
-        execution == Execution::Sampling &&
-        // A shared entry point skips each peer runtime's lifecycle hooks.
+    // A closed module has no lifecycle hooks, mutable or external state, or
+    // foreign functions such as `atexit`.
+    closedModule =
         module.getNamedGlobal("llvm.global_ctors") == nullptr &&
         module.getNamedGlobal("llvm.global_dtors") == nullptr &&
         llvm::all_of(module.globals(),
@@ -966,6 +967,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                  function.isIntrinsic() ||
                  function.getName().starts_with("__quantum__");
         });
+    // A shared entry point skips each peer runtime's lifecycle hooks.
+    shareCompiledCode_ = execution == Execution::Sampling && closedModule;
     auto selected = selectEntryPoint(module);
     if (!selected) {
       return selected.takeError();
@@ -1077,6 +1080,11 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     host->setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
   }
   builder.setJITTargetMachineBuilder(*host);
+  // The default platform compiles helper modules to run initializers and
+  // `atexit` handlers, which a closed module cannot have.
+  if (closedModule) {
+    builder.setPlatformSetUp(llvm::orc::setUpInactivePlatform);
+  }
 
   // Apply the module's explicit data layout if present.
   if (dl) {
