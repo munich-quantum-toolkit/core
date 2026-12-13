@@ -29,15 +29,16 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
@@ -250,111 +251,148 @@ void populateTwoQubitRotationPatterns(RewritePatternSet& patterns,
           patterns.getContext(), target, sites);
 }
 
-/// Pull the Z generator of a rotation back through a short Clifford circuit.
-///
-/// A rotation can pass another RZ only if its generator commutes with that Z.
-/// Leave all Clifford gates in place so their phases and wire order are exact.
-static LogicalResult mergeCommutingZRotations(qco::RZOp rotation,
-                                              PatternRewriter& rewriter) {
-  // Only search when removing this rotation exposes two cancelling CX gates.
-  auto before = rotation.getQubitIn().getDefiningOp<qco::CtrlOp>();
-  if (!qco::isCX(before) ||
-      before.getOutputTarget(0) != rotation.getQubitIn() ||
-      !isEntryPoint(rotation->getParentOp()) ||
-      !llvm::hasSingleElement(*rotation->getParentRegion())) {
-    return failure();
-  }
-  auto after = dyn_cast<qco::CtrlOp>(*rotation->user_begin());
-  if (!qco::isCX(after) ||
-      after.getInputControl(0) != before.getOutputControl(0) ||
-      after.getInputTarget(0) != rotation.getQubitOut()) {
-    return failure();
-  }
-  const auto angle = valueToDouble(rotation.getTheta());
-  if (!angle || !std::isfinite(*angle)) {
-    return failure();
-  }
+/// Require an opportunity to cancel CX gates before changing a parity network.
+static bool canSaveCX(Operation* first, Operation* last, double sum,
+                      bool spread, bool branched) {
+  using namespace qco;
+  bool companion = false;
+  const auto exposesPair = [&](Operation* rotation) {
+    auto input = rotation->getOperand(0);
+    auto before = input.getDefiningOp<CtrlOp>();
+    auto after = dyn_cast<CtrlOp>(*rotation->user_begin());
+    if (!isCX(before) || !isCX(after)) {
+      return false;
+    }
+    // A companion RX on the target or RZ on the control commutes with CX.
+    const bool onControl = input == before.getOutputControl(0);
+    const size_t other = onControl ? 1 : 0;
+    auto wire = before.getOutputQubit(other);
+    auto* gate = *wire.user_begin();
+    if (onControl ? isa<RXOp>(gate) : isa<RZOp>(gate)) {
+      companion = true;
+      wire = gate->getResult(0);
+    }
+    return wire == after.getInputQubit(other);
+  };
 
-  // Write the generator as (-1)^negative X^x Z^z, with all X factors first.
-  // CX preserves that order. H reverses it on one wire when both bits are set.
+  if (std::abs(sum) <= PARAMETER_COMPARISON_TOLERANCE) {
+    return exposesPair(last) || exposesPair(first);
+  }
+  if (!exposesPair(last)) {
+    return false;
+  }
+  // Leave isolated two-wire parities to network synthesis. Merge a
+  // surviving parity only when its support branches or the CX pair
+  // also encloses a commuting rotation on the other wire.
+  return !spread || (exposesPair(first) && (branched || companion));
+}
+
+/// Pull a rotation's signed Pauli generator back along the affected wires.
+static LogicalResult pullRotation(Operation* rotation, Value wire,
+                                  PatternRewriter& rewriter) {
+  using namespace qco;
+  // Write the generator as i^phase X^x Z^z, with all X factors first.
   struct Pauli {
     bool x = false;
     bool z = false;
+    bool operator==(const Pauli&) const = default;
   };
-  llvm::SmallDenseMap<Value, Pauli, 8> support;
-  support.try_emplace(rotation.getQubitIn(), Pauli{.z = true});
-  bool negative = false;
-  const auto take = [&](Value qubit) {
-    auto it = support.find(qubit);
-    if (it == support.end()) {
-      return Pauli{};
-    }
-    const auto pauli = it->second;
-    support.erase(it);
-    return pauli;
+  const auto generator = [](Operation* op) {
+    return Pauli{.x = !isa<RZOp, ZOp>(op), .z = !isa<RXOp, XOp>(op)};
   };
-  const auto put = [&](Value qubit, Pauli pauli) {
-    if (pauli.x || pauli.z) {
-      support.try_emplace(qubit, pauli);
+  struct Pending {
+    Operation* op;
+    Pauli first, second;
+  };
+  bool spread = false;
+  bool branched = false;
+  unsigned phase = isa<RYOp>(rotation) ? 1U : 0U;
+  SmallVector<Pending> pending;
+  // Visit the latest producer first so both outputs of a CX are known.
+  const auto push = [&](Value value, Pauli axis) {
+    if (!axis.x && !axis.z) {
+      return true;
     }
+    auto* def = value.getDefiningOp();
+    if (def == nullptr || def->getBlock() != rotation->getBlock()) {
+      return false;
+    }
+    auto* pos =
+        llvm::lower_bound(pending, def, [](const Pending& p, Operation* op) {
+          return p.op->isBeforeInBlock(op);
+        });
+    if (pos == pending.end() || pos->op != def) {
+      pos = pending.insert(pos, {def, {}, {}});
+    }
+    (value == def->getResult(0) ? pos->first : pos->second) = axis;
+    return true;
   };
 
-  // Bound both the work per rotation and the number of wires in its support.
-  constexpr size_t maxSteps = 128;
-  Operation* op = rotation->getPrevNode();
-  for (size_t step = 0; op != nullptr && step < maxSteps;
-       ++step, op = op->getPrevNode()) {
-    if (isa<arith::ConstantOp>(op)) {
-      continue;
-    }
-    if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
-      if (!qco::isCX(ctrl)) {
+  // Bound work per rotation independently of circuit width and depth.
+  auto axis = generator(rotation);
+  for (size_t step = 0; step < 128 && push(wire, axis); ++step) {
+    auto [op, a, b] = pending.pop_back_val();
+    if (auto ctrl = dyn_cast<CtrlOp>(op); isCX(ctrl)) {
+      if (a.x || b.z) {
+        spread = true;
+        branched |= !pending.empty();
+      }
+      b.x = b.x != a.x;
+      a.z = a.z != b.z;
+      if (!push(ctrl.getInputTarget(0), b)) {
         return failure();
       }
-      auto control = take(ctrl.getOutputControl(0));
-      auto target = take(ctrl.getOutputTarget(0));
-      target.x = target.x != control.x;
-      control.z = control.z != target.z;
-      put(ctrl.getInputControl(0), control);
-      put(ctrl.getInputTarget(0), target);
-      continue;
-    }
-    if (!isa<qco::HOp, qco::XOp, qco::YOp, qco::ZOp, qco::RZOp>(op)) {
-      return failure();
-    }
-    auto pauli = take(op->getResult(0));
-    if (auto earlier = dyn_cast<qco::RZOp>(op)) {
-      if (pauli.x) {
+    } else if (isa<RXOp, RYOp, RZOp>(op)) {
+      // A nonidentity factor must match the rotation axis to commute.
+      if (a != generator(op)) {
         return failure();
       }
-      if (pauli.z && support.empty()) {
-        const auto lhs = valueToDouble(earlier.getTheta());
-        if (!lhs) {
+      if (pending.empty()) {
+        const auto lhs = valueToDouble(op->getOperand(1));
+        const auto rhs = valueToDouble(rotation->getOperand(1));
+        // Y = iXZ. The high bit of the phase modulo four gives the sign.
+        const auto sum =
+            lhs && rhs
+                ? addConstantAngles(*lhs, (phase & 2U) != 0 ? -*rhs : *rhs)
+                : std::nullopt;
+        if (!sum || !canSaveCX(op, rotation, *sum, spread, branched)) {
           return failure();
         }
-        const auto sum = addConstantAngles(*lhs, negative ? -*angle : *angle);
-        if (!sum) {
-          return failure();
-        }
-        rewriter.setInsertionPoint(earlier);
-        auto parameter = constantFromScalar(rewriter, earlier.getLoc(), *sum);
-        rewriter.modifyOpInPlace(earlier,
-                                 [&] { earlier->setOperand(1, parameter); });
-        rewriter.replaceOp(rotation, rotation.getQubitIn());
+        rewriter.setInsertionPoint(op);
+        auto parameter = constantFromScalar(rewriter, op->getLoc(), *sum);
+        rewriter.modifyOpInPlace(op, [&] { op->setOperand(1, parameter); });
+        rewriter.replaceOp(rotation, rotation->getOperand(0));
         return success();
       }
-    } else if (isa<qco::HOp>(op)) {
-      negative = negative != (pauli.x && pauli.z);
-      std::swap(pauli.x, pauli.z);
+    } else if (isa<HOp>(op)) {
+      phase += a.x && a.z ? 2U : 0U;
+      std::swap(a.x, a.z);
+    } else if (isa<SOp, SdgOp>(op)) {
+      if (a.x) {
+        phase += isa<SOp>(op) ? 3U : 1U;
+        a.z = !a.z;
+      }
+    } else if (isa<XOp, YOp, ZOp>(op)) {
+      phase += a != generator(op) ? 2U : 0U;
     } else {
-      const bool flip = isa<qco::XOp>(op)   ? pauli.z
-                        : isa<qco::ZOp>(op) ? pauli.x
-                                            : pauli.x != pauli.z;
-      negative = negative != flip;
+      return failure();
     }
-    put(op->getOperand(0), pauli);
+    wire = op->getOperand(0);
+    axis = a;
   }
   return failure();
+}
+
+template <typename Gate>
+static LogicalResult mergeCommutingRotations(Gate rotation,
+                                             PatternRewriter& rewriter) {
+  using namespace qco;
+  Value input = rotation.getQubitIn();
+  if (!input.getDefiningOp<CtrlOp>() ||
+      !isEntryPoint(rotation->getParentOp())) {
+    return failure();
+  }
+  return pullRotation(rotation, input, rewriter);
 }
 
 namespace {
@@ -392,7 +430,9 @@ protected:
       qco::RXOp::getOptimizationPatterns(patterns, &getContext());
       qco::RYOp::getOptimizationPatterns(patterns, &getContext());
       qco::RZOp::getOptimizationPatterns(patterns, &getContext());
-      patterns.add(mergeCommutingZRotations);
+      patterns.add(mergeCommutingRotations<qco::RXOp>);
+      patterns.add(mergeCommutingRotations<qco::RYOp>);
+      patterns.add(mergeCommutingRotations<qco::RZOp>);
       qco::SOp::getOptimizationPatterns(patterns, &getContext());
       qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
       qco::SXOp::getOptimizationPatterns(patterns, &getContext());

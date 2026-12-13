@@ -830,10 +830,13 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   }
 }
 
-TEST_F(CompilerPipelineTest, CancelOppositeParityRotationsOnlyWhenTheyCommute) {
+TEST_F(CompilerPipelineTest,
+       TargetCompilationCancelsInteractionsBeforeRouting) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
-      3, CompilerTarget::Connectivity::allToAll(),
+      5,
+      CompilerTarget::Connectivity::fromCouplings(
+          {{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
       CompilerTarget::NativeOperations::fromOperations({
           llvm::cantFail(Capability::create("measure", 1, 0)),
           llvm::cantFail(Capability::create("u", 1, 3)),
@@ -841,57 +844,47 @@ TEST_F(CompilerPipelineTest, CancelOppositeParityRotationsOnlyWhenTheyCommute) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  for (const bool commutes : {false, true}) {
-    SCOPED_TRACE(commutes);
-    auto ownedContext = createCompilerContext();
-    auto moduleOp = QCOProgramBuilder::build(
-        ownedContext.get(), [commutes](QCOProgramBuilder& builder) {
-          auto a = builder.staticQubit(0);
-          auto b = builder.staticQubit(1);
-          auto c = builder.staticQubit(2);
-          const auto rotateZZZ = [&] {
-            std::tie(a, b) = builder.cx(a, b);
-            std::tie(b, c) = builder.cx(b, c);
-            c = builder.rz(0.375, c);
-            std::tie(b, c) = builder.cx(b, c);
-            std::tie(a, b) = builder.cx(a, b);
-          };
-
-          rotateZZZ();
-          // XX commutes with ZZZ. XZ anticommutes with it.
-          a = builder.h(a);
-          if (commutes) {
-            b = builder.h(b);
-          }
-          std::tie(a, b) = builder.cx(a, b);
-          b = builder.rz(0.625, b);
-          std::tie(a, b) = builder.cx(a, b);
-          if (commutes) {
-            b = builder.h(b);
-          }
-          a = builder.h(a);
-          // Conjugating ZZZ by Y on the third wire reverses the angle.
-          c = builder.y(c);
-          rotateZZZ();
-          c = builder.y(c);
-          return SmallVector<Value>{};
-        });
-    auto reference = OwningOpRef<ModuleOp>(moduleOp->clone());
-    auto program = QCOProgram::fromModule(ownedContext, std::move(moduleOp));
-    ASSERT_TRUE(mlir::succeeded(program));
-    ASSERT_TRUE(mlir::succeeded(program->compileForTarget(environment)));
+  const auto check = [&](const std::string& gates, size_t maxEntanglers) {
+    SCOPED_TRACE(gates);
+    auto source = QCProgram::fromOpenQASMString(
+        R"(OPENQASM 3.0; include "stdgates.inc";)" + gates);
+    MQT_ASSERT_SUCCESS(source);
+    auto program = std::move(*source).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
     ASSERT_TRUE(succeeded(verify(program->module())));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
-    expectFullUnitaryEqual(*reference, program->module(), 3);
-    if (commutes) {
-      size_t entanglers = 0;
-      program->module().walk([&](qco::UnitaryOpInterface unitary) {
-        entanglers += unitary.isTwoQubit();
-      });
-      // Only the two CX gates for the XX rotation are necessary.
-      EXPECT_LE(entanglers, 2U);
+    expectFullUnitaryEqual(reference.module(), program->module(), 5);
+    EXPECT_LE(program->numTwoQubitGates(), maxEntanglers);
+  };
+
+  // Rotating the control preserves the input parity. Routing should
+  // see no interactions even when the CXs span the whole line.
+  std::string controls;
+  for (size_t round = 0; round < 4; ++round) {
+    for (size_t i = 1; i < 5; ++i) {
+      const auto cx = "cx $0,$" + std::to_string(i) + ";";
+      controls.append(cx).append("rz(0.13) $0;").append(cx);
     }
   }
+  check(controls, 0);
+
+  const std::string zzz =
+      "cx $0,$1; cx $1,$2; rz(0.375) $2; cx $1,$2; cx $0,$1;";
+  const std::string zz = "cx $0,$1; rz(0.625) $1; cx $0,$1;";
+  check(zz + "cx $2,$1; rz(0.375) $1; cx $2,$1;" + zz, 4);
+
+  // Y on the third wire reverses the second ZZZ rotation. XX commutes
+  // with ZZZ, leaving two entanglers. XZ anticommutes and blocks the merge.
+  check(zzz + "h $0; h $1;" + zz + "h $0; h $1; y $2;" + zzz + "y $2;", 2);
+  check(zzz + "h $0;" + zz + "h $0; y $2;" + zzz + "y $2;", 10);
+
+  // S-dagger maps XX to -YX. T is independent. Only the earlier rotation
+  // is surrounded by a CX pair.
+  check("cx $0,$1; rx(0.25) $0; cx $0,$1;"
+        "sdg $0; t $2; cx $0,$1; ry(0.25) $0;",
+        1);
 }
 
 TEST_F(CompilerPipelineTest, KeepSeparatedRotationsAtSemanticAndNumericLimits) {
@@ -915,51 +908,6 @@ TEST_F(CompilerPipelineTest, KeepSeparatedRotationsAtSemanticAndNumericLimits) {
     program->module().walk([&](qco::RZOp) { ++rotations; });
     EXPECT_EQ(rotations, 2U);
   }
-}
-
-TEST_F(CompilerPipelineTest,
-       TargetCompilationCancelsInteractionsBeforeRouting) {
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      5,
-      CompilerTarget::Connectivity::fromCouplings(
-          {{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("measure", 1, 0)),
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  auto ownedContext = createCompilerContext();
-  auto moduleOp = QCOProgramBuilder::build(
-      ownedContext.get(), [](QCOProgramBuilder& builder) {
-        SmallVector<Value> qubits;
-        for (size_t i = 0; i < 5; ++i) {
-          qubits.push_back(builder.staticQubit(i));
-        }
-        for (size_t round = 0; round < 4; ++round) {
-          for (size_t i = 1; i < 5; ++i) {
-            std::tie(qubits[0], qubits[i]) = builder.cx(qubits[0], qubits[i]);
-            qubits[0] = builder.rz(0.13, qubits[0]);
-            std::tie(qubits[0], qubits[i]) = builder.cx(qubits[0], qubits[i]);
-          }
-        }
-        return SmallVector<Value>{};
-      });
-  auto reference = OwningOpRef<ModuleOp>(moduleOp->clone());
-  auto program = QCOProgram::fromModule(ownedContext, std::move(moduleOp));
-  ASSERT_TRUE(mlir::succeeded(program));
-  ASSERT_TRUE(mlir::succeeded(program->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
-  ASSERT_TRUE(succeeded(verify(program->module())));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
-  expectFullUnitaryEqual(*reference, program->module(), 5);
-  size_t entanglers = 0;
-  program->module().walk([&](qco::UnitaryOpInterface unitary) {
-    entanglers += unitary.isTwoQubit();
-  });
-  // Each pair of CX gates cancels; routing must see no interactions.
-  EXPECT_EQ(entanglers, 0U);
 }
 
 TEST_F(CompilerPipelineTest,
