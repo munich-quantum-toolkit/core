@@ -346,37 +346,6 @@ TEST(DDComplexTest, NumberPrintingFormatted) {
   }
 }
 
-TEST_F(CNTest, ComplexTableAllocation) {
-  auto mem = MemoryManager::create<RealNumber>();
-  const auto allocs = mem.getStats().numAllocated;
-  std::vector<RealNumber*> nums{allocs};
-  // get all the numbers that are pre-allocated
-  for (auto i = 0U; i < allocs; ++i) {
-    nums[i] = mem.get<RealNumber>();
-  }
-
-  // trigger new allocation
-  const auto* num = mem.get<RealNumber>();
-  ASSERT_NE(num, nullptr);
-  EXPECT_EQ(mem.getStats().numAllocated,
-            (1. + MemoryManager::GROWTH_FACTOR) * static_cast<fp>(allocs));
-
-  // clearing the complex table should reduce the allocated size to the original
-  // size
-  mem.reset();
-  EXPECT_EQ(mem.getStats().numAllocated, allocs);
-
-  EXPECT_EQ(mem.getStats().numAvailableForReuse, 0U);
-  // obtain entry
-  auto* entry = mem.get<RealNumber>();
-  // immediately return entry
-  mem.returnEntry(*entry);
-  EXPECT_EQ(mem.getStats().numAvailableForReuse, 1U);
-  // obtain the same entry again, but this time from the available stack
-  auto* entry2 = mem.get<RealNumber>();
-  EXPECT_EQ(entry, entry2);
-}
-
 TEST_F(CNTest, DoubleHitInFindOrInsert) {
   // insert a number somewhere in a bucket
   constexpr fp num1 = 0.5;

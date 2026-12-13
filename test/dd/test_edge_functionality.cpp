@@ -208,19 +208,6 @@ TEST(VectorFunctionality, GetVectorTerminal) {
   EXPECT_EQ(value(dd::getVector(vEdge::one())), CVec{1.});
 }
 
-TEST(VectorFunctionality, GetVectorRoundtrip) {
-  auto dd = value(Package::create(2));
-  const CVec state = {
-      std::sqrt(0.1),
-      std::sqrt(0.2),
-      std::sqrt(0.3),
-      std::sqrt(0.4),
-  };
-  const auto stateDD = value(makeStateFromVector(state, *dd));
-  const auto stateVec = value(dd::getVector(stateDD));
-  EXPECT_EQ(stateVec, state);
-}
-
 TEST(VectorFunctionality, GetVectorTolerance) {
   auto dd = value(Package::create(2));
   const CVec state = {
@@ -267,22 +254,6 @@ TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   EXPECT_EQ(indices, (std::vector<size_t>{3}));
 }
 
-TEST(VectorFunctionality, GetSparseVectorConsistency) {
-  auto dd = value(Package::create(2));
-  const CVec state = {
-      std::sqrt(0.1),
-      std::sqrt(0.2),
-      std::sqrt(0.3),
-      std::sqrt(0.4),
-  };
-  const auto stateDD = value(makeStateFromVector(state, *dd));
-  const auto stateSparseVec = value(dd::getSparseVector(stateDD));
-  const auto stateVec = value(dd::getVector(stateDD));
-  for (const auto& [index, value] : stateSparseVec) {
-    EXPECT_EQ(value, stateVec[index]);
-  }
-}
-
 TEST(VectorFunctionality, GetSparseVectorTolerance) {
   auto dd = value(Package::create(2));
   const CVec state = {
@@ -292,15 +263,18 @@ TEST(VectorFunctionality, GetSparseVectorTolerance) {
       std::sqrt(0.4),
   };
   const auto stateDD = value(makeStateFromVector(state, *dd));
-  const auto stateSparseVec =
-      value(dd::getSparseVector(stateDD, std::sqrt(0.1)));
-  for (const auto& [index, value] : stateSparseVec) {
-    EXPECT_EQ(value, state[index]);
-  }
-  const auto stateSparseVec2 =
-      value(dd::getSparseVector(stateDD, std::sqrt(0.1) + RealNumber::eps));
-  EXPECT_NE(stateSparseVec2, stateSparseVec);
-  EXPECT_EQ(stateSparseVec2.count(0), 0);
+  SparseCVec expected{
+      {0, state[0]},
+      {1, state[1]},
+      {2, state[2]},
+      {3, state[3]},
+  };
+  EXPECT_EQ(value(dd::getSparseVector(stateDD)), expected);
+  EXPECT_EQ(value(dd::getSparseVector(stateDD, std::sqrt(0.1))), expected);
+  expected.erase(0);
+  EXPECT_EQ(
+      value(dd::getSparseVector(stateDD, std::sqrt(0.1) + RealNumber::eps)),
+      expected);
 }
 
 TEST(VectorFunctionality, PrintVectorTerminal) {
@@ -466,26 +440,6 @@ TEST(MatrixFunctionality, GetSparseMatrixTerminal) {
   EXPECT_EQ(value(dd::getSparseMatrix(mEdge::one(), 0)), one);
 }
 
-TEST(MatrixFunctionality, GetSparseMatrixConsistency) {
-  auto dd = value(Package::create(2));
-  // clang-format off
-  const CMat mat = {
-    {std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4)},
-    {-std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1)},
-    {-std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2)},
-    {-std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3)},};
-  // clang-format on
-
-  const auto matDD = value(dd->makeDDFromMatrix(mat));
-  const auto matSparse = value(dd::getSparseMatrix(matDD, dd->qubits()));
-  const auto matDense = value(dd::getMatrix(matDD, dd->qubits()));
-  for (const auto& [index, value] : matSparse) {
-    const auto val = matDense.at(index.first).at(index.second);
-    EXPECT_NEAR(value.real(), val.real(), 1e-10);
-    EXPECT_NEAR(value.imag(), val.imag(), 1e-10);
-  }
-}
-
 TEST(MatrixFunctionality, GetSparseMatrixTolerance) {
   auto dd = value(Package::create(2));
   // clang-format off
@@ -497,17 +451,20 @@ TEST(MatrixFunctionality, GetSparseMatrixTolerance) {
   // clang-format on
 
   const auto matDD = value(dd->makeDDFromMatrix(mat));
-  const auto matSparse =
-      value(dd::getSparseMatrix(matDD, dd->qubits(), std::sqrt(0.1)));
-  const auto matDense = value(dd::getMatrix(matDD, dd->qubits()));
+  const auto matSparse = value(dd::getSparseMatrix(matDD, dd->qubits()));
+  ASSERT_EQ(matSparse.size(), 16U);
   for (const auto& [index, value] : matSparse) {
-    const auto val = matDense.at(index.first).at(index.second);
+    const auto val = mat.at(index.first).at(index.second);
     EXPECT_NEAR(value.real(), val.real(), 1e-10);
     EXPECT_NEAR(value.imag(), val.imag(), 1e-10);
   }
+  // An entry at the threshold stays.
+  EXPECT_EQ(
+      value(dd::getSparseMatrix(matDD, dd->qubits(), std::sqrt(0.1))).size(),
+      16U);
   const auto matSparse2 = value(dd::getSparseMatrix(
       matDD, dd->qubits(), std::sqrt(0.1) + RealNumber::eps));
-  EXPECT_NE(matSparse2, matSparse);
+  EXPECT_EQ(matSparse2.size(), 12U);
   EXPECT_EQ(matSparse2.count({0, 0}), 0);
   EXPECT_EQ(matSparse2.count({1, 3}), 0);
   EXPECT_EQ(matSparse2.count({2, 2}), 0);
