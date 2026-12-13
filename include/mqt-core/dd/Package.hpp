@@ -998,7 +998,7 @@ public:
   /// @return The appropriately reference-counted result.
   VectorDD applyOperation(const MatrixDD& operation, const VectorDD& e);
 
-  /// Applies a matrix operation to a matrix.
+  /// Applies a matrix operation to a matrix from the left.
   ///
   /// The reference count of the input matrix is decreased,
   /// while the reference count of the result is increased. After the operation,
@@ -1007,11 +1007,8 @@ public:
   /// @param operation Matrix operation to apply
   /// @pre The input owns a reference in this package.
   /// @param e Matrix to apply the operation to
-  /// @param applyFromLeft Flag to indicate if the operation should be applied
-  /// from the left (default) or right.
   /// @return The appropriately reference-counted result.
-  MatrixDD applyOperation(const MatrixDD& operation, const MatrixDD& e,
-                          bool applyFromLeft = true);
+  MatrixDD applyOperation(const MatrixDD& operation, const MatrixDD& e);
 
   /// Multiplies two decision diagrams.
   ///
@@ -1319,6 +1316,12 @@ public:
   /// Create identity DD represented by the one-terminal.
   static mEdge makeIdent();
 
+  /// Create the identity with the given ancillary qubits reduced.
+  ///
+  /// Equivalent to @ref reduceAncillae applied to @ref makeIdent.
+  ///
+  /// @pre The package covers every selected qubit.
+  /// @param ancillary Marks the ancillary qubits. Omitted qubits are retained.
   mEdge createInitialMatrix(const std::vector<bool>& ancillary);
 
   //

@@ -20,15 +20,11 @@
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/Format.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <optional>
-#include <ranges>
 #include <type_traits>
 #include <vector>
 
@@ -175,42 +171,6 @@ public:
 
   /// Restart ID assignment after the associated memory manager has reset.
   void resetIds() noexcept { nextId_ = 0U; }
-
-  template <class Node> void print() const {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    auto q = cfg.nVars - 1U;
-    for (const auto& table : std::ranges::reverse_view(tables)) {
-      llvm::outs() << "\tq" << q << ":" << "\n";
-      for (std::size_t key = 0; key < table.size(); ++key) {
-        const auto* p = static_cast<Node*>(table[key]);
-        if (p != nullptr) {
-          llvm::outs() << "\tkey=" << key << ": ";
-        }
-
-        while (p != nullptr) {
-          llvm::outs() << "\t\t"
-                       << llvm::format_hex_no_prefix(
-                              reinterpret_cast<std::uintptr_t>(p), 0);
-          for (const auto& e : p->e) {
-            llvm::outs() << " p"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.p), 0)
-                         << "(r"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.r), 0)
-                         << " i"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.i), 0)
-                         << ")";
-          }
-          llvm::outs() << "\n";
-          p = p->next();
-        }
-      }
-      --q;
-    }
-  }
 
 private:
   friend class Package;

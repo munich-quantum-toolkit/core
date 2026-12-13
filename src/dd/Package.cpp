@@ -1107,10 +1107,8 @@ VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
   garbageCollect();
   return tmp;
 }
-MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e,
-                                 const bool applyFromLeft) {
-  const MatrixDD tmp =
-      applyFromLeft ? multiply(operation, e) : multiply(e, operation);
+MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e) {
+  const auto tmp = multiply(operation, e);
   incRef(tmp);
   decRef(e);
   garbageCollect();

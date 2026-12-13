@@ -273,27 +273,6 @@ void RealNumberUniqueTable::print() const {
   }
 }
 
-llvm::raw_ostream&
-RealNumberUniqueTable::printBucketDistribution(llvm::raw_ostream& os) {
-  for (const auto* bucket : table) {
-    if (bucket == nullptr) {
-      os << "0\n";
-      continue;
-    }
-    std::size_t bucketCount = 0;
-    while (bucket != nullptr) {
-      ++bucketCount;
-      bucket = bucket->next();
-    }
-    os << bucketCount << "\n";
-  }
-  for (size_t i = 0; i < exactRoots.bucket_count(); ++i) {
-    os << exactRoots.bucket_size(i) << "\n";
-  }
-  os << "\n";
-  return os;
-}
-
 std::size_t RealNumberUniqueTable::countMarkedEntries() const noexcept {
   std::size_t count = 0U;
   for (const auto& [value, entry] : exactRoots) {

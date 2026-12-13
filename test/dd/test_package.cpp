@@ -3217,6 +3217,7 @@ TEST(DDPackageTest, ReduceAncillaIdentity) {
   const auto dd = value(Package::create(2));
   auto const inputDD = Package::makeIdent();
   const auto outputDD = dd->reduceAncillae(inputDD, {true, true});
+  EXPECT_EQ(dd->createInitialMatrix({true, true}), outputDD);
 
   const auto outputMatrix = value(dd::getMatrix(outputDD, dd->qubits()));
   const auto expected =

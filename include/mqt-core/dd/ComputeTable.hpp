@@ -17,7 +17,6 @@
 #include "dd/statistics/TableStatistics.hpp"
 
 #include "llvm/Support/Error.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <bit>
 #include <cstddef>
@@ -131,15 +130,6 @@ public:
     stats.numBuckets = numBuckets;
     stats.reset();
     return llvm::Error::success();
-  }
-
-  /// Print the statistics of the compute table
-  ///
-  /// @param os The output stream to print to
-  /// @return The output stream
-  llvm::raw_ostream&
-  printStatistics(llvm::raw_ostream& os = llvm::outs()) const {
-    return os << stats;
   }
 
 private:
