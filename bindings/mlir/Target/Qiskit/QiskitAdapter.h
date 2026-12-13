@@ -2675,6 +2675,14 @@ public:
       }
     }
     if (const auto* ticks = std::get_if<uint64_t>(&duration.value)) {
+#if QISKIT_VERSION_MINOR >= 6
+      if (std::in_range<int64_t>(*ticks)) {
+        checkExitCode(
+            qk_circuit_delay_dt(circuit_, qubit, static_cast<int64_t>(*ticks)),
+            "adding delay");
+        return;
+      }
+#endif
       pythonCircuit_.attr("delay")(*ticks, qubit, "dt");
     } else {
       // QPY preserves SI units in typed duration literals.
