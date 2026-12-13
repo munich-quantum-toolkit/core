@@ -1344,12 +1344,49 @@ private:
     return newWhileOp;
   }
 
+  /// Track controlled-Pauli trees whose adjacent placement needs no ranking.
+  struct InteractionForest {
+    llvm::IntEqClasses components;
+    SmallVector<size_t> lastPartner;
+    bool hasRepeatedEdge = false;
+
+    explicit InteractionForest(unsigned width)
+        : components(width), lastPartner(width, width) {}
+
+    bool record(Operation* op, QubitIndex a, QubitIndex b, bool repeated) {
+      auto ctrl = dyn_cast<CtrlOp>(op);
+      if (!ctrl || ctrl.getNumControls() != 1) {
+        return false;
+      }
+      auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
+      if (!inner || !isa<XOp, YOp, ZOp>(inner.getOperation())) {
+        return false;
+      }
+      if (repeated) {
+        // A different interaction on either wire separates two-qubit runs.
+        // Otherwise the pair may fuse, even across single-qubit gates.
+        if (lastPartner[a] == b && lastPartner[b] == a) {
+          return false;
+        }
+        hasRepeatedEdge = true;
+      } else {
+        if (components.findLeader(a) == components.findLeader(b)) {
+          return false;
+        }
+        components.join(a, b);
+      }
+      lastPartner[a] = b;
+      lastPartner[b] = a;
+      return true;
+    }
+  };
+
   /// Collect bounded interaction frequencies through wire-preserving loops.
   static bool
   collectInteractionWeights(Wires wires,
                             DenseMap<QubitIndexPair, size_t>& weights,
                             size_t repetitions, size_t maximumWeight,
-                            std::optional<llvm::IntEqClasses>& forest) {
+                            std::optional<InteractionForest>& forest) {
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
@@ -1388,24 +1425,12 @@ private:
             }
             if (indices.size() == 2 && !isa<BarrierOp>(op) &&
                 isa<UnitaryOpInterface>(op)) {
-              // One controlled Pauli joining two independent components needs
-              // one native entangler. A repeated edge or a cycle loses this
-              // bound.
-              if (forest) {
-                auto ctrl = dyn_cast<CtrlOp>(op);
-                auto inner = ctrl ? mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-                                        *ctrl.getBody())
-                                  : UnitaryOpInterface{};
-                if (!inner || ctrl.getControlsIn().size() != 1 ||
-                    !isa<XOp, YOp, ZOp>(inner.getOperation()) ||
-                    forest->findLeader(indices[0]) ==
-                        forest->findLeader(indices[1])) {
-                  forest.reset();
-                } else {
-                  forest->join(indices[0], indices[1]);
-                }
+              const QubitIndexPair pair = std::minmax(indices[0], indices[1]);
+              auto& weight = weights[pair];
+              if (forest &&
+                  !forest->record(op, pair.first, pair.second, weight != 0)) {
+                forest.reset();
               }
-              auto& weight = weights[std::minmax(indices[0], indices[1])];
               weight += std::min(repetitions, maximumWeight - weight);
             }
             released.emplace_back(op);
@@ -1483,7 +1508,7 @@ private:
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
                                  std::max(wires.size(), size_t{1}) /
                                  env.target.numSites();
-    std::optional<llvm::IntEqClasses> forest;
+    std::optional<InteractionForest> forest;
     const auto& basis = env.target.synthesisBasis();
     if (rankAdjacent && env.target.hasUniformOperationSupport() &&
         (basis->entangler->gate == CompilerTarget::GateKind::CZ ||
@@ -1597,6 +1622,11 @@ private:
       }
     }
 
+    // Keep the normal trial order when a repeated interaction needs a
+    // different embedding. A later candidate can tie the primary layout.
+    if (forest && forest->hasRepeatedEdge) {
+      rankAdjacent = true;
+    }
     std::optional<Trial> alternative;
     if (!rankAdjacent || ntrials >= 3) {
       const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;

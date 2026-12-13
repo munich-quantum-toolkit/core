@@ -3115,6 +3115,34 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
   });
 }
 
+TEST_F(MappingPassFixture, EmbedRepeatedPathWithSeparatedInteractions) {
+  const auto line = llvm::cantFail(CompilerTarget::create(
+      6, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      NativeOperations::unrestricted()));
+  const auto target = withNativeBasis(line, "cz");
+  // Repeat the path in the same order, reversing the CX directions.
+  const SmallVector<std::pair<size_t, size_t>> interactions{
+      {5, 0}, {0, 3}, {3, 1}, {1, 4}, {4, 2},
+      {0, 5}, {3, 0}, {1, 3}, {4, 1}, {2, 4},
+  };
+  for (const bool xBasis : {false, true}) {
+    auto moduleOp = makeRoutingBasisProgram(context.get(), false, xBasis,
+                                            0b010101U, interactions);
+    auto expected = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(expected));
+    ASSERT_TRUE(succeeded(runMapping(
+        *moduleOp, target, MappingPassOptions{.ntrials = 4, .seed = 42})));
+    EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    size_t swaps = 0;
+    moduleOp->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_EQ(swaps, 0U);
+    auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_EQ(*actual, *expected);
+  }
+}
+
 TEST_F(MappingPassFixture, EmbedShuffledGridPreservingBasisStates) {
   const std::array<CompilerTarget::SiteId, 8> siteIds{
       7, 19, 42, 81, 93, 104, 128, 157,

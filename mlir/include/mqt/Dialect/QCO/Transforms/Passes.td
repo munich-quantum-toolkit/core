@@ -499,6 +499,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     scores a complete embedding in one forward traversal. On a uniform CZ or CX
     target, a forest of single-use controlled Pauli gates already attains one
     entangler per edge, so a complete embedding can skip trials there too.
+    An identity or path layout can also skip trials for repeated edges in a
+    forest if another two-qubit interaction on either wire separates successive
+    uses of each edge. Each two-qubit run then contains just one controlled
+    Pauli.
     Otherwise the greedy layout places frequently interacting qubits near each
     other. Other control flow and
     zero or unknown trip counts use identity and random starts.
