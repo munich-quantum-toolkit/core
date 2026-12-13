@@ -815,14 +815,158 @@ parsePayloadCapabilities(StringRef text, const PayloadSpecification& baseline) {
   return baseline.restrictCapabilities(*reported);
 }
 
-static Expected<TargetEnvironment>
-snapshotTargetEnvironment(const qdmi::Device& device,
-                          std::optional<QDMI_Program_Format> format,
-                          bool includeCalibration, bool requireSerializer) {
+static bool canEmitVersion(QDMI_Program_Format format, uint32_t version) {
+  switch (format) {
+  case QDMI_PROGRAM_FORMAT_QASM2:
+    return version == QDMI_MAKE_VERSION(2, 0, 0);
+  case QDMI_PROGRAM_FORMAT_QASM3:
+    return version == QDMI_MAKE_VERSION(3, 0, 0) ||
+           version == QDMI_MAKE_VERSION(3, 1, 0);
+  case QDMI_PROGRAM_FORMAT_QIRBASESTRING:
+  case QDMI_PROGRAM_FORMAT_QIRBASEMODULE:
+  case QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING:
+  case QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE:
+    return version == QDMI_MAKE_VERSION(2, 0, 0) ||
+           version == QDMI_MAKE_VERSION(2, 1, 0);
+  case QDMI_PROGRAM_FORMAT_QPY:
+    return version == QDMI_MAKE_VERSION(mqt::QPY_VERSION, 0, 0);
+  default:
+    return false;
+  }
+}
+
+// An omitted list leaves the exporter's defaults intact. A list with no
+// common member rules out this format.
+static bool selectProgramVersion(
+    QDMI_Program_Format format, ArrayRef<QDMI_Program_Capability> report,
+    std::optional<llvm::VersionTuple>& selected,
+    const std::optional<mqt::PayloadVersionRange>& required = std::nullopt) {
+  bool listed = false;
+  selected.reset();
+  for (const auto& entry : report) {
+    if (entry.format != format ||
+        entry.kind != QDMI_PROGRAM_CAPABILITY_VERSION) {
+      continue;
+    }
+    listed = true;
+    if (!canEmitVersion(format, entry.value)) {
+      continue;
+    }
+    const llvm::VersionTuple version(QDMI_VERSION_MAJOR(entry.value),
+                                     QDMI_VERSION_MINOR(entry.value),
+                                     QDMI_VERSION_PATCH(entry.value));
+    if ((!required || required->contains(version)) &&
+        (!selected || version > *selected)) {
+      selected = version;
+    }
+  }
+  return !listed || selected.has_value();
+}
+
+static Expected<PayloadSpecification>
+applyProgramCapabilities(QDMI_Program_Format format,
+                         const PayloadSpecification& baseline,
+                         ArrayRef<QDMI_Program_Capability> report,
+                         const std::optional<llvm::VersionTuple>& version) {
+  const bool known = llvm::any_of(report, [&](const auto& entry) {
+    return entry.format == format &&
+           entry.kind != QDMI_PROGRAM_CAPABILITY_VERSION;
+  });
+  // Only intersect features the exporter can represent. Each kind describes
+  // one feature, even when its constraints are interleaved with other records.
+  static constexpr std::array FEATURES{
+      std::pair{QDMI_PROGRAM_CAPABILITY_FORWARDBRANCHING,
+                ProgramCapability::FORWARD_BRANCHING},
+      std::pair{QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION,
+                ProgramCapability::COUNTED_ITERATION},
+      std::pair{QDMI_PROGRAM_CAPABILITY_CONDITIONALLOOP,
+                ProgramCapability::CONDITIONAL_LOOP},
+      std::pair{QDMI_PROGRAM_CAPABILITY_MULTIWAYBRANCHING,
+                ProgramCapability::MULTIWAY_BRANCHING},
+      std::pair{QDMI_PROGRAM_CAPABILITY_CLASSICALASSIGNMENT,
+                ProgramCapability::CLASSICAL_ASSIGNMENT},
+  };
+  std::vector<ProgramCapability> capabilities;
+  for (const auto& [kind, id] : FEATURES) {
+    if (format == QDMI_PROGRAM_FORMAT_QASM3 &&
+        version == llvm::VersionTuple(3, 0) &&
+        kind == QDMI_PROGRAM_CAPABILITY_MULTIWAYBRANCHING) {
+      continue;
+    }
+    ProgramCapability capability{.id = id.str()};
+    bool present = false;
+    bool usable = true;
+    for (const auto& entry : report) {
+      if (entry.format != format || entry.kind != kind) {
+        continue;
+      }
+      present = true;
+      StringRef constraint;
+      switch (entry.constraint) {
+      case QDMI_PROGRAM_CONSTRAINT_NONE:
+        continue;
+      case QDMI_PROGRAM_CONSTRAINT_MAXNESTINGDEPTH:
+        constraint = ProgramConstraint::MAX_NESTING_DEPTH;
+        break;
+      case QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT:
+        constraint = ProgramConstraint::MAX_ITERATION_COUNT;
+        break;
+      case QDMI_PROGRAM_CONSTRAINT_MAXCASECOUNT:
+        constraint = ProgramConstraint::MAX_CASE_COUNT;
+        break;
+      default:
+        usable = false;
+        continue;
+      }
+      capability.constraints.push_back({
+          .id = constraint.str(),
+          .value = entry.value,
+      });
+    }
+    if (present && usable) {
+      capabilities.push_back(std::move(capability));
+    }
+  }
+  auto reported = PayloadSpecification::create(baseline.format(),
+                                               std::move(capabilities), known);
+  if (!reported) {
+    return reported.takeError();
+  }
+  auto restricted = baseline.restrictCapabilities(*reported);
+  if (!version) {
+    return restricted;
+  }
+  // A bare version denotes a ceiling. Pin both ends to the exact version.
+  auto receiver = baseline.format();
+  receiver.version =
+      mqt::PayloadVersionRange{
+          .lower = *version,
+          .upper = version,
+          .upperInclusive = true,
+      }
+          .str();
+  return PayloadSpecification::create(
+      std::move(receiver),
+      {restricted.capabilities().begin(), restricted.capabilities().end()},
+      known);
+}
+
+static Expected<TargetEnvironment> snapshotTargetEnvironment(
+    const qdmi::Device& device, std::optional<QDMI_Program_Format> format,
+    bool includeCalibration, bool requireSerializer,
+    const std::optional<mqt::PayloadVersionRange>& required = std::nullopt) {
   auto supported = device.getSupportedProgramFormats();
   if (!supported) {
     return supported.takeError();
   }
+  auto capabilities = device.getProgramCapabilities();
+  if (!capabilities) {
+    return capabilities.takeError();
+  }
+  ArrayRef<QDMI_Program_Capability> report =
+      *capabilities ? ArrayRef<QDMI_Program_Capability>(**capabilities)
+                    : ArrayRef<QDMI_Program_Capability>();
+  std::optional<llvm::VersionTuple> version;
   const auto canUseQPY = !requireSerializer || qpyExporter.load() != nullptr;
   if (format) {
     if (!llvm::is_contained(*supported, *format)) {
@@ -835,31 +979,42 @@ snapshotTargetEnvironment(const qdmi::Device& device,
           std::errc::not_supported,
           "QPY output requires the Python Qiskit bindings");
     }
+    if (!selectProgramVersion(*format, report, version, required)) {
+      return createStringError(std::errc::not_supported,
+                               "Device and exporter have no common version for "
+                               "the requested program_format");
+    }
   } else {
     for (const auto candidate : PROGRAM_FORMAT_PREFERENCE) {
       if ((candidate != QDMI_PROGRAM_FORMAT_QPY || canUseQPY) &&
-          llvm::is_contained(*supported, candidate)) {
+          llvm::is_contained(*supported, candidate) &&
+          selectProgramVersion(candidate, report, version)) {
         format = candidate;
         break;
       }
     }
     if (!format) {
-      return createStringError(std::errc::invalid_argument,
-                               "Device has no supported compiler payload; "
-                               "hardware-only models require an explicit "
-                               "compiler target and output");
+      return createStringError(
+          std::errc::invalid_argument,
+          "Device has no supported compiler payload or compatible version; "
+          "hardware-only models require an explicit "
+          "compiler target and output");
     }
   }
   auto payload = payloadSpecificationForProgramFormat(*format);
   if (!payload) {
     return payload.takeError();
   }
-  auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
-      qdmi::CustomProperty::Custom3);
-  if (!metadata) {
-    return metadata.takeError();
+  if (*capabilities) {
+    payload = applyProgramCapabilities(*format, *payload, report, version);
+  } else {
+    auto metadata = device.queryCustomProperty<std::vector<std::byte>>(
+        qdmi::CustomProperty::Custom3);
+    if (!metadata) {
+      return metadata.takeError();
+    }
+    payload = parsePayloadCapabilities(metadataText(*metadata), *payload);
   }
-  payload = parsePayloadCapabilities(metadataText(*metadata), *payload);
   if (!payload) {
     return payload.takeError();
   }
@@ -1263,8 +1418,13 @@ checkProgramSubmission(const qdmi::Device& device,
   const auto format = programs.front()->programFormat();
   std::optional<TargetEnvironment> snapshot;
   if (destination == nullptr) {
-    auto environment =
-        inspectTargetEnvironment(device, format, /*includeCalibration=*/false);
+    // A device can accept the compiled version and prefer a newer one for
+    // fresh compilations. Revalidate the version that was actually selected.
+    const auto& payload =
+        programs.front()->environment().payloadSpecification();
+    auto environment = snapshotTargetEnvironment(
+        device, format, /*includeCalibration=*/false,
+        /*requireSerializer=*/false, payload.versionRange());
     if (!environment) {
       return environment.takeError();
     }

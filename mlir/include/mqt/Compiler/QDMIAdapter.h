@@ -68,7 +68,7 @@ registeredQDMIDeviceIds();
 [[nodiscard]] llvm::Expected<PayloadSpecification>
 payloadSpecificationForProgramFormat(QDMI_Program_Format format);
 
-/// Apply versioned device payload capabilities; unrelated metadata is ignored.
+/// Apply legacy CUSTOM3 metadata when the standard property is unavailable.
 [[nodiscard]] llvm::Expected<PayloadSpecification>
 parsePayloadCapabilities(llvm::StringRef text,
                          const PayloadSpecification& baseline);
@@ -77,7 +77,10 @@ parsePayloadCapabilities(llvm::StringRef text,
 ///
 /// Preference: QPY, OpenQASM 3, Adaptive QIR (binary, text), IQM JSON, Base QIR
 /// (binary, text), OpenQASM 2. Selection requires an available local
-/// serializer.
+/// serializer. If the device lists exact versions, select the newest one
+/// the exporter can emit. Skip incompatible formats during automatic selection
+/// and reject an incompatible explicit request. Only the selected format's
+/// feature limits apply.
 [[nodiscard]] llvm::Expected<TargetEnvironment> targetEnvironmentFromDevice(
     const qdmi::Device& device,
     std::optional<QDMI_Program_Format> format = std::nullopt);
