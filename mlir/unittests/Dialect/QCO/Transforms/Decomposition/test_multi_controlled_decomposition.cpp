@@ -1627,6 +1627,90 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   EXPECT_EQ(singleControlled, 6U);
 }
 
+TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
+  enum class Middle : uint8_t {
+    Control,
+    Z,
+    H,
+    Barrier,
+    ReversedControls,
+    Parity,
+    BrokenParity,
+  };
+  for (auto middle : {
+           Middle::Control,
+           Middle::Z,
+           Middle::H,
+           Middle::Barrier,
+           Middle::ReversedControls,
+           Middle::Parity,
+           Middle::BrokenParity,
+       }) {
+    SCOPED_TRACE(static_cast<unsigned>(middle));
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto [controls, target] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto first = controls[0];
+          auto second = controls[1];
+          switch (middle) {
+          case Middle::Control:
+            target = b.cx(target, b.staticQubit(3)).first;
+            target = b.cx(target, b.staticQubit(4)).first;
+            break;
+          case Middle::Z:
+            target = b.z(target);
+            break;
+          case Middle::H:
+            first = b.h(first);
+            break;
+          case Middle::Barrier:
+            target = b.barrier({target})[0];
+            break;
+          case Middle::ReversedControls:
+            std::swap(first, second);
+            break;
+          case Middle::Parity:
+          case Middle::BrokenParity: {
+            std::tie(first, second) = b.cx(first, second);
+            auto [bits, carry] = b.mcx({b.staticQubit(3), second}, target);
+            carry = b.cx(carry, b.staticQubit(4)).first;
+            auto [restored, out] = b.mcx(bits, carry);
+            second = restored[1];
+            target = out;
+            if (middle == Middle::BrokenParity) {
+              second = b.h(second);
+            }
+            std::tie(first, second) = b.cx(first, second);
+            break;
+          }
+          }
+          b.mcx({first, second}, target);
+          return SmallVector<Value>{};
+        });
+    auto function = *moduleOp->getOps<func::FuncOp>().begin();
+    const auto width = countStaticQubits(function);
+    auto package = llvm::cantFail(dd::Package::create(width));
+    auto expected = buildFunctionality(function, *package);
+    ASSERT_TRUE(succeeded(expected));
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+    expectFullyLowered(*moduleOp);
+    auto actual = buildFunctionality(function, *package);
+    ASSERT_TRUE(succeeded(actual));
+    expectOperatorColumnsNear(*package, *actual, *expected, width, width);
+    package->decRef(*actual);
+    package->decRef(*expected);
+
+    if (middle == Middle::Control || middle == Middle::Z) {
+      const auto entanglers = countEffectiveCxOps(*moduleOp) +
+                              countSingleControlledGates<ZOp>(*moduleOp);
+      EXPECT_LE(entanglers, middle == Middle::Z ? 1U : 8U);
+    } else if (middle == Middle::Parity) {
+      EXPECT_LE(countEffectiveCxOps(*moduleOp), 13U);
+    }
+  }
+}
+
 TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {
   for (const uint64_t minQubits : {3U, 4U}) {
     SCOPED_TRACE(minQubits);
