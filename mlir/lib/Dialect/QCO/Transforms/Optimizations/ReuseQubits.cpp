@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -260,6 +261,10 @@ struct ReuseQubits final : impl::ReuseQubitsBase<ReuseQubits> {
 protected:
   void runOnOperation() override {
     auto op = getOperation();
+    if (mqt::preservesProgramQubits(op)) {
+      markAllAnalysesPreserved();
+      return;
+    }
     auto* ctx = &getContext();
 
     SymbolTableCollection symbols;
@@ -270,7 +275,8 @@ protected:
     patterns.add<ReuseQubitsPattern>(ctx, effectFreeFunctions, symbols);
     const FrozenRewritePatternSet frozenPatterns(std::move(patterns));
     auto result = op.walk<WalkOrder::PreOrder>([&](func::FuncOp function) {
-      if (mqt::isUnitaryFunction(function) || function.isExternal()) {
+      if ((onlyPrivate && !function.isPrivate()) ||
+          mqt::isUnitaryFunction(function) || function.isExternal()) {
         return WalkResult::skip();
       }
       // Rewrite nested functions separately, without folding their helpers

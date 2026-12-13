@@ -490,6 +490,32 @@ The {code}`qco_pipeline` argument replaces the default QCO optimization
 pipeline. It is applied when compilation proceeds beyond the raw
 {code}`OutputFormat.QCO` checkpoint.
 
+To optimize a QCO program while retaining helper calls, use
+`qco_program.run_pass_pipeline("quantum-ipo")` or run the registered pipeline on
+QCO input:
+
+```console
+mqt-core compile helpers.mlir --run-pipeline --pass-pipeline='builtin.module(quantum-ipo)'
+```
+
+MLIR propagates shared classical constants and removes unused private helpers.
+At ordinary calls ({code}`func.call`), the pipeline can pass individual register
+slots as qubits. It reuses scratch in private helpers before moving eligible
+allocations into the caller. For example, two successive calls can share a
+temporary qubit with a reset between uses. To inline helpers that retain local
+scratch, use {code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering
+require allocations in the entry block. Scratch inside a loop must reach that
+block, for example through loop unrolling, before those stages.
+
+For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
+specializes helpers for exact constant angles and, at forward calls, known qubit
+states. It revisits specialization after hoisting because callers now supply
+fresh scratch qubits. Finally, it cancels inverse gates at either end of a
+private helper. If only some callers cancel a fixed single-qubit gate, the
+others can keep that gate at their call sites. At helper inputs, the pipeline
+allows up to one extra stored gate per call site in total to reduce the number
+of gates executed.
+
 ## Serialize programs and generate QIR
 
 {py:class}`~mqt.core.mlir.JeffProgram` holds MLIR in the {code}`jeff` dialect.
