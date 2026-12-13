@@ -260,11 +260,11 @@ struct OutputRecord {
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.
 ///
-/// Call once with all outputs when finalizing the entry function. Discard the
-/// module on failure, including when a symbol conflicts with a runtime
-/// recorder.
+/// Call once with all outputs when finalizing the entry function \p main.
+/// Discard the module on failure, including when a symbol conflicts with a
+/// runtime recorder.
 [[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
-                                                Operation* anchor,
+                                                LLVM::LLVMFuncOp main,
                                                 ArrayRef<OutputRecord> outputs);
 
 /// Helper to resolve a variant of either `int64_t` type or `Value` type

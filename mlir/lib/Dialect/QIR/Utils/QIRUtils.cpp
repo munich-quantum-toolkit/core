@@ -379,7 +379,7 @@ Value createPointerFromIndex(OpBuilder& builder, const Location loc,
   return intToPtrOp.getResult();
 }
 
-LogicalResult emitOutputRecording(OpBuilder& builder, Operation* anchor,
+LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
                                   ArrayRef<OutputRecord> outputs) {
   if (outputs.empty()) {
     return success();
@@ -388,12 +388,9 @@ LogicalResult emitOutputRecording(OpBuilder& builder, Operation* anchor,
   auto* ctx = builder.getContext();
   auto ptrType = LLVM::LLVMPointerType::get(ctx);
   auto voidType = LLVM::LLVMVoidType::get(ctx);
-  auto loc = anchor->getLoc();
-
-  auto main = getMainFunction(anchor);
-  if (!main) {
-    return anchor->emitError("QIR output recording requires one entry point");
-  }
+  assert(main && "output recording requires the entry function");
+  Operation* anchor = main;
+  auto loc = main.getLoc();
   SymbolTable symbols(main->getParentOfType<ModuleOp>());
   llvm::StringSet<> outputLabels;
   for (const auto& output : outputs) {

@@ -101,10 +101,6 @@ public:
   /// `__quantum__rt__initialize`. Must be called before adding operations.
   void initialize();
 
-  /// Initialize the entry point with an explicit return type.
-  /// Finalizing an executable QIR program requires i64.
-  void initialize(Type returnType);
-
   //===--------------------------------------------------------------------===//
   // Constants
   //===--------------------------------------------------------------------===//
@@ -1085,8 +1081,8 @@ private:
   /// Own the unfinished program until finalization transfers it to the caller.
   OwningOpRef<ModuleOp> moduleOp_;
 
-  /// The main function
-  Operation* mainFunc{};
+  /// The entry function.
+  LLVM::LLVMFuncOp mainFunc_;
 
   /// Entry block: constants and initialization
   Block* entryBlock{};

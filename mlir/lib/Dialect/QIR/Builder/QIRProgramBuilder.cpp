@@ -82,17 +82,15 @@ QIRProgramBuilder::QIRProgramBuilder(MLIRContext* context)
   voidType = LLVM::LLVMVoidType::get(context);
 }
 
-void QIRProgramBuilder::initialize() { initialize(getI64Type()); }
-
-void QIRProgramBuilder::initialize(Type returnType) {
+void QIRProgramBuilder::initialize() {
   checkFinalized();
   // Set insertion point to the module body
   setInsertionPointToStart(moduleOp_->getBody());
 
   // Create main function: () -> i64
-  auto funcType = LLVM::LLVMFunctionType::get(returnType, {});
+  auto funcType = LLVM::LLVMFunctionType::get(getI64Type(), {});
   auto mainFuncOp = LLVM::LLVMFuncOp::create(*this, "main", funcType);
-  mainFunc = mainFuncOp.getOperation();
+  mainFunc_ = mainFuncOp;
 
   // Add entry_point attribute to identify the main function
   auto entryPointAttr = StringAttr::get(getContext(), ::qir::ENTRY_POINT_ATTR);
@@ -981,7 +979,7 @@ LogicalResult QIRProgramBuilder::generateOutputRecording() {
         .value = scalarResults.at(index).pointer,
     });
   }
-  return emitOutputRecording(*this, *moduleOp_, outputs);
+  return emitOutputRecording(*this, mainFunc_, outputs);
 }
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::finalize() {
