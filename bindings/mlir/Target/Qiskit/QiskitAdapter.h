@@ -2495,7 +2495,8 @@ public:
                 .attr("__sub__")(alias->globalPhase);
       }
       pythonCircuit_.attr("append")(
-          nativeGate(nativeName, standardGates(), open), pythonQubits(qubits));
+          nativeGate(nativeName, standardGates(), open), pythonQubits(qubits),
+          nb::arg("copy") = false);
       return;
     }
     if (extraControls != 0 ||
@@ -2608,7 +2609,8 @@ public:
               ? nativeGate(capability.name(), standardGates(), actualParameters)
               : circuitModule.attr("Gate")(capability.name().str(),
                                            qubits.size(), actualParameters);
-      pythonCircuit_.attr("append")(operation, pythonQubits(qubits));
+      pythonCircuit_.attr("append")(operation, pythonQubits(qubits),
+                                    nb::arg("copy") = false);
       return;
     }
     const nb::object formalParameters = gate->second.operation.attr("params");
@@ -2656,7 +2658,9 @@ public:
       operation =
           circuitModule.attr("AnnotatedOperation")(operation, modifiers);
     }
-    pythonCircuit_.attr("append")(operation, pythonQubits(qubits));
+    // Symbolic parameters always get a fresh gate above, so nothing is shared.
+    pythonCircuit_.attr("append")(operation, pythonQubits(qubits),
+                                  nb::arg("copy") = false);
   }
 
   void addMeasure(const uint32_t qubit, const uint32_t clbit) override {
@@ -2802,7 +2806,8 @@ public:
         kind, target, loop, switchCases, pythonBlocks, classical,
         python_->circuit, numQubits, numClbits);
     pythonCircuit_.attr("append")(operation, pythonCircuit_.attr("qubits"),
-                                  pythonCircuit_.attr("clbits"));
+                                  pythonCircuit_.attr("clbits"),
+                                  nb::arg("copy") = false);
   }
 
   [[nodiscard]] nb::object finish() override {
