@@ -326,6 +326,13 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
+On targets with uniform operation support, the compiler also recognizes three
+alternating CX gates as a SWAP, including a middle CX reversed by Hadamards on
+both wires. Recovery requires a straight-line entry without helper functions,
+delays or fixed qubits. On explicit graphs it skips programs that mix scalar
+allocations with tensor accesses, since restoring ownership can require physical
+SWAPs.
+
 ### Clifford resynthesis
 
 Before gate fusion, the compiler looks for
@@ -335,6 +342,14 @@ block before placement. This also works on all-to-all targets, calibrated
 devices and targets with resonator MOVE operations. To run the pass separately
 with the attached target environment, set `use-target=true`. By default, the
 standalone pass preserves global phase and leaves placement to the mapper.
+
+Under the same conditions as decomposed SWAP recovery, a final Clifford block
+can reduce to single-qubit gates and an output permutation. For example, an
+exchange network expressed with CZ and Hadamard gates can disappear before
+routing. The compiler checks that the X and Z operators of each output both map
+back to one input wire. This check uses the existing Clifford synthesis budget.
+Non-Clifford rotations inside the block prevent recovery. Local rotations may
+follow the final interaction.
 
 On an explicit graph with CX or CZ as the sole synthesis entangler, the compiler
 can also synthesize a dense block directly on connected sites. The block must

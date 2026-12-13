@@ -221,6 +221,12 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
              cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
              cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2];)qasm",
                       0U, "100"},
+           // A three-cycle without a local SWAP pattern. Its inverse
+           // would move the marked input to q[1] instead of q[2].
+           std::tuple{R"qasm(x q[0];
+             cx q[0], q[1]; cx q[1], q[0]; cx q[2], q[1];
+             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1];)qasm",
+                      0U, "100"},
            std::tuple{R"qasm(x q[1];
              cx q[0], q[1]; rz(0.13) q[0];
              cx q[0], q[1]; rz(0.27) q[0];
@@ -708,6 +714,35 @@ TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 3U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, CliffordPermutationPreservesPhaseAndLayout) {
+  // The CX exchange is recovered first. A second exchange in the CZ basis
+  // completes a three-cycle. (HS)^3 contributes a scalar phase of pi/4.
+  for (const bool perturbed : {false, true}) {
+    SCOPED_TRACE(perturbed);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(R"qasm(OPENQASM 3; include "stdgates.inc"; qubit[3] q;
+          cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
+          h q[2]; cz q[1], q[2]; h q[2];
+          h q[1]; s q[1]; h q[1]; s q[1]; h q[1]; s q[1];)qasm") +
+        (perturbed ? "ry(1e-7) q[1];" : "") +
+        "h q[1]; cz q[2], q[1]; h q[1]; h q[2]; cz q[1], q[2]; h q[2]; "
+        "rx(0.37) q[2];");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+        cliffordTarget("all-to-all"), makePayloadSpecification()))));
+    EXPECT_EQ(program->numTwoQubitGates() != 0, perturbed);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module()->emitError(); });
     ASSERT_TRUE(succeeded(layout));
     ASSERT_EQ(layout->initial.size(), 3U);
     checkPlacedUnitary(expected.module(), program->module(), *layout);

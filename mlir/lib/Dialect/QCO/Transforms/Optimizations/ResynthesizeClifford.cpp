@@ -197,6 +197,37 @@ struct CliffordBlock {
   SmallVector<std::pair<size_t, Gate>> rotations;
   unsigned phase = 0;
   size_t entanglers = 0;
+  bool terminalClifford = false;
+  SmallVector<std::pair<size_t, size_t>> exchanges;
+
+  // If both inverse Pauli images of each output live on one input, the
+  // block is a tensor product of local Cliffords followed by a permutation.
+  // Distinct pairs commute, so they cannot occupy the same input.
+  void extractPermutation(MutableArrayRef<PauliRow> rows) {
+    SmallVector<size_t> inputsForOutput;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      auto support = rows[2 * i].x;
+      support |= rows[2 * i].z;
+      support |= rows[2 * i + 1].x;
+      support |= rows[2 * i + 1].z;
+      if (support.count() != 1) {
+        return;
+      }
+      inputsForOutput.push_back(static_cast<size_t>(support.find_first()));
+    }
+    // Undo the output permutation in both the tableau and the circuit used
+    // to recover the scalar phase. The remaining pivots are all local.
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      while (inputsForOutput[i] != i) {
+        const auto j = inputsForOutput[i];
+        exchanges.emplace_back(i, j);
+        std::swap(inputsForOutput[i], inputsForOutput[j]);
+        std::swap(rows[2 * i], rows[2 * j]);
+        std::swap(rows[2 * i + 1], rows[2 * j + 1]);
+        source.append({{CX, i, j}, {CX, j, i}, {CX, i, j}});
+      }
+    }
+  }
 
   bool collect(UnitaryOpInterface op) {
     auto args = op.getInputQubits();
@@ -300,8 +331,9 @@ struct CliffordBlock {
   bool plan(const CompilerTarget* target, bool preserve) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
-    if (n < 3 || entanglers <= n || rotations.size() > n ||
-        rotations.size() * n > entanglers || n * n * n > 4096ULL * entanglers) {
+    if ((!terminalClifford && n < 3) || entanglers <= n ||
+        rotations.size() > n || rotations.size() * n > entanglers ||
+        n * n * n > 4096ULL * entanglers) {
       return false;
     }
     SmallVector<SmallVector<size_t>> graph;
@@ -352,6 +384,16 @@ struct CliffordBlock {
     for (auto gate : llvm::reverse(source)) {
       const auto inverse = gate.inverse();
       llvm::for_each(rows, [&](auto& row) { row.conjugate(inverse); });
+    }
+    if (terminalClifford) {
+      extractPermutation(rows);
+      if (!exchanges.empty()) {
+        // Only local gates remain. Leave placement to the mapper.
+        sites.clear();
+      }
+    }
+    if (width < 3 && exchanges.empty()) {
+      return false;
     }
     SmallVector<size_t> order, waiting, parent;
     const auto eliminate = [&](size_t pivot, PauliRow& row, bool zRow) {
@@ -492,6 +534,11 @@ struct CliffordBlock {
         q = ZOp::create(rewriter, loc, q).getQubitOut();
       }
     }
+    for (auto [i, j] : llvm::reverse(exchanges)) {
+      auto swap = SWAPOp::create(rewriter, loc, wires[i], wires[j]);
+      wires[i] = swap.getQubit0Out();
+      wires[j] = swap.getQubit1Out();
+    }
     rewriter.replaceAllUsesWith(outputs, wires);
     llvm::for_each(llvm::reverse(ops), [&](auto* op) { rewriter.eraseOp(op); });
   }
@@ -507,6 +554,7 @@ protected:
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
     bool preservePhase = true;
+    const CompilerTarget* permutationTarget = nullptr;
     if (useTarget) {
       const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
       if (!analysis) {
@@ -523,6 +571,9 @@ protected:
         return markAllAnalysesPreserved();
       }
       preservePhase = !env.dropsGlobalPhases();
+      if (target.hasDeviceConstraints()) {
+        permutationTarget = &target;
+      }
       // The unprojected device owns MOVE and calibration data.
       auto device =
           moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)
@@ -546,8 +597,8 @@ protected:
       }
     }
     bool changed = false;
-    const bool direct = topology != nullptr && entry &&
-                        entry.getBody().hasOneBlock() &&
+    bool permuted = false;
+    const bool direct = entry && entry.getBody().hasOneBlock() &&
                         moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
                         llvm::hasSingleElement(*moduleOp.getBody());
     auto result = moduleOp.walk([&](Block* block) {
@@ -556,13 +607,22 @@ protected:
         return WalkResult::advance();
       }
       const bool top = entry && block->getParentOp() == entry;
-      const auto count = direct && top ? placementSize(*block) : 0;
+      const auto count = direct && top && topology ? placementSize(*block) : 0;
+      auto* last = direct && top && permutationTarget
+                       ? getTerminalInteraction(*block, *permutationTarget)
+                       : nullptr;
       CliffordBlock region;
       for (Operation& op : llvm::make_early_inc_range(*block)) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
           // Leave trailing local gates to single-qubit synthesis.
           if ((count != 0 && region.entanglers == count) ||
               region.collect(gate)) {
+            // Later rotations are local. Their axes follow the permutation
+            // through the same conjugation as in ordinary resynthesis.
+            if (&op == last) {
+              region.terminalClifford = region.rotations.empty();
+              last = nullptr;
+            }
             continue;
           }
         } else if (isa<qtensor::ExtractOp, qtensor::AllocOp, AllocOp>(op) ||
@@ -585,6 +645,7 @@ protected:
             return WalkResult::interrupt();
           }
           region.replace();
+          permuted |= !region.exchanges.empty();
           changed = true;
           if (!region.sites.empty()) {
             DenseMap<Value, size_t> layout;
@@ -603,6 +664,10 @@ protected:
       return WalkResult::advance();
     });
     if (result.wasInterrupted()) {
+      return signalPassFailure();
+    }
+    if (permuted &&
+        failed(elidePermutations(moduleOp, /*terminalOnly=*/true))) {
       return signalPassFailure();
     }
     if (!changed) {
