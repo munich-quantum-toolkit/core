@@ -20,6 +20,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -356,7 +357,10 @@ std::size_t std::hash<dd::ComplexValue>::operator()(
     const dd::ComplexValue& c) const noexcept {
   const auto hashComponent = [](dd::fp value) {
     const auto rounded = std::round(value / dd::RealNumber::eps);
-    return rounded == 0. ? size_t{0} : std::hash<dd::fp>{}(rounded);
+    // Rounded values are integers whose low mantissa bits are zero, and
+    // std::hash may return those bits unchanged. Mix before combining.
+    return rounded == 0. ? size_t{0}
+                         : dd::murmur64(std::bit_cast<uint64_t>(rounded));
   };
   return dd::combineHash(hashComponent(c.r), hashComponent(c.i));
 }
