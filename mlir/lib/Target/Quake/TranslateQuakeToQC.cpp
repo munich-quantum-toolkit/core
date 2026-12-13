@@ -12,7 +12,6 @@
 
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
-#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -41,7 +40,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -143,11 +141,6 @@ public:
         builder_.measure(site.qubit, result, column++);
       }
     }
-    for (const auto& site : sites_) {
-      if (site.qubit) {
-        qc::DeallocOp::create(builder_, site.qubit);
-      }
-    }
     return builder_.finalize({result});
   }
 
@@ -244,7 +237,7 @@ private:
         sites_.reserve(sites_.size() + *count);
         for (auto& index : refs) {
           index = sites_.size();
-          sites_.push_back({qc::AllocOp::create(builder_).getResult()});
+          sites_.push_back({builder_.allocQubit()});
         }
         references_.try_emplace(op.getResult(0), refs);
         return success();
@@ -312,9 +305,9 @@ private:
         if (std::exchange(site.released, true)) {
           return op.emitOpError("deallocates a qubit more than once");
         }
-        // Keep measured qubits live until deferred readout at the end.
+        // The builder releases measured qubits after their deferred readout.
         if (!site.measured) {
-          qc::DeallocOp::create(builder_, std::exchange(site.qubit, Value{}));
+          builder_.dealloc(site.qubit);
         }
       }
       hasDeallocated_ = true;
@@ -356,8 +349,7 @@ private:
     }
     const auto sizes = segments.asArrayRef();
     if (llvm::any_of(sizes, [](int32_t n) { return n < 0; }) ||
-        std::accumulate(sizes.begin(), sizes.end(), int64_t{0}) !=
-            op.getNumOperands()) {
+        llvm::sum_of(sizes, int64_t{0}) != op.getNumOperands()) {
       return op.emitOpError("invalid gate operand segments");
     }
     const auto* gate = lookupQuakeGate(name);
