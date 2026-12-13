@@ -828,6 +828,27 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, optimized);
 }
 
+TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    builder.cz(a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target = makeUCxTarget();
+  mlir::qco::NativeCostTracker costs(target, 2023);
+  costs.reset(mlir::qco::WireDirection::Forward);
+  for (auto gate : mainFunction(*expected).getOps<CtrlOp>()) {
+    costs.append(gate, std::array<size_t, 2>{0, 1});
+  }
+  // On the active branch ZX = iY. The phase acts on the control.
+  EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{1, 1}));
+  OwningOpRef<ModuleOp> compiled = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *compiled, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
+  expectEquivalent(expected, compiled);
+}
+
 TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   auto expected = build([](QCOProgramBuilder& builder) {
     auto control = builder.staticQubit(0);
@@ -1694,11 +1715,11 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
     return llvm::SmallVector<Value>{};
   });
   const auto before = printModule(*moduleOp);
-  mlir::qco::NativeCostTracker costs(target, 2023);
   mlir::qco::NativeCostAnalysis analysis(2023);
   const auto standalone =
       analysis.swapCost(target, std::array<Target::SiteId, 2>{0, 1});
   ASSERT_EQ(standalone, 1U);
+  mlir::qco::NativeCostTracker costs(target, 2023, nullptr, standalone);
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,

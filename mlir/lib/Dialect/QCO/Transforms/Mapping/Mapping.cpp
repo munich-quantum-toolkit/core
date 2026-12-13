@@ -659,7 +659,8 @@ private:
     RoutingState(Wires wires, Layout<QubitIndex> layout, const Environment& env)
         : wires(std::move(wires)), layout(std::move(layout)) {
       if (env.nativeCosts) {
-        costs.emplace(env.target, env.seed, env.nativeCosts.get());
+        costs.emplace(env.target, env.seed, env.nativeCosts.get(),
+                      env.nativeSwapCost);
       }
     }
 
@@ -1786,12 +1787,19 @@ private:
       for (const auto& [q0, q1] = window.front(); const auto prog : {q0, q1}) {
         const auto hw0 = curr->programToHardware[prog];
         env.target.forEachNeighbour(hw0, [&](const QubitIndex hw1) {
+          const QubitIndexPair indices(std::minmax(hw0, hw1));
+          // An immediate reversal returns to a known layout. Check its
+          // cost because the first SWAP can have a negative marginal cost.
+          if (curr->parent && indices == curr->swap &&
+              curr->cost + static_cast<int64_t>(standalone) >=
+                  curr->parent->cost) {
+            return;
+          }
           Node* child = arena.allocate();
           if (child == nullptr) {
             return;
           }
 
-          const QubitIndexPair indices(std::minmax(hw0, hw1));
           const auto prefix =
               curr->isRoot() && state.costs && env.nativeSwapCost.has_value()
                   ? state.costs->swapCostAdjustment(indices.first,
