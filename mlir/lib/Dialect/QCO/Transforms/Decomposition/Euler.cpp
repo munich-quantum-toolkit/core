@@ -747,7 +747,10 @@ synthesizeUnitary1QEuler(OpBuilder& builder, Location loc, Value qubit,
                          const CompilerTarget::SynthesisBasis& basis,
                          std::optional<size_t> maxNonZSteps) {
   Unitary1QEulerPlan plan;
-  if (!composed.isApprox(Matrix2x2::identity())) {
+  if (basis.xRotationViaHadamard &&
+      composed.isApprox(HOp::getUnitaryMatrix())) {
+    plan.steps.push_back({.kind = SynthesisStep::Kind::H});
+  } else if (!composed.isApprox(Matrix2x2::identity())) {
     const auto angles = anglesFromUnitary(composed, basis.singleQubit);
     plan = planEulerAngles(builder, loc,
                            {
