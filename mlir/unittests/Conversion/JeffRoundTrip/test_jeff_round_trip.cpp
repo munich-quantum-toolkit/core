@@ -753,6 +753,33 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
   }
 }
 
+TEST_F(JeffRoundTripTest, ChecksBarrierWidthBeforeNarrowing) {
+  for (int64_t width : {255, 256}) {
+    SCOPED_TRACE(width);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& builder) {
+          auto inputs = builder.allocQubitRegister(width);
+          return measureToRegister(builder,
+                                   builder.barrier(inputs.qubits).take_front());
+        });
+    ASSERT_TRUE(program);
+    PassManager pm(context.get());
+    // The converter must reject overflow even without the IR verifier.
+    pm.enableVerifier(false);
+    pm.addPass(createQCOToJeff());
+    if (width == 256) {
+      EXPECT_TRUE(failed(pm.run(*program)));
+      continue;
+    }
+    ASSERT_TRUE(succeeded(pm.run(*program)));
+    ASSERT_TRUE(succeeded(verify(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  }
+}
+
 TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
   for (size_t controls : {255U, 256U}) {
     SCOPED_TRACE(controls);
@@ -1276,6 +1303,33 @@ TEST(JeffRoundTripRegressionTest,
   auto counts = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("110"), 1);
+}
+
+TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %end = arith.constant 5 : index
+      scf.for %i = %zero to %end step %one {
+        %q = qco.alloc : !qco.qubit
+        %out, %bit = qco.measure %q : !qco.qubit
+        qco.sink %out : !qco.qubit
+      }
+      return
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE(llvm::hasSingleElement(
+      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
