@@ -182,8 +182,10 @@ private:
 /// without classical scheduling.
 class NativeCostTracker {
 public:
+  /// The optional SWAP cost must hold on every coupling of the target.
   NativeCostTracker(const CompilerTarget& target, uint64_t seed,
-                    const NativeCostTable* shared = nullptr);
+                    const NativeCostTable* shared = nullptr,
+                    std::optional<size_t> uniformSwapCost = std::nullopt);
 
   /// Start a traversal with empty accounting state, retaining numerical caches.
   void reset(WireDirection direction);
@@ -228,6 +230,7 @@ private:
 
   const CompilerTarget& target_;
   NativeCostAnalysis analysis_;
+  std::optional<size_t> uniformSwapCost_;
   // Keep per-site matrix buffers on the heap to limit each tracker's size.
   SmallVector<Run, 0> runs_;
   SmallVector<size_t> partners_;

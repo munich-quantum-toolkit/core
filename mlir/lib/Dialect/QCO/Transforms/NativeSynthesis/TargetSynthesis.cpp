@@ -34,6 +34,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -64,6 +65,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/xxhash.h"
 
@@ -138,6 +140,25 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
   return unitary.getUnitaryMatrix<Matrix2x2>();
 }
 
+/// Share one matrix per fixed controlled gate across routing trials.
+static std::optional<Matrix4x4> gateMatrix4x4(UnitaryOpInterface unitary) {
+  auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
+  if (!ctrl || ctrl.getNumControls() != 1 ||
+      !llvm::hasSingleElement(ctrl.getBody()->without_terminator())) {
+    return unitary.getUnitaryMatrix<Matrix4x4>();
+  }
+  // Each specialization stores only the numeric result of composing the
+  // control body. Parameterized gates still depend on the individual IR.
+  return TypeSwitch<Operation*, std::optional<Matrix4x4>>(
+             &ctrl.getBody()->front())
+      .Case<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
+          [&](auto) {
+            static const auto MATRIX = unitary.getUnitaryMatrix<Matrix4x4>();
+            return MATRIX;
+          })
+      .Default([&](auto) { return unitary.getUnitaryMatrix<Matrix4x4>(); });
+}
+
 /// Return the constant matrix when `unitary` is a two-qubit run member.
 static std::optional<Matrix4x4>
 twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
@@ -145,7 +166,7 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
   }
-  return unitary.getUnitaryMatrix<Matrix4x4>();
+  return gateMatrix4x4(unitary);
 }
 
 // --- Wire navigation ------------------------------------------------------ //
@@ -881,11 +902,8 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
       return choice->count;
     }
   }
-  Matrix4x4 matrix;
-  if (!operation.getUnitaryMatrix4x4(matrix)) {
-    return std::nullopt;
-  }
-  return matrixCost(matrix, target, sites);
+  const auto matrix = gateMatrix4x4(operation);
+  return matrix ? matrixCost(*matrix, target, sites) : std::nullopt;
 }
 
 std::optional<size_t>
@@ -913,8 +931,10 @@ NativeCostAnalysis::swapCost(const CompilerTarget& target,
 
 NativeCostTracker::NativeCostTracker(const CompilerTarget& target,
                                      uint64_t seed,
-                                     const NativeCostTable* shared)
-    : target_(target), analysis_(seed, shared), runs_(target.numSites()),
+                                     const NativeCostTable* shared,
+                                     std::optional<size_t> uniformSwapCost)
+    : target_(target), analysis_(seed, shared),
+      uniformSwapCost_(uniformSwapCost), runs_(target.numSites()),
       partners_(target.numSites(), target.numSites()),
       depths_(target.numSites()) {}
 
@@ -1109,11 +1129,13 @@ void NativeCostTracker::appendSwap(size_t first, size_t second) {
     return;
   }
 
-  const auto cost =
-      analysis_.swapCost(target_, std::array{
-                                      target_.siteForVertex(first),
-                                      target_.siteForVertex(second),
-                                  });
+  auto cost = uniformSwapCost_;
+  if (!cost) {
+    cost = analysis_.swapCost(target_, std::array{
+                                           target_.siteForVertex(first),
+                                           target_.siteForVertex(second),
+                                       });
+  }
   if (!cost) {
     available_ = false;
     return;
