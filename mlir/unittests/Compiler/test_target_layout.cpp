@@ -307,18 +307,24 @@ TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
       })));
   auto qc = QCProgram::fromOpenQASMString(
       "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit c; "
-      "h q[0]; x q[1]; cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1]; "
-      "reset q[0]; c = measure q[0];");
+      "x q[0]; cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1]; "
+      "reset q[0]; c = measure q[1];");
   MQT_ASSERT_SUCCESS(qc);
   auto program = std::move(*qc).intoQCO();
   ASSERT_TRUE(succeeded(program));
-  ASSERT_TRUE(succeeded(program->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  // Eliding the exchange would move the reset to an unsupported site.
+  auto prepared = program->copy();
+  ASSERT_TRUE(succeeded(prepared.runPassPipeline(
+      "mqt-target-prepare,elide-permutations", {}, &environment, true)));
+  EXPECT_EQ(prepared.numTwoQubitGates(), 3U);
+
+  ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
   const auto counts =
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
   ASSERT_TRUE(succeeded(counts));
   ASSERT_EQ(counts->size(), 1U);
-  EXPECT_EQ(counts->begin()->first, "0");
+  EXPECT_EQ(counts->begin()->first, "1");
 }
 
 TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
