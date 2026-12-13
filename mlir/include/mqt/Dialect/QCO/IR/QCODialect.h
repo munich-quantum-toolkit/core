@@ -79,7 +79,7 @@ public:
   class Impl : public OpTrait::TraitBase<ConcreteType, Impl> {
   public:
     static size_t getNumQubits() { return T; }
-    static size_t getNumTargets() { return T; }
+    static constexpr size_t getNumTargets() { return T; }
     static size_t getNumControls() { return 0; }
 
     Value getInputQubit(size_t i) {
@@ -119,7 +119,7 @@ public:
     }
     static ResultRange getOutputControls() { return {nullptr, 0}; }
 
-    static size_t getNumParams() { return P; }
+    static constexpr size_t getNumParams() { return P; }
 
     Value getParameter(const size_t i) {
       if (i >= P) {
