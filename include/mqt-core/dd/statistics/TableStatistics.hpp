@@ -15,6 +15,7 @@
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -41,7 +42,11 @@ struct TableStatistics {
   std::size_t inserts = 0U;
 
   /// Track a new insert
-  void trackInsert() noexcept;
+  void trackInsert() noexcept {
+    ++inserts;
+    ++numEntries;
+    peakNumEntries = std::max(peakNumEntries, numEntries);
+  }
 
   /// Reset all statistics (except for peak values)
   void reset() noexcept;

@@ -15,6 +15,7 @@
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -66,13 +67,25 @@ struct MemoryManagerStatistics final {
   [[nodiscard]] double getPeakUsedMemoryMiB() const noexcept;
 
   /// Track newly used entries (from chunks)
-  void trackUsedEntries(std::size_t numEntries = 1U) noexcept;
+  void trackUsedEntries(const std::size_t numEntries = 1U) noexcept {
+    numUsed += numEntries;
+    peakNumUsed = std::max(peakNumUsed, numUsed);
+  }
 
   /// Track reused entries (from available list)
-  void trackReusedEntries(std::size_t numEntries = 1U) noexcept;
+  void trackReusedEntries(const std::size_t numEntries = 1U) noexcept {
+    numUsed += numEntries;
+    peakNumUsed = std::max(peakNumUsed, numUsed);
+    numAvailableForReuse -= numEntries;
+  }
 
   /// Track a new available entry for reuse
-  void trackReturnedEntry() noexcept;
+  void trackReturnedEntry() noexcept {
+    ++numAvailableForReuse;
+    peakNumAvailableForReuse =
+        std::max(peakNumAvailableForReuse, numAvailableForReuse);
+    --numUsed;
+  }
 
   /// Reset all statistics (except for the peak values)
   void reset() noexcept;

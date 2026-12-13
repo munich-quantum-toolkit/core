@@ -35,24 +35,6 @@ using llvm::Error;
 using llvm::StringRef;
 
 namespace dd {
-bool ComplexValue::operator==(const ComplexValue& other) const noexcept {
-  // NOLINTNEXTLINE(clang-diagnostic-float-equal)
-  return r == other.r && i == other.i;
-}
-
-bool ComplexValue::operator!=(const ComplexValue& other) const noexcept {
-  return !operator==(other);
-}
-
-bool ComplexValue::approximatelyEquals(const ComplexValue& c) const noexcept {
-  return RealNumber::approximatelyEquals(r, c.r) &&
-         RealNumber::approximatelyEquals(i, c.i);
-}
-
-bool ComplexValue::approximatelyZero() const noexcept {
-  return RealNumber::approximatelyZero(r) && RealNumber::approximatelyZero(i);
-}
-
 void ComplexValue::writeBinary(llvm::raw_ostream& os) const {
   RealNumber::writeBinary(r, os);
   RealNumber::writeBinary(i, os);
@@ -276,30 +258,6 @@ std::string ComplexValue::toString(const fp& real, const fp& imag,
   return result;
 }
 
-ComplexValue& ComplexValue::operator+=(const ComplexValue& rhs) noexcept {
-  r += rhs.r;
-  i += rhs.i;
-  return *this;
-}
-
-ComplexValue& ComplexValue::operator*=(const fp& real) noexcept {
-  r *= real;
-  i *= real;
-  return *this;
-}
-
-ComplexValue operator+(const ComplexValue& c1, const ComplexValue& c2) {
-  return {c1.r + c2.r, c1.i + c2.i};
-}
-
-ComplexValue operator*(const ComplexValue& c1, fp r) {
-  return {c1.r * r, c1.i * r};
-}
-
-ComplexValue operator*(fp r, const ComplexValue& c1) {
-  return {c1.r * r, c1.i * r};
-}
-
 // Computes an approximation of ac+bd
 namespace {
 fp kahan(const fp a, const fp b, const fp c, const fp d) {
@@ -313,17 +271,6 @@ fp kahan(const fp a, const fp b, const fp c, const fp d) {
   return f + e;
 }
 } // namespace
-
-ComplexValue operator*(const ComplexValue& c1, const ComplexValue& c2) {
-  // Trade cancellation accuracy for throughput in this hot path.
-  const auto r = std::fma(-c1.i, c2.i, c1.r * c2.r);
-  const auto i = std::fma(c1.i, c2.r, c1.r * c2.i);
-  return {r, i};
-}
-
-ComplexValue operator/(const ComplexValue& c1, fp r) {
-  return {c1.r / r, c1.i / r};
-}
 
 ComplexValue operator/(const ComplexValue& c1, const ComplexValue& c2) {
   // Avoid squaring a scalar denominator outside the squared floating range.

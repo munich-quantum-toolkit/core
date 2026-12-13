@@ -15,16 +15,9 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <string>
 
 namespace dd {
-
-void TableStatistics::trackInsert() noexcept {
-  ++inserts;
-  ++numEntries;
-  peakNumEntries = std::max(peakNumEntries, numEntries);
-}
 
 void TableStatistics::reset() noexcept { numEntries = 0U; }
 

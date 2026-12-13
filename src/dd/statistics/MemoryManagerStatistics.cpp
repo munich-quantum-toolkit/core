@@ -15,7 +15,6 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -52,25 +51,6 @@ double MemoryManagerStatistics::getPeakUsedMemoryMiB() const noexcept {
   return static_cast<double>(peakNumUsed) * entryMemoryMIB();
 }
 
-void MemoryManagerStatistics::trackUsedEntries(
-    const std::size_t numEntries) noexcept {
-  numUsed += numEntries;
-  peakNumUsed = std::max(peakNumUsed, numUsed);
-}
-
-void MemoryManagerStatistics::trackReusedEntries(
-    const std::size_t numEntries) noexcept {
-  numUsed += numEntries;
-  peakNumUsed = std::max(peakNumUsed, numUsed);
-  numAvailableForReuse -= numEntries;
-}
-
-void MemoryManagerStatistics::trackReturnedEntry() noexcept {
-  ++numAvailableForReuse;
-  peakNumAvailableForReuse =
-      std::max(peakNumAvailableForReuse, numAvailableForReuse);
-  --numUsed;
-}
 void MemoryManagerStatistics::reset() noexcept {
   numAllocations = 0U;
   numAllocated = 0U;
