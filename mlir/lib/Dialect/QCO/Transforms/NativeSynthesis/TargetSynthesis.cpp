@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
@@ -28,6 +29,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/Pauli.h"
 #include "mqt/Support/RandomSeed.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
@@ -45,6 +47,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
@@ -128,6 +131,13 @@ static Operation* singleControlledGate(Operation* operation) {
   }
   return mqt::getSoleBodyUnitary<UnitaryOpInterface>(*controlled.getBody())
       .getOperation();
+}
+
+/// A single controlled Pauli or SWAP cannot cost fewer entanglers under
+/// local changes of basis.
+static bool hasFixedCost(Operation* op) {
+  return isa<SWAPOp>(op) ||
+         isa_and_present<XOp, YOp, ZOp>(singleControlledGate(op));
 }
 
 /// Return the constant matrix when `unitary` is a single-qubit run member.
@@ -971,12 +981,12 @@ void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
 
 size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
   const auto& run = runs_[a];
-  return run.canFuse ? analysis_.runCost(run.matrix, run.separateCost, target_,
-                                         std::array{
-                                             target_.siteForVertex(a),
-                                             target_.siteForVertex(b),
-                                         })
-                     : run.separateCost;
+  if (run.fusion != Fusion::Composed) {
+    return run.separateCost;
+  }
+  return analysis_.runCost(
+      run.matrix, run.separateCost, target_,
+      std::array{target_.siteForVertex(a), target_.siteForVertex(b)});
 }
 
 void NativeCostTracker::flush(size_t vertex) {
@@ -997,12 +1007,14 @@ void NativeCostTracker::flush() {
 }
 
 void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
-                                   size_t a, size_t b) {
+                                   size_t a, size_t b, bool fixedCost) {
   const auto [first, second] = std::minmax(a, b);
   auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
-  bool hasTrailingGates = false;
+  auto fusion = fixedCost ? Fusion::Fixed : Fusion::Single;
   if (direction_ == WireDirection::Backward) {
-    hasTrailingGates = trailingGates_[a] || trailingGates_[b];
+    if (!fixedCost && (trailingGates_[a] || trailingGates_[b])) {
+      fusion = Fusion::Composed;
+    }
     ordered = withTrailingGates(ordered, first, second);
     trailingGates_[a].reset();
     trailingGates_[b].reset();
@@ -1013,7 +1025,7 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
     runs_[first] = {
         .matrix = ordered,
         .separateCost = cost,
-        .canFuse = hasTrailingGates,
+        .fusion = fusion,
     };
     partners_[a] = b;
     partners_[b] = a;
@@ -1023,7 +1035,7 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
   run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
                                                     : run.matrix * ordered;
   run.separateCost += cost;
-  run.canFuse = true;
+  run.fusion = Fusion::Composed;
 }
 
 void NativeCostTracker::append(Operation* operation,
@@ -1105,14 +1117,16 @@ void NativeCostTracker::append(Operation* operation,
       auto& run = runs_[std::min(vertex, partner)];
       run.matrix.premultiplyBy(
           matrix->embedInTwoQubit(vertex < partner ? 0 : 1));
-      run.canFuse = true;
+      if (run.fusion == Fusion::Single) {
+        run.fusion = Fusion::Composed;
+      }
     }
     return;
   }
   const size_t a = vertices[0];
   const size_t b = vertices[1];
   if (twoQubitMatrix) {
-    appendPair(*twoQubitMatrix, *cost, a, b);
+    appendPair(*twoQubitMatrix, *cost, a, b, hasFixedCost(operation));
   } else {
     flush(a);
     flush(b);
@@ -1141,7 +1155,8 @@ void NativeCostTracker::appendSwap(size_t first, size_t second) {
     return;
   }
 
-  appendPair(SWAPOp::getUnitaryMatrix(), *cost, first, second);
+  appendPair(SWAPOp::getUnitaryMatrix(), *cost, first, second,
+             /*fixedCost=*/true);
 }
 
 void NativeCostTracker::merge(NativeCostTracker& child) {
@@ -1436,7 +1451,8 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
                                 const SiteMap* sites,
                                 NativeCostAnalysis& analysis, bool shrinkOnly) {
   auto run = scanFusableTwoQubitRun(head, headMatrix);
-  if (run.ops.size() < 2) {
+  if (run.ops.size() < 2 ||
+      (run.numTwoQ == 1 && hasFixedCost(head.getOperation()))) {
     return false;
   }
   std::optional<size_t> acceptedCost;
@@ -1992,6 +2008,114 @@ protected:
 };
 
 } // namespace
+
+/// Return the axis preserved on every operand of a known Pauli rotation.
+static mqt::PauliAxis commutingAxis(Operation* op) {
+  using enum mqt::PauliAxis;
+  if (isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp, RZZOp>(op)) {
+    return Z;
+  }
+  if (isa<XOp, SXOp, SXdgOp, RXOp, RXXOp>(op)) {
+    return X;
+  }
+  return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
+}
+
+/// Give each stretch of wire preserving the same Pauli a distinct ID.
+/// Two controlled Paulis on the same pair of segments cancel exactly.
+static void cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
+  using enum mqt::PauliAxis;
+  struct Segment {
+    size_t id;
+    mqt::PauliAxis axis;
+  };
+  // Operand addresses stay valid when we replace their incoming SSA values.
+  DenseMap<OpOperand*, Segment> active;
+  DenseMap<std::pair<size_t, size_t>, CtrlOp> pending;
+  size_t next = 0;
+  for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+    // Never erase a modifier containing additional classical computations.
+    auto* body =
+        gate.getNumTargets() == 1 &&
+                llvm::hasSingleElement(gate.getBody()->without_terminator())
+            ? &gate.getBody()->front()
+            : nullptr;
+    const auto targetAxis = body != nullptr ? commutingAxis(body) : I;
+    const bool candidate =
+        gate.getNumControls() == 1 && isa_and_present<XOp, YOp, ZOp>(body);
+    std::pair<size_t, size_t> key;
+    bool continues = true;
+    for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
+      const bool control = i < gate.getNumControls();
+      const auto axis = control ? Z : targetAxis;
+      auto it = active.find(&input);
+      const auto id =
+          it != active.end() && it->second.axis == axis ? it->second.id : 0;
+      if (it != active.end()) {
+        active.erase(it);
+      }
+      if (id == 0 && !candidate) {
+        continue;
+      }
+      const auto segment = id != 0 ? id : ++next;
+      (control ? key.first : key.second) = segment;
+
+      // Each wire has one user. Visit each intervening edge at most once.
+      auto wire = gate.getOutputQubit(i);
+      auto* user = *wire.user_begin();
+      while (user->getBlock() == &block && commutingAxis(user) == axis) {
+        wire = cast<UnitaryOpInterface>(user).getOutputForInput(wire);
+        user = *wire.user_begin();
+      }
+      if (user->getBlock() == &block && isa<CtrlOp>(user)) {
+        active.try_emplace(&*wire.use_begin(),
+                           Segment{.id = segment, .axis = axis});
+      } else {
+        continues = false;
+      }
+    }
+    if (!candidate) {
+      continue;
+    }
+    // A segment has a fixed axis. Only CZ has two Z segments.
+    if (targetAxis == Z && key.second < key.first) {
+      std::swap(key.first, key.second);
+    }
+    if (auto it = pending.find(key); it != pending.end()) {
+      auto first = it->second;
+      pending.erase(it);
+      rewriter.replaceOp(first, first.getInputQubits());
+      rewriter.replaceOp(gate, gate.getInputQubits());
+    } else if (continues) {
+      pending.try_emplace(key, gate);
+    }
+  }
+}
+
+void cancelCommutingPairs(ModuleOp moduleOp) {
+  // Removing a virtual CZ can force extra MOVEs after QCO lowering.
+  auto env =
+      moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+  if (env && env.getRoutingTarget() &&
+      llvm::any_of(env.getCompilationTarget().getOperations(), [](auto op) {
+        auto name =
+            op.getCanonicalName() ? op.getCanonicalName() : op.getName();
+        return name.getValue().trim().equals_insensitive("move");
+      })) {
+    return;
+  }
+  IRRewriter rewriter(moduleOp.getContext());
+  for (auto function : moduleOp.getOps<func::FuncOp>()) {
+    function.walk<WalkOrder::PreOrder>([&](Block* block) {
+      if (isa<CtrlOp, InvOp, PowOp>(block->getParentOp()) ||
+          mayBeGraphRegion(*block->getParent())) {
+        return WalkResult::skip();
+      }
+      cancelCommutingPairs(*block, rewriter);
+      return WalkResult::advance();
+    });
+  }
+}
 
 std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
   return std::make_unique<FuseTwoQubitGatesPass>(target);

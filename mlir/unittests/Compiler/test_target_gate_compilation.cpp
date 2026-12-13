@@ -526,6 +526,45 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  // Both wires change SSA values. Only CZ can reverse their roles.
+  for (const auto& [gates, expected] : {
+           std::pair{"cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2U},
+           {"cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2U},
+           {"cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2U},
+           {"cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4U},
+           {"cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4U},
+           {"cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4U},
+           // RZ(pi) squares to -I, a relative phase under control.
+           {"crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4U},
+       }) {
+    SCOPED_TRACE(gates);
+    auto qc = QCProgram::fromOpenQASMString(std::string(R"(
+      OPENQASM 3.0;
+      include "stdgates.inc";
+      qubit a; qubit b; qubit c; qubit d;
+      ry(0.71) a; ry(0.53) b; ry(0.37) c; ry(0.39) d;
+      gphase(0.137);
+    )") + gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto input = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(input));
+    for (const bool synthesisOnly : {false, true}) {
+      SCOPED_TRACE(synthesisOnly);
+      auto program = input->copy();
+      ASSERT_TRUE(succeeded(synthesisOnly
+                                ? program.synthesizeForTarget(environment)
+                                : program.compileForTarget(environment)));
+      expectFullUnitaryEqual(input->module(), program.module(), 4);
+      EXPECT_EQ(program.numTwoQubitGates(), expected);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
   using Capability = CompilerTarget::OperationCapability;
   for (const auto& native : {

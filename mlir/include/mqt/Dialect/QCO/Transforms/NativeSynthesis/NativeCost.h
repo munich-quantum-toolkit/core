@@ -213,10 +213,12 @@ public:
                              size_t standaloneCost);
 
 private:
+  // Only another two-qubit gate can change a fixed entangler cost.
+  enum class Fusion : uint8_t { Fixed, Single, Composed };
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
-    bool canFuse = false;
+    Fusion fusion = Fusion::Single;
   };
 
   /// Include the single-qubit suffix encountered first in backward traversal.
@@ -225,7 +227,8 @@ private:
   Matrix4x4 withTrailingGates(Matrix4x4 matrix, size_t a, size_t b) const;
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
-  void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b);
+  void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
+                  bool fixedCost);
   void charge(size_t cost, size_t a, size_t b);
 
   const CompilerTarget& target_;
