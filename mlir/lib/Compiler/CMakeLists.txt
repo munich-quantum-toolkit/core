@@ -9,50 +9,69 @@
 # Build the immutable compiler target model
 add_mlir_library(
   MQTCompilerTarget
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Target.cpp
+  TargetEnvironment.cpp
   ADDITIONAL_HEADER_DIRS
-  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler
+  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
   LINK_LIBS
+  PRIVATE
+  MLIRQCTranslationSupport
+  MLIRJeffTranslation
   PUBLIC
   MLIRIR
   MLIRMQTDialect
+  MLIRPass
   MLIRQCODialect)
 
 mqt_mlir_target_use_project_options(MQTCompilerTarget)
 
-target_sources(MQTCompilerTarget PUBLIC FILE_SET HEADERS BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-                                        FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler/Target.h)
+target_sources(
+  MQTCompilerTarget
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/NativeGates.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/Target.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/TargetEnvironment.h)
 
 # Build the optional QDMI-to-compiler-target adapter
-set(LLVM_REQUIRES_EH ON)
-set(LLVM_REQUIRES_RTTI ON)
 add_mlir_library(
   MQTCompilerQDMIAdapter
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   QDMIAdapter.cpp
   ADDITIONAL_HEADER_DIRS
-  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler
+  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
+  LINK_COMPONENTS
+  BinaryFormat
+  IRReader
   LINK_LIBS
   PUBLIC
   MQTCompilerTarget
+  MQTCompilerPipeline
   MQT::CoreQDMI)
 
 mqt_mlir_target_use_project_options(MQTCompilerQDMIAdapter)
-unset(LLVM_REQUIRES_EH)
-unset(LLVM_REQUIRES_RTTI)
 
 target_sources(
-  MQTCompilerQDMIAdapter PUBLIC FILE_SET HEADERS BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} FILES
-                                ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler/QDMIAdapter.h)
+  MQTCompilerQDMIAdapter
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/QDMIAdapter.h)
 
 # Build the compiler program model and OpenQASM-to-QCO path
 add_mlir_library(
   MQTCompilerPrograms
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Programs.cpp
+  ProgramInspection.cpp
+  ParameterBinding.cpp
   ADDITIONAL_HEADER_DIRS
-  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler
+  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
   LINK_LIBS
   PUBLIC
   LLVMSupport
@@ -61,55 +80,71 @@ add_mlir_library(
   MLIRCBitDialect
   MLIRControlFlowDialect
   MLIRFuncDialect
+  MLIRFuncInlinerExtension
   MLIRIR
   MLIRJeff
+  MLIRJeffTranslation
   MLIRLLVMDialect
+  MLIRLLVMIRTransforms
   MLIRLLVMToLLVMIRTranslation
   MLIRMathDialect
+  MLIRBufferizationDialect
   MLIRMemRefDialect
   MLIRMQTDialect
   MLIRParser
   MLIRPass
   MLIRQCDialect
+  MLIRQCProgramBuilder
+  MLIRQCTranslationSupport
   MLIRQCOpenQASMTranslation
+  MLIRQCQuakeTranslation
   MLIRQCToQCO
+  MQT::MLIRSupport
   MLIRQCODialect
+  MLIRQCOUtils
   MLIRQTensorDialect
   MLIRSCFDialect
   MLIRSupport
-  MLIRTensorDialect)
+  MLIRTensorDialect
+  MLIRTransforms)
 
 mqt_mlir_target_use_project_options(MQTCompilerPrograms)
 
 target_sources(
-  MQTCompilerPrograms PUBLIC FILE_SET HEADERS BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} FILES
-                             ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler/Programs.h)
+  MQTCompilerPrograms
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/Programs.h)
 
 # Build the compiler pipeline library
 add_mlir_library(
   MQTCompilerPipeline
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
+  ResonatorRouting.cpp
+  ResonatorScheduler.cpp
+  TerminalReadout.cpp
   TargetCompilation.cpp
   ADDITIONAL_HEADER_DIRS
-  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler
+  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
   LINK_LIBS
   PUBLIC
-  LLVMBitWriter
   MLIRPass
+  MQTResultReadout
   MLIRTransforms
+  MLIRIQMTarget
   MLIRTransformUtils
   MLIRMQTTransforms
   MLIRQCOToQC
   MLIRQCOToJeff
-  MLIRQCToQIRBase
-  MLIRQCToQIRAdaptive
-  MLIRQIRUtils
+  MLIRQCToQIR
+  MLIRQIRTranslation
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation
   MLIRJeffTranslation
   MLIRJeffToQCO
-  MLIRTargetLLVMIRExport
   MQTCompilerPrograms
   MQTCompilerTarget
   MQT::MLIRSupport)
@@ -117,5 +152,8 @@ add_mlir_library(
 mqt_mlir_target_use_project_options(MQTCompilerPipeline)
 
 target_sources(
-  MQTCompilerPipeline PUBLIC FILE_SET HEADERS BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} FILES
-                             ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Compiler/TargetCompilation.h)
+  MQTCompilerPipeline
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/TargetCompilation.h)

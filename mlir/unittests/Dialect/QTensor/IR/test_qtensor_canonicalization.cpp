@@ -8,28 +8,33 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOInterfaces.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QTensor/IR/QTensorDialect.h"
-#include "mlir/Dialect/QTensor/IR/QTensorOps.h"
-#include "mlir/Support/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/Passes.h"
 
-#include <gtest/gtest.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/StringRef.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/IR/BuiltinAttributes.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/BuiltinTypes.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/Operation.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/Verifier.h>
-#include <mlir/Parser/Parser.h>
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Transforms/Passes.h>
+#include "gtest/gtest.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Transforms/Passes.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <array>
 #include <cstddef>
@@ -48,6 +53,163 @@ protected:
   }
 };
 
+TEST_F(QTensorCanonicalizationTest, ScalarizesWhileOnlyWithConstantIndices) {
+  for (const bool dynamicIndex : {false, true}) {
+    SCOPED_TRACE(dynamicIndex);
+    auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+      func.func @main(%index: index) -> i32 {
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %c2 = arith.constant 2 : index
+        %zero = arith.constant 0 : i32
+        %one = arith.constant 1 : i32
+        %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
+        %other = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %count, %result, %second = scf.while (%t = %tensor, %i = %zero, %s = %other)
+            : (tensor<2x!qco.qubit>, i32, tensor<1x!qco.qubit>) -> (i32, tensor<2x!qco.qubit>, tensor<1x!qco.qubit>) {
+          %rest, %q = qtensor.extract %t[%c0] : tensor<2x!qco.qubit>
+          %h = qco.h %q : !qco.qubit
+          %out, %condition = qco.measure %h : !qco.qubit
+          %updated = qtensor.insert %out into %rest[%c0] : tensor<2x!qco.qubit>
+          %srest, %sq = qtensor.extract %s[%c0] : tensor<1x!qco.qubit>
+          %sx = qco.x %sq : !qco.qubit
+          %supdated = qtensor.insert %sx into %srest[%c0] : tensor<1x!qco.qubit>
+          scf.condition(%condition) %i, %updated, %supdated : i32, tensor<2x!qco.qubit>, tensor<1x!qco.qubit>
+        } do {
+        ^bb0(%i: i32, %t: tensor<2x!qco.qubit>, %s: tensor<1x!qco.qubit>):
+          %rest, %q = qtensor.extract %t[%c1] : tensor<2x!qco.qubit>
+          %out = qco.x %q : !qco.qubit
+          %updated = qtensor.insert %out into %rest[%c1] : tensor<2x!qco.qubit>
+          %next = arith.addi %i, %one : i32
+          %srest, %sq = qtensor.extract %s[%c0] : tensor<1x!qco.qubit>
+          %sy = qco.y %sq : !qco.qubit
+          %supdated = qtensor.insert %sy into %srest[%c0] : tensor<1x!qco.qubit>
+          scf.yield %updated, %next, %supdated : tensor<2x!qco.qubit>, i32, tensor<1x!qco.qubit>
+        }
+        qtensor.dealloc %second : tensor<1x!qco.qubit>
+        qtensor.dealloc %result : tensor<2x!qco.qubit>
+        return %count : i32
+      }
+    })mlir",
+                                                &context_);
+    ASSERT_TRUE(moduleOp);
+    auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
+    if (dynamicIndex) {
+      moduleOp->walk([&](qtensor::ExtractOp extract) {
+        extract.getIndexMutable().assign(function.getArgument(0));
+      });
+      moduleOp->walk([&](qtensor::InsertOp insert) {
+        insert.getIndexMutable().assign(function.getArgument(0));
+      });
+    }
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    PassManager pm(&context_);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    scf::WhileOp loop;
+    moduleOp->walk([&](scf::WhileOp candidate) { loop = candidate; });
+    ASSERT_TRUE(loop);
+    EXPECT_EQ(loop.getNumOperands(), dynamicIndex ? 3U : 4U);
+    EXPECT_TRUE(loop.getResult(0).getType().isInteger(32));
+    size_t nestedExtracts = 0;
+    loop.walk([&](qtensor::ExtractOp) { ++nestedExtracts; });
+    EXPECT_EQ(nestedExtracts, dynamicIndex ? 4U : 0U);
+  }
+}
+
+TEST_F(QTensorCanonicalizationTest, CleansUpNestedSingletonLoops) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main(%limit: index) {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
+      %result = scf.for %i = %c0 to %limit step %c1
+          iter_args(%t = %tensor) -> tensor<2x!qco.qubit> {
+        %inner = scf.for %j = %c0 to %c1 step %c1
+            iter_args(%u = %t) -> tensor<2x!qco.qubit> {
+          %rest, %q = qtensor.extract %u[%j] : tensor<2x!qco.qubit>
+          %out = qco.x %q : !qco.qubit
+          %updated = qtensor.insert %out into %rest[%j] : tensor<2x!qco.qubit>
+          scf.yield %updated : tensor<2x!qco.qubit>
+        }
+        scf.yield %inner : tensor<2x!qco.qubit>
+      }
+      qtensor.dealloc %result : tensor<2x!qco.qubit>
+      return
+    }
+  })mlir",
+                                              &context_);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+  PassManager pm(&context_);
+  pm.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+}
+
+TEST_F(QTensorCanonicalizationTest, ScalarizesForWithoutExpandingItsBody) {
+  for (const bool dynamicIndex : {false, true}) {
+    SCOPED_TRACE(dynamicIndex);
+    auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+      func.func @main(%limit: index, %index: index) -> i32 {
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %c4 = arith.constant 4 : index
+        %zero = arith.constant 0 : i32
+        %one = arith.constant 1 : i32
+        %tensor = qtensor.alloc(%c4) : tensor<4x!qco.qubit>
+        %count, %result = scf.for %iv = %c0 to %limit step %c1
+            iter_args(%n = %zero, %t = %tensor) -> (i32, tensor<4x!qco.qubit>) {
+          %rest, %q = qtensor.extract %t[%c1] : tensor<4x!qco.qubit>
+          %out = qco.x %q : !qco.qubit
+          %updated = qtensor.insert %out into %rest[%c1] : tensor<4x!qco.qubit>
+          %next = arith.addi %n, %one : i32
+          scf.yield %next, %updated : i32, tensor<4x!qco.qubit>
+        } {test.loop = "preserved"}
+        qtensor.dealloc %result : tensor<4x!qco.qubit>
+        return %count : i32
+      }
+    })mlir",
+                                                &context_);
+    ASSERT_TRUE(moduleOp);
+    auto function = moduleOp->lookupSymbol<func::FuncOp>("main");
+    if (dynamicIndex) {
+      moduleOp->walk([&](qtensor::ExtractOp op) {
+        op.getIndexMutable().assign(function.getArgument(1));
+      });
+      moduleOp->walk([&](qtensor::InsertOp op) {
+        op.getIndexMutable().assign(function.getArgument(1));
+      });
+    }
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    PassManager pm(&context_);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    auto loops = llvm::to_vector(function.getOps<scf::ForOp>());
+    ASSERT_EQ(loops.size(), 1);
+    auto loop = loops.front();
+    EXPECT_EQ(loop.getUpperBound(), function.getArgument(0));
+    EXPECT_TRUE(loop->hasAttr("test.loop"));
+    EXPECT_TRUE(loop.getResult(0).getType().isInteger(32));
+    EXPECT_EQ(isa<QubitType>(loop.getResult(1).getType()), !dynamicIndex);
+    size_t nestedExtracts = 0;
+    size_t gates = 0;
+    loop.walk([&](qtensor::ExtractOp) { ++nestedExtracts; });
+    loop.walk([&](XOp) { ++gates; });
+    EXPECT_EQ(nestedExtracts, dynamicIndex ? 1 : 0);
+    EXPECT_EQ(gates, 1);
+  }
+}
+
 TEST_F(QTensorCanonicalizationTest,
        CanonicalizesConstantIndexQTensorIfToScalarQubits) {
   constexpr StringLiteral mlirCode = R"mlir(
@@ -65,7 +227,7 @@ TEST_F(QTensorCanonicalizationTest,
           %tensor3, %q1 = qtensor.extract %tensor2[%c1]
               : tensor<3x!qco.qubit>
           %q2, %q3 = qco.swap %q0, %q1
-              : !qco.qubit, !qco.qubit -> !qco.qubit, !qco.qubit
+              : !qco.qubit, !qco.qubit
           %tensor4 = qtensor.insert %q3 into %tensor3[%c1]
               : tensor<3x!qco.qubit>
           %tensor5 = qtensor.insert %q2 into %tensor4[%c0]
@@ -75,7 +237,7 @@ TEST_F(QTensorCanonicalizationTest,
         } else args(%arg0 = %tensor0) {
           %tensor2, %q0 = qtensor.extract %arg0[%c2]
               : tensor<3x!qco.qubit>
-          %q1 = qco.z %q0 : !qco.qubit -> !qco.qubit
+          %q1 = qco.z %q0 : !qco.qubit
           %tensor3 = qtensor.insert %q1 into %tensor2[%c2]
               : tensor<3x!qco.qubit>
           %false = arith.constant false
@@ -90,10 +252,12 @@ TEST_F(QTensorCanonicalizationTest,
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   PassManager pm(&context_);
   pm.addPass(createCanonicalizerPass());
   ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
@@ -145,7 +309,7 @@ TEST_F(QTensorCanonicalizationTest, ScalarizesOnlyAccessedQTensorElements) {
             args(%arg0 = %tensor0) -> (tensor<3x!qco.qubit>) {
           %tensor2, %q0 = qtensor.extract %arg0[%c1]
               : tensor<3x!qco.qubit>
-          %q1 = qco.x %q0 : !qco.qubit -> !qco.qubit
+          %q1 = qco.x %q0 : !qco.qubit
           %tensor3 = qtensor.insert %q1 into %tensor2[%c1]
               : tensor<3x!qco.qubit>
           qco.yield %tensor3 : tensor<3x!qco.qubit>
@@ -161,8 +325,10 @@ TEST_F(QTensorCanonicalizationTest, ScalarizesOnlyAccessedQTensorElements) {
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
@@ -198,7 +364,7 @@ TEST_F(QTensorCanonicalizationTest, ForwardsUnaccessedQTensorAroundIf) {
         %tensor1, %q1 = qco.if %condition
             args(%tensor = %tensor0, %q = %q0)
             -> (tensor<2x!qco.qubit>, !qco.qubit) {
-          %q2 = qco.h %q : !qco.qubit -> !qco.qubit
+          %q2 = qco.h %q : !qco.qubit
           qco.yield %tensor, %q2 : tensor<2x!qco.qubit>, !qco.qubit
         } else args(%tensor = %tensor0, %q = %q0) {
           qco.yield %tensor, %q : tensor<2x!qco.qubit>, !qco.qubit
@@ -213,8 +379,10 @@ TEST_F(QTensorCanonicalizationTest, ForwardsUnaccessedQTensorAroundIf) {
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
@@ -253,14 +421,14 @@ TEST_F(QTensorCanonicalizationTest,
           %tensorA2, %tensorAQubit = qtensor.extract %tensorA[%c0]
               : tensor<1x!qco.qubit>
           %tensorAQubitOut = qco.x %tensorAQubit
-              : !qco.qubit -> !qco.qubit
+              : !qco.qubit
           %tensorA3 = qtensor.insert %tensorAQubitOut into %tensorA2[%c0]
               : tensor<1x!qco.qubit>
-          %middleOut = qco.y %middle : !qco.qubit -> !qco.qubit
+          %middleOut = qco.y %middle : !qco.qubit
           %tensorB2, %tensorBQubit = qtensor.extract %tensorB[%c0]
               : tensor<1x!qco.qubit>
           %tensorBQubitOut = qco.z %tensorBQubit
-              : !qco.qubit -> !qco.qubit
+              : !qco.qubit
           %tensorB3 = qtensor.insert %tensorBQubitOut into %tensorB2[%c0]
               : tensor<1x!qco.qubit>
           qco.yield %tensorA3, %middleOut, %tensorB3
@@ -270,7 +438,7 @@ TEST_F(QTensorCanonicalizationTest,
           qco.yield %tensorA, %middle, %tensorB
               : tensor<1x!qco.qubit>, !qco.qubit, tensor<1x!qco.qubit>
         }
-        %middle2 = qco.t %middle1 : !qco.qubit -> !qco.qubit
+        %middle2 = qco.t %middle1 : !qco.qubit
         qtensor.dealloc %tensorA1 : tensor<1x!qco.qubit>
         qco.sink %middle2 : !qco.qubit
         qtensor.dealloc %tensorB1 : tensor<1x!qco.qubit>
@@ -282,8 +450,10 @@ TEST_F(QTensorCanonicalizationTest,
   auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   IfOp ifOp;
   TOp postMiddle;
@@ -308,16 +478,16 @@ TEST_F(QTensorCanonicalizationTest,
   EXPECT_EQ(cast<UnitaryOpInterface>(postMiddle.getOperation())
                 .getInputQubits()
                 .front(),
-            ifOp.getLinearResults()[0]);
+            ifOp.getLinearResults()[1]);
 
   ASSERT_EQ(insertedScalars.size(), 2);
-  EXPECT_TRUE(llvm::is_contained(insertedScalars, ifOp.getLinearResults()[1]));
+  EXPECT_TRUE(llvm::is_contained(insertedScalars, ifOp.getLinearResults()[0]));
   EXPECT_TRUE(llvm::is_contained(insertedScalars, ifOp.getLinearResults()[2]));
 
   auto thenValues = ifOp.thenYield().getTargets();
   ASSERT_EQ(thenValues.size(), 3);
-  EXPECT_TRUE(isa<YOp>(thenValues[0].getDefiningOp()));
-  EXPECT_TRUE(isa<XOp>(thenValues[1].getDefiningOp()));
+  EXPECT_TRUE(isa<YOp>(thenValues[1].getDefiningOp()));
+  EXPECT_TRUE(isa<XOp>(thenValues[0].getDefiningOp()));
   EXPECT_TRUE(isa<ZOp>(thenValues[2].getDefiningOp()));
 }
 
@@ -332,7 +502,7 @@ TEST_F(QTensorCanonicalizationTest, LeavesUnsupportedQTensorIfUnchanged) {
                 args(%arg0 = %tensor0) -> (tensor<2x!qco.qubit>) {
               %tensor2, %q0 = qtensor.extract %arg0[%index]
                   : tensor<2x!qco.qubit>
-              %q1 = qco.x %q0 : !qco.qubit -> !qco.qubit
+              %q1 = qco.x %q0 : !qco.qubit
               %tensor3 = qtensor.insert %q1 into %tensor2[%index]
                   : tensor<2x!qco.qubit>
               qco.yield %tensor3 : tensor<2x!qco.qubit>
@@ -353,7 +523,7 @@ TEST_F(QTensorCanonicalizationTest, LeavesUnsupportedQTensorIfUnchanged) {
                 args(%arg0 = %tensor0) -> (tensor<?x!qco.qubit>) {
               %tensor2, %q0 = qtensor.extract %arg0[%c0]
                   : tensor<?x!qco.qubit>
-              %q1 = qco.x %q0 : !qco.qubit -> !qco.qubit
+              %q1 = qco.x %q0 : !qco.qubit
               %tensor3 = qtensor.insert %q1 into %tensor2[%c0]
                   : tensor<?x!qco.qubit>
               qco.yield %tensor3 : tensor<?x!qco.qubit>
@@ -371,8 +541,10 @@ TEST_F(QTensorCanonicalizationTest, LeavesUnsupportedQTensorIfUnchanged) {
     auto moduleOp = parseSourceString<ModuleOp>(mlirCode, &context_);
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     ASSERT_TRUE(succeeded(runQCOCleanupPipeline(moduleOp.get())));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
     IfOp ifOp;
     moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });

@@ -15,6 +15,7 @@ from typing import Annotated
 
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import override
 
 class Control:
     """Control a raw matrix DD operation with one qubit.
@@ -41,8 +42,11 @@ class Control:
     def type_(self) -> Control.Type:
         """Control polarity."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
+    @override
     def __hash__(self) -> int: ...
 
 class VectorDD:
@@ -72,7 +76,9 @@ class VectorDD:
             The amplitude of the basis state.
         """
 
-    def get_vector(self, threshold: float = 0.0) -> Annotated[NDArray[np.complex128], {"shape": (None,)}]:
+    def get_vector(
+        self, threshold: float = 0.0
+    ) -> Annotated[NDArray[np.complex128], {"shape": (None,), "order": "C", "device": "cpu"}]:
         """Get the state vector represented by the DD.
 
         Args:
@@ -148,7 +154,8 @@ class VectorDD:
     ) -> None:
         """Convert the DD to an SVG file that can be viewed in a browser.
 
-        Requires the `dot` command from Graphviz to be installed and available in the PATH.
+        Uses PyGraphviz 2 or later when installed. Otherwise, requires the `dot` command
+        from Graphviz to be available in the PATH.
 
         Args:
             filename: The filename of the SVG file. Any file extension will be replaced by `.dot` and then `.svg`.
@@ -188,7 +195,7 @@ class MatrixDD:
         """Get the entry of the matrix by decisions.
 
         Args:
-            num_qubits: The number of qubits.
+            num_qubits: The number of qubits; must cover the matrix DD.
             decisions: The decisions as a string of `0`, `1`, `2`, or `3`, where `decisions[i]` corresponds to the successor to follow at level `i` of the DD.
                 Must be at least `num_qubits` long.
 
@@ -198,11 +205,11 @@ class MatrixDD:
 
     def get_matrix(
         self, num_qubits: int, threshold: float = 0.0
-    ) -> Annotated[NDArray[np.complex128], {"shape": (None, None)}]:
+    ) -> Annotated[NDArray[np.complex128], {"shape": (None, None), "order": "C", "device": "cpu"}]:
         """Get the matrix represented by the DD.
 
         Args:
-            num_qubits: The number of qubits.
+            num_qubits: The number of qubits; must cover the matrix DD and be at most 20.
             threshold: The threshold for not including entries in the matrix. Defaults to 0.0.
 
         Returns:
@@ -275,7 +282,8 @@ class MatrixDD:
     ) -> None:
         """Convert the DD to an SVG file that can be viewed in a browser.
 
-        Requires the `dot` command from Graphviz to be installed and available in the PATH.
+        Uses PyGraphviz 2 or later when installed. Otherwise, requires the `dot` command
+        from Graphviz to be available in the PATH.
 
         Args:
             filename: The filename of the SVG file. Any file extension will be replaced by `.dot` and then `.svg`.
@@ -287,17 +295,10 @@ class MatrixDD:
         """
 
 class DDPackage:
-    """The central manager for performing computations on decision diagrams.
+    """Create and manipulate decision diagrams.
 
-    It drives all computation on decision diagrams and maintains the necessary data structures for this purpose.
-    Specifically, it
-
-    - manages the memory for the decision diagram nodes (Memory Manager),
-    - ensures the canonical representation of decision diagrams (Unique Table),
-    - ensures the efficiency of decision diagram operations (Compute Table),
-    - provides methods for creating quantum states and operations from various sources,
-    - provides methods for various operations on quantum states and operations, and
-    - provides means for reference counting and garbage collection.
+    The package owns DD storage, unique tables, and cached computation results.
+    It provides reference counting and garbage collection.
 
     Notes:
         It is undefined behavior to pass VectorDD or MatrixDD objects that were created with a different DDPackage to the methods of the DDPackage.
@@ -305,20 +306,18 @@ class DDPackage:
 
     Args:
         num_qubits: The maximum number of qubits that the DDPackage can handle.
-            Mainly influences the size of the unique tables.
-            Can be adjusted dynamically using the `resize` method.
-            Since resizing the DDPackage can be expensive, it is recommended to choose a value that is large enough for the quantum computations that are to be performed, but not unnecessarily large.
-            Default is 32.
+            Defaults to 32; use `resize` to grow the capacity.
     """
 
     def __init__(self, num_qubits: int = 32) -> None: ...
     def resize(self, num_qubits: int) -> None:
-        """Resize the DDPackage to accommodate a different number of qubits.
+        """Grow the DDPackage to accommodate more qubits.
 
         Args:
-            num_qubits: The new number of qubits.
-                Must be greater than zero.
-                It is undefined behavior to resize the DDPackage to a smaller number of qubits and then perform operations on decision diagrams that are associated with qubits that are no longer present.
+            num_qubits: The requested capacity, at least the current capacity.
+
+        Raises:
+            ValueError: If num_qubits is less than the current capacity or exceeds the supported limit.
         """
 
     @property
@@ -392,11 +391,11 @@ class DDPackage:
             The resulting state is guaranteed to have its reference count increased.
         """
 
-    def from_vector(self, state: Annotated[NDArray[np.complex128], {"shape": (None,)}]) -> VectorDD:
+    def from_vector(self, state: Annotated[NDArray[np.complex128], {"shape": (None,), "writable": False}]) -> VectorDD:
         """Create a DD from a state vector.
 
         Args:
-            state: The state vector.
+            state: The state vector. Read-only and strided arrays are supported.
                 Must have a length that is a power of 2.
                 Must not require more qubits than the DDPackage is configured with.
 
@@ -405,7 +404,7 @@ class DDPackage:
             The resulting state is guaranteed to have its reference count increased.
         """
 
-    def measure_collapsing(self, vec: VectorDD, qubit: int) -> str:
+    def measure_collapsing(self, vec: VectorDD, qubit: int, *, seed: int | None = None) -> str:
         """Measure a qubit and collapse the DD.
 
         Notes:
@@ -415,12 +414,13 @@ class DDPackage:
         Args:
             vec: The input DD.
             qubit: The qubit to measure.
+            seed: Optional seed for this measurement.
 
         Returns:
             The measurement outcome.
         """
 
-    def measure_all(self, vec: VectorDD, collapse: bool = False) -> str:
+    def measure_all(self, vec: VectorDD, collapse: bool = False, *, seed: int | None = None) -> str:
         """Measure all qubits.
 
         Notes:
@@ -430,6 +430,7 @@ class DDPackage:
         Args:
             vec: The input DD.
             collapse: Whether to collapse the DD.
+            seed: Optional seed for this measurement.
 
         Returns:
             The measurement outcome.
@@ -540,11 +541,14 @@ class DDPackage:
             The DD for the multi-controlled two-qubit gate.
         """
 
-    def from_matrix(self, matrix: Annotated[NDArray[np.complex128], {"shape": (None, None)}]) -> MatrixDD:
+    def from_matrix(
+        self, matrix: Annotated[NDArray[np.complex128], {"shape": (None, None), "writable": False}]
+    ) -> MatrixDD:
         """Create a DD from a matrix.
 
         Args:
             matrix: The matrix. Must be square and have a size that is a power of 2.
+                Read-only and strided arrays are supported.
 
         Returns:
             The DD for the matrix.
@@ -695,8 +699,6 @@ class DDPackage:
 
         Notes:
             The state must have at least as many qubits as the observable non-trivially acts on.
-
-            The method computes :math:`\\langle \\psi | O | \\psi \\rangle` as :math:`\\langle \\psi | (O | \\psi \\rangle)`.
 
         Args:
             observable: The observable.

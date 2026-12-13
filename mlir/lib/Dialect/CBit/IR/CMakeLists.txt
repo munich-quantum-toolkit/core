@@ -8,9 +8,10 @@
 
 add_mlir_dialect_library(
   MLIRCBitDialect
+  EXCLUDE_FROM_LIBMLIR
   CBitOps.cpp
   ADDITIONAL_HEADER_DIRS
-  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Dialect/CBit
+  ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/CBit
   DEPENDS
   MLIRCBitOpsIncGen
   LINK_LIBS
@@ -18,24 +19,17 @@ add_mlir_dialect_library(
   MLIRArithDialect
   MLIRDialectUtils
   MLIRIR
-  MLIRSideEffectInterfaces)
+  MLIRSideEffectInterfaces
+  MLIRMemorySlotInterfaces
+  MLIRTransformUtils)
 
 mqt_mlir_target_use_project_options(MLIRCBitDialect)
 
-file(GLOB_RECURSE IR_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Dialect/CBit/IR/*.h")
-file(GLOB_RECURSE IR_HEADERS_BUILD "${MQT_MLIR_BUILD_INCLUDE_DIR}/mlir/Dialect/CBit/IR/*.inc")
+file(GLOB_RECURSE IR_HEADERS_SOURCE "${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/CBit/IR/*.h")
 
 target_sources(
   MLIRCBitDialect
-  PUBLIC FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-         FILES
-         ${IR_HEADERS_SOURCE}
-         FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_BUILD_INCLUDE_DIR}
-         FILES
-         ${IR_HEADERS_BUILD})
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${IR_HEADERS_SOURCE})

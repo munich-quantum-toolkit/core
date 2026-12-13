@@ -10,13 +10,20 @@ file(GLOB CONVERSION_SOURCES *.cpp)
 
 add_mlir_conversion_library(
   MLIRJeffToQCO
+  EXCLUDE_FROM_LIBMLIR
   ${CONVERSION_SOURCES}
   DEPENDS
   JeffToQCOIncGen
   LINK_LIBS
   MLIRJeff
+  MLIRJeffTranslation
   MLIRJeffToNative
+  MLIRFuncTransforms
+  MLIRMemRefDialect
+  MLIRBufferizationDialect
   MLIRCBitDialect
   MLIRMQTDialect
   MLIRQCODialect
   MLIRTransforms)
+
+mqt_mlir_target_use_project_options(MLIRJeffToQCO)

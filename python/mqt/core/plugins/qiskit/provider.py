@@ -14,18 +14,27 @@ devices through Qiskit's BackendV2 interface.
 
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "mqt.core.plugins.qiskit.backend",
+    "mqt.core.plugins.qiskit.exceptions",
+    "mqt.core.qdmi.builtin_driver",
+    "warnings",
+}
+
 import warnings
 from typing import TYPE_CHECKING
 
-from ...qdmi.driver import registered_device_ids
-from .backend import QDMIBackend
-from .exceptions import UnsupportedDeviceError, UnsupportedFormatError
+from typing_extensions import override
+
+from mqt.core.plugins.qiskit.backend import QDMIBackend
+from mqt.core.plugins.qiskit.exceptions import UnsupportedDeviceError
+from mqt.core.qdmi.builtin_driver import open_device, registered_device_ids
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from typing import Unpack
 
-    from ...typing import QDMISessionParameters
+    from mqt.core.typing import QDMISessionParameters
 
 __all__ = ["QDMIProvider"]
 
@@ -35,9 +44,9 @@ def __dir__() -> list[str]:
 
 
 class QDMIProvider:
-    """Provider for registered QDMI devices.
+    """Provider for client-visible QDMI devices.
 
-    This provider discovers registered QDMI devices lazily and adapts
+    This provider discovers QDMI devices lazily and adapts
     Qiskit-compatible devices as backends.
 
     Examples:
@@ -58,7 +67,7 @@ class QDMIProvider:
 
     @staticmethod
     def device_ids() -> list[str]:
-        """Return the current registered QDMI device IDs without opening them."""
+        """Return configured stable IDs without loading devices or contacting providers."""
         return registered_device_ids()
 
     def backends(self, name: str | None = None) -> list[QDMIBackend]:
@@ -84,28 +93,30 @@ class QDMIProvider:
         return list(self._iter_backends(name))
 
     def _iter_backends(self, name: str | None = None) -> Iterator[QDMIBackend]:
-        """Open available registered backends one at a time.
+        """Open available backends one at a time.
 
         Args:
             name: If provided, yield only backends whose name contains this substring.
 
         Yields:
-            Each backend whose registered device can be opened.
+            Each backend whose device can be opened.
         """
         for device_id in self.device_ids():
             try:
-                backend = self.get_backend_by_device_id(device_id)
-            except (UnsupportedDeviceError, UnsupportedFormatError):
+                device = open_device(device_id)
+                if name is not None and name not in device.name():
+                    continue
+                backend = QDMIBackend(device, provider=self, device_id=device_id)
+            except UnsupportedDeviceError:
                 continue
             except (IndexError, RuntimeError, ValueError):
                 warnings.warn(
-                    f"Could not open registered QDMI device '{device_id}'.",
+                    f"Could not open QDMI device '{device_id}'.",
                     RuntimeWarning,
                     stacklevel=3,
                 )
                 continue
-            if name is None or (backend.name is not None and name in backend.name):
-                yield backend
+            yield backend
 
     def get_backend_by_device_id(
         self,
@@ -144,6 +155,7 @@ class QDMIProvider:
         msg = f"No backend found with name '{name}'"
         raise ValueError(msg)
 
+    @override
     def __repr__(self) -> str:
         """Return string representation of the provider."""
         return f"<QDMIProvider(devices={len(self.device_ids())})>"

@@ -8,34 +8,36 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/MQT/Utils/Modifiers.h"
-#include "mlir/Dialect/QCO/IR/QCOInterfaces.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Support/Pauli.h"
+#include "mqt/Support/RandomSeed.h"
 
-#include <llvm/Support/ErrorHandling.h>
-#include <mlir/Dialect/Arith/IR/Arith.h> // IWYU pragma: keep (Passes.h.inc)
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/Location.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/Visitors.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/WalkResult.h>
+#include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/WalkResult.h"
+
+#include "llvm/Support/ErrorHandling.h"
 
 #include <array>
-#include <cstdint>
 #include <numbers>
 #include <random>
 
 namespace mlir::qco {
 
 #define GEN_PASS_DEF_PAULITWIRL2QGATES
-#include "mlir/Dialect/QCO/Transforms/Passes.h.inc"
+#include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
 namespace {
 
-enum class Pauli : uint8_t { I, X, Y, Z };
+using Pauli = mqt::PauliAxis;
 
 struct Twirl {
   Pauli beforeFirst;
@@ -236,7 +238,7 @@ protected:
     });
 
     IRRewriter rewriter(&getContext());
-    std::mt19937_64 rng(seed);
+    std::mt19937_64 rng(compilationSeed(getOperation(), seed));
     for (auto& [gate, table] : gates) {
       twirlGate(rewriter, gate, (*table)[rng() & 0xFU]);
     }

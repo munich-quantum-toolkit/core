@@ -13,6 +13,8 @@
 #include "bench/Evaluation.hpp"
 #include "bench/mqt_core_bench_export.h"
 
+#include "llvm/Support/Error.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -20,18 +22,23 @@
 
 namespace mqt::bench {
 
-/// An exact phase in turns, reduced modulo one turn.
+/// An exact phase φ in turns, reduced modulo one turn.
 class MQT_CORE_BENCH_EXPORT Phase final {
 public:
-  /// Construct `numerator / denominator` turns.
-  Phase(uint64_t numerator, uint64_t denominator);
+  /// Construct \f$\phi=\mathrm{numerator}/\mathrm{denominator}\f$ turns.
+  [[nodiscard]] static llvm::Expected<Phase> create(uint64_t numerator,
+                                                    uint64_t denominator);
 
+  /// Return the reduced numerator of φ.
   [[nodiscard]] uint64_t numerator() const noexcept;
+  /// Return the reduced denominator of φ.
   [[nodiscard]] uint64_t denominator() const noexcept;
 
   friend bool operator==(const Phase&, const Phase&) = default;
 
 private:
+  Phase(uint64_t numerator, uint64_t denominator);
+
   uint64_t numerator_;
   uint64_t denominator_;
 };
@@ -40,7 +47,7 @@ private:
 enum class QPEMethod : uint8_t {
   /// Estimate all phase bits with one query qubit per bit.
   Standard,
-  /// Measure and reset one reused query qubit, with feed-forward corrections.
+  /// Reuse one query qubit with feedback for the semiclassical inverse QFT.
   Iterative,
 };
 
@@ -48,7 +55,9 @@ enum class QPEMethod : uint8_t {
 struct QPEOptions {
   static constexpr size_t MAX_PRECISION = 1'000'000;
 
-  /// Number of measured phase bits. Must be in `[1, MAX_PRECISION]`.
+  /// Number of measured phase bits.
+  ///
+  /// Must be in `[1, MAX_PRECISION]`.
   size_t precision;
   /// Eigenphase in turns.
   Phase phase;
@@ -56,19 +65,23 @@ struct QPEOptions {
   QPEMethod method = QPEMethod::Standard;
 };
 
-/// A validated QPE benchmark instance and its analytic reference.
+/// A validated QPE benchmark.
 class MQT_CORE_BENCH_EXPORT QPE final {
 public:
-  explicit QPE(QPEOptions options);
+  [[nodiscard]] static llvm::Expected<QPE> create(QPEOptions options);
 
   [[nodiscard]] const QPEOptions& options() const noexcept;
   [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
+  ///
+  /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
   /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] Evaluation evaluate(const Counts& counts) const;
+  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
+  explicit QPE(QPEOptions options);
+
   QPEOptions options_;
   Output output_;
   std::string lowerOutcome_;

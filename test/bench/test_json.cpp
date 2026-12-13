@@ -8,393 +8,274 @@
  * Licensed under the MIT License
  */
 
-#include "bench/BV.hpp"
-#include "bench/Evaluation.hpp"
 #include "bench/GHZ.hpp"
-#include "bench/Grover.hpp"
 #include "bench/JSON.hpp"
-#include "bench/Multiplexer.hpp"
-#include "bench/QFT.hpp"
-#include "bench/QPE.hpp"
 
-#include <gtest/gtest.h>
+#include "JSONTestUtils.hpp"
+
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+
+#include "llvm/Support/Error.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
 
 #include <cmath>
-#include <functional>
+#include <cstdint>
 #include <limits>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
-namespace {
+namespace mqt::bench {
 
-using mqt::bench::benchmarkIdFromInstanceSpecificationJSON;
-using mqt::bench::benchmarkIdFromManifestJSON;
-using mqt::bench::BV;
-using mqt::bench::bvFromInstanceSpecificationJSON;
-using mqt::bench::bvFromManifestJSON;
-using mqt::bench::BVMethod;
-using mqt::bench::caseId;
-using mqt::bench::countsFromJSON;
-using mqt::bench::describeBenchmarkJSON;
-using mqt::bench::evaluateJSON;
-using mqt::bench::Evaluation;
-using mqt::bench::evaluationToJSON;
-using mqt::bench::GHZ;
-using mqt::bench::GHZBasis;
-using mqt::bench::ghzFromInstanceSpecificationJSON;
-using mqt::bench::ghzFromManifestJSON;
-using mqt::bench::GHZTopology;
-using mqt::bench::Grover;
-using mqt::bench::groverFromInstanceSpecificationJSON;
-using mqt::bench::groverFromManifestJSON;
-using mqt::bench::listBenchmarksJSON;
-using mqt::bench::Multiplexer;
-using mqt::bench::multiplexerFromInstanceSpecificationJSON;
-using mqt::bench::multiplexerFromManifestJSON;
-using mqt::bench::Phase;
-using mqt::bench::QFT;
-using mqt::bench::qftFromInstanceSpecificationJSON;
-using mqt::bench::qftFromManifestJSON;
-using mqt::bench::QFTMethod;
-using mqt::bench::QPE;
-using mqt::bench::qpeFromInstanceSpecificationJSON;
-using mqt::bench::qpeFromManifestJSON;
-using mqt::bench::QPEMethod;
-using mqt::bench::toInstanceSpecificationJSON;
-using mqt::bench::toManifestJSON;
+using test::expectInvalidJSON;
 
-void expectInvalid(const std::function<void()>& operation,
-                   const std::string_view diagnostic) {
-  try {
-    operation();
-    FAIL() << "Expected invalid JSON input";
-  } catch (const std::invalid_argument& error) {
-    EXPECT_NE(std::string(error.what()).find(diagnostic), std::string::npos)
-        << error.what();
+// GHZ is a representative fixture for the shared JSON contracts below.
+
+TEST(BenchmarkJSON, ReportsParameterErrorsAtTheirSource) {
+  for (
+      const auto& [json, pointer] : {
+          std::pair{
+              R"({"schema_version":1,"benchmark":"multiplexer","parameters":{}})",
+              "$/parameters/qubits"},
+          std::pair{
+              R"({"schema_version":1,"benchmark":"w-state","parameters":{}})",
+              "$/parameters/qubits"},
+          std::pair{
+              R"({"schema_version":1,"benchmark":"modular-multiplier","parameters":{}})",
+              "$/parameters/multiplier"},
+      }) {
+    SCOPED_TRACE(json);
+    auto result = parseInstanceSpecificationJSON(json, "case.json");
+    ASSERT_FALSE(static_cast<bool>(result));
+    const auto message = llvm::toString(result.takeError());
+    EXPECT_THAT(message, testing::HasSubstr("case.json"));
+    EXPECT_THAT(message, testing::HasSubstr(std::string_view(pointer).substr(
+                             std::string_view("$/parameters/").size())));
   }
 }
 
-TEST(BenchmarkJSON,
-     ParsesInstanceSpecificationsAndSerializesResolvedParameters) {
-  const auto bv = bvFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"bv","parameters":{"hidden_bitstring":"101"}})");
-  EXPECT_EQ(bv.options().method, BVMethod::Static);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(bv),
-      R"({"benchmark":"bv","parameters":{"hidden_bitstring":"101","method":"static"},"schema_version":1})");
-
-  const auto ghz = ghzFromInstanceSpecificationJSON(
-      R"({"parameters":{"qubits":3},"benchmark":"ghz","schema_version":1})");
-  EXPECT_EQ(ghz.options().topology, GHZTopology::Linear);
-  EXPECT_EQ(ghz.options().basis, GHZBasis::Z);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(ghz),
-      R"({"benchmark":"ghz","parameters":{"basis":"z","qubits":3,"topology":"linear"},"schema_version":1})");
-
-  const auto grover = groverFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"grover","parameters":{"marked_bitstring":"10"}})");
-  ASSERT_TRUE(grover.options().iterations);
-  EXPECT_EQ(*grover.options().iterations, 1);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(grover),
-      R"({"benchmark":"grover","parameters":{"iterations":1,"marked_bitstring":"10"},"schema_version":1})");
-
-  const auto multiplexer = multiplexerFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})");
-  EXPECT_EQ(multiplexer.options().qubits, 7);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(multiplexer),
-      R"({"benchmark":"multiplexer","parameters":{"qubits":7},"schema_version":1})");
-
-  const auto qft = qftFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":4,"period_exponent":2}})");
-  EXPECT_EQ(qft.options().method, QFTMethod::Standard);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(qft),
-      R"({"benchmark":"qft","parameters":{"method":"standard","period_exponent":2,"qubits":4},"schema_version":1})");
-
-  const auto qpe = qpeFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":4,"phase":{"numerator":10,"denominator":8},"method":"iterative"}})");
-  EXPECT_EQ(qpe.options().phase, Phase(1, 4));
-  EXPECT_EQ(qpe.options().method, QPEMethod::Iterative);
-  EXPECT_EQ(
-      toInstanceSpecificationJSON(qpe),
-      R"({"benchmark":"qpe","parameters":{"method":"iterative","phase":{"denominator":4,"numerator":1},"precision":4},"schema_version":1})");
-}
-
-TEST(BenchmarkJSON, RoundTripsSelfCheckingManifests) {
-  const BV bv{{.hiddenBitstring = "101", .method = BVMethod::Dynamic}};
-  const GHZ ghz{
-      {.qubits = 4, .topology = GHZTopology::Star, .basis = GHZBasis::X}};
-  const Grover grover{{.markedBitstring = "001", .iterations = 2}};
-  const Multiplexer multiplexer{{.qubits = 7}};
-  const QFT qft{
-      {.qubits = 4, .periodExponent = 2, .method = QFTMethod::Semiclassical}};
-  const QPE qpe{
-      {.precision = 5, .phase = Phase(1, 3), .method = QPEMethod::Iterative}};
-
-  const auto bvManifest = toManifestJSON(bv);
-  const auto ghzManifest = toManifestJSON(ghz);
-  const auto groverManifest = toManifestJSON(grover);
-  const auto multiplexerManifest = toManifestJSON(multiplexer);
-  const auto qftManifest = toManifestJSON(qft);
-  const auto qpeManifest = toManifestJSON(qpe);
-  EXPECT_EQ(toManifestJSON(bvFromManifestJSON(bvManifest)), bvManifest);
-  EXPECT_EQ(toManifestJSON(ghzFromManifestJSON(ghzManifest)), ghzManifest);
-  EXPECT_EQ(toManifestJSON(groverFromManifestJSON(groverManifest)),
-            groverManifest);
-  EXPECT_EQ(toManifestJSON(multiplexerFromManifestJSON(multiplexerManifest)),
-            multiplexerManifest);
-  EXPECT_EQ(toManifestJSON(qftFromManifestJSON(qftManifest)), qftManifest);
-  EXPECT_EQ(toManifestJSON(qpeFromManifestJSON(qpeManifest)), qpeManifest);
-  EXPECT_EQ(benchmarkIdFromManifestJSON(bvManifest), "bv");
-  EXPECT_EQ(benchmarkIdFromManifestJSON(ghzManifest), "ghz");
-  EXPECT_EQ(benchmarkIdFromManifestJSON(groverManifest), "grover");
-  EXPECT_EQ(benchmarkIdFromManifestJSON(multiplexerManifest), "multiplexer");
-  EXPECT_EQ(benchmarkIdFromManifestJSON(qftManifest), "qft");
-  EXPECT_EQ(benchmarkIdFromManifestJSON(qpeManifest), "qpe");
-  EXPECT_NE(ghzManifest.find("\"case_id\":\"" + caseId(ghz) + "\""),
-            std::string::npos);
-  EXPECT_NE(groverManifest.find("\"success_outcome\":\"001\""),
-            std::string::npos);
-  EXPECT_NE(multiplexerManifest.find("\"model\":\"multiplexer\""),
-            std::string::npos);
-  EXPECT_EQ(qpeManifest.find("0.333"), std::string::npos);
-}
-
-TEST(BenchmarkJSON, UsesStableSemanticCaseIds) {
-  const GHZ linear{{.qubits = 3}};
-  const GHZ same{{.qubits = 3}};
-  const GHZ star{{.qubits = 3, .topology = GHZTopology::Star}};
-  EXPECT_EQ(caseId(linear), caseId(same));
-  EXPECT_NE(caseId(linear), caseId(star));
-  EXPECT_NE(caseId(BV{{.hiddenBitstring = "1"}}),
-            caseId(BV{{.hiddenBitstring = "1", .method = BVMethod::Dynamic}}));
-  EXPECT_NE(caseId(QFT{{.qubits = 3, .periodExponent = 1}}),
-            caseId(QFT{{.qubits = 3,
-                        .periodExponent = 1,
-                        .method = QFTMethod::Semiclassical}}));
-  EXPECT_EQ(caseId(Multiplexer{{.qubits = 7}}),
-            caseId(Multiplexer{{.qubits = 7}}));
-  EXPECT_NE(caseId(Multiplexer{{.qubits = 7}}),
-            caseId(Multiplexer{{.qubits = 6}}));
-  EXPECT_EQ(caseId(linear), "sha256-a222c0c57bcecb4f5e7ea72bab439683"
-                            "92861a52c5cb7c9c13aeaffffa059a65");
-}
-
-TEST(BenchmarkJSON,
-     RejectsDuplicateUnknownAndMistypedInstanceSpecificationValues) {
-  expectInvalid(
+TEST(BenchmarkJSON, RejectsInvalidInstanceEnvelopes) {
+  expectInvalidJSON(
       [] {
-        static_cast<void>(benchmarkIdFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","benchmark":"qpe","parameters":{"qubits":2}})",
-            "duplicate.json"));
+        return benchmarkIdFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2},"extra":true})");
       },
-      "duplicate key 'benchmark'");
-  expectInvalid(
+      "extra");
+  expectInvalidJSON(
       [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2,"qubits":3}})"));
-      },
-      "duplicate key 'qubits'");
-  expectInvalid(
-      [] {
-        static_cast<void>(qpeFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":4,"numerator":2}}})"));
-      },
-      "duplicate key 'numerator'");
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2},"extra":true})"));
-      },
-      "unknown key 'extra'");
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2,"extra":true}})"));
-      },
-      "unknown key 'extra'");
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"qubits":2.5}})"));
-      },
-      "encoded as an integer");
-  expectInvalid(
-      [] {
-        static_cast<void>(qpeFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":9007199254740993.0,"denominator":9007199254740994}}})"));
-      },
-      "encoded as an integer");
-  expectInvalid(
-      [] {
-        static_cast<void>(qpeFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":18446744073709551615,"phase":{"numerator":1,"denominator":4}}})"));
-      },
-      "between 1 and 1000000");
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"ghz","parameters":{"basis":"x","qubits":1076}})"));
-      },
-      "between 1 and 1075");
-  expectInvalid(
-      [] {
-        static_cast<void>(multiplexerFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":1}})"));
-      },
-      "between 2 and 1024");
-  expectInvalid(
-      [] {
-        static_cast<void>(multiplexerFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7,"angles":[]}})"));
-      },
-      "unknown key 'angles'");
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"new","parameters":{}})"));
+        return benchmarkIdFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"new","parameters":{}})");
       },
       "unsupported benchmark 'new'");
-  expectInvalid(
+  expectInvalidJSON(
       [] {
-        static_cast<void>(qpeFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":0}}})"));
-      },
-      "denominator must not be zero");
-}
-
-TEST(BenchmarkJSON, RejectsAnInstanceSpecificationForAnotherConcreteType) {
-  expectInvalid(
-      [] {
-        static_cast<void>(ghzFromInstanceSpecificationJSON(
-            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":4}}})"));
+        return ghzFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"qpe","parameters":{"precision":2,"phase":{"numerator":1,"denominator":4}}})");
       },
       "must be 'ghz'");
 }
 
-TEST(BenchmarkJSON, RejectsAlteredOrUnresolvedManifestData) {
-  const GHZ ghz{{.qubits = 3}};
-  auto changedOutput = toManifestJSON(ghz);
+TEST(BenchmarkJSON, RejectsInvalidSizeParameters) {
+  for (const auto* value : {"null", "-1", "1.5", "18446744073709551616"}) {
+    SCOPED_TRACE(value);
+    expectInvalidJSON(
+        [&] {
+          return groverFromInstanceSpecificationJSON(
+              std::string(
+                  R"({"schema_version":1,"benchmark":"grover","parameters":{"marked_bitstring":"01","iterations":)") +
+              value + "}}");
+        },
+        "iterations");
+  }
+}
+
+TEST(BenchmarkJSON, RejectsAlteredOrUnresolvedManifests) {
+  const auto ghz = llvm::cantFail(GHZ::create({.qubits = 3}));
+  const auto manifest = toManifestJSON(ghz);
+  EXPECT_NE(manifest.find("\"case_id\":\"" + caseId(ghz) + "\""),
+            std::string::npos);
+  const auto reject = [](const std::string& invalid,
+                         const std::string_view diagnostic) {
+    expectInvalidJSON(
+        [&] { return ghzFromManifestJSON(invalid, "manifest.json"); },
+        diagnostic);
+    expectInvalidJSON(
+        [&] {
+          return evaluateJSON(invalid,
+                              R"({"schema_version":1,"counts":{"000":1}})",
+                              "manifest.json", "counts.json");
+        },
+        diagnostic);
+  };
+
+  auto changedDefinition = manifest;
+  const auto version = changedDefinition.find(R"("definition_version":1)");
+  ASSERT_NE(version, std::string::npos);
+  changedDefinition.replace(version,
+                            std::string(R"("definition_version":1)").size(),
+                            R"("definition_version":0)");
+  reject(changedDefinition, "$/definition_version must be 1");
+
+  auto changedOutput = manifest;
   const auto width = changedOutput.find("\"width\":3");
   ASSERT_NE(width, std::string::npos);
   changedOutput.replace(width, std::string("\"width\":3").size(),
                         "\"width\":2");
-  expectInvalid([&] { static_cast<void>(ghzFromManifestJSON(changedOutput)); },
-                "does not match");
+  reject(changedOutput, "does not match");
 
-  auto changedNumericKind = toManifestJSON(ghz);
-  const auto integerWidth = changedNumericKind.find(R"("width":3)");
-  ASSERT_NE(integerWidth, std::string::npos);
-  changedNumericKind.replace(integerWidth, std::string(R"("width":3)").size(),
-                             R"("width":3.0)");
-  expectInvalid(
-      [&] { static_cast<void>(ghzFromManifestJSON(changedNumericKind)); },
-      "does not match");
-
-  auto changedId = toManifestJSON(ghz);
+  auto changedId = manifest;
   const auto digest = changedId.find("sha256-");
   ASSERT_NE(digest, std::string::npos);
   changedId[digest + 7U] = changedId[digest + 7U] == '0' ? '1' : '0';
-  expectInvalid([&] { static_cast<void>(ghzFromManifestJSON(changedId)); },
-                "case ID");
+  reject(changedId, "case ID");
 
-  auto unresolved = toManifestJSON(ghz);
+  auto unresolved = manifest;
   const auto basis = unresolved.find(R"("basis":"z",)");
   ASSERT_NE(basis, std::string::npos);
   unresolved.erase(basis, std::string(R"("basis":"z",)").size());
-  expectInvalid([&] { static_cast<void>(ghzFromManifestJSON(unresolved)); },
-                "resolved benchmark instance");
+  reject(unresolved, "resolved benchmark instance");
+
+  auto invalidParameters = manifest;
+  const auto qubits = invalidParameters.find(R"("qubits":3)");
+  ASSERT_NE(qubits, std::string::npos);
+  invalidParameters.replace(qubits, std::string(R"("qubits":3)").size(),
+                            R"("qubits":0)");
+  reject(invalidParameters, "manifest.json:$/parameters GHZ qubits");
+  expectInvalidJSON(
+      [&] {
+        return evaluateJSON(invalidParameters, "{}", "manifest.json",
+                            "counts.json");
+      },
+      "counts.json.schema_version");
 }
 
-TEST(BenchmarkJSON, ListsBenchmarksAndDescribesStandardSchemas) {
+TEST(BenchmarkJSON, ComparesReferenceVersionByValue) {
+  const auto ghz = llvm::cantFail(GHZ::create({.qubits = 3}));
+  auto manifest = llvm::cantFail(llvm::json::parse(toManifestJSON(ghz)));
+  auto& version = (*manifest.getAsObject()->getObject("reference"))["version"];
+  auto equivalent = toManifestJSON(ghz);
+  const auto position = equivalent.find(R"("version":1)");
+  ASSERT_NE(position, std::string::npos);
+  equivalent.replace(position, std::string(R"("version":1)").size(),
+                     R"("version":1.0)");
+  auto parsed = ghzFromManifestJSON(equivalent);
+  ASSERT_TRUE(static_cast<bool>(parsed)) << llvm::toString(parsed.takeError());
+  EXPECT_EQ(parsed->output(), ghz.output());
+  constexpr std::string_view counts =
+      R"({"schema_version":1,"counts":{"000":1}})";
+  EXPECT_EQ(llvm::cantFail(evaluateJSON(equivalent, counts)),
+            llvm::cantFail(evaluateJSON(toManifestJSON(ghz), counts)));
+
+  for (const auto invalid : {1.5, 0x1p63}) {
+    version = invalid;
+    const auto changed = llvm::formatv("{0}", manifest).str();
+    expectInvalidJSON([&] { return ghzFromManifestJSON(changed); },
+                      "does not match");
+    expectInvalidJSON([&] { return evaluateJSON(changed, counts); },
+                      "does not match");
+  }
+}
+
+TEST(BenchmarkJSON, AcceptsEquivalentOutputWidths) {
+  const auto benchmark = llvm::cantFail(GHZ::create({.qubits = 3}));
+  constexpr std::string_view field = R"("width":3)";
+  for (const auto* spelling : {"3", "3.0", "3e0"}) {
+    SCOPED_TRACE(spelling);
+    auto manifest = toManifestJSON(benchmark);
+    const auto position = manifest.find(field);
+    ASSERT_NE(position, std::string::npos);
+    manifest.replace(position, field.size(),
+                     std::string(R"("width":)") + spelling);
+    auto parsed = ghzFromManifestJSON(manifest);
+    ASSERT_TRUE(static_cast<bool>(parsed))
+        << llvm::toString(parsed.takeError());
+    EXPECT_EQ(toManifestJSON(*parsed), toManifestJSON(benchmark));
+    constexpr std::string_view counts =
+        R"({"schema_version":1,"counts":{"000":1}})";
+    EXPECT_EQ(llvm::cantFail(evaluateJSON(manifest, counts)),
+              llvm::cantFail(evaluateJSON(toManifestJSON(benchmark), counts)));
+  }
+}
+
+TEST(BenchmarkJSON, EvaluatesAResolvedManifest) {
+  const auto ghz = llvm::cantFail(GHZ::create({.qubits = 2}));
+  const auto result = llvm::cantFail(llvm::json::parse(llvm::cantFail(
+      evaluateJSON(toManifestJSON(ghz),
+                   R"({"schema_version":1,"counts":{"00":5,"11":3}})"))));
+  const auto& object = *result.getAsObject();
+  EXPECT_EQ(object.getString("case_id"), caseId(ghz));
+  EXPECT_EQ(object.getInteger("shots"), 8);
+  const auto& metrics = *object.getObject("metrics");
+  EXPECT_DOUBLE_EQ(*metrics.getNumber("total_variation_distance"), 0.125);
+  EXPECT_NEAR(*metrics.getNumber("squared_hellinger_fidelity"),
+              0.5 + (std::sqrt(15.) / 8.), 1e-15);
+  EXPECT_EQ(*metrics.get("success_probability"), llvm::json::Value(nullptr));
+}
+
+TEST(BenchmarkJSON, ListsBenchmarksAndRejectsUnknownSchemas) {
   EXPECT_EQ(
       listBenchmarksJSON(),
-      R"({"benchmarks":[{"definition_version":1,"id":"bv"},{"definition_version":1,"id":"ghz"},{"definition_version":1,"id":"grover"},{"definition_version":1,"id":"multiplexer"},{"definition_version":1,"id":"qft"},{"definition_version":1,"id":"qpe"}],"schema_version":1})");
-  const auto bv = describeBenchmarkJSON("bv");
-  const auto ghz = describeBenchmarkJSON("ghz");
-  const auto grover = describeBenchmarkJSON("grover");
-  const auto multiplexer = describeBenchmarkJSON("multiplexer");
-  const auto qft = describeBenchmarkJSON("qft");
-  const auto qpe = describeBenchmarkJSON("qpe");
-  EXPECT_NE(ghz.find("https://json-schema.org/draft/2020-12/schema"),
-            std::string::npos);
-  EXPECT_NE(ghz.find("\"additionalProperties\":false"), std::string::npos);
-  EXPECT_NE(ghz.find("\"maximum\":1000000"), std::string::npos);
-  EXPECT_NE(ghz.find("\"maximum\":1075"), std::string::npos);
-  EXPECT_NE(bv.find("\"dynamic\""), std::string::npos);
-  EXPECT_NE(grover.find("\"maxLength\":62"), std::string::npos);
-  EXPECT_NE(multiplexer.find("\"maximum\":1024"), std::string::npos);
-  EXPECT_NE(multiplexer.find("\"minimum\":2"), std::string::npos);
-  EXPECT_NE(qft.find("\"period_exponent\""), std::string::npos);
-  EXPECT_NE(qpe.find("\"iterative\""), std::string::npos);
-  EXPECT_THROW(static_cast<void>(describeBenchmarkJSON("unknown")),
-               std::invalid_argument);
+      R"({"benchmarks":[{"definition_version":1,"id":"bv"},{"definition_version":1,"id":"fan-out"},{"definition_version":1,"id":"ghz"},{"definition_version":1,"id":"grover"},{"definition_version":1,"id":"grover-weak-measurement"},{"definition_version":1,"id":"magic-state-distillation"},{"definition_version":1,"id":"modular-multiplier"},{"definition_version":1,"id":"multiplexer"},{"definition_version":1,"id":"qae"},{"definition_version":1,"id":"qaoa"},{"definition_version":1,"id":"qft"},{"definition_version":1,"id":"qft-adder"},{"definition_version":1,"id":"qpe"},{"definition_version":1,"id":"repeat-until-success"},{"definition_version":1,"id":"shor"},{"definition_version":1,"id":"teleportation"},{"definition_version":1,"id":"w-state"}],"schema_version":1})");
+  test::expectInvalidJSON([&] { return describeBenchmarkJSON("unknown"); }, "");
 }
 
-TEST(BenchmarkJSON, ParsesCountsAndSerializesEvaluations) {
-  const auto counts =
-      countsFromJSON(R"({"counts":{"11":50,"00":50},"schema_version":1})");
+TEST(BenchmarkJSON, DescribesSchemaEnvelope) {
+  const auto schema = llvm::cantFail(describeBenchmarkJSON("ghz"));
+  EXPECT_NE(schema.find("https://json-schema.org/draft/2020-12/schema"),
+            std::string::npos);
+  EXPECT_NE(schema.find("\"additionalProperties\":false"), std::string::npos);
+}
+
+TEST(BenchmarkJSON, ParsesCounts) {
+  const auto counts = llvm::cantFail(
+      countsFromJSON(R"({"counts":{"11":50,"00":50},"schema_version":1})"));
   EXPECT_EQ(counts.at("00"), 50);
   EXPECT_EQ(counts.at("11"), 50);
 
-  const GHZ ghz{{.qubits = 2}};
-  const auto serialized =
-      evaluationToJSON(caseId(ghz), 100, ghz.evaluate(counts));
-  EXPECT_NE(serialized.find("\"squared_hellinger_fidelity\":1.0"),
-            std::string::npos);
-  EXPECT_NE(serialized.find("\"success_probability\":null"), std::string::npos);
-  EXPECT_NE(serialized.find("\"total_variation_distance\":0.0"),
-            std::string::npos);
-
-  const BV bv{{.hiddenBitstring = "11"}};
-  const auto generic = evaluateJSON(
-      toManifestJSON(bv), R"({"schema_version":1,"counts":{"11":8,"00":2}})");
-  EXPECT_NE(generic.find("\"success_probability\":0.8"), std::string::npos);
-
-  const Multiplexer multiplexer{{.qubits = 2}};
-  const auto multiplexerEvaluation =
-      evaluateJSON(toManifestJSON(multiplexer),
-                   R"({"schema_version":1,"counts":{"00":8,"01":2}})");
-  EXPECT_NE(multiplexerEvaluation.find("\"success_probability\":null"),
-            std::string::npos);
-  EXPECT_NE(multiplexerEvaluation.find("\"total_variation_distance\":"),
-            std::string::npos);
-
-  expectInvalid(
+  expectInvalidJSON(
       [] {
-        static_cast<void>(
-            countsFromJSON(R"({"schema_version":1,"counts":{"0":1,"0":2}})"));
-      },
-      "duplicate key '0'");
-  expectInvalid(
-      [] {
-        static_cast<void>(
-            countsFromJSON(R"({"schema_version":1,"counts":{"0x":1}})"));
+        return countsFromJSON(R"({"schema_version":1,"counts":{"0x":1}})");
       },
       "bitstrings");
-  expectInvalid(
+  expectInvalidJSON(
       [] {
-        static_cast<void>(
-            countsFromJSON(R"({"schema_version":1,"counts":{"00":0}})"));
+        return countsFromJSON(R"({"schema_version":1,"counts":{"00":0}})");
       },
-      "must be positive");
-  EXPECT_THROW(static_cast<void>(evaluationToJSON(
-                   "not-a-case", 1,
-                   Evaluation{.totalVariationDistance = 0.,
-                              .squaredHellingerFidelity = 1.,
-                              .successProbability = std::nullopt})),
-               std::invalid_argument);
-  EXPECT_THROW(static_cast<void>(evaluationToJSON(
-                   caseId(ghz), 1,
-                   Evaluation{.totalVariationDistance =
-                                  std::numeric_limits<double>::quiet_NaN(),
-                              .squaredHellingerFidelity = 1.,
-                              .successProbability = std::nullopt})),
-               std::invalid_argument);
+      "must be a positive integer");
 }
 
-} // namespace
+} // namespace mqt::bench
+
+TEST(BenchmarkJSON, PreservesConditionalAndIntegerSchemaConstraints) {
+  auto adder = llvm::cantFail(llvm::json::parse(
+      llvm::cantFail(mqt::bench::describeBenchmarkJSON("qft-adder"))));
+  const auto* constraints = adder.getAsObject()
+                                ->getObject("properties")
+                                ->getObject("parameters")
+                                ->getArray("allOf");
+  ASSERT_NE(constraints, nullptr);
+  ASSERT_EQ(constraints->size(), 2U);
+  const auto* method = (*constraints)[0]
+                           .getAsObject()
+                           ->getObject("if")
+                           ->getObject("properties")
+                           ->getObject("method");
+  ASSERT_NE(method, nullptr);
+  EXPECT_EQ(method->getString("const"), "constant");
+  auto qpe = llvm::cantFail(llvm::json::parse(
+      llvm::cantFail(mqt::bench::describeBenchmarkJSON("qpe"))));
+  const auto* denominator = qpe.getAsObject()
+                                ->getObject("properties")
+                                ->getObject("parameters")
+                                ->getObject("properties")
+                                ->getObject("phase")
+                                ->getObject("properties")
+                                ->getObject("denominator");
+  ASSERT_NE(denominator, nullptr);
+  const auto* maximum = denominator->get("maximum");
+  ASSERT_NE(maximum, nullptr);
+  EXPECT_EQ(maximum->getAsUINT64(), std::numeric_limits<uint64_t>::max());
+}

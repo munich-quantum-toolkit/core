@@ -10,17 +10,38 @@
 
 #pragma once
 
-#include "qdmi/driver/Driver.hpp"
+#include "Driver.hpp"
 
+#include "llvm/Support/Error.h"
+
+#include <cstddef>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace qdmi::detail {
 
+/// Rejects IDs that the QDMI string-property ABI cannot represent.
+llvm::Error validateDeviceId(std::string_view id);
+
+/// Stages one low-precedence device manifest before the driver is frozen.
+int stageDeviceManifest(const std::filesystem::path& path);
+
+/// Freezes and returns the staged device manifests.
+[[nodiscard]] std::vector<std::filesystem::path> freezeDeviceManifests();
+
+/// Reopens device-manifest staging after driver construction fails.
+void rollbackDeviceManifestFreeze();
+
+/// Parses one strict JSON object with the manifest session grammar.
+int parseDeviceSessionJson(const char* data, size_t size,
+                           DeviceSessionConfig& config);
+
 /// Discovers configured QDMI devices without loading their libraries.
 class DeviceRegistry {
 public:
-  DeviceRegistry();
+  [[nodiscard]] static llvm::Expected<DeviceRegistry> discover();
 
   [[nodiscard]] const std::vector<qdmi::DeviceDefinition>& definitions() const {
     return definitions_;
@@ -31,6 +52,7 @@ public:
   }
 
 private:
+  DeviceRegistry() = default;
   std::vector<qdmi::DeviceDefinition> definitions_;
   std::vector<std::string> disabledIds_;
 };

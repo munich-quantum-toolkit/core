@@ -13,6 +13,8 @@
 #include "bench/Evaluation.hpp"
 #include "bench/mqt_core_bench_export.h"
 
+#include "llvm/Support/Error.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -32,27 +34,36 @@ struct QFTOptions {
   static constexpr size_t MAX_QUBITS = 1'000'000;
   static constexpr size_t MAX_PERIOD_EXPONENT = 1'074;
 
-  /// Number of transformed qubits.
+  /// Transform width and number of output bits; may exceed allocated qubits.
   size_t qubits;
-  /// The input period is two raised to this exponent.
+  /// Exponent \f$k\f$ of the input period \f$2^k\f$.
   size_t periodExponent;
   /// Full-register or semiclassical circuit method.
   QFTMethod method = QFTMethod::Standard;
 };
 
-/// A validated QFT benchmark instance and its analytic reference.
+/// A validated QFT benchmark.
+///
+/// The semiclassical method replaces controlled gates before measurement with
+/// classical feedback. For this benchmark's input states, it also prepares each
+/// input bit as needed and reuses one measured and reset qubit. The standard
+/// method uses a full register. Both methods return the same number of bits.
 class MQT_CORE_BENCH_EXPORT QFT final {
 public:
-  explicit QFT(QFTOptions options);
+  [[nodiscard]] static llvm::Expected<QFT> create(QFTOptions options);
 
   [[nodiscard]] const QFTOptions& options() const noexcept;
   [[nodiscard]] const Output& output() const noexcept;
   /// Return the ideal probability of a big-endian logical outcome.
+  ///
+  /// Requires a binary outcome of output().width bits.
   [[nodiscard]] double probability(std::string_view outcome) const;
   /// Compare sampled logical outcomes with the ideal distribution.
-  [[nodiscard]] Evaluation evaluate(const Counts& counts) const;
+  [[nodiscard]] llvm::Expected<Evaluation> evaluate(const Counts& counts) const;
 
 private:
+  explicit QFT(QFTOptions options);
+
   QFTOptions options_;
   Output output_;
 };

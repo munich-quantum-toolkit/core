@@ -1,6 +1,3 @@
-<!--- This file has been generated from an external template. Please do not modify it directly. -->
-<!--- Changes should be contributed to https://github.com/munich-quantum-toolkit/templates. -->
-
 # Contributing
 
 Thank you for your interest in contributing to MQT Core! This document outlines
@@ -71,11 +68,12 @@ Contributions that do not comply with these guidelines or violate our
   [gitmoji](https://gitmoji.dev) for additional context.
 - Focus on a single feature or bug at a time and only touch relevant files.
   Split multiple features into separate contributions.
-- Add tests for new features to ensure they work as intended.
-- Document new features. For user-facing changes, add a changelog entry; for
-  breaking changes, update the upgrade guide. For details, see
+- Cover new features and fixes with behavior tests. Extend existing coverage
+  where possible; follow the
+  [testing priorities](development.md#testing-priorities).
+- Document new features. Describe user-facing changes and required migrations in
+  the PR description. For details, see
   {ref}`maintaining-changelog-upgrade-guide`.
-- Add tests for bug fixes to demonstrate the fix.
 - Document your code thoroughly and ensure it is readable.
 - Keep your code clean by removing debug statements, leftover comments, and
   unrelated code.
@@ -114,7 +112,8 @@ picks up the same file.
   GitHub.
 - Use a clear title, reference related issues by number, and describe the
   changes. Follow the PR template; only omit the issue reference if not
-  applicable.
+  applicable. See the
+  [PR description policy](development.md#pull-request-descriptions).
 - Draft PRs may use a reduced test matrix, while all other CI checks still run.
   Converting a draft to a regular PR triggers the full test matrix.
 - After the full test matrix passes, request a review from a maintainer. If
@@ -190,22 +189,19 @@ perfect. We will guide you through the process.
 Check out our {ref}`installation guide for developers <development-setup>` for
 instructions on how to set up your development environment.
 
+(tested-compilers)=
 ## Working on the C++ Library
 
-Building the project requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.24 or newer. As of August 2025, our CI
-pipeline on GitHub continuously tests the library across the following matrix of
+Building MQT Core requires a C++20 compiler and [CMake](https://cmake.org/) 3.29
+or newer. As of November 2026, our CI tests the library with the following
 systems and compilers:
 
-- {code}`ubuntu-24.04`: {code}`Release` and {code}`Debug` builds using
-  {code}`gcc`
-- {code}`ubuntu-24.04-arm`: {code}`Release` build using {code}`gcc`
+- {code}`ubuntu-26.04`: {code}`Debug` build with coverage using {code}`gcc`
+- {code}`ubuntu-26.04-arm`: {code}`Release` build using {code}`gcc`
 - {code}`macos-26`: {code}`Release` and {code}`Debug` builds using
   {code}`AppleClang`
-- {code}`windows-2025`: {code}`Release` and {code}`Debug` builds using
-  {code}`msvc`
-- {code}`windows-11-arm`: {code}`Release` build using {code}`msvc`
+- {code}`windows-2025` and {code}`windows-11-arm`: {code}`Release` builds using
+  {code}`clang-cl`
 
 To access the latest build logs, visit the
 [GitHub Actions page](https://github.com/munich-quantum-toolkit/core/actions/workflows/ci.yml).
@@ -234,10 +230,11 @@ cmake --preset release
 ```
 
 Under the hood, this effectively calls
-`cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release` and configures a
-{code}`Release` build. A {code}`Debug` build can be requested by using the
-{code}`debug` preset. If you are on Windows, use the `release-windows` and
-`debug-windows` presets.
+`cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release` and configures
+a {code}`Release` build. A {code}`Debug` build can be requested by using the
+{code}`debug` preset. Both presets use Ninja on all platforms, including
+Windows. Make sure {code}`ninja` is installed and available on {code}`PATH`. On
+Windows with MSVC, run these commands from a Visual Studio developer shell.
 
 After configuring CMake, the project can be _built_ by calling:
 
@@ -245,9 +242,8 @@ After configuring CMake, the project can be _built_ by calling:
 cmake --build --preset release
 ```
 
-This command is equivalent to `cmake --build build/release --config Release`.
-The flag {code}`--parallel <NUMBER_OF_THREADS>` may be added to trigger a
-parallel build.
+This command is equivalent to `cmake --build build/release`. The flag
+{code}`--parallel <NUMBER_OF_THREADS>` may be added to trigger a parallel build.
 
 Building the project this way generates
 
@@ -298,6 +294,13 @@ the project as described above:
 
 ```console
 ctest --preset release
+```
+
+CTest runs most GoogleTest cases in groups. To rerun a single case, use the
+executable from the failed group with `--gtest_filter`.
+
+```console
+build/release/test/dd/mqt-core-dd-test --gtest_filter=DDPackageTest.GroverRetainsCompactAccurateState
 ```
 
 :::{tip}
@@ -393,10 +396,9 @@ refactor.
 For some tips on how to write good Doxygen comments, see the
 [Doxygen Manual](https://www.doxygen.nl/manual/docblocks.html).
 
-The C++ API documentation is integrated into the overall documentation that we
-host on ReadTheDocs using the
-[breathe](https://breathe.readthedocs.io/en/latest/) extension for Sphinx. See
-{ref}`working-on-documentation` for more information on how to build the
+The C and C++ API reference uses native Doxygen HTML linked from Sphinx.
+
+See {ref}`working-on-documentation` for more information on how to build the
 documentation.
 
 ## Working on the Python Package
@@ -424,8 +426,6 @@ to a specific Python installation.
 
 The Python package itself lives in the {code}`python/mqt/core` directory.
 
-The package lives in the {code}`src/mqt/core` directory.
-
 We recommend using [{code}`nox`][nox] for development. {code}`nox` is a Python
 automation tool that allows you to define tasks in a {code}`noxfile.py` file and
 then run them with a single command. If you have not installed it yet, see our
@@ -449,7 +449,7 @@ corresponding test files can be found in the {code}`test/python` directory. A
 {code}`nox` session is provided to conveniently run the Python tests.
 
 ```console
-nox -s tests
+uvx nox -s tests
 ```
 
 This command automatically builds the project and runs the tests on all
@@ -462,7 +462,7 @@ If you only want to run the tests on a specific Python version, you can pass the
 desired Python version to the {code}`nox` command.
 
 ```console
-nox -s tests-3.14
+uvx nox -s tests-3.15
 ```
 
 :::{note}
@@ -473,7 +473,7 @@ dependencies installed in your virtual environment (e.g., by running
 {code}`uv sync`).
 
 ```console
-pytest
+uv run pytest
 ```
 
 :::
@@ -485,7 +485,7 @@ still be built and the tests pass with the minimum required versions of the
 dependencies.
 
 ```console
-nox -s minimums
+uvx nox -s minimums
 ```
 
 ## Python Code Formatting and Linting
@@ -510,7 +510,7 @@ repository. The hooks will be executed whenever you commit changes.
 You can also run the {code}`nox` session {code}`lint` to run the hooks manually.
 
 ```console
-nox -s lint
+uvx nox -s lint
 ```
 
 :::{note}
@@ -540,7 +540,7 @@ Do not edit them directly. Instead, you can use the {code}`nox` session
 {code}`stubs` to regenerate them automatically.
 
 ```console
-nox -s stubs
+uvx nox -s stubs
 ```
 
 The Python API documentation is integrated into the overall documentation that
@@ -552,43 +552,37 @@ extension for Sphinx.
 
 ## Working on the Documentation
 
-The documentation is written in
-[MyST](https://myst-parser.readthedocs.io/en/latest/index.html) (a flavor of
-Markdown) and built using [Sphinx](https://www.sphinx-doc.org/en/master/). The
-documentation source files can be found in the {code}`docs/` directory.
+You'll find the documentation source files in the {code}`docs/` directory. We
+write them in [MyST](https://myst-parser.readthedocs.io/en/latest/index.html), a
+flavor of Markdown, and use [Sphinx](https://www.sphinx-doc.org/en/master/) to
+build the documentation.
 
-On top of the API documentation, we provide a set of tutorials and examples that
-demonstrate how to use the library. These are written in Markdown using
-[myst-nb](https://myst-nb.readthedocs.io/en/latest/), which allows executing
-Python code blocks in the documentation. The code blocks are executed during the
-documentation build process, and the output is included in the documentation.
-This allows us to provide up-to-date examples and tutorials that are guaranteed
-to work with the latest version of the library.
+Our tutorials use [MyST-NB](https://myst-nb.readthedocs.io/) Markdown notebooks,
+so code in `{code-cell}` blocks runs during the build, while ordinary code
+fences only display code. When writing an example, include the setup readers
+need, show useful output, and assert the behavior it demonstrates. Use local
+simulation for executable examples, and explain credentials and remote-device
+deployment in configuration instructions.
 
-You can build the documentation using the {code}`nox` session {code}`docs`.
-
-```console
-nox -s docs
-```
-
-This will install all dependencies for building the documentation in an isolated
-environment, build the Python package, and then build the documentation. It will
-then host the documentation on a local web server for you to view.
-
-:::{note}
-
-If you do not want to use {code}`nox`, you can also build the documentation
-directly using {code}`sphinx-build`. This requires that you have the project and
-its documentation dependencies installed in your virtual environment (e.g., by
-running {code}`uv sync`).
+Before building the documentation, install the project's native build
+requirements. C++ API generation needs Doxygen; DD visualizations also need the
+Graphviz `dot` executable. Install LLVM/MLIR as described in
+{ref}`setting-up-mlir`. The documentation session installs the Python
+dependencies, builds the package and API references, and renders the examples:
 
 ```console
-sphinx-build -b html docs/ docs/_build
+uvx nox --non-interactive -s docs
 ```
 
-The docs can then be found in the {code}`docs/_build` directory.
+See {doc}`development` for MQT Core's documentation validation and local-device
+execution contract.
 
-:::
+While editing, you can omit `--non-interactive` to serve the documentation
+locally and preview your changes. You can also check external links with:
+
+```console
+uvx nox --non-interactive -s docs -- -b linkcheck
+```
 
 ## Tips for Development
 
@@ -605,8 +599,8 @@ finding the cause of certain failures:
 
 - If any of the {code}`codecov/\*` checks fail, this means that your changes are
   not appropriately covered by tests or that the overall project coverage
-  decreased too much. Ensure that you include tests for all your changes in the
-  PR.
+  decreased too much. Inspect the affected behavior and extend coverage where
+  needed, following the [testing priorities](development.md#testing-priorities).
 
 - If {code}`cpp-linter` comments on your PR with a list of warnings, these have
   been raised by {code}`clang-tidy` when checking the C++ part of your changes
@@ -620,8 +614,9 @@ finding the cause of certain failures:
   [pre-commit.ci](https://pre-commit.ci) bot. The individual log messages
   frequently provide helpful suggestions on how to fix the warnings.
 
-- If the {code}`docs/readthedocs.org:\*` check fails, the documentation could
-  not be built properly. Inspect the corresponding log file for any errors.
+- If the docs job in **CI** fails, inspect its build log. The **🚦 Check**
+  includes documentation validation. For upload errors, inspect the
+  **Publish documentation** workflow run.
 
 (maintaining-changelog-upgrade-guide)=
 
@@ -632,43 +627,31 @@ releases may include breaking changes. To inform users about changes to the
 project, we maintain a {doc}`changelog <CHANGELOG>` and an
 {doc}`upgrade guide <UPGRADING>`.
 
-If your PR includes noteworthy changes, please update the changelog. The format
-is based on a mixture of [Keep a Changelog] and [Common Changelog]. There are
-the following categories:
+These documents are maintained during
+{ref}`release preparation <releasing-new-version>`. You do not need to update
+them manually in feature or fix PRs. Include user-facing effects, limitations,
+and migration instructions in your PR description so maintainers can collect
+that information during release preparation.
 
-- {code}`Added` for new features.
-- {code}`Changed` for changes in existing functionality.
-- {code}`Deprecated` for soon-to-be removed features.
-- {code}`Removed` for now removed features.
-- {code}`Fixed` for any bug fixes.
-- {code}`Security` in case of vulnerabilities.
+In the PR template's "Proposed changelog entries" section, write a separate list
+item for each noteworthy change. Start each item with `-`, a gitmoji, and an
+imperative verb. Each entry should make sense on its own. To include a change in
+another PR's entry, write `Associate with <PR link>` instead. Remove the section
+when no changelog entry is needed. See the
+[release documentation policy](development.md#release-documentation) for
+details, and apply the relevant labels for Release Drafter.
 
-When updating the changelog, follow these guidelines:
-
-- Add a changelog entry for every user-facing change in your PR.
-- Write entries in the imperative mood (e.g., "Add support for X" or "Fix bug in
-  Y").
-- A single PR may result in multiple changelog entries.
-- Entries in each category are sorted by merge time, with the latest PR
-  appearing first.
-- Each entry links to the PR and all contributing authors. The links are defined
-  at the bottom of the file. If this is your first contribution to this project,
-  do not forget to add a link to your GitHub profile.
-
-If your PR introduces major or breaking changes, or if you think additional
-context would help users, please also add a section to the upgrade guide. The
-upgrade guide is intended to provide a general overview of significant changes
-in a more descriptive and prose-oriented form than the changelog. Use it to
-explain how users may need to adapt their usage of MQT Core, highlight new
-workflows, or clarify the impact of important updates. Feel free to write in a
-style that is helpful and accessible for users seeking to understand the broader
-implications of recent changes.
+(releasing-new-version)=
 
 ## Releasing a New Version
 
 When it is time to release a new version of MQT Core, create a PR that prepares
 the release. This PR should:
 
+- prepare the changelog and upgrade guide from the Git history, merged PR
+  descriptions, the Release Drafter draft, and any existing Unreleased notes.
+  Use the commits included in the release, accounting for backports and changes
+  already published on maintenance branches,
 - add new version titles in both the changelog and the upgrade guide,
 - add the release date to the changelog entry for the new version,
 - update the version links at the bottom of both files,
@@ -681,6 +664,36 @@ the release. This PR should:
   provides helpful context, and
 - if the upgrade guide contains a section relevant to the release, add a
   reference to it in the changelog.
+
+The changelog format is based on a mixture of [Keep a Changelog] and
+[Common Changelog]. There are the following categories:
+
+- {code}`Added` for new features.
+- {code}`Changed` for changes in existing functionality.
+- {code}`Deprecated` for soon-to-be removed features.
+- {code}`Removed` for now removed features.
+- {code}`Fixed` for any bug fixes.
+- {code}`Security` in case of vulnerabilities.
+
+During release preparation, follow these guidelines:
+
+- Cover the user-facing changes included in the release.
+- Start each entry with an appropriate gitmoji and use the imperative mood
+  (e.g., "✨ Add support for X" or "🐛 Fix bug in Y").
+- A single PR may result in multiple changelog entries.
+- Group related changes so users can find the workflows and subsystems they use.
+- Each entry links to the PR and all contributing authors. The links are defined
+  in the PR and contributor link sections at the bottom of the file.
+
+AI tools may help draft release documentation from the release diff and merged
+PRs. A maintainer must verify the draft against those sources, including its
+claims, PR links, and contributor attribution, before accepting it.
+
+Collect migration instructions from PR descriptions in the upgrade guide.
+Explain how users must adapt their usage of MQT Core, including replacements for
+changed or removed APIs and any changes in semantics. Add context for
+significant new workflows where it helps users. Verify migration examples
+against the released and proposed APIs.
 
 Before merging the PR preparing the release, check the GitHub release draft
 generated by the Release Drafter for unlabelled PRs. Unlabelled PRs would appear

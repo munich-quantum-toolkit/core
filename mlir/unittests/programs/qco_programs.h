@@ -10,14 +10,14 @@
 
 #pragma once
 
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 
 namespace mlir::qco {
 class QCOProgramBuilder;
 
 /// Creates an empty QCO program.
-Value emptyQCO(QCOProgramBuilder& builder);
+SmallVector<Value> emptyQCO(QCOProgramBuilder& builder);
 
 /// Calls a reusable unitary rotation.
 Value reusableUnitaryFunction(QCOProgramBuilder& b);
@@ -34,7 +34,7 @@ Value allocQubit(QCOProgramBuilder& b);
 Value alloc2Qubits(QCOProgramBuilder& b);
 
 /// Allocates a single qubit that is not measured.
-Value allocQubitNoMeasure(QCOProgramBuilder& b);
+SmallVector<Value> allocQubitNoMeasure(QCOProgramBuilder& b);
 
 /// Allocates a qubit register of size `1`.
 Value alloc1QubitRegister(QCOProgramBuilder& b);
@@ -55,7 +55,7 @@ Value allocLargeRegister(QCOProgramBuilder& b);
 Value staticQubits(QCOProgramBuilder& b);
 
 /// Allocates two inline qubits without measuring them.
-Value staticQubitsNoMeasure(QCOProgramBuilder& b);
+SmallVector<Value> staticQubitsNoMeasure(QCOProgramBuilder& b);
 
 /// Allocates two static qubits and applies operations.
 Value staticQubitsWithOps(QCOProgramBuilder& b);
@@ -73,7 +73,7 @@ Value staticQubitsWithCtrl(QCOProgramBuilder& b);
 Value staticQubitsWithInv(QCOProgramBuilder& b);
 
 /// Allocates and explicitly sinks a single qubit.
-Value allocSinkPair(QCOProgramBuilder& b);
+SmallVector<Value> allocSinkPair(QCOProgramBuilder& b);
 
 /// Allocates two qubits and performs a set of dead gates on them.
 SmallVector<Value> deadGatesProgram(QCOProgramBuilder& b);
@@ -90,10 +90,14 @@ Value deadGatesWithIfOpSimplified(QCOProgramBuilder& b);
 
 // --- Invalid / mixed addressing (unit tests) --------------------------------
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: static then dynamic
 /// alloc.
 Value mixedStaticThenDynamicQubit(QCOProgramBuilder& b);
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: `qtensor` alloc then
 /// static.
 Value mixedDynamicRegisterThenStaticQubit(QCOProgramBuilder& b);
@@ -146,7 +150,7 @@ SmallVector<Value> repeatedResetAfterSingleOp(QCOProgramBuilder& b);
 // --- GPhaseOp ------------------------------------------------------------- //
 
 /// Creates a circuit with just a global phase.
-Value globalPhase(QCOProgramBuilder& b);
+SmallVector<Value> globalPhase(QCOProgramBuilder& b);
 
 /// Creates a controlled global phase gate with a single control qubit.
 Value singleControlledGlobalPhase(QCOProgramBuilder& b);
@@ -155,23 +159,23 @@ Value singleControlledGlobalPhase(QCOProgramBuilder& b);
 Value multipleControlledGlobalPhase(QCOProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to a global phase gate.
-Value inverseGlobalPhase(QCOProgramBuilder& b);
+SmallVector<Value> inverseGlobalPhase(QCOProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to a controlled global
 /// phase gate.
 Value inverseMultipleControlledGlobalPhase(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(3.0) wrapping a global-phase gate (scales θ).
-Value powGphaseScaled(QCOProgramBuilder& b);
+SmallVector<Value> powGphaseScaled(QCOProgramBuilder& b);
 
 /// Creates the reference for powGphaseScaled: gphase(3*0.123).
-Value powGphaseScaledRef(QCOProgramBuilder& b);
+SmallVector<Value> powGphaseScaledRef(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(-3.0) wrapping gphase (negative exponent).
-Value negPowGphase(QCOProgramBuilder& b);
+SmallVector<Value> negPowGphase(QCOProgramBuilder& b);
 
 /// Reference for negPowGphase: gphase(-3.0 * 0.123).
-Value negPowGphaseRef(QCOProgramBuilder& b);
+SmallVector<Value> negPowGphaseRef(QCOProgramBuilder& b);
 
 // --- IdOp ----------------------------------------------------------------- //
 
@@ -325,7 +329,8 @@ Value twoZ(QCOProgramBuilder& b);
 Value powHalfZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(1.5) wrapping a Z gate.
-/// Exercises normalizeAngle theta -= twoPi (1.5π normalises to -π/2 → sdg).
+///
+/// Exercises normalizeAngle past π (1.5π normalises to -π/2 → sdg).
 Value powThreeHalvesZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(1/3) wrapping a Z gate (falls through to P gate).
@@ -402,10 +407,12 @@ Value twoS(QCOProgramBuilder& b);
 Value powTwoS(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(4.0) wrapping an S gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate erase path (angle=2π → identity).
 Value powFourS(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an S gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate TOp path (angle=π/4 → t).
 Value powHalfS(QCOProgramBuilder& b);
 
@@ -448,6 +455,7 @@ Value twoSdg(QCOProgramBuilder& b);
 Value powTwoSdg(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an Sdg gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate TdgOp path (angle=-π/4 → tdg).
 Value powHalfSdg(QCOProgramBuilder& b);
 
@@ -643,7 +651,7 @@ Value inverseMultipleControlledRx(QCOProgramBuilder& b);
 /// Creates a circuit with two RX gates in a row with opposite phases.
 Value twoRxOppositePhase(QCOProgramBuilder& b);
 
-/// Creates a circuit with an RX gate with an angle of pi/2.
+/// Creates a circuit with an RX gate with an angle of π/2.
 Value rxPiOver2(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(2) wrapping rx(0.123) (folds to rx(0.246)).
@@ -678,7 +686,7 @@ Value inverseMultipleControlledRy(QCOProgramBuilder& b);
 /// Creates a circuit with two RY gates in a row with opposite phases.
 Value twoRyOppositePhase(QCOProgramBuilder& b);
 
-/// Creates a circuit with an RY gate with an angle of pi/2.
+/// Creates a circuit with an RY gate with an angle of π/2.
 Value ryPiOver2(QCOProgramBuilder& b);
 
 // --- RZOp ----------------------------------------------------------------- //
@@ -787,12 +795,6 @@ Value nestedControlledU2(QCOProgramBuilder& b);
 
 /// Creates a circuit with a trivial controlled U2 gate.
 Value trivialControlledU2(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a U2 gate.
-Value inverseU2(QCOProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled U2 gate.
-Value inverseMultipleControlledU2(QCOProgramBuilder& b);
 
 /// Creates a circuit with a U2 gate that can be canonicalized to an H gate.
 Value canonicalizeU2ToH(QCOProgramBuilder& b);
@@ -927,9 +929,6 @@ Value inverseDcx(QCOProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to a controlled DCX gate.
 Value inverseMultipleControlledDcx(QCOProgramBuilder& b);
-
-/// Creates a circuit with two DCX gates in a row with identical targets.
-Value twoDcx(QCOProgramBuilder& b);
 
 /// Creates a circuit with two DCX gates in a row with swapped targets.
 Value twoDcxSwappedTargets(QCOProgramBuilder& b);
@@ -1138,9 +1137,6 @@ Value powXxPlusYYScaledRef(QCOProgramBuilder& b);
 
 /// Creates a circuit with two XXPlusYY gates in a row with opposite phases.
 Value twoXxPlusYYOppositePhase(QCOProgramBuilder& b);
-
-/// Creates a circuit with two XXPlusYY gates in a row with swapped targets.
-Value twoXxPlusYYSwappedTargets(QCOProgramBuilder& b);
 
 // --- XXMinusYYOp ---------------------------------------------------------- //
 
@@ -1353,29 +1349,35 @@ Value negPowRx(QCOProgramBuilder& b);
 Value powRxNeg(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(-0.5) wrapping H (negative non-integer exponent).
+///
 /// Expected to remain unchanged: fractional exponent on a unitary with
 /// eigenvalue -1 cannot safely apply NegPowToInvPow.
 Value negPowH(QCOProgramBuilder& b);
 
 /// Creates a circuit with inv wrapping pow(0.5) wrapping H.
+///
 /// MovePowOutside emits pow(-0.5){H} (not wrapping in inv).
 Value invPowHFrac(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(-0.5) wrapping H (reference for invPowHFrac).
 Value powHFracNeg(QCOProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){H}. The even power folds to the identity inside
-/// the modifier, leaving the inv body empty so it is erased (reference:
-/// emptyQCO).
+/// Creates inv wrapping pow(2){H}.
+///
+/// The even power folds to the identity inside the modifier, leaving the inv
+/// body empty so it is erased (reference: emptyQCO).
 Value invPowEvenH(QCOProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){SWAP}. The even power folds to the identity
-/// inside the modifier, leaving the inv body empty so it is erased (reference:
-/// emptyQCO).
+/// Creates inv wrapping pow(2){SWAP}.
+///
+/// The even power folds to the identity inside the modifier, leaving the inv
+/// body empty so it is erased (reference: emptyQCO).
 Value invPowEvenSwap(QCOProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){Z}. Z^2 folds to the identity inside the
-/// modifier, leaving the inv body empty so it is erased (reference: emptyQCO).
+/// Creates inv wrapping pow(2){Z}.
+///
+/// Z^2 folds to the identity inside the modifier, leaving the inv body empty so
+/// it is erased (reference: emptyQCO).
 Value invPowSquaredZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with inv wrapping pow (should reorder to pow wrapping
@@ -1390,8 +1392,8 @@ Value invPowReordered(QCOProgramBuilder& b);
 /// qubits.
 Value invPowReorderedRef(QCOProgramBuilder& b);
 
-/// Creates a nested pow with an integral outer exponent whose inner pow aliases
-/// the outer pow's qubits in swapped order.
+/// Square a nested power that uses two qubits in reverse order and leaves
+/// the third qubit idle.
 Value mergeNestedPowReordered(QCOProgramBuilder& b);
 
 /// Creates the reference for mergeNestedPowReordered: pow(1.0) over the swapped
@@ -1407,6 +1409,7 @@ Value powCtrlRx(QCOProgramBuilder& b);
 Value ctrlPowRx(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(-2) wrapping inv wrapping iSWAP.
+///
 /// Exercises NegPowToInvPow: inv{iswap} survives InvOp canonicalization,
 /// FoldPowIntoGate fails (inner is InvOp), so NegPowToInvPow fires.
 Value negPowInvIswap(QCOProgramBuilder& b);
@@ -1414,33 +1417,29 @@ Value negPowInvIswap(QCOProgramBuilder& b);
 /// Reference for negPowInvIswap: xx_plus_yy(-2π, 0) (the fully folded form).
 Value negPowInvIswapRef(QCOProgramBuilder& b);
 
-/// Creates a circuit with ctrl wrapping pow(1/3) wrapping SX. The fold
-/// pow(p){SX} → gphase+rx is suppressed inside ctrl (would emit two ops),
-/// so the pow survives canonicalization and reaches ConvertQCOPowOp.
+/// Creates a circuit with ctrl wrapping pow(1/3) wrapping SX.
+///
+/// The fold pow(p){SX} → gphase+rx is suppressed inside ctrl (would emit two
+/// ops), so the pow survives canonicalization and reaches ConvertQCOPowOp.
 Value ctrlPowSx(QCOProgramBuilder& b);
 
 // --- IfOp ---------------------------------------------------------------- //
 
 /// Creates a circuit with a simple if operation with one qubit.
 SmallVector<Value> simpleIf(QCOProgramBuilder& b);
-SmallVector<Value> simpleIfCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation with an else branch.
 SmallVector<Value> ifElse(QCOProgramBuilder& b);
-SmallVector<Value> ifElseCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation with two qubits.
 SmallVector<Value> ifTwoQubits(QCOProgramBuilder& b);
-SmallVector<Value> ifTwoQubitsCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit that measures a qubit inside an if operation.
 SmallVector<Value> ifWithMeasurement(QCOProgramBuilder& b);
-SmallVector<Value> ifWithMeasurementCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation conditioned on a bit loaded from a
 /// classical bit register.
 SmallVector<Value> ifWithCreg(QCOProgramBuilder& b);
-SmallVector<Value> ifWithCregCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation with one qubit and one register.
 Value ifOneQubitOneTensor(QCOProgramBuilder& b);
@@ -1472,11 +1471,9 @@ Value nestedIfOpForLoop(QCOProgramBuilder& b);
 
 /// Creates a circuit with an index switch operation with one qubit.
 SmallVector<Value> simpleIndexSwitch(QCOProgramBuilder& b);
-SmallVector<Value> simpleIndexSwitchCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an index switch operation with multiple cases.
 Value indexSwitchMultiCase(QCOProgramBuilder& b);
-Value indexSwitchMultiCaseCompleteTensorState(QCOProgramBuilder& b);
 
 // --- WhileOp -------------------------------------------------------------- //
 
@@ -1520,42 +1517,34 @@ Value nestedForLoopCtrlOpWithExtractedQubit(QCOProgramBuilder& b);
 // --- QTensor Operations -------------------------------------------------- //
 
 /// Allocates a tensor of size `3`.
-Value qtensorAlloc(QCOProgramBuilder& b);
+SmallVector<Value> qtensorAlloc(QCOProgramBuilder& b);
 
 /// Allocates and explicitly deallocates a tensor.
-Value qtensorDealloc(QCOProgramBuilder& b);
+SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b);
 
 /// Constructs a tensor with from_elements.
-Value qtensorFromElements(QCOProgramBuilder& b);
+SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b);
 
 /// Extracts a qubit from a tensor.
 Value qtensorExtract(QCOProgramBuilder& b);
 
 /// Inserts a qubit into a tensor.
-Value qtensorInsert(QCOProgramBuilder& b);
-
-/// Extracts a qubit from a tensor and inserts it immediately at a different
-/// index.
-Value qtensorExtractInsertIndexMismatch(QCOProgramBuilder& b);
+SmallVector<Value> qtensorInsert(QCOProgramBuilder& b);
 
 /// Extracts a qubit from a tensor and inserts it immediately at the same index.
-Value qtensorExtractInsertSameIndex(QCOProgramBuilder& b);
-
-/// Inserts a qubit into a tensor and extracts it immediately at a different
-/// index.
-Value qtensorInsertExtractIndexMismatch(QCOProgramBuilder& b);
+SmallVector<Value> qtensorExtractInsertSameIndex(QCOProgramBuilder& b);
 
 /// Inserts a qubit into a tensor and extracts it immediately at the same index.
-Value qtensorInsertExtractSameIndex(QCOProgramBuilder& b);
+SmallVector<Value> qtensorInsertExtractSameIndex(QCOProgramBuilder& b);
 
 /// Extracts three qubits with ascending index (0, 1, 2), performs a
 /// computation, and finally inserts the qubits in ascending order (0, 1, 2).
-Value qtensorChain(QCOProgramBuilder& b);
+SmallVector<Value> qtensorChain(QCOProgramBuilder& b);
 
 /// Performs the same computation as the `qtensorChain` function, but uses
 /// qubits immediately after the extract and inserts the qubits in descending
 /// order (2, 1, 0).
-Value qtensorAlternativeChain(QCOProgramBuilder& b);
+SmallVector<Value> qtensorAlternativeChain(QCOProgramBuilder& b);
 
 Value controlledXH(QCOProgramBuilder& b);
 

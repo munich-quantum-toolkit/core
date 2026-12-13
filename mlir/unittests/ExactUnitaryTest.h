@@ -10,13 +10,17 @@
 
 #pragma once
 
+#include "dd/Edge.hpp"
 #include "dd/Package.hpp"
-#include "mlir/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
-#include <gtest/gtest.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/Support/LogicalResult.h>
+#include "gtest/gtest.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/LogicalResult.h"
+
+#include "llvm/Support/Error.h"
 
 #include <cmath>
 #include <cstddef>
@@ -24,14 +28,12 @@
 
 namespace mqt::test {
 
-/**
- * @brief Compare complete QCO function matrices, including global phase.
- *
- * This deliberately performs entry-by-entry matrix equality within @p
- * tolerance. It never quotients out a global phase, so an incorrect rewrite
- * becomes observable here and when the rewritten function is put under an
- * additional control.
- */
+/// Compare complete QCO function matrices, including global phase.
+///
+/// This deliberately performs entry-by-entry matrix equality within @p
+/// tolerance. It never quotients out a global phase, so an incorrect rewrite
+/// becomes observable here and when the rewritten function is put under an
+/// additional control.
 inline void expectFullUnitaryEqual(mlir::ModuleOp expectedModule,
                                    mlir::ModuleOp actualModule,
                                    const std::size_t numQubits,
@@ -40,14 +42,15 @@ inline void expectFullUnitaryEqual(mlir::ModuleOp expectedModule,
       *expectedModule.getBody()->getOps<mlir::func::FuncOp>().begin();
   auto actualFunc =
       *actualModule.getBody()->getOps<mlir::func::FuncOp>().begin();
-  auto package = std::make_unique<dd::Package>(numQubits);
+  auto package = llvm::cantFail(dd::Package::create(numQubits));
   const auto expected = mlir::qco::buildFunctionality(expectedFunc, *package);
   const auto actual = mlir::qco::buildFunctionality(actualFunc, *package);
   ASSERT_TRUE(mlir::succeeded(expected));
   ASSERT_TRUE(mlir::succeeded(actual));
 
-  const auto expectedMatrix = expected->getMatrix(numQubits);
-  const auto actualMatrix = actual->getMatrix(numQubits);
+  const auto expectedMatrix =
+      llvm::cantFail(dd::getMatrix(*expected, numQubits));
+  const auto actualMatrix = llvm::cantFail(dd::getMatrix(*actual, numQubits));
   ASSERT_EQ(expectedMatrix.size(), actualMatrix.size());
   for (std::size_t row = 0; row < expectedMatrix.size(); ++row) {
     ASSERT_EQ(expectedMatrix[row].size(), actualMatrix[row].size());

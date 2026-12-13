@@ -8,13 +8,22 @@
 
 """Custom exception types for QDMI Qiskit integration."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from qiskit.providers import JobError
+
+if TYPE_CHECKING:
+    from mqt.core.plugins.qiskit.job import QDMIJob
+
 __all__ = [
     "CircuitValidationError",
+    "JobExecutionError",
     "JobSubmissionError",
     "QDMIQiskitError",
     "TranslationError",
     "UnsupportedDeviceError",
-    "UnsupportedFormatError",
     "UnsupportedOperationError",
 ]
 
@@ -28,7 +37,7 @@ class QDMIQiskitError(RuntimeError):
 
 
 class UnsupportedDeviceError(QDMIQiskitError):
-    """Raised when a QDMI device cannot be represented in Qiskit's Target model."""
+    """Raised when a QDMI device cannot supply an executable Qiskit backend."""
 
 
 class UnsupportedOperationError(QDMIQiskitError):
@@ -46,6 +55,16 @@ class CircuitValidationError(QDMIQiskitError):
 class JobSubmissionError(QDMIQiskitError):
     """Raised when job submission to the QDMI device fails."""
 
+    def __init__(self, message: str, *, job: QDMIJob | None = None) -> None:
+        """Retain the batch handle for inspection and recovery."""
+        super().__init__(message)
+        self.job = job
 
-class UnsupportedFormatError(QDMIQiskitError):
-    """Raised when an unsupported program format is requested."""
+
+class JobExecutionError(JobError):
+    """An aggregate execution failure with a recoverable batch handle."""
+
+    def __init__(self, message: str, *, job: QDMIJob) -> None:
+        """Retain the batch handle for inspection and recovery."""
+        super().__init__(message)
+        self.job = job

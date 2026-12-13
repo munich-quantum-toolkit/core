@@ -8,32 +8,36 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 
-#include <llvm/ADT/BitVector.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/STLFunctionalExtras.h>
-#include <llvm/ADT/Sequence.h>
-#include <llvm/ADT/SmallPtrSet.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/IR/Attributes.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinTypes.h>
-#include <mlir/IR/Location.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/Matchers.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/ValueRange.h>
-#include <mlir/Interfaces/ControlFlowInterfaces.h>
-#include <mlir/Support/LLVM.h>
+#include "RemoveUnusedClassicalResults.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -104,13 +108,7 @@ void IfOp::getSuccessorRegions(RegionBranchPoint point,
 
   regions.push_back(RegionSuccessor(&getThenRegion()));
 
-  // If the else region is empty, execution continues after the parent op.
-  Region* elseRegion = &getElseRegion();
-  if (elseRegion->empty()) {
-    regions.push_back(RegionSuccessor(getOperation()));
-  } else {
-    regions.push_back(RegionSuccessor(elseRegion));
-  }
+  regions.push_back(RegionSuccessor(&getElseRegion()));
 }
 
 void IfOp::getEntrySuccessorRegions(ArrayRef<Attribute> operands,
@@ -121,13 +119,8 @@ void IfOp::getEntrySuccessorRegions(ArrayRef<Attribute> operands,
     regions.push_back(RegionSuccessor(&getThenRegion()));
   }
 
-  // If the else region is empty, execution continues after the parent op.
   if (!boolAttr || !boolAttr.getValue()) {
-    if (!getElseRegion().empty()) {
-      regions.push_back(RegionSuccessor(&getElseRegion()));
-    } else {
-      regions.push_back(RegionSuccessor(getOperation()));
-    }
+    regions.push_back(RegionSuccessor(&getElseRegion()));
   }
 }
 
@@ -192,52 +185,21 @@ struct RemoveStaticCondition : public OpRewritePattern<IfOp> {
   }
 };
 
-/// Let each branch use the condition value known inside that branch.
-struct ConditionPropagation : public OpRewritePattern<IfOp> {
+/// Remove branches that only forward their input quantum values.
+struct RemoveIdentityBranches : public OpRewritePattern<IfOp> {
   using OpRewritePattern<IfOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(IfOp op,
                                 PatternRewriter& rewriter) const override {
-    // Early exit if the condition is constant since replacing a constant
-    // in the body with another constant isn't a simplification.
-    if (matchPattern(op.getCondition(), m_Constant())) {
-      return failure();
-    }
-
-    bool changed = false;
-    Type i1Ty = rewriter.getI1Type();
-
-    // These variables serve to prevent creating duplicate constants
-    // and hold constant true or false values.
-    Value constantTrue = nullptr;
-    Value constantFalse = nullptr;
-
-    for (auto& use : llvm::make_early_inc_range(op.getCondition().getUses())) {
-      if (op.getThenRegion().isAncestor(use.getOwner()->getParentRegion())) {
-        changed = true;
-
-        if (!constantTrue) {
-          constantTrue = arith::ConstantOp::create(
-              rewriter, op.getLoc(), i1Ty, rewriter.getIntegerAttr(i1Ty, 1));
-        }
-
-        rewriter.modifyOpInPlace(use.getOwner(),
-                                 [&] { use.set(constantTrue); });
-      } else if (op.getElseRegion().isAncestor(
-                     use.getOwner()->getParentRegion())) {
-        changed = true;
-
-        if (!constantFalse) {
-          constantFalse = arith::ConstantOp::create(
-              rewriter, op.getLoc(), i1Ty, rewriter.getIntegerAttr(i1Ty, 0));
-        }
-
-        rewriter.modifyOpInPlace(use.getOwner(),
-                                 [&] { use.set(constantFalse); });
+    for (Block* block : {op.thenBlock(), op.elseBlock()}) {
+      if (!llvm::hasSingleElement(*block) ||
+          !llvm::equal(block->getTerminator()->getOperands(),
+                       block->getArguments())) {
+        return failure();
       }
     }
-
-    return success(changed);
+    rewriter.replaceOp(op, op.getQubits());
+    return success();
   }
 };
 
@@ -261,18 +223,17 @@ struct ForwardClassicalResults : public OpRewritePattern<IfOp> {
     auto elseValues =
         op.elseYield().getTargets().take_front(classicalResults.size());
 
+    DenseMap<std::pair<Value, Value>, Value> representatives;
     bool changed = false;
-    for (const auto [index, result] : llvm::enumerate(classicalResults)) {
+    for (auto [index, result] : llvm::enumerate(classicalResults)) {
       Value replacement;
       if (thenValues[index] == elseValues[index]) {
         replacement = thenValues[index];
       } else {
-        for (const auto candidate : llvm::seq(index)) {
-          if (thenValues[candidate] == thenValues[index] &&
-              elseValues[candidate] == elseValues[index]) {
-            replacement = classicalResults[candidate];
-            break;
-          }
+        auto [representative, inserted] = representatives.try_emplace(
+            std::pair{thenValues[index], elseValues[index]}, result);
+        if (!inserted) {
+          replacement = representative->second;
         }
       }
 
@@ -285,58 +246,17 @@ struct ForwardClassicalResults : public OpRewritePattern<IfOp> {
   }
 };
 
-/// Remove unused classical results and their branch yield operands.
-///
-/// Update the result segments while preserving the linear result suffix.
-struct RemoveUnusedClassicalResults : public OpRewritePattern<IfOp> {
-  using OpRewritePattern<IfOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(IfOp op,
-                                PatternRewriter& rewriter) const override {
-    llvm::BitVector resultsToErase(op.getNumResults());
-    for (OpResult result : op.getClassicalResults()) {
-      if (result.use_empty()) {
-        resultsToErase.set(result.getResultNumber());
-      }
-    }
-    if (resultsToErase.none()) {
-      return failure();
-    }
-
-    const auto numLinearResults = op.getLinearResults().size();
-    const auto numClassicalResults =
-        op.getClassicalResults().size() - resultsToErase.count();
-
-    llvm::BitVector yieldOperandsToErase(op.thenYield().getNumOperands());
-    for (auto result : op.getClassicalResults()) {
-      if (resultsToErase.test(result.getResultNumber())) {
-        yieldOperandsToErase.set(result.getResultNumber());
-      }
-    }
-    rewriter.modifyOpInPlace(op.thenYield(), [&] {
-      op.thenYield()->eraseOperands(yieldOperandsToErase);
-    });
-    rewriter.modifyOpInPlace(op.elseYield(), [&] {
-      op.elseYield()->eraseOperands(yieldOperandsToErase);
-    });
-
-    auto replacement = cast<IfOp>(rewriter.eraseOpResults(op, resultsToErase));
-    rewriter.modifyOpInPlace(replacement, [&] {
-      replacement.getProperties().setResultSegmentSizes(ArrayRef<int32_t>({
-          static_cast<int32_t>(numClassicalResults),
-          static_cast<int32_t>(numLinearResults),
-      }));
-    });
-    return success();
-  }
-};
-
 } // namespace
 
 void IfOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                        MLIRContext* context) {
-  results.add<RemoveStaticCondition, ConditionPropagation,
-              ForwardClassicalResults, RemoveUnusedClassicalResults>(context);
+  populateFoldStaticIfPatterns(results);
+  results.add<RemoveIdentityBranches, ForwardClassicalResults>(context);
+  results.add(removeUnusedClassicalResults<IfOp>);
+}
+
+void mlir::qco::populateFoldStaticIfPatterns(RewritePatternSet& patterns) {
+  patterns.add<RemoveStaticCondition>(patterns.getContext());
 }
 
 LogicalResult IfOp::verify() {
@@ -396,6 +316,17 @@ OpResult IfOp::getTiedResult(OpOperand* qubit) {
   }
   // Because the first operand is the if-condition, subtract one.
   return getLinearResults()[qubit->getOperandNumber() - 1];
+}
+
+Value IfOp::getInputForOutput(Value output) {
+  if (auto result = dyn_cast<OpResult>(output)) {
+    return getTiedQubit(result)->get();
+  }
+  return {};
+}
+
+Value IfOp::getOutputForInput(Value input) {
+  return getTiedResult(&*input.use_begin());
 }
 
 OpOperand* IfOp::getTiedQubit(OpResult result) {

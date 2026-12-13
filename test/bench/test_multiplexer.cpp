@@ -9,39 +9,43 @@
  */
 
 #include "bench/Evaluation.hpp"
+#include "bench/JSON.hpp"
 #include "bench/Multiplexer.hpp"
 
-#include <gtest/gtest.h>
+#include "JSONTestUtils.hpp"
 
+#include "gtest/gtest.h"
+
+#include "llvm/Support/Error.h"
+
+#include <cmath>
 #include <numbers>
-#include <stdexcept>
 #include <string>
+#include <system_error>
 
-namespace {
+namespace mqt::bench {
 
-using mqt::bench::Multiplexer;
-using mqt::bench::MultiplexerOptions;
-using mqt::bench::Output;
+using test::expectInvalidJSON;
 
 TEST(Multiplexer, StoresTheTotalQubitCountAndOutput) {
-  const Multiplexer benchmark{{.qubits = 7}};
+  const auto benchmark = llvm::cantFail(Multiplexer::create({.qubits = 7}));
   EXPECT_EQ(benchmark.options().qubits, 7);
   EXPECT_EQ(benchmark.output(), (Output{"result", 7}));
 }
 
 TEST(Multiplexer, ValidatesTheConfiguredInstance) {
-  EXPECT_THROW(static_cast<void>(Multiplexer{{.qubits = 1}}),
-               std::invalid_argument);
-  EXPECT_NO_THROW(static_cast<void>(Multiplexer{{.qubits = 2}}));
-  EXPECT_NO_THROW(static_cast<void>(
-      Multiplexer{{.qubits = MultiplexerOptions::MAX_QUBITS}}));
-  EXPECT_THROW(static_cast<void>(
-                   Multiplexer{{.qubits = MultiplexerOptions::MAX_QUBITS + 1}}),
-               std::invalid_argument);
+  test::expectError(Multiplexer::create({.qubits = 1}),
+                    std::errc::invalid_argument);
+  static_cast<void>(llvm::cantFail(Multiplexer::create({.qubits = 2})));
+  static_cast<void>(llvm::cantFail(
+      Multiplexer::create({.qubits = MultiplexerOptions::MAX_QUBITS})));
+  test::expectError(
+      Multiplexer::create({.qubits = MultiplexerOptions::MAX_QUBITS + 1}),
+      std::errc::invalid_argument);
 }
 
 TEST(Multiplexer, GivesTheUniformControlDistribution) {
-  const Multiplexer benchmark{{.qubits = 3}};
+  const auto benchmark = llvm::cantFail(Multiplexer::create({.qubits = 3}));
   const auto high = (2. + std::numbers::sqrt2) / 16.;
   const auto low = (2. - std::numbers::sqrt2) / 16.;
 
@@ -60,25 +64,85 @@ TEST(Multiplexer, GivesTheUniformControlDistribution) {
     total += benchmark.probability(outcome);
   }
   EXPECT_NEAR(total, 1., 1e-15);
-  EXPECT_THROW(static_cast<void>(benchmark.probability("00")),
-               std::invalid_argument);
-  EXPECT_THROW(static_cast<void>(benchmark.probability("00x")),
-               std::invalid_argument);
+  test::expectError(benchmark.evaluate({{"00", 1}}),
+                    std::errc::invalid_argument);
+  test::expectError(benchmark.evaluate({{"00x", 1}}),
+                    std::errc::invalid_argument);
 }
 
 TEST(Multiplexer, EvaluatesTheReferenceWithoutASuccessOutcome) {
-  const Multiplexer benchmark{{.qubits = 3}};
-  const auto evaluation = benchmark.evaluate({{"000", 100}});
+  const auto benchmark = llvm::cantFail(Multiplexer::create({.qubits = 3}));
+  const auto evaluation = llvm::cantFail(benchmark.evaluate({{"000", 100}}));
   EXPECT_DOUBLE_EQ(evaluation.totalVariationDistance, 0.75);
   EXPECT_DOUBLE_EQ(evaluation.squaredHellingerFidelity, 0.25);
   EXPECT_FALSE(evaluation.successProbability);
 }
 
 TEST(Multiplexer, KeepsTheLargestUniformControlWeightRepresentable) {
-  const Multiplexer benchmark{{.qubits = MultiplexerOptions::MAX_QUBITS}};
+  const auto benchmark = llvm::cantFail(
+      Multiplexer::create({.qubits = MultiplexerOptions::MAX_QUBITS}));
   EXPECT_GT(
       benchmark.probability(std::string(MultiplexerOptions::MAX_QUBITS, '0')),
       0.);
 }
 
-} // namespace
+TEST(Multiplexer, PreservesSmallProbabilitiesNearBothEndpoints) {
+  constexpr auto controls = 64;
+  const auto benchmark =
+      llvm::cantFail(Multiplexer::create({.qubits = controls + 1}));
+  const auto amplitude = std::sin(std::ldexp(std::numbers::pi, -controls - 1));
+  const auto expected = std::ldexp(amplitude * amplitude, -controls);
+  const auto nearZero = std::string(controls - 1, '0') + "11";
+  const auto nearOne = std::string(controls, '1') + "0";
+  EXPECT_NEAR(benchmark.probability(nearZero) / expected, 1., 1e-14);
+  EXPECT_NEAR(benchmark.probability(nearOne) / expected, 1., 1e-14);
+}
+
+TEST(Multiplexer, RoundTripsJSON) {
+  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
+  EXPECT_EQ(parsed.options().qubits, 7);
+  EXPECT_EQ(
+      toInstanceSpecificationJSON(parsed),
+      R"({"benchmark":"multiplexer","parameters":{"qubits":7},"schema_version":1})");
+
+  const auto manifest = toManifestJSON(parsed);
+  EXPECT_EQ(
+      toManifestJSON(llvm::cantFail(multiplexerFromManifestJSON(manifest))),
+      manifest);
+  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
+            "multiplexer");
+  EXPECT_NE(manifest.find("\"model\":\"multiplexer\""), std::string::npos);
+}
+
+TEST(Multiplexer, UsesSemanticCaseIds) {
+  const auto parsed = llvm::cantFail(multiplexerFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7}})"));
+  EXPECT_EQ(caseId(parsed),
+            caseId(llvm::cantFail(Multiplexer::create({.qubits = 7}))));
+  EXPECT_NE(caseId(parsed),
+            caseId(llvm::cantFail(Multiplexer::create({.qubits = 6}))));
+}
+
+TEST(Multiplexer, DescribesJSONSchema) {
+  const auto schema = llvm::cantFail(describeBenchmarkJSON("multiplexer"));
+  EXPECT_NE(schema.find("\"maximum\":1024"), std::string::npos);
+  EXPECT_NE(schema.find("\"minimum\":2"), std::string::npos);
+}
+
+TEST(Multiplexer, RejectsInvalidJSONParameters) {
+  expectInvalidJSON(
+      [] {
+        return multiplexerFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":1}})");
+      },
+      "between 2 and 1024");
+  expectInvalidJSON(
+      [] {
+        return multiplexerFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"multiplexer","parameters":{"qubits":7,"angles":[]}})");
+      },
+      "angles");
+}
+
+} // namespace mqt::bench

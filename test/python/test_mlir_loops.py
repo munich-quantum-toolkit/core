@@ -11,66 +11,49 @@
 from __future__ import annotations
 
 import math
-import os
 
 import pytest
 import qiskit
-from packaging.version import Version
 from qiskit import QuantumCircuit, qasm3
 from qiskit.circuit import Parameter
 from qiskit.circuit.classical import expr, types
+from qiskit_support import supports_qiskit_translation
 
-from mqt.core.dd import DDPackage
-from mqt.core.mlir import JeffProgram, QCProgram
+from mqt.core.mlir import JeffProgram, OpenQASMProgram, QCOProgram, QCProgram, sample, simulate
 
-if not (
-    Version("2.5.0") <= Version(qiskit.__version__) < Version("2.6.0")
-    or qiskit.__version__ == os.environ.get("MQT_QISKIT_TEST_CANDIDATE_VERSION")
-):
-    pytest.skip(
-        f"Loop interchange tests require Qiskit 2.5.x (installed: {qiskit.__version__})",
-        allow_module_level=True,
-    )
+if not supports_qiskit_translation():
+    pytest.skip(f"No registered Qiskit adapter for {qiskit.__version__}", allow_module_level=True)
 
 
-def observe(program: QCProgram) -> int:
+def observe(program: QCProgram | QCOProgram | QuantumCircuit | OpenQASMProgram | str) -> int:
     """Return the deterministic classical result using the existing interpreter."""
-    counts = program.to_qco(copy=True).sample(shots=1, seed=1)
+    counts = sample(program, shots=1, seed=1)
     assert len(counts) == 1
     return int(next(iter(counts)).replace(" ", ""), 2)
 
 
-def amplitude(program: QCProgram) -> complex:
-    """Return the single-qubit zero-state amplitude."""
-    package = DDPackage(1)
-    result = program.to_qco(copy=True).simulate(package.zero_state(1), package, seed=1)
-    value = complex(result.get_vector()[0])
-    package.dec_ref_vec(result)
-    return value
+def check_paths(program: QCProgram, expected: int) -> tuple[str, QuantumCircuit]:
+    """Check observable behavior, serialized interchange, and source preservation.
 
-
-def check_paths(program: QCProgram, expected: int) -> None:
-    """Check observable behavior, serialized interchange, and source preservation."""
+    Returns:
+        The OpenQASM source and Qiskit circuit used in the checks.
+    """
     original = program.ir
     assert observe(program) == expected
-    source = program.to_openqasm3().source
-    assert source == program.to_openqasm3().source
-    assert observe(QCProgram.from_qasm_str(source)) == expected
-    qiskit = program.to_qiskit()
-    # Each export owns fresh native variables; their serialized structure is stable.
-    assert qasm3.dumps(qiskit) == qasm3.dumps(program.to_qiskit())
-    assert observe(QCProgram.from_qiskit(qiskit)) == expected
+    source = program.to_openqasm3(copy=True).source
+    assert observe(source) == expected
+    qiskit = program.to_qiskit(copy=True)
+    assert observe(qiskit) == expected
     jeff = program.to_qco(copy=True).to_jeff()
-    restored = JeffProgram.from_bytes(jeff.to_bytes()).to_qco().to_qc()
+    restored = JeffProgram.from_bytes(jeff.to_bytes()).to_qco()
     assert observe(restored) == expected
-    assert observe(QCProgram.from_qiskit(restored.to_qiskit())) == expected
-    assert observe(QCProgram.from_qasm_str(restored.to_openqasm3().source)) == expected
     assert program.ir == original
+    return source, qiskit
 
 
-@pytest.mark.parametrize("iterations", [1, 3])
+@pytest.mark.parametrize("iterations", [2, 3])
 def test_do_while_round_trip(iterations: int) -> None:
-    """A terminating post-test loop has one while and no exit-only if."""
+    """Execute even and odd post-test loops and export them deterministically."""
     circuit = QuantumCircuit(1, 1)
     counter = circuit.add_var("counter", expr.lift(0, types.Uint(8)))
     with circuit.while_loop(expr.lift(True), None, None, None, label=None):  # ruff: ignore[boolean-positional-value-in-call] - Qiskit requires a positional value.
@@ -80,26 +63,15 @@ def test_do_while_round_trip(iterations: int) -> None:
             circuit.break_loop()
     circuit.measure(0, 0)
     program = QCProgram.from_qiskit(circuit)
-    assert program.ir.count("scf.while") == 1
-    assert "scf.if" not in program.ir
-    restored = program.to_qiskit()
-    assert restored.num_clbits == circuit.num_clbits
-    assert restored.num_qubits == circuit.num_qubits
-    assert restored.num_vars > 0
-    loop = next(instruction.operation for instruction in restored.data if instruction.operation.name == "while_loop")
-    assert loop.blocks[0].num_captured_vars > 0
-    imported = QCProgram.from_qiskit(restored)
-    assert imported.ir.count("scf.while") == 1
-    assert "scf.if" not in imported.ir
-    qasm = QCProgram.from_qasm_str(program.to_openqasm3().source)
-    assert qasm.ir.count("scf.while") == 1
-    assert "scf.if" not in qasm.ir
-    check_paths(program, iterations % 2)
+    source, restored = check_paths(program, iterations % 2)
+    if iterations == 2:
+        assert source == program.to_openqasm3(copy=True).source
+        assert qasm3.dumps(restored) == qasm3.dumps(program.to_qiskit(copy=True))
 
 
 def test_general_while_preserves_after_region_global_phase() -> None:
     """A general while loop applies its after-region phase only while continuing."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 include "stdgates.inc";
 qubit q;
@@ -112,25 +84,44 @@ while (counter < 2) {
 }
 result = false;
 """)
-    restored = QCProgram.from_qiskit(program.to_qiskit())
-    assert amplitude(program) == pytest.approx(1j)
-    assert amplitude(restored) == pytest.approx(1j)
+    assert simulate(program)[0] == pytest.approx(1j)
+    restored = program.to_qiskit()
+    assert simulate(restored)[0] == pytest.approx(1j)
+
+
+def test_sampling_with_loop_dependent_gates() -> None:
+    """Each qubit receives rotations by 2 pi, 3 pi, and 4 pi."""
+    program = QCProgram.from_openqasm_str("""
+OPENQASM 3.0;
+include "stdgates.inc";
+qubit[3] q;
+for int i in [0:2] {
+  for int j in [0:2] {
+    ry((i + 2) * pi) q[j];
+  }
+}
+bit[3] c = measure q;
+""").to_qco()
+    assert sample(program, shots=1, seed=17) == {"111": 1}
 
 
 @pytest.mark.parametrize("stale", [False, True])
 def test_wide_register_condition_in_do_while(*, stale: bool) -> None:
-    """Preserve direct wide comparisons and reject snapshots read before a store."""
+    """Preserve wide snapshots across stores in loop conditions."""
     read = "%bits = cbit.read %out : !cbit.reg<65> -> i65"
     program = QCProgram.from_mlir_str(f"""
 module {{
   func.func @main() -> !cbit.reg<65> attributes {{mqt.entry_point}} {{
     %q = qc.alloc : !qc.qubit
+    %parity = qc.alloc : !qc.qubit
     %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<65>
+    %lowest = arith.constant 0 : index
     %highest = arith.constant 64 : index
     %expected = arith.constant {1 << 64} : i65
     scf.while : () -> () {{
       qc.reset %q : !qc.qubit
       qc.x %q : !qc.qubit
+      qc.x %parity : !qc.qubit
       {read if stale else ""}
       %measured = qc.measure %q : !qc.qubit -> i1
       cbit.store %measured, %out[%highest] : !cbit.reg<65>
@@ -141,26 +132,15 @@ module {{
       scf.yield
     }}
     qc.dealloc %q : !qc.qubit
+    %odd = qc.measure %parity : !qc.qubit -> i1
+    cbit.store %odd, %out[%lowest] : !cbit.reg<65>
+    qc.dealloc %parity : !qc.qubit
     return %out : !cbit.reg<65>
   }}
 }}
 """)
-    if stale:
-        with pytest.raises(RuntimeError, match="stale classical snapshot"):
-            program.to_qiskit()
-        with pytest.raises(RuntimeError, match="stale classical snapshot"):
-            program.to_openqasm3()
-    else:
-        check_paths(program, 1 << 64)
-        assert program.to_qiskit().num_clbits == 65
-
-
-def test_unused_wide_qiskit_local_is_rejected() -> None:
-    """Wide register comparison support does not permit wide scalar locals."""
-    circuit = QuantumCircuit(1, 1)
-    circuit.add_uninitialized_var(expr.Var.new("wide", types.Uint(65)))
-    with pytest.raises(RuntimeError, match=r"local variables.*64"):
-        QCProgram.from_qiskit(circuit)
+    check_paths(program, (1 << 64) | int(not stale))
+    assert program.to_qiskit().num_clbits == 65
 
 
 def test_unequal_tuples_swaps_and_float_state() -> None:
@@ -205,7 +185,7 @@ module {
 @pytest.mark.parametrize(("condition", "expected"), [("false", 250), ("true", 4)])
 def test_zero_iterations_and_narrow_overflow(condition: str, expected: int) -> None:
     """The initial value survives a zero-trip loop and i8 addition wraps."""
-    program = QCProgram.from_qasm_str(f"""
+    program = QCProgram.from_openqasm_str(f"""
 OPENQASM 3.1;
 output bit[8] result;
 uint[8] value = 250;
@@ -220,7 +200,7 @@ result = bit[8](value);
 
 def test_for_continue_does_not_wrap_induction() -> None:
     """A singleton range stops before its positive step can overflow."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 output bit[8] result;
 uint[8] iterations = 0;
@@ -235,7 +215,7 @@ result = bit[8](iterations);
 
 def test_nested_breaks_and_switches() -> None:
     """An inner break cannot escape an outer iteration or run its tail."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 output bit[8] result;
 uint[8] value = 0;
@@ -269,9 +249,11 @@ def test_qiskit_for_jump(indexset: range | list[int], jump: str) -> None:
     check_paths(QCProgram.from_qiskit(circuit), 1 if jump == "break" else len(indexset) % 2)
 
 
-def test_continue_in_nested_loop_and_switch() -> None:
+@pytest.mark.parametrize("extra_cases", ["", "case -1, 4294967296 { value += 100; break; }"])
+def test_continue_in_nested_loop_and_switch(extra_cases: str) -> None:
     """Continue targets the inner loop and break still skips its remaining iterations."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str(
+        """
 OPENQASM 3.1;
 output bit[8] result;
 uint[8] value = 0;
@@ -282,13 +264,15 @@ while (iteration < 4) {
   for int inner in [0:2] {
     switch (inner) {
       case 0 { continue; }
+      EXTRA_CASES
       default { value += 1; }
     }
     if (inner == 1) { break; }
   }
 }
 result = bit[8](value);
-""")
+""".replace("EXTRA_CASES", extra_cases)
+    )
     check_paths(program, 3)
 
 
@@ -305,11 +289,10 @@ def test_qiskit_while_continue() -> None:
     check_paths(QCProgram.from_qiskit(circuit), 1)
 
 
-@pytest.mark.parametrize("source", ["break;", "if (true) { break; }", "continue;", "if (true) { continue; }"])
-def test_invalid_loop_jump_placement(source: str) -> None:
-    """The source diagnostic distinguishes an invalid break from export limits."""
-    with pytest.raises((ValueError, RuntimeError)):
-        QCProgram.from_qasm_str("OPENQASM 3.1; " + source)
+def test_invalid_loop_jump_placement() -> None:
+    """Surface the frontend diagnostic through the Python binding."""
+    with pytest.raises((ValueError, RuntimeError), match="break"):
+        QCProgram.from_openqasm_str("OPENQASM 3.1; break;")
 
 
 def test_qiskit_uninitialized_local() -> None:
@@ -383,13 +366,13 @@ module {
         source = source.replace("%snapshot = cbit.load %out[%zero] : !cbit.reg<3>", "")
         source = source.replace("scf.condition(%snapshot)", "scf.condition(%measured)")
     program = QCProgram.from_mlir_str(source)
-    assert program.to_qiskit().num_clbits == 3
+    assert program.to_qiskit(copy=True).num_clbits == 3
     check_paths(program, 2)
 
 
 def test_initialization_on_first_body_and_multiple_exits() -> None:
     """The first body initializes every exit, while unreachable tails do not merge."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 output bit[8] result;
 uint[8] value;
@@ -413,8 +396,14 @@ result = bit[8](value);
         circuit.x(0)
     circuit.measure(0, 0)
     check_paths(QCProgram.from_qiskit(circuit), 1)
+    for body in (
+        "result = 17; break;",
+        "switch (i) { case 0 { result = 17; break; } default { result = 23; break; } }",
+    ):
+        program = QCProgram.from_openqasm_str(f"OPENQASM 3.1; output bit[8] result; for int i in [0:0] {{ {body} }}")
+        check_paths(program, 17)
     with pytest.raises((ValueError, RuntimeError)):
-        QCProgram.from_qasm_str("""
+        QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 output bit result;
 bool value;
@@ -447,14 +436,14 @@ module {
 """)
     original = program.ir
     with pytest.raises(RuntimeError, match="OpenQASM") as qasm_error:
-        program.to_openqasm3()
+        program.to_openqasm3(copy=True)
     assert "unsupported-loop.mlir" in str(qasm_error.value)
     assert "i128" in str(qasm_error.value)
-    with pytest.raises(RuntimeError, match="Qiskit") as qiskit_error:
-        program.to_qiskit()
-    assert "scf.while" in str(qiskit_error.value)
-    assert "unsupported-loop.mlir" in str(qiskit_error.value)
+    assert observe(program.to_qiskit(copy=True)) == 0
     assert program.ir == original
+    with pytest.raises(RuntimeError, match="OpenQASM"):
+        program.to_openqasm3()
+    assert not program.is_valid
 
 
 def test_runtime_gate_parameter_is_distinct_from_local_state() -> None:
@@ -486,8 +475,8 @@ module {
     assert "constant or symbolic" in str(error.value)
 
 
-def test_loop_resource_allocation_is_actionable() -> None:
-    """Constant-true loops are valid; resource allocation inside them is a target restriction."""
+def test_loop_resource_allocation_is_rejected_at_export() -> None:
+    """Accept a loop-local allocation released in its block, but not in Qiskit."""
     program = QCProgram.from_mlir_str("""
 module {
   func.func @main() attributes {mqt.entry_point} {
@@ -504,17 +493,13 @@ module {
   }
 }
 """)
-    with pytest.raises(RuntimeError, match="allocate") as qasm_error:
-        program.to_openqasm3()
-    assert "OpenQASM" in str(qasm_error.value)
-    with pytest.raises(RuntimeError, match="allocate them before the loop") as qiskit_error:
+    with pytest.raises(RuntimeError, match="cannot allocate or release circuit resources"):
         program.to_qiskit()
-    assert "qc.alloc" in str(qiskit_error.value)
 
 
 def test_first_measurement_initializes_do_while_output() -> None:
     """A measurement in the guaranteed first body defines both its test and output."""
-    program = QCProgram.from_qasm_str("""
+    program = QCProgram.from_openqasm_str("""
 OPENQASM 3.1;
 qubit q;
 output bit result;

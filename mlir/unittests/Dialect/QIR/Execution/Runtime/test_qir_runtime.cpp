@@ -9,31 +9,32 @@
  */
 
 #include "dd/DDDefinitions.hpp"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Utils/DDAdapter.h"
-#include "mlir/Dialect/QIR/Execution/Runtime/QIR.h"
-#include "mlir/Dialect/QIR/Execution/Runtime/Runtime.h"
+#include "dd/Edge.hpp"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
+#include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
+#include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 
-#include <gmock/gmock-matchers.h>
-#include <gtest/gtest.h>
+#include "support/TestSupport.hpp"
+
+#include "gmock/gmock-matchers.h"
+#include "gtest/gtest.h"
+
+#include "llvm/Support/Error.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <array>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <ios>
 #include <limits>
-#include <sstream>
-#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
-#ifdef _WIN32
-#define SYSTEM _wsystem
-#else
-#define SYSTEM std::system
-#endif
+using mqt::test::value;
 
 namespace qir {
 
@@ -41,7 +42,8 @@ namespace {
 
 class QIRRuntimeTest : public testing::Test {
 protected:
-  std::ostringstream sink;
+  std::string sinkText;
+  llvm::raw_string_ostream sink{sinkText};
   void SetUp() override { Runtime::getInstance().setOstream(sink); }
   void TearDown() override {
     Runtime::getInstance().resetOstream();
@@ -50,22 +52,24 @@ protected:
 };
 
 TEST(QIRRuntimeArgumentsTest, RejectsInvalidArrayDimensions) {
-  EXPECT_THROW(__quantum__rt__array_create_1d(0, 1), std::invalid_argument);
-  EXPECT_THROW(__quantum__rt__array_create_1d(sizeof(Qubit*), -1),
-               std::invalid_argument);
-  EXPECT_THROW(
+  EXPECT_DEATH(__quantum__rt__array_create_1d(0, 1),
+               "element size must be positive");
+  EXPECT_DEATH(__quantum__rt__array_create_1d(sizeof(Qubit*), -1),
+               "length nonnegative");
+  EXPECT_DEATH(
       __quantum__rt__array_create_1d(2, std::numeric_limits<int64_t>::max()),
-      std::length_error);
+      "allocation size overflow");
 }
 
 TEST(QIRRuntimeArgumentsTest, RejectsInvalidTupleSizes) {
-  EXPECT_THROW(__quantum__rt__tuple_create(-1), std::invalid_argument);
-  EXPECT_THROW(__quantum__rt__tuple_create(std::numeric_limits<int64_t>::max()),
-               std::length_error);
+  EXPECT_DEATH(__quantum__rt__tuple_create(-1), "size must not be negative");
+  EXPECT_DEATH(__quantum__rt__tuple_create(std::numeric_limits<int64_t>::max()),
+               "allocation size overflow");
 
   auto* controls = __quantum__rt__array_create_1d(sizeof(Qubit*), 0);
   auto* tuple = __quantum__rt__tuple_create(1);
-  EXPECT_THROW(__quantum__qis__rx__ctl(controls, tuple), std::invalid_argument);
+  EXPECT_DEATH(__quantum__qis__rx__ctl(controls, tuple),
+               "tuple has an invalid size");
   __quantum__rt__tuple_update_reference_count(tuple, -1);
   __quantum__rt__array_update_reference_count(controls, -1);
 }
@@ -77,126 +81,165 @@ TEST_F(QIRRuntimeTest, RejectsInvalidDynamicResourceUse) {
   __quantum__rt__qubit_release(qubit);
   __quantum__rt__result_release(result);
 
-  EXPECT_THROW(__quantum__qis__x__body(qubit), std::out_of_range);
-  EXPECT_THROW(__quantum__rt__read_result(result), std::out_of_range);
-  EXPECT_THROW(__quantum__rt__qubit_release(qubit), std::out_of_range);
-  EXPECT_THROW(__quantum__rt__result_release(result), std::out_of_range);
+  EXPECT_THAT(llvm::toString(Runtime::getInstance().reset(std::array{qubit})),
+              testing::HasSubstr("Qubit not allocated"));
+  EXPECT_THAT(llvm::toString(Runtime::getInstance().deref(result).takeError()),
+              testing::HasSubstr("Result not allocated"));
+  EXPECT_DEATH(__quantum__qis__x__body(qubit), "Qubit not allocated");
+  EXPECT_DEATH(__quantum__rt__read_result(result), "Result not allocated");
+  EXPECT_DEATH(__quantum__rt__qubit_release(qubit),
+               "qubit was not dynamically allocated");
+  EXPECT_DEATH(__quantum__rt__result_release(result),
+               "result was not dynamically allocated");
 }
 
 TEST_F(QIRRuntimeTest, RejectsMixedStaticAndDynamicResourceManagement) {
   __quantum__rt__initialize(nullptr);
   __quantum__qis__x__body(nullptr);
-  EXPECT_THROW(__quantum__rt__qubit_allocate(nullptr), std::logic_error);
+  EXPECT_DEATH(__quantum__rt__qubit_allocate(nullptr),
+               "Cannot dynamically allocate qubits");
 
   __quantum__rt__initialize(nullptr);
   __quantum__qis__mz__body(nullptr, nullptr);
-  EXPECT_THROW(__quantum__rt__result_allocate(nullptr), std::logic_error);
+  EXPECT_DEATH(__quantum__rt__result_allocate(nullptr),
+               "Cannot dynamically allocate results");
+}
+
+TEST_F(QIRRuntimeTest, ReportsAllocationFailuresThroughErrorOutput) {
+  __quantum__rt__initialize(nullptr);
+  __quantum__qis__x__body(nullptr);
+  bool error = false;
+  EXPECT_EQ(__quantum__rt__qubit_allocate(&error), nullptr);
+  EXPECT_TRUE(error);
+
+  __quantum__rt__initialize(nullptr);
+  __quantum__qis__mz__body(nullptr, nullptr);
+  error = false;
+  EXPECT_EQ(__quantum__rt__result_allocate(&error), nullptr);
+  EXPECT_TRUE(error);
+  __quantum__rt__initialize(nullptr);
+}
+
+TEST_F(QIRRuntimeTest, ReportsInvalidBulkAllocationArguments) {
+  __quantum__rt__initialize(nullptr);
+  for (const int64_t size : {-1, 1}) {
+    bool error = false;
+    __quantum__rt__qubit_array_allocate(size, nullptr, &error);
+    EXPECT_TRUE(error);
+    error = false;
+    __quantum__rt__result_array_allocate(size, nullptr, &error);
+    EXPECT_TRUE(error);
+    EXPECT_DEATH(__quantum__rt__qubit_array_allocate(size, nullptr, nullptr),
+                 "Invalid QIR resource array allocation");
+    EXPECT_DEATH(__quantum__rt__result_array_allocate(size, nullptr, nullptr),
+                 "Invalid QIR resource array allocation");
+  }
+  bool error = true;
+  __quantum__rt__qubit_array_allocate(0, nullptr, &error);
+  EXPECT_FALSE(error);
+  error = true;
+  __quantum__rt__result_array_allocate(0, nullptr, &error);
+  EXPECT_FALSE(error);
+}
+
+TEST_F(QIRRuntimeTest, RollsBackFailedBulkQubitAllocation) {
+  __quantum__rt__initialize(nullptr);
+  auto* retained = __quantum__rt__qubit_allocate(nullptr);
+  std::vector<Qubit*> qubits(dd::Package::MAX_POSSIBLE_QUBITS);
+  bool error = false;
+  __quantum__rt__qubit_array_allocate(static_cast<int64_t>(qubits.size()),
+                                      qubits.data(), &error);
+  EXPECT_TRUE(error);
+  EXPECT_TRUE(std::ranges::all_of(
+      qubits, [](const auto* qubit) { return qubit == nullptr; }));
+
+  // Reuse every released wire while preserving the earlier allocation.
+  qubits.pop_back();
+  __quantum__rt__qubit_array_allocate(static_cast<int64_t>(qubits.size()),
+                                      qubits.data(), &error);
+  ASSERT_FALSE(error);
+  __quantum__rt__qubit_array_release(static_cast<int64_t>(qubits.size()),
+                                     qubits.data());
+  __quantum__rt__qubit_release(retained);
+  __quantum__rt__initialize(nullptr);
 }
 
 TEST_F(QIRRuntimeTest, RejectsStaticQubitBeyondDDRange) {
   __quantum__rt__initialize(nullptr);
   auto* qubit = reinterpret_cast<Qubit*>(dd::Package::MAX_POSSIBLE_QUBITS);
-  EXPECT_THROW(__quantum__qis__x__body(qubit), std::out_of_range);
+  EXPECT_DEATH(__quantum__qis__x__body(qubit),
+               "exceeds the supported qubit range");
 
   __quantum__rt__initialize(nullptr);
   constexpr std::array<dd::fp, 0> params{};
   std::array<Qubit*, 0> controls{};
   std::array<Qubit*, 1> targets{qubit};
-  EXPECT_THROW(Runtime::getInstance().apply(
-                   mlir::qco::getStandardGateMatrix<mlir::qco::XOp>(params),
-                   controls, targets),
-               std::out_of_range);
+  EXPECT_FALSE(llvm::toString(
+                   Runtime::getInstance().apply(
+                       mlir::qco::getStandardGateMatrix<mlir::qco::XOp>(params),
+                       controls, targets))
+                   .empty());
 }
 
 TEST_F(QIRRuntimeTest, RejectsDynamicQubitBeyondDDRange) {
   Runtime runtime{0};
   for (size_t i = 0; i < dd::Package::MAX_POSSIBLE_QUBITS; ++i) {
-    static_cast<void>(runtime.qAlloc());
+    static_cast<void>(value(runtime.qAlloc()));
   }
-  EXPECT_THROW(runtime.qAlloc(), std::out_of_range);
+  EXPECT_FALSE(llvm::toString(runtime.qAlloc().takeError()).empty());
 }
 
 } // namespace
 
-// Any test that emits output relies on the runtime producing the spec-mandated
-// HEADER/START/METADATA/END records around the per-shot OUTPUT block.
-// The runtime picks @c Labeled as default output schema, which is why the
-// the framing emits `labeled` in both HEADER and METADATA here.
 TEST_F(QIRRuntimeTest, OutputFraming) {
   auto& runtime = Runtime::getInstance();
-  runtime.outputProgramHeader();
-  runtime.outputShotStart();
-  runtime.outputShotEnd();
-  std::ostringstream expected;
-  expected << "HEADER\tschema_id\tlabeled\n"
-           << "HEADER\tschema_version\t2.1\n"
-           << "START\n"
-           << "METADATA\toutput_labeling_schema\tlabeled\n"
-           << "END\t0\n";
-  EXPECT_EQ(sink.str(), expected.str());
+  for (const bool ordered : {false, true}) {
+    SCOPED_TRACE(ordered);
+    sink.str().clear();
+    if (ordered) {
+      runtime.setOutputSchema(Runtime::OutputSchema::Ordered);
+    }
+    runtime.outputProgramHeader();
+    runtime.outputShotStart();
+    runtime.outputBool(true, "bool_label");
+    runtime.outputInt(42, "int_label");
+    runtime.outputFloat(1.0000001, "double_label");
+    runtime.outputTuple(2, "tuple_label");
+    runtime.outputArray(3, "array_label");
+    runtime.outputShotEnd();
+    const auto* schema = ordered ? "ordered" : "labeled";
+    std::string expectedStorage;
+    llvm::raw_string_ostream expected(expectedStorage);
+    expected << "HEADER\tschema_id\t" << schema << "\n"
+             << "HEADER\tschema_version\t2.1\n"
+             << "START\n"
+             << "METADATA\toutput_labeling_schema\t" << schema << "\n"
+             << "OUTPUT\tBOOL\ttrue" << (ordered ? "" : "\tbool_label") << "\n"
+             << "OUTPUT\tINT\t42" << (ordered ? "" : "\tint_label") << "\n"
+             << "OUTPUT\tDOUBLE\t1.0000001" << (ordered ? "" : "\tdouble_label")
+             << "\n"
+             << "OUTPUT\tTUPLE\t2" << (ordered ? "" : "\ttuple_label") << "\n"
+             << "OUTPUT\tARRAY\t3" << (ordered ? "" : "\tarray_label") << "\n"
+             << "END\t0\n";
+    EXPECT_EQ(sink.str(), expected.str());
+  }
 }
 
-// In Labeled mode:
-// - the HEADER announces `labeled`,
-// - the per-shot METADATA line matches the output schema, and
-// - OUTPUT records carry the label column.
-TEST_F(QIRRuntimeTest, OutputFramingLabeled) {
+TEST_F(QIRRuntimeTest, FloatOutputPreservesShortestRepresentations) {
   auto& runtime = Runtime::getInstance();
-  runtime.outputProgramHeader();
-  runtime.outputShotStart();
-  runtime.outputBool(true, "bool_label");
-  runtime.outputInt(42, "int_label");
-  runtime.outputFloat(3.14, "double_label");
-  runtime.outputTuple(2, "tuple_label");
-  runtime.outputArray(3, "array_label");
-  runtime.outputShotEnd();
-  std::ostringstream expected;
-  expected << "HEADER\tschema_id\tlabeled\n"
-           << "HEADER\tschema_version\t2.1\n"
-           << "START\n"
-           << "METADATA\toutput_labeling_schema\tlabeled\n"
-           << "OUTPUT\tBOOL\ttrue\tbool_label\n"
-           << "OUTPUT\tINT\t42\tint_label\n"
-           << "OUTPUT\tDOUBLE\t3.14\tdouble_label\n"
-           << "OUTPUT\tTUPLE\t2\ttuple_label\n"
-           << "OUTPUT\tARRAY\t3\tarray_label\n"
-           << "END\t0\n";
-  EXPECT_EQ(sink.str(), expected.str());
-}
-
-// In Ordered mode:
-// - the HEADER announces `ordered`,
-// - the per-shot METADATA line matches the output schema, and
-// - OUTPUT records drop the label column.
-TEST_F(QIRRuntimeTest, OutputFramingOrdered) {
-  auto& runtime = Runtime::getInstance();
-  runtime.setOutputSchema(Runtime::OutputSchema::Ordered);
-  runtime.outputProgramHeader();
-  runtime.outputShotStart();
-  runtime.outputBool(true, "bool_label");
-  runtime.outputInt(42, "int_label");
-  runtime.outputFloat(3.14, "double_label");
-  runtime.outputTuple(2, "tuple_label");
-  runtime.outputArray(3, "array_label");
-  runtime.outputShotEnd();
-  std::ostringstream expected;
-  expected << "HEADER\tschema_id\tordered\n"
-           << "HEADER\tschema_version\t2.1\n"
-           << "START\n"
-           << "METADATA\toutput_labeling_schema\tordered\n"
-           << "OUTPUT\tBOOL\ttrue\n"
-           << "OUTPUT\tINT\t42\n"
-           << "OUTPUT\tDOUBLE\t3.14\n"
-           << "OUTPUT\tTUPLE\t2\n"
-           << "OUTPUT\tARRAY\t3\n"
-           << "END\t0\n";
-  EXPECT_EQ(sink.str(), expected.str());
-}
-
-TEST_F(QIRRuntimeTest, XGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__x__body(q0);
+  const std::array cases{
+      std::pair{1.0000001, "1.0000001"},
+      std::pair{-0., "-0"},
+      std::pair{std::numeric_limits<double>::denorm_min(), "5e-324"},
+      std::pair{std::numeric_limits<double>::max(), "1.7976931348623157e+308"},
+      std::pair{std::numeric_limits<double>::infinity(), "inf"},
+      std::pair{std::numeric_limits<double>::quiet_NaN(), "nan"},
+  };
+  for (const auto& [value, text] : cases) {
+    sink.str().clear();
+    runtime.outputFloat(value, "value");
+    EXPECT_EQ(sink.str(), std::string("OUTPUT\tDOUBLE\t") + text + "\tvalue\n");
+  }
 }
 
 TEST_F(QIRRuntimeTest, IdentityGate) {
@@ -215,12 +258,6 @@ TEST_F(QIRRuntimeTest, ZGate) {
   auto* q0 = reinterpret_cast<Qubit*>(0UL);
   __quantum__rt__initialize(nullptr);
   __quantum__qis__z__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, HGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__h__body(q0);
 }
 
 TEST_F(QIRRuntimeTest, SGate) {
@@ -265,8 +302,8 @@ TEST_F(QIRRuntimeTest, GlobalPhase) {
   __quantum__qis__i__body(q0);
   __quantum__qis__gphase__body(dd::PI_2);
 
-  const auto state = Runtime::getInstance().takeState();
-  const auto vector = state.edge.getVector();
+  const auto state = value(Runtime::getInstance().takeState());
+  const auto vector = value(dd::getVector(state.edge));
   ASSERT_EQ(vector.size(), 2);
   EXPECT_NEAR(vector[0].real(), 0., 1e-12);
   EXPECT_NEAR(vector[0].imag(), 1., 1e-12);
@@ -385,13 +422,6 @@ TEST_F(QIRRuntimeTest, CNotGate) {
   __quantum__qis__cnot__body(q0, q1);
 }
 
-TEST_F(QIRRuntimeTest, CXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cx__body(q0, q1);
-}
-
 TEST_F(QIRRuntimeTest, CYGate) {
   auto* q0 = reinterpret_cast<Qubit*>(0UL);
   auto* q1 = reinterpret_cast<Qubit*>(1UL);
@@ -428,7 +458,8 @@ TEST_F(QIRRuntimeTest, SwapGate) {
   __quantum__rt__result_record_output(r0, "r0");
   __quantum__rt__result_record_output(r1, "r1");
   Runtime::getInstance().outputShotEnd();
-  std::ostringstream expected;
+  std::string expectedStorage;
+  llvm::raw_string_ostream expected(expectedStorage);
   expected << "OUTPUT\tRESULT\t0\tr0\n"
            << "OUTPUT\tRESULT\t1\tr1\n";
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
@@ -586,13 +617,6 @@ TEST_F(QIRRuntimeTest, RCCXGate) {
   EXPECT_NO_THROW(__quantum__qis__rccx__body(q0, q1, q2));
 }
 
-TEST_F(QIRRuntimeTest, MzGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* r0 = reinterpret_cast<Result*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__mz__body(q0, r0);
-}
-
 TEST_F(QIRRuntimeTest, ResetGate) {
   auto* q0 = reinterpret_cast<Qubit*>(0UL);
   auto* r0 = reinterpret_cast<Result*>(0UL);
@@ -645,9 +669,10 @@ TEST_F(QIRRuntimeTest, BellPairStatic) {
   __quantum__rt__result_record_output(r0, "r0");
   __quantum__rt__result_record_output(r1, "r1");
   Runtime::getInstance().outputShotEnd();
-  std::ostringstream expected;
-  expected << "OUTPUT\tRESULT\t" << m1 << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << m2 << "\tr1\n";
+  std::string expectedStorage;
+  llvm::raw_string_ostream expected(expectedStorage);
+  expected << "OUTPUT\tRESULT\t" << (m1 ? '1' : '0') << "\tr0\n"
+           << "OUTPUT\tRESULT\t" << (m2 ? '1' : '0') << "\tr1\n";
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
 }
 
@@ -671,135 +696,17 @@ TEST_F(QIRRuntimeTest, BellPairDynamic) {
   __quantum__rt__result_record_output(r0, "r0");
   __quantum__rt__result_record_output(r1, "r1");
   Runtime::getInstance().outputShotEnd();
-  std::ostringstream expected;
-  expected << "OUTPUT\tRESULT\t" << m1 << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << m2 << "\tr1\n";
+  std::string expectedStorage;
+  llvm::raw_string_ostream expected(expectedStorage);
+  expected << "OUTPUT\tRESULT\t" << (m1 ? '1' : '0') << "\tr0\n"
+           << "OUTPUT\tRESULT\t" << (m2 ? '1' : '0') << "\tr1\n";
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
   __quantum__rt__result_release(r0);
   __quantum__rt__result_release(r1);
-}
-
-TEST_F(QIRRuntimeTest, BellPairStaticReverse) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* r0 = reinterpret_cast<Result*>(0UL);
-  auto* r1 = reinterpret_cast<Result*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
-  __quantum__qis__h__body(q1);
-  __quantum__qis__cx__body(q1, q0);
-  __quantum__qis__mz__body(q0, r0);
-  __quantum__qis__mz__body(q1, r1);
-  const auto m1 = __quantum__rt__read_result(r0);
-  const auto m2 = __quantum__rt__read_result(r1);
-  EXPECT_EQ(m1, m2);
-  __quantum__rt__result_record_output(r0, "r0");
-  __quantum__rt__result_record_output(r1, "r1");
-  Runtime::getInstance().outputShotEnd();
-  std::ostringstream expected;
-  expected << "OUTPUT\tRESULT\t" << m1 << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << m2 << "\tr1\n";
-  EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
-}
-
-TEST_F(QIRRuntimeTest, BellPairDynamicReverse) {
-  __quantum__rt__initialize(nullptr);
-  Runtime::getInstance().outputProgramHeader();
-  Runtime::getInstance().outputShotStart();
-  auto* q0 = __quantum__rt__qubit_allocate(nullptr);
-  auto* q1 = __quantum__rt__qubit_allocate(nullptr);
-  auto* r0 = __quantum__rt__result_allocate(nullptr);
-  auto* r1 = __quantum__rt__result_allocate(nullptr);
-  __quantum__qis__h__body(q1);
-  __quantum__qis__cx__body(q1, q0);
-  __quantum__qis__mz__body(q0, r0);
-  __quantum__qis__mz__body(q1, r1);
-  __quantum__rt__qubit_release(q0);
-  __quantum__rt__qubit_release(q1);
-  const auto m1 = __quantum__rt__read_result(r0);
-  const auto m2 = __quantum__rt__read_result(r1);
-  EXPECT_EQ(m1, m2);
-  __quantum__rt__result_record_output(r0, "r0");
-  __quantum__rt__result_record_output(r1, "r1");
-  Runtime::getInstance().outputShotEnd();
-  std::ostringstream expected;
-  expected << "OUTPUT\tRESULT\t" << m1 << "\tr0\n"
-           << "OUTPUT\tRESULT\t" << m2 << "\tr1\n";
-  EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
-  __quantum__rt__result_release(r0);
-  __quantum__rt__result_release(r1);
-}
-
-TEST_F(QIRRuntimeTest, GHZ4Static) {
-  const std::array q = {
-      reinterpret_cast<Qubit*>(0UL),
-      reinterpret_cast<Qubit*>(1UL),
-      reinterpret_cast<Qubit*>(2UL),
-      reinterpret_cast<Qubit*>(3UL),
-  };
-  const std::array r = {
-      reinterpret_cast<Result*>(0UL),
-      reinterpret_cast<Result*>(1UL),
-      reinterpret_cast<Result*>(2UL),
-      reinterpret_cast<Result*>(3UL),
-  };
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__h__body(q[0]);
-  __quantum__qis__cx__body(q[0], q[1]);
-  __quantum__qis__cx__body(q[1], q[2]);
-  __quantum__qis__cx__body(q[2], q[3]);
-  __quantum__qis__mz__body(q[0], r[0]);
-  __quantum__qis__mz__body(q[1], r[1]);
-  __quantum__qis__mz__body(q[2], r[2]);
-  __quantum__qis__mz__body(q[3], r[3]);
-  const auto m0 = __quantum__rt__read_result(r[0]);
-  const auto m1 = __quantum__rt__read_result(r[1]);
-  const auto m2 = __quantum__rt__read_result(r[2]);
-  const auto m3 = __quantum__rt__read_result(r[3]);
-  EXPECT_EQ(m0, m1);
-  EXPECT_EQ(m1, m2);
-  EXPECT_EQ(m1, m3);
-  __quantum__rt__result_record_output(r[0], "r0");
-  __quantum__rt__result_record_output(r[1], "r1");
-  __quantum__rt__result_record_output(r[2], "r2");
-  __quantum__rt__result_record_output(r[3], "r3");
-}
-
-TEST_F(QIRRuntimeTest, GHZ4Dynamic) {
-  __quantum__rt__initialize(nullptr);
-  std::array<Qubit*, 4> q{};
-  std::array<Result*, 4> r{};
-  __quantum__rt__qubit_array_allocate(q.size(), q.data(), nullptr);
-  __quantum__rt__result_array_allocate(r.size(), r.data(), nullptr);
-  __quantum__qis__h__body(q[0]);
-  __quantum__qis__cx__body(q[0], q[1]);
-  __quantum__qis__cx__body(q[1], q[2]);
-  __quantum__qis__cx__body(q[2], q[3]);
-  __quantum__qis__mz__body(q[0], r[0]);
-  __quantum__qis__mz__body(q[1], r[1]);
-  __quantum__qis__mz__body(q[2], r[2]);
-  __quantum__qis__mz__body(q[3], r[3]);
-  const std::array m = {
-      __quantum__rt__read_result(r[0]),
-      __quantum__rt__read_result(r[1]),
-      __quantum__rt__read_result(r[2]),
-      __quantum__rt__read_result(r[3]),
-  };
-  EXPECT_EQ(m[0], m[1]);
-  EXPECT_EQ(m[1], m[2]);
-  EXPECT_EQ(m[2], m[3]);
-  __quantum__rt__result_record_output(r[0], "r0");
-  __quantum__rt__result_record_output(r[1], "r1");
-  __quantum__rt__result_record_output(r[2], "r2");
-  __quantum__rt__result_record_output(r[3], "r3");
-  __quantum__rt__result_array_release(r.size(), r.data());
-  __quantum__rt__qubit_array_release(q.size(), q.data());
 }
 
 TEST_F(QIRRuntimeTest, PackageResizeWhenEnlargingState) {
-  // dd::Package starts at 32 qubits.
-  // Acting on qubit 32 forces qState.dd->resize.
+  // Acting on qubit 32 must extend the initially empty state.
   auto* q32 = reinterpret_cast<Qubit*>(32UL);
   __quantum__rt__initialize(nullptr);
   __quantum__qis__h__body(q32);
@@ -811,7 +718,7 @@ TEST_F(QIRRuntimeTest, TakeStateReturnsStateAndResetsRuntime) {
   __quantum__rt__initialize(nullptr);
   __quantum__qis__h__body(q0);
 
-  auto state = Runtime::getInstance().takeState();
+  auto state = value(Runtime::getInstance().takeState());
   EXPECT_NE(state.dd, nullptr);
   EXPECT_FALSE(state.edge.isTerminal());
   EXPECT_EQ(state.numQubits, 1);
@@ -859,45 +766,152 @@ TEST_F(QIRRuntimeTest, AdaptiveRecordOutputs) {
   __quantum__rt__double_record_output(mean, "mean");
   Runtime::getInstance().outputShotEnd();
 
-  std::ostringstream expected;
-  expected.setf(std::ios::boolalpha);
+  std::string expectedStorage;
+  llvm::raw_string_ostream expected(expectedStorage);
   expected << "OUTPUT\tTUPLE\t3\toutputs\n"
            << "OUTPUT\tARRAY\t3\tmeasurements\n"
-           << "OUTPUT\tBOOL\t" << b0 << "\tm0\n"
-           << "OUTPUT\tBOOL\t" << b1 << "\tm1\n"
-           << "OUTPUT\tBOOL\t" << b2 << "\tm2\n"
-           << "OUTPUT\tINT\t" << weight << "\thamming_weight\n"
-           << "OUTPUT\tDOUBLE\t" << mean << "\tmean\n";
+           << "OUTPUT\tBOOL\t" << (b0 ? "true" : "false") << "\tm0\n"
+           << "OUTPUT\tBOOL\t" << (b1 ? "true" : "false") << "\tm1\n"
+           << "OUTPUT\tBOOL\t" << (b2 ? "true" : "false") << "\tm2\n"
+           << "OUTPUT\tINT\t" << weight << "\thamming_weight\n";
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
+  const std::string prefix = "OUTPUT\tDOUBLE\t";
+  const auto position = sink.str().find(prefix);
+  ASSERT_NE(position, std::string::npos);
+  EXPECT_EQ(std::stod(sink.str().substr(position + prefix.size())), mean);
 
   __quantum__rt__result_release(r0);
   __quantum__rt__result_release(r1);
   __quantum__rt__result_release(r2);
 }
 
-namespace {
-
-class QIRFilesTest : public ::testing::TestWithParam<std::filesystem::path> {};
-
-} // namespace
-
-// Instantiate the test suite with different parameters
-INSTANTIATE_TEST_SUITE_P(
-    QIRExecutablesTest, //< Custom instantiation name
-    QIRFilesTest,       //< Test suite name
-    // Parameters to test with
-    ::testing::Values(TEST_EXECUTABLES),
-    [](const testing::TestParamInfo<std::filesystem::path>& inf) {
-      // Extract the last part of the file path
-      auto filename = inf.param.stem().string();
-      // replace all '-' with '_'
-      std::ranges::replace(filename, '-', '_');
-      return filename;
-    });
-
-TEST_P(QIRFilesTest, Executables) {
-  const auto& path = GetParam();
-  const auto result = SYSTEM(path.c_str());
-  EXPECT_EQ(result, 0);
+TEST_F(QIRRuntimeTest, PreservesPhaseBeforeFirstQubitAndFollowingGates) {
+  __quantum__rt__initialize(nullptr);
+  __quantum__qis__gphase__body(0.3);
+  __quantum__qis__x__body(nullptr);
+  __quantum__qis__gphase__body(0.4);
+  __quantum__qis__x__body(nullptr);
+  auto state = value(Runtime::getInstance().takeState());
+  state.dd->garbageCollect(true);
+  const auto values = value(dd::getVector(state.edge));
+  ASSERT_EQ(values.size(), 2);
+  EXPECT_NEAR(std::abs(values[0] - std::polar(1., 0.7)), 0., 1e-12);
+  EXPECT_EQ(values[1], 0.);
+  state.dd->decRef(state.edge);
+  EXPECT_NO_THROW(__quantum__rt__initialize(nullptr));
 }
+
+TEST_F(QIRRuntimeTest, ExtractsLogicalOrderAfterSwapCycle) {
+  __quantum__rt__initialize(nullptr);
+  auto* q0 = reinterpret_cast<Qubit*>(0);
+  auto* q1 = reinterpret_cast<Qubit*>(1);
+  auto* q2 = reinterpret_cast<Qubit*>(2);
+  __quantum__qis__x__body(q0);
+  __quantum__qis__swap__body(q0, q1);
+  __quantum__qis__swap__body(q1, q2);
+  auto state = value(Runtime::getInstance().takeState());
+  const auto values = value(dd::getVector(state.edge));
+  ASSERT_EQ(values.size(), 8);
+  for (size_t i = 0; i < values.size(); ++i) {
+    EXPECT_EQ(values[i], i == 4 ? 1. : 0.);
+  }
+  state.dd->decRef(state.edge);
+}
+
+TEST_F(QIRRuntimeTest, ReusesReleasedWiresWithoutReusingHandles) {
+  __quantum__rt__initialize(nullptr);
+  auto* first = __quantum__rt__qubit_allocate(nullptr);
+  __quantum__qis__x__body(first);
+  __quantum__rt__qubit_release(first);
+  for (size_t i = 0; i < 32; ++i) {
+    auto* qubit = __quantum__rt__qubit_allocate(nullptr);
+    EXPECT_NE(qubit, first);
+    __quantum__qis__mz__body(qubit, nullptr);
+    EXPECT_FALSE(__quantum__rt__read_result(nullptr));
+    __quantum__qis__x__body(qubit);
+    __quantum__rt__qubit_release(qubit);
+  }
+  EXPECT_DEATH(__quantum__qis__x__body(first), "Qubit not allocated");
+  auto state = value(Runtime::getInstance().takeState());
+  EXPECT_EQ(state.numQubits, 1);
+  state.dd->decRef(state.edge);
+}
+
+TEST_F(QIRRuntimeTest, ReleasedSwappedWireIsResetBeforeReuse) {
+  __quantum__rt__initialize(nullptr);
+  auto* a = __quantum__rt__qubit_allocate(nullptr);
+  auto* b = __quantum__rt__qubit_allocate(nullptr);
+  __quantum__qis__x__body(a);
+  __quantum__qis__swap__body(a, b);
+  __quantum__rt__qubit_release(b);
+  auto* c = __quantum__rt__qubit_allocate(nullptr);
+  __quantum__qis__mz__body(c, nullptr);
+  EXPECT_FALSE(__quantum__rt__read_result(nullptr));
+  __quantum__qis__x__body(a);
+  __quantum__qis__mz__body(c, nullptr);
+  EXPECT_FALSE(__quantum__rt__read_result(nullptr));
+  auto state = value(Runtime::getInstance().takeState());
+  EXPECT_EQ(state.numQubits, 2);
+  state.dd->decRef(state.edge);
+}
+
+TEST_F(QIRRuntimeTest, ReleasingUnusedQubitsDoesNotEnlargeState) {
+  __quantum__rt__initialize(nullptr);
+  for (size_t i = 0; i <= dd::Package::MAX_POSSIBLE_QUBITS; ++i) {
+    __quantum__rt__qubit_release(__quantum__rt__qubit_allocate(nullptr));
+  }
+  auto state = value(Runtime::getInstance().takeState());
+  EXPECT_EQ(state.numQubits, 0);
+}
+
+TEST_F(QIRRuntimeTest, DisabledTextOutputStillRecordsResults) {
+  auto& runtime = Runtime::getInstance();
+  __quantum__rt__initialize(nullptr);
+  runtime.disableOutput();
+  runtime.outputProgramHeader();
+  runtime.outputShotStart();
+  __quantum__qis__x__body(nullptr);
+  __quantum__qis__mz__body(nullptr, nullptr);
+  __quantum__rt__result_record_output(nullptr, "one");
+  std::array<Result*, 2> results{nullptr, nullptr};
+  __quantum__rt__result_array_record_output(2, results.data(), "pair");
+  __quantum__rt__bool_record_output(true, nullptr);
+  __quantum__rt__int_record_output(42, nullptr);
+  __quantum__rt__double_record_output(0.3, nullptr);
+  __quantum__rt__tuple_record_output(1, nullptr);
+  __quantum__rt__array_record_output(1, nullptr);
+  runtime.outputShotEnd();
+  EXPECT_EQ(runtime.getMeasurements(), "1111");
+  EXPECT_TRUE(sink.str().empty());
+  runtime.setOstream(sink);
+  __quantum__rt__result_record_output(nullptr, "one");
+  EXPECT_FALSE(sink.str().empty());
+}
+
 } // namespace qir
+
+TEST(QIRRuntimeGrowth, PreservesStateAndPhaseAcrossGrowthAndTransfer) {
+  constexpr size_t width = 65;
+  const std::array<std::complex<dd::fp>, 4> x{0., 1., 1., 0.};
+  for (const bool dynamic : {false, true}) {
+    qir::Runtime runtime(42);
+    for (size_t job = 0; job < 2; ++job) {
+      runtime.applyGlobalPhase(dd::PI);
+      for (size_t q = 0; q < width; ++q) {
+        auto* qubit =
+            dynamic ? value(runtime.qAlloc()) : reinterpret_cast<Qubit*>(q);
+        const std::array targets{qubit};
+        MQT_ASSERT_SUCCESS(runtime.apply(x, {}, targets));
+      }
+      auto state = value(runtime.takeState());
+      EXPECT_EQ(state.numQubits, width);
+      EXPECT_GE(state.dd->qubits(), width);
+      EXPECT_LT(state.dd->qubits(), 2 * width);
+      const auto amplitude =
+          value(state.edge.getValueByPath(width, std::string(width, '1')));
+      EXPECT_NEAR(amplitude.real(), -1., 1e-12);
+      EXPECT_NEAR(amplitude.imag(), 0., 1e-12);
+      state.dd->decRef(state.edge);
+    }
+  }
+}

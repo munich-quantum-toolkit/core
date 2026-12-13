@@ -1,6 +1,3 @@
-<!--- This file has been generated from an external template. Please do not modify it directly. -->
-<!--- Changes should be contributed to https://github.com/munich-quantum-toolkit/templates. -->
-
 # Tooling
 
 This page summarizes the main tools, software, and standards used in MQT Core.
@@ -14,7 +11,7 @@ understand the project's ecosystem.
 | **CMake**        | Build system.                        | [Documentation](https://cmake.org/).                                                                          |
 | **clang-format** | Code formatter (LLVM style).         | [Documentation](https://clang.llvm.org/docs/ClangFormat.html). Config: {code}`.clang-format` in project root. |
 | **clang-tidy**   | Static analysis and linting for C++. | [Documentation](https://clang.llvm.org/extra/clang-tidy/). Config: {code}`.clang-tidy` in project root.       |
-| **Doxygen**      | C++ API documentation (comments).    | [Documentation](https://www.doxygen.nl/). Rendered in Sphinx via [breathe](https://breathe.readthedocs.io/).  |
+| **Doxygen**      | C++ API documentation (comments).    | [Documentation](https://www.doxygen.nl/). Native HTML linked from Sphinx.                                     |
 | **GoogleTest**   | C++ unit testing.                    | [Primer](https://google.github.io/googletest/primer.html). Tests in {code}`test/`; run via CTest.             |
 
 ## C++/Python Bindings and Packaging
@@ -27,7 +24,10 @@ understand the project's ecosystem.
 
 Projects use `nanobind`'s split mode to build one `cp311-abi3` wheel per
 platform for GIL-enabled CPython 3.11 and newer. The `nanobind-backend` package
-supplies the interpreter-specific runtime.
+supplies the interpreter-specific runtime. MQT Core links its native libraries
+into one extension; public Python modules expose its submodules. Native
+algorithms follow LLVM's exception and RTTI settings. Python bindings retain
+both for nanobind's type registration and exception translation.
 
 Free-threaded CPython uses the separate
 [Stable ABI for Free-Threaded Builds (`abi3t`)](https://peps.python.org/pep-0803/).

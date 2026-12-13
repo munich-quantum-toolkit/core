@@ -6,13 +6,14 @@
 #
 # Licensed under the MIT License
 
-if(BUILD_MQT_CORE_MLIR AND BUILD_MQT_CORE_QDMI_DDSIM_DEVICE)
-  add_subdirectory(dd)
+get_target_property(QDMI_VERSION qdmi::qdmi VERSION)
+if(NOT QDMI_VERSION OR QDMI_VERSION VERSION_LESS QDMI_MINIMUM_VERSION)
+  message(FATAL_ERROR "QDMI ${QDMI_MINIMUM_VERSION} or newer is required. Found ${QDMI_VERSION}.")
 endif()
+
+add_subdirectory(dd)
 if(BUILD_MQT_CORE_QDMI_SC_DEVICE)
   add_subdirectory(sc)
 endif()
 
-set(MQT_CORE_TARGETS
-    ${MQT_CORE_TARGETS}
-    PARENT_SCOPE)
+set(MQT_CORE_TARGETS ${MQT_CORE_TARGETS} PARENT_SCOPE)

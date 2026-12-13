@@ -15,9 +15,7 @@ function(run_success description output_variable)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "${description} failed with exit code ${result}:\n${output}${error}")
   endif()
-  set(${output_variable}
-      "${output}"
-      PARENT_SCOPE)
+  set(${output_variable} "${output}" PARENT_SCOPE)
 endfunction()
 
 function(run_failure description)
@@ -38,32 +36,23 @@ endif()
 file(REMOVE_RECURSE "${OUTPUT_DIR}")
 file(MAKE_DIRECTORY "${OUTPUT_DIR}")
 
-run_success("top-level help" help_output "${CLI}" --help)
+run_success("top-level help" help_output "${CLI}" bench --help)
 if(help_output MATCHES "cfg-hide-cold-paths")
   message(FATAL_ERROR "help exposed unrelated LLVM options")
 endif()
 
-run_success("benchmark listing" list_output "${CLI}" list)
+run_success("benchmark listing" list_output "${CLI}" bench list)
 string(JSON benchmark_count LENGTH "${list_output}" benchmarks)
-if(NOT benchmark_count EQUAL 6)
-  message(FATAL_ERROR "list returned ${benchmark_count} benchmarks instead of 6")
+if(NOT benchmark_count EQUAL 17)
+  message(FATAL_ERROR "list returned ${benchmark_count} benchmarks instead of 17")
 endif()
 
-run_success("multiplexer description" describe_output "${CLI}" describe multiplexer)
+run_success("multiplexer description" describe_output "${CLI}" bench describe multiplexer)
 string(JSON schema GET "${describe_output}" "$schema")
 if(NOT schema STREQUAL "https://json-schema.org/draft/2020-12/schema")
   message(FATAL_ERROR "describe did not return a JSON Schema")
 endif()
-string(
-  JSON
-  minimum_qubits
-  GET
-  "${describe_output}"
-  properties
-  parameters
-  properties
-  qubits
-  minimum)
+string(JSON minimum_qubits GET "${describe_output}" properties parameters properties qubits minimum)
 if(NOT minimum_qubits EQUAL 2)
   message(FATAL_ERROR "multiplexer schema returned minimum ${minimum_qubits} instead of 2")
 endif()
@@ -76,6 +65,7 @@ run_success(
   "QC generation"
   generate_output
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${instance_specification}"
@@ -108,6 +98,7 @@ file(COPY_FILE "${manifest_path}" "${manifest_only_path}")
 run_failure(
   "generation beside an existing manifest"
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${instance_specification}"
@@ -116,14 +107,15 @@ run_failure(
   --output
   "${manifest_only_directory}")
 file(SHA256 "${manifest_only_path}" retained_manifest_only_hash)
-if(EXISTS "${manifest_only_program_path}" OR NOT retained_manifest_only_hash STREQUAL
-                                             original_manifest_hash)
+if(EXISTS "${manifest_only_program_path}"
+   OR NOT retained_manifest_only_hash STREQUAL original_manifest_hash)
   message(FATAL_ERROR "a manifest collision created a program or changed the manifest")
 endif()
 
 run_failure(
   "generation beside existing outputs"
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${instance_specification}"
@@ -133,8 +125,8 @@ run_failure(
   "${qc_directory}")
 file(SHA256 "${program_path}" retained_program_hash)
 file(SHA256 "${manifest_path}" retained_manifest_hash)
-if(NOT retained_program_hash STREQUAL original_program_hash OR NOT retained_manifest_hash STREQUAL
-                                                               original_manifest_hash)
+if(NOT retained_program_hash STREQUAL original_program_hash
+   OR NOT retained_manifest_hash STREQUAL original_manifest_hash)
   message(FATAL_ERROR "a rejected generation changed an existing output")
 endif()
 file(GLOB qc_temporary_files "${qc_directory}/*.tmp-*")
@@ -147,6 +139,7 @@ run_success(
   "generation in a path containing a percent sign"
   percent_output
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${instance_specification}"
@@ -163,7 +156,14 @@ endif()
 set(counts "${OUTPUT_DIR}/counts.json")
 file(WRITE "${counts}" "{\"schema_version\":1,\"counts\":{\"00\":2,\"10\":1,\"11\":1}}\n")
 execute_process(
-  COMMAND "${CLI}" evaluate --manifest "${manifest_path}" --counts -
+  COMMAND
+    "${CLI}"
+    bench
+    evaluate
+    --manifest
+    "${manifest_path}"
+    --counts
+    -
   INPUT_FILE "${counts}"
   RESULT_VARIABLE evaluation_result
   OUTPUT_VARIABLE evaluation_output
@@ -181,7 +181,16 @@ if(NOT evaluated_case_id STREQUAL case_id OR total_variation_distance GREATER 1e
 endif()
 
 execute_process(
-  COMMAND "${CLI}" generate --instance-specification - --format jeff --output "${qc_directory}"
+  COMMAND
+    "${CLI}"
+    bench
+    generate
+    --instance-specification
+    -
+    --format
+    jeff
+    --output
+    "${qc_directory}"
   INPUT_FILE "${instance_specification}"
   RESULT_VARIABLE jeff_result
   OUTPUT_VARIABLE jeff_output
@@ -211,6 +220,7 @@ set(invalid_format_directory "${OUTPUT_DIR}/invalid-format")
 run_failure(
   "invalid output format"
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${instance_specification}"
@@ -229,6 +239,7 @@ file(WRITE "${invalid_instance_specification}"
 run_failure(
   "invalid instance specification"
   "${CLI}"
+  bench
   generate
   --instance-specification
   "${invalid_instance_specification}"

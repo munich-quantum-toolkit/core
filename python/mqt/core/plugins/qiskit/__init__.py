@@ -12,6 +12,14 @@
 
 from __future__ import annotations
 
+__lazy_modules__ = {
+    "mqt.core.plugins.qiskit.backend",
+    "mqt.core.plugins.qiskit.estimator",
+    "mqt.core.plugins.qiskit.exceptions",
+    "mqt.core.plugins.qiskit.job",
+    "mqt.core.plugins.qiskit.provider",
+}
+
 from importlib import import_module
 from typing import TYPE_CHECKING
 
@@ -29,26 +37,29 @@ __all__ = [
 ]
 
 if TYPE_CHECKING or HAS_QISKIT:
-    from .backend import QDMIBackend
-    from .exceptions import (
+    from mqt.core.plugins.qiskit.backend import DDSIMBackend, QDMIBackend
+    from mqt.core.plugins.qiskit.estimator import DDEstimator
+    from mqt.core.plugins.qiskit.exceptions import (
         CircuitValidationError,
+        JobExecutionError,
         JobSubmissionError,
         QDMIQiskitError,
         TranslationError,
-        UnsupportedFormatError,
         UnsupportedOperationError,
     )
-    from .job import QDMIJob
-    from .provider import QDMIProvider
+    from mqt.core.plugins.qiskit.job import QDMIJob
+    from mqt.core.plugins.qiskit.provider import QDMIProvider
 
     __all__ += [
         "CircuitValidationError",
+        "DDEstimator",
+        "DDSIMBackend",
+        "JobExecutionError",
         "JobSubmissionError",
         "QDMIBackend",
         "QDMIJob",
         "QDMIProvider",
         "QDMIQiskitError",
         "TranslationError",
-        "UnsupportedFormatError",
         "UnsupportedOperationError",
     ]

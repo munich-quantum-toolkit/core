@@ -4,42 +4,77 @@ kernelspec:
   name: python3
 mystnb:
   number_source_lines: true
+  output_stderr: remove
 ---
 
 # PennyLane interface for gate-based QDMI devices
 
-The {py:mod}`mqt.core.plugins.pennylane` module implements PennyLane's device
-interface for gate-based quantum devices exposed through QDMI. PennyLane
-programs are preprocessed into executable tapes, converted to a program format
-advertised by the selected QDMI device, submitted through the QDMI bindings, and
-reconstructed from finite-shot QDMI results.
+The {py:mod}`mqt.core.plugins.pennylane` module runs PennyLane QNodes and
+Catalyst-compiled functions on gate-based QDMI devices. MQT Core compiles the
+circuits for the selected device and reconstructs finite-shot measurement
+results.
 
-Any registered gate-based QDMI device can use this integration if it advertises
-OpenQASM 3 or OpenQASM 2, accepts finite-shot jobs, and returns
-computational-basis samples. Specialized neutral-atom interfaces, pulse-level
-control, and analytic execution are out of scope for now. The examples below use
-the local [DD-based simulator device](ddsim_device.md) included with MQT Core
-and require no credentials or remote resources.
+The QDMI device must provide gate and topology metadata usable by MQT Core's
+compiler, accept a
+[supported executable format](../mlir/target_compilation.md#choose-a-format),
+and return computational-basis samples or counts. The examples use the local
+[DD-based simulator device](ddsim_device.md) and require no credentials or
+remote resources.
 
-Install MQT Core with the optional PennyLane dependency into the active
-environment:
+## Install
+
+Install MQT Core with the optional PennyLane dependency:
 
 ```bash
 uv pip install "mqt-core[pennylane]"
 ```
 
-## Quickstart
+For compilation with `qp.qjit`, also install Catalyst:
 
-A Bell-state circuit illustrates device discovery by stable ID, circuit
-conversion, execution, and finite-shot result reconstruction.
+```bash
+uv pip install "mqt-core[pennylane,catalyst]"
+```
+
+Catalyst is optional for ordinary QNodes. The extra installs a stable Catalyst
+release from 0.15 and below 1.0 on supported Python versions and platforms. MQT
+Core tests the 0.15.0 device interface and warns once when loading a newer minor
+version. Because Catalyst uses a native device interface, an incompatible ABI
+can crash the process. See the
+[Catalyst installation guide](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/installation.html)
+for platform requirements.
+
+## Configure a device
+
+Select the local simulator by its stable device ID. The seed makes sampling
+reproducible.
 
 ```{code-cell} ipython3
 import pennylane as qp
 
-bell_device = qp.device("mqt.ddsim.default", wires=2, shots=1000)
+device = qp.device("mqt.ddsim.default", wires=2, seed=7)
+```
 
+The device gives every program its own random stream. Program `i` uses seed
+`7 + i`, where `i` counts programs across all earlier executions of this device
+instance. Each shot-vector copy of a preprocessed tape counts as one program.
+Thus, one execution of five programs gives the same samples as several smaller
+executions of the same programs in the same order, and repeated executions do
+not restart the same random stream. Seeds wrap modulo $2^{32}$. Omit the seed or
+pass `None` for fresh randomness. A generic QDMI device accepts the same option
+when the provider supports seeded execution. Use `job_parameters` for a mapping
+of `CustomJobParameter` members to provider-specific values.
 
-@qp.qnode(bell_device)
+DDSIM uses the number of declared wires as its session width. To expose two
+wires on a simulator with spare capacity, pass `wires=2, num_qubits=12`. Omit
+both to use the configured width. Set `max_workers=1` for serial sampling. See
+[session width](ddsim_device.md#session-width).
+
+## Run a QNode
+
+Prepare a Bell state and count the outcomes of 1,000 shots:
+
+```{code-cell} ipython3
+@qp.qnode(device, shots=1000)
 def bell_state():
     qp.Hadamard(0)
     qp.CNOT(wires=[0, 1])
@@ -47,247 +82,128 @@ def bell_state():
 
 
 bell_counts = bell_state()
-bell_counts
+print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 ```
 
 Only the computational-basis states $00$ and $11$ have nonzero probability, up
 to finite-shot fluctuations in their relative frequencies.
 
+Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
+
+```python
+@qp.qjit
+@qp.qnode(device, shots=1000)
+def compiled_expectation(angle):
+    qp.RY(angle, 0)
+    qp.CNOT(wires=[0, 1])
+    return qp.expval(qp.Z(0))
+
+
+value = compiled_expectation(0.4)
+print(f"Compiled expectation: {value}")
+```
+
+The default `qp.qjit` mode applies PennyLane preprocessing and supports
+parameter-shift gradients. Catalyst also offers experimental program capture;
+its current preprocessing and differentiation limits are described under
+[Supported gate-level scope](#supported-gate-level-scope).
+
 ## Program conversion
 
-PennyLane first preprocesses every quantum tape. The preprocessing pipeline
-validates the execution request, decomposes higher-level operations, maps
-measurements to computational-basis sampling, and reconstructs the requested
-finite-shot results from the samples returned through QDMI.
+PennyLane preprocesses ordinary QNode tapes by decomposing unsupported
+operations, splitting incompatible measurements, changing measurement bases, and
+expanding parameter broadcasts. MQT Core then synthesizes gates and routes the
+circuits for the selected QDMI target. Programs need not use the provider's
+native gate names or physical qubit placement. Invalid target metadata and
+unsupported target configurations fail before submission; all programs in an
+ordinary QNode batch are prepared before any jobs are submitted. The device
+retains one target snapshot for its lifetime.
 
-MQT Core selects the program format in the following order:
+The compiler uses MQT Core's
+[format preference](../mlir/target_compilation.md#choose-a-format). IQM targets
+must provide physical site names and supported gate metadata. Terminal readout
+follows ascending physical site IDs; the compiled result layout restores the
+input circuit's output order. Results follow PennyLane's wire order regardless
+of physical placement. If the provider returns only counts, samples are
+reconstructed without temporal shot order. Terminal measurements of a compiled
+circuit share one provider readout.
 
-1. OpenQASM 3 if the QDMI device advertises it.
-2. OpenQASM 2 only if OpenQASM 3 is unavailable.
-3. A format error before job creation if neither format is available.
+An ordinary QNode compiles the wires used by its tape, unless a measurement
+requests all device wires. Wires that no operation touches have a known zero
+value, so MQT Core supplies those values without device readout. A tape
+containing only untouched wires needs no provider job. The compiler's result
+mapping keeps the returned values in PennyLane wire order. See
+[terminal readout](../mlir/target_compilation.md#terminal-readout-and-results).
 
-The OpenQASM 3 converter selects operation spellings advertised by the QDMI
-device and validates the program against its topology. If conversion fails, MQT
-Core reports the OpenQASM 3 error rather than retrying with OpenQASM 2. A device
-that advertises only OpenQASM 2 uses PennyLane's `qp.to_openqasm` serializer
-after device preprocessing.
+Hardware parameter constraints come from the provider's QDMI operation metadata.
+Both execution modes use the same compiler target, including fixed angles and
+bounded parameters when the provider advertises them.
 
-The converter reuses successful capability checks for each gate and wire
-location within its device session. Every circuit still validates its own
-parameters and wire arguments. Open a new device session to use changed
-capabilities or topology.
+Catalyst compiles the host control flow ahead of time. MQT Core records and
+compiles the quantum program at execution time using the current parameter
+values. Include this device compilation cost when measuring repeated calls.
 
-QDMI waits and sample/count retrieval release the Python GIL, allowing unrelated
-Python threads to run while a provider waits or downloads results.
+### Compiler options and compiled programs
 
-## End-to-end use case: finite-shot MaxCut QAOA
+To control compilation, pass {py:class}`~mqt.core.mlir.CompilationOptions` as
+`compile_options` when you create the device. The options apply to every program
+that the device compiles, in ordinary and Catalyst-compiled QNodes. For example,
+a seed makes compiler randomness reproducible, and `enable_timing` writes an
+MLIR pass timing report to standard error. The compiler seed is separate from
+the DDSIM sampling `seed`:
 
-Consider MaxCut on the fixed graph with $E=\{(0,1),(0,2),(1,2),(2,3)\}$.
+```python
+from mqt.core.mlir import CompilationOptions
 
-```{code-cell} ipython3
-from collections import Counter
-import time
-
-import matplotlib.pyplot as plt
-import networkx as nx
-import numpy as np
-```
-
-```{code-cell} ipython3
-:tags: [remove-input]
-
-%config InlineBackend.figure_formats = ['svg']
-
-plt.rcParams.update(
-    {
-        "axes.facecolor": "#f8f9fb",
-        "figure.facecolor": "#f8f9fb",
-        "savefig.facecolor": "#f8f9fb",
-        "text.color": "#202124",
-        "axes.labelcolor": "#202124",
-        "axes.edgecolor": "#5f6368",
-        "xtick.color": "#3c4043",
-        "ytick.color": "#3c4043",
-    }
+device = qp.device(
+    "mqt.ddsim.default",
+    wires=2,
+    compile_options=CompilationOptions(seed=11, enable_timing=True),
 )
 ```
 
-```{code-cell} ipython3
-graph = nx.Graph([(0, 1), (0, 2), (1, 2), (2, 3)])
-positions = {
-    0: (-1.0, 0.75),
-    1: (-1.0, -0.75),
-    2: (0.25, 0.0),
-    3: (1.35, 0.0),
-}
+Ordinary QNodes compile each preprocessed tape with
+{py:meth}`~mqt.core.plugins.pennylane.device.QDMIDevice.prepare_program`. It
+returns a {py:class}`~mqt.core.mlir.CompiledProgram`, or `None` when MQT Core
+knows the results without a device job. The device compiles all tapes of a batch
+in order before it submits a job. To record the payload, program format, and
+result layout of each program, override the method in a subclass:
 
-figure, axis = plt.subplots(figsize=(5.5, 3.3))
-nx.draw_networkx(
-    graph,
-    pos=positions,
-    ax=axis,
-    node_color="#4c78a8",
-    edge_color="#5f6368",
-    font_color="white",
-    node_size=850,
-    width=2,
-)
-axis.set_title("Four-node MaxCut instance")
-axis.set_axis_off()
-figure.tight_layout()
+```python
+from mqt.core.plugins.pennylane import QDMIDevice
+
+
+class RecordingDevice(QDMIDevice):
+    def prepare_program(self, tape):
+        program = super().prepare_program(tape)
+        if program is not None:
+            record(program.program_format, program.payload, program.result_layout)
+        return program
 ```
 
-PennyLane constructs the cost and mixer Hamiltonians. The ansatz applies
-Hadamard gates followed by one QAOA cost layer and one mixer layer,
-parameterized by $\gamma$ and $\beta$.
+Catalyst-compiled QNodes compile their programs in native code and do not call
+this method.
+
+To inspect or transform a circuit without opening a device session, import a
+preprocessed tape with {py:meth}`~mqt.core.mlir.QCProgram.from_pennylane`:
 
 ```{code-cell} ipython3
-cost_hamiltonian, mixer_hamiltonian = qp.qaoa.maxcut(graph)
+from mqt.core.mlir import QCProgram
 
-
-def ansatz(parameters):
-    for wire in graph.nodes:
-        qp.Hadamard(wire)
-    qp.qaoa.cost_layer(parameters[0], cost_hamiltonian)
-    qp.qaoa.mixer_layer(parameters[1], mixer_hamiltonian)
-
-
-qaoa_device = qp.device("mqt.ddsim.default", wires=4, shots=1000)
-
-
-@qp.qnode(qaoa_device, diff_method="parameter-shift")
-def cost(parameters):
-    ansatz(parameters)
-    return qp.expval(cost_hamiltonian)
-
-
-@qp.qnode(qaoa_device)
-def sample(parameters):
-    ansatz(parameters)
-    return qp.sample(wires=range(4))
+tape = qp.tape.QuantumScript(
+    [qp.Hadamard("a"), qp.CNOT(wires=["a", "b"])],
+    [qp.sample(wires=["a", "b"])],
+)
+program = QCProgram.from_pennylane(tape, wires=["a", "b"])
+print(program.to_openqasm3())
 ```
 
-The calculation below evaluates the initial parameter-shift gradient and
-performs four gradient-descent updates. Each objective value is an independent
-finite-shot estimate; the resulting sequence is therefore not expected to be
-monotonic.
-
-```{code-cell} ipython3
-parameters = qp.numpy.array([0.5, 0.5], requires_grad=True)
-optimizer = qp.GradientDescentOptimizer(stepsize=0.15)
-jobs_before = qaoa_device.submitted_jobs
-started = time.monotonic()
-
-objective_values = [float(cost(parameters))]
-initial_gradient = np.asarray(qp.grad(cost)(parameters), dtype=float)
-
-for _ in range(4):
-    parameters = optimizer.step(cost, parameters)
-    objective_values.append(float(cost(parameters)))
-
-samples = np.asarray(sample(parameters), dtype=np.int8)
-submitted_jobs = qaoa_device.submitted_jobs - jobs_before
-elapsed = time.monotonic() - started
-
-print(f"Initial gradient: {initial_gradient}")
-print(f"Final parameters: {np.asarray(parameters)}")
-print(f"QDMI jobs submitted: {submitted_jobs}")
-print(f"Elapsed time: {elapsed:.3f} s")
-```
-
-Parameter-shift expands one gradient evaluation into several shifted tapes. Each
-executable tape is submitted as a distinct QDMI job. The device submits all jobs
-in one PennyLane batch before it waits for their ordered results, which lets
-asynchronous QDMI implementations execute them concurrently.
-
-The sampled bit strings determine candidate bipartitions. The cut value is the
-number of graph edges whose endpoints have different bit values.
-
-```{code-cell} ipython3
-def bitstring(sample_row):
-    return "".join(str(int(bit)) for bit in sample_row)
-
-
-def cut_value(candidate):
-    return sum(
-        candidate[first] != candidate[second] for first, second in graph.edges
-    )
-
-
-sample_counts = Counter(bitstring(row) for row in samples)
-best_bitstring = max(
-    sample_counts,
-    key=lambda candidate: (cut_value(candidate), sample_counts[candidate], candidate),
-)
-best_cut = cut_value(best_bitstring)
-
-print(f"Best sampled partition: {best_bitstring}")
-print(f"Cut edges: {best_cut} of {graph.number_of_edges()}")
-```
-
-The following panels show the noisy objective estimates, the empirical
-bit-string distribution, and the highest-cut partition observed in the final
-sample. Orange edges cross that partition.
-
-```{code-cell} ipython3
-figure, axes = plt.subplots(1, 3, figsize=(14, 3.8))
-
-axes[0].plot(
-    range(len(objective_values)),
-    objective_values,
-    marker="o",
-    color="#4c78a8",
-)
-axes[0].set(
-    xlabel="Optimizer update",
-    ylabel=r"$\langle H_C \rangle$",
-    title="Noisy finite-shot objective estimates",
-    xticks=range(len(objective_values)),
-)
-axes[0].grid(alpha=0.25)
-
-ordered_bitstrings = sorted(sample_counts)
-axes[1].bar(
-    ordered_bitstrings,
-    [sample_counts[candidate] for candidate in ordered_bitstrings],
-    color="#4c78a8",
-)
-axes[1].set(
-    xlabel="Bit string",
-    ylabel="Observed count",
-    title="Final sampled distribution",
-)
-axes[1].tick_params(axis="x", rotation=60)
-
-node_colors = [
-    "#4c78a8" if best_bitstring[node] == "0" else "#e45756"
-    for node in graph.nodes
-]
-edge_colors = [
-    "#f28e2b"
-    if best_bitstring[first] != best_bitstring[second]
-    else "#9aa0a6"
-    for first, second in graph.edges
-]
-edge_widths = [
-    3.2 if best_bitstring[first] != best_bitstring[second] else 1.5
-    for first, second in graph.edges
-]
-nx.draw_networkx(
-    graph,
-    pos=positions,
-    ax=axes[2],
-    node_color=node_colors,
-    edge_color=edge_colors,
-    width=edge_widths,
-    font_color="white",
-    node_size=850,
-)
-axes[2].set_title(f"Best sampled cut: {best_cut} edges")
-axes[2].set_axis_off()
-
-figure.tight_layout()
-```
+The importer expects supported gates and terminal measurements. It appends
+computational-basis outputs in the supplied wire order, filling untouched wires
+with zeros. Use PennyLane's device preprocessing for decomposition, basis
+changes, and deferred measurements. The resulting
+{py:class}`~mqt.core.mlir.QCProgram` supports compiler transformations and
+export; {py:func}`~mqt.core.mlir.compile_program` prepares it for a QDMI target.
 
 ## Direct generic construction
 
@@ -301,50 +217,205 @@ class directly:
 import pennylane as qp
 
 from mqt.core.plugins.pennylane import QDMIDevice
+from mqt.core.qdmi import CustomJobParameter
 
-device_id = "stable ID returned by the QDMI device registration"
+device_id = "stable ID reported by the QDMI driver"
 device = QDMIDevice(
     device_id=device_id,
     wires=["a", "b", "c", "d"],
-    shots=[(100, 2), 500],
     session_parameters={
-        "base_url": "device endpoint or selector",
         "token": "...",
+        "base_url": "https://device.example",
     },
     job_parameters={
-        "custom1": "device-specific job value",
+        CustomJobParameter.CUSTOM1: "device-specific job value",
     },
 )
 ```
+
+Automatic retries are disabled (`max_retries=0`). To retry confirmed failed jobs
+up to three times, set the option when creating the device:
+
+```python
+device = qp.device("mqt.ddsim.default", wires=2, max_retries=3)
+```
+
+Retries create additional executions and can incur charges. Successful jobs are
+reused; errors that do not confirm job failure require
+[explicit recovery](#recovering-results-after-a-failure).
 
 An integration can return an already-open device. Pass that handle directly to
 the generic class. Do not repeat session parameters because the session already
-exists. For example, a Slurm job can reuse the device selected by its license:
+exists:
 
 ```python
 from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import slurm
+from mqt.core.qdmi import builtin_driver
 
 device = QDMIDevice(
-    device=slurm.open_device_from_license(),
-    shots=1000,
+    device=builtin_driver.open_device("mqt.ddsim.default"),
 )
 ```
 
-Arbitrary PennyLane wire labels map deterministically to contiguous QASM
-indices. The converter validates the one- and two-qubit loci advertised through
-QDMI but does not route circuits. A topology-incompatible program therefore
-fails before submission. Shot vectors, batches, and parameter-shift tapes are
-submitted in order before their results are collected in the same order. The
-PennyLane call remains synchronous, and every execution requires finite shots.
+Ordinary QNodes accept arbitrary PennyLane wire labels. Compiled QNodes require
+contiguous integer labels starting at zero. Every execution requires finite
+shots: set them on the QNode or override them with `qp.set_shots`. Devices do
+not accept a `shots` argument or provide a default shot count.
+
+Ordinary QNode execution groups tapes and shot partitions with the same program
+format and shot count into native QDMI jobs. For devices that limit the size of
+a list, see [multi-program jobs](driver.md#multi-program-jobs). All jobs are
+submitted before waiting for results, which retain the input tape and
+shot-partition order. `submitted_jobs` counts QDMI jobs.
+
+Use `with qp.Tracker(device) as tracker:` to record accepted program executions
+(`executions`), requested shots, batches, and the number of tapes in each batch
+(`batch_len`). Shot-vector copies count as separate executions even when grouped
+in one native job. Tracking includes accepted jobs whose execution later fails.
+
+Keep the device alive while using compiled functions. They use its open QDMI
+session and job parameters; saved executables cannot restore that session in
+another process. Compiled calls are synchronous and do not use the Python
+tracker. Catalyst's `async_qnodes=True` schedules separate QNodes without
+combining them into one QDMI job. Concurrent calls require a provider that
+supports them on the shared session; see the
+[QDMI thread-safety requirements](driver.md#python-bindings). QDMI waits and
+result retrieval release the Python GIL.
 
 ## Supported gate-level scope
 
-The OpenQASM 3 path covers identity and Pauli gates; H, S, T, SX and supported
-adjoints; RX, RY, RZ, and phase shift; controlled Pauli and phase gates;
-Toffoli, SWAP, and CSWAP; ISWAP, PSWAP, and ECR; and Ising XX, XY, YY, and ZZ
-rotations. PennyLane decomposes higher-level operations when their
-decompositions reach operations advertised by the QDMI device.
+Supported gates include identity and Pauli gates; H, S, T, SX; RX, RY, RZ, phase
+shift, global phase, and U gates; controlled Pauli, rotation, and phase gates;
+Toffoli, SWAP, CSWAP, ISWAP, ECR; and Ising XX, YY, and ZZ rotations. Adjoints
+and controls, including negative controls, are supported. PennyLane decomposes
+higher-level operations, and MQT Core lowers the circuit to the target's
+operations and topology.
 
-The interface does not implement pulse programming, device-specific non-gate
-properties, routing, analytic execution, or QDMI batch jobs.
+Probabilities, counts, expectations, and variances are finite-shot estimates.
+Ordinary QNodes support scalar products of observables, including sampled values
+and variances. PennyLane splits incompatible observables into separate circuits
+and applies the required measurement-basis changes. Pulse programming, arbitrary
+Hermitian observables, and analytic execution are unsupported.
+
+Ordinary QNodes use PennyLane's deferred-measurement transform for mid-circuit
+measurements by default; `mcm_method="deferred"` also selects it explicitly.
+Reset and feedback may require unused device wires; custom labels are supported.
+Programs that need more wires than the device exposes, postselection, and
+`one-shot` or `tree-traversal` execution are unsupported. Deferred measurements
+do not require a native method in `supported_mcm_methods`.
+
+Catalyst's measurement callback requires an immediate result for host control
+flow, whereas this backend submits a complete program to QDMI. MQT Core's
+support for measurement and feedback within a compiled program does not
+implement those callbacks. Catalyst mid-circuit measurements and
+`mcm_method="deferred"` are therefore unsupported.
+
+With Catalyst, `BasisState` accepts runtime bit arrays and reordered wire
+subsets. It must precede every other operation; repeated preparation and resets
+are unsupported. `QubitUnitary` accepts runtime matrices on at most two wires,
+including controls, and supports adjoints and negative controls. Both operations
+support `capture=True`. Larger matrices and general `StatePrep` require
+PennyLane decomposition.
+
+Both capture modes support computational-basis samples, counts, probabilities,
+and Z/product expectations and variances. Under `capture=True`, apply explicit
+basis changes and observable splitting for other measurements:
+
+```python
+import catalyst
+
+
+@qp.qjit(capture=True, skip_preprocess=True)
+@catalyst.passes.diagonalize_measurements
+@qp.transform(pass_name="split-non-commuting")
+@qp.qnode(device, shots=1000)
+def captured_expectation(angle):
+    qp.Hadamard(0)
+    qp.S(0)
+    qp.RY(angle, 1)
+    return qp.expval(0.5 * qp.Y(0) + qp.Z(1))
+
+
+value = captured_expectation(0.4)
+```
+
+`skip_preprocess=True` selects the explicit transforms above instead of the tape
+preprocessing pipeline. The splitting pass supports expectations only; use
+diagonalization alone for a variance. For gate decomposition under capture, load
+Catalyst's capabilities with
+`qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")`
+and pass `set(capabilities.operations)` as the `gate_set` of
+`qp.transforms.decompose` on the QNode.
+
+ECR, SX, U1, U2, and U3 use native MQT Core gates in ordinary QNodes. Catalyst
+lowers them through decomposition; program capture currently requires the
+explicit transform. The default `qp.qjit` mode applies decomposition
+automatically.
+
+Catalyst counts return arrays rather than dictionaries. Non-capture shot vectors
+support samples only; capture does not support shot vectors or QNode
+differentiation. Native device gradients and variance gradients are unsupported.
+Parameter broadcasting requires an explicit supported transform. Compiled counts
+and probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples
+for large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random
+stream and leaves the device's seed sequence available for other executions.
+Without a Catalyst seed, compiled QNodes draw from the device's seed sequence.
+See
+[Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/sharp_bits.html).
+
+## Recovering results after a failure
+
+For ordinary QNodes, the device keeps accepted jobs and successful results after
+a failure. Compiled QNodes do not use this recovery or automatic retry
+interface.
+
+Retrieve the batch handle from `error.job` on a
+{py:class}`~mqt.core.plugins.pennylane.exceptions.PennyLaneExecutionError`, or
+from `device.last_job` after an interruption inside `device.execute()`. Each
+`submit()` or `execute()` call clears this attribute until its batch is
+prepared. QNode preprocessing happens before `execute()` and does not update it.
+
+To recover a QNode's measurement values, save its executable tapes and
+postprocessor **before execution**. For the Bell-state QNode above, use
+PennyLane's
+[`construct_batch`](https://docs.pennylane.ai/en/stable/code/api/pennylane.workflow.construct_batch.html):
+
+```{code-cell} ipython3
+tapes, postprocess = qp.workflow.construct_batch(bell_state, level="device")()
+job = device.submit(tapes)
+# Accepted QDMI handles are available before waiting for results.
+job_ids = [attempt.handle.id for entry in job.entries for attempt in entry.attempts if attempt.handle is not None]
+counts = postprocess(job.result())[0]
+```
+
+`submit()` accepts the same preprocessed tapes and execution configuration as
+`execute()`, which submits and collects in one call. Job IDs identify provider
+work; their availability does not guarantee retrieval after process termination.
+
+If this execution stops, keep the same Python session. After resolving a
+connection or result-read problem, recover the measurement values from the
+retained jobs:
+
+```{code-cell} ipython3
+job = device.last_job
+assert job is not None  # A batch was prepared by submit().
+entries = job.collect()
+counts = postprocess(job.result())[0]
+```
+
+`collect()` reads accepted work without starting new executions; its entries
+retain attempts, results, and errors. Each successful entry caches the completed
+measurement result for one preprocessed tape and shot partition. A tape with
+multiple measurements retains their tuple; a single measurement retains its
+scalar, array, or counts dictionary. Aggregate readout computes wire marginals
+natively from provider histograms, falling back to shots when histograms are
+unavailable. Mixed sample tapes and custom measurements use ordered samples. If
+needed, use `job.submit()` for untouched inputs or `job.resubmit([i])` to
+replace a failed or cancelled attempt, then retrieve the result again.
+Successful results are reused. See
+{py:class}`~mqt.core.plugins.pennylane.job.PennyLaneJob` for uncertain
+submissions and explicit cancellation.
+
+This workflow recovers forward measurements, including broadcasts and shot
+vectors. It does not restore arbitrary QNode return containers or resume an
+interrupted gradient or optimizer.

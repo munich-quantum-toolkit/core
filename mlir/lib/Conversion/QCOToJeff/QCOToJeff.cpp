@@ -8,50 +8,74 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Conversion/QCOToJeff/QCOToJeff.h"
+#include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
 
-#include "mlir/Dialect/CBit/IR/CBitDialect.h"
-#include "mlir/Dialect/CBit/IR/CBitOps.h"
-#include "mlir/Dialect/MQT/IR/MQTDialect.h"
-#include "mlir/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
-#include "mlir/Dialect/MQT/Utils/GatePowering.h"
-#include "mlir/Dialect/QCO/IR/QCODialect.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QTensor/IR/QTensorDialect.h"
-#include "mlir/Dialect/QTensor/IR/QTensorOps.h"
-#include "mlir/Support/IntegerExpressions.h"
+#include "mqt/Dialect/CBit/IR/CBitDialect.h"
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Support/IntegerExpressions.h"
 
-#include <jeff/Conversion/NativeToJeff/NativeToJeff.h>
-#include <jeff/IR/JeffDialect.h>
-#include <jeff/IR/JeffOps.h>
-#include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/ADT/StringSwitch.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/Dialect/Func/Transforms/FuncConversions.h>
-#include <mlir/Dialect/LLVMIR/LLVMDialect.h>
-#include <mlir/Dialect/Math/IR/Math.h>
-#include <mlir/Dialect/MemRef/IR/MemRef.h>
-#include <mlir/Dialect/SCF/IR/SCF.h>
-#include <mlir/Dialect/Tensor/IR/Tensor.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinAttributes.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/BuiltinTypeInterfaces.h>
-#include <mlir/IR/BuiltinTypes.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Region.h>
-#include <mlir/IR/Types.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/ValueRange.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
-#include <mlir/Transforms/DialectConversion.h>
-#include <mlir/Transforms/GreedyPatternRewriteDriver.h>
-#include <mlir/Transforms/RegionUtils.h>
+#include "jeff/Conversion/NativeToJeff/NativeToJeff.h"
+#include "jeff/IR/JeffDialect.h"
+#include "jeff/IR/JeffOps.h"
+#include "jeff/Translation/Metadata.hpp"
+
+#include "mlir/Analysis/CallGraph.h"
+#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Func/Transforms/FuncConversions.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/MemRef/Transforms/ComposeSubView.h"
+#include "mlir/Dialect/MemRef/Transforms/Passes.h"
+#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypeInterfaces.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
+#include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
+#include "mlir/Transforms/Passes.h"
+#include "mlir/Transforms/RegionUtils.h"
+
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstddef>
@@ -59,6 +83,7 @@
 #include <iterator>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -68,24 +93,133 @@ namespace mlir {
 using namespace qco;
 
 #define GEN_PASS_DEF_QCOTOJEFF
-#include "mlir/Conversion/QCOToJeff/QCOToJeff.h.inc"
+#include "mqt/Conversion/QCOToJeff/QCOToJeff.h.inc"
+
+constexpr size_t MAX_JEFF_CONTROLS = std::numeric_limits<uint8_t>::max();
+
+/// Fixed contiguous storage can be flattened into jeff's one-dimensional
+/// arrays.
+static std::optional<int64_t> arraySize(MemRefType type) {
+  if (!type.hasStaticShape() || !type.getLayout().isIdentity() ||
+      type.getMemorySpace() ||
+      !(isa<IntegerType>(type.getElementType()) ||
+        type.getElementType().isF32() || type.getElementType().isF64())) {
+    return std::nullopt;
+  }
+  int64_t size = llvm::is_contained(type.getShape(), 0) ? 0 : 1;
+  for (auto dimension : type.getShape()) {
+    if (dimension > std::numeric_limits<int32_t>::max() ||
+        (dimension != 0 &&
+         size > std::numeric_limits<int32_t>::max() / dimension)) {
+      return std::nullopt;
+    }
+    size *= dimension;
+  }
+  return size;
+}
+
+/// Create a named `jeff` text metadata entry.
+static FailureOr<DictionaryAttr>
+createTextMetadata(Location loc, StringRef name, StringRef text) {
+  auto payload = jeff::serializeTextMetadata(loc, text);
+  if (failed(payload)) {
+    return failure();
+  }
+  Builder builder(loc.getContext());
+  return builder.getDictionaryAttr({
+      builder.getNamedAttr("name", builder.getStringAttr(name)),
+      builder.getNamedAttr("value", *payload),
+  });
+}
+
+/// Preserve unrelated metadata when replacing a named text entry.
+template <typename Owner>
+static LogicalResult setTextMetadata(Owner owner, Location loc, StringRef key,
+                                     StringRef text) {
+  auto existing = jeff::getMetadata(owner);
+  if (failed(existing)) {
+    return failure();
+  }
+  auto replacement = createTextMetadata(loc, key, text);
+  if (failed(replacement)) {
+    return failure();
+  }
+  SmallVector<Attribute> entries;
+  if (*existing) {
+    llvm::copy_if(*existing, std::back_inserter(entries), [&](Attribute entry) {
+      return cast<DictionaryAttr>(entry).getAs<StringAttr>("name").getValue() !=
+             key;
+    });
+  }
+  entries.push_back(*replacement);
+  return jeff::setMetadata(owner, ArrayAttr::get(loc.getContext(), entries));
+}
+
+/// Store the module layout as JSON in a Cap'n Proto Text payload.
+static LogicalResult serializeLayout(ModuleOp moduleOp) {
+  auto attr = moduleOp->getAttr(mqt::kLayoutAttr);
+  if (!attr) {
+    return success();
+  }
+  auto layout =
+      mqt::QubitLayout::fromAttr(attr, [&] { return moduleOp.emitError(); });
+  if (failed(layout)) {
+    return failure();
+  }
+  llvm::json::Object object{
+      {"initial", layout->initial},
+      {"input_count", layout->inputCount},
+  };
+  if (layout->routing) {
+    object["routing"] = *layout->routing;
+  }
+  if (layout->sites) {
+    object["sites"] = *layout->sites;
+  }
+  std::string text;
+  llvm::raw_string_ostream(text) << llvm::json::Value(std::move(object));
+  if (failed(setTextMetadata(moduleOp.getOperation(), moduleOp.getLoc(),
+                             mqt::kLayoutAttr, text))) {
+    return failure();
+  }
+  moduleOp->removeAttr(mqt::kLayoutAttr);
+  return success();
+}
+
+/// Encode input names as jeff text metadata.
+static LogicalResult serializeInputNames(func::FuncOp function) {
+  const auto key = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
+  for (auto argument : function.getArguments()) {
+    auto name =
+        function.getArgAttrOfType<StringAttr>(argument.getArgNumber(), key);
+    if (!name) {
+      continue;
+    }
+    if (failed(setTextMetadata(argument, argument.getLoc(), key,
+                               name.getValue()))) {
+      return failure();
+    }
+  }
+  return success();
+}
 
 namespace {
 
-/** @brief Qubit allocation mode */
+/// Qubit allocation mode
 enum class AllocationMode : std::uint8_t {
   Unset,   //!< No allocation mode has been established yet.
   Static,  //!< The module uses static qubit allocation.
   Dynamic, //!< The module uses dynamic qubit allocation.
 };
 
-/// Tracks the current jeff array value for each mutable CBit register.
+/// Tracks the current jeff array value for each mutable classical allocation.
 class ClassicalRegisterSSAState {
 public:
   /// Returns the source register represented by @p value, if any.
   [[nodiscard]] Value findRegister(Value value) const {
     value = resolveAlias(value);
-    return isa<cbit::RegisterType>(value.getType()) ? value : Value{};
+    return isa<cbit::RegisterType, MemRefType>(value.getType()) ? value
+                                                                : Value{};
   }
 
   /// Returns the register used by @p operation before operand conversion.
@@ -142,16 +276,18 @@ public:
   /// Records source register operands before dialect conversion remaps them.
   void recordRegisterUses(Operation* root) {
     root->walk([&](Operation* operation) {
-      if (isa<cbit::LoadOp, cbit::ReadOp>(operation)) {
+      if (isa<cbit::LoadOp, cbit::ReadOp, memref::LoadOp,
+              bufferization::ToTensorOp>(operation)) {
         operationRegisters[operation] = operation->getOperand(0);
-      } else if (isa<cbit::StoreOp, cbit::WriteOp>(operation)) {
+      } else if (isa<cbit::StoreOp, cbit::WriteOp, memref::StoreOp,
+                     bufferization::MaterializeInDestinationOp>(operation)) {
         operationRegisters[operation] = operation->getOperand(1);
       }
     });
   }
 
 private:
-  /// Resolves an SSA alias to its source CBit register.
+  /// Resolves an SSA alias to its source classical storage.
   [[nodiscard]] Value resolveAlias(Value value) const {
     const auto it = registerAliases.find(value);
     return it != registerAliases.end() ? it->second : value;
@@ -162,9 +298,7 @@ private:
   DenseMap<Operation*, Value> operationRegisters;
 };
 
-/**
- * @brief State object for tracking modifier information
- */
+/// State object for tracking modifier information
 struct LoweringState {
   // Module information
   SmallVector<std::string> strings;
@@ -208,12 +342,10 @@ struct LoweringState {
   }
 };
 
-/**
- * @brief Base class for conversion patterns that need access to the
- * LoweringState
- *
- * @tparam OpType The QCO operation type to convert
- */
+/// Base class for conversion patterns that need access to the
+/// LoweringState
+///
+/// @tparam OpType The QCO operation type to convert
 template <typename OpType>
 class StatefulOpConversionPattern : public OpConversionPattern<OpType> {
 
@@ -229,17 +361,14 @@ private:
   LoweringState* state_;
 };
 
-/**
- * @brief Base class for patterns that move a region into a jeff operation
- *
- * @details
- * `moveRegion` clones the operations of the source region, so a nested control
- * flow operation reaches the driver as a new operation of the same kind as the
- * one just matched. Without bounded rewrite recursion, the driver rejects it
- * with "pattern was already applied" and the outer operation fails to legalize.
- * The recursion terminates because each application moves one nesting level of
- * the original program into its jeff counterpart.
- */
+/// Base class for patterns that move a region into a jeff operation
+///
+/// `moveRegion` clones the operations of the source region, so a nested control
+/// flow operation reaches the driver as a new operation of the same kind as the
+/// one just matched. Without bounded rewrite recursion, the driver rejects it
+/// with "pattern was already applied" and the outer operation fails to
+/// legalize. The recursion terminates because each application moves one
+/// nesting level of the original program into its jeff counterpart.
 template <typename OpType>
 class RegionMovingConversionPattern
     : public StatefulOpConversionPattern<OpType> {
@@ -253,18 +382,15 @@ public:
 
 } // namespace
 
-/**
- * @brief Handles the results of a gate conversion
- *
- * @details
- * The original QCO operation is replaced or erased, and the state is updated.
- *
- * @param op The original QCO operation
- * @param rewriter The pattern rewriter
- * @param state The lowering state
- * @param targetsOut The target qubits produced by the new operation
- * @param controlsOut The control qubits produced by the new operation
- */
+/// Handles the results of a gate conversion
+///
+/// The original QCO operation is replaced or erased, and the state is updated.
+///
+/// @param op The original QCO operation
+/// @param rewriter The pattern rewriter
+/// @param state The lowering state
+/// @param targetsOut The target qubits produced by the new operation
+/// @param controlsOut The control qubits produced by the new operation
 static void handleResult(Operation* op, ConversionPatternRewriter& rewriter,
                          LoweringState& state, ValueRange targetsOut,
                          ValueRange controlsOut) {
@@ -279,84 +405,42 @@ static void handleResult(Operation* op, ConversionPatternRewriter& rewriter,
   }
 }
 
-/**
- * @brief Target operands: `adaptor.getOperands()` at the matched op, or
- * `state.targetsIn` while lowering inside `qco.ctrl` / `qco.inv`.
- *
- * @param op The operation being converted.
- * @param adaptor The operation adaptor of the operation.
- * @param state The lowering state.
- * @tparam NumParams Number of parameters to drop from the end of the operand
- * list.
- * @tparam OpType The type of the operation.
- * @tparam OpAdaptorType The type of the operation adaptor.
- * @return The target operands.
- */
-template <size_t NumParams, typename OpType, typename OpAdaptorType>
-[[nodiscard]] static SmallVector<Value>
-getEffectiveTargetOperands(OpType op, OpAdaptorType adaptor,
-                           LoweringState& state) {
-  if (!state.inModifier()) {
-    return adaptor.getOperands().drop_back(NumParams);
+/// Use the full target list guaranteed by the modifier preflight.
+template <size_t NumParams, typename OpAdaptorType>
+[[nodiscard]] static ValueRange
+getEffectiveTargetOperands(OpAdaptorType adaptor, LoweringState& state) {
+  if (state.inModifier()) {
+    return state.targetsIn;
   }
-
-  SmallVector<Value> targets;
-  for (auto targetArg : op->getOperands().drop_back(NumParams)) {
-    auto target =
-        state.targetsIn[cast<BlockArgument>(targetArg).getArgNumber()];
-    targets.push_back(target);
-  }
-  return targets;
+  return adaptor.getOperands().drop_back(NumParams);
 }
 
-/**
- * @brief Records the qubits the body of @p op operates on.
- *
- * @details Outside of an enclosing modifier, the body operates on @p qubitsIn
- * directly. Inside one, @p qubitsIn are block arguments aliasing the qubits of
- * the enclosing modifier and are resolved accordingly.
- *
- * @param op The `qco.inv` or `qco.pow` operation being converted.
- * @param qubitsIn The type-converted input qubits of @p op.
- * @param state The lowering state.
- */
-template <typename OpType>
-static void updateTargetsIn(OpType op, ValueRange qubitsIn,
-                            LoweringState& state) {
+/// Nested modifiers retain the enclosing modifier's full target list.
+static void updateTargetsIn(ValueRange qubitsIn, LoweringState& state) {
   if (state.targetsIn.empty()) {
     state.targetsIn = llvm::to_vector(qubitsIn);
-    return;
   }
-
-  auto outerQubits = state.targetsIn;
-  SmallVector<Value> innerQubits;
-  for (auto arg : op.getBody()->getArguments()) {
-    innerQubits.push_back(outerQubits[arg.getArgNumber()]);
-  }
-  state.targetsIn = std::move(innerQubits);
 }
 
-/**
- * @brief Lowers QCO gates to matching jeff ops.
- *
- * @details Uses `getEffectiveTargetOperands` and forwards target and parameter
- * indices into `JeffOpType::create`.
- *
- * @tparam QCOOpType The QCO gate op type
- * @tparam JeffOpType The jeff op type
- * @tparam ExtraAdjoint Whether to XOR the adjoint flag
- * @tparam TargetIndices QCO target indices to forward
- * @tparam ParamIndices QCO parameter indices to forward
- */
+/// Lowers QCO gates to matching jeff ops.
+///
+/// Uses `getEffectiveTargetOperands` and forwards target and parameter
+/// indices into `JeffOpType::create`.
+///
+/// @tparam QCOOpType The QCO gate op type
+/// @tparam JeffOpType The jeff op type
+/// @tparam ExtraAdjoint Whether to XOR the adjoint flag
+/// @tparam TargetIndices QCO target indices to forward
+/// @tparam ParamIndices QCO parameter indices to forward
 template <typename QCOOpType, typename JeffOpType, bool ExtraAdjoint = false,
           std::size_t... TargetIndices, std::size_t... ParamIndices>
-static LogicalResult
+static void
 convertJeffGate(QCOOpType op, typename QCOOpType::Adaptor adaptor,
                 ConversionPatternRewriter& rewriter, LoweringState& state,
                 std::index_sequence<TargetIndices...> /*targetIndices*/,
                 std::index_sequence<ParamIndices...> /*paramIndices*/) {
   constexpr std::size_t numParams = sizeof...(ParamIndices);
-  auto targets = getEffectiveTargetOperands<numParams>(op, adaptor, state);
+  auto targets = getEffectiveTargetOperands<numParams>(adaptor, state);
   assert(targets.size() >= sizeof...(TargetIndices) &&
          "Not enough operands available for conversion");
   auto params = op.getParameters();
@@ -374,21 +458,18 @@ convertJeffGate(QCOOpType op, typename QCOOpType::Adaptor adaptor,
   auto results = jeffOp->getResults();
   handleResult(op, rewriter, state, results.take_front(numTargets),
                results.drop_front(numTargets));
-  return success();
 }
 
-/**
- * @brief Converts an arbitrary QCO operation to a jeff.custom operation
- *
- * @tparam QCOOpType The operation type of the QCO operation
- * @param op The QCO operation instance to convert
- * @param rewriter The pattern rewriter
- * @param state The lowering state
- * @param targets The target qubits of the operation
- * @param params The parameters of the operation
- * @param isAdjoint Whether the operation is an adjoint operation
- * @param name The name of the custom operation
- */
+/// Converts an arbitrary QCO operation to a jeff.custom operation
+///
+/// @tparam QCOOpType The operation type of the QCO operation
+/// @param op The QCO operation instance to convert
+/// @param rewriter The pattern rewriter
+/// @param state The lowering state
+/// @param targets The target qubits of the operation
+/// @param params The parameters of the operation
+/// @param isAdjoint Whether the operation is an adjoint operation
+/// @param name The name of the custom operation
 template <typename QCOOpType>
 static void createCustomOp(QCOOpType& op, ConversionPatternRewriter& rewriter,
                            LoweringState& state, ValueRange targets,
@@ -411,20 +492,18 @@ static void createCustomOp(QCOOpType& op, ConversionPatternRewriter& rewriter,
                jeffOp.getOutCtrlQubits());
 }
 
-/**
- * @brief Converts a compatible QCO operation to a jeff.ppr operation
- *
- * @tparam QCOOpType The operation type of the QCO operation
- * @param op The QCO operation instance to convert
- * @param rewriter The pattern rewriter
- * @param state The lowering state
- * @param targets The target qubits of the operation
- * @param pauliGates The Pauli gates defining the operation
- */
+/// Converts a compatible QCO operation to a jeff.ppr operation
+///
+/// @tparam QCOOpType The operation type of the QCO operation
+/// @param op The QCO operation instance to convert
+/// @param rewriter The pattern rewriter
+/// @param state The lowering state
+/// @param targets The target qubits of the operation
+/// @param pauliGates The Pauli gates defining the operation
 template <typename QCOOpType>
 static void createPPROp(QCOOpType& op, ConversionPatternRewriter& rewriter,
                         LoweringState& state, ValueRange targets,
-                        const SmallVector<int32_t>& pauliGates) {
+                        ArrayRef<int32_t> pauliGates) {
   auto pauliGatesAttr =
       DenseI32ArrayAttr::get(rewriter.getContext(), pauliGates);
 
@@ -440,10 +519,8 @@ static void createPPROp(QCOOpType& op, ConversionPatternRewriter& rewriter,
                jeffOp.getOutCtrlQubits());
 }
 
-/**
- * @brief Updates all `jeff.yield` operations in @p moduleOp to use the latest
- * classical-bit-register array values.
- */
+/// Updates all `jeff.yield` operations in @p moduleOp to use the latest
+/// classical-bit-register array values.
 static void patchCregYields(ModuleOp moduleOp, LoweringState& state) {
   moduleOp->walk([&](jeff::YieldOp yieldOp) {
     auto* values = state.cbitState.getRegionValues(yieldOp->getParentRegion());
@@ -462,37 +539,40 @@ static void patchCregYields(ModuleOp moduleOp, LoweringState& state) {
   });
 }
 
-/**
- * @brief Cleans up the module after conversion
- *
- * @param moduleOp The module operation to clean up
- * @param state The lowering state
- * @return LogicalResult Success or failure of the cleanup
- */
+/// Cleans up the module after conversion
+///
+/// @param moduleOp The module operation to clean up
+/// @param state The lowering state
+/// @return LogicalResult Success or failure of the cleanup
 static LogicalResult cleanUp(ModuleOp moduleOp, LoweringState& state) {
   if (state.entryPointName.empty()) {
     return failure();
   }
 
-  for (auto funcOp : moduleOp.getOps<func::FuncOp>()) {
-    state.strings.emplace_back(funcOp.getSymName());
+  std::optional<uint16_t> entryPoint;
+  for (auto [index, function] :
+       llvm::enumerate(moduleOp.getOps<func::FuncOp>())) {
+    if (index > std::numeric_limits<uint16_t>::max()) {
+      return moduleOp.emitError(
+          "too many functions for the jeff function table");
+    }
+    state.strings.emplace_back(function.getSymName());
+    if (function.getSymName() == state.entryPointName) {
+      entryPoint = static_cast<uint16_t>(index);
+    }
   }
-
-  auto* const it = llvm::find(state.strings, state.entryPointName);
-  if (it == state.strings.end()) {
+  if (!entryPoint) {
     return failure();
   }
-  const auto distance = std::distance(state.strings.begin(), it);
-  if (std::cmp_greater(distance, std::numeric_limits<uint16_t>::max())) {
-    return failure();
+  if (state.strings.size() > size_t{std::numeric_limits<uint16_t>::max()} + 1) {
+    return moduleOp.emitError("too many strings for the jeff string table");
   }
-  const auto entryPoint = static_cast<uint16_t>(distance);
 
   OpBuilder builder(moduleOp.getContext());
   auto uint16Type = builder.getIntegerType(16, false);
 
   moduleOp->setAttr("jeff.entrypoint",
-                    builder.getIntegerAttr(uint16Type, entryPoint));
+                    builder.getIntegerAttr(uint16Type, *entryPoint));
 
   SmallVector<StringRef> stringRefs;
   stringRefs.reserve(state.strings.size());
@@ -501,7 +581,7 @@ static LogicalResult cleanUp(ModuleOp moduleOp, LoweringState& state) {
   }
   moduleOp->setAttr("jeff.strings", builder.getStrArrayAttr(stringRefs));
 
-  moduleOp->setAttr("jeff.tool", builder.getStringAttr("mqt-cc"));
+  moduleOp->setAttr("jeff.tool", builder.getStringAttr("mqt-core"));
   moduleOp->setAttr("jeff.toolVersion",
                     builder.getStringAttr(MQT_CORE_VERSION));
 
@@ -512,14 +592,12 @@ static LogicalResult cleanUp(ModuleOp moduleOp, LoweringState& state) {
   return success();
 }
 
-/**
- * @brief Moves a region from a QCO/SCF operation to a jeff operation
- */
-static LogicalResult moveRegion(Region& source, Region& dest,
-                                ConversionPatternRewriter& rewriter,
-                                const TypeConverter* typeConverter,
-                                const SetVector<Value>& aboveValues,
-                                LoweringState& state) {
+/// Moves a region from a QCO/SCF operation to a jeff operation
+static void moveRegion(Region& source, Region& dest,
+                       ConversionPatternRewriter& rewriter,
+                       const TypeConverter* typeConverter,
+                       const SetVector<Value>& aboveValues,
+                       LoweringState& state) {
   if (source.empty()) {
     auto* block = &dest.emplaceBlock();
     for (auto value : aboveValues) {
@@ -528,7 +606,7 @@ static LogicalResult moveRegion(Region& source, Region& dest,
     }
     rewriter.setInsertionPointToEnd(block);
     jeff::YieldOp::create(rewriter, dest.getLoc(), block->getArguments());
-    return success();
+    return;
   }
   auto* oldBlock = &source.back();
   auto* newBlock = &dest.emplaceBlock();
@@ -562,36 +640,120 @@ static LogicalResult moveRegion(Region& source, Region& dest,
   llvm::append_range(yields,
                      newBlock->getArguments().take_back(aboveValues.size()));
   rewriter.replaceOpWithNewOp<jeff::YieldOp>(oldTerminator, yields);
+}
 
-  return success();
+/// Collects values used in the region and defined outside of it.
+///
+/// Includes block arguments from blocks detached during type conversion.
+static void getAboveValues(Region& region, SetVector<Value>& values) {
+  getUsedValuesDefinedAbove(region, values);
+  region.walk([&](Operation* nested) {
+    for (Value operand : nested->getOperands()) {
+      if (isa<BlockArgument>(operand)) {
+        auto* definingRegion = operand.getParentRegion();
+        if (!definingRegion || !region.isAncestor(definingRegion)) {
+          values.insert(operand);
+        }
+      }
+    }
+  });
 }
 
 namespace {
 
-/**
- * @brief Converts a CBit allocation to a jeff zero-initialized integer array.
- */
-struct ConvertCBitAllocOpToJeff final
-    : StatefulOpConversionPattern<cbit::AllocOp> {
+/// Replace whole-array initialization with the corresponding immutable value.
+struct ConvertArrayInitialization final
+    : StatefulOpConversionPattern<bufferization::MaterializeInDestinationOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(cbit::AllocOp op, OpAdaptor /*adaptor*/,
+  matchAndRewrite(bufferization::MaterializeInDestinationOp op,
+                  OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    const auto registerType = op.getResult().getType();
-    const auto sizeValue = registerType.getWidth();
-    if (!std::in_range<int32_t>(sizeValue)) {
-      return op.emitError("CBit register width exceeds the jeff i32 limit");
+    auto& state = getState().cbitState;
+    auto reg = state.resolveRegisterUse(op, op.getDest());
+    auto type = dyn_cast_or_null<RankedTensorType>(
+        getTypeConverter()->convertType(reg.getType()));
+    if (!type || adaptor.getSource().getType() != type) {
+      return rewriter.notifyMatchFailure(op, "unsupported array initializer");
     }
-    const auto arrayType =
-        RankedTensorType::get({sizeValue}, rewriter.getI1Type());
+    state.setCurrentValue(reg, adaptor.getSource(), op);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+/// Read the immutable jeff value at the point where the tensor is formed.
+struct ConvertArrayView final
+    : StatefulOpConversionPattern<bufferization::ToTensorOp> {
+  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(bufferization::ToTensorOp op, OpAdaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto& state = getState().cbitState;
+    auto reg = state.resolveRegisterUse(op, op.getBuffer());
+    auto array = state.getCurrentValue(reg, op);
+    auto type = dyn_cast<RankedTensorType>(op.getResult().getType());
+    // jeff flattens local arrays and interprets i1 arrays as bit registers.
+    if (!array || !type || type != array.getType() ||
+        type.getElementType().isInteger(1)) {
+      return op.emitError(
+          "jeff array outputs require a one-dimensional array of native-width "
+          "integers or floats, excluding bit registers");
+    }
+    rewriter.replaceOp(op, rewriter.getRemappedValue(array));
+    return success();
+  }
+};
+
+/// jeff array updates produce new values, so a tensor copy needs no storage.
+struct ConvertTensorCopy final
+    : OpConversionPattern<bufferization::AllocTensorOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(bufferization::AllocTensorOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    if (!adaptor.getCopy()) {
+      return failure();
+    }
+    rewriter.replaceOp(op, adaptor.getCopy());
+    return success();
+  }
+};
+
+/// Convert classical storage to an array; uninitialized contents may be zero.
+template <typename AllocOp>
+struct ConvertClassicalAllocToJeff final
+    : StatefulOpConversionPattern<AllocOp> {
+  using StatefulOpConversionPattern<AllocOp>::StatefulOpConversionPattern;
+  using typename StatefulOpConversionPattern<AllocOp>::OpAdaptor;
+
+  LogicalResult
+  matchAndRewrite(AllocOp op, OpAdaptor /*adaptor*/,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto arrayType = dyn_cast_or_null<RankedTensorType>(
+        this->getTypeConverter()->convertType(op.getType()));
+    if (!arrayType) {
+      return rewriter.notifyMatchFailure(op, "unsupported classical storage");
+    }
+    const auto sizeValue = arrayType.getDimSize(0);
+    if (!std::in_range<int32_t>(sizeValue)) {
+      return op.emitError("classical array size exceeds the jeff i32 limit");
+    }
     auto size = jeff::IntConst32Op::create(
         rewriter, op.getLoc(),
         rewriter.getI32IntegerAttr(static_cast<int32_t>(sizeValue)));
-    auto array =
-        jeff::IntArrayZeroOp::create(rewriter, op.getLoc(), arrayType, size)
-            .getResult();
-    auto& state = getState().cbitState;
+    Value array;
+    if (isa<FloatType>(arrayType.getElementType())) {
+      array = jeff::FloatArrayZeroOp::create(rewriter, op.getLoc(), arrayType,
+                                             size);
+    } else {
+      array =
+          jeff::IntArrayZeroOp::create(rewriter, op.getLoc(), arrayType, size);
+    }
+    auto& state = this->getState().cbitState;
     state.setCurrentValue(op.getResult(), array, op);
     state.addAlias(array, op.getResult());
     rewriter.replaceOp(op, array);
@@ -599,25 +761,64 @@ struct ConvertCBitAllocOpToJeff final
   }
 };
 
-/// Converts a CBit store to a jeff integer-array update.
-struct ConvertCBitStoreOpToJeff final
-    : StatefulOpConversionPattern<cbit::StoreOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+} // namespace
+
+/// Flatten an access to the original contiguous allocation in row-major order.
+static Value arrayIndex(Value reg, ValueRange indices, Location loc,
+                        ConversionPatternRewriter& rewriter) {
+  if (isa<cbit::RegisterType>(reg.getType())) {
+    return indices.front();
+  }
+  auto type = cast<MemRefType>(reg.getType());
+  if (indices.empty()) {
+    return {jeff::IntConst32Op::create(rewriter, loc,
+                                       rewriter.getI32IntegerAttr(0))};
+  }
+  Value index = indices.front();
+  for (auto [dimension, component] : llvm::enumerate(indices.drop_front())) {
+    auto stride = jeff::IntConst32Op::create(
+        rewriter, loc,
+        rewriter.getI32IntegerAttr(
+            static_cast<int32_t>(type.getDimSize(dimension + 1))));
+    index = jeff::IntBinaryOp::create(rewriter, loc, index, stride,
+                                      jeff::IntBinaryOperation::_mul);
+    index = jeff::IntBinaryOp::create(rewriter, loc, index, component,
+                                      jeff::IntBinaryOperation::_add);
+  }
+  return index;
+}
+
+namespace {
+
+/// Convert classical stores to jeff array updates.
+template <typename StoreOp>
+struct ConvertClassicalStoreToJeff final
+    : StatefulOpConversionPattern<StoreOp> {
+  using StatefulOpConversionPattern<StoreOp>::StatefulOpConversionPattern;
+  using typename StatefulOpConversionPattern<StoreOp>::OpAdaptor;
 
   LogicalResult
-  matchAndRewrite(cbit::StoreOp op, OpAdaptor adaptor,
+  matchAndRewrite(StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState().cbitState;
+    auto& state = this->getState().cbitState;
     auto reg = state.resolveRegisterUse(op, op->getOperand(1));
     auto array = state.getCurrentValue(reg, op);
     if (!array) {
       return rewriter.notifyMatchFailure(op, "unknown classical register");
     }
     array = rewriter.getRemappedValue(array);
-    auto updated = jeff::IntArraySetIndexOp::create(
-                       rewriter, op.getLoc(), array.getType(), array,
-                       adaptor.getIndex(), adaptor.getValue())
-                       .getResult();
+    auto index = arrayIndex(reg, adaptor.getOperands().drop_front(2),
+                            op.getLoc(), rewriter);
+    Value updated;
+    if (isa<FloatType>(adaptor.getValue().getType())) {
+      updated = jeff::FloatArraySetIndexOp::create(rewriter, op.getLoc(),
+                                                   array.getType(), array,
+                                                   index, adaptor.getValue());
+    } else {
+      updated = jeff::IntArraySetIndexOp::create(rewriter, op.getLoc(),
+                                                 array.getType(), array, index,
+                                                 adaptor.getValue());
+    }
     state.setCurrentValue(reg, updated, op);
     state.addAlias(updated, reg);
     rewriter.eraseOp(op);
@@ -625,23 +826,52 @@ struct ConvertCBitStoreOpToJeff final
   }
 };
 
-/// Converts a CBit load to a jeff integer-array access.
-struct ConvertCBitLoadOpToJeff final
-    : StatefulOpConversionPattern<cbit::LoadOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+/// Convert classical loads to jeff array accesses.
+template <typename LoadOp>
+struct ConvertClassicalLoadToJeff final : StatefulOpConversionPattern<LoadOp> {
+  using StatefulOpConversionPattern<LoadOp>::StatefulOpConversionPattern;
+  using typename StatefulOpConversionPattern<LoadOp>::OpAdaptor;
 
   LogicalResult
-  matchAndRewrite(cbit::LoadOp op, OpAdaptor adaptor,
+  matchAndRewrite(LoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto& state = getState().cbitState;
+    auto& state = this->getState().cbitState;
     auto reg = state.resolveRegisterUse(op, op->getOperand(0));
     auto array = state.getCurrentValue(reg, op);
     if (!array) {
       return rewriter.notifyMatchFailure(op, "unknown classical register");
     }
     array = rewriter.getRemappedValue(array);
-    rewriter.replaceOpWithNewOp<jeff::IntArrayGetIndexOp>(
-        op, op.getType(), array, adaptor.getIndex());
+    auto index = arrayIndex(reg, adaptor.getOperands().drop_front(),
+                            op.getLoc(), rewriter);
+    auto type = this->getTypeConverter()->convertType(op.getType());
+    if (isa<FloatType>(type)) {
+      rewriter.replaceOpWithNewOp<jeff::FloatArrayGetIndexOp>(op, type, array,
+                                                              index);
+    } else {
+      rewriter.replaceOpWithNewOp<jeff::IntArrayGetIndexOp>(op, type, array,
+                                                            index);
+    }
+    return success();
+  }
+};
+
+/// jeff represents ordered greater-than comparisons with swapped operands.
+struct ConvertFloatGreaterComparison final
+    : OpConversionPattern<arith::CmpFOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(arith::CmpFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    if (op.getPredicate() != arith::CmpFPredicate::OGT &&
+        op.getPredicate() != arith::CmpFPredicate::OGE) {
+      return failure();
+    }
+    rewriter.replaceOpWithNewOp<jeff::FloatComparisonOp>(
+        op, adaptor.getRhs(), adaptor.getLhs(),
+        op.getPredicate() == arith::CmpFPredicate::OGT
+            ? jeff::FloatComparisonOperation::_lt
+            : jeff::FloatComparisonOperation::_lte);
     return success();
   }
 };
@@ -664,44 +894,18 @@ static Value integerConstant(OpBuilder& builder, Location loc, IntegerType type,
       builder.getIntegerAttr(type, value.zextOrTrunc(type.getWidth()));
   switch (type.getWidth()) {
   case 1:
-    return {jeff::IntConst1Op::create(builder, loc, attribute)};
+    return jeff::IntConst1Op::create(builder, loc, attribute).getResult();
   case 8:
-    return {jeff::IntConst8Op::create(builder, loc, attribute)};
+    return jeff::IntConst8Op::create(builder, loc, attribute).getResult();
   case 16:
-    return {jeff::IntConst16Op::create(builder, loc, attribute)};
+    return jeff::IntConst16Op::create(builder, loc, attribute).getResult();
   case 32:
-    return {jeff::IntConst32Op::create(builder, loc, attribute)};
+    return jeff::IntConst32Op::create(builder, loc, attribute).getResult();
   case 64:
-    return {jeff::IntConst64Op::create(builder, loc, attribute)};
+    return jeff::IntConst64Op::create(builder, loc, attribute).getResult();
   default:
     llvm_unreachable("unsupported jeff integer width");
   }
-}
-
-static Value selectInteger(OpBuilder& builder, Location loc, Value condition,
-                           Value trueValue, Value falseValue) {
-  /// The current serializer infers result types from the input signature.
-  /// Carry one difference value and yield either that value or zero.
-  auto difference = jeff::IntBinaryOp::create(
-      builder, loc, trueValue, falseValue, jeff::IntBinaryOperation::_xor);
-  auto select =
-      jeff::SwitchOp::create(builder, loc, TypeRange{trueValue.getType()},
-                             condition, ValueRange{difference}, 2);
-  {
-    OpBuilder::InsertionGuard guard(builder);
-    for (auto& region : select->getRegions()) {
-      auto* block = builder.createBlock(&region, {},
-                                        TypeRange{trueValue.getType()}, {loc});
-      Value result = block->getArgument(0);
-      if (&region != &select.getBranches()[1]) {
-        auto type = cast<IntegerType>(trueValue.getType());
-        result = integerConstant(builder, loc, type, APInt(type.getWidth(), 0));
-      }
-      jeff::YieldOp::create(builder, loc, result);
-    }
-  }
-  return jeff::IntBinaryOp::create(builder, loc, select.getResult(0),
-                                   falseValue, jeff::IntBinaryOperation::_xor);
 }
 
 static Value maskInteger(OpBuilder& builder, Location loc, Value value,
@@ -749,39 +953,24 @@ static Value joinBits(OpBuilder& builder, Location loc,
   return bits.front();
 }
 
-/// jeff has no integer cast: extract at most 64 bits into the target
-/// representation.
+/// Cast between native widths and preserve the original integer's sign and
+/// mask.
 static Value castInteger(OpBuilder& builder, Location loc, Value value,
                          unsigned sourceWidth, IntegerType targetType,
                          unsigned targetWidth, bool signExtend) {
   auto sourceType = cast<IntegerType>(value.getType());
   Value result = value;
-  if (sourceType != targetType) {
-    SmallVector<Value> bits;
-    auto zero = integerConstant(builder, loc, sourceType,
-                                APInt(sourceType.getWidth(), 0));
-    for (unsigned bit = 0; bit < std::min(sourceWidth, targetWidth); ++bit) {
-      auto mask =
-          integerConstant(builder, loc, sourceType,
-                          APInt::getOneBitSet(sourceType.getWidth(), bit));
-      auto masked = jeff::IntBinaryOp::create(builder, loc, value, mask,
-                                              jeff::IntBinaryOperation::_and);
-      auto isZero = jeff::IntComparisonOp::create(
-          builder, loc, masked, zero, jeff::IntComparisonOperation::_eq);
-      auto targetBit =
-          integerConstant(builder, loc, targetType,
-                          APInt::getOneBitSet(targetType.getWidth(), bit));
-      auto selected =
-          selectInteger(builder, loc, isZero,
-                        integerConstant(builder, loc, targetType,
-                                        APInt(targetType.getWidth(), 0)),
-                        targetBit);
-      bits.push_back(selected);
-    }
-    result = joinBits(builder, loc, std::move(bits));
-  }
   if (signExtend && targetWidth > sourceWidth) {
     result = signedInteger(builder, loc, result, sourceWidth);
+  }
+  if (sourceType.getWidth() < targetType.getWidth()) {
+    if (signExtend) {
+      result = jeff::IntExtSOp::create(builder, loc, targetType, result);
+    } else {
+      result = jeff::IntExtUOp::create(builder, loc, targetType, result);
+    }
+  } else if (sourceType.getWidth() > targetType.getWidth()) {
+    result = jeff::IntTruncOp::create(builder, loc, targetType, result);
   }
   return maskInteger(builder, loc, result, targetWidth);
 }
@@ -800,7 +989,7 @@ struct ConvertCBitReadOpToJeff final
           "jeff supports general integer expressions only up to 64 bits");
     }
     auto& state = getState().cbitState;
-    auto reg = state.resolveRegisterUse(op, op.getReg());
+    auto reg = state.resolveRegisterUse(op, op->getOperand(0));
     auto array = state.getCurrentValue(reg, op);
     if (!array) {
       return rewriter.notifyMatchFailure(op, "unknown classical register");
@@ -820,7 +1009,8 @@ struct ConvertCBitReadOpToJeff final
       if (width != 1) {
         auto mask = integerConstant(rewriter, op.getLoc(), type,
                                     APInt::getOneBitSet(type.getWidth(), bit));
-        selected = selectInteger(rewriter, op.getLoc(), value, mask, zero);
+        selected = jeff::IntSelectOp::create(rewriter, op.getLoc(), type, value,
+                                             mask, zero);
       }
       bits.push_back(selected);
     }
@@ -835,18 +1025,20 @@ struct ConvertCBitWriteOpToJeff final
   LogicalResult
   matchAndRewrite(cbit::WriteOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    const auto width = op.getValue().getType().getWidth();
-    if (width > 64) {
-      return op.emitError(
-          "jeff supports general integer expressions only up to 64 bits");
-    }
     auto& state = getState().cbitState;
-    auto reg = state.resolveRegisterUse(op, op.getReg());
+    auto reg = state.resolveRegisterUse(op, op->getOperand(1));
     auto array = state.getCurrentValue(reg, op);
     if (!array) {
       return rewriter.notifyMatchFailure(op, "unknown classical register");
     }
     array = rewriter.getRemappedValue(array);
+    // Captured scalar operands may already have their promoted jeff width.
+    const auto width = static_cast<uint64_t>(
+        cast<RankedTensorType>(array.getType()).getDimSize(0));
+    if (width > 64) {
+      return op.emitError(
+          "jeff supports general integer expressions only up to 64 bits");
+    }
     auto value = adaptor.getValue();
     auto type = cast<IntegerType>(value.getType());
     auto zero =
@@ -875,16 +1067,79 @@ struct ConvertCBitWriteOpToJeff final
   }
 };
 
-/// Override the dependency adapter for exact-width integer computations.
+struct ConvertNegFOp final : OpConversionPattern<arith::NegFOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(arith::NegFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    const auto type = op.getType();
+    Value minusOne;
+    if (type.isF32()) {
+      minusOne = jeff::FloatConst32Op::create(rewriter, op.getLoc(),
+                                              rewriter.getF32FloatAttr(-1.0));
+    } else if (type.isF64()) {
+      minusOne = jeff::FloatConst64Op::create(rewriter, op.getLoc(),
+                                              rewriter.getF64FloatAttr(-1.0));
+    } else {
+      return rewriter.notifyMatchFailure(op, "expected scalar f32 or f64");
+    }
+    // Multiplication flips both signed zeros; subtraction from +0 does not.
+    rewriter.replaceOpWithNewOp<jeff::FloatBinaryOp>(
+        op, adaptor.getOperand(), minusOne, jeff::FloatBinaryOperation::_mul);
+    return success();
+  }
+};
+
+/// Preserve promoted integer widths and cover gaps in native conversions.
 struct ConvertIntegerExpression final : ConversionPattern {
   ConvertIntegerExpression(TypeConverter& converter, MLIRContext* context)
       : ConversionPattern(converter, MatchAnyOpTypeTag(), 10, context) {}
   LogicalResult
   matchAndRewrite(Operation* op, ArrayRef<Value> operands,
                   ConversionPatternRewriter& rewriter) const override {
+    if (op->getName().getDialectNamespace() != "arith") {
+      return failure();
+    }
+    if (isa<arith::IndexCastOp, arith::IndexCastUIOp>(op)) {
+      auto source = op->getOperand(0).getType();
+      auto target = op->getResult(0).getType();
+      if (!isa<IntegerType, IndexType>(source) ||
+          !isa<IntegerType, IndexType>(target)) {
+        return rewriter.notifyMatchFailure(op, "expected scalar index cast");
+      }
+      auto sourceInteger = dyn_cast<IntegerType>(source);
+      auto targetInteger = dyn_cast<IntegerType>(target);
+      const auto sourceWidth = sourceInteger ? sourceInteger.getWidth() : 32U;
+      const auto targetWidth = targetInteger ? targetInteger.getWidth() : 32U;
+      auto targetType =
+          cast<IntegerType>(getTypeConverter()->convertType(target));
+      // jeff indices are i32; preserve casts to other integer widths.
+      rewriter.replaceOp(op, castInteger(rewriter, op->getLoc(), operands[0],
+                                         sourceWidth, targetType, targetWidth,
+                                         isa<arith::IndexCastOp>(op)));
+      return success();
+    }
+    if (getTypeConverter()->isLegal(op) &&
+        !isa<arith::CmpIOp, arith::ShRUIOp, arith::ShRSIOp>(op)) {
+      return failure();
+    }
+    if (isa<arith::SIToFPOp>(op)) {
+      auto sourceType = dyn_cast<IntegerType>(op->getOperand(0).getType());
+      if (!sourceType) {
+        return failure();
+      }
+      const auto width = sourceType.getWidth();
+      if (width > 64) {
+        return op->emitError(
+            "jeff supports general integer expressions only up to 64 bits");
+      }
+      auto value = signedInteger(rewriter, op->getLoc(), operands[0], width);
+      rewriter.replaceOpWithNewOp<jeff::IntToFloatSOp>(
+          op, op->getResult(0).getType(), value);
+      return success();
+    }
     if (op->getNumResults() != 1 ||
-        !isa<IntegerType>(op->getResult(0).getType()) ||
-        op->getName().getDialectNamespace() != "arith") {
+        !isa<IntegerType>(op->getResult(0).getType())) {
       return failure();
     }
     auto originalType = cast<IntegerType>(op->getResult(0).getType());
@@ -904,26 +1159,47 @@ struct ConvertIntegerExpression final : ConversionPattern {
       return success();
     }
     if (isa<arith::ExtUIOp, arith::ExtSIOp, arith::TruncIOp>(op)) {
-      rewriter.replaceOp(
-          op,
-          castInteger(rewriter, loc, operands[0],
-                      cast<IntegerType>(op->getOperand(0).getType()).getWidth(),
-                      type, width, isa<arith::ExtSIOp>(op)));
+      const auto sourceWidth =
+          cast<IntegerType>(op->getOperand(0).getType()).getWidth();
+      rewriter.replaceOp(op,
+                         castInteger(rewriter, loc, operands[0], sourceWidth,
+                                     type, width, isa<arith::ExtSIOp>(op)));
+      return success();
+    }
+    if (isa<arith::FPToSIOp, arith::FPToUIOp>(op)) {
+      Value result =
+          isa<arith::FPToSIOp>(op)
+              ? jeff::FloatToSIntOp::create(rewriter, loc, type, operands[0])
+                    .getResult()
+              : jeff::FloatToUIntOp::create(rewriter, loc, type, operands[0])
+                    .getResult();
+      rewriter.replaceOp(op, maskInteger(rewriter, loc, result, width));
       return success();
     }
     if (isa<arith::SelectOp>(op)) {
-      rewriter.replaceOp(op, selectInteger(rewriter, loc, operands[0],
-                                           operands[1], operands[2]));
+      rewriter.replaceOpWithNewOp<jeff::IntSelectOp>(op, type, operands[0],
+                                                     operands[1], operands[2]);
       return success();
     }
     if (auto comparison = dyn_cast<arith::CmpIOp>(op)) {
       auto lhs = operands[0];
       auto rhs = operands[1];
       auto predicate = comparison.getPredicate();
+      // Zero-extension preserves equality and unsigned ordering. Signed
+      // comparisons need adjustment only when the operands were promoted.
+      auto sourceType = dyn_cast<IntegerType>(comparison.getLhs().getType());
+      if (predicate == arith::CmpIPredicate::eq ||
+          predicate == arith::CmpIPredicate::ult ||
+          predicate == arith::CmpIPredicate::ule ||
+          ((predicate == arith::CmpIPredicate::slt ||
+            predicate == arith::CmpIPredicate::sle) &&
+           (!sourceType || nativeIntegerWidth(sourceType.getWidth()) ==
+                               sourceType.getWidth()))) {
+        return failure();
+      }
       const auto unsignedPredicate = mqt::unsignedPredicate(predicate);
       if (unsignedPredicate != predicate) {
         auto operandType = cast<IntegerType>(lhs.getType());
-        auto sourceType = dyn_cast<IntegerType>(comparison.getLhs().getType());
         auto sourceWidth =
             sourceType ? sourceType.getWidth() : operandType.getWidth();
         auto sign = integerConstant(
@@ -963,15 +1239,10 @@ struct ConvertIntegerExpression final : ConversionPattern {
             .Case("arith.addi", jeff::IntBinaryOperation::_add)
             .Case("arith.subi", jeff::IntBinaryOperation::_sub)
             .Case("arith.muli", jeff::IntBinaryOperation::_mul)
-            .Case("arith.divui", jeff::IntBinaryOperation::_divU)
             .Case("arith.divsi", jeff::IntBinaryOperation::_divS)
-            .Case("arith.remui", jeff::IntBinaryOperation::_remU)
             .Case("arith.remsi", jeff::IntBinaryOperation::_remS)
             .Case("arith.minsi", jeff::IntBinaryOperation::_minS)
             .Case("arith.maxsi", jeff::IntBinaryOperation::_maxS)
-            .Case("arith.andi", jeff::IntBinaryOperation::_and)
-            .Case("arith.ori", jeff::IntBinaryOperation::_or)
-            .Case("arith.xori", jeff::IntBinaryOperation::_xor)
             .Case("arith.shli", jeff::IntBinaryOperation::_shl)
             .Cases({"arith.shrui", "arith.shrsi"},
                    jeff::IntBinaryOperation::_shr)
@@ -1003,7 +1274,8 @@ struct ConvertIntegerExpression final : ConversionPattern {
           rewriter, loc, ones, rhs, jeff::IntBinaryOperation::_shr);
       auto fill = jeff::IntBinaryOp::create(rewriter, loc, ones, shiftedMask,
                                             jeff::IntBinaryOperation::_xor);
-      auto selected = selectInteger(rewriter, loc, nonnegative, zero, fill);
+      auto selected = jeff::IntSelectOp::create(rewriter, loc, type,
+                                                nonnegative, zero, fill);
       result = jeff::IntBinaryOp::create(rewriter, loc, result, selected,
                                          jeff::IntBinaryOperation::_or);
     }
@@ -1012,109 +1284,7 @@ struct ConvertIntegerExpression final : ConversionPattern {
   }
 };
 
-} // namespace
-
-static Value
-buildBitComparison(OpBuilder& builder, const Location location,
-                   const arith::CmpIPredicate predicate, const llvm::APInt& rhs,
-                   const llvm::function_ref<Value(int64_t)> loadBit) {
-  const auto encodedPredicate = mqt::unsignedPredicate(predicate);
-  auto encodedRhs = rhs;
-  const bool biasSignBit = encodedPredicate != predicate;
-  if (biasSignBit) {
-    encodedRhs.flipBit(encodedRhs.getBitWidth() - 1U);
-  }
-
-  auto one = arith::ConstantIntOp::create(builder, location, 1, 1);
-  Value equal = one;
-  Value less;
-  if (encodedPredicate != arith::CmpIPredicate::eq &&
-      encodedPredicate != arith::CmpIPredicate::ne) {
-    less = arith::ConstantIntOp::create(builder, location, 0, 1);
-  }
-  for (int64_t index = static_cast<int64_t>(encodedRhs.getBitWidth()) - 1;
-       index >= 0; --index) {
-    auto bit = loadBit(index);
-    if (biasSignBit &&
-        index == static_cast<int64_t>(encodedRhs.getBitWidth()) - 1) {
-      bit = arith::XOrIOp::create(builder, location, bit, one);
-    }
-    Value matches = bit;
-    if (!encodedRhs[static_cast<unsigned>(index)]) {
-      matches = arith::XOrIOp::create(builder, location, bit, one);
-    } else if (less) {
-      auto lower = arith::XOrIOp::create(builder, location, bit, one);
-      auto firstDifference =
-          arith::AndIOp::create(builder, location, equal, lower);
-      less = arith::OrIOp::create(builder, location, less, firstDifference);
-    }
-    equal = arith::AndIOp::create(builder, location, equal, matches);
-  }
-  switch (encodedPredicate) {
-  case arith::CmpIPredicate::eq:
-    return equal;
-  case arith::CmpIPredicate::ne:
-    return arith::XOrIOp::create(builder, location, equal, one);
-  case arith::CmpIPredicate::ult:
-    return less;
-  case arith::CmpIPredicate::ule:
-    return arith::OrIOp::create(builder, location, less, equal);
-  case arith::CmpIPredicate::ugt: {
-    auto lessOrEqual = arith::OrIOp::create(builder, location, less, equal);
-    return arith::XOrIOp::create(builder, location, lessOrEqual, one);
-  }
-  case arith::CmpIPredicate::uge:
-    return arith::XOrIOp::create(builder, location, less, one);
-  default:
-    llvm_unreachable("signed CBit predicate must be encoded as unsigned");
-  }
-}
-
-namespace {
-
-/// Lower explicit register snapshots compared with constants at the read point.
-struct LowerRegisterComparison final : OpRewritePattern<arith::CmpIOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(arith::CmpIOp op,
-                                PatternRewriter& rewriter) const override {
-    auto read = op.getLhs().getDefiningOp<cbit::ReadOp>();
-    llvm::APInt constant;
-    if (!read || read.getType().getWidth() <= 64 ||
-        !matchPattern(op.getRhs(), m_ConstantInt(&constant))) {
-      return failure();
-    }
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(read);
-    auto result = buildBitComparison(
-        rewriter, op.getLoc(), op.getPredicate(), constant,
-        [&](int64_t index) -> Value {
-          auto position =
-              arith::ConstantIndexOp::create(rewriter, read.getLoc(), index);
-          return {cbit::LoadOp::create(rewriter, read.getLoc(),
-                                       rewriter.getI1Type(), read.getReg(),
-                                       position)};
-        });
-    rewriter.replaceOp(op, result);
-    if (read->use_empty()) {
-      rewriter.eraseOp(read);
-    }
-    return success();
-  }
-};
-
-/**
- * @brief Converts qtensor.alloc to jeff.qureg_alloc
- *
- * @par Example:
- * ```mlir
- * %tensor = qtensor.alloc(%c3) : tensor<3x!qco.qubit>
- * ```
- * is converted to
- * ```mlir
- * %qureg = jeff.qureg_alloc(%c3) : !jeff.qureg
- * ```
- */
+/// Converts qtensor.alloc to jeff.qureg_alloc
 struct ConvertQTensorAllocOp final
     : StatefulOpConversionPattern<qtensor::AllocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1134,19 +1304,7 @@ struct ConvertQTensorAllocOp final
   }
 };
 
-/**
- * @brief Converts qtensor.extract to jeff.qureg_extract_index
- *
- * @par Example:
- * ```mlir
- * %tensor_out, %q = qtensor.extract %tensor_in[%c0]: tensor<3x!qco.qubit>
- * ```
- * is converted to
- * ```mlir
- * %qureg_out, %q = jeff.qureg_extract_index(%c0) %qureg_in : !jeff.qureg,
- * !jeff.qubit
- * ```
- */
+/// Converts qtensor.extract to jeff.qureg_extract_index
 struct ConvertQTensorExtractOp final
     : StatefulOpConversionPattern<qtensor::ExtractOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1160,18 +1318,7 @@ struct ConvertQTensorExtractOp final
   }
 };
 
-/**
- * @brief Converts qtensor.insert to jeff.qureg_insert_index
- *
- * @par Example:
- * ```mlir
- * %tensor_out = qtensor.insert %q into %tensor_in[%c0] : tensor<3x!qco.qubit>
- * ```
- * is converted to
- * ```mlir
- * %qureg_out = jeff.qureg_insert_index(%c0) %qureg_in %q : !jeff.qureg
- * ```
- */
+/// Converts qtensor.insert to jeff.qureg_insert_index
 struct ConvertQTensorInsertOp final
     : StatefulOpConversionPattern<qtensor::InsertOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1185,18 +1332,7 @@ struct ConvertQTensorInsertOp final
   }
 };
 
-/**
- * @brief Converts qtensor.dealloc to jeff.qureg_free_zero
- *
- * @par Example:
- * ```mlir
- * qtensor.dealloc %tensor : tensor<3x!qco.qubit>
- * ```
- * is converted to
- * ```mlir
- * jeff.qureg_free_zero %qureg : !jeff.qureg
- * ```
- */
+/// Converts qtensor.dealloc to jeff.qureg_free_zero
 struct ConvertQTensorDeallocOp final
     : StatefulOpConversionPattern<qtensor::DeallocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1209,18 +1345,7 @@ struct ConvertQTensorDeallocOp final
   }
 };
 
-/**
- * @brief Converts qco.alloc to jeff.qubit_alloc
- *
- * @par Example:
- * ```mlir
- * %q = qco.alloc : !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q = jeff.qubit_alloc : !jeff.qubit
- * ```
- */
+/// Converts qco.alloc to jeff.qubit_alloc
 struct ConvertQCOAllocOpToJeff final : StatefulOpConversionPattern<AllocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1236,25 +1361,7 @@ struct ConvertQCOAllocOpToJeff final : StatefulOpConversionPattern<AllocOp> {
   }
 };
 
-/**
- * @brief Converts qco.static to jeff.qubit_alloc
- *
- * @details
- * The jeff dialect does not model hardware-mapped or fixed-index static
- * qubits yet. As a temporary workaround (see discussion on #1626), this
- * lowers `qco.static` to the same `jeff.qubit_alloc` operation used for
- * `qco.alloc`. The static index is not represented in jeff IR; if jeff gains
- * static qubit support, this conversion should be revisited.
- *
- * @par Example:
- * ```mlir
- * %q = qco.static 0 : !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q = jeff.qubit_alloc : !jeff.qubit
- * ```
- */
+/// Preserve the physical site on the scalar jeff allocation.
 struct ConvertQCOStaticOpToJeff final : StatefulOpConversionPattern<StaticOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1265,23 +1372,22 @@ struct ConvertQCOStaticOpToJeff final : StatefulOpConversionPattern<StaticOp> {
                                                op.getOperation()))) {
       return failure();
     }
-    rewriter.replaceOpWithNewOp<jeff::QubitAllocOp>(op);
+    auto marker = createTextMetadata(op.getLoc(), "mqt.static_site",
+                                     std::to_string(op.getIndex()));
+    if (failed(marker)) {
+      return failure();
+    }
+    auto alloc = jeff::QubitAllocOp::create(rewriter, op.getLoc());
+    if (failed(jeff::setMetadata(alloc.getOperation(),
+                                 rewriter.getArrayAttr({*marker})))) {
+      return failure();
+    }
+    rewriter.replaceOp(op, alloc.getOutQubit());
     return success();
   }
 };
 
-/**
- * @brief Converts qco.sink to jeff.qubit_free_zero
- *
- * @par Example:
- * ```mlir
- * qco.sink %q : !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * jeff.qubit_free_zero %q : !jeff.qubit
- * ```
- */
+/// Converts qco.sink to jeff.qubit_free_zero
 struct ConvertQCOSinkOpToJeff final : StatefulOpConversionPattern<SinkOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1293,18 +1399,7 @@ struct ConvertQCOSinkOpToJeff final : StatefulOpConversionPattern<SinkOp> {
   }
 };
 
-/**
- * @brief Converts qco.measure to jeff.qubit_measure_nd
- *
- * @par Example:
- * ```mlir
- * %q_out, %result = qco.measure %q_in : !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out, %result = jeff.qubit_measure_nd %q_in : !jeff.qubit, i1
- * ```
- */
+/// Converts qco.measure to jeff.qubit_measure_nd
 struct ConvertQCOMeasureOpToJeff final
     : StatefulOpConversionPattern<MeasureOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1318,18 +1413,7 @@ struct ConvertQCOMeasureOpToJeff final
   }
 };
 
-/**
- * @brief Converts qco.reset to jeff.qubit_reset
- *
- * @par Example:
- * ```mlir
- * %q_out = qco.reset %q_in : !qco.qubit -> !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.qubit_reset %q_in : !jeff.qubit
- * ```
- */
+/// Converts qco.reset to jeff.qubit_reset
 struct ConvertQCOResetOpToJeff final : StatefulOpConversionPattern<ResetOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1341,18 +1425,7 @@ struct ConvertQCOResetOpToJeff final : StatefulOpConversionPattern<ResetOp> {
   }
 };
 
-/**
- * @brief Converts qco.gphase to jeff.gphase
- *
- * @par Example:
- * ```mlir
- * qco.gphase(%theta)
- * ```
- * is converted to
- * ```mlir
- * jeff.gphase(%theta) {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
- * ```
- */
+/// Converts qco.gphase to jeff.gphase
 struct ConvertQCOGPhaseOpToJeff final : StatefulOpConversionPattern<GPhaseOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1377,58 +1450,10 @@ struct ConvertQCOGPhaseOpToJeff final : StatefulOpConversionPattern<GPhaseOp> {
   }
 };
 
-/**
- * @brief Converts a QCO gate that lowers to a well-known jeff op.
- *
- * @tparam QCOOpType QCO operation type.
- * @tparam JeffOpType jeff op type passed to `convertJeffGate` /
- * `JeffOpType::create`.
- * @tparam NumTargets Number of target operands (1 or 2 for supported gates).
- * @tparam NumParams Number of real parameters on the QCO op.
- * @tparam JeffBaseAdjoint When true, XOR with inv-modifier (e.g. S† as `jeff.s`
- * with adjoint set).
- *
- * @par Example: one target, zero parameters
- * ```mlir
- * %q_out = qco.x %q_in : !qco.qubit -> !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
- * %q_in : !jeff.qubit
- * ```
- *
- * @par Example: one target, one parameter
- * ```mlir
- * %q_out = qco.rx(%theta) %q_in : !qco.qubit -> !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.rx(%theta) {is_adjoint = false, num_ctrls = 0 : i8, power = 1 :
- * i8} %q_in : !jeff.qubit
- * ```
- *
- * @par Example: one target, three parameters
- * ```mlir
- * %q_out = qco.u(%theta, %phi, %lambda) %q_in : !qco.qubit -> !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.u(%theta, %phi, %lambda) {is_adjoint = false, num_ctrls = 0 :
- * i8, power = 1 : i8} %q_in : !jeff.qubit
- * ```
- *
- * @par Example: two targets, zero parameters
- * ```mlir
- * %q0_out, %q1_out = qco.swap %q0_in, %q1_in : !qco.qubit, !qco.qubit ->
- * !qco.qubit, !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q0_out, %q1_out = jeff.swap {is_adjoint = false, num_ctrls = 0 : i8, power =
- * 1 : i8} %q0_in, %q1_in : !jeff.qubit, !jeff.qubit
- * ```
- */
+/// Convert a QCO gate to a standard jeff gate, preserving active modifiers.
+///
+/// @tparam JeffBaseAdjoint XOR with the inverse modifier, e.g. S† maps to an
+/// adjoint jeff.s operation.
 template <typename QCOOpType, typename JeffOpType, std::size_t NumTargets,
           std::size_t NumParams, bool JeffBaseAdjoint>
 struct ConvertQCOWellKnownGateToJeff final
@@ -1440,24 +1465,23 @@ struct ConvertQCOWellKnownGateToJeff final
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = this->getState();
 
-    return convertJeffGate<QCOOpType, JeffOpType, JeffBaseAdjoint>(
+    convertJeffGate<QCOOpType, JeffOpType, JeffBaseAdjoint>(
         op, adaptor, rewriter, state, std::make_index_sequence<NumTargets>{},
         std::make_index_sequence<NumParams>{});
+    return success();
   }
 };
 
-/**
- * @brief Conversion pattern that lowers a QCO gate to `jeff.custom`.
- *
- * @tparam QCOOpType QCO operation type to match.
- * @tparam NumTargets Number of target qubit operands (compile-time).
- * @tparam NumParams Number of real parameters taken from the QCO op
- * (compile-time).
- *
- * @details Validates operand count when not inside a modifier, collects targets
- * and parameters, then dispatches to `createCustomOp` with the configured
- * custom gate name and base adjoint flag.
- */
+/// Conversion pattern that lowers a QCO gate to `jeff.custom`.
+///
+/// @tparam QCOOpType QCO operation type to match.
+/// @tparam NumTargets Number of target qubit operands (compile-time).
+/// @tparam NumParams Number of real parameters taken from the QCO op
+/// (compile-time).
+///
+/// Validates operand count when not inside a modifier, collects targets
+/// and parameters, then dispatches to `createCustomOp` with the configured
+/// custom gate name and base adjoint flag.
 template <typename QCOOpType, std::size_t NumTargets, std::size_t NumParams>
 struct ConvertQCOCustomGateToJeff final
     : StatefulOpConversionPattern<QCOOpType> {
@@ -1483,7 +1507,7 @@ struct ConvertQCOCustomGateToJeff final
       }
     }
 
-    auto targets = getEffectiveTargetOperands<NumParams>(op, adaptor, state);
+    auto targets = getEffectiveTargetOperands<NumParams>(adaptor, state);
     assert(targets.size() >= NumTargets &&
            "Not enough operands available for conversion");
 
@@ -1497,15 +1521,13 @@ private:
   bool baseIsAdjoint_;
 };
 
-/**
- * @brief Conversion pattern that lowers a QCO gate to `jeff.ppr`.
- *
- * @tparam QCOOpType QCO operation type (expected: two targets, one rotation
- * param).
- *
- * @details Selects two target operands (respecting modifier state) and builds
- * the Pauli tuple from the constructor-supplied encodings `p0_` and `p1_`.
- */
+/// Conversion pattern that lowers a QCO gate to `jeff.ppr`.
+///
+/// @tparam QCOOpType QCO operation type (expected: two targets, one rotation
+/// param).
+///
+/// Selects two target operands (respecting modifier state) and builds
+/// the Pauli tuple from the constructor-supplied encodings `p0_` and `p1_`.
 template <typename QCOOpType>
 struct ConvertQCOPPRGateToJeff final : StatefulOpConversionPattern<QCOOpType> {
   ConvertQCOPPRGateToJeff(TypeConverter& typeConverter, MLIRContext* context,
@@ -1519,7 +1541,7 @@ struct ConvertQCOPPRGateToJeff final : StatefulOpConversionPattern<QCOOpType> {
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = this->getState();
 
-    auto targets = getEffectiveTargetOperands<1>(op, adaptor, state);
+    auto targets = getEffectiveTargetOperands<1>(adaptor, state);
     assert(targets.size() >= 2 &&
            "Not enough operands available for conversion");
     createPPROp(op, rewriter, state, targets, {p0_, p1_});
@@ -1531,20 +1553,18 @@ private:
   int32_t p1_;
 };
 
-/**
- * @brief Converts qco.u2 to jeff.u
- *
- * @par Example:
- * ```mlir
- * %q_out = qco.u2(%phi, %lambda) %q_in : !qco.qubit -> !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %theta = jeff.float_const64(1.57079632679) : f64
- * %q_out = jeff.u(%theta, %phi, %lambda) {is_adjoint = false, num_ctrls = 0 :
- * i8, power = 1 : i8} %q_in : !jeff.qubit
- * ```
- */
+/// Converts qco.u2 to jeff.u
+///
+/// @par Example:
+/// ```mlir
+/// %q_out = qco.u2(%phi, %lambda) %q_in : !qco.qubit
+/// ```
+/// is converted to
+/// ```mlir
+/// %theta = jeff.float_const64(1.57079632679) : f64
+/// %q_out = jeff.u(%theta, %phi, %lambda) {is_adjoint = false, num_ctrls = 0 :
+/// i8, power = 1 : i8} %q_in : !jeff.qubit
+/// ```
 struct ConvertQCOU2OpToJeff final : StatefulOpConversionPattern<U2Op> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1553,7 +1573,7 @@ struct ConvertQCOU2OpToJeff final : StatefulOpConversionPattern<U2Op> {
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
 
-    auto targets = getEffectiveTargetOperands<2>(op, adaptor, state);
+    auto targets = getEffectiveTargetOperands<2>(adaptor, state);
     assert(!targets.empty() && "Not enough operands available for conversion");
     auto target = targets.front();
 
@@ -1574,20 +1594,18 @@ struct ConvertQCOU2OpToJeff final : StatefulOpConversionPattern<U2Op> {
   }
 };
 
-/**
- * @brief Converts qco.barrier to jeff.custom
- *
- * @par Example:
- * ```mlir
- * %q_out:2 = qco.barrier %q0_in, %q1_in : !qco.qubit, !qco.qubit -> !qco.qubit,
- * !qco.qubit
- * ```
- * is converted to
- * ```mlir
- * %q_out:2 = jeff.custom "barrier"() {is_adjoint = false, num_ctrls = 0 : i8,
- * power = 1 : i8} %q0_in, %q1_in : !jeff.qubit, !jeff.qubit
- * ```
- */
+/// Converts qco.barrier to jeff.custom
+///
+/// @par Example:
+/// ```mlir
+/// %q_out:2 = qco.barrier %q0_in, %q1_in : !qco.qubit, !qco.qubit ->
+/// !qco.qubit, !qco.qubit
+/// ```
+/// is converted to
+/// ```mlir
+/// %q_out:2 = jeff.custom "barrier"() {is_adjoint = false, num_ctrls = 0 : i8,
+/// power = 1 : i8} %q0_in, %q1_in : !jeff.qubit, !jeff.qubit
+/// ```
 struct ConvertQCOBarrierOpToJeff final
     : StatefulOpConversionPattern<BarrierOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
@@ -1596,38 +1614,41 @@ struct ConvertQCOBarrierOpToJeff final
   matchAndRewrite(BarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
-    auto targets = getEffectiveTargetOperands<0>(op, adaptor, state);
+    auto targets = getEffectiveTargetOperands<0>(adaptor, state);
     createCustomOp(op, rewriter, state, targets, {}, false, "barrier");
     return success();
   }
 };
 
-/**
- * @brief Converts qco.ctrl to jeff by inlining the region
- *
- * @par Example:
- * ```mlir
- * %controls_out, %targets_out = qco.ctrl(%q0_in) targets(%a_in = %q1_in) {
- *   %a_res = qco.x %a_in : !qco.qubit -> !qco.qubit
- *   qco.yield %a_res : !qco.qubit
- * } : ({!qco.qubit}, {!qco.qubit}) -> ({!qco.qubit}, {!qco.qubit})
- * ```
- * is converted to
- * ```mlir
- * %target_out, %control_out = jeff.x {is_adjoint = false, num_ctrls = 1 : i8,
- * power = 1 : i8} %target_in ctrls(%control_in) : !jeff.qubit ctrls !jeff.qubit
- * ```
- */
+/// Converts qco.ctrl to jeff by inlining the region
+///
+/// @par Example:
+/// ```mlir
+/// %controls_out, %targets_out = qco.ctrl(%q0_in) targets(%a_in = %q1_in) {
+///   %a_res = qco.x %a_in : !qco.qubit
+///   qco.yield %a_res : !qco.qubit
+/// } : ({!qco.qubit}, {!qco.qubit})
+/// ```
+/// is converted to
+/// ```mlir
+/// %target_out, %control_out = jeff.x {is_adjoint = false, num_ctrls = 1 : i8,
+/// power = 1 : i8} %target_in ctrls(%control_in) : !jeff.qubit ctrls
+/// !jeff.qubit
+/// ```
 struct ConvertQCOCtrlOpToJeff final : StatefulOpConversionPattern<CtrlOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
   matchAndRewrite(CtrlOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (op.getNumBodyUnitaries() != 1) {
+    if (op.getNumControls() > MAX_JEFF_CONTROLS) {
+      return op.emitOpError()
+             << "control count exceeds the binary jeff gate limit of "
+             << MAX_JEFF_CONTROLS;
+    }
+    if (!llvm::hasSingleElement(op.getBody()->getOps<UnitaryOpInterface>())) {
       return rewriter.notifyMatchFailure(
-          op,
-          "Control modifiers with multiple body unitaries are not supported.");
+          op, "Control modifiers require exactly one body unitary.");
     }
 
     auto& state = getState();
@@ -1644,13 +1665,11 @@ struct ConvertQCOCtrlOpToJeff final : StatefulOpConversionPattern<CtrlOp> {
               "supported. Run the canonicalization pass before the conversion");
     }
 
-    // Set modifier information
     state.inCtrlOp = true;
     state.ctrlOp = op;
     state.controlsIn = llvm::to_vector(adaptor.getControlsIn());
     state.targetsIn = llvm::to_vector(adaptor.getTargetsIn());
 
-    // Inline region
     rewriter.inlineBlockBefore(&op.getRegion().front(), op->getBlock(),
                                op->getIterator(), state.targetsIn);
 
@@ -1658,32 +1677,29 @@ struct ConvertQCOCtrlOpToJeff final : StatefulOpConversionPattern<CtrlOp> {
   }
 };
 
-/**
- * @brief Converts qco.inv to jeff by inlining the region
- *
- * @par Example:
- * ```mlir
- * %q_out = qco.inv (%a_in = %q_in) {
- *   %a_res = qco.s %a_in : !qco.qubit -> !qco.qubit
- *   qco.yield %a_res : !qco.qubit
- * } : {!qco.qubit} -> {!qco.qubit}
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.s {is_adjoint = true, num_ctrls = 0 : i8, power = 1 : i8} %q_in
- * : !jeff.qubit
- * ```
- */
+/// Converts qco.inv to jeff by inlining the region
+///
+/// @par Example:
+/// ```mlir
+/// %q_out = qco.inv (%a_in = %q_in) {
+///   %a_res = qco.s %a_in : !qco.qubit
+///   qco.yield %a_res : !qco.qubit
+/// } : {!qco.qubit} -> {!qco.qubit}
+/// ```
+/// is converted to
+/// ```mlir
+/// %q_out = jeff.s {is_adjoint = true, num_ctrls = 0 : i8, power = 1 : i8}
+/// %q_in : !jeff.qubit
+/// ```
 struct ConvertQCOInvOpToJeff final : StatefulOpConversionPattern<InvOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
   matchAndRewrite(InvOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (op.getNumBodyUnitaries() != 1) {
-      return rewriter.notifyMatchFailure(op,
-                                         "Inversion modifiers with multiple "
-                                         "body unitaries are not supported.");
+    if (!llvm::hasSingleElement(op.getBody()->getOps<UnitaryOpInterface>())) {
+      return rewriter.notifyMatchFailure(
+          op, "Inversion modifiers require exactly one body unitary.");
     }
 
     auto& state = getState();
@@ -1694,12 +1710,10 @@ struct ConvertQCOInvOpToJeff final : StatefulOpConversionPattern<InvOp> {
               "canonicalization pass before the conversion");
     }
 
-    // Set modifier information
     state.inInvOp = true;
     state.invOp = op;
-    updateTargetsIn(op, adaptor.getQubitsIn(), state);
+    updateTargetsIn(adaptor.getQubitsIn(), state);
 
-    // Inline region
     rewriter.inlineBlockBefore(&op.getRegion().front(), op->getBlock(),
                                op->getIterator(), state.targetsIn);
 
@@ -1707,32 +1721,29 @@ struct ConvertQCOInvOpToJeff final : StatefulOpConversionPattern<InvOp> {
   }
 };
 
-/**
- * @brief Converts qco.pow to jeff by inlining the region
- *
- * @par Example:
- * ```mlir
- * %q_out = qco.pow(%exponent) (%a_in = %q_in) {
- *   %a_res = qco.u(%theta, %phi, %lambda) %a_in : !qco.qubit -> !qco.qubit
- *   qco.yield %a_res : !qco.qubit
- * } : {!qco.qubit} -> {!qco.qubit}
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.u(%theta, %phi, %lambda) {is_adjoint = false, num_ctrls = 0 :
- * i8, power = 2 : i8} %q_in : !jeff.qubit
- * ```
- */
+/// Converts qco.pow to jeff by inlining the region
+///
+/// @par Example:
+/// ```mlir
+/// %q_out = qco.pow(%exponent) (%a_in = %q_in) {
+///   %a_res = qco.u(%theta, %phi, %lambda) %a_in : !qco.qubit
+///   qco.yield %a_res : !qco.qubit
+/// } : {!qco.qubit} -> {!qco.qubit}
+/// ```
+/// is converted to
+/// ```mlir
+/// %q_out = jeff.u(%theta, %phi, %lambda) {is_adjoint = false, num_ctrls = 0 :
+/// i8, power = 2 : i8} %q_in : !jeff.qubit
+/// ```
 struct ConvertQCOPowOpToJeff final : StatefulOpConversionPattern<PowOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
   matchAndRewrite(PowOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (op.getNumBodyUnitaries() != 1) {
-      return rewriter.notifyMatchFailure(op,
-                                         "Power modifiers with multiple body "
-                                         "unitaries are not supported.");
+    if (!llvm::hasSingleElement(op.getBody()->getOps<UnitaryOpInterface>())) {
+      return rewriter.notifyMatchFailure(
+          op, "Power modifiers require exactly one body unitary.");
     }
 
     auto& state = getState();
@@ -1758,13 +1769,11 @@ struct ConvertQCOPowOpToJeff final : StatefulOpConversionPattern<PowOp> {
               "supported");
     }
 
-    // Set modifier information
     state.inPowOp = true;
     state.powOp = op;
     state.power = static_cast<uint8_t>(*exponent);
-    updateTargetsIn(op, adaptor.getQubitsIn(), state);
+    updateTargetsIn(adaptor.getQubitsIn(), state);
 
-    // Inline region
     rewriter.inlineBlockBefore(&op.getRegion().front(), op->getBlock(),
                                op->getIterator(), state.targetsIn);
 
@@ -1772,9 +1781,7 @@ struct ConvertQCOPowOpToJeff final : StatefulOpConversionPattern<PowOp> {
   }
 };
 
-/**
- * @brief Converts qco.yield to jeff
- */
+/// Converts qco.yield to jeff
 struct ConvertQCOYieldOpToJeff final : StatefulOpConversionPattern<YieldOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -1823,34 +1830,33 @@ struct ConvertQCOYieldOpToJeff final : StatefulOpConversionPattern<YieldOp> {
   }
 };
 
-/**
- * @brief Converts qco.if to jeff.switch
- *
- * @par Example:
- * ```mlir
- * %q_out = qco.if %condition args(%a = %q_in) -> (!qco.qubit) {
- *   %q_res = qco.x %a : !qco.qubit -> !qco.qubit
- *   qco.yield %q_res : !qco.qubit
- * } else args(%a = %q_in) {
- *   qco.yield %a : !qco.qubit
- * }
- * ```
- * is converted to
- * ```mlir
- * %q_out = jeff.switch(%condition) : i1 -> (!jeff.qubit)
- * case 0 args(%a = %q_in) {
- *   %jeff.yield %a : !jeff.qubit
- * }
- * case 1 args(%a = %q_in) {
- *   %q_res = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a
- * : !jeff.qubit
- *   jeff.yield %q_res : !jeff.qubit
- * }
- * default args(%a = %q_in) {
- *   jeff.yield %a : !jeff.qubit
- * }
- * ```
- */
+/// Converts qco.if to jeff.switch
+///
+/// @par Example:
+/// ```mlir
+/// %q_out = qco.if %condition args(%a = %q_in) -> (!qco.qubit) {
+///   %q_res = qco.x %a : !qco.qubit
+///   qco.yield %q_res : !qco.qubit
+/// } else args(%a = %q_in) {
+///   qco.yield %a : !qco.qubit
+/// }
+/// ```
+/// is converted to
+/// ```mlir
+/// %q_out = jeff.switch(%condition) : i1 -> (!jeff.qubit)
+/// case 0 args(%a = %q_in) {
+///   %jeff.yield %a : !jeff.qubit
+/// }
+/// case 1 args(%a = %q_in) {
+///   %q_res = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
+///   %a
+/// : !jeff.qubit
+///   jeff.yield %q_res : !jeff.qubit
+/// }
+/// default args(%a = %q_in) {
+///   jeff.yield %a : !jeff.qubit
+/// }
+/// ```
 template <typename IfOpType>
 struct ConvertIfOpToJeff final : RegionMovingConversionPattern<IfOpType> {
   using RegionMovingConversionPattern<IfOpType>::RegionMovingConversionPattern;
@@ -1864,8 +1870,8 @@ struct ConvertIfOpToJeff final : RegionMovingConversionPattern<IfOpType> {
     auto loc = op.getLoc();
 
     SetVector<Value> aboveValues;
-    getUsedValuesDefinedAbove(op.getElseRegion(), aboveValues);
-    getUsedValuesDefinedAbove(op.getThenRegion(), aboveValues);
+    getAboveValues(op.getElseRegion(), aboveValues);
+    getAboveValues(op.getThenRegion(), aboveValues);
 
     SmallVector<Value> initArgs;
     ValueRange qubits;
@@ -1900,14 +1906,10 @@ struct ConvertIfOpToJeff final : RegionMovingConversionPattern<IfOpType> {
     auto jeffSwitch = jeff::SwitchOp::create(
         rewriter, loc, outTypes, adaptor.getCondition(), initArgs, 2);
 
-    if (failed(moveRegion(op.getElseRegion(), jeffSwitch.getBranches()[0],
-                          rewriter, getTypeConverter(), aboveValues, state))) {
-      return failure();
-    }
-    if (failed(moveRegion(op.getThenRegion(), jeffSwitch.getBranches()[1],
-                          rewriter, getTypeConverter(), aboveValues, state))) {
-      return failure();
-    }
+    moveRegion(op.getElseRegion(), jeffSwitch.getBranches()[0], rewriter,
+               getTypeConverter(), aboveValues, state);
+    moveRegion(op.getThenRegion(), jeffSwitch.getBranches()[1], rewriter,
+               getTypeConverter(), aboveValues, state);
 
     // Add trivial default case
     {
@@ -1921,7 +1923,7 @@ struct ConvertIfOpToJeff final : RegionMovingConversionPattern<IfOpType> {
       }
       OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointToStart(block);
-      /// Both Boolean cases are explicit, so the default cannot execute.
+      // Both Boolean cases are explicit, so the default cannot execute.
       SmallVector<Value> values;
       for (auto type : classicalTypes) {
         auto converted = getTypeConverter()->convertType(type);
@@ -1952,33 +1954,32 @@ struct ConvertIfOpToJeff final : RegionMovingConversionPattern<IfOpType> {
   }
 };
 
-/**
- * @brief Converts scf.for to jeff.for
- *
- * @par Example:
- * ```mlir
- * %reg_out = scf.for %iv = %start to %stop step %step iter_args(%a = %reg_in)
- * -> (tensor<2x!qco.qubit>) {
- *   %reg0, %q0 = qtensor.extract %a[%iv] : tensor<2x!qco.qubit>
- *   %q1 = qco.h %q0 : !qco.qubit -> !qco.qubit
- *   %reg1 = qtensor.insert %q1 into %reg0[%iv] : tensor<2x!qco.qubit>
- *   scf.yield %reg1 : tensor<2x!qco.qubit>
- * }
- * ```
- * is converted to
- * ```mlir
- * %reg_out = jeff.for %iv = %start to %stop step %step args(%a = %reg_in) ->
- * (!jeff.qureg<2>) : i32 {
- *   %reg0, %q0 = jeff.qureg_extract_index(%iv) %a : (!jeff.qureg<2>, i32) ->
- * (!jeff.qureg<2>, !jeff.qubit)
- *   %q1 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %q0 :
- * !jeff.qubit
- *   %reg1 = jeff.qureg_insert_index(%iv) %reg0 %q1 : (!jeff.qureg<2>, i32,
- * !jeff.qubit) -> !jeff.qureg<2>
- *   jeff.yield %reg1 : !jeff.qureg<2>
- * }
- * ```
- */
+/// Converts scf.for to jeff.for
+///
+/// @par Example:
+/// ```mlir
+/// %reg_out = scf.for %iv = %start to %stop step %step iter_args(%a = %reg_in)
+/// -> (tensor<2x!qco.qubit>) {
+///   %reg0, %q0 = qtensor.extract %a[%iv] : tensor<2x!qco.qubit>
+///   %q1 = qco.h %q0 : !qco.qubit
+///   %reg1 = qtensor.insert %q1 into %reg0[%iv] : tensor<2x!qco.qubit>
+///   scf.yield %reg1 : tensor<2x!qco.qubit>
+/// }
+/// ```
+/// is converted to
+/// ```mlir
+/// %reg_out = jeff.for %iv = %start to %stop step %step args(%a = %reg_in) ->
+/// (!jeff.qureg<2>) : i32 {
+///   %reg0, %q0 = jeff.qureg_extract_index(%iv) %a : (!jeff.qureg<2>, i32) ->
+/// (!jeff.qureg<2>, !jeff.qubit)
+///   %q1 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %q0
+///   :
+/// !jeff.qubit
+///   %reg1 = jeff.qureg_insert_index(%iv) %reg0 %q1 : (!jeff.qureg<2>, i32,
+/// !jeff.qubit) -> !jeff.qureg<2>
+///   jeff.yield %reg1 : !jeff.qureg<2>
+/// }
+/// ```
 struct ConvertSCFForOpToJeff final : RegionMovingConversionPattern<scf::ForOp> {
   using RegionMovingConversionPattern::RegionMovingConversionPattern;
 
@@ -1986,7 +1987,7 @@ struct ConvertSCFForOpToJeff final : RegionMovingConversionPattern<scf::ForOp> {
   matchAndRewrite(scf::ForOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     SetVector<Value> aboveValues;
-    getUsedValuesDefinedAbove(op.getRegion(), aboveValues);
+    getAboveValues(op.getRegion(), aboveValues);
 
     SmallVector<Value> initArgs;
     llvm::append_range(initArgs, adaptor.getInitArgs());
@@ -2016,10 +2017,8 @@ struct ConvertSCFForOpToJeff final : RegionMovingConversionPattern<scf::ForOp> {
         rewriter, op.getLoc(), outTypes, adaptor.getLowerBound(),
         adaptor.getUpperBound(), adaptor.getStep(), initArgs);
 
-    if (failed(moveRegion(op.getRegion(), jeffFor.getRegion(), rewriter,
-                          getTypeConverter(), aboveValues, state))) {
-      return failure();
-    }
+    moveRegion(op.getRegion(), jeffFor.getRegion(), rewriter,
+               getTypeConverter(), aboveValues, state);
 
     // Update tensor values
     const auto numResults = op.getNumResults();
@@ -2036,32 +2035,32 @@ struct ConvertSCFForOpToJeff final : RegionMovingConversionPattern<scf::ForOp> {
   }
 };
 
-/**
- * @brief Converts scf.while to jeff.while
- *
- * @par Example:
- * ```mlir
- * %targets_out = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
- *   %q1 = qco.measure %arg0 : !qco.qubit
- *   scf.condition(%cond) %q1 : !qco.qubit
- * } do {
- * ^bb0(%arg0: !qco.qubit):
- *   %q2 = qco.h %arg0 : !qco.qubit -> !qco.qubit
- *   scf.yield %q2 : !qco.qubit
- * }
- * ```
- * is converted to
- * ```mlir
- * %targets_out = jeff.while : (!jeff.qubit) -> (!jeff.qubit) args(%arg0 = %q) {
- *   %q1, %cond = jeff.qubit_measure_nd %arg0 : !jeff.qubit, i1
- *   jeff.yield %cond, %q1 : i1, !jeff.qubit
- * } args(%arg0) {
- *   %q2 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %arg0
- : !jeff.qubit
- *   jeff.yield %q2 : !jeff.qubit
-  }
- * ```
- */
+/// Converts scf.while to jeff.while
+///
+/// @par Example:
+/// ```mlir
+/// %targets_out = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
+///   %q1 = qco.measure %arg0 : !qco.qubit
+///   scf.condition(%cond) %q1 : !qco.qubit
+/// } do {
+/// ^bb0(%arg0: !qco.qubit):
+///   %q2 = qco.h %arg0 : !qco.qubit
+///   scf.yield %q2 : !qco.qubit
+/// }
+/// ```
+/// is converted to
+/// ```mlir
+/// %targets_out = jeff.while : (!jeff.qubit) -> (!jeff.qubit) args(%arg0 = %q)
+/// {
+///   %q1, %cond = jeff.qubit_measure_nd %arg0 : !jeff.qubit, i1
+///   jeff.yield %cond, %q1 : i1, !jeff.qubit
+/// } args(%arg0) {
+///   %q2 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
+///   %arg0
+///  : !jeff.qubit
+///   jeff.yield %q2 : !jeff.qubit
+///   }
+/// ```
 struct ConvertSCFWhileOpToJeff final
     : RegionMovingConversionPattern<scf::WhileOp> {
   using RegionMovingConversionPattern::RegionMovingConversionPattern;
@@ -2070,8 +2069,8 @@ struct ConvertSCFWhileOpToJeff final
   matchAndRewrite(scf::WhileOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     SetVector<Value> aboveValues;
-    getUsedValuesDefinedAbove(op.getBefore(), aboveValues);
-    getUsedValuesDefinedAbove(op.getAfter(), aboveValues);
+    getAboveValues(op.getBefore(), aboveValues);
+    getAboveValues(op.getAfter(), aboveValues);
 
     SmallVector<Value> inits;
     llvm::append_range(inits, adaptor.getInits());
@@ -2100,14 +2099,10 @@ struct ConvertSCFWhileOpToJeff final
     auto jeffWhile =
         jeff::WhileOp::create(rewriter, op.getLoc(), outTypes, inits);
 
-    if (failed(moveRegion(op.getBefore(), jeffWhile.getBefore(), rewriter,
-                          getTypeConverter(), aboveValues, state))) {
-      return failure();
-    }
-    if (failed(moveRegion(op.getAfter(), jeffWhile.getAfter(), rewriter,
-                          getTypeConverter(), aboveValues, state))) {
-      return failure();
-    }
+    moveRegion(op.getBefore(), jeffWhile.getBefore(), rewriter,
+               getTypeConverter(), aboveValues, state);
+    moveRegion(op.getAfter(), jeffWhile.getAfter(), rewriter,
+               getTypeConverter(), aboveValues, state);
 
     // Update tensor values
     const auto numResults = op.getNumResults();
@@ -2124,61 +2119,28 @@ struct ConvertSCFWhileOpToJeff final
   }
 };
 
-/**
- * @brief Converts the QCO-style main function to a `jeff`-style main function
- *
- * @par Example:
- * ```mlir
- * func.func @main() -> i64 attributes {mqt.entry_point} { ... }
- * ```
- * is converted to
- * ```mlir
- * func.func @main() -> i64 { ... }
- * ```
- */
-struct ConvertQCOMainToJeff final : StatefulOpConversionPattern<func::FuncOp> {
+/// Preserve a unitary call as a native jeff function call.
+struct ConvertQCOCallToJeff final : StatefulOpConversionPattern<qco::CallOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
   LogicalResult
-  matchAndRewrite(func::FuncOp op, OpAdaptor /*adaptor*/,
+  matchAndRewrite(qco::CallOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (!mqt::isEntryPoint(op)) {
-      return failure();
+    if (getState().inModifier()) {
+      return rewriter.notifyMatchFailure(
+          op, "modified calls must be expanded first");
     }
-
-    if (op.getBlocks().size() != 1) {
-      return failure();
-    }
-    auto* block = &op.getBlocks().front();
-
-    auto* returnOp = block->getTerminator();
-    if (!isa<func::ReturnOp>(returnOp)) {
-      return failure();
-    }
-
-    getState().entryPointName = op.getSymName();
-
-    auto funcType = op.getFunctionType();
-    SmallVector<Type> newInputs;
-    if (failed(getTypeConverter()->convertTypes(funcType.getInputs(),
-                                                newInputs))) {
-      return failure();
-    }
-    SmallVector<Type> newResults;
-    if (failed(getTypeConverter()->convertTypes(funcType.getResults(),
-                                                newResults))) {
-      return failure();
-    }
-
+    SmallVector<Type> results;
     if (failed(
-            rewriter.convertRegionTypes(&op.getBody(), *getTypeConverter()))) {
+            getTypeConverter()->convertTypes(op.getResultTypes(), results))) {
       return failure();
     }
-    rewriter.startOpModification(op);
-    op.setType(rewriter.getFunctionType(newInputs, newResults));
-    mqt::removeEntryPoint(op);
-    rewriter.finalizeOpModification(op);
-
+    auto argAttrs = op.getArgAttrsAttr();
+    auto resAttrs = op.getResAttrsAttr();
+    auto call = rewriter.replaceOpWithNewOp<func::CallOp>(
+        op, op.getCallee(), results, adaptor.getOperands());
+    call.setArgAttrsAttr(argAttrs);
+    call.setResAttrsAttr(resAttrs);
     return success();
   }
 };
@@ -2206,9 +2168,7 @@ struct ConvertFuncReturnOpToJeff final
   }
 };
 
-/**
- * @brief Type converter for QCO-to-jeff conversion
- */
+/// Type converter for QCO-to-jeff conversion
 class QCOToJeffTypeConverter final : public TypeConverter {
 public:
   explicit QCOToJeffTypeConverter(MLIRContext* ctx) {
@@ -2238,29 +2198,32 @@ public:
       return RankedTensorType::get({type.getWidth()},
                                    IntegerType::get(type.getContext(), 1));
     });
+    addConversion([this](MemRefType type) -> Type {
+      const auto size = arraySize(type);
+      auto element = convertType(type.getElementType());
+      return size && element ? RankedTensorType::get({*size}, element) : Type{};
+    });
   }
 };
 
-/**
- * @brief Helper for `static_assert` fallbacks in constexpr dispatch (always
- * false).
- *
- * @details The non-type template parameter pack exists only so failed branches
- * can use a dependent `false` value inside `static_assert`.
- */
+/// Helper for `static_assert` fallbacks in constexpr dispatch (always
+/// false).
+///
+/// The non-type template parameter pack exists only so failed branches
+/// can use a dependent `false` value inside `static_assert`.
 template <auto...> struct AlwaysFalse : std::false_type {};
 
-/** @brief QCO→jeff gate lowering category. */
+/// QCO → jeff gate lowering category.
 enum class JeffKind : std::uint8_t {
   /// Lower to a jeff gate from the standard `WellKnownGate` set (jeff spec:
   /// `QubitGate.gate.wellKnown`).
   WellKnown,
   Custom,       //!< Lower to jeff.custom with a name string.
   PPR,          //!< Lower to jeff.ppr with Pauli-gate encoding.
-  SpecialU2ToU, //!< Lower qco.u2 via jeff.u with injected theta=pi/2.
+  SpecialU2ToU, //!< Lower qco.u2 via jeff.u with injected θ=π/2.
 };
 
-/** @brief Pauli encoding for PPR lowering (1=X, 2=Y, 3=Z). */
+/// Pauli encoding for PPR lowering (1=X, 2=Y, 3=Z).
 struct PPRPaulis {
   std::int32_t p0;
   std::int32_t p1;
@@ -2268,31 +2231,11 @@ struct PPRPaulis {
 
 } // namespace
 
-/**
- * @brief Registers one QCO → `jeff` rewrite pattern for a gate described at
- * compile time.
- *
- * @tparam Kind How to lower: well-known jeff op, `jeff.custom`, `jeff.ppr`, or
- * special-case `qco.u2` → `jeff.u`.
- * @tparam Targets Number of target qubits for the QCO op.
- * @tparam Params Number of real parameters on the QCO op.
- * @tparam QCOOpType MLIR QCO operation type.
- * @tparam JeffOpType jeff operation type for `JeffKind::WellKnown` (or `void`
- * for custom/PPR paths that do not use it).
- * @tparam JeffBaseAdjoint For well-known ops: whether the jeff op represents
- * the adjoint of the QCO base gate (e.g. S† as `jeff.s` with adjoint set).
- * @param patterns Pattern set to add to.
- * @param typeConverter QCO→jeff type converter passed to patterns.
- * @param context MLIR context.
- * @param state Shared lowering state pointer target (patterns store `&state`).
- * @param customName Custom gate name when `Kind` is `JeffKind::Custom` (ignored
- *        otherwise).
- * @param ppr Pauli indices when `Kind` is `JeffKind::PPR` (ignored otherwise).
- *
- * @details Dispatches at compile time to the appropriate conversion pattern.
- * Ill-formed combinations trigger `static_assert` with a message referencing
- * this function.
- */
+/// Register a gate pattern selected by its jeff representation and arity.
+///
+/// @param state Lowering state borrowed by every registered pattern.
+/// @param customName Name used only for JeffKind::Custom.
+/// @param ppr Pauli indices used only for JeffKind::PPR.
 template <JeffKind Kind, std::size_t Targets, std::size_t Params,
           typename QCOOpType, typename JeffOpType, bool JeffBaseAdjoint>
 static void addQCOToJeffGatePattern(RewritePatternSet& patterns,
@@ -2333,32 +2276,194 @@ static void addQCOToJeffGatePattern(RewritePatternSet& patterns,
   }
 }
 
+/// Nested controls combine into one binary gate during lowering.
+static bool needsControlDecomposition(CtrlOp op) {
+  if (op.getNumQubits() <= MAX_JEFF_CONTROLS) {
+    return false;
+  }
+  auto controls = op.getNumControls();
+  auto unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
+  while (unitary && isa<CtrlOp, InvOp, PowOp>(unitary.getOperation())) {
+    controls += unitary.getNumControls();
+    unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+        unitary->getRegion(0).front());
+  }
+  return controls > MAX_JEFF_CONTROLS;
+}
+
 namespace {
 
-/**
- * @brief Pass for converting QCO operations to jeff operations
- */
+/// Pass for converting QCO operations to jeff operations
 struct QCOToJeff final : impl::QCOToJeffBase<QCOToJeff> {
   using QCOToJeffBase::QCOToJeffBase;
+
+  void getDependentDialects(DialectRegistry& registry) const override {
+    QCOToJeffBase::getDependentDialects(registry);
+    func::registerInlinerExtension(registry);
+  }
 
 protected:
   void runOnOperation() override {
     MLIRContext* context = &getContext();
     auto moduleOp = getOperation();
+    if (failed(serializeLayout(moduleOp))) {
+      signalPassFailure();
+      return;
+    }
+    bool mayNeedControlDecomposition = false;
+    const auto modifiers = moduleOp.walk([&](Operation* op) {
+      if (!isa<CtrlOp, InvOp, PowOp>(op)) {
+        return WalkResult::advance();
+      }
+      auto& body = op->getRegion(0).front();
+      auto unitary = mqt::getSoleBodyUnitary<UnitaryOpInterface>(body);
+      if (!unitary ||
+          !llvm::equal(unitary.getInputQubits(), body.getArguments())) {
+        op->emitError(
+            "jeff conversion requires a single body unitary using every "
+            "modifier argument in order; canonicalize or unroll modifiers "
+            "before conversion");
+        return WalkResult::interrupt();
+      }
+      if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+        mayNeedControlDecomposition |= needsControlDecomposition(ctrl);
+      }
+      return WalkResult::advance();
+    });
+    if (modifiers.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
     if (failed(mqt::normalizeGlobalPhases(moduleOp))) {
+      signalPassFailure();
+      return;
+    }
+    if (mayNeedControlDecomposition) {
+      OpPassManager decomposition(ModuleOp::getOperationName());
+      qco::DecomposeMultiControlledOptions options;
+      options.minControls = MAX_JEFF_CONTROLS + 1;
+      decomposition.addPass(qco::createDecomposeMultiControlled(options));
+      if (moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
+        decomposition.addPass(qco::createVerifyTargetConformance());
+      }
+      if (failed(runPipeline(decomposition, moduleOp))) {
+        signalPassFailure();
+        return;
+      }
+    }
+
+    const auto borrowsArray = [](func::FuncOp function) {
+      return llvm::any_of(function.getArgumentTypes(),
+                          llvm::IsaPred<MemRefType>);
+    };
+    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), borrowsArray)) {
+      const InlinerConfig config;
+      Inliner inliner(
+          moduleOp, getAnalysis<CallGraph>(), *this, getAnalysisManager(),
+          [](Pass& pass, OpPassManager& pipeline, Operation* operation) {
+            return cast<QCOToJeff>(pass).runPipeline(pipeline, operation);
+          },
+          config,
+          [&](const Inliner::ResolvedCall& call) {
+            // jeff arrays have value semantics. Inline just the borrows.
+            auto target = dyn_cast<func::FuncOp>(
+                call.targetNode->getCallableRegion()->getParentOp());
+            return target && borrowsArray(target);
+          });
+      if (failed(inliner.doInlining())) {
+        signalPassFailure();
+        return;
+      }
+    }
+
+    if (moduleOp
+            .walk([](bufferization::MaterializeInDestinationOp op) {
+              auto constant = op.getSource().getDefiningOp<arith::ConstantOp>();
+              auto allocation = op.getDest().getDefiningOp<memref::AllocaOp>();
+              if (!constant || !isa<DenseElementsAttr>(constant.getValue()) ||
+                  !allocation || !arraySize(allocation.getType())) {
+                op.emitError("jeff array initialization requires a constant "
+                             "tensor and contiguous local storage");
+                return WalkResult::interrupt();
+              }
+              return WalkResult::advance();
+            })
+            .wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
+
+    bool hasArrays = false;
+    moduleOp.walk([&](memref::AllocaOp) { hasArrays = true; });
+    if (hasArrays) {
+      if (moduleOp
+              .walk([](memref::CopyOp copy) {
+                if (!isa<MemRefType>(copy.getSource().getType()) ||
+                    !isa<MemRefType>(copy.getTarget().getType())) {
+                  copy.emitError("array copies require ranked storage");
+                  return WalkResult::interrupt();
+                }
+                IRRewriter rewriter(copy.getContext());
+                rewriter.setInsertionPoint(copy);
+                auto structuredCopy =
+                    linalg::CopyOp::create(rewriter, copy.getLoc(),
+                                           copy.getSource(), copy.getTarget());
+                if (failed(linalg::linalgOpToLoops(rewriter, structuredCopy))) {
+                  copy.emitError("could not lower array copy to loops");
+                  return WalkResult::interrupt();
+                }
+                rewriter.eraseOp(structuredCopy);
+                rewriter.eraseOp(copy);
+                return WalkResult::advance();
+              })
+              .wasInterrupted()) {
+        signalPassFailure();
+        return;
+      }
+      RewritePatternSet arrays(context);
+      memref::populateComposeSubViewPatterns(arrays, context);
+      memref::populateFoldMemRefAliasOpPatterns(arrays);
+      if (failed(applyPatternsGreedily(moduleOp, std::move(arrays)))) {
+        signalPassFailure();
+        return;
+      }
+      OpPassManager normalization(ModuleOp::getOperationName());
+      normalization.addPass(createLowerAffinePass());
+      normalization.addPass(createCanonicalizerPass());
+      if (failed(runPipeline(normalization, moduleOp))) {
+        signalPassFailure();
+        return;
+      }
+    }
+    if (moduleOp
+            .walk([](cf::AssertOp op) {
+              op.emitError("jeff cannot preserve runtime safety assertions");
+              return WalkResult::interrupt();
+            })
+            .wasInterrupted()) {
       signalPassFailure();
       return;
     }
 
     RewritePatternSet comparisons(context);
-    comparisons.add<LowerRegisterComparison>(context);
-    arith::CmpIOp::getCanonicalizationPatterns(comparisons, context);
+    cbit::populateRegisterComparisonPatterns(comparisons);
     mqt::populateIntegerExpansionPatterns(comparisons);
     if (failed(applyPatternsGreedily(moduleOp, std::move(comparisons)))) {
       signalPassFailure();
       return;
     }
-    const auto unsupportedMath = moduleOp.walk([](Operation* op) {
+    const auto unsupportedExpressions = moduleOp.walk([](Operation* op) {
+      if (isa<arith::IndexCastOp, arith::IndexCastUIOp>(op)) {
+        for (auto type :
+             {op->getOperand(0).getType(), op->getResult(0).getType()}) {
+          auto integer = dyn_cast<IntegerType>(type);
+          if (integer && integer.getWidth() > 64) {
+            op->emitError(
+                "jeff supports general integer expressions only up to 64 bits");
+            return WalkResult::interrupt();
+          }
+        }
+      }
       if (isa<math::AbsIOp, math::IPowIOp>(op)) {
         auto type = dyn_cast<IntegerType>(op->getResult(0).getType());
         if (type && nativeIntegerWidth(type.getWidth()) != type.getWidth()) {
@@ -2369,47 +2474,107 @@ protected:
       }
       return WalkResult::advance();
     });
-    if (unsupportedMath.wasInterrupted()) {
+    if (unsupportedExpressions.wasInterrupted()) {
       signalPassFailure();
       return;
     }
     ConversionTarget target(*context);
     RewritePatternSet patterns(context);
     QCOToJeffTypeConverter typeConverter(context);
+    TypeConverter initializationTypeConverter(typeConverter);
+    initializationTypeConverter.addConversion(
+        [&](Value value) -> std::optional<Type> {
+          auto type = dyn_cast<RankedTensorType>(value.getType());
+          if (!type) {
+            return std::nullopt;
+          }
+          // Flatten and widen only whole-array initializers, not tensor
+          // expressions.
+          if (value.use_empty() ||
+              !llvm::all_of(value.getUsers(), [](Operation* user) {
+                return isa<bufferization::MaterializeInDestinationOp>(user);
+              })) {
+            return type;
+          }
+          return typeConverter.convertType(
+              MemRefType::get(type.getShape(), type.getElementType()));
+        });
 
     LoweringState state;
+    for (auto function : moduleOp.getOps<func::FuncOp>()) {
+      if (function.isExternal() || !function.getBody().hasOneBlock() ||
+          !isa<func::ReturnOp>(function.getBody().front().getTerminator())) {
+        function.emitError("jeff export requires single-block definitions "
+                           "ending in func.return");
+        signalPassFailure();
+        return;
+      }
+      if (mqt::isEntryPoint(function)) {
+        state.entryPointName = function.getSymName();
+        mqt::removeEntryPoint(function);
+      } else if (borrowsArray(function)) {
+        function.emitError("jeff cannot preserve borrowed array helper "
+                           "signatures; use private, nonrecursive definitions "
+                           "without no_inline");
+        signalPassFailure();
+        return;
+      } else if (llvm::any_of(function.getArgumentTypes(),
+                              llvm::IsaPred<cbit::RegisterType>)) {
+        function.emitError("classical register arguments in helper functions "
+                           "are not supported");
+        signalPassFailure();
+        return;
+      }
+      function->removeAttr(mqt::MQTDialect::UnitaryAttrHelper::getNameStr());
+      // Input identities and parameter groups still need the MQT name.
+      if (failed(serializeInputNames(function))) {
+        signalPassFailure();
+        return;
+      }
+    }
     state.cbitState.recordRegisterUses(moduleOp);
 
     // Configure conversion target
     target.addIllegalDialect<cbit::CBitDialect, QCODialect,
                              qtensor::QTensorDialect, arith::ArithDialect,
                              math::MathDialect, tensor::TensorDialect,
+                             bufferization::BufferizationDialect,
                              scf::SCFDialect, memref::MemRefDialect>();
     target.addLegalDialect<jeff::JeffDialect>();
     target.addIllegalOp<LLVM::FshlOp, LLVM::FshrOp>();
 
     target.addDynamicallyLegalOp<func::FuncOp>([&](func::FuncOp op) {
-      return !mqt::isEntryPoint(op) &&
-             typeConverter.isSignatureLegal(op.getFunctionType()) &&
+      return typeConverter.isSignatureLegal(op.getFunctionType()) &&
              typeConverter.isLegal(&op.getBody());
     });
-    target.addDynamicallyLegalOp<func::ReturnOp>([&](func::ReturnOp op) {
-      return typeConverter.isLegal(op.getOperandTypes());
-    });
+    target.addDynamicallyLegalOp<func::CallOp, func::ReturnOp>(
+        [&](Operation* op) { return typeConverter.isLegal(op); });
     populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(
         patterns, typeConverter);
+    populateCallOpTypeConversionPattern(patterns, typeConverter);
 
     // Register operation conversion patterns
-    jeff::populateNativeToJeffConversionPatterns(patterns);
-    patterns.add<ConvertIntegerExpression>(typeConverter, context);
-    patterns.add<ConvertCBitAllocOpToJeff, ConvertCBitStoreOpToJeff,
-                 ConvertCBitLoadOpToJeff, ConvertCBitReadOpToJeff,
-                 ConvertCBitWriteOpToJeff, ConvertQTensorAllocOp,
-                 ConvertQTensorExtractOp, ConvertQTensorInsertOp,
-                 ConvertQTensorDeallocOp, ConvertQCOAllocOpToJeff,
-                 ConvertQCOStaticOpToJeff, ConvertQCOSinkOpToJeff,
-                 ConvertQCOMeasureOpToJeff, ConvertQCOResetOpToJeff,
-                 ConvertQCOGPhaseOpToJeff>(typeConverter, context, &state);
+    jeff::populateNativeToJeffConversionPatterns(patterns,
+                                                 &initializationTypeConverter);
+    patterns.add<ConvertIntegerExpression, ConvertNegFOp>(typeConverter,
+                                                          context);
+    patterns.add<ConvertFloatGreaterComparison>(typeConverter, context);
+    patterns.add<ConvertArrayInitialization>(initializationTypeConverter,
+                                             context, &state);
+    patterns.add<ConvertTensorCopy>(typeConverter, context);
+    patterns.add<ConvertArrayView, ConvertClassicalAllocToJeff<cbit::AllocOp>,
+                 ConvertClassicalAllocToJeff<memref::AllocaOp>,
+                 ConvertClassicalStoreToJeff<cbit::StoreOp>,
+                 ConvertClassicalStoreToJeff<memref::StoreOp>,
+                 ConvertClassicalLoadToJeff<cbit::LoadOp>,
+                 ConvertClassicalLoadToJeff<memref::LoadOp>,
+                 ConvertCBitReadOpToJeff, ConvertCBitWriteOpToJeff,
+                 ConvertQTensorAllocOp, ConvertQTensorExtractOp,
+                 ConvertQTensorInsertOp, ConvertQTensorDeallocOp,
+                 ConvertQCOAllocOpToJeff, ConvertQCOStaticOpToJeff,
+                 ConvertQCOSinkOpToJeff, ConvertQCOMeasureOpToJeff,
+                 ConvertQCOResetOpToJeff, ConvertQCOGPhaseOpToJeff>(
+        typeConverter, context, &state);
 
     using JK = JeffKind;
     using PP = PPRPaulis;
@@ -2477,11 +2642,11 @@ protected:
                  ConvertQCOInvOpToJeff, ConvertQCOPowOpToJeff,
                  ConvertQCOYieldOpToJeff, ConvertIfOpToJeff<IfOp>,
                  ConvertIfOpToJeff<scf::IfOp>, ConvertSCFForOpToJeff,
-                 ConvertSCFWhileOpToJeff, ConvertQCOMainToJeff,
+                 ConvertSCFWhileOpToJeff, ConvertQCOCallToJeff,
                  ConvertFuncReturnOpToJeff>(typeConverter, context, &state);
 
-    /// Cloned region arguments already have target types. Convert their users
-    /// before source folds inspect typed quantum operands.
+    // Cloned region arguments already have target types. Convert their users
+    // before source folds inspect typed quantum operands.
     ConversionConfig config;
     config.foldingMode = DialectConversionFoldingMode::AfterPatterns;
     if (failed(applyPartialConversion(moduleOp, target, std::move(patterns),
@@ -2491,6 +2656,9 @@ protected:
     }
 
     patchCregYields(moduleOp, state);
+
+    IRRewriter rewriter(context);
+    static_cast<void>(runRegionDCE(rewriter, moduleOp->getRegions()));
 
     if (cleanUp(moduleOp, state).failed()) {
       signalPassFailure();

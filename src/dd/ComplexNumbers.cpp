@@ -15,13 +15,24 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/RealNumber.hpp"
 
+#include "llvm/Support/Error.h"
+
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <system_error>
 
 namespace dd {
 
-void ComplexNumbers::setTolerance(fp tol) noexcept { RealNumber::eps = tol; }
+llvm::Error ComplexNumbers::setTolerance(fp tol) {
+  if (!std::isnormal(tol) || tol <= 0.) {
+    return llvm::createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "DD tolerance must be positive and normal");
+  }
+  RealNumber::eps = tol;
+  return llvm::Error::success();
+}
 
 fp ComplexNumbers::mag2(const Complex& a) noexcept {
   return static_cast<ComplexValue>(a).mag2();

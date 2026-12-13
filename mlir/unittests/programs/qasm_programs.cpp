@@ -10,7 +10,7 @@
 
 #include "qasm_programs.h"
 
-#include <llvm/ADT/ArrayRef.h>
+#include "llvm/ADT/ArrayRef.h"
 
 #include <array>
 #include <string>
@@ -1470,6 +1470,7 @@ llvm::ArrayRef<OpenQASMProgram> standardPipelinePrograms() {
 
 llvm::ArrayRef<OpenQASMProgram> jeffCompatiblePrograms() {
   static const std::array programs{
+      OpenQASMProgram{.name = "dynamic-range", .source = dynamicRange},
       OpenQASMProgram{
           .name = "broadcast-custom-gate",
           .source = broadcastCompoundGate,
@@ -1503,12 +1504,6 @@ llvm::ArrayRef<OpenQASMProgram> jeffCompatiblePrograms() {
           .name = "affine-index-alias",
           .source = expressionDynamicIntIndex,
       },
-  };
-  return programs;
-}
-
-llvm::ArrayRef<OpenQASMProgram> jeffIncompatiblePrograms() {
-  static const std::array programs{
       OpenQASMProgram{
           .name = "integer-to-floating-gate-parameter",
           .source = bitVectorBuiltins,
@@ -1517,7 +1512,6 @@ llvm::ArrayRef<OpenQASMProgram> jeffIncompatiblePrograms() {
           .name = "checked-integer-state",
           .source = checkedIntegerState,
       },
-      OpenQASMProgram{.name = "dynamic-range", .source = dynamicRange},
   };
   return programs;
 }

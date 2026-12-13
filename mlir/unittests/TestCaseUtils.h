@@ -10,26 +10,48 @@
 
 #pragma once
 
-#include "mlir/Support/PrettyPrinting.h"
+#include "mqt/Support/PrettyPrinting.h"
 
-#include <gtest/gtest.h>
-#include <llvm/ADT/SmallString.h>
-#include <llvm/ADT/StringRef.h>
-#include <llvm/Support/raw_ostream.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OwningOpRef.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "gtest/gtest.h"
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace mqt::test {
+
+/// Reuse the dialect context for a suite of independent program cases.
+/// Tests that check context setup should own a fresh context.
+template <typename Param, typename... Dialects>
+class TestWithMLIRContext : public testing::TestWithParam<Param> {
+protected:
+  inline static std::unique_ptr<mlir::MLIRContext> context;
+
+  // GoogleTest looks up these fixture hooks by name.
+  // NOLINTBEGIN(readability-identifier-naming)
+  static void SetUpTestSuite() {
+    context = std::make_unique<mlir::MLIRContext>(
+        mlir::MLIRContext::Threading::DISABLED);
+    context->loadDialect<Dialects...>();
+  }
+
+  static void TearDownTestSuite() { context.reset(); }
+  // NOLINTEND(readability-identifier-naming)
+};
 
 template <typename BuilderT, typename RetT = void> struct NamedBuilder {
   const char* name = nullptr;
@@ -108,42 +130,30 @@ buildMLIRProgram(mlir::MLIRContext* context,
   return name != nullptr ? name : "<null>";
 }
 
-/**
- * @brief Returns true when IR printing is always enabled via the environment.
- *
- * Set the environment variable @c MQT_MLIR_TEST_PRINT_IR to any non-empty
- * value to unconditionally print IR in every test.
- */
+/// Returns true when IR printing is always enabled via the environment.
+///
+/// Set the environment variable @c MQT_MLIR_TEST_PRINT_IR to any non-empty
+/// value to unconditionally print IR in every test.
 [[nodiscard]] inline bool irPrintingForced() noexcept {
   const char* const env = std::getenv("MQT_MLIR_TEST_PRINT_IR");
   return env != nullptr && *env != '\0';
 }
 
-/**
- * @brief RAII helper that defers IR printing until the end of a test.
- *
- * @details
- * Each call to @c record() eagerly renders the given @c ModuleOp to a string
- * and stores it alongside its header. When the @c DeferredPrinter is destroyed
- * (i.e., at the end of the test body) it either:
- *   - flushes all captured IR to @c llvm::errs() when the test has already
- *     recorded a failure (@c ::testing::Test::HasFailure()), or
- *   - flushes unconditionally when the @c MQT_MLIR_TEST_PRINT_IR environment
- *     variable is set to a non-empty value.
- *
- * In all other cases the captured strings are simply discarded, avoiding the
- * significant I/O overhead of box-printing on every passing test.
- *
- * Usage:
- * @code
- *   TEST_P(MyTest, MyCase) {
- *     DeferredPrinter printer;
- *     auto module = build(...);
- *     printer.record(module.get(), "My IR");
- *     EXPECT_TRUE(someCheck(module.get()));
- *   }
- * @endcode
- */
+/// RAII helper that defers IR printing until the end of a test.
+///
+/// Captures IR when `record()` is called so later mutations cannot change the
+/// snapshot. Destruction prints to `llvm::errs()` only after a test failure or
+/// when `MQT_MLIR_TEST_PRINT_IR` is non-empty.
+///
+/// Usage:
+/// @code
+///   TEST_P(MyTest, MyCase) {
+///     DeferredPrinter printer;
+///     auto module = build(...);
+///     printer.record(module.get(), "My IR");
+///     EXPECT_TRUE(someCheck(module.get()));
+///   }
+/// @endcode
 class DeferredPrinter {
 public:
   DeferredPrinter() = default;
@@ -154,13 +164,11 @@ public:
   DeferredPrinter(DeferredPrinter&&) = delete;
   DeferredPrinter& operator=(DeferredPrinter&&) = delete;
 
-  /**
-   * @brief Capture the current state of @p module under the given @p header.
-   *
-   * The IR is rendered to a string immediately (so later mutations to the
-   * module do not affect already-captured snapshots). The output is deferred
-   * until the printer is destroyed.
-   */
+  /// Capture the current state of @p module under the given @p header.
+  ///
+  /// The IR is rendered to a string immediately (so later mutations to the
+  /// module do not affect already-captured snapshots). The output is deferred
+  /// until the printer is destroyed.
   void record(mlir::ModuleOp module, llvm::StringRef header) {
     llvm::SmallString<4096> irString;
     llvm::raw_svector_ostream irStream(irString);
@@ -168,11 +176,9 @@ public:
     entries_.emplace_back(header.str(), irString.str());
   }
 
-  /**
-   * @brief Flush all captured entries to @c llvm::errs() if needed.
-   *
-   * Triggered by a test failure or the @c MQT_MLIR_TEST_PRINT_IR env var.
-   */
+  /// Flush all captured entries to @c llvm::errs() if needed.
+  ///
+  /// Triggered by a test failure or the @c MQT_MLIR_TEST_PRINT_IR env var.
   ~DeferredPrinter() {
     if (!irPrintingForced() && !::testing::Test::HasFailure()) {
       return;

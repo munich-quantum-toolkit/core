@@ -10,13 +10,14 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urljoin, urlparse
-from urllib.request import urlopen
 from xml.etree import ElementTree as ET  # ruff:ignore[suspicious-xml-etree-import]
 
 from docutils import nodes
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from sphinx.builders import Builder
     from sphinx.environment import BuildEnvironment
     from sphinx.util.typing import ExtensionMetadata
+
+_DOXYGEN_DIR = Path("_build/doxygen")
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ class ApiXRefRole(XRefRole):
         return title, target
 
 
-def read_tagfile(path: Path, base_uri: str) -> dict[str, ApiTarget]:
+def read_tagfile(path: Path) -> dict[str, ApiTarget]:
     """Read symbol names and HTML targets from a Doxygen tag file.
 
     Returns:
@@ -82,7 +85,7 @@ def read_tagfile(path: Path, base_uri: str) -> dict[str, ApiTarget]:
         compound_name = compound.findtext("name", "")
         compound_file = compound.findtext("filename", "")
         if compound_name and compound_file:
-            targets.setdefault(compound_name, ApiTarget(compound_kind, urljoin(base_uri, compound_file)))
+            targets.setdefault(compound_name, ApiTarget(compound_kind, compound_file))
 
         for member in compound.findall("member"):
             member_kind = member.get("kind", "object")
@@ -92,9 +95,7 @@ def read_tagfile(path: Path, base_uri: str) -> dict[str, ApiTarget]:
             if not member_name or not anchor_file:
                 continue
 
-            uri = urljoin(base_uri, anchor_file)
-            if anchor:
-                uri = f"{uri}#{anchor}"
+            uri = f"{anchor_file}#{anchor}" if anchor else anchor_file
             target = ApiTarget(member_kind, uri)
             targets.setdefault(member_name, target)
 
@@ -111,89 +112,20 @@ def read_tagfile(path: Path, base_uri: str) -> dict[str, ApiTarget]:
     return targets
 
 
-def read_xml_inventory(path: Path, base_uri: str) -> dict[str, ApiTarget]:
-    """Read symbols omitted from tag files from Doxygen's XML output.
+class CppApiDomain(Domain):
+    """Resolve C and C++ references from Doxygen's tag file."""
 
-    Returns:
-        The API targets indexed by their qualified and unqualified names.
-    """
-    targets: dict[str, ApiTarget] = {}
-    index = ET.parse(path / "index.xml").getroot()  # ruff:ignore[suspicious-xml-element-tree-usage]
-    member_targets: dict[str, ApiTarget] = {}
-
-    for compound in index.findall("compound"):
-        refid = compound.get("refid", "")
-        kind = compound.get("kind", "object")
-        name = compound.findtext("name", "")
-        html_file = path.parent / "html" / f"{refid}.html"
-        if not refid:
-            continue
-        if name and html_file.is_file():
-            targets.setdefault(name, ApiTarget(kind, urljoin(base_uri, html_file.name)))
-
-        for member in compound.findall("member"):
-            member_refid = member.get("refid", "")
-            member_kind = member.get("kind", "object")
-            member_name = member.findtext("name", "")
-            if not member_refid or not member_name:
-                continue
-            member_html = path.parent / "html" / f"{member_refid.rsplit('_1', maxsplit=1)[0]}.html"
-            if not member_html.is_file():
-                continue
-            anchor = member_refid.rsplit("_1", maxsplit=1)[-1]
-            target = ApiTarget(member_kind, f"{urljoin(base_uri, member_html.name)}#{anchor}")
-            member_targets[member_refid] = target
-            targets.setdefault(member_name, target)
-
-        compound_xml = path / f"{refid}.xml"
-        if not compound_xml.is_file():
-            continue
-        root = ET.parse(compound_xml).getroot()  # ruff:ignore[suspicious-xml-element-tree-usage]
-        for member in root.findall(".//memberdef"):
-            member_refid = member.get("id", "")
-            member_name = member.findtext("name", "")
-            qualified_name = member.findtext("qualifiedname", member_name)
-            target = member_targets.get(member_refid)
-            if target is None or not qualified_name:
-                continue
-            targets.setdefault(member_name, target)
-            targets.setdefault(qualified_name, target)
-
-            args = member.findtext("argsstring", "")
-            if args:
-                targets.setdefault(f"{qualified_name}{args}", target)
-
-    return targets
-
-
-class TagfileDomain(Domain):
-    """Base domain resolving references through a Doxygen tag file."""
-
+    name = "cpp-api"
+    label = "MQT Core C and C++ API"
     roles: ClassVar[dict[str, XRefRole]] = {
         role: ApiXRefRole() for role in ("any", "class", "concept", "enum", "func", "struct", "type", "var")
     }
     directives: ClassVar[dict[str, object]] = {}
     initial_data: ClassVar[dict[str, object]] = {}
-    config_name: ClassVar[str]
 
+    @cached_property
     def _targets(self) -> dict[str, ApiTarget]:
-        cached = self.data.get("targets")
-        if isinstance(cached, dict):
-            return cached
-
-        config = getattr(self.env.config, self.config_name)
-        tagfile, base_uri = config[:2]
-        path = Path(tagfile)
-        if not path.is_absolute():
-            path = Path(self.env.srcdir) / path
-        targets = read_tagfile(path, base_uri)
-        if len(config) == 3:
-            xml_path = Path(config[2])
-            if not xml_path.is_absolute():
-                xml_path = Path(self.env.srcdir) / xml_path
-            targets.update(read_xml_inventory(xml_path, base_uri))
-        self.data["targets"] = targets
-        return targets
+        return read_tagfile(self.env.srcdir / _DOXYGEN_DIR / "mqt-core.tag")
 
     @override
     def resolve_xref(
@@ -211,21 +143,17 @@ class TagfileDomain(Domain):
         Returns:
             A link to the Doxygen target, or ``None`` if it is unknown.
         """
-        del env, typ, node
-        api_target = self._targets().get(target)
+        del typ, node
+        api_target = self._targets.get(target)
         if api_target is None:
             return None
 
-        parsed = urlparse(api_target.uri)
-        if parsed.scheme or parsed.netloc:
-            refuri = api_target.uri
-            internal = False
+        if builder.name == "linkcheck":
+            # Only the HTML build publishes the native pages under cpp/.
+            refuri = str(env.srcdir / _DOXYGEN_DIR / "html" / api_target.uri.partition("#")[0])
         else:
-            refuri = relative_uri(builder.get_target_uri(fromdocname), parsed.path)
-            if parsed.fragment:
-                refuri = f"{refuri}#{parsed.fragment}"
-            internal = True
-        return nodes.reference("", "", contnode, internal=internal, refuri=refuri)
+            refuri = relative_uri(builder.get_target_uri(fromdocname), "cpp/") + api_target.uri
+        return nodes.reference("", "", contnode, internal=True, refuri=refuri)
 
     @override
     def get_objects(self) -> Iterable[tuple[str, str, str, str, str, int]]:
@@ -250,97 +178,112 @@ class TagfileDomain(Domain):
         resolved = self.resolve_xref(env, fromdocname, builder, "any", target, node, contnode)
         if resolved is None:
             return []
-        api_target = self._targets()[target]
+        api_target = self._targets[target]
         return [(f"{self.name}:{api_target.kind}", resolved)]
 
 
-class CppApiDomain(TagfileDomain):
-    """Domain for the MQT Core C++ API."""
+def write_doxygen_header(doxygen: str, source_dir: Path) -> None:
+    """Add MQT branding to the installed Doxygen version's HTML header.
 
-    name = "cpp-api"
-    label = "MQT Core C++ API"
-    config_name = "cpp_api_tagfile"
-
-
-class QdmiApiDomain(TagfileDomain):
-    """Domain for the versioned external QDMI API."""
-
-    name = "qdmi"
-    label = "QDMI API"
-    config_name = "qdmi_api_tagfile"
-
-
-def _path_from_config(app: Sphinx, path: str) -> Path:
-    """Resolve a documentation-relative path from an extension setting.
-
-    Returns:
-        The absolute path represented by ``path``.
+    Raises:
+        ExtensionError: If the generated header lacks the expected insertion points.
     """
-    configured_path = Path(path)
-    return configured_path if configured_path.is_absolute() else Path(app.srcdir) / configured_path
+    header = source_dir / "_build" / "doxygen-header.html"
+    subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]
+        [doxygen, "-w", "html", str(header), os.devnull, os.devnull, "Doxyfile"],
+        cwd=source_dir,
+        check=True,
+    )
+    # shortcut: No native Mermaid diagrams; restore $mermaidjs if any are added.
+    content = header.read_text(encoding="utf-8").replace("$mermaidjs", "")
+    # Doxygen owns the version-specific scripts and open page structure.
+    for marker, addition in (
+        ("$extrastylesheet", '\n<script defer src="$relpath^cpp-api-navigation.js"></script>'),
+        (
+            '<div id="top">',
+            (
+                '\n<div class="mqt-docs-backlink"><a id="mqt-docs-backlink" href="$relpath^../index.html">'
+                "← Back to MQT Core documentation</a></div>"
+            ),
+        ),
+        (
+            '<tr id="projectrow">',
+            (
+                '\n<td class="mqt-doxygen-logo">'
+                '<img class="mqt-logo-light" alt="Munich Quantum Toolkit" src="$relpath^mqt_dark.png" />'
+                '<img class="mqt-logo-dark" alt="Munich Quantum Toolkit" src="$relpath^mqt_light.png" />'
+                "</td>"
+            ),
+        ),
+    ):
+        if content.count(marker) != 1:
+            msg = f"Doxygen HTML header must contain exactly one {marker!r}"
+            raise ExtensionError(msg)
+        content = content.replace(marker, marker + addition, 1)
+    header.write_text(content, encoding="utf-8")
+
+
+def _stage_headers(include_dir: Path, output: Path) -> None:
+    """Keep headers under one root so Doxygen uses relative paths to distinguish files such as types.h."""
+    for headers in (include_dir, include_dir.parent / "qdmi"):
+        shutil.copytree(headers, output / "include" / headers.name, copy_function=shutil.copyfile)
+
+    # Doxygen 1.9.8 reads the multiplication sign as a list marker. Remove
+    # this reflow once QDMI keeps the inline expression on one line.
+    constants = output / "include" / "qdmi" / "constants.h"
+    text = constants.read_text(encoding="utf-8").replace(
+        "`raw_value\n   * * scale_factor`", "`raw_value * scale_factor`"
+    )
+    constants.write_text(text, encoding="utf-8")
 
 
 def build_doxygen(app: Sphinx) -> None:
-    """Download the QDMI inventory and generate the native C++ API.
+    """Generate the C and C++ reference from the installed headers.
 
     Raises:
-        ExtensionError: If the QDMI inventory cannot be downloaded or Doxygen
-            cannot generate the API documentation.
+        ExtensionError: If the headers are missing or Doxygen fails.
     """
-    tagfile = _path_from_config(app, app.config.qdmi_api_tagfile[0])
-    tagfile.parent.mkdir(parents=True, exist_ok=True)
+    # The serialized llms.txt child reuses the primary build's native output.
+    if app.tags.has("sphinx_llm_markdown"):
+        return
     doxygen = shutil.which("doxygen")
     if doxygen is None:
-        msg = "Doxygen is required to build the native C++ API documentation"
+        msg = "Doxygen is required to build the C and C++ API reference"
         raise ExtensionError(msg)
+    # Doxygen leaves pages for removed symbols behind on incremental builds.
+    output = app.srcdir / _DOXYGEN_DIR
+    if output.exists():
+        shutil.rmtree(output)
     try:
-        with urlopen(app.config.qdmi_api_tagfile_url, timeout=30) as response:  # ruff:ignore[suspicious-url-open-usage]
-            tagfile.write_bytes(response.read())
+        include_dir = Path(
+            subprocess.check_output([sys.executable, "-m", "mqt.core", "--include-dir"], text=True).strip()
+        )
+        _stage_headers(include_dir, output)
+        write_doxygen_header(doxygen, app.srcdir)
         subprocess.run([doxygen, "Doxyfile"], cwd=app.srcdir, check=True)  # ruff:ignore[subprocess-without-shell-equals-true]
     except (OSError, subprocess.CalledProcessError) as error:
-        msg = "Unable to generate the native C++ API documentation"
+        msg = "Unable to generate the C and C++ API reference"
         raise ExtensionError(msg) from error
-
-
-def rewrite_doxygen_linkcheck_uri(app: Sphinx, uri: str) -> str | None:
-    """Map a C++ API URI to the generated file that linkcheck can inspect.
-
-    Returns:
-        The generated file path, or ``None`` for other URIs.
-    """
-    tagfile, base_uri = app.config.cpp_api_tagfile[:2]
-    if not uri.startswith(base_uri):
-        return None
-
-    target_uri, _, _ = uri.removeprefix(base_uri).partition("#")
-    html_dir = _path_from_config(app, tagfile).parent / "html"
-    return str(html_dir / target_uri)
 
 
 def publish_doxygen_html(app: Sphinx, exception: Exception | None) -> None:
     """Publish native Doxygen HTML alongside an HTML Sphinx build."""
     if exception is not None or app.builder.format != "html":
         return
-    source = _path_from_config(app, app.config.cpp_api_tagfile[0]).parent / "html"
-    shutil.copytree(source, Path(app.outdir) / "cpp", dirs_exist_ok=True)
+    source = app.srcdir / _DOXYGEN_DIR / "html"
+    destination = app.outdir / "cpp"
+    if destination.exists():
+        shutil.rmtree(destination)
+    shutil.move(source, destination)
 
 
 def setup(app: Sphinx) -> ExtensionMetadata:
-    """Register Doxygen tag-file-backed cross-reference domains.
+    """Register the native cross-reference domain and Doxygen build hooks.
 
     Returns:
         Metadata declaring that the extension supports parallel builds.
     """
-    app.add_config_value("cpp_api_tagfile", ("_build/doxygen/mqt-core.tag", "cpp/", "_build/doxygen/xml"), "env")
-    app.add_config_value("qdmi_api_tagfile", ("_tagfiles/qdmi-1.3.3.tag", ""), "env")
-    app.add_config_value(
-        "qdmi_api_tagfile_url",
-        "https://munich-quantum-software-stack.github.io/QDMI/v1.3.3/qdmi.tag",
-        "env",
-    )
     app.add_domain(CppApiDomain)
-    app.add_domain(QdmiApiDomain)
     app.connect("builder-inited", build_doxygen)
-    app.connect("linkcheck-process-uri", rewrite_doxygen_linkcheck_uri)
     app.connect("build-finished", publish_doxygen_html)
     return {"parallel_read_safe": False, "parallel_write_safe": True}

@@ -8,45 +8,72 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Utils/Angles.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+
 #include "ExactUnitaryTest.h"
-#include "mlir/Dialect/MQT/Utils/Angles.h"
-#include "mlir/Dialect/MQT/Utils/ConstantFolding.h"
-#include "mlir/Dialect/QCO/Builder/QCOProgramBuilder.h"
-#include "mlir/Dialect/QCO/IR/QCODialect.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Transforms/Passes.h"
 
-#include <gtest/gtest.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/Dialect/Func/IR/FuncOps.h>
-#include <mlir/Dialect/SCF/IR/SCF.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/BuiltinAttributes.h>
-#include <mlir/IR/BuiltinOps.h>
-#include <mlir/IR/BuiltinTypes.h>
-#include <mlir/IR/OwningOpRef.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Pass/PassManager.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/WalkResult.h>
+#include "gtest/gtest.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Parser/Parser.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/Passes.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <numbers>
 #include <optional>
-#include <tuple>
-
-namespace {
 
 using namespace mlir;
 using namespace mlir::qco;
 
-/// A constant for the value of \f$\pi\f$.
+namespace {
+
+/// A constant for the value of π.
 constexpr double PI = std::numbers::pi;
+
+enum class GateType : uint8_t { RX, RY, RZ, P, R, U2, U };
+
+struct RotationGate {
+  GateType type;
+  SmallVector<double, 4> angles;
+};
+
+struct RotationPair {
+  const char* name;
+  RotationGate first;
+  RotationGate second;
+  int phaseCount;
+};
 
 class MergeSingleQubitRotationGatesTest : public ::testing::Test {
 protected:
@@ -54,19 +81,7 @@ protected:
   QCOProgramBuilder builder;
   OwningOpRef<ModuleOp> module;
 
-  enum class GateType : std::uint8_t { RX, RY, RZ, P, R, U2, U };
-  /**
-   * @brief Struct to easily construct a rotation gate inline.
-   *        opName uses the getOperationName() mnemonic.
-   */
-  struct RotationGate {
-    GateType type;
-    SmallVector<double, 4> angles;
-  };
-
-  MergeSingleQubitRotationGatesTest() : builder(&context) {}
-
-  void SetUp() override {
+  MergeSingleQubitRotationGatesTest() : builder(&context) {
     context.loadDialect<QCODialect>();
     context.loadDialect<func::FuncDialect>();
     context.loadDialect<arith::ArithDialect>();
@@ -75,25 +90,11 @@ protected:
     builder.initialize();
   }
 
-  /**
-   * @brief Counts the amount of operations the current module/circuit contains.
-   */
+  /// Counts the amount of operations the current module/circuit contains.
   template <typename OpTy> int countOps() {
     int count = 0;
     module->walk([&](OpTy) { ++count; });
     return count;
-  }
-
-  /**
-   * @brief Extract constant floating point value from a Value
-   */
-  static std::optional<double> toDouble(Value v) {
-    if (auto constOp = v.getDefiningOp<arith::ConstantOp>()) {
-      if (auto floatAttr = dyn_cast<FloatAttr>(constOp.getValue())) {
-        return floatAttr.getValueAsDouble();
-      }
-    }
-    return std::nullopt;
   }
 
   /// True if `v`'s use-def cone reaches `target` (e.g. a function argument).
@@ -125,82 +126,6 @@ protected:
                                           b.getF64FloatAttr(value));
       funcOp.getArgument(idx).replaceAllUsesWith(c);
     }
-  }
-
-  /**
-   * @brief Find the first occurrence of a u-gate in the current module and get
-   * the numeric value of its parameters. This assumes that parameters are
-   * constant and can be extracted.
-   */
-  std::optional<std::tuple<double, double, double>> getUGateParams() {
-    UOp uOp = nullptr;
-    module->walk([&](UOp op) {
-      uOp = op;
-      // stop after finding first UOp
-      return WalkResult::interrupt();
-    });
-
-    if (!uOp) {
-      return std::nullopt;
-    }
-
-    auto theta = toDouble(uOp.getTheta());
-    auto phi = toDouble(uOp.getPhi());
-    auto lambda = toDouble(uOp.getLambda());
-
-    if (!theta || !phi || !lambda) {
-      return std::nullopt;
-    }
-
-    return std::make_tuple(*theta, *phi, *lambda);
-  }
-
-  /**
-   * @brief Gets the first u-gate of a module and tests whether its angle
-   * parameters are equal to the expected ones.
-   */
-  void expectUGateParams(double expectedTheta, double expectedPhi,
-                         double expectedLambda, double tolerance = 1e-8) {
-    auto params = getUGateParams();
-    ASSERT_TRUE(params.has_value());
-
-    auto [theta, phi, lambda] = *params;
-    EXPECT_NEAR(theta, expectedTheta, tolerance);
-    EXPECT_NEAR(phi, expectedPhi, tolerance);
-    EXPECT_NEAR(lambda, expectedLambda, tolerance);
-  }
-
-  /**
-   * @brief Find the first occurrence of a gphase op in the current module and
-   * get the numeric value of its parameter.
-   */
-  std::optional<double> getGPhaseParam() {
-    GPhaseOp gOp = nullptr;
-    module->walk([&](GPhaseOp op) {
-      gOp = op;
-      return WalkResult::interrupt();
-    });
-
-    if (!gOp) {
-      return std::nullopt;
-    }
-
-    return toDouble(gOp.getParameter(0));
-  }
-
-  /**
-   * @brief Gets the first gphase op of a module and tests whether its angle
-   * parameter is equal to the expected one.
-   */
-  void expectGPhaseParam(double expected, double tolerance = 1e-8) {
-    expected = mlir::mqt::normalizeAngle(expected);
-    auto param = getGPhaseParam();
-    if (expected == 0.0) {
-      EXPECT_FALSE(param.has_value());
-      return;
-    }
-    ASSERT_TRUE(param.has_value());
-    EXPECT_NEAR(*param, expected, tolerance);
   }
 
   Value buildRotations(ArrayRef<RotationGate> rotations, Value q) {
@@ -243,11 +168,9 @@ protected:
     return qubit;
   }
 
-  /**
-   * @brief Takes a list of rotation gates (rx, ry, rz and u) and uses the
-   * builder api to build a small quantum circuit, where a qubit is fed through
-   * all rotations in the list.
-   */
+  /// Builds a circuit with the given rotations and checks the merge pass.
+  ///
+  /// Feeds a qubit through every rotation (rx, ry, rz and u) in the list.
   LogicalResult testGateMerge(ArrayRef<RotationGate> rotations) {
     auto q = builder.staticQubit(0);
 
@@ -263,9 +186,7 @@ protected:
     return result;
   }
 
-  /**
-   * @brief Adds the mergeRotationGates Pass to the current context and runs it.
-   */
+  /// Adds the mergeRotationGates Pass to the current context and runs it.
   static LogicalResult runMergePass(ModuleOp module) {
     PassManager pm(module.getContext());
     pm.addPass(qco::createMergeSingleQubitRotationGates());
@@ -287,378 +208,73 @@ enum class FixedGateType : std::uint8_t {
   Id,
 };
 
+class MergeRotationPairTest : public MergeSingleQubitRotationGatesTest,
+                              public testing::WithParamInterface<RotationPair> {
+};
+
+class SingleRotationTest : public MergeSingleQubitRotationGatesTest,
+                           public testing::WithParamInterface<GateType> {};
+
 class MergeFixedSingleQubitGateTest
     : public MergeSingleQubitRotationGatesTest,
       public testing::WithParamInterface<FixedGateType> {};
 
 } // namespace
 
-// Note: All expected values are computed using the reference script
-// compute_expected_merge_single_qubit_rotation.py in this directory, which uses
-// SymPy's quaternion algebra:
-// https://docs.sympy.org/latest/modules/algebras.html#module-sympy.algebras.Quaternion
-
-// ##################################################
-// # Two Gate Merging Tests
-// ##################################################
-
-/**
- * @brief Test: RX->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRXRXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {1.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
+TEST_P(MergeRotationPairTest, PreservesMatrixAndMergesToOneGate) {
+  const auto& pair = GetParam();
+  ASSERT_TRUE(succeeded(testGateMerge({pair.first, pair.second})));
   EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
+  EXPECT_EQ(countOps<GPhaseOp>(), pair.phaseCount);
+  EXPECT_EQ(countOps<UnitaryOpInterface>(), 1 + pair.phaseCount);
 }
 
-/**
- * @brief Test: RX->RY should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRXRYGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {1.}},
-                             {.type = GateType::RY, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1.27455578230629, -1.07542903757622, 0.495367289218673);
-  expectGPhaseParam(0.290030874178775);
+INSTANTIATE_TEST_SUITE_P(
+    RotationPairs, MergeRotationPairTest,
+    testing::ValuesIn(std::array<RotationPair, 24>{{
+        {"RXRX", {GateType::RX, {1.}}, {GateType::RX, {1.}}, 0},
+        {"RXRY", {GateType::RX, {1.}}, {GateType::RY, {1.}}, 1},
+        {"RXRZ", {GateType::RX, {1.}}, {GateType::RZ, {1.}}, 1},
+        {"RYRX", {GateType::RY, {1.}}, {GateType::RX, {1.}}, 1},
+        {"RYRY", {GateType::RY, {1.}}, {GateType::RY, {1.}}, 0},
+        {"RYRZ", {GateType::RY, {1.}}, {GateType::RZ, {1.}}, 1},
+        {"RZRX", {GateType::RZ, {1.}}, {GateType::RX, {1.}}, 1},
+        {"RZRY", {GateType::RZ, {1.}}, {GateType::RY, {1.}}, 1},
+        {"RZRZ", {GateType::RZ, {1.}}, {GateType::RZ, {1.}}, 1},
+        {"UU", {GateType::U, {1., 2., 3.}}, {GateType::U, {4., 5., 6.}}, 1},
+        {"URX", {GateType::U, {1., 2., 3.}}, {GateType::RX, {1.}}, 1},
+        {"URY", {GateType::U, {1., 2., 3.}}, {GateType::RY, {1.}}, 1},
+        {"URZ", {GateType::U, {1., 2., 3.}}, {GateType::RZ, {1.}}, 1},
+        {"RXU", {GateType::RX, {1.}}, {GateType::U, {1., 2., 3.}}, 1},
+        {"RYU", {GateType::RY, {1.}}, {GateType::U, {1., 2., 3.}}, 1},
+        {"RZU", {GateType::RZ, {1.}}, {GateType::U, {1., 2., 3.}}, 1},
+        {"PRX", {GateType::P, {1.}}, {GateType::RX, {1.}}, 0},
+        {"PRY", {GateType::P, {1.}}, {GateType::RY, {1.}}, 0},
+        {"PU", {GateType::P, {1.}}, {GateType::U, {1., 2., 3.}}, 0},
+        {"RRX", {GateType::R, {1., 1.}}, {GateType::RX, {1.}}, 1},
+        {"PP", {GateType::P, {1.}}, {GateType::P, {1.}}, 0},
+        {"RR", {GateType::R, {1., 2.}}, {GateType::R, {3., 4.}}, 1},
+        {"U2U", {GateType::U2, {1., 2.}}, {GateType::U, {1., 2., 3.}}, 1},
+        {"U2U2", {GateType::U2, {1., 2.}}, {GateType::U2, {3., 4.}}, 1},
+    }}),
+    [](const testing::TestParamInfo<RotationPair>& info) {
+      return info.param.name;
+    });
+
+TEST_P(SingleRotationTest, LeavesSingleGateUnchanged) {
+  const auto gate = GetParam();
+  ASSERT_TRUE(succeeded(testGateMerge({{gate, {1.}}})));
+  EXPECT_EQ(countOps<UnitaryOpInterface>(), 1);
+  EXPECT_EQ(countOps<RXOp>(), gate == GateType::RX ? 1 : 0);
+  EXPECT_EQ(countOps<RYOp>(), gate == GateType::RY ? 1 : 0);
+  EXPECT_EQ(countOps<RZOp>(), gate == GateType::RZ ? 1 : 0);
 }
 
-/**
- * @brief Test: RX->RZ should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRXRZGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {1.}},
-                             {.type = GateType::RZ, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1., -0.570796326794897, 1.57079632679490);
-  expectGPhaseParam(-0.5);
-}
+INSTANTIATE_TEST_SUITE_P(RotationAxes, SingleRotationTest,
+                         testing::Values(GateType::RX, GateType::RY,
+                                         GateType::RZ));
 
-/**
- * @brief Test: RY->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRYRXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RY, .angles = {1.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1.27455578230629, -0.495367289218673, 1.07542903757622);
-  expectGPhaseParam(-0.290030874178775);
-}
-
-/**
- * @brief Test: RY->RY should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRYRYGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RY, .angles = {1.}},
-                             {.type = GateType::RY, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: RY->RZ should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRYRZGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RY, .angles = {1.}},
-                             {.type = GateType::RZ, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1., 1., 0.);
-  expectGPhaseParam(-0.5);
-}
-
-/**
- * @brief Test: RZ->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRZRXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {1.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1., -1.57079632679490, 2.57079632679490);
-  expectGPhaseParam(-0.5);
-}
-
-/**
- * @brief Test: RZ->RY should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRZRYGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {1.}},
-                             {.type = GateType::RY, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1., 0., 1.);
-  expectGPhaseParam(-0.5);
-}
-
-/**
- * @brief Test: RZ->RZ should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRZRZGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {1.}},
-                             {.type = GateType::RZ, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: U->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeUUGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U, .angles = {1., 2., 3.}},
-                             {.type = GateType::U, .angles = {4., 5., 6.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(2.03289042623884, 0.663830775701153, 0.849231441867857);
-  expectGPhaseParam(-2.1813090695538833);
-}
-
-/**
- * @brief Test: U->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeURXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U, .angles = {1., 2., 3.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: U->RY should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeURYGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U, .angles = {1., 2., 3.}},
-                             {.type = GateType::RY, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: U->RZ should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeURZGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U, .angles = {1., 2., 3.}},
-                             {.type = GateType::RZ, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: RX->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRXUGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {1.}},
-                             {.type = GateType::U, .angles = {1., 2., 3.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: RY->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRYUGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RY, .angles = {1.}},
-                             {.type = GateType::U, .angles = {1., 2., 3.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: RZ->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRZUGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {1.}},
-                             {.type = GateType::U, .angles = {1., 2., 3.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<RZOp>(), 0);
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-/**
- * @brief Test: P->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergePRXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::P, .angles = {1.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<POp>(), 0);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-  expectUGateParams(1., -1.57079632679490, 2.57079632679490);
-  expectGPhaseParam(0.0);
-}
-
-/**
- * @brief Test: P->RY should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergePRYGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::P, .angles = {1.}},
-                             {.type = GateType::RY, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<POp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: P->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergePUGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::P, .angles = {1.}},
-                             {.type = GateType::U, .angles = {1., 2., 3.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<POp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-  expectGPhaseParam(0.0);
-}
-
-/**
- * @brief Test: R->RX should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRRXGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::R, .angles = {1., 1.}},
-                             {.type = GateType::RX, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<ROp>(), 0);
-  EXPECT_EQ(countOps<RXOp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: P->P should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergePPGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::P, .angles = {1.}},
-                             {.type = GateType::P, .angles = {1.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<POp>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: R->R should merge into a single U gate (same multi-parameter
- * type always uses quaternion merge)
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeRRGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::R, .angles = {1., 2.}},
-                             {.type = GateType::R, .angles = {3., 4.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<ROp>(), 0);
-  expectUGateParams(2.07770669385131, 1.36334275733332, 2.85969871348886);
-  expectGPhaseParam(1.0300719181787086);
-}
-
-/**
- * @brief Test: U2->U should merge into a single U gate
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeU2UGates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U2, .angles = {1., 2.}},
-                             {.type = GateType::U, .angles = {1., 2., 3.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<U2Op>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-}
-
-/**
- * @brief Test: U2->U2 should merge into a single U gate (same multi-parameter
- * type always uses quaternion merge)
- */
-TEST_F(MergeSingleQubitRotationGatesTest, mergeU2U2Gates) {
-  ASSERT_TRUE(testGateMerge({{.type = GateType::U2, .angles = {1., 2.}},
-                             {.type = GateType::U2, .angles = {3., 4.}}})
-                  .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<U2Op>(), 0);
-  EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(1.85840734641021, 1.42920367320511, 0.429203673205103);
-  expectGPhaseParam(0.92920367320510344);
-}
-
-// ##################################################
-// # Not Merging Tests
-// ##################################################
-
-/**
- * @brief Test: single RX should not convert to U
- */
-TEST_F(MergeSingleQubitRotationGatesTest, noMergeSingleRXGate) {
-  ASSERT_TRUE(
-      testGateMerge({{.type = GateType::RX, .angles = {1.}}}).succeeded());
-  EXPECT_EQ(countOps<UOp>(), 0);
-  EXPECT_EQ(countOps<RXOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: single RY should not convert to U
- */
-TEST_F(MergeSingleQubitRotationGatesTest, noMergeSingleRYGate) {
-  ASSERT_TRUE(
-      testGateMerge({{.type = GateType::RY, .angles = {1.}}}).succeeded());
-  EXPECT_EQ(countOps<UOp>(), 0);
-  EXPECT_EQ(countOps<RYOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: single RZ should not convert to U
- */
-TEST_F(MergeSingleQubitRotationGatesTest, noMergeSingleRZGate) {
-  ASSERT_TRUE(
-      testGateMerge({{.type = GateType::RZ, .angles = {1.}}}).succeeded());
-  EXPECT_EQ(countOps<UOp>(), 0);
-  EXPECT_EQ(countOps<RZOp>(), 1);
-  EXPECT_EQ(countOps<GPhaseOp>(), 0);
-}
-
-/**
- * @brief Test: Gates on different qubits should not merge
- */
+// Test: Gates on different qubits should not merge
 TEST_F(MergeSingleQubitRotationGatesTest, dontMergeGatesFromDifferentQubits) {
   auto q = builder.allocQubitRegister(2);
 
@@ -714,11 +330,30 @@ TEST_P(MergeFixedSingleQubitGateTest, PreservesMatrix) {
   module = builder.finalize();
 
   OwningOpRef<ModuleOp> original = module->clone();
-  ASSERT_TRUE(runMergePass(*module).succeeded());
-
-  ::mqt::test::expectFullUnitaryEqual(*original, *module, 1);
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 0);
+  for (const bool symbolic : {false, true}) {
+    SCOPED_TRACE(symbolic);
+    module = original->clone();
+    auto funcOp = cast<func::FuncOp>(module->getBody()->front());
+    if (symbolic) {
+      ASSERT_TRUE(succeeded(funcOp.insertArgument(0, Float64Type::get(&context),
+                                                  {}, funcOp.getLoc())));
+      module->walk(
+          [&](RXOp op) { op.getThetaMutable().assign(funcOp.getArgument(0)); });
+    }
+    ASSERT_TRUE(runMergePass(*module).succeeded());
+    EXPECT_EQ(countOps<IdOp>(), 0);
+    EXPECT_EQ(countOps<UOp>(), 1);
+    EXPECT_EQ(countOps<RXOp>(), 0);
+    if (symbolic) {
+      bindLeadingArgs(funcOp, {0.37});
+      PassManager canonicalizer(&context);
+      canonicalizer.addPass(createCanonicalizerPass());
+      ASSERT_TRUE(succeeded(canonicalizer.run(*module)));
+    }
+    ASSERT_TRUE(succeeded(verify(*module)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+    ::mqt::test::expectFullUnitaryEqual(*original, *module, 1);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(AllFixedGates, MergeFixedSingleQubitGateTest,
@@ -729,9 +364,7 @@ INSTANTIATE_TEST_SUITE_P(AllFixedGates, MergeFixedSingleQubitGateTest,
                                          FixedGateType::SX, FixedGateType::SXdg,
                                          FixedGateType::Id));
 
-/**
- * @brief Test: Gates separated by a barrier should not merge.
- */
+// Test: Gates separated by a barrier should not merge.
 TEST_F(MergeSingleQubitRotationGatesTest, dontMergeAcrossBarrier) {
   auto q = builder.allocQubitRegister(1);
 
@@ -752,9 +385,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, dontMergeAcrossBarrier) {
 // # Greedy Merging Tests
 // ##################################################
 
-/**
- * @brief Test: Many gates should greedily merge into one U
- */
+// Test: Many gates should greedily merge into one U
 TEST_F(MergeSingleQubitRotationGatesTest, mergeManyGates) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::U, .angles = {1., 2., 3.}},
                              {.type = GateType::RX, .angles = {1.}},
@@ -769,10 +400,8 @@ TEST_F(MergeSingleQubitRotationGatesTest, mergeManyGates) {
   EXPECT_EQ(countOps<GPhaseOp>(), 1);
 }
 
-/**
- * @brief Test: Many gates with one unmergeable in between should merge into two
- * U with the unmergeable in between.
- */
+// Test: Many gates with one unmergeable in between should merge into two
+// U with the unmergeable in between.
 TEST_F(MergeSingleQubitRotationGatesTest, mergeManyWithUnmergeable) {
   auto reg = builder.allocQubitRegister(1);
   auto q = reg[0];
@@ -809,9 +438,7 @@ TEST_F(MergeSingleQubitRotationGatesTest, mergeManyWithUnmergeable) {
 // # Special Cases Tests
 // ##################################################
 
-/**
- * @brief Test: Consecutive gates with another gate in between should merge
- */
+// Test: Consecutive gates with another gate in between should merge
 TEST_F(MergeSingleQubitRotationGatesTest, mergeConsecutiveWithGateInBetween) {
   auto q = builder.allocQubitRegister(2);
 
@@ -833,45 +460,31 @@ TEST_F(MergeSingleQubitRotationGatesTest, mergeConsecutiveWithGateInBetween) {
 // # Numerical Correctness
 // ##################################################
 
-/**
- * @brief Test: RZ(PI)->RY(PI)->RX(PI) should merge into U(0, 0, 0)
- * with a pi global phase.
- */
+// RZ(pi); RY(pi); RX(pi) needs only its pi global phase.
 TEST_F(MergeSingleQubitRotationGatesTest, numericalRotationIdentity) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::RZ, .angles = {PI}},
                              {.type = GateType::RY, .angles = {PI}},
                              {.type = GateType::RX, .angles = {PI}}})
                   .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
+  EXPECT_EQ(countOps<UOp>(), 0);
   EXPECT_EQ(countOps<RYOp>(), 0);
   EXPECT_EQ(countOps<RZOp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(0., 0., 0.);
-  // In circuit order, RZ(pi);RY(pi);RX(pi) is -I rather than I.
-  expectGPhaseParam(PI);
 }
 
-/**
- * @brief Test: RY(1)->RZ(1)->RZ(-1)->RY(-1) should merge into U(0, 0, 0)
- */
+// An identity chain needs no remaining gate.
 TEST_F(MergeSingleQubitRotationGatesTest, numericalRotationIdentity2) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::RY, .angles = {1}},
                              {.type = GateType::RZ, .angles = {1}},
                              {.type = GateType::RZ, .angles = {-1}},
                              {.type = GateType::RY, .angles = {-1}}})
                   .succeeded());
-  EXPECT_EQ(countOps<UOp>(), 1);
+  EXPECT_EQ(countOps<UOp>(), 0);
   EXPECT_EQ(countOps<RYOp>(), 0);
   EXPECT_EQ(countOps<RZOp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 0);
-  expectUGateParams(0., 0., 0.);
-  expectGPhaseParam(0.);
 }
 
-/**
- * @brief Test: RX(0.001)->RY(0.001) should merge into U(0.00141421344452194,
- * -0.785398413397490, 0.785397913397407)
- */
 TEST_F(MergeSingleQubitRotationGatesTest, numericalSmallAngles) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {0.001}},
                              {.type = GateType::RY, .angles = {0.001}}})
@@ -880,13 +493,133 @@ TEST_F(MergeSingleQubitRotationGatesTest, numericalSmallAngles) {
   EXPECT_EQ(countOps<RXOp>(), 0);
   EXPECT_EQ(countOps<RYOp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(0.00141421344452194, -0.785398413397490, 0.785397913397407);
-  expectGPhaseParam(2.50000041668308e-7);
 }
 
-/**
- * @brief Test: RX(PI)->RY(PI) should merge into U(0, -PI, 0.)
- */
+TEST_F(MergeSingleQubitRotationGatesTest,
+       preservesSmallRotationsAndSingularPhasesForConstantAndRuntimeAngles) {
+  constexpr std::array<std::array<double, 2>, 8> parameterSets{
+      {
+          {1e-10, 1e-10},
+          {1e-8, 1e-8},
+          {1e-7, 1e-7},
+          {PI, PI},
+          {-PI, PI},
+          {PI - 1e-8, 1e-8},
+          {-PI + 1e-8, 1e-8},
+          {PI, 0.3},
+      },
+  };
+  for (unsigned runtimeArguments : {0U, 1U, 2U}) {
+    SCOPED_TRACE(runtimeArguments);
+    for (const auto& angles : parameterSets) {
+      if (runtimeArguments == 1 && angles[0] != angles[1]) {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << angles[0] << ", " << angles[1]);
+      QCOProgramBuilder circuitBuilder(&context);
+      circuitBuilder.initialize();
+      Value qubit = circuitBuilder.staticQubit(0);
+      qubit = circuitBuilder.rx(angles[0], qubit);
+      qubit = circuitBuilder.ry(angles[1], qubit);
+      circuitBuilder.sink(qubit);
+      module = circuitBuilder.finalize();
+      auto funcOp = module->lookupSymbol<func::FuncOp>("main");
+      ASSERT_TRUE(funcOp);
+      if (runtimeArguments != 0) {
+        for (unsigned i = 0; i < runtimeArguments; ++i) {
+          ASSERT_TRUE(succeeded(funcOp.insertArgument(
+              i, Float64Type::get(&context), {}, funcOp.getLoc())));
+        }
+        funcOp.walk([&](RXOp op) {
+          op.getThetaMutable().assign(funcOp.getArgument(0));
+        });
+        funcOp.walk([&](RYOp op) {
+          op.getThetaMutable().assign(funcOp.getArgument(runtimeArguments - 1));
+        });
+      }
+      ASSERT_TRUE(succeeded(verify(*module)));
+      OwningOpRef<ModuleOp> original = module->clone();
+      ASSERT_TRUE(succeeded(runMergePass(*module)));
+      ASSERT_TRUE(succeeded(verify(*module)));
+      EXPECT_EQ(countOps<UOp>(), 1);
+      if (runtimeArguments != 0) {
+        auto values = ArrayRef(angles).take_front(runtimeArguments);
+        bindLeadingArgs(original->lookupSymbol<func::FuncOp>("main"), values);
+        bindLeadingArgs(funcOp, values);
+        PassManager pm(&context);
+        pm.addPass(createCanonicalizerPass());
+        ASSERT_TRUE(succeeded(pm.run(*module)));
+      }
+      ASSERT_TRUE(succeeded(verify(*original)));
+      ASSERT_TRUE(succeeded(verify(*module)));
+      ::mqt::test::expectFullUnitaryEqual(*original, *module, 1);
+    }
+  }
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest, largePhasesPreserveControlledMatrix) {
+  for (const auto gate : {GateType::P, GateType::U2, GateType::U}) {
+    for (const auto angles : {
+             std::array{1e12, 1.0},
+             std::array{-1e16, 1.0},
+             std::array{1e308, 1e308},
+         }) {
+      for (const bool dynamic : {false, true}) {
+        SCOPED_TRACE(testing::Message()
+                     << "gate=" << static_cast<unsigned>(gate)
+                     << " phi=" << angles[0] << " lambda=" << angles[1]
+                     << " dynamic=" << dynamic);
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
+          auto [control, target] =
+              b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
+                if (gate == GateType::P) {
+                  qubit = b.p(angles[0], qubit);
+                } else if (gate == GateType::U2) {
+                  qubit = b.u2(angles[0], angles[1], qubit);
+                } else {
+                  qubit = b.u(0.37, angles[0], angles[1], qubit);
+                }
+                return b.h(qubit);
+              });
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
+        });
+        ASSERT_TRUE(module);
+        auto funcOp = module->lookupSymbol<func::FuncOp>("main");
+        if (dynamic) {
+          ASSERT_TRUE(succeeded(funcOp.insertArgument(
+              0, Float64Type::get(&context), {}, funcOp.getLoc())));
+          module->walk([&](UnitaryOpInterface op) {
+            if (isa<POp, U2Op, UOp>(op.getOperation())) {
+              Value parameter = op.getParameter(isa<UOp>(op) ? 1U : 0U);
+              parameter.replaceAllUsesWith(funcOp.getArgument(0));
+            }
+          });
+        }
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        OwningOpRef<ModuleOp> original = module->clone();
+        ASSERT_TRUE(succeeded(runMergePass(*module)));
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        EXPECT_EQ(countOps<HOp>(), 0);
+        if (dynamic) {
+          bindLeadingArgs(original->lookupSymbol<func::FuncOp>("main"),
+                          {angles[0]});
+          bindLeadingArgs(funcOp, {angles[0]});
+          PassManager pm(&context);
+          pm.addPass(createCanonicalizerPass());
+          ASSERT_TRUE(succeeded(pm.run(*module)));
+        }
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        ::mqt::test::expectFullUnitaryEqual(*original, *module, 2);
+      }
+    }
+  }
+}
+
 TEST_F(MergeSingleQubitRotationGatesTest, numericalGimbalLock) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::RX, .angles = {PI}},
                              {.type = GateType::RY, .angles = {PI}}})
@@ -895,14 +628,8 @@ TEST_F(MergeSingleQubitRotationGatesTest, numericalGimbalLock) {
   EXPECT_EQ(countOps<RXOp>(), 0);
   EXPECT_EQ(countOps<RYOp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 1);
-  expectUGateParams(0., -PI, 0.);
-  expectGPhaseParam(1.57079632679490);
 }
 
-/**
- * @brief Test: R(1,1)->R(1,1) (same axis) should merge into U(2.00000000000000,
- * -0.570796326794897, 0.570796326794897)
- */
 TEST_F(MergeSingleQubitRotationGatesTest, numericalAccuracyRRSameAxis) {
   ASSERT_TRUE(testGateMerge({{.type = GateType::R, .angles = {1., 1.}},
                              {.type = GateType::R, .angles = {1., 1.}}})
@@ -910,16 +637,12 @@ TEST_F(MergeSingleQubitRotationGatesTest, numericalAccuracyRRSameAxis) {
   EXPECT_EQ(countOps<UOp>(), 1);
   EXPECT_EQ(countOps<ROp>(), 0);
   EXPECT_EQ(countOps<GPhaseOp>(), 0);
-  expectUGateParams(2., -0.570796326794897, 0.570796326794897);
-  expectGPhaseParam(0.0);
 }
 
-/**
- * @brief Test: U(0, -2.0360075460227076, 0)->U(0, 4.157656961105587, 0) should
- * not produce NaN. These specific numbers would produce NaN if acos parameter
- * would not be clamped to [-1, 1]
- */
-TEST_F(MergeSingleQubitRotationGatesTest, numericalAcosClampingPreventsNaN) {
+// Pure-Z composition must keep finite Euler angles despite quaternion norm
+// roundoff.
+TEST_F(MergeSingleQubitRotationGatesTest,
+       numericalNormRoundoffDoesNotProduceNaN) {
   ASSERT_TRUE(testGateMerge(
                   {{.type = GateType::U, .angles = {0, -2.0360075460227076, 0}},
                    {.type = GateType::U, .angles = {0, 4.157656961105587, 0}}})
@@ -927,25 +650,19 @@ TEST_F(MergeSingleQubitRotationGatesTest, numericalAcosClampingPreventsNaN) {
   EXPECT_EQ(countOps<UOp>(), 1);
   EXPECT_EQ(countOps<GPhaseOp>(), 0);
 
-  auto params = getUGateParams();
-  ASSERT_TRUE(params.has_value());
-
-  auto [theta, phi, lambda] = *params;
-  EXPECT_FALSE(std::isnan(theta));
-  EXPECT_FALSE(std::isnan(phi));
-  EXPECT_FALSE(std::isnan(lambda));
-
-  EXPECT_FALSE(getGPhaseParam().has_value());
+  module->walk([](UOp op) {
+    for (Value parameter : op.getParameters()) {
+      const auto value = mlir::mqt::valueToDouble(parameter);
+      ASSERT_TRUE(value);
+      EXPECT_TRUE(std::isfinite(*value));
+    }
+  });
 }
 
-/**
- * @brief Pure-Z merges must preserve RZ(a);RZ(b) ≡ U(0, a+b, 0) (up to
- * gphase).
- *
- * Fully static chains use the shared `Val<double>` merge path, so singular
- * atan2 cases and tiny beta drift cannot poison gphase or split the Z angle
- * across phi/lambda.
- */
+// Pure-Z merges must preserve RZ(a);RZ(b) ≡ U(0, a+b, 0) (up to
+// gphase).
+// Constant chains use numerical Euler synthesis; singularities must not
+// introduce nonfinite parameters or phases.
 TEST_F(MergeSingleQubitRotationGatesTest,
        mergePureZRotationsDoesNotEmitNanGPhase) {
   // Angles like 0.3 are enough for cos^2+sin^2 drift to push |beta| just
@@ -956,20 +673,289 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   EXPECT_EQ(countOps<UOp>(), 1);
   EXPECT_EQ(countOps<RZOp>(), 0);
 
-  // RZ(0.3);RZ(0.3) → RZ(0.6) → U(0, 0.6, 0); allow tiny beta from float noise.
-  expectUGateParams(/*expectedTheta=*/0., /*expectedPhi=*/0.6,
-                    /*expectedLambda=*/0., /*tolerance=*/1e-6);
+  EXPECT_EQ(countOps<GPhaseOp>(), 1);
+  module->walk([](GPhaseOp op) {
+    const auto phase = mlir::mqt::valueToDouble(op.getParameter(0));
+    ASSERT_TRUE(phase);
+    EXPECT_TRUE(mlir::mqt::isValidGlobalPhaseAngle(*phase));
+    EXPECT_NEAR(*phase, mlir::mqt::normalizeAngle(*phase), 1e-8);
+  });
+}
 
-  auto phase = getGPhaseParam();
-  ASSERT_TRUE(phase.has_value());
-  EXPECT_TRUE(mlir::mqt::isValidGlobalPhaseAngle(*phase));
-  EXPECT_NEAR(*phase, mlir::mqt::normalizeAngle(*phase), 1e-8);
+TEST_F(MergeSingleQubitRotationGatesTest,
+       mergesSymbolicEulerChainsWithBoundedAngles) {
+  for (const bool useX : {false, true}) {
+    SCOPED_TRACE(useX);
+    module = QCOProgramBuilder::build(&context, [&](auto& b) {
+      auto [control, target] =
+          b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
+            qubit = b.rz(0.1, qubit);
+            qubit = useX ? b.rx(0.2, qubit) : b.ry(0.2, qubit);
+            return b.rz(0.4, qubit);
+          });
+      b.sink(control);
+      b.sink(target);
+      return SmallVector<Value>{};
+    });
+    auto funcOp = module->lookupSymbol<func::FuncOp>("main");
+    module->walk([&](UnitaryOpInterface op) {
+      if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
+        const auto index = funcOp.getNumArguments();
+        ASSERT_TRUE(succeeded(funcOp.insertArgument(
+            index, Float64Type::get(&context), {}, funcOp.getLoc())));
+        op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
+      }
+    });
+    ASSERT_EQ(funcOp.getNumArguments(), 3U);
+    ASSERT_TRUE(succeeded(verify(*module)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+    OwningOpRef<ModuleOp> original = module->clone();
+    ASSERT_TRUE(succeeded(runMergePass(*module)));
+    ASSERT_TRUE(succeeded(verify(*module)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+    EXPECT_EQ(countOps<UOp>(), 1);
+    EXPECT_EQ(countOps<math::Atan2Op>(), 0);
+    EXPECT_EQ(countOps<math::SinOp>(), 0);
+    EXPECT_EQ(countOps<math::CosOp>(), 0);
+    EXPECT_EQ(countOps<arith::SelectOp>(), 0);
+
+    for (const auto angles : {
+             std::array{0.0, 0.0, 0.0},
+             std::array{PI, PI, PI},
+             std::array{2 * PI, -2 * PI, 2 * PI},
+             std::array{-3 * PI, 0.37, 4 * PI},
+             std::array{37 * PI, 0.37, -29 * PI},
+             std::array{1.0e5, 0.37, 1.0e5},
+         }) {
+      SCOPED_TRACE(testing::PrintToString(angles));
+      OwningOpRef<ModuleOp> before = original->clone();
+      OwningOpRef<ModuleOp> after = module->clone();
+      bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
+      bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
+      PassManager pm(&context);
+      pm.addPass(createCanonicalizerPass());
+      ASSERT_TRUE(succeeded(pm.run(*after)));
+      ASSERT_TRUE(succeeded(verify(*after)));
+      ASSERT_TRUE(succeeded(verifyLinearity(*after)));
+      ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+    }
+  }
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
+       fusesSymbolicEulerChainsDirectlyInCompatibleBases) {
+  for (const auto* basisName :
+       {"u", "zyz", "zxz", "zsxx", "xzx", "xyx", "r", "gpi"}) {
+    SCOPED_TRACE(basisName);
+    const auto basis = *decomposition::parseSingleQubitBasis(basisName);
+    FuseSingleQubitUnitaryRunsOptions options;
+    options.basis = basisName;
+    const bool outerX = basis == decomposition::SingleQubitBasis::XZX ||
+                        basis == decomposition::SingleQubitBasis::XYX;
+    for (const StringRef middleGate : {"rx", "ry", "rz", "h"}) {
+      SCOPED_TRACE(middleGate.str());
+      const bool hadamard = middleGate == "h";
+      const bool rotateX = outerX && !hadamard;
+      for (const unsigned outerMask : {0U, 1U, 2U, 3U}) {
+        if ((hadamard && (outerMask == 0 || outerMask == 3)) ||
+            (middleGate == (outerX ? "rx" : "rz") && outerMask != 0)) {
+          continue;
+        }
+        SCOPED_TRACE(outerMask);
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
+          auto [control, target] =
+              b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
+                if ((outerMask & 1U) != 0) {
+                  qubit = rotateX ? b.rx(0.1, qubit) : b.rz(0.1, qubit);
+                }
+                qubit = middleGate == "rx"   ? b.rx(0.2, qubit)
+                        : middleGate == "ry" ? b.ry(0.2, qubit)
+                        : hadamard           ? b.h(qubit)
+                                             : b.rz(0.2, qubit);
+                if ((outerMask & 2U) != 0) {
+                  qubit = rotateX ? b.rx(0.4, qubit) : b.rz(0.4, qubit);
+                }
+                return qubit;
+              });
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
+        });
+        auto funcOp = module->lookupSymbol<func::FuncOp>("main");
+        module->walk([&](UnitaryOpInterface op) {
+          if (isa<RXOp, RYOp, RZOp>(op.getOperation())) {
+            const auto index = funcOp.getNumArguments();
+            ASSERT_TRUE(succeeded(funcOp.insertArgument(
+                index, Float64Type::get(&context), {}, funcOp.getLoc())));
+            op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
+          }
+        });
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        OwningOpRef<ModuleOp> original = module->clone();
+        PassManager fusion(&context);
+        fusion.addPass(createFuseSingleQubitUnitaryRuns(options));
+        ASSERT_TRUE(succeeded(fusion.run(*module)));
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        EXPECT_EQ(countOps<math::Atan2Op>(), 0);
+        EXPECT_EQ(countOps<math::SinOp>(), 0);
+        EXPECT_EQ(countOps<math::CosOp>(), 0);
+        EXPECT_EQ(countOps<arith::SelectOp>(), 0);
+        unsigned gateCount = 0;
+        module->walk([&](UnitaryOpInterface op) {
+          // Phase normalization may lift a P gate onto the control wire.
+          if (op.isSingleQubit() && op->getParentOfType<CtrlOp>()) {
+            ++gateCount;
+            EXPECT_TRUE(decomposition::isSingleQubitBasisGate(
+                op, {.singleQubit = basis}));
+          }
+        });
+        EXPECT_GT(gateCount, 0U);
+        EXPECT_LE(gateCount,
+                  basis == decomposition::SingleQubitBasis::U ? 1U
+                  : !hadamard && basis == decomposition::SingleQubitBasis::ZSXX
+                      ? 5U
+                      : 3U);
+
+        for (const auto angles : {
+                 std::array{0.0, 0.0, 0.0},
+                 std::array{PI, PI, PI},
+                 std::array{2 * PI, -2 * PI, 2 * PI},
+                 std::array{-2 * PI, 2 * PI, -2 * PI},
+                 std::array{-3 * PI, 0.37, 4 * PI},
+                 std::array{37 * PI, 0.37, -29 * PI},
+                 std::array{1.0e5, 0.37, 1.0e5},
+                 std::array{0.3, 1.0e16, 0.7},
+                 std::array{1.0e16, 0.37, 0.7},
+             }) {
+          SCOPED_TRACE(testing::PrintToString(angles));
+          OwningOpRef<ModuleOp> before = original->clone();
+          OwningOpRef<ModuleOp> after = module->clone();
+          auto values = ArrayRef(angles).take_front(funcOp.getNumArguments());
+          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), values);
+          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), values);
+          PassManager canonicalizer(&context);
+          canonicalizer.addPass(createCanonicalizerPass());
+          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
+          ASSERT_TRUE(succeeded(verify(*after)));
+          ASSERT_TRUE(succeeded(verifyLinearity(*after)));
+          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest, composesHadamardZChainsDirectly) {
+  for (const auto* basisName : {"u", "zyz", "zxz", "zsxx", "xzx", "xyx", "r"}) {
+    SCOPED_TRACE(basisName);
+    for (const bool phaseGate : {false, true}) {
+      SCOPED_TRACE(phaseGate);
+      for (const unsigned hadamards : {1U, 2U, 3U}) {
+        SCOPED_TRACE(hadamards);
+        module = QCOProgramBuilder::build(&context, [&](auto& b) {
+          auto [control, target] =
+              b.ctrl(b.staticQubit(0), b.staticQubit(1), [&](Value qubit) {
+                if ((hadamards & 1U) != 0) {
+                  qubit = b.h(qubit);
+                }
+                qubit = phaseGate ? b.p(0.2, qubit) : b.rz(0.2, qubit);
+                return (hadamards & 2U) != 0 ? b.h(qubit) : qubit;
+              });
+          b.sink(control);
+          b.sink(target);
+          return SmallVector<Value>{};
+        });
+        auto funcOp = module->lookupSymbol<func::FuncOp>("main");
+        const auto index = funcOp.getNumArguments();
+        ASSERT_TRUE(succeeded(funcOp.insertArgument(
+            index, Float64Type::get(&context), {}, funcOp.getLoc())));
+        module->walk([&](UnitaryOpInterface op) {
+          if (isa<POp, RZOp>(op.getOperation())) {
+            op.getParameter(0).replaceAllUsesWith(funcOp.getArgument(index));
+          }
+        });
+        OwningOpRef<ModuleOp> original = module->clone();
+        FuseSingleQubitUnitaryRunsOptions options;
+        options.basis = basisName;
+        PassManager pm(&context);
+        pm.addPass(createFuseSingleQubitUnitaryRuns(options));
+        ASSERT_TRUE(succeeded(pm.run(*module)));
+        ASSERT_TRUE(succeeded(verify(*module)));
+        ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+        // Direct identities avoid the classical cost of quaternion extraction.
+        EXPECT_EQ(countOps<math::Atan2Op>(), 0);
+        EXPECT_EQ(countOps<math::SinOp>(), 0);
+        EXPECT_EQ(countOps<math::CosOp>(), 0);
+        for (const double angle : {0., 0.37, PI, -2 * PI, 37 * PI, 1.e5}) {
+          SCOPED_TRACE(angle);
+          OwningOpRef<ModuleOp> before = original->clone();
+          OwningOpRef<ModuleOp> after = module->clone();
+          bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), {angle});
+          bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), {angle});
+          PassManager canonicalizer(&context);
+          canonicalizer.addPass(createCanonicalizerPass());
+          ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
+          ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
+       normalizesSharedGateExpressionsIndependently) {
+  for (const auto* basisName : {"u", "zyz", "zsxx"}) {
+    SCOPED_TRACE(basisName);
+    module = parseSourceString<ModuleOp>(R"mlir(
+      module {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
+          %two = arith.constant 2.0 : f64
+          %half = arith.divf %theta, %two : f64
+          %middle = arith.constant 0.37 : f64
+          %q = qco.static 0 : !qco.qubit
+          %q1 = qco.rz(%half) %q : !qco.qubit
+          %q2 = qco.rx(%middle) %q1 : !qco.qubit
+          %q3 = qco.rz(%theta) %q2 : !qco.qubit
+          qco.sink %q3 : !qco.qubit
+          return
+        }
+      })mlir",
+                                         &context);
+    ASSERT_TRUE(module);
+    OwningOpRef<ModuleOp> original = module->clone();
+    FuseSingleQubitUnitaryRunsOptions options;
+    options.basis = basisName;
+    PassManager fusion(&context);
+    fusion.addPass(createFuseSingleQubitUnitaryRuns(options));
+    ASSERT_TRUE(succeeded(fusion.run(*module)));
+    for (const double angle : {2 * PI, -2 * PI, 17 * PI, 1.0e5}) {
+      SCOPED_TRACE(angle);
+      OwningOpRef<ModuleOp> before = original->clone();
+      OwningOpRef<ModuleOp> after = module->clone();
+      bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), {angle});
+      bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), {angle});
+      PassManager canonicalizer(&context);
+      canonicalizer.addPass(createCanonicalizerPass());
+      ASSERT_TRUE(succeeded(canonicalizer.run(*after)));
+      ASSERT_TRUE(succeeded(verify(*after)));
+      ASSERT_TRUE(succeeded(verifyLinearity(*after)));
+      after->walk([&](UnitaryOpInterface op) {
+        for (Value parameter : op.getParameters()) {
+          const auto value = mlir::mqt::valueToConstantDouble(parameter);
+          ASSERT_TRUE(value);
+          EXPECT_LE(std::abs(*value), 4 * PI);
+        }
+      });
+      ::mqt::test::expectFullUnitaryEqual(*before, *after, 1);
+    }
+  }
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
        mergeDynamicAngleRotationsUsesSsaPath) {
-  // Pure-Z chain with unfoldable angle SSA forces Val<Value> merge (not the
-  // host Val<double> path exercised by constant-angle tests above).
+  // Pure-Z chain with runtime angles uses scalar SSA composition.
   // RZ(a);RZ(b) → U(0, wrap(a+b), 0) with SSA phi tied to the angle args.
   constexpr double angleA = 0.3;
   constexpr double angleB = 0.4;
@@ -980,8 +966,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 
   auto funcOp = cast<func::FuncOp>(module->getBody()->front());
   const auto f64 = Float64Type::get(&context);
-  funcOp.insertArgument(0, f64, {}, funcOp.getLoc());
-  funcOp.insertArgument(1, f64, {}, funcOp.getLoc());
+  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
+  ASSERT_TRUE(succeeded(funcOp.insertArgument(1, f64, {}, funcOp.getLoc())));
 
   SmallVector<RZOp> rzs;
   module->walk([&](RZOp op) { rzs.push_back(op); });
@@ -1057,7 +1043,7 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 
   auto funcOp = cast<func::FuncOp>(module->getBody()->front());
   const auto f64 = Float64Type::get(&context);
-  funcOp.insertArgument(0, f64, {}, funcOp.getLoc());
+  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
 
   RZOp rzOp = nullptr;
   module->walk([&](RZOp op) { rzOp = op; });
@@ -1068,6 +1054,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   EXPECT_EQ(countOps<HOp>(), 0);
   EXPECT_EQ(countOps<RZOp>(), 0);
   EXPECT_EQ(countOps<UOp>(), 1);
+  EXPECT_EQ(countOps<math::SqrtOp>(), 0);
+  EXPECT_EQ(countOps<math::Atan2Op>(), 0);
 
   UOp uOp = nullptr;
   module->walk([&](UOp op) { uOp = op; });
@@ -1104,12 +1092,10 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   EXPECT_TRUE(actual.isApprox(expected, 1e-8));
 }
 
-/**
- * @brief Two phase-bearing dynamic gates exercise SSA phase accumulation.
- *
- * `mergeDynamicChain` sums each gate's global-phase contribution. P(a);P(b)
- * accumulates both unfoldable angles into the emitted `gphase` SSA.
- */
+// Two phase-bearing dynamic gates exercise SSA phase accumulation.
+//
+// `mergeDynamicChain` sums each gate's global-phase contribution. P(a);P(b)
+// accumulates both unfoldable angles into the emitted `gphase` SSA.
 TEST_F(MergeSingleQubitRotationGatesTest,
        mergeDynamicPhaseGatesAccumulatesGlobalPhase) {
   constexpr double angleA = 0.3;
@@ -1121,8 +1107,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 
   auto funcOp = cast<func::FuncOp>(module->getBody()->front());
   const auto f64 = Float64Type::get(&context);
-  funcOp.insertArgument(0, f64, {}, funcOp.getLoc());
-  funcOp.insertArgument(1, f64, {}, funcOp.getLoc());
+  ASSERT_TRUE(succeeded(funcOp.insertArgument(0, f64, {}, funcOp.getLoc())));
+  ASSERT_TRUE(succeeded(funcOp.insertArgument(1, f64, {}, funcOp.getLoc())));
 
   SmallVector<POp> ps;
   module->walk([&](POp op) { ps.push_back(op); });

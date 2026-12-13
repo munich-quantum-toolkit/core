@@ -10,6 +10,7 @@ file(GLOB_RECURSE PASSES_SOURCES *.cpp)
 
 add_mlir_library(
   MLIRQCOTransforms
+  EXCLUDE_FROM_LIBMLIR
   ${PASSES_SOURCES}
   LINK_LIBS
   PUBLIC
@@ -19,35 +20,31 @@ add_mlir_library(
   MLIRQCOUtils
   MLIRQTensorUtils
   MLIRArithDialect
+  MLIRAsmParser
+  MLIRBufferizationDialect
+  MLIRCallInterfaces
+  MLIRCBitDialect
   MLIRMathDialect
+  MLIRMemRefDialect
   MLIRMQTDialect
   MLIRMQTTransforms
   MLIRMQTUtils
+  MLIRSCFDialect
+  MLIRSCFTransforms
   MLIRSCFUtils
+  MLIRTransforms
   MLIRTransformUtils
   DEPENDS
   MLIRQCOTransformsIncGen)
 
 mqt_mlir_target_use_project_options(MLIRQCOTransforms)
 
-# collect header files
 file(GLOB_RECURSE PASSES_HEADERS_SOURCE
-     ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mlir/Dialect/QCO/Transforms/*.h)
-file(GLOB_RECURSE PASSES_HEADERS_BUILD
-     ${MQT_MLIR_BUILD_INCLUDE_DIR}/mlir/Dialect/QCO/Transforms/*.inc)
+     ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/QCO/Transforms/*.h)
 
-# add public headers using file sets
 target_sources(
   MLIRQCOTransforms
-  PUBLIC FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-         FILES
-         ${PASSES_HEADERS_SOURCE}
-         FILE_SET
-         HEADERS
-         BASE_DIRS
-         ${MQT_MLIR_BUILD_INCLUDE_DIR}
-         FILES
-         ${PASSES_HEADERS_BUILD})
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR} ${MQT_MLIR_BUILD_INCLUDE_DIR}
+    FILES ${PASSES_HEADERS_SOURCE})

@@ -9,12 +9,15 @@
  */
 
 #include "mqt_sc_qdmi/device.h"
-#include "qdmi/TestUtils.hpp"
 
-#include <gmock/gmock-matchers.h>
-#include <gtest/gtest.h>
-#include <nlohmann/json.hpp> // NOLINT(misc-include-cleaner)
-#include <nlohmann/json_fwd.hpp>
+#include "support/TestSupport.hpp"
+
+#include "gmock/gmock-matchers.h"
+#include "gtest/gtest.h"
+
+#include "llvm/Support/Error.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
 
 #include <array>
 #include <cstddef>
@@ -25,6 +28,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+using mqt::test::TemporaryDirectory;
 
 namespace {
 
@@ -237,7 +242,7 @@ TEST(ScRuntimeConfiguration, ValidatesRawParameterStringsAndRetry) {
       testing::AllOf(testing::HasSubstr("[mqt-core] [error]"),
                      testing::HasSubstr("Invalid SC device configuration from "
                                         "inline session configuration"),
-                     testing::HasSubstr("invalid JSON")));
+                     testing::HasSubstr("Expected object key")));
   ASSERT_EQ(MQT_SC_QDMI_device_session_set_parameter(
                 session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1,
                 std::strlen(CUSTOM_SC) + 1, CUSTOM_SC),
@@ -250,11 +255,15 @@ TEST(ScRuntimeConfiguration, ValidatesRawParameterStringsAndRetry) {
 }
 
 TEST(ScRuntimeConfiguration, RejectsOperationOutsideCouplingMap) {
-  auto configuration = nlohmann::json::parse(CUSTOM_SC);
-  configuration["couplings"] = {{0, 1}};
-  configuration["operations"][0]["sites"] = {{1, 0}};
-  configuration["operations"][0]["siteOverrides"] = nlohmann::json::array();
-  const auto serialized = configuration.dump();
+  auto configuration = llvm::cantFail(llvm::json::parse(CUSTOM_SC));
+  (*configuration.getAsObject())["couplings"] =
+      llvm::json::Array{llvm::json::Value(llvm::json::Array{0, 1})};
+  (*(*configuration.getAsObject()->getArray("operations"))[0]
+        .getAsObject())["sites"] =
+      llvm::json::Array{llvm::json::Value(llvm::json::Array{1, 0})};
+  (*(*configuration.getAsObject()->getArray("operations"))[0]
+        .getAsObject())["siteOverrides"] = llvm::json::Array{};
+  const auto serialized = llvm::formatv("{0}", configuration).str();
 
   MQT_SC_QDMI_Device_Session session = nullptr;
   ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&session), QDMI_SUCCESS);
@@ -262,8 +271,63 @@ TEST(ScRuntimeConfiguration, RejectsOperationOutsideCouplingMap) {
                 session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1,
                 serialized.size() + 1, serialized.c_str()),
             QDMI_SUCCESS);
-  EXPECT_EQ(MQT_SC_QDMI_device_session_init(session),
-            QDMI_ERROR_INVALIDARGUMENT);
+  testing::internal::CaptureStderr();
+  const auto status = MQT_SC_QDMI_device_session_init(session);
+  const auto diagnostic = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(status, QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_THAT(diagnostic, testing::HasSubstr("device connectivity"));
+  MQT_SC_QDMI_device_session_free(session);
+}
+
+TEST(ScRuntimeConfiguration, PreservesUnsortedTuplesAndPartialOverrides) {
+  auto configuration = llvm::cantFail(llvm::json::parse(CUSTOM_SC));
+  (*configuration.getAsObject())["numQubits"] = 3;
+  (*configuration.getAsObject())["couplings"] = llvm::json::Array{
+      llvm::json::Array{1, 2},
+      llvm::json::Array{0, 1},
+      llvm::json::Array{2, 0},
+  };
+  (*(*configuration.getAsObject()->getArray("operations"))[0]
+        .getAsObject())["siteOverrides"] = llvm::json::Array{
+      llvm::json::Object{{"sites", llvm::json::Array{2, 0}}, {"fidelity", 0.8}},
+      llvm::json::Object{{"sites", llvm::json::Array{0, 1}}, {"duration", 10}},
+  };
+  auto* session = initializedSession(llvm::formatv("{0}", configuration).str());
+  const auto sites = querySites(session);
+  auto* const operation = queryOperations(session).front();
+  const std::array expected{
+      sites[1], sites[2], sites[0], sites[1], sites[2], sites[0],
+  };
+  std::array<MQT_SC_QDMI_Site, 6> flattened{};
+  EXPECT_EQ(MQT_SC_QDMI_device_session_query_operation_property(
+                session, operation, 0, nullptr, 0, nullptr,
+                QDMI_OPERATION_PROPERTY_SITES, sizeof(flattened),
+                static_cast<void*>(flattened.data()), nullptr),
+            QDMI_SUCCESS);
+  EXPECT_EQ(flattened, expected);
+  const std::array<uint64_t, 3> durations{20, 10, 20};
+  const std::array fidelities{0.9, 0.9, 0.8};
+  for (size_t i = 0; i < durations.size(); ++i) {
+    uint64_t duration = 0;
+    double fidelity = 0;
+    EXPECT_EQ(MQT_SC_QDMI_device_session_query_operation_property(
+                  session, operation, 2, &expected[2 * i], 0, nullptr,
+                  QDMI_OPERATION_PROPERTY_DURATION, sizeof(duration), &duration,
+                  nullptr),
+              QDMI_SUCCESS);
+    EXPECT_EQ(duration, durations[i]);
+    EXPECT_EQ(MQT_SC_QDMI_device_session_query_operation_property(
+                  session, operation, 2, &expected[2 * i], 0, nullptr,
+                  QDMI_OPERATION_PROPERTY_FIDELITY, sizeof(fidelity), &fidelity,
+                  nullptr),
+              QDMI_SUCCESS);
+    EXPECT_DOUBLE_EQ(fidelity, fidelities[i]);
+  }
+  const std::array unsupported{sites[0], sites[2]};
+  EXPECT_EQ(MQT_SC_QDMI_device_session_query_operation_property(
+                session, operation, unsupported.size(), unsupported.data(), 0,
+                nullptr, QDMI_OPERATION_PROPERTY_DURATION, 0, nullptr, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
   MQT_SC_QDMI_device_session_free(session);
 }
 
@@ -392,36 +456,46 @@ TEST(ScRuntimeConfiguration, SelectsEnvironmentAndExplicitFileSources) {
 }
 
 TEST(ScRuntimeConfiguration, MapsMissingExplicitFileToNotFound) {
-  MQT_SC_QDMI_Device_Session session = nullptr;
-  ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&session), QDMI_SUCCESS);
-  constexpr auto missing =
-      std::to_array("missing-sc-device-configuration.json");
-  ASSERT_EQ(MQT_SC_QDMI_device_session_set_parameter(
-                session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2, missing.size(),
-                missing.data()),
-            QDMI_SUCCESS);
-  testing::internal::CaptureStderr();
-  const auto status = MQT_SC_QDMI_device_session_init(session);
-  const auto diagnostic = testing::internal::GetCapturedStderr();
-  EXPECT_EQ(status, QDMI_ERROR_NOTFOUND);
-  EXPECT_THAT(
-      diagnostic,
-      testing::AllOf(
-          testing::HasSubstr("[mqt-core] [error]"),
-          testing::HasSubstr("QDMI device configuration "
-                             "'missing-sc-device-configuration.json' does not "
-                             "exist")));
-  MQT_SC_QDMI_device_session_free(session);
+  const TemporaryDirectory directory;
+  const auto regularFile = directory.write("regular-file", "");
+  for (const auto& path : {
+           directory.path() / "missing.json",
+           regularFile / "configuration.json",
+       }) {
+    const auto missing = path.string();
+    SCOPED_TRACE(missing);
+    MQT_SC_QDMI_Device_Session session = nullptr;
+    ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&session), QDMI_SUCCESS);
+    ASSERT_EQ(MQT_SC_QDMI_device_session_set_parameter(
+                  session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2,
+                  missing.size() + 1, missing.c_str()),
+              QDMI_SUCCESS);
+    testing::internal::CaptureStderr();
+    const auto status = MQT_SC_QDMI_device_session_init(session);
+    const auto diagnostic = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(status, QDMI_ERROR_NOTFOUND);
+    EXPECT_THAT(diagnostic,
+                testing::AllOf(testing::HasSubstr("[mqt-core] [error]"),
+                               testing::HasSubstr(missing)));
+    MQT_SC_QDMI_device_session_free(session);
+  }
 }
 
 TEST(ScRuntimeConfiguration, MissingCalibrationReturnsNotSupported) {
-  auto configuration = nlohmann::json::parse(CUSTOM_SC);
-  configuration["qubitProperties"]["defaults"] = nlohmann::json::object();
-  configuration["qubitProperties"]["overrides"] = nlohmann::json::array();
-  configuration["operations"][0].erase("duration");
-  configuration["operations"][0].erase("fidelity");
-  configuration["operations"][0]["siteOverrides"] = nlohmann::json::array();
-  const auto serialized = configuration.dump();
+  auto configuration = llvm::cantFail(llvm::json::parse(CUSTOM_SC));
+  (*configuration.getAsObject()->getObject("qubitProperties"))["defaults"] =
+      llvm::json::Object{};
+  (*configuration.getAsObject()->getObject("qubitProperties"))["overrides"] =
+      llvm::json::Array{};
+  (*configuration.getAsObject()->getArray("operations"))[0]
+      .getAsObject()
+      ->erase("duration");
+  (*configuration.getAsObject()->getArray("operations"))[0]
+      .getAsObject()
+      ->erase("fidelity");
+  (*(*configuration.getAsObject()->getArray("operations"))[0]
+        .getAsObject())["siteOverrides"] = llvm::json::Array{};
+  const auto serialized = llvm::formatv("{0}", configuration).str();
   auto* session = initializedSession(serialized);
   const auto sites = querySites(session);
   auto* const operation = queryOperations(session).front();
@@ -496,6 +570,25 @@ TEST_F(ScQDMISpecificationTest, JobCreate) {
   MQT_SC_QDMI_device_session_free(uninitializedSession);
 }
 
+TEST_F(ScQDMISpecificationTest, CreatesAndFreesJobsConcurrently) {
+  std::array<std::future<void>, 4> workers;
+  for (auto& worker : workers) {
+    worker = std::async(std::launch::async, [this] {
+      for (size_t iteration = 0; iteration < 1000; ++iteration) {
+        MQT_SC_QDMI_Device_Job concurrentJob = nullptr;
+        ASSERT_EQ(MQT_SC_QDMI_device_session_create_device_job(session,
+                                                               &concurrentJob),
+                  QDMI_SUCCESS);
+        ASSERT_NE(concurrentJob, nullptr);
+        MQT_SC_QDMI_device_job_free(concurrentJob);
+      }
+    });
+  }
+  for (auto& worker : workers) {
+    worker.get();
+  }
+}
+
 TEST_F(ScQDMISpecificationTest, JobSetParameter) {
   EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
                 nullptr, QDMI_DEVICE_JOB_PARAMETER_MAX, 0, nullptr),
@@ -503,19 +596,40 @@ TEST_F(ScQDMISpecificationTest, JobSetParameter) {
 }
 
 TEST_F(ScQDMIJobSpecificationTest, JobSetParameter) {
-  QDMI_Program_Format value{
-      .version = QDMI_MAKE_VERSION(2, 0, 0),
-      .encoding = QDMI_PROGRAM_ENCODING_TEXT,
-      .id = "openqasm",
-      .profile = "",
-  };
-  EXPECT_THAT(MQT_SC_QDMI_device_job_set_parameter(
-                  job, QDMI_DEVICE_JOB_PARAMETER_PROGRAMFORMAT,
-                  sizeof(QDMI_Program_Format), &value),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
+                job, static_cast<QDMI_Device_Job_Parameter>(0), 0, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_set_parameter(
                 job, QDMI_DEVICE_JOB_PARAMETER_MAX, 0, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST_F(ScQDMISpecificationTest, JobSetPrograms) {
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(
+                nullptr, QDMI_PROGRAM_FORMAT_MAX, 0U, nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST_F(ScQDMIJobSpecificationTest, JobSetPrograms) {
+  constexpr QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_QASM2;
+  constexpr char program = '\0';
+  constexpr std::array<size_t, 1> sizes{1U};
+  const std::array<const void*, 1> programs{&program};
+
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, QDMI_PROGRAM_FORMAT_MAX,
+                                                1U, sizes.data(),
+                                                programs.data()),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 0U, sizes.data(),
+                                                programs.data()),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 1U, sizes.data(),
+                                                nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_set_programs(job, format, 1U, nullptr,
+                                                programs.data()),
+            QDMI_ERROR_NOTSUPPORTED);
 }
 
 TEST_F(ScQDMISpecificationTest, JobQueryProperty) {
@@ -525,83 +639,38 @@ TEST_F(ScQDMISpecificationTest, JobQueryProperty) {
 }
 
 TEST_F(ScQDMIJobSpecificationTest, JobQueryProperty) {
-  EXPECT_THAT(MQT_SC_QDMI_device_job_query_property(
-                  job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, nullptr),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
+  EXPECT_EQ(MQT_SC_QDMI_device_job_query_property(
+                job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_query_property(
                 job, QDMI_DEVICE_JOB_PROPERTY_MAX, 0, nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
-TEST_F(ScQDMIJobSpecificationTest, QueryJobId) {
-  size_t size = 0;
-  const auto status = MQT_SC_QDMI_device_job_query_property(
-      job, QDMI_DEVICE_JOB_PROPERTY_ID, 0, nullptr, &size);
-  ASSERT_THAT(status, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  if (status == QDMI_ERROR_NOTSUPPORTED) {
-    GTEST_SKIP() << "Job ID property is not supported by the device";
-  }
-  ASSERT_GT(size, 0);
-  std::string id(size - 1, '\0');
-  EXPECT_THAT(MQT_SC_QDMI_device_job_query_property(
-                  job, QDMI_DEVICE_JOB_PROPERTY_ID, size, id.data(), nullptr),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_F(ScQDMISpecificationTest, JobSubmit) {
+TEST_F(ScQDMIJobSpecificationTest, CannotExecuteJobs) {
   EXPECT_EQ(MQT_SC_QDMI_device_job_submit(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobSubmit) {
-  const auto status = MQT_SC_QDMI_device_job_submit(job);
-  ASSERT_THAT(status, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_F(ScQDMISpecificationTest, JobCancel) {
+  EXPECT_EQ(MQT_SC_QDMI_device_job_submit(job), QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_cancel(nullptr), QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobCancel) {
-  const auto status = MQT_SC_QDMI_device_job_cancel(job);
-  ASSERT_THAT(status, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_INVALIDARGUMENT,
-                                     QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_F(ScQDMISpecificationTest, JobCheck) {
-  EXPECT_EQ(MQT_SC_QDMI_device_job_check(nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobCheck) {
+  EXPECT_EQ(MQT_SC_QDMI_device_job_cancel(job), QDMI_ERROR_NOTSUPPORTED);
   QDMI_Job_Status jobStatus = QDMI_JOB_STATUS_RUNNING;
-  const auto status = MQT_SC_QDMI_device_job_check(job, &jobStatus);
-  ASSERT_THAT(status, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-}
-
-TEST_F(ScQDMISpecificationTest, JobWait) {
+  EXPECT_EQ(MQT_SC_QDMI_device_job_check(nullptr, &jobStatus),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_check(job, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_check(job, &jobStatus),
+            QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(MQT_SC_QDMI_device_job_wait(nullptr, 0),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobWait) {
-  const auto status = MQT_SC_QDMI_device_job_wait(job, 1);
-  ASSERT_THAT(status, testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED,
-                                     QDMI_ERROR_TIMEOUT));
-}
-
-TEST_F(ScQDMISpecificationTest, JobGetResults) {
-  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(nullptr, QDMI_JOB_RESULT_MAX, 0,
+  EXPECT_EQ(MQT_SC_QDMI_device_job_wait(job, 1), QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(
+                nullptr, 0U, QDMI_JOB_RESULT_SHOTS, 0, nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(job, 0U, QDMI_JOB_RESULT_MAX, 0,
                                                nullptr, nullptr),
             QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST_F(ScQDMIJobSpecificationTest, JobGetResults) {
-  EXPECT_THAT(MQT_SC_QDMI_device_job_get_results(job, QDMI_JOB_RESULT_SHOTS, 0,
-                                                 nullptr, nullptr),
-              testing::AnyOf(QDMI_SUCCESS, QDMI_ERROR_NOTSUPPORTED));
-  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(job, QDMI_JOB_RESULT_MAX, 0,
-                                               nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(MQT_SC_QDMI_device_job_get_results(job, 0U, QDMI_JOB_RESULT_SHOTS,
+                                               0, nullptr, nullptr),
+            QDMI_ERROR_NOTSUPPORTED);
 }
 
 TEST_F(ScQDMISpecificationTest, QueryDeviceProperty) {
@@ -621,41 +690,6 @@ TEST_F(ScQDMISpecificationTest, QueryDeviceProperty) {
   EXPECT_EQ(MQT_SC_QDMI_device_session_query_device_property(
                 session, QDMI_DEVICE_PROPERTY_COUPLINGMAP, 0, nullptr, nullptr),
             QDMI_SUCCESS);
-  MQT_SC_QDMI_device_session_free(uninitializedSession);
-}
-
-TEST_F(ScQDMISpecificationTest, QueryProgramFeatures) {
-  constexpr QDMI_Program_Format format{
-      .version = QDMI_MAKE_VERSION(2, 0, 0),
-      .encoding = QDMI_PROGRAM_ENCODING_TEXT,
-      .id = "openqasm",
-      .profile = "",
-  };
-  MQT_SC_QDMI_Device_Session uninitializedSession = nullptr;
-  ASSERT_EQ(MQT_SC_QDMI_device_session_alloc(&uninitializedSession),
-            QDMI_SUCCESS);
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                nullptr, &format, 0U, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                session, nullptr, 0U, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                session, &format, 0U, nullptr, nullptr),
-            QDMI_ERROR_NOTSUPPORTED);
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                uninitializedSession, &format, 0U, nullptr, nullptr),
-            QDMI_ERROR_BADSTATE);
-
-  constexpr QDMI_Program_Format malformed{};
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                session, &malformed, 0U, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
-  auto noncanonical = format;
-  noncanonical.id[sizeof("openqasm")] = 'x';
-  EXPECT_EQ(MQT_SC_QDMI_device_session_query_program_features(
-                session, &noncanonical, 0U, nullptr, nullptr),
-            QDMI_ERROR_INVALIDARGUMENT);
   MQT_SC_QDMI_device_session_free(uninitializedSession);
 }
 

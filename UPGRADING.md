@@ -4,56 +4,646 @@ This document describes breaking changes and how to upgrade. For a complete list
 of changes including minor and patch releases, please refer to the
 [changelog](CHANGELOG.md).
 
-## [Unreleased]
+## [4.2.1]
 
-### QDMI program capabilities
+Python 3.11 users must upgrade to **3.11.5 or newer**. No migration is required
+for public APIs from 4.2.0.
 
-Program formats are exact descriptors rather than enum members. Use
-`ProgramFormat.OPENQASM3`, for example, or construct a vendor-namespaced
-descriptor with its version, profile and text/binary encoding. A format's
-optional execution features are queried separately. Unknown metadata is distinct
-from a successful empty feature list.
+PennyLane integrations that overrode the private `QDMIDevice._prepare` method
+should override `prepare_program(tape)` instead. Call
+`super().prepare_program(tape)` to obtain the `CompiledProgram`, or `None` when
+no device job is needed. This hook runs once per preprocessed tape for ordinary
+QNodes; Catalyst-compiled QNodes compile in native code and do not call it. Use
+the public `compile_options` constructor argument to configure compilation for
+both paths.
 
-Single-program submission still accepts `str` or exact `bytes`, and omitting the
-shot count still leaves it to the device. Native multi-program submission is a
-separate API workstream and is not introduced by this capability change. The
-calibration and batch pseudo-formats are no longer payload descriptors;
-`submit_calibration_job` is removed, while calibration status remains available.
+## [4.2.0]
 
-### Removal of the classic circuit representation
+### Compilation and program ownership
 
-MQT Core 4 removes the complete classic circuit surface. This includes the C++
-`qc::QuantumComputation` hierarchy, the `MQT::CoreIR` and `MQT::CoreQASM` CMake
-targets, and the installed `ir/` and `qasm3/` headers. Python no longer provides
-`mqt.core.ir`, the top-level `mqt.core.load` helper, or the classic
-`mqt.core.plugins.qiskit.mqt_to_qiskit` and `qiskit_to_mqt` converters. MQT Core
-4 deliberately provides no compatibility alias or adapter for these APIs.
+Replace `compile_program(..., inplace=False)` with `copy=True`. Compilation now
+consumes typed MLIR inputs by default, including when compilation fails. Source
+text, paths, Qiskit circuits, and `OpenQASMProgram` objects remain reusable.
+`QCProgram.to_openqasm3()` also consumes its source; pass `copy=True` to retain
+it.
 
-Use the compiler-backed Python interface in new code:
+Replace `qir.llvm_ir` with `qir.to_llvm_ir(copy=True)` to retain its previous
+non-consuming behavior. `QIRProgram.to_bitcode()` and `write_bitcode()` now also
+consume their source, including on failure; pass `copy=True` to preserve it.
+
+Use `output` to select the returned representation. Without it, compilation
+preserves the input format family, returns a Qiskit circuit for a Qiskit target,
+and returns a `CompiledProgram` for a QDMI device or backend. Request
+`output=OutputFormat.QC` explicitly where code relied on the old untargeted
+default. Replace `compile_program(..., program_format=...)` with a
+`TargetEnvironment.from_device(device, program_format=...)` target. Direct
+`submit_program` calls still accept `program_format`.
+
+Custom OpenQASM payload specifications now reject `MULTIWAY_BRANCHING` when
+their version constraint only accepts OpenQASM 3.0. Use
+`PayloadSpecification.from_program_format(ProgramFormat.QASM3)` for the standard
+OpenQASM 3 receiver range, which permits 3.1. If the receiver supports only 3.0,
+keep that version constraint and omit `MULTIWAY_BRANCHING`.
+
+`cleanup()` and direct serialization no longer perform quantum optimization. Use
+`compile_program` for the default optimization and export preparation, or
+request explicit quantum passes in a custom pipeline. For example, compile to
+Base QIR while preserving the source program:
 
 ```python
 from mqt.core.mlir import OutputFormat, QCProgram, compile_program
 
-qc_program = QCProgram.from_qasm_file("circuit.qasm")
-qco_program = compile_program(qc_program, output=OutputFormat.QCO_OPTIMIZED)
+program = QCProgram.from_openqasm_str("OPENQASM 3.0; qubit q; h q;")
+qir = compile_program(program, output=OutputFormat.QIR_BASE, copy=True)
+assert program.is_valid
 ```
 
-Use `QCProgram.from_qasm_str` for source text, `QCProgram.from_qiskit` for a
-Qiskit `QuantumCircuit`, and `QCProgram.to_qiskit` for conversion back to
-Qiskit. For decision-diagram simulation, pass any compiler input to the
-`sample`, `simulate`, or `build_functionality` function in `mqt.core.mlir`. The
-top-level `simulate` function runs a closed program from the all-zero state.
-Lower to a `QCOProgram` and call the corresponding method when the compiled
-program is reused, a custom initial state is required, or the result should
-remain a DD. The circuit-taking functions in `mqt.core.dd` and the
-operation-taking `DDPackage` methods have been removed; the raw vector and
-matrix DD constructors remain available.
+Mapping now defaults to at least eight layout trials and two refinement rounds.
+Set `options.mapping` explicitly when a fixed search budget matters. Native
+synthesis can omit very small runtime entanglers within a per-decomposition
+average gate fidelity floor of `1 - 1e-12`. Repeated approximations can
+accumulate; this is not a whole-program error budget. The
+[target compilation guide](https://mqt.readthedocs.io/projects/core/latest/mlir/target_compilation.html)
+covers output selection, ownership, and custom pipelines.
 
-The MQT Core v3 release series continues to provide the classic circuit
-interfaces for repositories that have not migrated. Pin `mqt-core>=3,<4` and
-stay on that release series. C++ consumers should likewise use a v3 release
-branch or a matching v3 version constraint. MQT Core v3 and v4 cannot provide
-their Python or CMake packages in the same environment.
+### Qiskit and QDMI execution
+
+Upgrade Qiskit to **2.5 or later**. Bundled adapters cover Qiskit 2.5 and 2.6;
+later minor versions use the newest compatible adapter optimistically. Qiskit's
+experimental native ABI can change between minors, so pin a tested minor for a
+fixed compatibility baseline. See the
+[Qiskit guide](https://mqt.readthedocs.io/projects/core/latest/mlir/qiskit.html#version-compatibility).
+
+Remove calls to `register_program_serializer`, `unregister_program_serializer`,
+and `program_serializer`, imports of `ProgramSerializer`, and provider
+`mqt.core.qiskit.program_serializers` entry points. MQT Core now selects and
+serializes supported formats itself. Use `backend.compile(circuit)` followed by
+`backend.run(compiled)` for compilation, or pass an already native circuit to
+`backend.run`. Native serialization follows the compiler's Qiskit import limits;
+lower annotated operations, matrix unitaries, and permutations first. Replace
+catches of `UnsupportedFormatError` with `TranslationError`.
+
+For direct QDMI submission, retain the `CompiledProgram` when compilation
+changes measurement order. Decode raw job results with `decode_counts` or
+`decode_shots` and its `result_layout`; Qiskit and PennyLane apply this mapping
+automatically. Source submission that needs a nonidentity result layout now
+requires explicit compilation. The
+[QDMI backend guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/qdmi_backend.html)
+and
+[direct submission example](https://mqt.readthedocs.io/projects/core/latest/mlir/target_compilation.html#terminal-readout-and-results)
+cover these workflows.
+
+### PennyLane devices
+
+PennyLane tapes now use the native compiler and QDMI execution path shared with
+Catalyst. Ordinary QNodes still need only `mqt-core[pennylane]`; install
+`mqt-core[pennylane,catalyst]` to use `qjit`. Keep the device alive while using
+compiled functions. Replace catches of `PennyLaneUnsupportedFormatError` and
+`PennyLaneUnsupportedOperationError` with `PennyLaneTranslationError`. The
+[PennyLane guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/pennylane_device.html)
+covers supported gates, measurements, and device lifetimes.
+
+### QDMI results and DDSIM sampling
+
+`Job.get_dense_statevector()` and `Job.get_dense_probabilities()` now return
+writable NumPy arrays instead of lists. The arrays own their storage and remain
+valid after the job is destroyed. Use `.tolist()` when a caller needs a list.
+
+DDSIM assigns program index `i` the seed `seed + i` modulo 2⁶⁴. Reordering or
+splitting a batch changes its random streams unless the seeds are adjusted.
+Seeded adaptive sampling now depends on the requested worker setting, rather
+than the number of worker slots granted during execution. Keep that setting
+fixed to reproduce samples; use `custom3=1` for serial sampling. Sampling
+optimizations can change exact seeded outcomes from 4.1. The
+[DDSIM guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/ddsim_device.html)
+describes the session and worker controls.
+
+### Command-line tools and Slurm
+
+Replace `mqt-cc` with `mqt-core compile` and `mqt-core-bench` with
+`mqt-core bench`. Use `mqt-core simulate` for local DDSIM execution and
+`mqt-core run --qdmi-device=...` for a QDMI device. The same commands are
+available through `uvx mqt-core` and `python -m mqt.core`. See the
+[command-line guide](https://mqt.readthedocs.io/projects/core/latest/installation.html#command-line-tools).
+
+Replace `mqt-core-cli` with `mqt-core`. The directory flags now use hyphens:
+`mqt-core-cli --include_dir` becomes `mqt-core --include-dir`, and
+`mqt-core-cli --cmake_dir` becomes `mqt-core --cmake-dir`.
+
+The Slurm Playground has moved to
+[MQSC Orchestrator](https://github.com/munich-quantum-software/orchestrator).
+Use its deployment guide from a separate checkout instead of `examples/slurm` in
+MQT Core.
+
+### C++ libraries and source builds
+
+Upgrade uv to **0.13.4 or later** when working from a development checkout. This
+is a project tooling requirement, not a wheel runtime dependency.
+
+The shared-library ABI version (`SOVERSION`) changes from `4.1` to `4.2`.
+Rebuild downstream C++ libraries against MQT Core 4.2.0. Update any explicit
+library filenames or wheel repair exclusions that contain the old suffix. Wheel
+libraries use unversioned filenames.
+
+The QDMI C++ client and benchmark libraries are now static, like the DD library.
+Continue to install from source and request `COMPONENTS Development` for C++
+use. Use an LLVM/MLIR 23.1.x SDK. The wheel's `Runtime` component needs no SDK.
+
+CMake now downloads a compatible LLVM/MLIR SDK when none is available. Set
+`MQT_CORE_AUTO_INSTALL_MLIR=OFF` and supply `MLIR_DIR` for offline or cross
+builds. See the
+[installation guide](https://mqt.readthedocs.io/projects/core/latest/installation.html#setting-up-mlir)
+for supported hosts and download controls.
+
+### C++ interfaces
+
+Fallible DD, QDMI, compiler, benchmark, and QIR runtime APIs now return
+`llvm::Expected<T>` or `llvm::Error`. Replace exception handlers with checked
+results and consume or propagate every error. Use fallible factories such as
+`dd::Package::create(...)` and `qdmi::Session::create(...)` instead of direct
+construction. Operations using a caller-owned MLIR context retain
+`LogicalResult` or `FailureOr<T>`. The
+[C++ guide](https://mqt.readthedocs.io/projects/core/latest/cpp_api.html#handle-native-errors)
+provides a checked construction example.
+
+Replace `std::ostream` sinks with `llvm::raw_ostream`, and pass bytes to
+`Package::deserialize` or filenames to `Package::deserializeFile`. Replace
+`dd::export2Dot` with `dd::exportToDot`. DD packages and unique tables can only
+grow; use `Package::reset()` for a full reset, which invalidates existing DDs.
+The partial-reset helpers are removed.
+
+Use LLVM JSON values in native benchmark, statistics, and configuration APIs.
+Replace `evaluationToJSON(caseId, shots, result)` with
+`evaluateJSON(manifest, counts)`; evaluation results now contain `shots`. Rename
+`WeakMeasurementGrover` and its options, header, and JSON helpers to
+`GroverWeakMeasurement`. Python benchmark names remain unchanged.
+
+Include OpenQASM translation headers from `mqt/Target/OpenQASM/`, replacing
+`TranslateQCToOpenQASM3.h` with `TranslateQCToOpenQASM.h`. Include QCO linearity
+helpers from `mqt/Dialect/QCO/Utils/LinearityUtils.h`. Replace
+`legalize-control-flow` with `legalize-qco-control-flow` in custom QCO
+pipelines; the former now names the generic SCF legalization pass.
+
+`QCProgramBuilder` and `QCOProgramBuilder` no longer add an integer status code
+when there is no output data. Omit that status value from their builder calls
+unless it is data you want the program to return. Pass output values to
+`finalize(values)`; these builders infer their types automatically.
+`QIRProgramBuilder` keeps its integer status return by default.
+
+## [4.1.0]
+
+### Compilation options and device targets
+
+When compiling programs, move `enable_timing` and `enable_statistics` into a
+`CompilationOptions` object. Direct program compilation, pass pipelines, and
+`submit_program` when compiling source input use the same options:
+
+```python
+from mqt.core.mlir import CompilationOptions, compile_program
+
+source = "OPENQASM 3.0; qubit q;"
+compiled = compile_program(source, options=CompilationOptions(enable_timing=True))
+```
+
+Explicit native-operation targets now need a single-qubit synthesis basis
+available on every site. Two-qubit synthesis also needs a common entangler on
+the routing edges. `synthesis_basis.entangler` now holds an `Entangler` object
+or `None`. Read its `gate` field where code previously used the gate kind. To
+request a new placement for a Qiskit circuit, compile the original logical
+circuit. Target compilation rejects attached layout metadata. The
+[target compilation guide](https://mqt.readthedocs.io/projects/core/latest/mlir/target_compilation.html)
+describes these requirements and the mapping options.
+
+### Qiskit export ownership
+
+`QCProgram.to_qiskit()` and `QCOProgram.to_qiskit()` now consume their source by
+default, including when conversion or export fails. Pass `copy=True` when you
+need to reuse the program or retain it after an error:
+
+```python
+from mqt.core.mlir import QCProgram
+
+program = QCProgram.from_openqasm_str("OPENQASM 3.0; qubit q; h q;")
+circuit = program.to_qiskit(copy=True)
+assert program.is_valid
+```
+
+The
+[Qiskit guide](https://mqt.readthedocs.io/projects/core/latest/mlir/qiskit.html)
+describes the supported export subset.
+
+### Quantum program contracts
+
+OpenQASM import no longer inserts runtime assertions. Validate runtime inputs
+against the preconditions in the
+[OpenQASM guide](https://mqt.readthedocs.io/projects/core/latest/mlir/OpenQASM.html)
+before execution. Invalid values have no guaranteed result or diagnostic.
+OpenQASM and QIR export reject explicit `cf.assert` operations.
+
+Quantum helpers and structured regions must return quantum values in input
+order. Use SWAP gates to exchange states instead of permuting result handles.
+See the
+[quantum resource contract](https://mqt.readthedocs.io/projects/core/latest/mlir/index.html#quantum-resource-contract)
+when building programs.
+
+QC gate totals and single-qubit counts now include measurements and resets.
+Update checks that assumed these counts covered only unitary operations.
+Barriers remain excluded.
+
+Regenerate saved custom QCO assembly or remove its repeated result-type lists.
+For example, `qco.h %q : !qco.qubit` replaces
+`qco.h %q : !qco.qubit -> !qco.qubit`.
+
+### QDMI device access
+
+For manifest-based device access, replace imports from `mqt.core.qdmi.driver`
+with `mqt.core.qdmi.builtin_driver`. This includes `open_device` and
+`registered_device_ids`. Replace runtime `DeviceDefinition` registration with
+JSON manifests and register them with `builtin_driver.add_manifest(path)` before
+the first device lookup. Top-level `device_ids()` now queries a driver session.
+Use `builtin_driver.registered_device_ids()` for the local catalogue. The
+[configuration guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/configuration.html)
+covers manifest registration and driver selection.
+
+Unset `MQT_CORE_QDMI_CONFIG_FILE` and `MQT_CORE_QDMI_CONFIG_JSON` to use
+automatic discovery without an override. Empty strings are no longer ignored:
+they cause configuration errors.
+
+The Slurm device-opening adapters are removed. Pass the device ID to
+`builtin_driver.open_device` and request its matching license in the job script.
+The
+[Slurm guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/slurm.html)
+covers the shared playground and site setup.
+
+### QDMI jobs and DDSIM sampling
+
+Replace `Job.program` with `Job.get_program()` and `Job.program_bytes` with
+`Job.get_program(bytes)`. Result queries default to program index zero. Submit a
+program list with one format and shared parameters instead of using
+`ProgramFormat.BATCH_JOB`. Calibration APIs and `ProgramFormat.CALIBRATION` are
+removed. Use provider-specific APIs for calibration.
+
+DDSIM and direct QCO sampling run eligible programs in parallel by default. A
+fixed seed reproduces shots for the same effective worker count. For DDSIM jobs,
+use `custom3=1` for serial adaptive sampling. QIR runtime failures now fail the
+affected QDMI program rather than propagating C++ exceptions. Handle them
+through the job. The
+[DDSIM guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/ddsim_device.html)
+describes worker controls and result handling.
+
+### C++ libraries and source builds
+
+All source builds now require **LLVM/MLIR 23.1 or newer**. Remove
+`BUILD_MQT_CORE_MLIR=OFF` and use the `debug` or `release` presets instead of
+their no-MLIR variants. Set `MLIR_DIR` to the SDK's `lib/cmake/mlir` directory.
+
+Python wheels retain the QDMI C runtime and native tools, but no longer provide
+the C++ development libraries. For C++ DD, QDMI client, or benchmark use,
+install from source and request `COMPONENTS Development`. Use an LLVM SDK with
+the same major and minor version as the one used to build MQT Core. The DD
+library is now static. Rebuild native consumers and update explicit
+shared-library ABI suffixes from `4.0` to `4.1`. Wheel libraries use unversioned
+filenames.
+
+Set build policies in the consuming project. The exported policy modules and
+`MQT::ProjectOptions`/`MQT::ProjectWarnings` are removed. See the
+[installation guide](https://mqt.readthedocs.io/projects/core/latest/installation.html)
+for the runtime and development components.
+
+### C++ interfaces
+
+QDMI clients replace `qdmi/Client.hpp` with `qdmi/QDMI.hpp`. Open devices
+through `qdmi::Session` or `qdmi::builtin_driver::openDevice` instead of the
+removed sessionless raw-handle factory. External QDMI drivers and devices must
+use the QDMI 1.4 interfaces. Driver ABI major and minor versions must match MQT
+Core.
+
+Replace `qdmi::unreachable()` with `llvm_unreachable("reason")` and include
+`llvm/Support/ErrorHandling.h` directly.
+
+DD edge methods such as vector and matrix extraction move to free functions. For
+example, replace `edge.getVector()` with `dd::getVector(edge)` and
+`edge.getMatrix(n)` with `dd::getMatrix(edge, n)`. Include `dd/Edge.hpp`. Python
+DD methods keep their interfaces. Use `dd::ComplexNumbers::setTolerance` to set
+a positive normal floating-point tolerance before creating DD packages. Invalid
+values now throw `std::invalid_argument`. See the
+[DD guide](https://mqt.readthedocs.io/projects/core/latest/dd_package.html).
+
+Replace static calls to `dd::RealNumberUniqueTable::hash(value)` with
+`table.hash(value)` on the relevant table instance. Bucket indices now depend on
+that table's capacity and indexed tolerance. Table growth and tolerance changes
+invalidate bucket iterators and reorder chains returned by `getTable()`; entry
+addresses remain valid until collection or reset.
+
+Fallible compiler Program APIs and benchmark generators now return LLVM
+`LogicalResult` or `FailureOr<T>`. Replace boolean and `has_value()` checks with
+`mlir::failed` or `mlir::succeeded`, then access successful results as before.
+C++ compilation methods also take `CompilationOptions` in place of separate
+timing and statistics booleans. Direct callers of `qco::verifyLinearity` must
+link `MLIRQCOUtils`.
+
+Callbacks passed to `mlir::qco::walkProgramGraph` now accept
+`llvm::SmallVectorImpl<mlir::Operation*>&` as their second parameter. Replace
+explicit `mlir::qco::ReleasedOps&` callback parameters with this type;
+`ReleasedOps` remains available for owning storage. The
+[C++ compiler guide](https://mqt.readthedocs.io/projects/core/latest/mlir/target_compilation.html#c-source-tree-api)
+covers the source-tree interfaces.
+
+## [4.0.0]
+
+### Migrating from MQT Core 3 to 4
+
+MQT Core 4 makes the **MQT Compiler Collection**, built on **MLIR and LLVM**,
+the foundation for quantum program representation, transformation, and
+compilation. This is a major architectural and API migration from v3's classic
+circuit representation. The compiler represents quantum operations together with
+classical arithmetic, reusable functions, structured control flow, and
+measurement feedback, then lowers supported programs for exchange or execution.
+
+Python circuit users move from `mqt.core.ir` and `mqt.core.load` to
+`mqt.core.mlir`. C++ circuit users adopt the compiler's source-tree interfaces
+or stay on the v3 release series. The low-level DD and QDMI libraries remain
+available; their migration requirements depend on whether they consume classic
+circuits or operate directly on states, matrices, devices, and jobs.
+
+The [v4 release overview](CHANGELOG.md#400---2026-09-11) describes the new
+compiler capabilities. This guide explains how to adopt them in existing
+applications.
+
+This section describes changes since **v3.10.0**. When upgrading from an older
+version, also consult the intervening release sections for changes that affect
+APIs you still use. In particular, Python 3.11, Apple silicon on macOS 13.3+,
+nanobind 3 split-mode wheels, and the FoMaC, CircuitOptimizer, and neutral-atom
+removals were already part of v3.10.0; they are not new v4 migrations.
+
+If a downstream package still needs classic circuits, constrain its dependency
+to `mqt-core>=3,<4`. Use a v3 tag or version constraint for C++ consumers too.
+Use separate virtual environments or installation prefixes for the two versions.
+
+### Choose a migration path
+
+| Your current use                                                           | Start here                                                                                                                                    |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Load, construct, or convert Python circuits                                | [Python circuit loading and conversion](#python-circuit-loading-and-conversion)                                                               |
+| Pass classic circuits to DD simulation or functionality helpers            | [Decision-diagram simulation and functionality](#decision-diagram-simulation-and-functionality)                                               |
+| Link `MQT::CoreIR` or `MQT::CoreQASM`, or embed MQT Core in a native build | [C++ libraries and build requirements](#c-libraries-and-build-requirements)                                                                   |
+| Discover QDMI devices, submit OpenQASM/QIR jobs, or query results          | [QDMI submission and QIR execution](#qdmi-submission-and-qir-execution)                                                                       |
+| Use raw DD states and matrices without classic circuits                    | Keep the low-level DD API; check [native build requirements](#c-libraries-and-build-requirements) and [other API changes](#other-api-changes) |
+
+Port one representative program through import, compilation, and execution
+before migrating the rest of an application. Check its unitary, statevector, or
+sampled outputs as appropriate, then update downstream dependencies that still
+require the classic circuit types. The
+[executable compiler tutorials](https://mqt.readthedocs.io/projects/core/latest/tutorials/index.html)
+cover these workflows without requiring prior MLIR knowledge.
+
+### Understand the new compiler model
+
+In v3, circuit-facing APIs shared a `QuantumComputation` object and its mutable
+operations. In v4, typed program objects own compiler representations:
+
+- **QC** uses references to qubits and serves as the interoperability
+  representation for frontends such as OpenQASM and Qiskit.
+- **QCO** uses linear quantum values, with each value consumed exactly once. It
+  is the main representation for quantum transformations. QTensor and CBit
+  provide quantum and classical registers; MLIR supplies classical arithmetic,
+  functions, and structured control flow.
+- **Output programs** carry the requested representation: QC or QCO for further
+  compiler work, OpenQASM source, jeff for structured exchange, or QIR that can
+  be serialized as LLVM text or bitcode.
+
+Use `compile_program` to run the shared pipeline and choose where it stops with
+`OutputFormat`. Supplying a device target adds compilation for its operations,
+topology, and payload contract. Submission is a separate step, so a compiled
+payload can be reused while that contract still matches the destination. The
+[compiler guide](https://mqt.readthedocs.io/projects/core/latest/mlir/mqt_compiler_collection.html)
+also covers explicit passes and custom pipelines.
+
+Code that rewrites operation lists must be adapted to program builders or
+compiler passes that preserve the representations' type, control-flow, and
+quantum-value invariants. Representation-changing methods can consume their
+input, so ownership is also part of the migration. Each frontend, conversion,
+and execution path has a supported subset; representing a program in MLIR does
+not guarantee that every output format or device can execute it.
+
+### Python circuit loading and conversion
+
+MQT Core removes `mqt.core.ir`, `mqt.core.load`, and the classic `mqt_to_qiskit`
+and `qiskit_to_mqt` converters. There are no compatibility aliases for
+`QuantumComputation` or its operation and register types.
+
+| Previous use                         | MQT Core 4 replacement                                                                  |
+| ------------------------------------ | --------------------------------------------------------------------------------------- |
+| `mqt.core.load(path)` for OpenQASM   | `QCProgram.from_openqasm_file(path)` or `compile_program(Path(path), ...)`              |
+| Import OpenQASM source text          | `QCProgram.from_openqasm_str(source)`                                                   |
+| `qiskit_to_mqt(circuit)`             | `QCProgram.from_qiskit(circuit)` or `compile_program(circuit, ...)`                     |
+| `mqt_to_qiskit(circuit)`             | `QCProgram.to_qiskit()` or `QCOProgram.to_qiskit()` on the corresponding program        |
+| Construct or edit classic operations | QC/QCO program builders and compiler passes; there is no drop-in operation-list adapter |
+| Dump classic operations as OpenQASM  | `compile_program(program, output=OutputFormat.OPENQASM3).source`                        |
+
+Pass a `Path` for file input to `compile_program`; a plain string denotes source
+text. This example loads, compiles, and inspects a circuit without a file:
+
+```python
+from mqt.core.mlir import OutputFormat, QCProgram, compile_program
+
+source = 'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; h q[0]; cx q[0], q[1];'
+qc = QCProgram.from_openqasm_str(source)
+qco = compile_program(qc, output=OutputFormat.QCO_OPTIMIZED)
+assert qc.is_valid and qco.is_valid
+print(qco.ir)
+```
+
+Supported OpenQASM and Qiskit inputs are described in the
+[OpenQASM guide](https://mqt.readthedocs.io/projects/core/latest/mlir/OpenQASM.html)
+and
+[Qiskit guide](https://mqt.readthedocs.io/projects/core/latest/mlir/qiskit.html).
+
+`compile_program` preserves input program objects by default. Direct
+representation-changing methods such as `qc.to_qco()` consume their source; pass
+`copy=True` when retaining it. Do not use a consumed program or borrowed MLIR
+handles from it. Converting to a Qiskit circuit preserves the source.
+
+### Decision-diagram simulation and functionality
+
+The classic circuit-taking functions in `mqt.core.dd`, including `simulate`,
+`simulate_statevector`, `sample`, `build_unitary`, and `build_functionality`,
+are removed. So are `DDPackage` methods that take classic operation objects. Use
+the compiler-backed functions in `mqt.core.mlir`:
+
+| Previous `mqt.core.dd` call        | Compiler-backed replacement                            |
+| ---------------------------------- | ------------------------------------------------------ |
+| `simulate_statevector(qc)`         | `mqt.core.mlir.simulate(source)`                       |
+| `build_unitary(qc)`                | `mqt.core.mlir.build_functionality(source)`            |
+| `sample(qc, shots, seed)`          | `mqt.core.mlir.sample(source, shots=shots, seed=seed)` |
+| `simulate(qc, initial, package)`   | `qco.simulate(initial, package)` for a `QCOProgram`    |
+| `build_functionality(qc, package)` | `qco.build_functionality(package)` for a `QCOProgram`  |
+
+```python
+import numpy as np
+
+from mqt.core.mlir import build_functionality, sample, simulate
+
+source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; h q;'
+state = simulate(source)
+unitary = build_functionality(source)
+counts = sample(source, shots=128, seed=17)
+np.testing.assert_allclose(state, np.array([1, 1]) / np.sqrt(2), atol=1e-12)
+np.testing.assert_allclose(unitary, np.array([[1, 1], [1, -1]]) / np.sqrt(2), atol=1e-12)
+assert set(counts) <= {"0", "1"} and sum(counts.values()) == 128
+```
+
+The top-level `simulate` and `build_functionality` functions return dense NumPy
+arrays; they do not return DD handles. Dense statevectors and matrices require
+space exponential in the number of qubits. Statevector simulation starts a
+closed program in the all-zero state and rejects measurement-dependent
+computation and resets. Functionality construction requires a supported unitary
+program; measurements and resets are not supported.
+
+For DD results, compile to `QCOProgram` and use `build_functionality(package)`
+or `simulate(initial_state, package, seed=...)`. The latter consumes one live
+reference to the input DD, even when execution fails after input validation.
+Keep the package alive and release returned vector or matrix references with
+`dec_ref_vec` or `dec_ref_mat`. Raw vector/matrix constructors and DD operations
+remain in `mqt.core.dd`.
+
+`sample` returns declared classical outputs in count-string order: the last
+returned register first, with each register most-significant-bit first. If the
+program has no classical-bit result, it samples all final qubits. A seed of zero
+selects nondeterministic seeding for these QCO helpers; nonzero seeds make the
+same execution path reproducible. Do not expect the classic simulator's random
+sequence to remain unchanged.
+
+### C++ libraries and build requirements
+
+Remove dependencies on `MQT::CoreIR` and `MQT::CoreQASM`, all `ir/` and `qasm3/`
+public headers, and the `qc::QuantumComputation` hierarchy. The circuit-facing
+`dd/Simulation.hpp` and `dd/FunctionalityConstruction.hpp` headers are also
+removed. Use low-level matrix/vector APIs from `MQT::CoreDD` or the compiler's
+QC/QCO interfaces for circuit work.
+
+The compiler C++ interfaces are source-tree APIs. `mqt/Compiler/Programs.h` owns
+program types; `mqt/Compiler/Pipeline.h` owns compilation;
+`mqt/Compiler/QDMIAdapter.h` provides device compilation and submission. Link
+the corresponding `MQTCompilerPrograms`, `MQTCompilerPipeline`, or
+`MQTCompilerQDMIAdapter` target in an embedded source build. These are not
+installed public-header replacements for `MQT::CoreIR`. See the
+[C++ compiler example](https://mqt.readthedocs.io/projects/core/latest/mlir/target_compilation.html#c-source-tree-api).
+
+Rebuild downstream native libraries against v4. The shared-library ABI version
+changes from `3.10` to `4.0`; update any explicit library filenames or wheel
+repair exclusions that contain the old suffix.
+
+Source builds now require **CMake 3.28+** and build the compiler by default,
+which requires **LLVM/MLIR 23.1+**. The Python build backend selects CMake
+4.4.1+ itself. Wheels already contain the compiler and local simulator; wheel
+users do not need to install LLVM separately.
+
+For an LLVM-free C++ build, set `BUILD_MQT_CORE_MLIR=OFF`. This retains the DD
+and QDMI libraries and the superconducting device model, but omits the compiler,
+compiler-backed benchmark generation, `mqt-cc`, and the DDSIM device. DDSIM
+requires MLIR for OpenQASM as well as QIR execution. Do not rely on an old DDSIM
+build option to enable it without MLIR.
+
+Prebuilt LLVM/MLIR distributions are available from
+[setup-mlir](https://github.com/munich-quantum-software/setup-mlir).
+Set `MLIR_DIR` to their `lib/cmake/mlir` directory. A repository-local `.env`
+can supply `MLIR_DIR` when it is not set in CMake. The supplied macOS LLVM/MLIR
+builds require Clang rather than GCC; AppleClang 17+ is required for MQT's MLIR
+code.
+
+#### CMake presets on Windows
+
+All CMake presets now use Ninja. On Windows, remove `-windows` from preset names
+when configuring, building, and testing:
+
+| Previous preset           | Replacement       |
+| ------------------------- | ----------------- |
+| `debug-windows`           | `debug`           |
+| `release-windows`         | `release`         |
+| `debug-windows-no-mlir`   | `debug-no-mlir`   |
+| `release-windows-no-mlir` | `release-no-mlir` |
+
+Install Ninja and run CMake from a Visual Studio developer shell for the target
+architecture. Use a new build directory if an existing directory uses the Visual
+Studio generator.
+
+### QDMI submission and QIR execution
+
+Existing QDMI device discovery and job APIs remain in `mqt.core.qdmi`. DDSIM now
+imports OpenQASM through QC and executes QCO. Inputs must satisfy the compiler's
+supported OpenQASM subset. In particular, initialize classical output bits
+before reading or returning them. The Qiskit backend preserves Qiskit's
+zero-initialized classical-bit semantics during serialization.
+
+Device-directed compilation is separate from submission. Reuse a compiled
+payload while its target contract still matches the destination:
+
+```python
+from mqt.core.mlir import compile_program, submit_program
+from mqt.core.qdmi.driver import open_device
+
+device = open_device("mqt.ddsim.default")
+source = 'OPENQASM 3.0; include "stdgates.inc"; qubit q; x q; bit c = measure q;'
+compiled = compile_program(source, target=device)
+job = submit_program(compiled, target=device, num_shots=32, custom1=17)
+assert job.wait()
+assert job.get_counts() == {"1": 32}
+```
+
+The standalone QIR runner is removed. Its runtime and JIT are internal DDSIM
+implementation details. Submit QIR through QDMI instead. Use `str` with
+`QIR_BASE_STRING`/`QIR_ADAPTIVE_STRING` and `bytes` with
+`QIR_BASE_MODULE`/`QIR_ADAPTIVE_MODULE` from `ProgramFormat`.
+
+Regenerate QIR for the current QIR 2.1 runtime and QIS signatures; legacy
+allocator and output overloads are rejected. Each job now owns its runtime,
+random-number generator, and output sink. Jobs no longer write QIR records to
+process stdout. To retrieve records, submit a positive-shot QIR job with
+`custom2=True`, then call `job.get_custom_result(CustomProperty.CUSTOM1, str)`.
+Import `CustomProperty` from `mqt.core.qdmi`. Job parameter `custom1` remains
+the positive integer seed; it is separate from result `CUSTOM1`.
+
+Statevector extraction supports **both Base and Adaptive QIR**. Zero shots
+request state extraction; eligible terminal-sampling jobs also retain the
+uncollapsed state. Base extraction requires the first measurement boundary to be
+marked `irreversible` and a terminal irreversible region. Adaptive extraction
+can execute classical control flow, dynamic allocations, and direct helpers
+while deferring terminal Z measurements. It rejects measurement-dependent
+computation, resets, and subsequent operations on measured wires. Capturing
+output forces per-shot execution and does not retain an uncollapsed state;
+OpenQASM and zero-shot jobs reject capture.
+
+For the exact resource, result-use, and lifetime restrictions, see the
+[QIR execution contracts](https://mqt.readthedocs.io/projects/core/latest/qir/index.html)
+and
+[DDSIM guide](https://mqt.readthedocs.io/projects/core/latest/qdmi/ddsim_device.html).
+
+### Other API changes
+
+`dd::toDot` and `dd::export2Dot` keep their signatures, but their node IDs now
+follow traversal order. Direct users of `modernNode`, `classicNode`, and
+`memoryNode` must pass a node ID between the edge and output-stream arguments.
+Direct users of `bwEdge`, `coloredEdge`, and `memoryEdge` must replace the
+source/destination edge pair with the destination edge and explicit
+source/destination IDs. Prefer `toDot` to assign IDs for a complete graph.
+
+The new typed benchmark API is available through `MQT::CoreBench` and
+`mqt.core.bench`; generation also requires the compiler. `mqt-core-bench` is its
+command-line interface. These are not drop-in replacements for the circuit
+factories removed in v3.10.0. See the
+[benchmark guide](https://mqt.readthedocs.io/projects/core/latest/benchmarks.html)
+for family options, instance specifications, and result evaluation.
+
+## [3.10.0]
+
+### Shared-library ABI version
+
+The shared-library ABI version (`SOVERSION`) changes from `3.9` to `3.10`.
+Rebuild downstream C++ libraries against MQT Core 3.10.0. In `cibuildwheel`
+configurations that exclude bundled MQT Core libraries from wheel repair,
+replace each `libmqt-core-*.so.3.9` entry with the corresponding
+`libmqt-core-*.so.3.10` entry.
 
 ### Removal of the `spdlog` dependency
 
@@ -69,11 +659,17 @@ dependency instead.
 
 ### CircuitOptimizer removal
 
-MQT Core no longer provides `qc::CircuitOptimizer`. MQT QCEC and MQT QMAP each
-own their single-qubit gate-fusion implementation. MQT Core provides no
-replacement for `flattenOperations`, `removeFinalMeasurements`, or
-`singleQubitGateFusion` outside packages that still use the classic circuit
-representation.
+MQT Core no longer provides `qc::CircuitOptimizer`. Replace the two generic
+transformations with `QuantumComputation` member calls:
+
+- Replace `qc::CircuitOptimizer::flattenOperations(qc, customGatesOnly)` with
+  `qc.flattenOperations(customGatesOnly)`.
+- Replace `qc::CircuitOptimizer::removeFinalMeasurements(qc)` with
+  `qc.removeFinalMeasurements()`.
+
+Include `ir/QuantumComputation.hpp` and link `MQT::CoreIR`. MQT QCEC and MQT
+QMAP each own their single-qubit gate-fusion implementation. MQT Core provides
+no replacement for `singleQubitGateFusion` outside those packages.
 
 MQT QCEC now owns the equivalence-checking transformations `swapReconstruction`,
 `removeDiagonalGatesBeforeMeasure`, `eliminateResets`, `deferMeasurements`,
@@ -89,19 +685,19 @@ and `qmap::replaceMCXWithMCZ`, respectively. Include
 
 The public `constructDAG` function and the `DAG`, `DAGIterator`,
 `DAGReverseIterator`, `DAGIterators`, and `DAGReverseIterators` aliases have no
-Core replacement. Build the small traversal structure in the package that
+MQT Core replacement. Build the small traversal structure in the package that
 consumes it. MQT QMAP and MQT QuSAT demonstrate this migration.
 
 The public `removeIdentities`, `removeOperation`, `collectBlocks`, and
-`collectCliffordBlocks` functions have no replacement. Keep a package-specific
-implementation with a consumer that still needs one.
+`collectCliffordBlocks` functions have no replacement. Erase operations through
+`QuantumComputation` where needed.
 
 The `MQT::CoreCircuitOptimizer` CMake target and the
 `circuit_optimizer/CircuitOptimizer.hpp` header are removed. The
 `circuit_optimizer/mqt_core_circuit_optimizer_export.h` header is no longer
 generated or installed.
 
-### Pruned DD helpers
+### Pruned DD construction helpers
 
 MQT Core no longer provides `dd::GenerationWireStrategy`,
 `dd::generateExponentialState`, or `dd::generateRandomState`. These APIs
@@ -109,26 +705,21 @@ generated decision diagrams with selected shapes for tests and have no direct
 replacement.
 
 MQT Core also removed `dd::buildFunctionalityRecursive`. The Python
-`mqt.core.dd.sample`, `simulate_statevector`, `build_unitary`, `simulate`, and
-`build_functionality` functions were removed together with the classic circuit
-representation. Use the `mqt.core.mlir.sample`, `simulate`, or
-`build_functionality` function instead. Compile to a `mqt.core.mlir.QCOProgram`
-and call the corresponding method for custom initial states, DD results, or
-program reuse. Use MQT DDSIM's unitary simulator when recursive pairwise
-construction is required.
+`mqt.core.dd.build_unitary` and `mqt.core.dd.build_functionality` functions no
+longer accept the `recursive` argument and always use sequential construction.
+Use MQT DDSIM's unitary simulator when recursive pairwise construction is
+required.
 
-MQT Core also removed `dd/GateMatrixDefinitions.hpp` and the named-gate dispatch
-from `dd/Operations.hpp`. This removes `dd::GateType`, the
-`dd::isSingleQubitGate`, `dd::isTwoQubitGate`, and `dd::isThreeQubitGate`
-classifiers, `dd::opToSingleQubitGateMatrix`, `dd::opToTwoQubitGateMatrix`,
-`dd::opToThreeQubitGateMatrix`, `dd::getGateDD`, and the `dd::MEAS_ZERO_MAT` and
-`dd::MEAS_ONE_MAT` constants. Low-level consumers must pass raw matrices to
-`dd::Package::makeGateDD`, `makeTwoQubitGateDD`, `makeThreeQubitGateDD`, or
-`makeDDFromMatrix`. Compiler-backed paths use QCO operations as the canonical
-source of named-gate matrices.
+MQT Core also removed `dd/GateMatrixDefinitions.hpp`,
+`dd::opToSingleQubitGateMatrix`, `dd::opToTwoQubitGateMatrix`,
+`dd::opToThreeQubitGateMatrix`, `dd::getStandardOperationDD`,
+`dd::MEAS_ZERO_MAT`, and `dd::MEAS_ONE_MAT`. Low-level consumers must pass raw
+matrices to `dd::Package::makeGateDD`, `makeTwoQubitGateDD`,
+`makeThreeQubitGateDD`, or `makeDDFromMatrix`. Circuit-facing DD functions
+continue to translate CoreIR operations internally.
 
-The zero, basis, GHZ, W, dense-vector, dense-matrix, and raw gate-matrix DD
-constructors remain available.
+The zero, basis, GHZ, W, dense-vector, dense-matrix, raw gate-matrix, and
+sequential circuit constructors remain available.
 
 ### macOS support
 
@@ -143,84 +734,56 @@ factories. Move required implementations to the package that uses them. The
 `BUILD_MQT_CORE_BENCHMARKS` option and its legacy DD evaluation target were also
 removed.
 
-MQT Core now provides the separate `MQT::CoreBench` library and `mqt-core-bench`
-CLI for typed structured benchmarks. These interfaces are not drop-in
-replacements for the removed factories.
+### Removal of the FoMaC compatibility APIs
 
-### Python 3.11 and split-mode wheels
+MQT Core no longer provides `mqt.core.fomac` or `mqt.core.qdmi.driver.Session`.
+Import QDMI entities such as `Device`, `Job`, and `ProgramFormat` from
+`mqt.core.qdmi`. Import `DeviceDefinition` and the module-level registry
+functions from `mqt.core.qdmi.driver`. Use `registered_device_ids()` to discover
+devices and `open_device()` to open a fresh device session. Pass provider
+configuration overrides to `open_device()` when a device needs per-open
+configuration.
 
-MQT Core now requires Python 3.11 or newer. Upgrade the Python environment
-before installing this release.
+MQT Core also removes the FoMaC name from its C++ API. Apply these replacements:
 
-MQT Core now uses nanobind 3 split mode. One `cp311-abi3` wheel supports
-GIL-enabled CPython 3.11 and newer. Free-threaded support starts with CPython
-3.15 and uses a separate `cp315-abi3t` wheel. MQT Core no longer publishes
-free-threaded CPython 3.13 or 3.14 wheels.
+- `fomac::` becomes `qdmi::`.
+- `fomac/FoMaC.hpp` becomes `qdmi/Client.hpp`.
+- `fomac/Slurm.hpp` becomes `qdmi/Slurm.hpp`.
+- `MQT::CoreFoMaC` becomes `MQT::CoreQDMI`.
 
-nanobind 3 changes the nanobind ABI. Rebuild downstream native Python extensions
-that use MQT Core's nanobind-bound C++ types. Pure Python consumers do not need
-to recompile anything.
+The class and function names do not change. For example:
 
-The Python bindings depend on `nanobind-backend`, which supplies the
-interpreter-specific nanobind runtime. This dependency does not change the C++
-API or the Python import paths.
+```cpp
+#include "qdmi/Client.hpp"
 
-### Program serialization for QDMI Qiskit backends
-
-`QDMIBackend` now serializes only the exact OpenQASM 3 and OpenQASM 2 formats.
-The backend tries supported formats in the order reported by the device. MQT
-Core no longer provides a global serializer registry or loads serializers from
-the `mqt.core.qiskit.program_serializers` entry point group.
-
-A package that owns a vendor format must also own the backend that serializes
-and decodes it. Override the two protected hooks:
-
-```python
-class MyBackend(QDMIBackend):
-    def _program_serializer(self, program_format):
-        if program_format == IQM_JSON:
-            return qiskit_to_iqm_json
-        return super()._program_serializer(program_format)
-
-    def _decode_counts(self, job):
-        if self.payload_descriptor == IQM_JSON:
-            return decode_iqm_counts(job)
-        return super()._decode_counts(job)
+auto device = qdmi::Session::openDevice("mqt.ddsim.default");
 ```
 
-A serializer takes the circuit and the backend. It returns `str` for a text
-format and `bytes` for a binary format. The backend checks the returned type
-against the exact format.
+### Qiskit 2.1 minimum
 
-A backend subclass that must represent a device-native operation outside
-Qiskit's standard gate library sets `_EXTRA_GATES`:
+The minimum Qiskit version increases from **1.1.0 to 2.1.0**, dropping support
+for all Qiskit 1.x releases and Qiskit 2.0. Upgrade Qiskit to 2.1.0 or newer.
 
-```python
-class MyBackend(QDMIBackend):
-    _EXTRA_GATES = {"move": MoveGate()}
-```
+### Native QDMI Qiskit primitives
 
-MQT Core no longer provides `qiskit_to_iqm_json` or `MoveGate`.
-[QDMI-on-IQM](https://github.com/iqm-finland/QDMI-on-IQM) owns both. Import them
-from `iqm.qdmi` instead:
+`QDMISampler` and `QDMIEstimator` are removed. Use Qiskit's `BackendSamplerV2`
+and `BackendEstimatorV2`, or the backend factories with native options:
 
 ```python
-from iqm.qdmi.serializers import qiskit_to_iqm_json
-from iqm.qdmi.gates import MoveGate
+sampler = backend.sampler(default_shots=2048)
+estimator = backend.estimator(default_precision=0.01)
 ```
 
-Use the `IQMBackend` from `iqm-qdmi` to submit IQM JSON and decode IQM results.
+Estimator uses positive precision, not `default_shots`: its default is `1/64`
+(4096 shots). Grouping, metadata, broadcasting, and standard errors now follow
+Qiskit. Sampler requires genuine QDMI `SHOTS`, which DDSIM supports. Counts-only
+devices remain usable for Estimator but cannot run Sampler. No shot
+reconstruction is available.
 
-### Removal of DD approximation and density-matrix support
-
-MQT Core no longer provides the decision-diagram approximation algorithm. The
-algorithm had no production owner in the MQT ecosystem. Remove uses of the
-`dd/Approximation.hpp` header, the `dd::ApproximationMetadata` type, and the
-`dd::approximate` function. MQT Core does not provide a replacement.
-
-MQT Core also no longer provides density-matrix decision diagrams or the noise
-operations that depended on them. Consumers must provide this functionality or
-use another implementation.
+`backend.run(memory=True)` preserves shot order. Results include classical
+register boundaries; failed jobs and invalid results raise on collection, and
+unsupported execution options are rejected. See the
+[circuit execution guide](https://mqt.readthedocs.io/projects/core/stable/qdmi/qdmi_backend.html#circuit-execution).
 
 ### Private `nlohmann_json` dependency
 
@@ -246,54 +809,27 @@ following names:
 
 ### Removal of the neutral-atom stack
 
-MQT Core no longer contains any neutral-atom functionality. The complete stack
-moved to [MQT QMAP](https://github.com/munich-quantum-toolkit/qmap), which is
-now its sole owner. Depend on MQT QMAP to keep using it.
+MQT Core no longer contains neutral-atom functionality. The complete stack moved
+to [MQT QMAP](https://github.com/munich-quantum-toolkit/qmap), which is now its
+sole owner. Depend on MQT QMAP to keep using this functionality.
 
 MQT Core removed the following names:
 
-- The `MQT::CoreNA`, `MQT::CoreNAQDMI`, `MQT::CoreQDMINaDevice`, and
+- The `MQT::CoreNA`, `MQT::CoreNAFoMaC`, `MQT::CoreQDMINaDevice`, and
   `MQT::CoreQDMINaDeviceConfig` CMake targets.
 - The `BUILD_MQT_CORE_QDMI_NA_DEVICE` CMake option.
 - The `na/NAComputation.hpp`, `na/entities/*.hpp`, `na/operations/*.hpp`,
-  `na/qdmi/Device.hpp`, `qdmi/devices/na/Configuration.hpp`, and
+  `na/fomac/Device.hpp`, `qdmi/devices/na/Configuration.hpp`, and
   `ir/operations/AodOperation.hpp` headers.
 - The `na` C++ namespace.
-- The `mqt.core.na` Python module and its `mqt.core.na.qdmi` submodule.
+- The `mqt.core.na` Python module and its `mqt.core.na.qdmi` and
+  `mqt.core.na.fomac` submodules.
 - The `Move`, `Bridge`, `AodActivate`, `AodDeactivate`, and `AodMove`
   `qc::OpType` values, together with `QuantumComputation::move`,
+  `QuantumComputation::cmove`, `QuantumComputation::mcmove`,
   `QuantumComputation::bridge`, and the OpenQASM names `move`, `bridge`,
   `aod_activate`, `aod_deactivate`, and `aod_move`.
 - The bundled `mqt.na.default` QDMI device.
-
-### Removal of FoMaC compatibility APIs
-
-MQT Core 4 removes the deprecated FoMaC names that MQT Core 3.9 kept as
-compatibility aliases. Replace Python imports of QDMI entities from
-`mqt.core.fomac` with imports from `mqt.core.qdmi`. Import registry functions
-and `DeviceDefinition` from `mqt.core.qdmi.driver`.
-
-MQT Core 4 also removes `mqt.core.qdmi.driver.Session`. Use
-`registered_device_ids()` to discover devices and `open_device()` to open a
-fresh device session. Pass provider configuration overrides to `open_device()`
-when a device needs per-open configuration.
-
-Apply these replacements to C++ and MLIR code:
-
-- `fomac::` becomes `qdmi::`.
-- `fomac/FoMaC.hpp` becomes `qdmi/Client.hpp`.
-- `fomac/Slurm.hpp` becomes `qdmi/Slurm.hpp`.
-- `MQT::CoreFoMaC` becomes `MQT::CoreQDMI`.
-- `mlir/Compiler/FoMaCAdapter.h` and `MQTCompilerFoMaCAdapter` become
-  `mlir/Compiler/QDMIAdapter.h` and `MQTCompilerQDMIAdapter`.
-
-The class and function names do not change. For example:
-
-```cpp
-#include "qdmi/Client.hpp"
-
-auto device = qdmi::Session::openDevice("mqt.ddsim.default");
-```
 
 ### Removal of the ZX-calculus library
 
@@ -303,58 +839,97 @@ from downstream includes and link dependencies. Equivalence-checking users
 should use [MQT QCEC]; QCEC's ZX implementation is internal and is not a
 replacement public API.
 
-The `MQT::Multiprecision` target and the `USE_SYSTEM_BOOST`,
-`MQT_CORE_WITH_GMP`, and `MQT_CORE_ZX_SYSTEM_BOOST` CMake options have also been
-removed. MQT Core no longer discovers, fetches, or exports configuration for
-Boost.Multiprecision or GMP.
+The build-tree `MQT::Multiprecision` alias, the installed `MQT::multiprecision`
+target, the `USE_SYSTEM_BOOST`, `MQT_CORE_WITH_GMP`, and
+`MQT_CORE_ZX_SYSTEM_BOOST` CMake options, and the `BOOST_MIN_VERSION` cache
+variable have also been removed. MQT Core no longer discovers, fetches, or
+exports configuration for Boost.Multiprecision or GMP.
 
-### QIR execution
+### Removal of density matrix support from the DD package
 
-Dynamic QIR inputs must use the current QIR 2.1 resource-management interface.
-Legacy allocator and output overloads are no longer accepted.
+MQT Core no longer provides density matrix decision diagrams or the related
+deterministic and stochastic noise functionality. [MQT DDSIM] 2.5.0 and newer
+provide this functionality in the `dd::ddsim` namespace. Downstream code that
+used the MQT Core APIs must migrate to MQT DDSIM or provide the functionality
+directly. The `ATrue`, `AFalse`, `MultiATrue`, and `MultiAFalse` operation types
+have also been removed.
 
-The DDSIM QDMI device now isolates the runtime, simulator state, random-number
-generator, and output sink of every QIR job. Concurrently submitted jobs no
-longer share execution state or write QIR records to process stdout.
+### Removal of DD approximation support
 
-QIR statevector extraction is supported only for Base-format jobs. The input
-must mark its first measurement boundary as `irreversible`, and no quantum work
-may follow that boundary. Adaptive-format statevector requests continue to
-return `QDMI_ERROR_NOTSUPPORTED`.
+MQT Core no longer provides the decision-diagram approximation algorithm. The
+algorithm had no production owner in the MQT ecosystem. Remove uses of the
+`dd/Approximation.hpp` header, the `dd::ApproximationMetadata` type, and the
+`dd::approximate` function. MQT Core does not provide a replacement.
 
-### LLVM/MLIR enabled by default
+### CoreIR API cleanup
 
-MQT Core now builds its MLIR-based compiler infrastructure by default. This
-configuration requires LLVM 23.1+ with MLIR and includes QIR support in the
-DDSIM QDMI device. Set `BUILD_MQT_CORE_MLIR=OFF` to build the decision-diagram
-and QDMI libraries without LLVM/MLIR. The compiler-backed DDSIM device requires
-MLIR and is skipped in this configuration.
+The CoreIR API cleanup requires the following migrations:
 
-We offer pre-built distributions for all supported platforms as part of the
-`setup-mlir` project at
-[munich-quantum-software/setup-mlir](https://github.com/munich-quantum-software/setup-mlir).
-Please follow the instructions there to install the distribution for your
-platform. You can then point CMake to the installation directory using the
-`-DMLIR_DIR=/path/to/mlir/installation/lib/cmake/mlir` option.
+- Replace `getNmeasuredQubits()` and `num_measured_qubits` with
+  `getNoutputQubits()` and `num_output_qubits`, respectively.
 
-For local development, you can configure `MLIR_DIR` once in a repository-local
-`.env` file (for example, `MLIR_DIR=/path/to/installation/lib/cmake/mlir`). MQT
-Core's CMake setup will pick this up automatically when `MLIR_DIR` is not
-otherwise provided.
+- Replace permutation-aware `Operation::equals()` and `getUsedQubitsPermuted()`
+  calls by applying the permutation to cloned operations before comparing them.
 
-Known limitations when MLIR is enabled:
+- Replace `getHighestLogicalQubitIndex()`, `printStatistics()`, and
+  `printPermutation()` with `initialLayout.maxValue()`, the individual count
+  accessors, and direct `Permutation` iteration, respectively.
 
-- Our pre-built distributions are incompatible with GCC on macOS. Use
-  (Apple)Clang instead or compile LLVM from source using your preferred
-  compiler.
-- AppleClang 17+ is required to build the MLIR part of MQT Core due to some
-  C++20 features that older versions do not support fully.
+- Construct output-permutation measurements explicitly instead of calling
+  `appendMeasurementsAccordingToOutputPermutation()`.
+
+- Replace direct `Operation::dumpOpenQASM2()`, `dumpOpenQASM3()`, or
+  `dumpOpenQASM()` calls with `qasm3::Serializer`. The register-map aliases
+  moved from `ir/Register.hpp` to `qasm3/Serializer.hpp`:
+
+  ```cpp
+  #include "qasm3/Serializer.hpp"
+
+  qasm3::Serializer(stream, qc::Format::OpenQASM2)
+      .serialize(operation, qubitMap, bitMap);
+  ```
+
+  Use `qc::Format::OpenQASM3` for OpenQASM 3 output. The relocated maps own
+  their register metadata instead of retaining references to the registers used
+  to construct them. Packages that define custom `Operation` subclasses must own
+  serialization for their extended syntax; in particular, MQT QMAP owns
+  neutral-atom OpenQASM serialization.
+
+The register lookup helpers `getQubitRegister()`, `getPhysicalQubitIndex()`, and
+`physicalQubitIsAncillary()` are now private implementation details.
+
+### QuantumComputation random-number generator
+
+`QuantumComputation` no longer stores a random-number generator or seed. Remove
+the third `seed` argument from C++ and Python constructor calls. C++ callers
+that used `QuantumComputation::getGenerator()` must create and own a
+random-number generator instead. Randomized circuit generators continue to
+accept a seed and now own a separate generator for each call.
 
 ### Removal of the `datastructures` (sub)library
 
-MQT Core no longer provides the `datastructures` (`ds`) sublibrary. MQT QMAP was
-its only consumer. Downstream users must depend on MQT QMAP or provide the
-required data structures directly.
+MQT Core no longer provides the `datastructures` (`ds`) sublibrary. [MQT QMAP]
+3.8.0 and newer provide the moved code under `datastructures/` through the
+`MQT::QMapDS` CMake target. Downstream users must depend on MQT QMAP or provide
+the required data structures directly.
+
+### Python 3.11 and Stable ABI wheels
+
+MQT Core now requires Python 3.11 or newer. Upgrade the Python environment
+before installing this release.
+
+MQT Core now publishes one `cp311-abi3` wheel for GIL-enabled CPython 3.11 and
+newer. Free-threaded support starts with CPython 3.15 in a separate
+`cp315-abi3t` wheel. MQT Core no longer publishes free-threaded CPython 3.13 or
+3.14 wheels.
+
+This release updates `nanobind` to 3.0.1, which changes the `nanobind` ABI.
+Rebuild downstream native Python extensions that use MQT Core's `nanobind`-bound
+C++ types. Pure Python consumers do not need to recompile anything.
+
+The Python bindings depend on `nanobind-backend`, which supplies the
+interpreter-specific `nanobind` runtime. This dependency does not change the C++
+API or the Python import paths.
 
 ## [3.9.2]
 
@@ -517,31 +1092,20 @@ resolve against the file that declares them. `MQT_CORE_QDMI_CONFIG_FILE`,
 `MQT_CORE_QDMI_CONFIG_JSON`, the system and user files, and the packaged
 `*.qdmi.json` fragments do not change.
 
-### Qiskit 2.1 minimum
+### QDMI Qiskit primitive options
 
-The minimum Qiskit version increases from **1.1.0 to 2.1.0**, dropping support
-for all Qiskit 1.x releases and Qiskit 2.0. Upgrade Qiskit to 2.1.0 or newer.
-
-### Native QDMI Qiskit primitives
-
-`QDMISampler` and `QDMIEstimator` are removed. Use Qiskit's `BackendSamplerV2`
-and `BackendEstimatorV2`, or the backend factories with native options:
+`QDMISampler` and `QDMIEstimator` no longer accept the MQT-specific `options`
+mapping. Pass shot and precision defaults directly, preferably through the
+backend factories:
 
 ```python
 sampler = backend.sampler(default_shots=2048)
-estimator = backend.estimator(default_precision=0.01)
+estimator = backend.estimator(default_precision=0.01, default_shots=2048)
 ```
 
-Estimator uses positive precision, not `default_shots`: its default is `1/64`
-(4096 shots). Grouping, metadata, broadcasting, and standard errors now follow
-Qiskit. Sampler requires genuine QDMI `SHOTS`, which DDSIM supports. Counts-only
-devices remain usable for Estimator but cannot run Sampler. No shot
-reconstruction is available.
-
-`backend.run(memory=True)` preserves shot order. Results include classical
-register boundaries; failed jobs and invalid results raise on collection, and
-unsupported execution options are rejected. See the
-[backend requirements](https://mqt.readthedocs.io/projects/core/en/latest/qdmi/qdmi_backend.html#backend-requirements).
+Replace `QDMIEstimator(..., options={"default_shots": shots})` with
+`QDMIEstimator(..., default_shots=shots)`. The sampler ignored its former
+`options` mapping, so remove that argument without replacement.
 
 ### Runtime-configurable SC QDMI device
 
@@ -850,7 +1414,7 @@ access to QDMI devices.
 Install with Qiskit support: `uv pip install "mqt-core[qiskit]"`
 
 See the
-[Qiskit Backend documentation](https://mqt.readthedocs.io/projects/core/en/stable/qdmi/qdmi_backend.html)
+[Qiskit Backend documentation](https://mqt.readthedocs.io/projects/core/stable/qdmi/qdmi_backend.html)
 for details.
 
 ### Argument name changes in `QuantumComputation` and `CompoundOperation` dunder methods
@@ -1033,7 +1597,11 @@ It also requires the `uv` library version 0.5.20 or higher.
 
 <!-- Version links -->
 
-[unreleased]: https://github.com/munich-quantum-toolkit/core/compare/v3.9.2...HEAD
+[4.2.1]: https://github.com/munich-quantum-toolkit/core/compare/v4.2.0...v4.2.1
+[4.2.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.1.1...v4.2.0
+[4.1.0]: https://github.com/munich-quantum-toolkit/core/compare/v4.0.0...v4.1.0
+[4.0.0]: https://github.com/munich-quantum-toolkit/core/compare/v3.10.0...v4.0.0
+[3.10.0]: https://github.com/munich-quantum-toolkit/core/compare/v3.9.2...v3.10.0
 [3.9.2]: https://github.com/munich-quantum-toolkit/core/compare/v3.9.1...v3.9.2
 [3.9.1]: https://github.com/munich-quantum-toolkit/core/compare/v3.9.0...v3.9.1
 [3.9.0]: https://github.com/munich-quantum-toolkit/core/compare/v3.8.0...v3.9.0

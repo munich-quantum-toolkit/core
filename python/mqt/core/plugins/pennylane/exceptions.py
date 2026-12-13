@@ -8,12 +8,17 @@
 
 """Exception types for the QDMI PennyLane integration."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mqt.core.plugins.pennylane.job import PennyLaneJob
+
 __all__ = [
     "PennyLaneConfigurationError",
     "PennyLaneExecutionError",
     "PennyLaneTranslationError",
-    "PennyLaneUnsupportedFormatError",
-    "PennyLaneUnsupportedOperationError",
     "PennyLaneValidationError",
     "QDMIPluginError",
 ]
@@ -39,13 +44,10 @@ class PennyLaneTranslationError(QDMIPluginError):
     """Raised when a PennyLane program cannot be translated."""
 
 
-class PennyLaneUnsupportedFormatError(PennyLaneTranslationError):
-    """Raised when a device advertises no supported exchange format."""
-
-
-class PennyLaneUnsupportedOperationError(PennyLaneTranslationError):
-    """Raised when an operation cannot be represented for the selected device."""
-
-
 class PennyLaneExecutionError(QDMIPluginError):
     """Raised when submission or execution of a QDMI job fails."""
+
+    def __init__(self, message: str, *, job: PennyLaneJob | None = None) -> None:
+        """Retain the batch handle for inspection and recovery."""
+        super().__init__(message)
+        self.job = job

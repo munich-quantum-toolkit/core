@@ -8,44 +8,20 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/MQT/Utils/ConstantFolding.h"
-#include "mlir/Dialect/MQT/Utils/Parameters.h"
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/QCOUtils.h"
-#include "mlir/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/OperationSupport.h"
 
 #include <cmath>
 #include <complex>
-#include <numbers>
-#include <optional>
 #include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
 using namespace mlir::mqt;
-
-namespace {
-
-/**
- * @brief Merge subsequent XXMinusYY operations on the same qubits by adding
- * their thetas.
- */
-struct MergeSubsequentXXMinusYY final : OpRewritePattern<XXMinusYYOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(XXMinusYYOp op,
-                                PatternRewriter& rewriter) const override {
-    return mergeXXPlusMinusYY(op, rewriter);
-  }
-};
-
-} // namespace
 
 void XXMinusYYOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                         Value qubit0In, Value qubit1In,
@@ -56,39 +32,14 @@ void XXMinusYYOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand, betaOperand);
 }
 
-LogicalResult XXMinusYYOp::fold(FoldAdaptor /*adaptor*/,
-                                SmallVectorImpl<OpFoldResult>& results) {
-  if (const auto theta = valueToDouble(getTheta());
-      theta && std::abs(*theta) <= PARAMETER_COMPARISON_TOLERANCE) {
-    results.emplace_back(getInputQubit(0));
-    results.emplace_back(getInputQubit(1));
-    return success();
-  }
-  return failure();
-}
-
-void XXMinusYYOp::getCanonicalizationPatterns(RewritePatternSet& results,
-                                              MLIRContext* context) {
-  results.add<MergeSubsequentXXMinusYY>(context);
-}
-
 Matrix4x4 XXMinusYYOp::unitaryMatrix(const double theta, const double beta) {
   using namespace std::complex_literals;
   const auto mc = std::cos(theta / 2);
   const auto s = std::sin(theta / 2);
-  const auto msp = s * std::exp(1i * (beta - (std::numbers::pi / 2)));
-  const auto msm = s * std::exp(1i * (-beta - (std::numbers::pi / 2)));
+  const auto msp = -1i * s * std::exp(1i * beta);
+  const auto msm = -std::conj(msp);
   return Matrix4x4::fromElements(mc, 0, 0, msm,  // row 0
                                  0, 1, 0, 0,     // row 1
                                  0, 0, 1, 0,     // row 2
                                  msp, 0, 0, mc); // row 3
-}
-
-std::optional<Matrix4x4> XXMinusYYOp::getUnitaryMatrix() {
-  const auto theta = valueToDouble(getTheta());
-  const auto beta = valueToDouble(getBeta());
-  if (!theta || !beta) {
-    return std::nullopt;
-  }
-  return unitaryMatrix(*theta, *beta);
 }

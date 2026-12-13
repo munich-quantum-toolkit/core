@@ -10,13 +10,14 @@
 
 #include "qco_programs.h"
 
-#include "mlir/Dialect/QCO/Builder/QCOProgramBuilder.h"
+#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
 #include <numbers>
@@ -77,13 +78,10 @@ static Value measureToRegister(QCOProgramBuilder& b, Value qubit) {
 }
 
 static Value measureAndReturn(QCOProgramBuilder& b, ValueRange qubits) {
-  if (qubits.empty()) {
-    return b.intConstant(0);
-  }
   return measureToRegister(b, qubits);
 }
 
-Value emptyQCO(QCOProgramBuilder& b) { return b.intConstant(0); }
+SmallVector<Value> emptyQCO(QCOProgramBuilder&) { return {}; }
 
 Value reusableUnitaryFunction(QCOProgramBuilder& b) {
   auto qubit = b.allocQubit();
@@ -117,9 +115,9 @@ Value alloc2Qubits(QCOProgramBuilder& b) {
   return measureAndReturn(b, {q0, q1});
 }
 
-Value allocQubitNoMeasure(QCOProgramBuilder& b) {
+SmallVector<Value> allocQubitNoMeasure(QCOProgramBuilder& b) {
   (void)b.allocQubit();
-  return b.intConstant(0);
+  return {};
 }
 
 Value alloc1QubitRegister(QCOProgramBuilder& b) {
@@ -148,10 +146,10 @@ Value allocLargeRegister(QCOProgramBuilder& b) {
   return measureToRegister(b, {r[0], r[99]});
 }
 
-Value staticQubitsNoMeasure(QCOProgramBuilder& b) {
+SmallVector<Value> staticQubitsNoMeasure(QCOProgramBuilder& b) {
   (void)b.staticQubit(0);
   (void)b.staticQubit(1);
-  return b.intConstant(0);
+  return {};
 }
 
 Value staticQubits(QCOProgramBuilder& b) {
@@ -196,10 +194,10 @@ Value staticQubitsWithInv(QCOProgramBuilder& b) {
   return measureToRegister(b, q0);
 }
 
-Value allocSinkPair(QCOProgramBuilder& b) {
+SmallVector<Value> allocSinkPair(QCOProgramBuilder& b) {
   auto q = b.allocQubit();
   b.sink(q);
-  return b.intConstant(0);
+  return {};
 }
 
 SmallVector<Value> deadGatesProgram(QCOProgramBuilder& b) {
@@ -418,9 +416,9 @@ SmallVector<Value> repeatedResetAfterSingleOp(QCOProgramBuilder& b) {
   return {c};
 }
 
-Value globalPhase(QCOProgramBuilder& b) {
+SmallVector<Value> globalPhase(QCOProgramBuilder& b) {
   b.gphase(0.123);
-  return b.intConstant(0);
+  return {};
 }
 
 Value singleControlledGlobalPhase(QCOProgramBuilder& b) {
@@ -435,12 +433,12 @@ Value multipleControlledGlobalPhase(QCOProgramBuilder& b) {
   return measureAndReturn(b, qs);
 }
 
-Value inverseGlobalPhase(QCOProgramBuilder& b) {
+SmallVector<Value> inverseGlobalPhase(QCOProgramBuilder& b) {
   b.inv(ValueRange{}, [&](ValueRange /*qubits*/) {
     b.gphase(-0.123);
     return SmallVector<Value>{};
   });
-  return b.intConstant(0);
+  return {};
 }
 
 Value inverseMultipleControlledGlobalPhase(QCOProgramBuilder& b) {
@@ -453,30 +451,30 @@ Value inverseMultipleControlledGlobalPhase(QCOProgramBuilder& b) {
   return measureAndReturn(b, qs);
 }
 
-Value powGphaseScaled(QCOProgramBuilder& b) {
+SmallVector<Value> powGphaseScaled(QCOProgramBuilder& b) {
   b.pow(3.0, ValueRange{}, [&](mlir::ValueRange /*qubits*/) {
     b.gphase(0.123);
     return llvm::SmallVector<mlir::Value>{};
   });
-  return b.intConstant(0);
+  return {};
 }
 
-Value powGphaseScaledRef(QCOProgramBuilder& b) {
+SmallVector<Value> powGphaseScaledRef(QCOProgramBuilder& b) {
   b.gphase(3.0 * 0.123);
-  return b.intConstant(0);
+  return {};
 }
 
-Value negPowGphase(QCOProgramBuilder& b) {
+SmallVector<Value> negPowGphase(QCOProgramBuilder& b) {
   b.pow(-3.0, ValueRange{}, [&](mlir::ValueRange /*qubits*/) {
     b.gphase(0.123);
     return llvm::SmallVector<mlir::Value>{};
   });
-  return b.intConstant(0);
+  return {};
 }
 
-Value negPowGphaseRef(QCOProgramBuilder& b) {
+SmallVector<Value> negPowGphaseRef(QCOProgramBuilder& b) {
   b.gphase(-3.0 * 0.123);
-  return b.intConstant(0);
+  return {};
 }
 
 Value identity(QCOProgramBuilder& b) {
@@ -2074,29 +2072,6 @@ Value trivialControlledU2(QCOProgramBuilder& b) {
   return measureToRegister(b, q[0]);
 }
 
-Value inverseU2(QCOProgramBuilder& b) {
-  constexpr double pi = std::numbers::pi;
-  auto q = b.allocQubitRegister(1);
-  auto res = b.inv(
-      q[0], [&](Value qubit) { return b.u2(-0.567 + pi, -0.234 - pi, qubit); });
-  return measureToRegister(b, res);
-}
-
-Value inverseMultipleControlledU2(QCOProgramBuilder& b) {
-  constexpr double pi = std::numbers::pi;
-  auto q = b.allocQubitRegister(3);
-  auto res = b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    auto [controlsOut, targetOut] =
-        b.mcu2(-0.567 + pi, -0.234 - pi, {qubits[0], qubits[1]}, qubits[2]);
-    return llvm::to_vector(
-        llvm::concat<Value>(controlsOut, ValueRange{targetOut}));
-  });
-  q[0] = res[0];
-  q[1] = res[1];
-  q[2] = res[2];
-  return measureAndReturn(b, q.qubits);
-}
-
 Value canonicalizeU2ToH(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   q[0] = b.u2(0., std::numbers::pi, q[0]);
@@ -2484,13 +2459,6 @@ Value inverseMultipleControlledDcx(QCOProgramBuilder& b) {
   q[1] = res[1];
   q[3] = res[2];
   q[2] = res[3];
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoDcx(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.dcx(q[0], q[1]);
-  std::tie(q[0], q[1]) = b.dcx(q[0], q[1]);
   return measureAndReturn(b, q.qubits);
 }
 
@@ -3144,13 +3112,6 @@ Value twoXxPlusYYOppositePhase(QCOProgramBuilder& b) {
   auto q = b.allocQubitRegister(2);
   std::tie(q[0], q[1]) = b.xx_plus_yy(0.123, 0.456, q[0], q[1]);
   std::tie(q[0], q[1]) = b.xx_plus_yy(-0.123, 0.456, q[0], q[1]);
-  return measureAndReturn(b, q.qubits);
-}
-
-Value twoXxPlusYYSwappedTargets(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  std::tie(q[0], q[1]) = b.xx_plus_yy(0.045, 0.456, q[0], q[1]);
-  std::tie(q[1], q[0]) = b.xx_plus_yy(0.078, 0.456, q[1], q[0]);
   return measureAndReturn(b, q.qubits);
 }
 
@@ -4031,20 +3992,20 @@ Value invPowReorderedRef(QCOProgramBuilder& b) {
 }
 
 Value mergeNestedPowReordered(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  auto powOut = b.pow(2.0, {q[0], q[1]}, [&](mlir::ValueRange outerArgs) {
+  auto q = b.allocQubitRegister(3);
+  auto powOut = b.pow(2.0, q.qubits, [&](mlir::ValueRange outerArgs) {
     auto inner =
         b.pow(0.5, {outerArgs[1], outerArgs[0]}, [&](mlir::ValueRange powArgs) {
           auto res = b.swap(powArgs[0], powArgs[1]);
           return llvm::SmallVector<mlir::Value>{res.first, res.second};
         });
-    return llvm::SmallVector<mlir::Value>{inner[1], inner[0]};
+    return llvm::SmallVector<mlir::Value>{inner[1], inner[0], outerArgs[2]};
   });
   return measureAndReturn(b, powOut);
 }
 
 Value mergeNestedPowReorderedRef(QCOProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
+  auto q = b.allocQubitRegister(3);
   auto powOut = b.pow(1.0, {q[1], q[0]}, [&](mlir::ValueRange powArgs) {
     auto res = b.swap(powArgs[0], powArgs[1]);
     return llvm::SmallVector<mlir::Value>{res.first, res.second};
@@ -4203,85 +4164,6 @@ SmallVector<Value> ifWithCreg(QCOProgramBuilder& b) {
   q[0] = res[0];
   b.measure(q[0], c1, 0);
   return {c0, c1};
-}
-
-SmallVector<Value> simpleIfCompleteTensorState(QCOProgramBuilder& b) {
-  auto tensor = b.qtensorAlloc(1);
-  auto c0 = b.allocClassicalBitRegister(1);
-  auto c1 = b.allocClassicalBitRegister(1);
-  tensor = transformQTensorElement(b, tensor, 0,
-                                   [&](Value qubit) { return b.h(qubit); });
-  tensor = measureQTensorElement(b, tensor, 0, c0, 0);
-  tensor = b.qcoIf(c0, 0, tensor, [&](ValueRange branchArgs) {
-    return SmallVector{
-        transformQTensorElement(b, branchArgs[0], 0,
-                                [&](Value qubit) { return b.x(qubit); }),
-    };
-  })[0];
-  measureQTensorElement(b, tensor, 0, c1, 0);
-  return {c0, c1};
-}
-
-SmallVector<Value> ifElseCompleteTensorState(QCOProgramBuilder& b) {
-  auto tensor = b.qtensorAlloc(1);
-  auto c0 = b.allocClassicalBitRegister(1);
-  auto c1 = b.allocClassicalBitRegister(1);
-  tensor = transformQTensorElement(b, tensor, 0,
-                                   [&](Value qubit) { return b.h(qubit); });
-  tensor = measureQTensorElement(b, tensor, 0, c0, 0);
-  tensor = b.qcoIf(
-      c0, 0, tensor,
-      [&](ValueRange branchArgs) {
-        return SmallVector{
-            transformQTensorElement(b, branchArgs[0], 0,
-                                    [&](Value qubit) { return b.x(qubit); }),
-        };
-      },
-      [&](ValueRange branchArgs) {
-        return SmallVector{
-            transformQTensorElement(b, branchArgs[0], 0,
-                                    [&](Value qubit) { return b.z(qubit); }),
-        };
-      })[0];
-  measureQTensorElement(b, tensor, 0, c1, 0);
-  return {c0, c1};
-}
-
-SmallVector<Value> ifTwoQubitsCompleteTensorState(QCOProgramBuilder& b) {
-  auto tensor = b.qtensorAlloc(2);
-  auto c0 = b.allocClassicalBitRegister(1);
-  auto c1 = b.allocClassicalBitRegister(2);
-  tensor = transformQTensorElement(b, tensor, 0,
-                                   [&](Value qubit) { return b.h(qubit); });
-  tensor = measureQTensorElement(b, tensor, 0, c0, 0);
-  tensor = b.qcoIf(c0, 0, tensor, [&](ValueRange branchArgs) {
-    auto branchTensor = transformQTensorElement(
-        b, branchArgs[0], 0, [&](Value qubit) { return b.x(qubit); });
-    return SmallVector{
-        transformQTensorElement(b, branchTensor, 1,
-                                [&](Value qubit) { return b.x(qubit); }),
-    };
-  })[0];
-  tensor = measureQTensorElement(b, tensor, 0, c1, 0);
-  measureQTensorElement(b, tensor, 1, c1, 1);
-  return {c0, c1};
-}
-
-SmallVector<Value> ifWithMeasurementCompleteTensorState(QCOProgramBuilder& b) {
-  auto tensor = b.qtensorAlloc(1);
-  auto c0 = b.allocClassicalBitRegister(1);
-  auto c1 = b.allocClassicalBitRegister(1);
-  tensor = transformQTensorElement(b, tensor, 0,
-                                   [&](Value qubit) { return b.h(qubit); });
-  tensor = measureQTensorElement(b, tensor, 0, c0, 0);
-  b.qcoIf(c0, 0, tensor, [&](ValueRange branchArgs) {
-    return SmallVector{measureQTensorElement(b, branchArgs[0], 0, c1, 0)};
-  });
-  return {c0, c1};
-}
-
-SmallVector<Value> ifWithCregCompleteTensorState(QCOProgramBuilder& b) {
-  return simpleIfCompleteTensorState(b);
 }
 
 Value ifOneQubitOneTensor(QCOProgramBuilder& b) {
@@ -4454,88 +4336,23 @@ Value indexSwitchMultiCase(QCOProgramBuilder& b) {
   return measureAndReturn(b, reg.qubits);
 }
 
-SmallVector<Value> simpleIndexSwitchCompleteTensorState(QCOProgramBuilder& b) {
-  auto tensor = b.qtensorAlloc(1);
-  tensor = transformQTensorElement(b, tensor, 0,
-                                   [&](Value qubit) { return b.h(qubit); });
-  auto [measuredTensor, bit0] = measureQTensorElement(b, tensor, 0);
-  auto index = arith::IndexCastUIOp::create(b, b.getIndexType(), bit0).getOut();
-  tensor = b.qcoIndexSwitch(
-      index, measuredTensor, SmallVector<int64_t>{0},
-      SmallVector<function_ref<Value(Value)>>{
-          [&](Value branchTensor) {
-            return transformQTensorElement(
-                b, branchTensor, 0, [&](Value qubit) { return b.x(qubit); });
-          },
-      },
-      [&](Value branchTensor) {
-        return transformQTensorElement(b, branchTensor, 0,
-                                       [&](Value qubit) { return b.z(qubit); });
-      });
-  auto [finalTensor, bit1] = measureQTensorElement(b, tensor, 0);
-  b.qtensorDealloc(finalTensor);
-  return {bit0, bit1};
-}
-
-Value indexSwitchMultiCaseCompleteTensorState(QCOProgramBuilder& b) {
-  constexpr int64_t size = 2;
-  auto tensor = b.qtensorAlloc(size);
-  auto c1 = arith::ConstantOp::create(b, b.getIndexType(), b.getIndexAttr(1))
-                .getResult();
-  auto condition =
-      arith::ConstantOp::create(b, b.getIndexType(), b.getIndexAttr(0))
-          .getResult();
-  for (int64_t i = 0; i < size; ++i) {
-    tensor = transformQTensorElement(b, tensor, i,
-                                     [&](Value qubit) { return b.h(qubit); });
-    auto [outTensor, bit] = measureQTensorElement(b, tensor, i);
-    tensor = outTensor;
-    auto index =
-        arith::IndexCastUIOp::create(b, b.getIndexType(), bit).getOut();
-    condition = arith::OrIOp::create(b, condition, index);
-    condition = arith::ShLIOp::create(b, condition, c1);
-  }
-
-  tensor = b.qcoIndexSwitch(
-      condition, tensor, SmallVector<int64_t>{1, 2, 3},
-      SmallVector<function_ref<Value(Value)>>{
-          [&](Value branchTensor) {
-            return transformQTensorElement(
-                b, branchTensor, 1, [&](Value qubit) { return b.x(qubit); });
-          },
-          [&](Value branchTensor) {
-            return transformQTensorElement(
-                b, branchTensor, 0, [&](Value qubit) { return b.x(qubit); });
-          },
-          [&](Value branchTensor) {
-            branchTensor = transformQTensorElement(
-                b, branchTensor, 0, [&](Value qubit) { return b.x(qubit); });
-            return transformQTensorElement(
-                b, branchTensor, 1, [&](Value qubit) { return b.x(qubit); });
-          },
-      },
-      [&](Value branchTensor) { return branchTensor; });
-
-  return measureAndReturnQTensor(b, tensor, size);
-}
-
-Value qtensorAlloc(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorAlloc(QCOProgramBuilder& b) {
   (void)b.qtensorAlloc(3);
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorDealloc(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorDealloc(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   b.qtensorDealloc(qtensor);
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorFromElements(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorFromElements(QCOProgramBuilder& b) {
   auto q0 = b.allocQubit();
   auto q1 = b.allocQubit();
   auto q2 = b.allocQubit();
   (void)b.qtensorFromElements({q0, q1, q2});
-  return measureAndReturn(b, {});
+  return {};
 }
 
 Value qtensorExtract(QCOProgramBuilder& b) {
@@ -4544,49 +4361,32 @@ Value qtensorExtract(QCOProgramBuilder& b) {
   return measureToRegister(b, q);
 }
 
-Value qtensorInsert(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorInsert(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   auto [extractOutTensor, q0] = b.qtensorExtract(qtensor, 0);
   auto q1 = b.h(q0);
   (void)b.qtensorInsert(q1, extractOutTensor, 0);
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorExtractInsertIndexMismatch(QCOProgramBuilder& b) {
-  auto qtensor = b.qtensorAlloc(3);
-  auto [extractOutTensor, q0] = b.qtensorExtract(qtensor, 0);
-  (void)b.qtensorInsert(q0, extractOutTensor, 1);
-  return measureAndReturn(b, {});
-}
-
-Value qtensorExtractInsertSameIndex(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorExtractInsertSameIndex(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   auto [extractOutTensor, q0] = b.qtensorExtract(qtensor, 0);
   (void)b.qtensorInsert(q0, extractOutTensor, 0);
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorInsertExtractIndexMismatch(QCOProgramBuilder& b) {
-  auto qtensor = b.qtensorAlloc(3);
-  auto [extractOutTensor, q0] = b.qtensorExtract(qtensor, 0);
-  auto q1 = b.h(q0);
-  auto insertOutTensor = b.qtensorInsert(q1, extractOutTensor, 0);
-  auto [extractOutTensor1, q2] = b.qtensorExtract(insertOutTensor, 1);
-  (void)b.qtensorInsert(q2, extractOutTensor1, 0);
-  return measureAndReturn(b, {});
-}
-
-Value qtensorInsertExtractSameIndex(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorInsertExtractSameIndex(QCOProgramBuilder& b) {
   auto qtensor = b.qtensorAlloc(3);
   auto [extractOutTensor, q0] = b.qtensorExtract(qtensor, 0);
   auto q1 = b.h(q0);
   auto insertOutTensor = b.qtensorInsert(q1, extractOutTensor, 0);
   auto [extractOutTensor1, q2] = b.qtensorExtract(insertOutTensor, 0);
   (void)b.qtensorInsert(q2, extractOutTensor1, 0);
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorChain(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorChain(QCOProgramBuilder& b) {
   Value q0;
   Value q1;
   Value q2;
@@ -4603,10 +4403,10 @@ Value qtensorChain(QCOProgramBuilder& b) {
   qtensor = b.qtensorInsert(q0, qtensor, 0);
   b.qtensorDealloc(qtensor);
 
-  return measureAndReturn(b, {});
+  return {};
 }
 
-Value qtensorAlternativeChain(QCOProgramBuilder& b) {
+SmallVector<Value> qtensorAlternativeChain(QCOProgramBuilder& b) {
   Value q0;
   Value q1;
   Value q2;
@@ -4623,7 +4423,7 @@ Value qtensorAlternativeChain(QCOProgramBuilder& b) {
   qtensor = b.qtensorInsert(q2, qtensor, 2);
   b.qtensorDealloc(qtensor);
 
-  return measureAndReturn(b, {});
+  return {};
 }
 
 Value simpleWhileReset(QCOProgramBuilder& b) {

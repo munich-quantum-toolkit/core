@@ -10,13 +10,14 @@
 
 #include "qc_programs.h"
 
-#include "mlir/Dialect/QC/Builder/QCProgramBuilder.h"
+#include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <mlir/Dialect/Arith/IR/Arith.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
 #include <numbers>
@@ -36,13 +37,10 @@ static Value measureToRegister(QCProgramBuilder& b, Value qubit) {
 }
 
 static Value measureAndReturn(QCProgramBuilder& b, ValueRange qubits) {
-  if (qubits.empty()) {
-    return b.intConstant(0);
-  }
   return measureToRegister(b, qubits);
 }
 
-Value emptyQC(QCProgramBuilder& b) { return b.intConstant(0); }
+SmallVector<Value> emptyQC(QCProgramBuilder&) { return {}; }
 
 Value reusableUnitaryFunction(QCProgramBuilder& b) {
   auto qubit = b.allocQubit();
@@ -69,9 +67,9 @@ Value allocQubit(QCProgramBuilder& b) {
   return measureToRegister(b, q);
 }
 
-Value allocQubitNoMeasure(QCProgramBuilder& b) {
+SmallVector<Value> allocQubitNoMeasure(QCProgramBuilder& b) {
   b.allocQubit();
-  return b.intConstant(0);
+  return {};
 }
 
 Value allocMultipleQubitRegistersWithOps(QCProgramBuilder& b) {
@@ -117,10 +115,10 @@ Value staticQubits(QCProgramBuilder& b) {
   return measureAndReturn(b, {q0, q1});
 }
 
-Value staticQubitsNoMeasure(QCProgramBuilder& b) {
+SmallVector<Value> staticQubitsNoMeasure(QCProgramBuilder& b) {
   b.staticQubit(0);
   b.staticQubit(1);
-  return b.intConstant(0);
+  return {};
 }
 
 Value staticQubitsWithOps(QCProgramBuilder& b) {
@@ -185,10 +183,10 @@ Value staticQubitsCanonical(QCProgramBuilder& b) {
   return measureAndReturn(b, {q0, q1});
 }
 
-Value allocDeallocPair(QCProgramBuilder& b) {
+SmallVector<Value> allocDeallocPair(QCProgramBuilder& b) {
   auto q = b.allocQubit();
   b.dealloc(q);
-  return b.intConstant(0);
+  return {};
 }
 
 Value mixedStaticThenDynamicQubit(QCProgramBuilder& b) {
@@ -319,9 +317,9 @@ SmallVector<Value> repeatedResetAfterSingleOp(QCProgramBuilder& b) {
   return {c};
 }
 
-Value globalPhase(QCProgramBuilder& b) {
+SmallVector<Value> globalPhase(QCProgramBuilder& b) {
   b.gphase(0.123);
-  return b.intConstant(0);
+  return {};
 }
 
 Value globalPhaseAndMeasure(QCProgramBuilder& b) {
@@ -354,9 +352,9 @@ Value trivialControlledGlobalPhase(QCProgramBuilder& b) {
   return measureToRegister(b, q[0]);
 }
 
-Value inverseGlobalPhase(QCProgramBuilder& b) {
+SmallVector<Value> inverseGlobalPhase(QCProgramBuilder& b) {
   b.inv(ValueRange{}, [&](ValueRange /*qubits*/) { b.gphase(-0.123); });
-  return b.intConstant(0);
+  return {};
 }
 
 Value inverseMultipleControlledGlobalPhase(QCProgramBuilder& b) {
@@ -366,24 +364,24 @@ Value inverseMultipleControlledGlobalPhase(QCProgramBuilder& b) {
   return measureAndReturn(b, q.qubits);
 }
 
-Value powGphaseScaled(QCProgramBuilder& b) {
+SmallVector<Value> powGphaseScaled(QCProgramBuilder& b) {
   b.pow(3.0, ValueRange{}, [&](ValueRange) { b.gphase(0.123); });
-  return b.intConstant(0);
+  return {};
 }
 
-Value powGphaseScaledRef(QCProgramBuilder& b) {
+SmallVector<Value> powGphaseScaledRef(QCProgramBuilder& b) {
   b.gphase(3.0 * 0.123);
-  return b.intConstant(0);
+  return {};
 }
 
-Value negPowGphase(QCProgramBuilder& b) {
+SmallVector<Value> negPowGphase(QCProgramBuilder& b) {
   b.pow(-3.0, ValueRange{}, [&](ValueRange) { b.gphase(0.123); });
-  return b.intConstant(0);
+  return {};
 }
 
-Value negPowGphaseRef(QCProgramBuilder& b) {
+SmallVector<Value> negPowGphaseRef(QCProgramBuilder& b) {
   b.gphase(-3.0 * 0.123);
-  return b.intConstant(0);
+  return {};
 }
 
 Value identity(QCProgramBuilder& b) {
@@ -1414,22 +1412,6 @@ Value trivialControlledU2(QCProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   b.mcu2(0.234, 0.567, {}, q[0]);
   return measureToRegister(b, q[0]);
-}
-
-Value inverseU2(QCProgramBuilder& b) {
-  constexpr double pi = std::numbers::pi;
-  auto q = b.allocQubitRegister(1);
-  b.inv(q[0], [&](Value qubit) { b.u2(-0.567 + pi, -0.234 - pi, qubit); });
-  return measureToRegister(b, q[0]);
-}
-
-Value inverseMultipleControlledU2(QCProgramBuilder& b) {
-  constexpr double pi = std::numbers::pi;
-  auto q = b.allocQubitRegister(3);
-  b.inv({q[0], q[1], q[2]}, [&](ValueRange qubits) {
-    b.mcu2(-0.567 + pi, -0.234 - pi, {qubits[0], qubits[1]}, qubits[2]);
-  });
-  return measureAndReturn(b, q.qubits);
 }
 
 Value u(QCProgramBuilder& b) {
@@ -2713,13 +2695,24 @@ Value simpleDoWhileReset(QCProgramBuilder& b) {
   return measureToRegister(b, q);
 }
 
+/// Load each reference where the converted program consumes it.
+static Value measureRegisterAtUse(QCProgramBuilder& b, Value reg,
+                                  int64_t size) {
+  auto result = b.allocClassicalBitRegister(size);
+  for (int64_t i = 0; i < size; ++i) {
+    auto q = b.loadQubit(reg, b.indexConstant(i));
+    b.measure(q, result, i);
+  }
+  return result;
+}
+
 Value simpleForLoop(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(2);
+  auto reg = b.allocQubitRegisterStorage(2);
   b.scfFor(0, 2, 1, [&](Value iv) {
-    auto q = b.loadQubit(reg.value, iv);
+    auto q = b.loadQubit(reg, iv);
     b.h(q);
   });
-  return measureAndReturn(b, reg.qubits);
+  return measureRegisterAtUse(b, reg, 2);
 };
 
 Value nestedForLoopIfOp(QCProgramBuilder& b) {
@@ -2737,13 +2730,13 @@ Value nestedForLoopIfOp(QCProgramBuilder& b) {
 }
 
 Value nestedForLoopWhileOp(QCProgramBuilder& b) {
-  auto reg = b.allocQubitRegister(2);
+  auto reg = b.allocQubitRegisterStorage(2);
   b.scfFor(0, 2, 1, [&](Value iv) {
-    auto q = b.loadQubit(reg.value, iv);
+    auto q = b.loadQubit(reg, iv);
     b.h(q);
   });
   b.scfFor(0, 2, 1, [&](Value iv) {
-    auto q = b.loadQubit(reg.value, iv);
+    auto q = b.loadQubit(reg, iv);
     b.scfWhile(
         [&] {
           auto measureResult = b.measure(q);
@@ -2751,16 +2744,16 @@ Value nestedForLoopWhileOp(QCProgramBuilder& b) {
         },
         [&] { b.h(q); });
   });
-  return measureAndReturn(b, reg.qubits);
+  return measureRegisterAtUse(b, reg, 2);
 }
 
 Value nestedForLoopSwitchOp(QCProgramBuilder& b) {
   constexpr int64_t n = 3;
-  auto reg = b.allocQubitRegister(n);
+  auto reg = b.allocQubitRegisterStorage(n);
   auto c3 = arith::ConstantOp::create(b, b.getIndexAttr(3));
   b.scfFor(0, n, 1, [&](Value iv) {
     auto rem = arith::RemUIOp::create(b, {iv, c3}).getResult();
-    auto q = b.loadQubit(reg.value, iv);
+    auto q = b.loadQubit(reg, iv);
     b.scfIndexSwitch(rem, SmallVector<int64_t>{0, 1, 2},
                      SmallVector<function_ref<void()>>{
                          [&] { b.x(q); },
@@ -2772,7 +2765,7 @@ Value nestedForLoopSwitchOp(QCProgramBuilder& b) {
                      },
                      [&] { /* error */ });
   });
-  return measureAndReturn(b, reg.qubits);
+  return measureRegisterAtUse(b, reg, n);
 }
 
 Value nestedForLoopCtrlOpWithSeparateQubit(QCProgramBuilder& b) {
@@ -2806,9 +2799,10 @@ SmallVector<Value> hGateOnMultipleQubits(QCProgramBuilder& b) {
   return {b.measure(q1), b.measure(q2)};
 }
 
-SmallVector<Value> singleControlledXOnIndividualQubits(QCProgramBuilder& b) {
+SmallVector<Value> measuredBellPair(QCProgramBuilder& b) {
   auto q1 = b.allocQubit();
   auto q2 = b.allocQubit();
+  b.h(q1);
   b.cx(q1, q2);
   return {b.measure(q1), b.measure(q2)};
 }

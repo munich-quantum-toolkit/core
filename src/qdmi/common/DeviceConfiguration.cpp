@@ -10,18 +10,19 @@
 
 #include "qdmi/common/DeviceConfiguration.hpp"
 
-#include "qdmi/common/Diagnostics.hpp"
+#include "qdmi/common/Common.hpp"
 
-#include <qdmi/device.h>
+#include "qdmi/device.h"
 
-#include <cerrno>
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Process.h"
+
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <format>
-#include <fstream>
-#include <ios>
-#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,53 +31,39 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <windows.h>
-
 #include <memory>
+#include <windows.h>
 #else
 #include <dlfcn.h>
+#ifdef __linux__
+#include <elf.h>
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <cstdint>
+#include <mach-o/dyld.h>
+#include <vector>
+#endif
 #endif
 
 namespace qdmi::detail {
-namespace {
-[[nodiscard]] std::optional<std::string>
-environment(const std::string_view name) {
-#ifdef _WIN32
-  char* raw = nullptr;
-  size_t size = 0;
-  const std::string ownedName(name);
-  if (_dupenv_s(&raw, &size, ownedName.c_str()) != 0 || raw == nullptr) {
-    return std::nullopt;
+llvm::Expected<std::filesystem::path> moduleDirectory(const void* anchor) {
+  if (anchor == nullptr) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Module anchor must not be null");
   }
-  const std::unique_ptr<char, decltype(&std::free)> value(raw, &std::free);
-  if (*value == '\0') {
-    return std::nullopt;
-  }
-  return std::string(value.get());
-#else
-  const std::string ownedName(name);
-  const auto* value = std::getenv(ownedName.c_str());
-  if (value == nullptr || *value == '\0') {
-    return std::nullopt;
-  }
-  return std::string(value);
-#endif
-}
-
-[[nodiscard]] std::filesystem::path moduleDirectory(const void* anchor) {
 #ifdef _WIN32
   HMODULE module = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                          reinterpret_cast<LPCWSTR>(anchor), &module) == 0) {
-    return {};
+    return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot locate the QDMI module");
   }
   std::wstring buffer(MAX_PATH, L'\0');
   while (true) {
     const auto length = GetModuleFileNameW(module, buffer.data(),
                                            static_cast<DWORD>(buffer.size()));
     if (length == 0) {
-      return {};
+      return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot locate the QDMI module");
     }
     if (length < buffer.size()) {
       buffer.resize(length);
@@ -87,83 +74,72 @@ environment(const std::string_view name) {
 #else
   Dl_info info{};
   if (dladdr(anchor, &info) == 0 || info.dli_fname == nullptr) {
-    return {};
+    return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot locate the QDMI module");
   }
-  return std::filesystem::path(info.dli_fname).parent_path();
-#endif
-}
-
-template <class Reporter>
-void reportPath(const std::filesystem::path& path,
-                const std::format_string<> fallback,
-                Reporter&& reporter) noexcept {
-  try {
-#ifdef _WIN32
-    const auto pathText = path.string();
-    std::forward<Reporter>(reporter)(std::string_view(pathText));
-#else
-    std::forward<Reporter>(reporter)(std::string_view(path.native()));
-#endif
-  } catch (...) {
-    qdmi::diagnostics::error(fallback);
+  auto path = std::filesystem::path(info.dli_fname);
+#ifdef __linux__
+  if (!path.is_absolute()) {
+    Dl_info executable{};
+    const auto* headers = reinterpret_cast<const void*>(getauxval(AT_PHDR));
+    if (dladdr(headers, &executable) != 0 &&
+        info.dli_fbase == executable.dli_fbase) {
+      std::error_code error;
+      path = std::filesystem::read_symlink("/proc/self/exe", error);
+      if (error) {
+        return qdmi::makeError(QDMI_ERROR_FATAL,
+                               "Cannot locate the QDMI module");
+      }
+    }
   }
-}
-
-[[nodiscard]] std::optional<LoadedDeviceConfiguration>
-readFile(const std::filesystem::path& path, const bool bundled, int& status) {
+#elif defined(__APPLE__)
+  // dyld can name the main executable by any of its hard links, so use the
+  // launched path instead.
+  if (info.dli_fbase == _dyld_get_image_header(0)) {
+    uint32_t size = 0;
+    static_cast<void>(_NSGetExecutablePath(nullptr, &size));
+    std::vector<char> buffer(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+      return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot locate the QDMI module");
+    }
+    path = buffer.data();
+  }
+#endif
   std::error_code error;
-  const auto exists = std::filesystem::exists(path, error);
+  const auto canonical = std::filesystem::weakly_canonical(path, error);
   if (error) {
-    status = bundled ? QDMI_ERROR_FATAL : QDMI_ERROR_PERMISSIONDENIED;
-    reportPath(path,
-               "Cannot inspect QDMI device configuration (details unavailable)",
-               [&error](const std::string_view pathText) {
-                 const auto message = error.message();
-                 qdmi::diagnostics::error(
-                     "Cannot inspect QDMI device configuration '{}': {}",
-                     pathText, message);
-               });
-    return std::nullopt;
+    return qdmi::makeError(QDMI_ERROR_FATAL,
+                           "Cannot resolve the QDMI module path: " +
+                               error.message());
   }
-  if (!exists) {
-    status = bundled ? QDMI_ERROR_FATAL : QDMI_ERROR_NOTFOUND;
-    reportPath(path, "QDMI device configuration does not exist",
-               [](const std::string_view pathText) {
-                 qdmi::diagnostics::error(
-                     "QDMI device configuration '{}' does not exist", pathText);
-               });
-    return std::nullopt;
+  return canonical.parent_path();
+#endif
+}
+
+namespace {
+[[nodiscard]] llvm::Expected<LoadedDeviceConfiguration>
+readFile(const std::filesystem::path& path, const bool bundled) {
+  auto source = qdmi::detail::pathToString(path);
+  if (!source) {
+    return source.takeError();
   }
-  errno = 0;
-  std::ifstream input(path, std::ios::binary);
-  if (!input) {
-    status = bundled ? QDMI_ERROR_FATAL : QDMI_ERROR_PERMISSIONDENIED;
-    const auto errorNumber = errno;
-    reportPath(path, "Cannot read QDMI device configuration",
-               [errorNumber](const std::string_view pathText) {
-                 const auto* const message = std::strerror(errorNumber);
-                 qdmi::diagnostics::error(
-                     "Cannot read QDMI device configuration '{}': {}", pathText,
-                     message == nullptr ? "unknown error" : message);
-               });
-    return std::nullopt;
+  auto buffer = llvm::MemoryBuffer::getFile(*source);
+  if (!buffer) {
+    int status = QDMI_ERROR_PERMISSIONDENIED;
+    if (bundled) {
+      status = QDMI_ERROR_FATAL;
+    } else if (buffer.getError() == std::errc::no_such_file_or_directory ||
+               buffer.getError() == std::errc::not_a_directory) {
+      status = QDMI_ERROR_NOTFOUND;
+    }
+    return qdmi::makeError(
+        status,
+        llvm::formatv("Cannot read QDMI device configuration '{0}': {1}",
+                      *source, buffer.getError().message())
+            .str());
   }
-  std::string json{std::istreambuf_iterator<char>(input),
-                   std::istreambuf_iterator<char>()};
-  if (!input.eof() && input.fail()) {
-    status = bundled ? QDMI_ERROR_FATAL : QDMI_ERROR_PERMISSIONDENIED;
-    reportPath(path, "Failed while reading QDMI device configuration",
-               [](const std::string_view pathText) {
-                 qdmi::diagnostics::error(
-                     "Failed while reading QDMI device configuration '{}'",
-                     pathText);
-               });
-    return std::nullopt;
-  }
-  status = QDMI_SUCCESS;
   return LoadedDeviceConfiguration{
-      .json = std::move(json),
-      .source = path.string(),
+      .json = (*buffer)->getBuffer().str(),
+      .source = std::move(*source),
   };
 }
 } // namespace
@@ -192,54 +168,60 @@ int setDeviceConfigurationParameter(
     inlineJson =
         stringValue.empty() ? std::nullopt : std::optional{stringValue};
   } else {
-    file = stringValue.empty()
-               ? std::nullopt
-               : std::optional{std::filesystem::path(stringValue)};
+    if (stringValue.empty()) {
+      file.reset();
+    } else {
+      auto path = pathFromString(stringValue);
+      if (!path) {
+        return toStatus(path.takeError());
+      }
+      file = std::move(*path);
+    }
   }
   return QDMI_SUCCESS;
 }
 
-std::optional<LoadedDeviceConfiguration>
+llvm::Expected<LoadedDeviceConfiguration>
 loadDeviceConfiguration(const std::optional<std::string>& inlineJson,
                         const std::optional<std::filesystem::path>& file,
                         const std::string_view inlineEnvironment,
                         const std::string_view fileEnvironment,
                         const std::string_view bundledFilename,
-                        const void* anchor, int& status) {
+                        const void* anchor) {
   if (inlineJson) {
-    status = QDMI_SUCCESS;
     return LoadedDeviceConfiguration{
         .json = *inlineJson,
         .source = "inline session configuration",
     };
   }
   if (file) {
-    return readFile(*file, false, status);
+    return readFile(*file, false);
   }
-  const auto environmentJson = environment(inlineEnvironment);
-  const auto environmentFile = environment(fileEnvironment);
+  const auto environmentJson = llvm::sys::Process::GetEnv(inlineEnvironment);
+  const auto environmentFile = llvm::sys::Process::GetEnv(fileEnvironment);
   if (environmentJson && environmentFile) {
-    qdmi::diagnostics::error("Both {} and {} are set", inlineEnvironment,
-                             fileEnvironment);
-    status = QDMI_ERROR_INVALIDARGUMENT;
-    return std::nullopt;
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           llvm::formatv("Both {0} and {1} are set",
+                                         inlineEnvironment, fileEnvironment)
+                               .str());
   }
   if (environmentJson) {
-    status = QDMI_SUCCESS;
     return LoadedDeviceConfiguration{
         .json = *environmentJson,
         .source = std::string(inlineEnvironment),
     };
   }
   if (environmentFile) {
-    return readFile(std::filesystem::path(*environmentFile), false, status);
+    auto path = pathFromString(*environmentFile);
+    if (!path) {
+      return path.takeError();
+    }
+    return readFile(*path, false);
   }
-  const auto directory = moduleDirectory(anchor);
-  if (directory.empty()) {
-    qdmi::diagnostics::error("Cannot locate the QDMI provider module");
-    status = QDMI_ERROR_FATAL;
-    return std::nullopt;
+  auto directory = moduleDirectory(anchor);
+  if (!directory) {
+    return directory.takeError();
   }
-  return readFile(directory / bundledFilename, true, status);
+  return readFile(*directory / bundledFilename, true);
 }
 } // namespace qdmi::detail

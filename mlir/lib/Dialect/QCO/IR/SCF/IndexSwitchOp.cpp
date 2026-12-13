@@ -8,24 +8,27 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 
-#include <llvm/ADT/DenseSet.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/Support/Casting.h>
-#include <llvm/Support/ErrorHandling.h>
-#include <mlir/IR/Attributes.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/Location.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/Matchers.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/IR/ValueRange.h>
-#include <mlir/Interfaces/ControlFlowInterfaces.h>
-#include <mlir/Support/LLVM.h>
+#include "RemoveUnusedClassicalResults.h"
+
+#include "mlir/IR/Attributes.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Casting.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -146,7 +149,7 @@ IndexSwitchOp::getEntrySuccessorOperands(RegionSuccessor /*successor*/) {
 }
 
 namespace {
-/** Inline the selected region when the switch argument is constant. */
+/// Inline the selected region when the switch argument is constant.
 struct RemoveStaticSelector final : OpRewritePattern<IndexSwitchOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -179,6 +182,7 @@ struct RemoveStaticSelector final : OpRewritePattern<IndexSwitchOp> {
 void IndexSwitchOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                                 MLIRContext* context) {
   results.add<RemoveStaticSelector>(context);
+  results.add(removeUnusedClassicalResults<IndexSwitchOp>);
 }
 
 LogicalResult IndexSwitchOp::verify() {
@@ -256,6 +260,17 @@ OpOperand* IndexSwitchOp::getTiedTarget(OpResult result) {
     return nullptr;
   }
   return &getTargetsMutable()[result.getResultNumber() - numClassicalResults];
+}
+
+Value IndexSwitchOp::getInputForOutput(Value output) {
+  if (auto result = dyn_cast<OpResult>(output)) {
+    return getTiedTarget(result)->get();
+  }
+  return {};
+}
+
+Value IndexSwitchOp::getOutputForInput(Value input) {
+  return getTiedResult(&*input.use_begin());
 }
 
 BlockArgument IndexSwitchOp::getTiedCaseBlockArgument(OpOperand* target,

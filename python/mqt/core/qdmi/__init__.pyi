@@ -6,14 +6,98 @@
 #
 # Licensed under the MIT License
 
-"""QDMI entities and access to MQT Core's QDMI driver."""
+"""QDMI sessions, devices, and jobs."""
 
 import enum
-from collections.abc import Sequence
-from typing import Final, overload
+import os
+from collections.abc import Mapping, Sequence
+from typing import Annotated, overload
 
-from mqt.core.qdmi import driver as driver
-from mqt.core.qdmi import slurm as slurm
+import numpy as np
+from numpy.typing import NDArray
+from typing_extensions import override
+
+from mqt.core.qdmi import builtin_driver as builtin_driver
+
+class CustomSessionParameter(enum.Enum):
+    """Provider-defined session parameter slots."""
+
+    CUSTOM1 = 999999995
+
+    CUSTOM2 = 999999996
+
+    CUSTOM3 = 999999997
+
+    CUSTOM4 = 999999998
+
+    CUSTOM5 = 999999999
+
+class CustomJobParameter(enum.Enum):
+    """Provider-defined job parameter slots."""
+
+    CUSTOM1 = 999999995
+
+    CUSTOM2 = 999999996
+
+    CUSTOM3 = 999999997
+
+    CUSTOM4 = 999999998
+
+    CUSTOM5 = 999999999
+
+class Session:
+    """One initialized QDMI driver session."""
+
+    def __init__(
+        self,
+        *,
+        driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
+        token: str | None = None,
+        auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        auth_url: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        project_id: str | None = None,
+        custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
+    ) -> None: ...
+    @property
+    def devices(self) -> list[Device]:
+        """The devices visible to this authenticated session."""
+
+    @property
+    def device_ids(self) -> list[str]:
+        """The stable IDs of devices visible to this session."""
+
+    def get_device(self, device_id: str) -> Device:
+        """Find a device by stable ID within this session."""
+
+def open_device(
+    device_id: str,
+    *,
+    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
+    token: str | None = None,
+    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
+    auth_url: str | None = None,
+    username: str | None = None,
+    password: str | None = None,
+    project_id: str | None = None,
+    custom_parameters: Mapping[CustomSessionParameter, str] | None = None,
+) -> Device:
+    """Open a client-visible device by stable ID in a fresh session."""
+
+def open_ddsim_device(num_qubits: int | None = None) -> Device:
+    """Open an independent DDSIM session through the builtin QDMI driver.
+
+    Args:
+        num_qubits: Maximum number of qubits, from 1 to 65,535. None uses the
+            configured device width.
+
+    Returns:
+        The opened DDSIM device.
+    """
+
+def device_ids() -> list[str]:
+    """Return the stable IDs visible to a fresh QDMI driver session."""
 
 class Job:
     """A job represents a submitted quantum program execution."""
@@ -34,28 +118,26 @@ class Job:
     def cancel(self) -> None:
         """Cancels the job."""
 
-    def get_shots(self) -> list[str]:
+    def get_shots(self, program_index: int = 0) -> list[str]:
         """Returns the raw shot results from the job."""
 
-    def get_counts(self) -> dict[str, int]:
+    def get_counts(self, program_index: int = 0) -> dict[str, int]:
         """Returns the measurement counts from the job."""
 
-    def get_results(self, result: Job.Result) -> bytes:
-        """Returns one result as exact bytes."""
+    def get_dense_statevector(
+        self, program_index: int = 0
+    ) -> Annotated[NDArray[np.complex128], {"shape": (None,), "order": "C", "device": "cpu"}]:
+        """Return a one-dimensional complex128 NumPy array owning the retrieved statevector."""
 
-    def get_program_output(self) -> bytes:
-        """Returns the exact format-defined program output bytes."""
+    def get_dense_probabilities(
+        self, program_index: int = 0
+    ) -> Annotated[NDArray[np.float64], {"shape": (None,), "order": "C", "device": "cpu"}]:
+        """Return a one-dimensional float64 NumPy array owning the retrieved probabilities."""
 
-    def get_dense_statevector(self) -> list[complex]:
-        """Returns the dense statevector from the job (typically only available from simulator devices)."""
-
-    def get_dense_probabilities(self) -> list[float]:
-        """Returns the dense probabilities from the job (typically only available from simulator devices)."""
-
-    def get_sparse_statevector(self) -> dict[str, complex]:
+    def get_sparse_statevector(self, program_index: int = 0) -> dict[str, complex]:
         """Returns the sparse statevector from the job (typically only available from simulator devices)."""
 
-    def get_sparse_probabilities(self) -> dict[str, float]:
+    def get_sparse_probabilities(self, program_index: int = 0) -> dict[str, float]:
         """Returns the sparse probabilities from the job (typically only available from simulator devices)."""
 
     @overload
@@ -108,13 +190,27 @@ class Job:
     def program_format(self) -> ProgramFormat:
         """The format of the submitted program."""
 
-    @property
-    def program(self) -> str:
-        """The submitted program."""
+    @overload
+    def get_program(self, program_index: int = 0) -> str:
+        """Return one submitted text program by input index."""
+
+    @overload
+    def get_program(self, value_type: type[bytes], program_index: int = 0) -> bytes:
+        """Return one submitted program's exact bytes by input index."""
 
     @property
-    def program_bytes(self) -> bytes:
-        """The exact bytes of the submitted program."""
+    def num_programs(self) -> int:
+        """The number of programs in input order."""
+
+    def get_program_status(self, program_index: int = 0) -> Job.Status | None:
+        """Return one program outcome, or None when unsupported."""
+
+    def get_results(self, result: int, program_index: int = 0) -> bytes:
+        """Returns an indexed result as exact bytes."""
+
+    @property
+    def seed(self) -> int:
+        """The explicit base seed of the job."""
 
     @property
     def num_shots(self) -> int:
@@ -124,7 +220,9 @@ class Job:
     def queue_position(self) -> int | None:
         """The number of jobs ahead in the queue, or None if unavailable or not applicable in the current state."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Status(enum.Enum):
@@ -144,94 +242,44 @@ class Job:
 
         FAILED = 6
 
-    class Result(enum.Enum):
-        """One raw job result format."""
+class ProgramFormat(enum.Enum):
+    """Enumeration of program formats."""
 
-        SHOTS = 0
+    QASM2 = 0
 
-        HIST_KEYS = 1
+    QASM3 = 1
 
-        HIST_VALUES = 2
+    QIR_BASE_STRING = 2
 
-        STATEVECTOR_DENSE = 3
+    QIR_BASE_MODULE = 3
 
-        PROBABILITIES_DENSE = 4
+    QIR_ADAPTIVE_STRING = 4
 
-        STATEVECTOR_SPARSE_KEYS = 5
+    QIR_ADAPTIVE_MODULE = 5
 
-        STATEVECTOR_SPARSE_VALUES = 6
+    QPY = 7
 
-        PROBABILITIES_SPARSE_KEYS = 7
+    IQM_JSON = 8
 
-        PROBABILITIES_SPARSE_VALUES = 8
+    QUIL = 10
 
-        PROGRAM_OUTPUT = 9
+    CUSTOM1 = 999999995
 
-class ProgramEncoding(enum.Enum):
-    """Program payload encoding."""
+    CUSTOM2 = 999999996
 
-    TEXT = 1
+    CUSTOM3 = 999999997
 
-    BINARY = 2
+    CUSTOM4 = 999999998
 
-class ProgramFormat:
-    """The exact format, version, profile, and encoding of a payload."""
-
-    def __init__(
-        self,
-        format_id: str,
-        version: tuple[int, int, int],
-        profile: str = "",
-        encoding: ProgramEncoding = ProgramEncoding.TEXT,
-    ) -> None: ...
-    @property
-    def format_id(self) -> str: ...
-    @property
-    def version(self) -> tuple[int, int, int]: ...
-    @property
-    def profile(self) -> str: ...
-    @property
-    def encoding(self) -> ProgramEncoding: ...
-    def __eq__(self, arg: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-
-    OPENQASM2: Final[ProgramFormat] = ...
-    """The canonical OpenQASM 2.0 text format."""
-
-    OPENQASM3: Final[ProgramFormat] = ...
-    """The canonical OpenQASM 3.0 text format."""
-
-    QIR21_BASE_TEXT: Final[ProgramFormat] = ...
-    """The canonical QIR 2.1 Base Profile text format."""
-
-    QIR21_BASE_BINARY: Final[ProgramFormat] = ...
-    """The canonical QIR 2.1 Base Profile binary format."""
-
-    QIR21_ADAPTIVE_TEXT: Final[ProgramFormat] = ...
-    """The canonical QIR 2.1 Adaptive Profile text format."""
-
-    QIR21_ADAPTIVE_BINARY: Final[ProgramFormat] = ...
-    """The canonical QIR 2.1 Adaptive Profile binary format."""
-
-class ProgramFeature:
-    """One exact feature or constraint record for a program format."""
-
-    @property
-    def id(self) -> str: ...
-    @property
-    def value(self) -> int: ...
-    @property
-    def constraint_id(self) -> str: ...
-    @property
-    def constraint_value(self) -> int: ...
-    def __eq__(self, arg: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
+    CUSTOM5 = 999999999
 
 def is_binary_program_format(program_format: ProgramFormat) -> bool:
     """Returns whether a program format carries a binary payload.
 
-    Binary payloads may contain null bytes. Pass ``bytes`` to
-    :meth:`Device.submit_job` for binary descriptors and ``str`` for text.
+    ``QIR_BASE_MODULE``, ``QIR_ADAPTIVE_MODULE``, and ``QPY`` hold bitcode or
+    another serialized object. Such a payload may contain a null byte and is not
+    text, so the device must receive it as exact bytes. Pass ``bytes`` to
+    :meth:`Device.submit_job` for these formats and ``str`` for the others.
 
     Args:
         program_format: The program format to classify.
@@ -274,6 +322,10 @@ class Device:
     def name(self) -> str:
         """Returns the name of the device."""
 
+    @property
+    def id(self) -> str:
+        """The stable client-visible device ID."""
+
     def version(self) -> str:
         """Returns the version of the device."""
 
@@ -298,11 +350,11 @@ class Device:
     def operations(self) -> list[Device.Operation]:
         """Returns the list of operations supported by the device."""
 
+    def is_fully_connected(self) -> bool | None:
+        """Returns whether every ordered pair of distinct regular sites is coupled, or None if unavailable."""
+
     def coupling_map(self) -> list[tuple[Device.Site, Device.Site]] | None:
         """Returns the coupling map of the device as a list of site pairs."""
-
-    def needs_calibration(self) -> int | None:
-        """Returns whether the device needs calibration."""
 
     def queue_length(self) -> int | None:
         """Returns the current queue length, or None if unavailable."""
@@ -325,8 +377,8 @@ class Device:
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
 
-    def try_program_features(self, program_format: ProgramFormat) -> list[ProgramFeature] | None:
-        """Returns the complete optional capability list for an exact payload, or None when the metadata is unknown."""
+    def supports_seed(self) -> bool:
+        """Check whether jobs in this session accept a simulator seed."""
 
     def child_devices(self) -> list[Device]:
         """Returns the direct child devices managed by this device."""
@@ -359,40 +411,34 @@ class Device:
         when the custom slot is unsupported.
         """
 
-    @overload
     def submit_job(
         self,
-        program: str,
+        program: str | bytes | Sequence[str] | Sequence[bytes],
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
-        custom1: str | bool | float | None = None,
-        custom2: str | bool | float | None = None,
-        custom3: str | bool | float | None = None,
-        custom4: str | bool | float | None = None,
-        custom5: str | bool | float | None = None,
+        seed: int | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job:
-        """Submits a text job to the device."""
+        """Submit one program or an ordered list with common parameters."""
 
-    @overload
-    def submit_job(
+    def try_submit_job(
         self,
-        program: bytes,
+        program: str | bytes | Sequence[str] | Sequence[bytes],
         program_format: ProgramFormat,
         num_shots: int | None = None,
         *,
-        custom1: str | bool | float | None = None,
-        custom2: str | bool | float | None = None,
-        custom3: str | bool | float | None = None,
-        custom4: str | bool | float | None = None,
-        custom5: str | bool | float | None = None,
-    ) -> Job:
-        """Submits an exact byte payload to the device."""
+        seed: int | None = None,
+        custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
+    ) -> Job | None:
+        """Return no job only when the device rejects the program before submission."""
 
     def retrieve_job_by_id(self, job_id: str) -> Job:
         """Retrieves an existing job by its device-provided ID."""
 
+    @override
     def __eq__(self, arg: object, /) -> bool: ...
+    @override
     def __ne__(self, arg: object, /) -> bool: ...
 
     class Site:
@@ -458,7 +504,9 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...
 
     class Operation:
@@ -472,6 +520,9 @@ class Device:
 
         def parameters_num(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int:
             """Returns the number of parameters the operation has."""
+
+        def parameter_domain(self) -> list[list[tuple[float, float]]]:
+            """Return the operation's parameter domain. An empty list means its numeric parameters are unrestricted."""
 
         def duration(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> int | None:
             """Returns the duration of the operation."""
@@ -487,6 +538,12 @@ class Device:
 
         def idling_fidelity(self, sites: Sequence[Device.Site] = ..., params: Sequence[float] = ...) -> float | None:
             """Returns the idling fidelity of the operation."""
+
+        def is_applicable_everywhere(self) -> bool | None:
+            """Returns whether the operation supports every ordered placement at each supported arity, or None if unavailable."""
+
+        def supports_arbitrary_controls(self) -> bool | None:
+            """Returns whether the gate accepts any number of additional positive controls, or None if unavailable."""
 
         def is_zoned(self) -> bool:
             """Returns whether the operation is zoned."""
@@ -555,5 +612,7 @@ class Device:
             when the custom slot is unsupported.
             """
 
+        @override
         def __eq__(self, arg: object, /) -> bool: ...
+        @override
         def __ne__(self, arg: object, /) -> bool: ...

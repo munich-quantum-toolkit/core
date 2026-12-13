@@ -6,22 +6,9 @@
 #
 # Licensed under the MIT License
 
-set(TARGET_NAME "${MQT_CORE_TARGET_NAME}-qdmi-bindings")
+file(GLOB_RECURSE SOURCES **.cpp)
+target_sources(${MQT_CORE_TARGET_NAME}-bindings PRIVATE ${SOURCES})
+target_link_libraries(${MQT_CORE_TARGET_NAME}-bindings PRIVATE MQT::CoreQDMI)
 
-if(NOT TARGET ${TARGET_NAME})
-  # collect source files
-  file(GLOB_RECURSE SOURCES **.cpp)
-
-  # declare the Python module
-  add_mqt_python_binding(
-    CORE
-    ${TARGET_NAME}
-    ${SOURCES}
-    MODULE_NAME
-    qdmi
-    INSTALL_DIR
-    .
-    LINK_LIBS
-    MQT::CoreQDMI)
-
-endif()
+# The client loads the driver at runtime.
+add_dependencies(${MQT_CORE_TARGET_NAME}-bindings ${MQT_CORE_TARGET_NAME}-qdmi-driver)

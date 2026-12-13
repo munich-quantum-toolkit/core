@@ -10,14 +10,14 @@
 
 #pragma once
 
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 
 namespace mlir::qc {
 class QCProgramBuilder;
 
 /// Creates an empty QC Program.
-Value emptyQC(QCProgramBuilder& b);
+SmallVector<Value> emptyQC(QCProgramBuilder& b);
 
 /// Calls a reusable unitary rotation.
 Value reusableUnitaryFunction(QCProgramBuilder& b);
@@ -31,7 +31,7 @@ Value reusableResetFunction(QCProgramBuilder& b);
 Value allocQubit(QCProgramBuilder& b);
 
 /// Allocates a single qubit without measuring it.
-Value allocQubitNoMeasure(QCProgramBuilder& b);
+SmallVector<Value> allocQubitNoMeasure(QCProgramBuilder& b);
 
 /// Allocates a qubit register of size `1`.
 Value alloc1QubitRegister(QCProgramBuilder& b);
@@ -55,7 +55,7 @@ Value allocLargeRegister(QCProgramBuilder& b);
 Value staticQubits(QCProgramBuilder& b);
 
 /// Allocates two inline qubits without measuring them.
-Value staticQubitsNoMeasure(QCProgramBuilder& b);
+SmallVector<Value> staticQubitsNoMeasure(QCProgramBuilder& b);
 
 /// Allocates two static qubits and applies operations.
 Value staticQubitsWithOps(QCProgramBuilder& b);
@@ -80,14 +80,18 @@ Value staticQubitsWithDuplicates(QCProgramBuilder& b);
 Value staticQubitsCanonical(QCProgramBuilder& b);
 
 /// Allocates and explicitly deallocates a single qubit.
-Value allocDeallocPair(QCProgramBuilder& b);
+SmallVector<Value> allocDeallocPair(QCProgramBuilder& b);
 
 // --- Invalid / mixed addressing (unit tests) --------------------------------
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: static then dynamic
 /// alloc.
 Value mixedStaticThenDynamicQubit(QCProgramBuilder& b);
 
+/// Builds an invalid program that mixes static and dynamic allocation.
+///
 /// @pre `builder.initialize()`. Fatal mixed addressing: dynamic register then
 /// static.
 Value mixedDynamicRegisterThenStaticQubit(QCProgramBuilder& b);
@@ -140,7 +144,7 @@ SmallVector<Value> repeatedResetAfterSingleOp(QCProgramBuilder& b);
 // --- GPhaseOp ------------------------------------------------------------- //
 
 /// Creates a circuit with just a global phase.
-Value globalPhase(QCProgramBuilder& b);
+SmallVector<Value> globalPhase(QCProgramBuilder& b);
 
 /// Creates a circuit with just a global phase and a single measured qubit.
 Value globalPhaseAndMeasure(QCProgramBuilder& b);
@@ -158,23 +162,23 @@ Value nestedControlledGlobalPhase(QCProgramBuilder& b);
 Value trivialControlledGlobalPhase(QCProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to a global phase gate.
-Value inverseGlobalPhase(QCProgramBuilder& b);
+SmallVector<Value> inverseGlobalPhase(QCProgramBuilder& b);
 
 /// Creates a circuit with an inverse modifier applied to a controlled global
 /// phase gate.
 Value inverseMultipleControlledGlobalPhase(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(3.0) wrapping a global-phase gate (scales θ).
-Value powGphaseScaled(QCProgramBuilder& b);
+SmallVector<Value> powGphaseScaled(QCProgramBuilder& b);
 
 /// Creates the reference for powGphaseScaled: gphase(3*0.123).
-Value powGphaseScaledRef(QCProgramBuilder& b);
+SmallVector<Value> powGphaseScaledRef(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(-3.0) wrapping gphase (negative exponent).
-Value negPowGphase(QCProgramBuilder& b);
+SmallVector<Value> negPowGphase(QCProgramBuilder& b);
 
 /// Reference for negPowGphase: gphase(-3.0 * 0.123).
-Value negPowGphaseRef(QCProgramBuilder& b);
+SmallVector<Value> negPowGphaseRef(QCProgramBuilder& b);
 
 // --- IdOp ----------------------------------------------------------------- //
 
@@ -193,7 +197,7 @@ Value threeQubitsOneIdentity(QCProgramBuilder& b);
 /// Creates a multi-controlled identity gate with multiple control qubits.
 Value multipleControlledIdentity(QCProgramBuilder& b);
 
-/// Creates an barrier gate on a single qubit in a two-qubit register.
+/// Creates a barrier operation on a single qubit in a two-qubit register.
 Value twoQubitsOneBarrier(QCProgramBuilder& b);
 
 /// Creates a circuit with a nested controlled identity gate.
@@ -309,7 +313,8 @@ Value inverseMultipleControlledZ(QCProgramBuilder& b);
 Value powHalfZ(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(1.5) wrapping a Z gate.
-/// Exercises normalizeAngle theta -= twoPi (1.5π normalises to -π/2 → sdg).
+///
+/// Exercises normalizeAngle past π (1.5π normalises to -π/2 → sdg).
 Value powThreeHalvesZ(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(1/3) wrapping a Z gate (falls through to P gate).
@@ -377,10 +382,12 @@ Value inverseMultipleControlledS(QCProgramBuilder& b);
 Value powTwoS(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(4.0) wrapping an S gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate erase path (angle=2π → identity).
 Value powFourS(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an S gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate TOp path (angle=π/4 → t).
 Value powHalfS(QCProgramBuilder& b);
 
@@ -417,6 +424,7 @@ Value inverseMultipleControlledSdg(QCProgramBuilder& b);
 Value powTwoSdg(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(0.5) wrapping an Sdg gate.
+///
 /// Exercises tryReplaceWithNamedPhaseGate TdgOp path (angle=-π/4 → tdg).
 Value powHalfSdg(QCProgramBuilder& b);
 
@@ -705,12 +713,6 @@ Value nestedControlledU2(QCProgramBuilder& b);
 
 /// Creates a circuit with a trivial controlled U2 gate.
 Value trivialControlledU2(QCProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a U2 gate.
-Value inverseU2(QCProgramBuilder& b);
-
-/// Creates a circuit with an inverse modifier applied to a controlled U2 gate.
-Value inverseMultipleControlledU2(QCProgramBuilder& b);
 
 // --- UOp ------------------------------------------------------------------ //
 
@@ -1157,29 +1159,35 @@ Value negPowRx(QCProgramBuilder& b);
 Value powRxNeg(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(-0.5) wrapping H (negative non-integer exponent).
+///
 /// Expected to remain unchanged: fractional exponent on a unitary with
 /// eigenvalue -1 cannot safely apply NegPowToInvPow.
 Value negPowH(QCProgramBuilder& b);
 
 /// Creates a circuit with inv wrapping pow(0.5) wrapping H.
+///
 /// MovePowOutside emits pow(-0.5){H} (not wrapping in inv).
 Value invPowHFrac(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(-0.5) wrapping H (reference for invPowHFrac).
 Value powHFracNeg(QCProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){H}. The even power folds to the identity inside
-/// the modifier, leaving the inv body empty so it is erased (reference:
-/// emptyQC).
+/// Creates inv wrapping pow(2){H}.
+///
+/// The even power folds to the identity inside the modifier, leaving the inv
+/// body empty so it is erased (reference: emptyQC).
 Value invPowEvenH(QCProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){SWAP}. The even power folds to the identity
-/// inside the modifier, leaving the inv body empty so it is erased (reference:
-/// emptyQC).
+/// Creates inv wrapping pow(2){SWAP}.
+///
+/// The even power folds to the identity inside the modifier, leaving the inv
+/// body empty so it is erased (reference: emptyQC).
 Value invPowEvenSwap(QCProgramBuilder& b);
 
-/// Creates inv wrapping pow(2){Z}. Z^2 folds to the identity inside the
-/// modifier, leaving the inv body empty so it is erased (reference: emptyQC).
+/// Creates inv wrapping pow(2){Z}.
+///
+/// Z^2 folds to the identity inside the modifier, leaving the inv body empty so
+/// it is erased (reference: emptyQC).
 Value invPowSquaredZ(QCProgramBuilder& b);
 
 /// Creates a circuit with inv wrapping pow (should reorder to pow wrapping
@@ -1211,6 +1219,7 @@ Value powCtrlRx(QCProgramBuilder& b);
 Value ctrlPowRx(QCProgramBuilder& b);
 
 /// Creates a circuit with pow(-2) wrapping inv wrapping iSWAP.
+///
 /// Exercises NegPowToInvPow: inv{iswap} survives InvOp canonicalization,
 /// FoldPowIntoGate fails (inner is InvOp), so NegPowToInvPow fires.
 Value negPowInvIswap(QCProgramBuilder& b);
@@ -1218,15 +1227,18 @@ Value negPowInvIswap(QCProgramBuilder& b);
 /// Reference for negPowInvIswap: xx_plus_yy(-2π, 0) (the fully folded form).
 Value negPowInvIswapRef(QCProgramBuilder& b);
 
-/// Creates a circuit with ctrl wrapping pow(1/3) wrapping SX. Canonicalization
-/// expands pow(p){SX} to gphase+rx inside ctrl.
+/// Creates a circuit with ctrl wrapping pow(1/3) wrapping SX.
+///
+/// Canonicalization expands pow(p){SX} to gphase+rx inside ctrl.
 Value ctrlPowSx(QCProgramBuilder& b);
 
-/// Creates the reference for ctrlPowSx: controlled gphase(pi/12) and RX(pi/6).
+/// Creates the reference for ctrlPowSx: controlled gphase(π/12) and RX(π/6).
 Value ctrlPowSxRef(QCProgramBuilder& b);
 
-/// pow(2) with a two-unitary body (x; rxx). The optimizer leaves multi-unitary
-/// pow bodies untouched; checks verification and the QC↔QCO round-trip.
+/// pow(2) with a two-unitary body (x; rxx).
+///
+/// The optimizer leaves multi-unitary pow bodies untouched; checks verification
+/// and the QC ↔ QCO round-trip.
 Value powTwo(QCProgramBuilder& b);
 
 /// Creates a circuit with a power modifier applied to two gates that act on
@@ -1310,7 +1322,7 @@ Value nestedForLoopCtrlOpWithExtractedQubit(QCProgramBuilder& b);
 /// Creates a circuit with two qubits and a H gate applied to both.
 SmallVector<Value> hGateOnMultipleQubits(QCProgramBuilder& b);
 
-/// Creates a circuit with a single controlled X gate on two individual qubits.
-SmallVector<Value> singleControlledXOnIndividualQubits(QCProgramBuilder& b);
+/// Prepare a Bell pair and measure both qubits.
+SmallVector<Value> measuredBellPair(QCProgramBuilder& b);
 
 } // namespace mlir::qc

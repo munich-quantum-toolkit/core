@@ -8,35 +8,36 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
-#include <mlir/Support/LogicalResult.h>
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 
 using namespace mlir;
 using namespace mlir::qco;
 
 namespace {
 
-/**
- * @brief Remove matching alloc/static and sink pairs without operations
- * between them.
- */
-struct RemoveAllocSinkPair final : OpRewritePattern<SinkOp> {
+/// Remove matching static and sink pairs without operations
+/// between them.
+struct RemoveStaticSinkPair final : OpRewritePattern<SinkOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(SinkOp op,
                                 PatternRewriter& rewriter) const override {
     auto* defOp = op.getQubit().getDefiningOp();
-    if (!isa_and_nonnull<AllocOp, StaticOp>(defOp)) {
+    if (!isa_and_nonnull<StaticOp>(defOp)) {
       return failure();
     }
 
     rewriter.eraseOp(op);
-    rewriter.eraseOp(defOp);
+    // SCF may forward a result before removing its unused loop argument.
+    if (defOp->use_empty()) {
+      rewriter.eraseOp(defOp);
+    }
     return success();
   }
 };
@@ -45,5 +46,5 @@ struct RemoveAllocSinkPair final : OpRewritePattern<SinkOp> {
 
 void SinkOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
-  results.add<RemoveAllocSinkPair>(context);
+  results.add<RemoveStaticSinkPair>(context);
 }

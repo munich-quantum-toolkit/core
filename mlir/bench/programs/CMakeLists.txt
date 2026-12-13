@@ -6,7 +6,31 @@
 #
 # Licensed under the MIT License
 
-add_library(MQTBenchmarkPrograms STATIC BV.cpp GHZ.cpp Grover.cpp Multiplexer.cpp QFT.cpp QPE.cpp)
-target_link_libraries(MQTBenchmarkPrograms PUBLIC MQT::CoreBench MLIRQCProgramBuilder
-                                                  MLIRArithDialect MLIRTensorDialect)
+add_library(
+  MQTBenchmarkPrograms
+  STATIC
+    BV.cpp
+    FanOut.cpp
+    GHZ.cpp
+    Grover.cpp
+    GroverUtils.cpp
+    GroverWeakMeasurement.cpp
+    MagicStateDistillation.cpp
+    ModularArithmetic.cpp
+    ModularMultiplier.cpp
+    Multiplexer.cpp
+    QAE.cpp
+    QAOA.cpp
+    QFT.cpp
+    QFTAdder.cpp
+    QFTUtils.cpp
+    QPE.cpp
+    QPEUtils.cpp
+    RepeatUntilSuccess.cpp
+    Shor.cpp
+    Teleportation.cpp
+    WState.cpp)
+target_link_libraries(
+  MQTBenchmarkPrograms
+  PUBLIC MQT::CoreBench MLIRQCProgramBuilder MLIRArithDialect MLIRMathDialect MLIRTensorDialect)
 mqt_mlir_target_use_project_options(MQTBenchmarkPrograms)

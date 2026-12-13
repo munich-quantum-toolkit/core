@@ -8,19 +8,20 @@
  * Licensed under the MIT License
  */
 
-#include "mlir/Dialect/QCO/IR/QCOOps.h"
-#include "mlir/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/STLExtras.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/Support/ErrorHandling.h>
-#include <mlir/IR/Builders.h>
-#include <mlir/IR/MLIRContext.h>
-#include <mlir/IR/OperationSupport.h>
-#include <mlir/IR/PatternMatch.h>
-#include <mlir/IR/Value.h>
-#include <mlir/Support/LLVM.h>
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OperationSupport.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,55 +31,32 @@ using namespace mlir::qco;
 
 namespace {
 
-/**
- * @brief Merge subsequent barriers on the same qubits into a single barrier.
- */
+/// Drop an unlabeled barrier followed by another on the same qubits.
 struct MergeSubsequentBarrier final : OpRewritePattern<BarrierOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(BarrierOp op,
                                 PatternRewriter& rewriter) const override {
-    auto qubitsIn = op.getQubitsIn();
-
-    auto anythingToMerge = false;
-    DenseMap<size_t, Value> newQubitsOutMap;
-
-    SmallVector<Value> newQubitsIn;
-    SmallVector<size_t> indicesToFill;
-
-    for (size_t i = 0; i < qubitsIn.size(); ++i) {
-      if (isa<BarrierOp>(
-              *op.getOutputForInput(qubitsIn[i]).getUsers().begin())) {
-        anythingToMerge = true;
-        newQubitsOutMap[i] = qubitsIn[i];
-      } else {
-        newQubitsIn.push_back(qubitsIn[i]);
-        indicesToFill.push_back(i);
-      }
-    }
-
-    if (!anythingToMerge) {
+    if (op.getLabelAttr() || op.getQubitsOut().empty()) {
       return failure();
     }
-
-    auto newBarrier = BarrierOp::create(rewriter, op.getLoc(), newQubitsIn);
-
-    for (size_t i = 0; i < indicesToFill.size(); ++i) {
-      newQubitsOutMap[indicesToFill[i]] = newBarrier.getQubitsOut()[i];
+    auto next = dyn_cast<BarrierOp>(*op.getQubitsOut().front().user_begin());
+    if (!next || next.getQubitsIn() != op.getQubitsOut()) {
+      return failure();
     }
-
-    SmallVector<Value> newQubitsOut;
-    newQubitsOut.reserve(op.getQubitsIn().size());
-    for (size_t i = 0; i < op.getQubitsIn().size(); ++i) {
-      newQubitsOut.push_back(newQubitsOutMap[i]);
-    }
-
-    rewriter.replaceOp(op, newQubitsOut);
+    rewriter.replaceOp(op, op.getQubitsIn());
     return success();
   }
 };
 
 } // namespace
+
+LogicalResult BarrierOp::verify() {
+  if (getQubitsIn().size() != getQubitsOut().size()) {
+    return emitOpError("requires one output qubit for each input qubit");
+  }
+  return success();
+}
 
 Value BarrierOp::getInputForOutput(Value output) {
   if (auto result = dyn_cast<OpResult>(output);
@@ -98,13 +76,13 @@ Value BarrierOp::getOutputForInput(Value input) {
 }
 
 void BarrierOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                      ValueRange qubits) {
+                      ValueRange qubits, StringAttr label) {
   SmallVector<Type> resultTypes;
   resultTypes.reserve(qubits.size());
   for (auto qubit : qubits) {
     resultTypes.push_back(qubit.getType());
   }
-  build(odsBuilder, odsState, resultTypes, qubits);
+  build(odsBuilder, odsState, resultTypes, qubits, label);
 }
 
 void BarrierOp::getCanonicalizationPatterns(RewritePatternSet& results,

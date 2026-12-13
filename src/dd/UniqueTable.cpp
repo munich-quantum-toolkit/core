@@ -12,37 +12,64 @@
 
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
+
 #include "statistics/StatisticsJson.hpp"
 
-#include <nlohmann/json.hpp>
+#include "llvm/Support/Error.h"
+#include "llvm/Support/JSON.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
-#include <numeric>
 #include <string>
+#include <system_error>
+
+using llvm::createStringError;
+using llvm::Error;
+using llvm::Expected;
 
 namespace dd {
 
-UniqueTable::UniqueTable(MemoryManager& manager,
-                         const UniqueTableConfig& config)
-    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager),
-      tables(config.nVars), stats(config.nVars) {
-  for (auto& stat : stats) {
-    stat.entrySize = sizeof(Bucket);
-    stat.numBuckets = cfg.nBuckets;
+Error UniqueTable::checkCapacity(const size_t initial, const size_t maximum) {
+  if (!std::has_single_bit(initial) || !std::has_single_bit(maximum) ||
+      maximum < initial) {
+    return createStringError(
+        std::make_error_code(std::errc::invalid_argument),
+        "Unique table capacities must be powers of two, with maximum "
+        "at least the initial capacity.");
   }
+  return Error::success();
 }
 
-void UniqueTable::resize(const std::size_t nVars) {
-  cfg.nVars = nVars;
-  tables.resize(nVars, Table(cfg.nBuckets));
-  // TODO: if the new size is smaller than the old one we might have to
-  // release the unique table entries for the superfluous variables
-  stats.resize(nVars);
-  for (auto& stat : stats) {
-    stat.entrySize = sizeof(Bucket);
-    stat.numBuckets = cfg.nBuckets;
+Expected<UniqueTable> UniqueTable::create(MemoryManager& manager,
+                                          const UniqueTableConfig& config) {
+  if (auto error = checkCapacity(config.nBuckets, config.maxBuckets)) {
+    return error;
   }
+  return UniqueTable(manager, config);
+}
+
+UniqueTable::UniqueTable(MemoryManager& manager,
+                         const UniqueTableConfig& config)
+    : cfg(config), gcLimit(config.initialGCLimit), memoryManager(&manager) {
+  llvm::cantFail(resize(config.nVars));
+}
+
+Error UniqueTable::resize(const std::size_t nVars) {
+  const auto oldSize = tables.size();
+  if (nVars < oldSize) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "A unique table cannot be shrunk.");
+  }
+  tables.resize(nVars);
+  stats.resize(nVars);
+  for (auto i = oldSize; i < nVars; ++i) {
+    tables[i].resize(cfg.nBuckets);
+    stats[i].entrySize = sizeof(Bucket);
+    stats[i].numBuckets = cfg.nBuckets;
+  }
+  cfg.nVars = nVars;
+  return Error::success();
 }
 
 bool UniqueTable::possiblyNeedsCollection() const {
@@ -73,6 +100,7 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
           memoryManager->returnEntry(*p);
           p = next;
           --stat.numEntries;
+          --entryCount_;
         } else {
           lastp = p;
           p = p->next();
@@ -82,13 +110,8 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
     ++v;
   }
 
-  // The garbage collection limit changes dynamically depending on the number
-  // of remaining (active) nodes. If it were not changed, garbage collection
-  // would run through the complete table on each successive call once the
-  // number of remaining entries reaches the garbage collection limit. It is
-  // increased whenever the number of remaining entries is rather close to the
-  // garbage collection threshold and decreased if the number of remaining
-  // entries is much lower than the current limit.
+  // Adapt the threshold to live entries so a mostly full table does not
+  // trigger a complete scan on every subsequent collection request.
   const auto numEntries = getNumEntries();
   if (numEntries > gcLimit / 10 * 9) {
     gcLimit = numEntries + cfg.initialGCLimit;
@@ -97,30 +120,36 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
 }
 
 void UniqueTable::clear() {
-  // clear unique table buckets
   for (auto& table : tables) {
     for (auto& bucket : table) {
       bucket = nullptr;
     }
   }
   gcLimit = cfg.initialGCLimit;
+  entryCount_ = 0U;
   for (auto& stat : stats) {
     stat.reset();
   }
 };
 
-const UniqueTableStatistics&
-UniqueTable::getStats(const std::size_t idx) const noexcept {
-  return stats.at(idx);
+Expected<const UniqueTableStatistics&>
+UniqueTable::getStats(const std::size_t idx) const {
+  if (idx >= stats.size()) {
+    return createStringError(
+        std::make_error_code(std::errc::result_out_of_range),
+        "Unique table level is out of range.");
+  }
+  return stats[idx];
 }
 
-nlohmann::basic_json<> toJson(const UniqueTable& table,
-                              const bool includeIndividualTables) {
+void writeJson(llvm::json::OStream& json, const UniqueTable& table,
+               const bool includeIndividualTables, const size_t activeEntries) {
   const auto& stats = table.getStats();
   if (std::ranges::all_of(stats, [](const UniqueTableStatistics& stat) {
         return stat.peakNumEntries == 0U;
       })) {
-    return "unused";
+    json.value("unused");
+    return;
   }
 
   UniqueTableStatistics totalStats;
@@ -136,25 +165,23 @@ nlohmann::basic_json<> toJson(const UniqueTable& table,
     totalStats.gcRuns = std::max(totalStats.gcRuns, stat.gcRuns);
   }
 
-  nlohmann::basic_json<> j;
-  j["total"] = toJson(totalStats);
-  if (includeIndividualTables) {
-    std::size_t v = 0U;
-    for (const auto& stat : stats) {
-      j[std::to_string(v)] = toJson(stat);
-      ++v;
+  json.object([&] {
+    json.attributeBegin("total");
+    writeJson(json, totalStats, activeEntries);
+    json.attributeEnd();
+    if (includeIndividualTables) {
+      size_t v = 0U;
+      for (const auto& stat : stats) {
+        json.attributeBegin(std::to_string(v));
+        writeJson(json, stat);
+        json.attributeEnd();
+        ++v;
+      }
     }
-  }
-  return j;
+  });
 }
 
-std::size_t UniqueTable::getNumEntries() const noexcept {
-  return std::accumulate(
-      stats.begin(), stats.end(), std::size_t{0},
-      [](const std::size_t& sum, const UniqueTableStatistics& stat) {
-        return sum + stat.numEntries;
-      });
-}
+std::size_t UniqueTable::getNumEntries() const noexcept { return entryCount_; }
 
 std::size_t UniqueTable::countMarkedEntries() const noexcept {
   std::size_t count = 0U;

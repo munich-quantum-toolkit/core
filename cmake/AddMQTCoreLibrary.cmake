@@ -15,9 +15,7 @@ function(kebab_to_camel output input)
     string(TOUPPER ${first} first)
     string(APPEND result "${first}${rest}")
   endforeach()
-  set(${output}
-      "${result}"
-      PARENT_SCOPE)
+  set(${output} "${result}" PARENT_SCOPE)
 endfunction()
 
 function(add_mqt_core_library name)
@@ -32,41 +30,62 @@ function(add_mqt_core_library name)
   elseif(BUILD_MQT_CORE_SHARED_LIBS)
     add_library(${name} SHARED ${ARG_UNPARSED_ARGUMENTS})
   else()
-    add_library(${name} ${ARG_UNPARSED_ARGUMENTS})
+    add_library(${name} STATIC ${ARG_UNPARSED_ARGUMENTS})
   endif()
 
   if(NOT ARG_ALIAS_NAME)
     # remove prefix 'mqt-' from target name if exists
     string(REGEX REPLACE "^${MQT_CORE_TARGET_NAME}" "" ALIAS_NAME_ARG ${name})
-    # transform kebab-case to camelCase
     kebab_to_camel(ARG_ALIAS_NAME ${ALIAS_NAME_ARG})
   endif()
   add_library(MQT::Core${ARG_ALIAS_NAME} ALIAS ${name})
 
-  # Set c++ standard
+  get_target_property(target_type ${name} TYPE)
+  if(target_type STREQUAL "STATIC_LIBRARY")
+    string(TOUPPER "MQT_CORE_${ARG_ALIAS_NAME}_STATIC_DEFINE" static_define)
+    target_compile_definitions(${name} PUBLIC ${static_define})
+  endif()
+
   target_compile_features(${name} PUBLIC cxx_std_20)
 
-  # Add link libraries for warnings and options
-  target_link_libraries(${name} PRIVATE MQT::ProjectWarnings MQT::ProjectOptions)
+  target_link_libraries(
+    ${name}
+    PRIVATE "$<BUILD_LOCAL_INTERFACE:MQT::ProjectWarnings;MQT::ProjectOptions>")
 
   if(ARG_HIDDEN_VISIBILITY)
     set_target_properties(
       ${name}
-      PROPERTIES C_VISIBILITY_PRESET hidden
-                 CXX_VISIBILITY_PRESET hidden
-                 VISIBILITY_INLINES_HIDDEN 1)
+      PROPERTIES
+        C_VISIBILITY_PRESET
+        hidden
+        CXX_VISIBILITY_PRESET
+        hidden
+        VISIBILITY_INLINES_HIDDEN
+        1
+        WINDOWS_EXPORT_ALL_SYMBOLS
+        OFF)
+  elseif(WIN32)
+    if(target_type STREQUAL "SHARED_LIBRARY")
+      set_target_properties(${name} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+        # CMake's automatic export scanner cannot read MSVC /GL objects.
+        set_target_properties(${name} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+      endif()
+    endif()
   endif()
 
   # Always compile with position-independent code to enable usage in shared libraries
   set_target_properties(${name} PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-  # Set versioning information
-  set_target_properties(
-    ${name}
-    PROPERTIES VERSION ${PROJECT_VERSION}
-               SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
-               EXPORT_NAME Core${ARG_ALIAS_NAME})
+  set_target_properties(${name} PROPERTIES EXPORT_NAME Core${ARG_ALIAS_NAME})
+  # Wheels materialize version symlinks as duplicate libraries.
+  if(NOT SKBUILD)
+    set_target_properties(
+      ${name}
+      PROPERTIES
+        VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR})
+  endif()
 
   # Make version available
-  target_compile_definitions(${name} PRIVATE MQT_CORE_VERSION="${MQT_CORE_VERSION}")
+  target_compile_definitions(${name} PRIVATE MQT_CORE_VERSION="${PROJECT_VERSION_FULL}")
 endfunction()
