@@ -72,6 +72,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -190,7 +191,10 @@ prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
       return failure();
     }
     OpPassManager preparation(ModuleOp::getOperationName());
-    preparation.addPass(mqt::createPromoteClassicalMemory());
+    preparation.addPass(
+        mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
+    // Fold computed bounds before checking limits, even without storage.
+    preparation.addPass(createCanonicalizerPass());
     preparation.addPass(mqt::createLegalizeControlFlow());
     if (failed(runPipeline(preparation))) {
       return failure();

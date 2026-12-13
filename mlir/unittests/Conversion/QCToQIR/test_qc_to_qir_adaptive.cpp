@@ -118,7 +118,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, ChecksAttachedTargetRequirements) {
       func.func @main() attributes {mqt.entry_point} {
         %zero = arith.constant 0 : index
         %one = arith.constant 1 : index
-        %three = arith.constant 3 : index
+        %two = arith.constant 2 : index
+        %three = arith.addi %one, %two : index
         %q = qc.static 0 : !qc.qubit
         scf.for %i = %zero to %three step %one {
           qc.h %q : !qc.qubit

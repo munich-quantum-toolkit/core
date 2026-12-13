@@ -40,7 +40,9 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -341,9 +343,19 @@ static LogicalResult verifyInputLayout(ModuleOp moduleOp) {
   return mqt::getCircuitLayout(moduleOp, count.getInt());
 }
 
-static void populateTargetPreparationCleanup(OpPassManager& pm) {
-  // The module cleanup owns canonicalization and dead symbols.
-  pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+// A reusable pipeline has no input yet and must handle every operation.
+template <typename... Ops> static bool mayContain(ModuleOp input) {
+  const auto find = [](Operation* op) {
+    return isa<Ops...>(op) ? WalkResult::interrupt() : WalkResult::advance();
+  };
+  return !input || input.walk(find).wasInterrupted();
+}
+
+static void populateTargetPreparationCleanup(OpPassManager& pm,
+                                             ModuleOp input = {}) {
+  if (mayContain<CallOpInterface>(input)) {
+    pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  }
   // Defer tensor shrinking until decomposition and placement.
   populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
 }
@@ -370,8 +382,7 @@ protected:
   void runOnOperation() override {
     if (mapping_.trials == 0) {
       getOperation().emitError("mapping trials must be greater than zero");
-      signalPassFailure();
-      return;
+      return signalPassFailure();
     }
     const auto& target = environment_.target();
     if (target.nativeOperationsKind() ==
@@ -379,75 +390,35 @@ protected:
         !target.synthesisBasis()) {
       getOperation().emitError(
           "target compilation requires a single-qubit synthesis basis");
-      signalPassFailure();
-      return;
+      return signalPassFailure();
     }
     if (failed(mqt::verifyEntryBlockQuantumAllocations(getOperation()))) {
-      signalPassFailure();
-      return;
+      return signalPassFailure();
+    }
+    const bool gateSet = !target.hasDeviceConstraints();
+    auto entry = gateSet ? mqt::getEntryPoint(getOperation()) : func::FuncOp{};
+    if (gateSet &&
+        (!entry || !entry.getBody().hasOneBlock() ||
+         llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType))) {
+      getOperation().emitError(
+          "gate-set synthesis requires fixed-width entry-block allocations");
+      return signalPassFailure();
     }
     bool hasStatic = false;
-    const auto staticSites = getOperation().walk([&](qco::StaticOp op) {
-      hasStatic = true;
-      const auto site = static_cast<CompilerTarget::SiteId>(op.getIndex());
-      if (environment_.target().vertexForSite(site)) {
-        return WalkResult::advance();
+    const auto checked = getOperation().walk([&](Operation* operation) {
+      if (operation->getNumSuccessors()) {
+        operation->emitError(
+            "target compilation requires structured QCO/SCF input; normalize "
+            "CFG branches before compilation");
+        return WalkResult::interrupt();
       }
-      if (!target.hasDeviceConstraints()) {
-        op.emitError("gate-set synthesis requires allocated program qubits");
-      } else {
-        op.emitError() << "target does not contain static site " << site;
-      }
-      return WalkResult::interrupt();
-    });
-    if (staticSites.wasInterrupted()) {
-      signalPassFailure();
-      return;
-    }
-    if (pipeline_ == TargetPipeline::Synthesize &&
-        environment_.target().connectivityKind() !=
-            CompilerTarget::Connectivity::Kind::AllToAll &&
-        !hasStatic) {
-      getOperation().emitError(
-          "target synthesis requires all-to-all connectivity; use target "
-          "compilation for routing");
-      signalPassFailure();
-      return;
-    }
-    if (source_ == TargetSource::Explicit) {
-      getAnalysis<TargetEnvironmentAnalysis>().initialize(environment_);
-    }
-    auto result = getOperation().walk([](Operation* operation) {
-      if (operation->getNumSuccessors() == 0) {
-        return WalkResult::advance();
-      }
-      operation->emitError(
-          "target compilation requires structured QCO/SCF input; normalize "
-          "CFG branches before compilation");
-      return WalkResult::interrupt();
-    });
-    if (result.wasInterrupted()) {
-      signalPassFailure();
-      return;
-    }
-    if (!target.hasDeviceConstraints()) {
-      auto entry = mqt::getEntryPoint(getOperation());
-      if (!entry || !entry.getBody().hasOneBlock() ||
-          llvm::any_of(entry.getArgumentTypes(), qco::isLinearQubitType)) {
-        getOperation().emitError(
-            "gate-set synthesis requires fixed-width entry-block allocations");
-        signalPassFailure();
-        return;
-      }
-      const auto allocations = getOperation().walk([&](Operation* op) {
-        if (!isa<qco::AllocOp, qtensor::AllocOp>(op)) {
-          return WalkResult::advance();
-        }
-        if (op->getBlock() != &entry.getBody().front()) {
-          op->emitError("gate-set synthesis requires entry-block allocations");
+      if (gateSet && isa<qco::AllocOp, qtensor::AllocOp>(operation)) {
+        if (operation->getBlock() != &entry.getBody().front()) {
+          operation->emitError(
+              "gate-set synthesis requires entry-block allocations");
           return WalkResult::interrupt();
         }
-        if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
+        if (auto tensor = dyn_cast<qtensor::AllocOp>(operation)) {
           const auto extent = getConstantIntValue(tensor.getSize());
           if (!extent || *extent < 0) {
             tensor.emitError(
@@ -455,17 +426,44 @@ protected:
             return WalkResult::interrupt();
           }
         }
-        return WalkResult::advance();
-      });
-      if (allocations.wasInterrupted()) {
-        signalPassFailure();
-        return;
       }
-    } else if (hasStatic) {
-      getOperation()->removeAttr(mqt::kSourceQubitCountAttr);
-    } else if (failed(prepareLayout(getOperation(), environment_))) {
-      signalPassFailure();
-      return;
+      auto op = dyn_cast<qco::StaticOp>(operation);
+      if (!op) {
+        return WalkResult::advance();
+      }
+      hasStatic = true;
+      const auto site = static_cast<CompilerTarget::SiteId>(op.getIndex());
+      if (target.vertexForSite(site)) {
+        return WalkResult::advance();
+      }
+      if (gateSet) {
+        op.emitError("gate-set synthesis requires allocated program qubits");
+      } else {
+        op.emitError() << "target does not contain static site " << site;
+      }
+      return WalkResult::interrupt();
+    });
+    if (checked.wasInterrupted()) {
+      return signalPassFailure();
+    }
+    if (pipeline_ == TargetPipeline::Synthesize &&
+        target.connectivityKind() !=
+            CompilerTarget::Connectivity::Kind::AllToAll &&
+        !hasStatic) {
+      getOperation().emitError(
+          "target synthesis requires all-to-all connectivity; use target "
+          "compilation for routing");
+      return signalPassFailure();
+    }
+    if (source_ == TargetSource::Explicit) {
+      getAnalysis<TargetEnvironmentAnalysis>().initialize(environment_);
+    }
+    if (!gateSet) {
+      if (hasStatic) {
+        getOperation()->removeAttr(mqt::kSourceQubitCountAttr);
+      } else if (failed(prepareLayout(getOperation(), environment_))) {
+        return signalPassFailure();
+      }
     }
     if (failed(verifyInputLayout(getOperation()))) {
       signalPassFailure();
@@ -529,7 +527,7 @@ protected:
     pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
         *working, TargetPipeline::Compile, MappingOptions{},
         TargetSource::Attached));
-    populateTargetPreparationCleanup(pm);
+    populateTargetPreparationCleanup(pm, moduleOp);
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
       signalPassFailure();
@@ -666,38 +664,33 @@ static void populateTargetPreparation(
   pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
       environment, pipeline, mapping, source));
   const auto& target = environment.target();
-  if (gatesOnly) {
-    auto hasPhase =
-        input.walk([](qco::GPhaseOp) { return WalkResult::interrupt(); });
-    if (hasPhase.wasInterrupted()) {
-      pm.addPass(mqt::createNormalizeGlobalPhases());
-    }
-    pm.addPass(createCanonicalizerPass(
-        CanonicalizerPassOptions{.cseBetweenIterations = true}));
-  } else {
-    populateTargetPreparationCleanup(pm);
+  if (!gatesOnly) {
+    populateTargetPreparationCleanup(pm, input);
+  } else if (mayContain<qco::GPhaseOp>(input)) {
+    pm.addPass(mqt::createNormalizeGlobalPhases());
   }
   pm.addPass(qco::createCombineControlledGates(target));
   pm.addPass(mqt::createSimplifyQuantum());
   if (gatesOnly) {
     return prepareSynthesis(pm, target);
   }
-  // Remove identity branches and loops before checking payload support or
-  // applying the unroll budget.
-  pm.addPass(createCanonicalizerPass());
-  if (pipeline == TargetPipeline::Compile) {
-    pm.addPass(createSCCPPass());
-    const auto controlFlow = [](RegionBranchOpInterface) {
-      return WalkResult::interrupt();
-    };
-    if (!input || input.walk(controlFlow).wasInterrupted()) {
-      pm.addPass(qco::createUnrollLoopsForPayload());
+  // Only calls and structured control flow can transfer constants across
+  // blocks. Target preparation rejects unstructured branches.
+  if (mayContain<CallOpInterface, RegionBranchOpInterface>(input)) {
+    if (pipeline == TargetPipeline::Compile) {
+      if (mayContain<LoopLikeOpInterface>(input)) {
+        // Fold bounds and identity loops before applying the unroll budget.
+        pm.addPass(createCanonicalizerPass());
+        pm.addPass(createSCCPPass());
+        pm.addPass(qco::createUnrollLoopsForPayload());
+      }
       pm.addPass(createSCCPPass());
+      populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+    } else {
+      pm.addPass(createCanonicalizerPass());
     }
-    // Unrolling exposes static register indices and tensor slots.
-    populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
+    pm.addPass(qco::createLegalizeControlFlow());
   }
-  pm.addPass(qco::createLegalizeControlFlow());
   // Borrow before placement while allocations still prove clean states.
   if (!needsSitesForDecomposition(target)) {
     pm.addPass(qco::createDecomposeMultiControlled(target));

@@ -252,6 +252,28 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
   }
 }
 
+TEST_F(CompilerPipelineTest, FoldsRepeatedTensorAccessBeforePlacement) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func @main() attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %size = arith.constant 2 : index
+      %t = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+      %r, %a = qtensor.extract %t[%zero] : tensor<2x!qco.qubit>
+      %b = qco.h %a : !qco.qubit
+      %u = qtensor.insert %b into %r[%zero] : tensor<2x!qco.qubit>
+      %s, %c = qtensor.extract %u[%zero] : tensor<2x!qco.qubit>
+      %d = qco.h %c : !qco.qubit
+      %v = qtensor.insert %d into %s[%zero] : tensor<2x!qco.qubit>
+      qtensor.dealloc %v : tensor<2x!qco.qubit>
+      return
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+      makeSparseUCZTarget(false), makePayloadSpecification()))));
+  EXPECT_EQ(program->numGates(), 0U);
+}
+
 TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),

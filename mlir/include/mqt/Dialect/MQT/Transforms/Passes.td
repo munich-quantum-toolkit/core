@@ -14,9 +14,9 @@ include "mlir/Pass/PassBase.td"
 def RemoveUnusedQubits : Pass<"remove-unused-qubits", "mlir::ModuleOp"> {
   let summary = "Remove unused quantum allocation and release pairs";
   let description = [{
-    Removes unused QC and QCO qubits and QTensor registers. Gate-set targets
-    retain their program qubits. Run after canonicalization and before device
-    placement to avoid counting idle allocations against device capacity.
+    Folds QTensor extracts and inserts and removes unused QC and QCO qubits
+    and QTensor registers. Gate-set targets retain their program qubits.
+    Run before placement to avoid counting idle slots against device capacity.
     Register shrinking is handled by the corresponding QC and QTensor passes.
   }];
 }
@@ -92,8 +92,14 @@ def PromoteClassicalMemory
     feed constant comparisons. Escaping registers retain storage.
 
     Modules without promotable or destructurable allocations are left unchanged.
+    Registers returned in their defining block need no promotion. If these
+    are the only allocations, the pass can still fold expressions and control
+    flow. Set `defer-output-folding` when a later canonicalizer does that work.
     Run again after static loop expansion to expose constant-index accesses.
   }];
+  let options = [Option<
+      "deferOutputFolding", "defer-output-folding", "bool", "false",
+      "Leave directly returned registers to a following canonicalizer">];
 }
 
 def SimplifyClassicalControl
