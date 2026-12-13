@@ -1389,6 +1389,23 @@ private:
     bool rankAdjacent = false;
   };
 
+  // On a connected graph, distance parity gives a two-coloring exactly
+  // when no edge joins sites at the same distance from the first site.
+  static bool isBipartite(const CompilerTarget& target) {
+    auto levels = target.distanceMatrix();
+    if (levels.empty()) {
+      return false;
+    }
+    for (size_t u = 0; u < target.numSites(); ++u) {
+      for (const auto v : target.explicitNeighbours(u)) {
+        if (levels[u] == levels[v]) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   /// Try the full graph first and, if requested, omit its lightest edges.
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
@@ -1396,8 +1413,17 @@ private:
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
     size_t remaining = budget - reserved;
-    auto vertices = findTopologyLayout(graph, target, remaining);
-    const bool adjacent = vertices.has_value();
+    // An odd cycle can never embed in a bipartite target. Compete with a
+    // routed start whose single nonlocal interaction spans two couplings.
+    const bool attachLeaf = cutoff == 0 && target.maxDegree() >= 3 &&
+                            graph.size() >= 5 && graph.size() % 2 != 0 &&
+                            llvm::all_of(graph,
+                                         [](const auto& neighbors) {
+                                           return neighbors.size() == 2;
+                                         }) &&
+                            isBipartite(target);
+    auto vertices = findTopologyLayout(graph, target, remaining, 0, attachLeaf);
+    const bool adjacent = vertices.has_value() && !attachLeaf;
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);

@@ -67,6 +67,72 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
   }
 }
 
+TEST(TopologyEmbedding, SkipShortCycleWhenGrowingFromBothEnds) {
+  // A triangle and a hexagon share site 0. Trying the triangle first would
+  // exhaust the assignment budget before reaching the hexagon.
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(8,
+                             CompilerTarget::Connectivity::fromCouplings({
+                                 {0, 1},
+                                 {1, 2},
+                                 {2, 0},
+                                 {0, 3},
+                                 {3, 4},
+                                 {4, 5},
+                                 {5, 6},
+                                 {6, 7},
+                                 {7, 0},
+                             }),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  // Number wires so that the search extends alternating ends of the path.
+  const SmallVector<size_t> cycle{0, 1, 3, 5, 4, 2};
+  SmallVector<SmallVector<Interaction>, 0> graph(cycle.size());
+  for (const auto [i, wire] : llvm::enumerate(cycle)) {
+    const auto next = cycle[(i + 1) % cycle.size()];
+    graph[wire].emplace_back(next, 1);
+    graph[next].emplace_back(wire, 1);
+  }
+  size_t budget = 24;
+  auto layout = findTopologyLayout(graph, target, budget);
+  ASSERT_TRUE(layout);
+  EXPECT_TRUE(std::ranges::is_permutation(
+      *layout, llvm::to_vector(llvm::seq(target.numSites()))));
+  for (const auto [i, wire] : llvm::enumerate(cycle)) {
+    const auto next = cycle[(i + 1) % cycle.size()];
+    EXPECT_TRUE(target.areAdjacent((*layout)[wire], (*layout)[next]));
+  }
+}
+
+TEST(TopologyEmbedding, AttachOneWireToAnEvenCycle) {
+  // A square with a pendant site has no odd cycles. The logical numbering
+  // alternates the search direction so the junction is not the first wire.
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(5,
+                             CompilerTarget::Connectivity::fromCouplings(
+                                 {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {0, 4}}),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  const SmallVector<size_t> cycle{0, 1, 3, 4, 2};
+  SmallVector<SmallVector<Interaction>, 0> graph(cycle.size());
+  for (const auto [i, wire] : llvm::enumerate(cycle)) {
+    const auto next = cycle[(i + 1) % cycle.size()];
+    graph[wire].emplace_back(next, 1);
+    graph[next].emplace_back(wire, 1);
+  }
+  size_t budget = 1000;
+  EXPECT_FALSE(findTopologyLayout(graph, target, budget));
+  auto layout = findTopologyLayout(graph, target, budget, /*cutoff=*/0,
+                                   /*attachLeaf=*/true);
+  ASSERT_TRUE(layout);
+  ASSERT_TRUE(std::ranges::is_permutation(
+      *layout, llvm::to_vector(llvm::seq(target.numSites()))));
+  size_t span = 0;
+  for (const auto [i, wire] : llvm::enumerate(cycle)) {
+    const auto next = cycle[(i + 1) % cycle.size()];
+    span += target.distanceBetween((*layout)[wire], (*layout)[next]);
+  }
+  EXPECT_EQ(span, cycle.size() + 1);
+}
+
 TEST(TopologyEmbedding, ReuseRemainingBudgetForFrequentEdges) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),

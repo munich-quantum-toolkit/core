@@ -28,6 +28,7 @@ namespace {
 struct SearchStep {
   size_t wire;
   SmallVector<size_t> previous;
+  std::optional<size_t> otherEnd = std::nullopt;
 };
 } // namespace
 
@@ -44,6 +45,7 @@ planSearch(ArrayRef<SmallVector<Interaction>> graph, ArrayRef<size_t> degree,
   SmallVector<size_t> bound(graph.size(), 0);
   llvm::BitVector selected(graph.size());
   SmallVector<SearchStep> steps;
+  bool singleCycle = true;
   while (!remaining.empty()) {
     const auto rank = [&](size_t wire) {
       return std::pair{bound[wire], degree[wire]};
@@ -63,14 +65,56 @@ planSearch(ArrayRef<SmallVector<Interaction>> graph, ArrayRef<size_t> degree,
       ++bound[neighbor];
     }
     selected.set(wire);
+    singleCycle = singleCycle && degree[wire] == 2 &&
+                  (steps.size() == 1 || !step.previous.empty());
+  }
+  // On a single cycle each intermediate step extends one end of a path.
+  // Record the opposite end even when the search alternates between ends.
+  if (singleCycle && steps.size() >= 3) {
+    auto other = steps.front().wire;
+    for (size_t i = 1; i + 1 < steps.size(); ++i) {
+      if (steps[i].previous.front() == other) {
+        other = steps[i - 1].wire;
+      }
+      steps[i].otherEnd = other;
+    }
   }
   return steps;
 }
 
+// The unbound arc must reach the other end through enough distinct free sites.
+// Include the proposed site in the count and exclude a direct closing edge.
+static bool canCloseCycle(const CompilerTarget& target, llvm::BitVector seen,
+                          size_t site, size_t otherEnd, size_t required,
+                          size_t& probeBudget) {
+  SmallVector<size_t> reachable{site};
+  seen.set(site);
+  bool closes = false;
+  for (size_t i = 0; i < reachable.size(); ++i) {
+    if (probeBudget == 0) {
+      return true; // An incomplete probe cannot rule out a placement.
+    }
+    --probeBudget;
+    for (const auto next : target.explicitNeighbours(reachable[i])) {
+      if (next == otherEnd && i != 0) {
+        closes = true;
+      }
+      if (!seen[next]) {
+        seen.set(next);
+        reachable.push_back(next);
+      }
+    }
+    if (closes && reachable.size() >= required) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
-                   const CompilerTarget& target, size_t& budget,
-                   size_t cutoff) {
+                   const CompilerTarget& target, size_t& budget, size_t cutoff,
+                   bool attachLeaf) {
   if (graph.size() > target.numSites() || graph.size() > budget) {
     return std::nullopt;
   }
@@ -93,13 +137,31 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
     return sites;
   }
 
-  const auto steps = planSearch(graph, degree, cutoff);
+  auto steps = planSearch(graph, degree, cutoff);
+  size_t cycleSize = steps.size();
+  if (attachLeaf) {
+    if (steps.size() < 4 || !steps[1].otherEnd) {
+      return std::nullopt;
+    }
+    // Close the path one step early and attach the last wire to one end.
+    // The omitted interaction then spans two couplings via the junction.
+    --cycleSize;
+    auto& close = steps[cycleSize - 1];
+    const auto junction = *close.otherEnd;
+    close.previous.push_back(junction);
+    close.otherEnd.reset();
+    steps.back().previous.assign(1, junction);
+    ++degree[junction];
+    --degree[steps.back().wire];
+  }
   const size_t idle = graph.size() - steps.size();
   SmallVector<size_t> layout(sites.size(), sites.size());
   llvm::BitVector used(sites.size());
   // Each frame borrows the untried suffix of a sorted neighbor list.
   SmallVector<ArrayRef<size_t>> candidates(steps.size() + 1);
   candidates.front() = sites;
+  // Bound connectivity probes separately so they never consume assignments.
+  size_t probeBudget = budget;
   size_t depth = 0;
   while (depth < steps.size()) {
     auto& choices = candidates[depth];
@@ -122,6 +184,11 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
         llvm::any_of(step.previous, [&](size_t neighbor) {
           return !target.areAdjacent(site, layout[neighbor]);
         })) {
+      continue;
+    }
+    if (step.otherEnd && probeBudget != 0 &&
+        !canCloseCycle(target, used, site, layout[*step.otherEnd],
+                       cycleSize - depth, probeBudget)) {
       continue;
     }
     used.set(site);
