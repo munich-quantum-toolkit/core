@@ -113,6 +113,7 @@ enum class SymbolKind : uint8_t {
   Array,
   GateLocalScalar,
   Constant,
+  Duration,
   Register,
   GateParameter,
   GateQubit,
@@ -123,6 +124,8 @@ struct Symbol {
   ScalarType type = ScalarType::Int;
   uint32_t id = 0;
   std::optional<Constant> constant;
+  // Duration names borrow their resolved literal from the syntax program.
+  const DurationLiteral* duration = nullptr;
   unsigned integerWidth = 0;
   unsigned angleWidth = 0;
 };
@@ -2397,6 +2400,12 @@ private:
           return true;
         }
         const auto* symbol = lookup(expression.identifier);
+        if (symbol != nullptr && symbol->duration != nullptr) {
+          return fail(
+              expression.location,
+              "duration '" + expression.identifier +
+                  "' can only be used in a duration initializer or delay");
+        }
         return symbol != nullptr && symbol->kind == SymbolKind::Constant;
       }
       case Expr::Kind::Int:
@@ -3501,6 +3510,29 @@ private:
     return indices;
   }
 
+  [[nodiscard]] FailureOr<const DurationLiteral*>
+  resolveDuration(const SyntaxDuration& duration,
+                  bool requireConst = false) const {
+    if (const auto* literal = std::get_if<DurationLiteral>(&duration)) {
+      return literal;
+    }
+    const auto& reference = std::get<DurationReference>(duration);
+    const auto* symbol = lookup(reference.identifier);
+    if (symbol == nullptr) {
+      return fail(reference.location,
+                  "unknown duration '" + reference.identifier + "'");
+    }
+    if (symbol->duration == nullptr) {
+      return fail(reference.location, "identifier '" + reference.identifier +
+                                          "' is not a duration");
+    }
+    if (requireConst && symbol->kind != SymbolKind::Constant) {
+      return fail(reference.location,
+                  "const duration requires a constant initializer");
+    }
+    return symbol->duration;
+  }
+
   [[nodiscard]] LogicalResult analyzeBody(ArrayRef<SyntaxStatementId> source,
                                           std::vector<StatementId>& destination,
                                           const bool global) {
@@ -3538,6 +3570,18 @@ private:
           } else if constexpr (std::is_same_v<T, SyntaxScalarDeclaration>) {
             return analyzeScalarDeclaration(statement.location, data,
                                             destination, global);
+          } else if constexpr (std::is_same_v<T, SyntaxDurationDeclaration>) {
+            if (program.openQASM2) {
+              return fail(statement.location, "duration requires OpenQASM 3");
+            }
+            MQT_OQ3_TRY_ASSIGN(duration,
+                               resolveDuration(data.initializer, data.isConst));
+            return declare(statement.location, data.identifier,
+                           {
+                               .kind = data.isConst ? SymbolKind::Constant
+                                                    : SymbolKind::Duration,
+                               .duration = duration,
+                           });
           } else if constexpr (std::is_same_v<T, SyntaxArrayDeclaration>) {
             return analyzeArrayDeclaration(statement.location, data,
                                            destination, global);
@@ -3556,18 +3600,19 @@ private:
             if (program.openQASM2) {
               return fail(statement.location, "delay requires OpenQASM 3");
             }
+            MQT_OQ3_TRY_ASSIGN(duration, resolveDuration(data.duration));
             MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(data.operand));
             if (qubits.size() != 1) {
               return fail(data.operand.location,
                           "delay requires a single qubit");
             }
-            MQT_OQ3_TRY_ASSIGN(
-                analyzed,
-                addStatement(statement.location, DelayStatement{
-                                                     .qubit = qubits.front(),
-                                                     .duration = data.duration,
-                                                     .unit = data.unit.str(),
-                                                 }));
+            MQT_OQ3_TRY_ASSIGN(analyzed,
+                               addStatement(statement.location,
+                                            DelayStatement{
+                                                .qubit = qubits.front(),
+                                                .duration = duration->value,
+                                                .unit = duration->unit.str(),
+                                            }));
             destination.push_back(analyzed);
             return success();
           } else if constexpr (std::is_same_v<T, SyntaxReset>) {

@@ -68,14 +68,14 @@ includes switches generated from indexed tables.
 | Versions and includes      | Versionless input and versions 2.0, 3.0, and 3.1 are accepted within the supported subset below. `stdgates.inc`, `qelib1.inc`, and nested textual includes are supported.                                                                                          |
 | Classical types            | `bit`, `bool`, `int`, `uint`, and `float` declarations are supported, including integer widths 1–64 and `float[64]`. Initialized compile-time `angle[N]` values support widths 1–52. Other sized scalar declarations, complex values, and aliases are unsupported. |
 | Inputs                     | Global `input float name;` and `input float[64] name;` become named `f64` entry-point arguments in declaration order. Other input types and widths are diagnosed; names beginning `_mqt_` are reserved. Inputs are not implicit outputs.                           |
-| Outputs                    | Explicit `output` declarations are preserved in source order. Without any explicit output, global scalars and bit registers become outputs.                                                                                                                        |
+| Outputs                    | Explicit `output` declarations are preserved in source order. Without any explicit output, global runtime scalars and bit registers become outputs.                                                                                                                |
 | Gates                      | Language gates, the standard libraries, custom gates, broadcasting, and `inv`, `ctrl`, `negctrl`, and `pow` modifiers are supported. Custom definitions remain private QC functions instead of being expanded at every use. Recursive custom gates are rejected.   |
-| Quantum statements         | Measurement, reset, barrier, and OpenQASM 3 delays with literal durations are supported. A program can use either program qubits or physical qubits.                                                                                                               |
+| Quantum statements         | Measurement, reset, barrier, and OpenQASM 3 delays with literal or named durations are supported. A program can use either program qubits or physical qubits.                                                                                                      |
 | Expressions                | Scalar arithmetic, comparisons, Boolean expressions, and the supported math functions are type checked before translation. Initialized bit registers support `~`, `&`, `\|`, `^`, `<<`, `>>`, `popcount`, `rotl`, and `rotr`.                                      |
 | Structured control         | `if`, `switch`, supported range-based `for`, and `while`. `break` exits the innermost enclosing loop; `continue` advances to its next iteration. Both may appear inside conditional and switch bodies.                                                             |
 | Dynamic indexing           | Classical bit and array indices can be dynamic and must remain in bounds. A nonconstant qubit index must be a proven affine expression as described below.                                                                                                         |
 | Classical arrays           | Global, fixed-size arrays of `bool`, `int`, `uint`, `float`, and `angle`, with up to seven dimensions and the scalar widths above.                                                                                                                                 |
-| Unsupported language areas | Quantum subroutines, `extern`, calibrations, duration expressions, and other array forms are diagnosed.                                                                                                                                                            |
+| Unsupported language areas | Quantum subroutines, `extern`, calibrations, duration arithmetic, and other array forms are diagnosed.                                                                                                                                                             |
 
 Classical `def` subroutines support by-value `bool`, `int[N]`, `uint[N]`,
 `float[64]`, and `bit[N]` parameters and one optional result. For example,
@@ -105,10 +105,24 @@ disjoint; unresolved overlap is rejected conservatively. Runtime indices and
 slices must remain in bounds, and array assignments require matching runtime
 shapes, as outside subroutines.
 
-MQT Core reads and writes per-wire delays, such as `delay[32dt] q[0];` or
-`delay[10ns] $0;`. Use a separate statement for each qubit that should wait
-independently. Listing several qubits in one OpenQASM delay synchronizes them.
-Their shared wait starts when the last qubit is ready.
+OpenQASM 3 delays accept a literal or a named duration. Use a separate delay for
+each qubit that should wait independently. A single delay on several qubits
+would synchronize them, which MQT Core does not support.
+
+```openqasm3
+OPENQASM 3.0;
+qubit[2] q;
+duration wait_time = 10ns;
+delay[wait_time] q[0];
+delay[wait_time] q[1];
+```
+
+Initialize a `duration` with a nonnegative literal or a previously declared
+duration in scope. A `const duration` requires a literal or another
+`const duration`. MQT Core resolves names at compile time and exports literal
+delays. Physical durations keep their units (`ns`, `us` or `µs`, `ms`, `s`).
+Device ticks (`dt`) require an exact unsigned 64-bit count. Duration arithmetic,
+reassignment, `durationof`, and duration inputs and outputs are unsupported.
 
 OpenQASM 2 `opaque` declarations become private external functions with scalar
 parameters followed by qubit operands. They cannot redeclare language primitives
