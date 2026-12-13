@@ -408,14 +408,14 @@ void populateQCStructuralCleanupPipeline(OpPassManager& pm) {
 }
 
 void populateQCCleanupPipeline(OpPassManager& pm) {
-  pm.addPass(mqt::createPromoteClassicalMemory());
+  pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
   populateQCStructuralCleanupPipeline(pm);
 }
 
 void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
   pm.addPass(mlir::mqt::createSimplifyClassicalControl());
-  pm.addPass(mqt::createPromoteClassicalMemory());
+  pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
   pm.addPass(createCanonicalizerPass(
       CanonicalizerPassOptions{.cseBetweenIterations = true}));

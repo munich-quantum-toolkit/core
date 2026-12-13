@@ -115,19 +115,16 @@ TEST_F(QCToQIRAdaptiveNativeTest, ChecksAttachedTargetRequirements) {
        }) {
     SCOPED_TRACE(diagnostic);
     auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-      func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+      func.func @main() attributes {mqt.entry_point} {
         %zero = arith.constant 0 : index
         %one = arith.constant 1 : index
         %two = arith.constant 2 : index
         %three = arith.addi %one, %two : index
-        %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
         %q = qc.static 0 : !qc.qubit
         scf.for %i = %zero to %three step %one {
           qc.h %q : !qc.qubit
         }
-        %bit = qc.measure %q : !qc.qubit -> i1
-        cbit.store %bit, %out[%zero] : !cbit.reg<1>
-        return %out : !cbit.reg<1>
+        return
       }
     })mlir",
                                                 &context);
@@ -137,7 +134,6 @@ TEST_F(QCToQIRAdaptiveNativeTest, ChecksAttachedTargetRequirements) {
             .id = ProgramCapability::COUNTED_ITERATION.str(),
             .constraints = {{.id = "max-iteration-count", .value = maximum}},
         },
-        {.id = "qir.arrays"},
     };
     if (integers) {
       capabilities.push_back({.id = "qir.int-computations"});

@@ -388,7 +388,8 @@ TEST_F(ClassicalSimplificationTest, PromotesWideSnapshotComparisons) {
   };
   check();
   PassManager manager(&context_);
-  manager.addPass(mqt::createPromoteClassicalMemory());
+  manager.addPass(
+      mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
   EXPECT_TRUE(function.getOps<cbit::ReadOp>().empty());
   moduleOp->walk(
