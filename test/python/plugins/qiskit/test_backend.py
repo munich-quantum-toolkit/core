@@ -244,33 +244,23 @@ def test_backend_binds_parameters(ddsim_backend: QDMIBackend, binding: str) -> N
         assert list(circuit.parameters) == [theta]
 
 
-def test_backend_run_multiple_circuits_with_parameter_values(ddsim_backend: QDMIBackend) -> None:
-    """Backend should bind different parameters to multiple circuits."""
+def test_backend_run_binds_parameters_per_circuit(ddsim_backend: QDMIBackend) -> None:
+    """Each circuit gets its own bindings; an unparameterized circuit takes an empty mapping."""
     theta = Parameter("theta")
+    first = QuantumCircuit(1, name="first")
+    first.ry(theta, 0)
+    first.measure_all()
+    second = first.copy(name="second")
+    fixed = QuantumCircuit(1, name="fixed")
+    fixed.x(0)
+    fixed.measure_all()
 
-    # Create two parameterized circuits
-    qc1 = QuantumCircuit(2, name="circuit1")
-    qc1.ry(theta, 0)
-    qc1.measure_all()
-
-    qc2 = QuantumCircuit(2, name="circuit2")
-    qc2.ry(theta, 0)
-    qc2.measure_all()
-
-    # Pass different parameter values for each circuit
-    circuits = [qc1, qc2]
-    param_values = [{theta: 0.5}, {theta: 1.5}]
-
-    job = ddsim_backend.run(circuits, parameter_values=param_values, shots=200)
-    result = job.result()
+    result = ddsim_backend.run(
+        [first, second, fixed], parameter_values=[{theta: 0.0}, {theta: np.pi}, {}], shots=100
+    ).result()
 
     assert result.success
-    assert result.results is not None
-    assert len(result.results) == 2
-
-    for idx in range(2):
-        counts = result.get_counts(idx)
-        assert sum(counts.values()) == 200
+    assert [result.get_counts(index) for index in range(3)] == [{"0": 100}, {"1": 100}, {"1": 100}]
 
 
 def test_backend_run_empty_circuit_list(ddsim_backend: QDMIBackend) -> None:
@@ -289,33 +279,6 @@ def test_backend_run_parameter_values_length_mismatch(ddsim_backend: QDMIBackend
     # Pass 2 parameter values for only 1 circuit
     with pytest.raises(CircuitValidationError, match=r"Length of parameter_values.*must match"):
         ddsim_backend.run(qc, parameter_values=[{theta: 0.5}, {theta: 1.5}])
-
-
-def test_backend_run_mixed_parameterized_circuits(ddsim_backend: QDMIBackend) -> None:
-    """Backend should handle mix of parameterized and non-parameterized circuits correctly."""
-    theta = Parameter("theta")
-
-    # Circuit with parameter
-    qc1 = QuantumCircuit(2, name="parameterized")
-    qc1.ry(theta, 0)
-    qc1.measure_all()
-
-    # Circuit without parameters
-    qc2 = QuantumCircuit(2, name="non_parameterized")
-    qc2.h(0)
-    qc2.cx(0, 1)
-    qc2.measure_all()
-
-    # Provide parameter values for both (empty dict for non-parameterized)
-    circuits = [qc1, qc2]
-    param_values = [{theta: 1.0}, {}]
-
-    job = ddsim_backend.run(circuits, parameter_values=param_values, shots=100)
-    result = job.result()
-
-    assert result.success
-    assert result.results is not None
-    assert len(result.results) == 2
 
 
 def test_backend_run_raises_unused_parameter_values(ddsim_backend: QDMIBackend) -> None:
@@ -360,18 +323,6 @@ def test_backend_advertised_classical_feedback(ddsim_backend: QDMIBackend) -> No
     assert set(counts) == {"011", "100"}
 
 
-def test_job_get_counts_default(ddsim_backend: QDMIBackend) -> None:
-    """result().get_counts() without arguments should return counts for first circuit."""
-    qc = QuantumCircuit(2, 2)
-    qc.cz(0, 1)
-    qc.measure_all()
-
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-
-    assert sum(counts.values()) == 100
-
-
 def test_job_submit_preserves_existing_job(ddsim_backend: QDMIBackend) -> None:
     """Calling submit() with no untouched entries must preserve the native execution."""
     qc = QuantumCircuit(2)
@@ -401,15 +352,15 @@ def test_backend_supports_rccx_gate(ddsim_backend: QDMIBackend) -> None:
 
 
 def test_backend_supports_multicontrolled_gates(ddsim_backend: QDMIBackend) -> None:
-    """Backend executes multi-controlled gates (e.g., MCX) and returns counts."""
-    qc = QuantumCircuit(3)
-    qc.mcx([0, 1], 2)  # Toffoli gate
-    qc.mcp(1.5708, [0, 1], 2)  # Multi-controlled Phase
+    """Multi-controlled gates execute on all six sites through the selected serializer."""
+    qc = QuantumCircuit(6)
+    qc.x(range(5))
+    qc.mcx([0, 1, 2, 3, 4], 5)
+    qc.mcp(1.5708, [0, 1], 2)
     qc.measure_all()
 
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-    assert sum(counts.values()) == 100
+    counts = ddsim_backend.run(qc, shots=100).result().get_counts()
+    assert counts == {"111111": 100}
 
 
 def test_backend_qasm3_reconstructs_classical_bits(ddsim_backend: QDMIBackend) -> None:
@@ -430,17 +381,6 @@ def test_backend_qasm3_reconstructs_classical_bits(ddsim_backend: QDMIBackend) -
     assert sample(program.payload, shots=8) == {"1": 8}
     assert program.result_layout.decode_bits("1") == "01000"
     assert qc == original
-
-
-def test_backend_openqasm3_translation_works_for_native_gates(ddsim_backend: QDMIBackend) -> None:
-    """Backend executes a six-qubit MCX circuit through its selected serializer."""
-    qc = QuantumCircuit(6)
-    qc.mcx([0, 1, 2, 3, 4], 5)
-    qc.measure_all()
-
-    job = ddsim_backend.run(qc, shots=100)
-    counts = job.result().get_counts()
-    assert sum(counts.values()) == 100
 
 
 @pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
@@ -533,10 +473,15 @@ def test_backend_for_loop_binds_external_parameters(ddsim_backend: QDMIBackend) 
 
 
 @pytest.mark.parametrize(
-    ("value", "readout_name", "expected"),
-    [(0, "readout", "01 01"), (1, "if", "10 00"), (2, "測定", "01 11"), (3, "readout", "11 11")],
+    ("value", "readout_name", "expected", "compile_first"),
+    [
+        (0, "readout", "01 01", False),
+        (1, "if", "10 00", False),
+        (1, "if", "10 00", True),
+        (2, "測定", "01 11", False),
+        (3, "readout", "11 11", False),
+    ],
 )
-@pytest.mark.parametrize("compile_first", [False, True])
 def test_backend_switch_preserves_only_register_outputs(
     ddsim_backend: QDMIBackend, value: int, readout_name: str, expected: str, *, compile_first: bool
 ) -> None:

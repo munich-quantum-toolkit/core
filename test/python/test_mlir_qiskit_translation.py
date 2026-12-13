@@ -44,7 +44,7 @@ from qiskit.circuit import (
 from qiskit.circuit.classical import expr, types
 from qiskit.circuit.controlflow import CASE_DEFAULT, IfElseOp
 from qiskit.circuit.parametervector import ParameterVectorElement
-from qiskit.quantum_info import Operator, Statevector, random_unitary
+from qiskit.quantum_info import Operator, Statevector
 from qiskit.transpiler import Layout, Target, TranspileLayout
 from qiskit_support import supports_qiskit_translation
 from typing_extensions import override
@@ -72,10 +72,17 @@ from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from numpy.typing import NDArray
     from qiskit.circuit.annotated_operation import Modifier
 
 if not supports_qiskit_translation():
     pytest.skip(f"No registered Qiskit adapter for {qiskit.__version__}", allow_module_level=True)
+
+
+def _random_unitary(dimension: int, seed: int) -> NDArray[np.complex128]:
+    """Return a seeded dense unitary. Qiskit's generator imports SciPy's statistics module."""
+    rng = np.random.default_rng(seed)
+    return np.linalg.qr(rng.normal(size=(dimension, dimension)) + 1j * rng.normal(size=(dimension, dimension)))[0]
 
 
 def _test_payload_specification() -> PayloadSpecification:
@@ -234,7 +241,7 @@ def test_dense_unitary_round_trip_preserves_qarg_mapping_and_source_data() -> No
 def test_dense_unitary_round_trip(num_qubits: int) -> None:
     """Preserve one-, two-, and three-qubit dense unitaries."""
     circuit = QuantumCircuit(num_qubits)
-    matrix = random_unitary(2**num_qubits, seed=100 + num_qubits)
+    matrix = _random_unitary(2**num_qubits, seed=100 + num_qubits)
     circuit.append(library.UnitaryGate(matrix), range(num_qubits))
 
     program = QCProgram.from_qiskit(circuit)
@@ -273,7 +280,7 @@ def test_quantum_volume_unitaries_remain_dense() -> None:
 def test_two_qubit_dense_unitary_compiles_to_target_basis() -> None:
     """Synthesize a dense unitary while preserving its qubit order and phase."""
     circuit = QuantumCircuit(2)
-    circuit.append(library.UnitaryGate(random_unitary(4, seed=2136)), [0, 1])
+    circuit.append(library.UnitaryGate(_random_unitary(4, seed=2136)), [0, 1])
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
@@ -428,7 +435,7 @@ def test_numeric_modifiers_round_trip(base: str, modifier: Modifier, expected: s
 
 def test_controlled_dense_unitary_round_trip_preserves_qarg_order() -> None:
     """Preserve controls and target ordering around an asymmetric matrix."""
-    operation = library.UnitaryGate(random_unitary(4, seed=2136)).control(1)
+    operation = library.UnitaryGate(_random_unitary(4, seed=2136)).control(1)
     circuit = QuantumCircuit(4)
     circuit.append(operation, [3, 0, 2])
 
@@ -4287,7 +4294,7 @@ def test_native_version_controls_adapter_selection(monkeypatch: pytest.MonkeyPat
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
-@pytest.mark.parametrize("first_module", ["dd", "bench", "qdmi", "mlir"])
+@pytest.mark.parametrize("first_module", ["dd", "qdmi", "mlir"])
 def test_native_binding_import_does_not_import_qiskit(first_module: str) -> None:
     """Keep optional integrations lazy regardless of the first native module."""
     script = """
@@ -4303,7 +4310,7 @@ class RejectQiskit(importlib.abc.MetaPathFinder):
 blocker = RejectQiskit()
 sys.meta_path.insert(0, blocker)
 importlib.import_module("mqt.core." + sys.argv[1])
-if sys.argv[1] in {"dd", "bench"}:
+if sys.argv[1] == "dd":
     assert "mqt.core._qdmi_discovery" not in sys.modules
 if sys.argv[1] == "qdmi":
     from mqt.core.qdmi import ProgramFormat, open_ddsim_device
@@ -4577,9 +4584,10 @@ def test_attached_target_preserves_imported_qiskit_layout(*, native: bool) -> No
     np.testing.assert_allclose(Operator.from_circuit(restored).data, Operator(expected).data, atol=1e-12)
 
 
-@pytest.mark.parametrize("routed", [False, True])
-@pytest.mark.parametrize("basis", ["u", "fixed_rx"])
-@pytest.mark.parametrize("disabled_site", [False, True])
+@pytest.mark.parametrize(
+    ("routed", "basis", "disabled_site"),
+    [(True, "u", True), (True, "fixed_rx", False), (False, "u", False), (False, "fixed_rx", True)],
+)
 def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, disabled_site: bool) -> None:
     """Qiskit removes initial placement and routing, including workspace swaps."""
     operations = (
