@@ -561,19 +561,16 @@ TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
   )";
   for (const auto* source : {square, root}) {
     SCOPED_TRACE(source);
-    auto emitted =
-        runDefaultPipeline(OpenQASMProgram(source), ProgramFormat::OpenQASM3);
-    MQT_ASSERT_SUCCESS(emitted);
-    auto restored = QCProgram::fromOpenQASMString(
-        std::get<OpenQASMProgram>(*emitted).source());
-    MQT_ASSERT_SUCCESS(restored);
-    auto qco = std::move(*restored).intoQCO();
-    ASSERT_TRUE(succeeded(qco));
-    ASSERT_TRUE(succeeded(qco->runPassPipeline("unroll-modifiers")));
-    auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1);
-    EXPECT_EQ(counts->begin()->first, "1");
+    auto emitted = value(
+        runDefaultPipeline(OpenQASMProgram(source), ProgramFormat::OpenQASM3));
+    auto restored = value(QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(emitted).source()));
+    auto program = value(std::move(restored).intoQCO());
+    ASSERT_TRUE(succeeded(program.runPassPipeline("unroll-modifiers")));
+    auto counts =
+        value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 42));
+    ASSERT_EQ(counts.size(), 1);
+    EXPECT_EQ(counts.begin()->first, "1");
   }
 }
 

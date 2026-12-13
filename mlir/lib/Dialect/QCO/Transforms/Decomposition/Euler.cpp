@@ -371,43 +371,32 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
   if (terms.size() == 1) {
     return scaled(terms.front());
   }
-  const auto normalized = [&](const RotationAngleTerm& term) {
-    return mqt::variantToValue(
-        builder, loc, normalizeRotationParameter(builder, loc, scaled(term)));
-  };
-  const auto& first = terms.front();
-  if (llvm::all_of(terms.drop_front(), [&](const auto& term) {
-        return term.value == first.value && term.scale == first.scale;
-      })) {
-    // Reduce modulo 4*pi before multiplying even very large input angles.
-    return builder.createOrFold<arith::MulFOp>(
-        loc, normalized(first),
-        mqt::constantFromScalar(builder, loc,
-                                static_cast<double>(terms.size())));
-  }
-  // Share repeated subexpressions without reassociating the balanced sum.
-  // Summing all copies of each operand first can lose small differences.
-  llvm::SmallDenseMap<std::pair<Value, uint64_t>, Value> values;
+  // Share subexpressions without regrouping near-cancelling terms.
+  llvm::SmallDenseMap<std::pair<Value, uint64_t>, Value> normalized;
   auto angles = llvm::map_to_vector(terms, [&](const RotationAngleTerm& term) {
-    auto& angle = values[{term.value, std::bit_cast<uint64_t>(term.scale)}];
+    auto& angle = normalized[{term.value, std::bit_cast<uint64_t>(term.scale)}];
     if (!angle) {
-      angle = normalized(term);
+      angle = mqt::variantToValue(
+          builder, loc, normalizeRotationParameter(builder, loc, scaled(term)));
     }
     return angle;
   });
-  const bool shareSums = values.size() < terms.size();
-  DenseMap<std::pair<Value, Value>, Value> sums;
+  if (normalized.size() == 1) {
+    // Reduce modulo 4*pi before multiplying even very large input angles.
+    return builder.createOrFold<arith::MulFOp>(
+        loc, angles.front(),
+        mqt::constantFromScalar(builder, loc,
+                                static_cast<double>(terms.size())));
+  }
+  const bool repeated = normalized.size() < terms.size();
+  llvm::SmallDenseMap<std::pair<Value, Value>, Value> sums;
   for (size_t stride = 1; stride < angles.size(); stride *= 2) {
     for (size_t i = 0; i + stride < angles.size(); i += 2 * stride) {
-      auto lhs = angles[i];
-      auto rhs = angles[i + stride];
-      if (!shareSums) {
-        angles[i] = builder.createOrFold<arith::AddFOp>(loc, lhs, rhs);
-        continue;
-      }
-      auto& sum = sums[{lhs, rhs}];
+      Value fresh;
+      auto& sum = repeated ? sums[{angles[i], angles[i + stride]}] : fresh;
       if (!sum) {
-        sum = builder.createOrFold<arith::AddFOp>(loc, lhs, rhs);
+        sum = builder.createOrFold<arith::AddFOp>(loc, angles[i],
+                                                  angles[i + stride]);
       }
       angles[i] = sum;
     }
@@ -417,11 +406,8 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
 
 Value sumRotationAngles(OpBuilder& builder, Location loc,
                         ArrayRef<Value> inputs) {
-  SmallVector<RotationAngleTerm> angles;
-  angles.reserve(inputs.size());
-  for (auto input : inputs) {
-    angles.push_back({.value = input});
-  }
+  auto angles = llvm::map_to_vector(
+      inputs, [](Value input) { return RotationAngleTerm{.value = input}; });
   simplifyRotationAngles(angles);
   return emitRotationAngleSum(builder, loc, angles);
 }
