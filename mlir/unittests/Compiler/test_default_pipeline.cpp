@@ -1106,16 +1106,15 @@ INSTANTIATE_TEST_SUITE_P(
             "QubitReuse", MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits),
             nullptr, MQT_NAMED_BUILDER(mlir::qir::hGatesAndResetsOnOneQubit),
             true, "reuse-qubits,mqt-qco-default"},
-        CompilerPipelineTestCase{
-            "QubitReuseWithLifting",
-            MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits),
-            nullptr, MQT_NAMED_BUILDER(mlir::qir::reusedCX), true,
-            "mqt-qubit-reuse,mqt-qco-default"},
-        CompilerPipelineTestCase{
-            "QubitReuseWithoutLifting",
-            MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits),
-            nullptr,
-            MQT_NAMED_BUILDER(mlir::qir::singleControlledXOnIndividualQubits),
-            true, "reuse-qubits,mqt-qco-default"}));
+        CompilerPipelineTestCase{"QubitReuseWithLifting",
+                                 MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
+                                 nullptr,
+                                 MQT_NAMED_BUILDER(mlir::qir::reusedBellPair),
+                                 true, "mqt-qubit-reuse,mqt-qco-default"},
+        CompilerPipelineTestCase{"QubitReuseWithoutLifting",
+                                 MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
+                                 nullptr,
+                                 MQT_NAMED_BUILDER(mlir::qir::measuredBellPair),
+                                 true, "reuse-qubits,mqt-qco-default"}));
 
 } // namespace mqt::test::compiler::default_pipeline

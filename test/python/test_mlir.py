@@ -2308,13 +2308,23 @@ def test_qco_program_invalid_target_pipeline_preserves_input() -> None:
 
 
 def test_qco_program_reuses_qubits() -> None:
-    """Both Python reuse APIs reduce independent single-qubit allocations."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit a; qubit b; h a; h b; measure a; measure b;'
+    """Both APIs reuse a single qubit and preserve both measurements."""
+    source = """
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit a; qubit b;
+    h a; h b;
+    bit[2] c;
+    c[0] = measure a;
+    c[1] = measure b;
+    """
     program = QCProgram.from_openqasm_str(source).to_qco()
     for method in ("reuse_qubits", "run_qubit_reuse_pipeline"):
         reused = program.copy()
         getattr(reused, method)()
-        assert reused.inspect().num_qubits == 1
+        info = reused.inspect()
+        assert info.num_qubits == 1
+        assert info.gate_counts["measure"] == 2
 
 
 def test_typed_passes_preserve_full_unitary() -> None:

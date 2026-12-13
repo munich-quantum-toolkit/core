@@ -724,33 +724,35 @@ def ReplaceClassicalControls
 
 def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary =
-      "This pass attempts to utilize qubit reuse to reduce the number of "
-      "resources required for a quantum program. "
-      "It does so by looking for qubits that do not interact with each other "
-      "directly or indirectly and attempting to reset and reuse one of them "
-      "for the other. "
-      "By combining this pass with the `measurement-lifting` and "
-      "`replace-classical-controls` passes, it is possible to reduce the "
-      "number of qubits required for a quantum program significantly.";
+  let summary = "Reset and reuse qubits with disjoint lifetimes";
   let description = [{
-    This pass searches for qubits that do not interact with each other directly or indirectly and attempts to reset
-    and reuse one of them for the other. Improved results can be achieved by combining this pass with the
-    `measurement-lifting` and `replace-classical-controls` passes, which can reduce the number of qubits required for a quantum program significantly.
-    Only single-qubit allocations are considered for reuse, no `qtensor` allocations.
+    A qubit can serve another purpose after its last use. The pass resets
+    it to `|0⟩` and uses it in place of a fresh allocation.
+
+    In straight-line circuits the pass tracks local qubits and register
+    slots accessed at constant indices. It schedules independent operations
+    to finish lifetimes early and keeps the original order unless reordering
+    reduces peak width. Classical dependencies include values captured by
+    controlled gates.
+
+    A call can participate in the schedule if the private helper and its
+    callees use only the qubits passed to them and have no other effects.
+    When a helper returns a qubit unchanged, the pass can bypass that
+    argument and result at every direct call. This lets the caller release
+    the qubit earlier without inlining the helper.
+
+    For other functions the pass considers scalar allocations and follows
+    their uses to find safe reuse points. Gate-set targets retain their
+    program qubits.
 
     Before rewriting non-unitary functions, the pass summarizes the memory effects
     of unitary helpers and their transitive callees. Proven effect-free calls
-    permit reuse; scoped global phases and unknown effects remain barriers.
+    permit reuse. Scoped global phases and unknown effects remain barriers.
     Unitary helpers are not rewritten, and summaries are discarded after each
     pass invocation.
 
-    Gate-set targets retain their program qubits.
-    Use `only-private` to prepare scratch in helpers before hoisting it.
     Use the `mqt-qubit-reuse` pipeline to run the preparation passes followed by this pass.
   }];
-  let options = [Option<"onlyPrivate", "only-private", "bool", "false",
-                        "Only reuse qubits in private functions">];
 }
 
 def RemoveDeadGates : Pass<"remove-dead-gates", "mlir::ModuleOp"> {
@@ -899,9 +901,13 @@ def QuantumArgumentPromotion
         caller extracts and restores a slot once, even if the callee accesses
         it repeatedly.
 
-        The function must be private with known direct callers. Promotion must
-        introduce at most as many extract/insert pairs across call sites as
-        it removes from the callee.
+        The function must be private with known direct callers. Normally,
+        promotion removes at least as many extract/insert pairs as it adds.
+        If all calls are in the entry block and it uses at least two
+        statically sized local registers, promoting one or two slots can
+        also expose independent lifetimes for qubit reuse. This exception adds
+        at most one operand per register per call and does not apply to
+        gate-set targets.
     }];
 
   let dependentDialects = ["::mlir::func::FuncDialect",
@@ -920,10 +926,11 @@ def AuxiliaryQubitHoisting
     returns it with its other results. At a call inside a loop, allocation
     and release still run in each iteration.
 
-    When one temporary qubit is released before another is allocated, the
-    helper can reset and reuse the same slot. The caller then supplies just
-    one qubit for both lifetimes. The pass leaves scratch in place if keeping
-    the slots live across the whole call could raise peak qubit use.
+    In straight-line helpers, the pass schedules scratch from nested calls
+    together with local qubits. When one lifetime ends before another
+    begins, the helper can reset and reuse the same slot. The caller then
+    supplies just one qubit for both lifetimes. The pass leaves scratch in
+    place if keeping it live across the call could raise peak qubit use.
 
     The pass processes private, single-block helpers with direct calls.
     It starts with callees and skips recursion. This can move scratch

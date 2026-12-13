@@ -1068,8 +1068,9 @@ Value hGatesAndResetsOnOneQubit(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value reusedCX(QIRProgramBuilder& b) {
+Value reusedBellPair(QIRProgramBuilder& b) {
   auto q = b.allocQubit();
+  b.h(q);
   auto c1 = measureStaticScalar(b, q, 0);
   auto* branchBlock = b.getInsertionBlock();
   b.scfIf(c1, [&] { b.x(q); });
@@ -1083,8 +1084,9 @@ Value reusedCX(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value singleControlledXOnIndividualQubits(QIRProgramBuilder& b) {
+Value measuredBellPair(QIRProgramBuilder& b) {
   auto q1 = b.allocQubit();
+  b.h(q1);
   auto q2 = b.allocQubit();
   b.cx(q1, q2);
   measureStaticScalar(b, q1, 0);

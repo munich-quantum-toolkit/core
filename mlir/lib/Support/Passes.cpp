@@ -178,7 +178,6 @@ void registerMQTCompilerPasses() {
           pm.addPass(createSymbolDCEPass());
           // Shorten scratch lifetimes before extending them across calls.
           pm.addPass(mqt::createRemoveUnusedQubits());
-          pm.addPass(qco::createReuseQubits({.onlyPrivate = true}));
           pm.addPass(qco::createAuxiliaryQubitHoisting());
           // Newly exposed scratch arguments start in |0>.
           pm.addPass(qco::createContextSensitiveSpecialization());

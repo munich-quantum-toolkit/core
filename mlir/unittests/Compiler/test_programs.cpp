@@ -1106,6 +1106,47 @@ TEST_F(CompilerPipelineTest, QuantumIPOPreservesCallsAndHoistsScratch) {
   EXPECT_TRUE(succeeded(std::move(*program).intoQC()));
 }
 
+TEST_F(CompilerPipelineTest, QuantumIPOReusesRegistersAcrossRetainedCalls) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(
+    !q = !qco.qubit
+    !reg = tensor<2x!q>
+    module {
+      func.func private @read(%r: !reg, %idle: !q) -> (i1, !reg, !q) {
+        %i = arith.constant 1 : index
+        %rest, %q = qtensor.extract %r[%i] : !reg
+        %x = qco.x %q : !q
+        %out, %bit = qco.measure %x : !q
+        %back = qtensor.insert %out into %rest[%i] : !reg
+        return %bit, %back, %idle : i1, !reg, !q
+      }
+      func.func @main() -> (i1, i1, i1) attributes {mqt.entry_point} {
+        %n = arith.constant 2 : index
+        %a = qtensor.alloc(%n) : !reg
+        %b = qtensor.alloc(%n) : !reg
+        %idle = qco.alloc : !q
+        %x, %left, %q = func.call @read(%a, %idle) : (!reg, !q) -> (i1, !reg, !q)
+        %y, %right, %r = func.call @read(%b, %q) : (!reg, !q) -> (i1, !reg, !q)
+        %out, %z = qco.measure %r : !q
+        qco.sink %out : !q
+        qtensor.dealloc %left : !reg
+        qtensor.dealloc %right : !reg
+        return %x, %y, %z : i1, i1, i1
+      }
+    }
+  )mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(
+      program->runPassPipeline("quantum-ipo,reuse-qubits,qco-verify")));
+  auto counts = program->operationCounts();
+  EXPECT_EQ(counts["func.call"], 2U);
+  EXPECT_EQ(counts["qtensor.alloc"], 0U);
+  EXPECT_EQ(counts["qco.alloc"], 1U);
+  auto samples =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 16, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["011"], 16U);
+}
+
 // Test: QCO program APIs configure and execute their associated passes.
 TEST_F(CompilerPipelineTest, QCOProgramOptimizationAPIs) {
   const std::string qasm = R"(OPENQASM 3.0;
@@ -1239,8 +1280,7 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
   EXPECT_EQ(countAllocations(*rawQCO), 1U);
   EXPECT_NE(rawQCO->str().find("qco.reset"), std::string::npos);
 
-  auto compositeQCO = buildQCO(
-      MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits));
+  auto compositeQCO = buildQCO(MQT_NAMED_BUILDER(mlir::qc::measuredBellPair));
   ASSERT_TRUE(succeeded(compositeQCO));
   ASSERT_EQ(countAllocations(*compositeQCO), 2U);
   ASSERT_TRUE(mlir::succeeded(compositeQCO->runQubitReusePipeline()));
