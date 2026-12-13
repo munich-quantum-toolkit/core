@@ -100,7 +100,9 @@ static LogicalResult materializeNativeQISNames(ModuleOp moduleOp) {
 
 std::unique_ptr<llvm::Module> translateQIRToLLVM(ModuleOp mod,
                                                  llvm::LLVMContext& context) {
-  auto llvmModule = translateModuleToLLVMIR(mod, context);
+  // The verification below also covers the normalized module flags.
+  auto llvmModule = translateModuleToLLVMIR(mod, context, "LLVMDialectModule",
+                                            /*disableVerification=*/true);
   if (!llvmModule) {
     mod.emitError("failed to translate QIR MLIR to LLVM IR");
     return nullptr;
