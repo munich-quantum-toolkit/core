@@ -698,6 +698,17 @@ public:
   [[nodiscard]] llvm::Expected<std::vector<QDMI_Program_Format>>
   getSupportedProgramFormats() const;
 
+  /// Return the accepted versions and optional features for each program
+  /// format.
+  ///
+  /// The records can appear in any order. An unavailable property returns
+  /// std::nullopt. A successful empty report leaves all formats unspecified.
+  /// A constraint the caller cannot interpret rules out the entire feature.
+  /// @see QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES
+  [[nodiscard]] llvm::Expected<
+      std::optional<std::vector<QDMI_Program_Capability>>>
+  getProgramCapabilities() const;
+
   /// Returns the direct child devices managed by this device.
   ///
   /// @return The child devices, or an empty vector if child devices are not

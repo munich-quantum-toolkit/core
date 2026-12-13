@@ -209,6 +209,7 @@ c = measure q;
     program = compile_program(qasm3_program, output=OutputFormat.QIR_BASE)
     program_bytes = program.to_bitcode()
     assert ProgramFormat.QIR_BASE_MODULE in ddsim_device.supported_program_formats()
+    assert ddsim_device.program_capabilities() is None
 
     job = ddsim_device.submit_job(
         program_bytes,

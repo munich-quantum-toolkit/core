@@ -273,6 +273,63 @@ class ProgramFormat(enum.Enum):
 
     CUSTOM5 = 999999999
 
+class ProgramCapabilityKind(enum.IntEnum):
+    """Kinds of QDMI program capability records."""
+
+    VERSION = 1
+
+    NO_FEATURES = 2
+
+    MID_CIRCUIT_MEASUREMENT = 3
+
+    MEASURED_QUBIT_REUSE = 4
+
+    MEASUREMENT_RESULT_USE = 5
+
+    BOOLEAN_COMPUTATION = 6
+
+    CLASSICAL_ASSIGNMENT = 7
+
+    FORWARD_BRANCHING = 8
+
+    MULTIWAY_BRANCHING = 9
+
+    COUNTED_ITERATION = 10
+
+    CONDITIONAL_LOOP = 11
+
+class ProgramConstraint(enum.IntEnum):
+    """Limits on a QDMI program feature."""
+
+    NONE = 0
+
+    MAX_NESTING_DEPTH = 1
+
+    MAX_ITERATION_COUNT = 2
+
+    MAX_CASE_COUNT = 3
+
+class ProgramCapability:
+    """One accepted version or optional feature for a program format."""
+
+    @property
+    def format(self) -> ProgramFormat: ...
+    @property
+    def kind(self) -> int:
+        """ProgramCapabilityKind code, including codes from newer devices."""
+
+    @property
+    def constraint(self) -> int:
+        """ProgramConstraint code. An unknown limit rules out the entire feature."""
+
+    @property
+    def value(self) -> int:
+        """Packed version, inclusive limit, or zero."""
+
+    @property
+    def version(self) -> tuple[int, int, int] | None:
+        """Exact (major, minor, patch) version, or None for a feature."""
+
 def is_binary_program_format(program_format: ProgramFormat) -> bool:
     """Returns whether a program format carries a binary payload.
 
@@ -376,6 +433,15 @@ class Device:
 
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
+
+    def program_capabilities(self) -> list[ProgramCapability] | None:
+        """Return the device's version and feature records in any order.
+
+        Returns:
+            None if the device does not report capabilities. An empty list leaves
+            all formats unspecified. NO_FEATURES explicitly reports an empty set
+            of optional features for one format.
+        """
 
     def supports_seed(self) -> bool:
         """Check whether jobs in this session accept a simulator seed."""

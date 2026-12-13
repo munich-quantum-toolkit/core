@@ -271,9 +271,27 @@ any number of additional positive controls that fit on the device. DDSIM
 supports this for gates such as X, SWAP, and the zero-qubit global phase. A
 fixed CX alone makes no guarantee about additional controls.
 
-## Temporary compiler metadata
+## Program versions and features
 
-The device property `CUSTOM3` carries the `mqt.payload-capabilities.v1` JSON
-object. Device execution capabilities are opt-in: a program format alone does
-not enable control flow or classical assignment. DDSIM advertises its supported
-capabilities; hardware-only SC models do not accept programs for execution.
+Use `Device.supported_program_formats()` to discover the formats a device
+accepts. Use `Device.program_capabilities()` to query additional guarantees in
+the current session. In C++, use `getSupportedProgramFormats()` and
+`getProgramCapabilities()`. Group the records by `format` in any order.
+
+- A `ProgramCapabilityKind.VERSION` record gives one exact accepted program
+  version. In Python, `record.version` is a tuple of major, minor and patch.
+  When present, these records list all accepted versions for that format.
+- Features apply to every accepted version of their format. Apply all limits on
+  a feature together. For example, `ProgramConstraint.MAX_ITERATION_COUNT` gives
+  the inclusive loop bound in `record.value`. An unknown constraint makes that
+  feature unusable.
+- `NO_FEATURES` means the format supports only its baseline. Missing feature
+  records leave the optional set unknown, even when versions are present.
+
+An unavailable property returns `None` in Python or `std::nullopt` in C++. A
+successful empty list leaves every format unspecified. Malformed or
+contradictory records produce an error.
+
+DDSIM still uses the `mqt.payload-capabilities.v1` report in `CUSTOM3` because
+it includes QIR-specific flags such as writable results. Hardware-only SC models
+do not accept programs for execution.
