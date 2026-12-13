@@ -261,6 +261,8 @@ class ProgramFormat(enum.Enum):
 
     IQM_JSON = 8
 
+    QUIL = 10
+
     CUSTOM1 = 999999995
 
     CUSTOM2 = 999999996
