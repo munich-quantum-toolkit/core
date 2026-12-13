@@ -147,6 +147,11 @@ def test_job_lifecycle(ddsim_device: Device) -> None:
     assert job.get_custom_result(CustomProperty.CUSTOM1, bytes) is None
 
 
+def test_advertised_quil_format() -> None:
+    """Recognize the value returned by a QDMI 1.4.1 device advertising Quil."""
+    assert ProgramFormat(10) == ProgramFormat.QUIL
+
+
 def test_is_binary_program_format() -> None:
     """Classify the program formats that require exact-byte submission."""
     binary = {ProgramFormat.QIR_BASE_MODULE, ProgramFormat.QIR_ADAPTIVE_MODULE, ProgramFormat.QPY}
