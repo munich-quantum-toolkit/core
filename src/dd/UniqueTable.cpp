@@ -102,6 +102,7 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
           --stat.numEntries;
           --entryCount_;
         } else {
+          p->unmark();
           lastp = p;
           p = p->next();
         }

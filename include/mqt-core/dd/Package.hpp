@@ -238,12 +238,16 @@ private:
       }
     }
 
-    /// Execute mark() → op() → unmark().
-    template <class Result, typename Fn> Result execute(Fn& op) noexcept {
-      mark();
-      Result res = op();
-      unmark();
-      return res;
+    /// Mark edges contained in all root sets.
+    void mark() noexcept {
+      RootSetManager::mark(vRoots);
+      RootSetManager::mark(mRoots);
+    }
+
+    /// Unmark edges contained in all root sets.
+    void unmark() noexcept {
+      RootSetManager::unmark(vRoots);
+      RootSetManager::unmark(mRoots);
     }
 
     /// Clear all root sets.
@@ -265,18 +269,6 @@ private:
       for (auto& edge : roots | std::views::keys) {
         edge.unmark();
       }
-    }
-
-    /// Mark edges contained in all root sets.
-    void mark() noexcept {
-      RootSetManager::mark(vRoots);
-      RootSetManager::mark(mRoots);
-    }
-
-    /// Unmark edges contained in all root sets.
-    void unmark() noexcept {
-      RootSetManager::unmark(vRoots);
-      RootSetManager::unmark(mRoots);
     }
 
     /// Return vector roots.
@@ -307,9 +299,8 @@ public:
   /// Trigger garbage collection on all unique tables.
   ///
   /// Mark-and-sweep algorithm: First, mark all nodes and complex
-  /// numbers tracked in @p roots. Second, remove any unmarked nodes and numbers
-  /// from the respective unique tables. Lastly, unmark all nodes and complex
-  /// numbers again.
+  /// numbers tracked in @p roots. Second, sweep every unique table. A sweep
+  /// removes the unmarked entries and clears the marks of the entries it keeps.
   /// @note By default, garbage collection is only triggered if the unique
   /// tables report that a collection might be necessary.
   ///

@@ -198,10 +198,12 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
   }
 
   ++stats.gcRuns;
+  const auto reachedLimit = possiblyNeedsCollection();
   const auto before = stats.numEntries;
   std::erase_if(exactRoots, [&](const auto& item) {
     auto* entry = item.second;
     if (RealNumber::isMarked(entry)) {
+      RealNumber::unmark(entry);
       return false;
     }
     memoryManager->returnEntry(*entry);
@@ -223,6 +225,7 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
         curr = next;
         --stats.numEntries;
       } else {
+        RealNumber::unmark(curr);
         prev = curr;
         curr = curr->next();
       }
@@ -233,7 +236,8 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
   // trigger a complete scan on every subsequent collection request.
   if (stats.numEntries > gcLimit / 10 * 9) {
     gcLimit = stats.numEntries + initialGCLimit;
-  } else if (stats.numEntries < gcLimit / 128) {
+  } else if (reachedLimit && stats.numEntries < gcLimit / 128) {
+    // Only a sweep that this limit triggered says that the limit is too high.
     gcLimit /= 2;
   }
   return before - stats.numEntries;

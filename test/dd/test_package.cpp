@@ -1520,6 +1520,7 @@ TEST(DDPackageTest, UniqueTableEntryCountControlsCollection) {
             std::errc::result_out_of_range);
   low->mark();
   EXPECT_EQ(table.garbageCollect(), 1);
+  EXPECT_FALSE(low->isMarked());
   EXPECT_EQ(table.getNumEntries(), 1);
   EXPECT_FALSE(table.possiblyNeedsCollection());
   value(table.resize(4));

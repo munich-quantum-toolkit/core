@@ -98,8 +98,9 @@ public:
   /// This function performs garbage collection. It first checks whether
   /// garbage collection is necessary. If not, it does nothing. Otherwise, it
   /// iterates over all entries in the table and removes all numbers whose
-  /// pointers are unmarked. If the force flag is set, garbage collection is
-  /// performed even if it is not strictly necessary.
+  /// pointers are unmarked. It clears the marks of the numbers it keeps. If
+  /// the force flag is set, garbage collection is performed even if it is not
+  /// strictly necessary.
   /// Based on how many entries are returned to the available list, the garbage
   /// collection limit is dynamically adjusted.
   /// @param force Whether to force garbage collection.

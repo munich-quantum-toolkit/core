@@ -170,9 +170,7 @@ void Package::reset() {
   roots.reset();
 }
 
-bool Package::garbageCollect(bool force) {
-  using flags = std::tuple<bool, bool, bool>;
-
+bool Package::garbageCollect(const bool force) {
   // return immediately if no table needs collection
   if (!force && !vUniqueTable.possiblyNeedsCollection() &&
       !mUniqueTable.possiblyNeedsCollection() &&
@@ -180,15 +178,12 @@ bool Package::garbageCollect(bool force) {
     return false;
   }
 
-  const auto sweep = [this, &force]() -> flags {
-    const bool invC = cUniqueTable.garbageCollect(force) > 0;
-    force |= invC;
-    const bool invV = vUniqueTable.garbageCollect(force) > 0;
-    const bool invM = mUniqueTable.garbageCollect(force) > 0;
-    return {invC, invV, invM};
-  };
-
-  const auto [invC, invV, invM] = roots.execute<flags>(sweep);
+  // Every sweep clears the marks of the entries it keeps, so sweeping all
+  // tables replaces a second traversal of the live diagrams.
+  roots.mark();
+  const bool invC = cUniqueTable.garbageCollect(true) > 0;
+  const bool invV = vUniqueTable.garbageCollect(true) > 0;
+  const bool invM = mUniqueTable.garbageCollect(true) > 0;
 
   // invalidate all compute tables involving vectors if any vector node has
   // been collected
@@ -228,14 +223,14 @@ bool Package::garbageCollect(bool force) {
 }
 
 Package::ActiveCounts Package::computeActiveCounts() {
-  const auto count = [this]() -> ActiveCounts {
-    return {
-        .vector = vUniqueTable.countMarkedEntries(),
-        .matrix = mUniqueTable.countMarkedEntries(),
-        .reals = cUniqueTable.countMarkedEntries(),
-    };
+  roots.mark();
+  const ActiveCounts counts{
+      .vector = vUniqueTable.countMarkedEntries(),
+      .matrix = mUniqueTable.countMarkedEntries(),
+      .reals = cUniqueTable.countMarkedEntries(),
   };
-  return roots.execute<ActiveCounts>(count);
+  roots.unmark();
+  return counts;
 }
 
 namespace {

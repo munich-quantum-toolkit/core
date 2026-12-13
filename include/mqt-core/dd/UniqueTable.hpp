@@ -165,6 +165,10 @@ public:
   /// Determine whether the table possibly requires garbage collection.
   [[nodiscard]] bool possiblyNeedsCollection() const;
 
+  /// Remove unmarked nodes and clear the marks of the nodes that remain.
+  ///
+  /// @param force Sweep even if the collection limit is not reached.
+  /// @returns The number of removed nodes.
   std::size_t garbageCollect(bool force = false);
 
   void clear();
