@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "dd/statistics/Statistics.hpp"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <string>
@@ -21,7 +21,7 @@
 namespace dd {
 
 /// A utility class for storing statistics of a memory manager
-struct MemoryManagerStatistics final : Statistics {
+struct MemoryManagerStatistics final {
 
   /// Construct a new Memory Manager Statistics object
   ///
@@ -75,10 +75,15 @@ struct MemoryManagerStatistics final : Statistics {
   void trackReturnedEntry() noexcept;
 
   /// Reset all statistics (except for the peak values)
-  void reset() noexcept override;
+  void reset() noexcept;
 
   /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const override;
+  [[nodiscard]] std::string toString() const;
+  /// Write the JSON representation to an output stream.
+  friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
+                                       const MemoryManagerStatistics& stats) {
+    return os << stats.toString();
+  }
 };
 
 } // namespace dd

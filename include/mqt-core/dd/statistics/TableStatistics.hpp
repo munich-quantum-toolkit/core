@@ -13,7 +13,7 @@
 
 #pragma once
 
-#include "dd/statistics/Statistics.hpp"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <string>
@@ -21,7 +21,7 @@
 namespace dd {
 
 /// A utility class for storing statistics of a table
-struct TableStatistics : Statistics {
+struct TableStatistics {
   /// The size of a single entry
   std::size_t entrySize = 0U;
   /// The number of buckets in the table
@@ -44,7 +44,7 @@ struct TableStatistics : Statistics {
   void trackInsert() noexcept;
 
   /// Reset all statistics (except for peak values)
-  void reset() noexcept override;
+  void reset() noexcept;
 
   /// Get the hit ratio of the table.
   ///
@@ -74,7 +74,12 @@ struct TableStatistics : Statistics {
   [[nodiscard]] double getMemoryMiB() const noexcept;
 
   /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const override;
+  [[nodiscard]] std::string toString() const;
+  /// Write the JSON representation to an output stream.
+  friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
+                                       const TableStatistics& stats) {
+    return os << stats.toString();
+  }
 };
 
 } // namespace dd

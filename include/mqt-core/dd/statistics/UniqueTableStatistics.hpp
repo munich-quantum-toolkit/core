@@ -15,6 +15,8 @@
 
 #include "dd/statistics/TableStatistics.hpp"
 
+#include "llvm/Support/raw_ostream.h"
+
 #include <cstddef>
 #include <string>
 
@@ -25,10 +27,15 @@ struct UniqueTableStatistics : TableStatistics {
   std::size_t gcRuns = 0U;
 
   /// Reset all statistics (except for the peak values)
-  void reset() noexcept override;
+  void reset() noexcept;
 
   /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const override;
+  [[nodiscard]] std::string toString() const;
+  /// Write the JSON representation to an output stream.
+  friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
+                                       const UniqueTableStatistics& stats) {
+    return os << stats.toString();
+  }
 };
 
 } // namespace dd
