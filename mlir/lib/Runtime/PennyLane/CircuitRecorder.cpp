@@ -14,6 +14,8 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
+#include "Checks.h"
+
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -27,22 +29,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <numeric>
-#include <stdexcept>
 #include <utility>
 
 namespace mqt::pennylane {
-static void require(bool valid, const llvm::Twine& message) {
-  if (!valid) {
-    throw std::runtime_error(message.str());
-  }
-}
-static size_t dimension(size_t width) {
-  require(width < std::numeric_limits<size_t>::digits,
-          "Dense result dimension does not fit size_t.");
-  return size_t{1} << width;
-}
+using runtime::dimension;
+using runtime::require;
+
 namespace {
 using Gate = mlir::qc::StandardGate;
 struct NamedGate {

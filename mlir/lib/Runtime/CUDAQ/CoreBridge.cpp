@@ -15,6 +15,7 @@
 #include "qdmi/QDMI.hpp"
 #include "qdmi/common/Common.hpp"
 
+#include "Checks.h"
 #include "QDMIReadout.h"
 
 #include "qdmi/constants.h"
@@ -36,12 +37,7 @@
 #include <string>
 #include <utility>
 
-template <class T> static T unwrap(llvm::Expected<T> value) {
-  if (!value) {
-    throw std::runtime_error(llvm::toString(value.takeError()));
-  }
-  return std::move(*value);
-}
+using mqt::runtime::unwrap;
 
 static std::optional<QDMI_Program_Format> selectFormat(llvm::StringRef format) {
   if (format.empty() || format == "auto") {
