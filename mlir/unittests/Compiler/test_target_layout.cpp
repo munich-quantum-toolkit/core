@@ -217,6 +217,10 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
            std::tuple{R"qasm(x q[0];
              swap q[0], q[1]; swap q[1], q[2]; swap q[0], q[1];)qasm",
                       0U, "100"},
+           std::tuple{R"qasm(x q[0];
+             cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
+             cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2];)qasm",
+                      0U, "100"},
            std::tuple{R"qasm(x q[1];
              cx q[0], q[1]; rz(0.13) q[0];
              cx q[0], q[1]; rz(0.27) q[0];
@@ -244,6 +248,77 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
     ASSERT_EQ(counts->size(), 1U);
     EXPECT_EQ(counts->begin()->first, expectedBits);
   }
+}
+
+TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::fromOperations(
+                                 makeSparseUCZTarget(true).operations())));
+  for (const auto* middle :
+       {"cx q[1], q[0];", "h q[1]; h q[0]; cx q[0], q[1]; h q[0]; h q[1];"}) {
+    SCOPED_TRACE(middle);
+    const auto swap =
+        (llvm::Twine("cx q[0], q[1];") + middle + "cx q[0], q[1];").str();
+    auto qc = QCProgram::fromOpenQASMString(
+        (llvm::Twine("OPENQASM 3.0; include \"stdgates.inc\"; qubit[3] q; "
+                     "bit[3] c; x q[2];") +
+         swap + "cx q[2], q[1];" + swap + "c = measure q;")
+            .str());
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    // Check the boundary before later passes can resynthesize the network.
+    auto sparse = program->copy();
+    const TargetEnvironment line(makeSparseUCZTarget(true),
+                                 makePayloadSpecification());
+    ASSERT_TRUE(succeeded(sparse.runPassPipeline(
+        "mqt-target-prepare,elide-terminal-swaps", {}, &line, true)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(sparse.module())));
+    EXPECT_EQ(sparse.numTwoQubitGates(), 4U);
+
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    size_t twoQubitGates = 0;
+    program->module().walk([&](qco::UnitaryOpInterface unitary) {
+      twoQubitGates += unitary.isTwoQubit();
+    });
+    EXPECT_EQ(twoQubitGates, 1U);
+    const auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, "101");
+  }
+}
+
+TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create(
+              "reset", 1, 0,
+              {llvm::cantFail(CompilerTarget::SiteTuple::create({0}))})),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit c; "
+      "h q[0]; x q[1]; cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1]; "
+      "reset q[0]; c = measure q[0];");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  const auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "0");
 }
 
 TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
@@ -359,6 +434,14 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
     ASSERT_NO_FATAL_FAILURE(
         countTwoQubitGates(qft.str() + "swap q[0], q[2];", 3, qftGates[1]));
     EXPECT_EQ(qftGates[0], qftGates[1]);
+    // Independent CX triples may be interleaved in a terminal permutation.
+    size_t reversalGates = 0;
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(R"qasm(
+      cx q[0],q[3]; cx q[1],q[2];
+      cx q[2],q[1]; cx q[1],q[2];
+      cx q[3],q[0]; cx q[0],q[3];)qasm",
+                                               4, reversalGates));
+    EXPECT_EQ(reversalGates, 0U);
     // Each adjacent SWAP+CX needs two CZ gates when executed. All-to-all
     // targets elide the SWAPs; lines keep source SWAPs that already route.
     size_t chainGates = 0;

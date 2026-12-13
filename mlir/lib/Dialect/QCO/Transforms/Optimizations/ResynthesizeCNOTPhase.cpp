@@ -12,6 +12,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -45,18 +46,6 @@ namespace mlir::qco {
 using Parity = uint64_t;
 
 static Parity parityBit(unsigned index) { return Parity{1} << index; }
-
-static bool isCNOT(Operation* operation) {
-  auto control = dyn_cast<CtrlOp>(operation);
-  if (!control || control.getNumControls() != 1 ||
-      control.getNumTargets() != 1) {
-    return false;
-  }
-  // Do not discard supporting classical operations or additional modifiers.
-  auto& body = *control.getBody();
-  return llvm::hasSingleElement(body.without_terminator()) &&
-         isa<XOp>(body.front());
-}
 
 namespace {
 
@@ -291,7 +280,7 @@ static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
     auto* op = &operation;
     const bool phase = isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp>(op);
     // Leading phases on untouched wires keep their input parity.
-    const bool cnot = isCNOT(op);
+    const bool cnot = isCX(dyn_cast<CtrlOp>(op));
     if (cnot || (phase && region.touches(op))) {
       if (region.append(cast<UnitaryOpInterface>(op), maxQubits, maxGates)) {
         continue;

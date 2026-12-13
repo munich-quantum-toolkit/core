@@ -35,6 +35,18 @@ namespace mlir::qco {
 /// Return the exact named inverse of a fixed QCO gate on the same wires.
 [[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
 
+/// Match a controlled X with one or more controls and no other body operations.
+[[nodiscard]] inline bool isControlledX(CtrlOp op) {
+  return op && op.getNumControls() != 0 && op.getNumTargets() == 1 &&
+         llvm::hasSingleElement(op.getBody()->without_terminator()) &&
+         isa<XOp>(op.getBody()->front());
+}
+
+/// Match a single controlled X, excluding multi-gate control bodies.
+[[nodiscard]] inline bool isCX(CtrlOp op) {
+  return isControlledX(op) && op.getNumControls() == 1;
+}
+
 /// Eliminate a rotation within the explicit optimization tolerance.
 template <typename Op>
 LogicalResult removeZeroRotation(Op op, PatternRewriter& rewriter) {

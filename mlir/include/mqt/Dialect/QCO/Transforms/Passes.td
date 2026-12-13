@@ -328,6 +328,11 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
 
+    For targets with uniform operation support, both modes also recognize
+    three alternating CX gates as a SWAP. The middle CX can reverse direction
+    through Hadamards on both wires. This requires a prepared, straight-line
+    entry circuit without helper functions, delays or fixed qubits.
+
     With `terminal-only`, the pass only elides SWAPs in the straight-line
     suffix of the entry block that follows its last non-SWAP multi-qubit
     operation, reset, region, or opaque quantum boundary. Intermediate
