@@ -8,6 +8,8 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
@@ -94,31 +96,6 @@ static bool canDeferDisposalPast(Operation& op) {
   return isa<MeasureOp, SinkOp>(op) ||
          isa_and_present<cbit::CBitDialect>(op.getDialect()) ||
          isMemoryEffectFree(&op);
-}
-
-static Operation* firstTerminalSwap(func::FuncOp entry) {
-  Operation* first = nullptr;
-  if (!entry || !entry.getBody().hasOneBlock()) {
-    return first;
-  }
-  bool hasLaterGate = false;
-  for (auto& op : llvm::reverse(entry.getBody().front().without_terminator())) {
-    if (isa<SWAPOp>(op)) {
-      first = &op;
-      hasLaterGate = true;
-      continue;
-    }
-    if (auto gate = dyn_cast<UnitaryOpInterface>(op);
-        gate && gate.getNumQubits() == 1 && op.getNumRegions() == 0) {
-      hasLaterGate = true;
-      continue;
-    }
-    if ((hasLaterGate && isa<MeasureOp, SinkOp, qtensor::DeallocOp>(op)) ||
-        !isTerminalBookkeeping(&op)) {
-      break;
-    }
-  }
-  return first;
 }
 
 namespace {
@@ -893,14 +870,136 @@ static LogicalResult recordOutputPermutation(ModuleOp moduleOp,
   return success();
 }
 
-/// Elide SWAPs, or only terminal SWAPs of prepared programs.
-static LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly) {
+// Observations may follow the gates but cannot separate them.
+static Operation* skipLocalGates(Operation* op, bool seenGate) {
+  for (; op != nullptr; op = op->getPrevNode()) {
+    if (auto gate = dyn_cast<UnitaryOpInterface>(op);
+        gate && gate.isSingleQubit() && op->getNumRegions() == 0) {
+      seenGate = true;
+      continue;
+    }
+    if ((seenGate && isa<MeasureOp, SinkOp, qtensor::DeallocOp>(op)) ||
+        !isTerminalBookkeeping(op)) {
+      break;
+    }
+  }
+  return op;
+}
+
+static bool canRecoverSwaps(Block& block, const CompilerTarget& target) {
+  if (!target.hasUniformOperationSupport()) {
+    return false;
+  }
+  // Crossing between a scalar allocation and a tensor slot can require
+  // physical SWAPs to restore ownership. Keep the original route on a graph.
+  const bool explicitGraph =
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  bool scalar = false;
+  bool tensor = false;
+  return llvm::none_of(block, [&](Operation& op) {
+    scalar |= isa<AllocOp>(op);
+    tensor |= isa<qtensor::ExtractOp>(op);
+    return (explicitGraph && scalar && tensor) || isa<StaticOp, DelayOp>(op) ||
+           (op.getNumRegions() != 0 && !isa<CtrlOp>(op));
+  });
+}
+
+Operation* getTerminalInteraction(Block& block, const CompilerTarget& target) {
+  if (!canRecoverSwaps(block, target)) {
+    return nullptr;
+  }
+  return skipLocalGates(block.getTerminator()->getPrevNode(), false);
+}
+
+/// Recover decomposed SWAPs before tracking wire permutations.
+static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
+                               const CompilerTarget* target) {
+  IRRewriter rewriter(entry.getContext());
+  std::optional<bool> canRecover;
+  // Recover CX(a,b) CX(b,a) CX(a,b) even with independent gates in between.
+  // Conjugating the middle CX by H on both wires reverses its direction.
+  const auto recover = [&](CtrlOp last) -> SWAPOp {
+    if (!target || !isCX(last)) {
+      return {};
+    }
+    Value a = last.getInputControl(0);
+    Value b = last.getInputTarget(0);
+    const bool conjugated = isa_and_present<HOp>(a.getDefiningOp());
+    SmallVector<Operation*, 6> absorbed;
+    for (unsigned step = 0; step < 2; ++step) {
+      if (conjugated) {
+        auto hA = a.getDefiningOp<HOp>();
+        auto hB = b.getDefiningOp<HOp>();
+        if (!hA || !hB) {
+          return {};
+        }
+        a = hA.getQubitIn();
+        b = hB.getQubitIn();
+        absorbed.push_back(hA);
+        absorbed.push_back(hB);
+      } else {
+        std::swap(a, b);
+      }
+      auto cx = a.getDefiningOp<CtrlOp>();
+      if (!isCX(cx) || cx.getOutputControl(0) != a ||
+          cx.getOutputTarget(0) != b) {
+        return {};
+      }
+      a = cx.getInputControl(0);
+      b = cx.getInputTarget(0);
+      absorbed.push_back(cx);
+    }
+    // Scan the block only on the first match. Keep timed helpers and
+    // site-specific operations on their original wires.
+    if (!canRecover) {
+      canRecover = llvm::hasSingleElement(*entry->getBlock()) &&
+                   canRecoverSwaps(entry.front(), *target);
+    }
+    if (!*canRecover) {
+      return {};
+    }
+    rewriter.setInsertionPoint(last);
+    auto swap = rewriter.replaceOpWithNewOp<SWAPOp>(last, a, b);
+    for (auto* gate : absorbed) {
+      rewriter.eraseOp(gate);
+    }
+    return swap;
+  };
+  if (!terminalOnly) {
+    for (auto ctrl :
+         llvm::make_early_inc_range(entry.front().getOps<CtrlOp>())) {
+      recover(ctrl);
+    }
+    return nullptr;
+  }
+
+  // Scan the terminal permutation backwards. Keep earlier SWAPs that may
+  // already route an interaction on this target.
+  Operation* first = nullptr;
+  auto* end = entry.front().getTerminator();
+  for (auto* op = skipLocalGates(end->getPrevNode(), false); op != nullptr;
+       op = skipLocalGates(first->getPrevNode(), true)) {
+    if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+      // Recovery can erase predecessors. Continue from the replacement.
+      op = recover(ctrl);
+    }
+    if (!isa_and_present<SWAPOp>(op)) {
+      break;
+    }
+    first = op;
+  }
+  return first;
+}
+
+LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                                const CompilerTarget* target) {
   auto entry = mqt::getEntryPoint(moduleOp);
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   Operation* firstEligibleSwap = nullptr;
+  if (count && entry && entry.getBody().hasOneBlock()) {
+    firstEligibleSwap = recoverSwaps(entry, terminalOnly, target);
+  }
   if (terminalOnly) {
-    // Only a recorded output permutation can absorb terminal SWAPs.
-    firstEligibleSwap = count ? firstTerminalSwap(entry) : nullptr;
     if (firstEligibleSwap == nullptr) {
       return success();
     }
@@ -978,7 +1077,10 @@ struct ElidePermutations final
 
 protected:
   void runOnOperation() override {
-    if (failed(elidePermutations(getOperation(), terminalOnly))) {
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    if (failed(elidePermutations(getOperation(), terminalOnly,
+                                 analysis ? &analysis.environment().target()
+                                          : nullptr))) {
       signalPassFailure();
     }
   }

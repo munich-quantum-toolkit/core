@@ -17,6 +17,7 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/Support/Threading.h"
 
@@ -25,7 +26,9 @@
 #include <memory>
 
 namespace mlir {
+class Block;
 class OpPassManager;
+class Operation;
 } // namespace mlir
 
 namespace mlir::qco {
@@ -40,6 +43,15 @@ namespace mlir::qco {
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
+
+/// Find the last interaction eligible for permutation recovery.
+[[nodiscard]] Operation* getTerminalInteraction(Block& block,
+                                                const CompilerTarget& target);
+
+/// Track explicit SWAPs and recover local decompositions on a uniform target.
+[[nodiscard]] LogicalResult
+elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                  const CompilerTarget* target = nullptr);
 
 /// Return a shorter CNOT-phase alternative for a prepared linear QCO program.
 ///

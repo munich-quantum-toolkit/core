@@ -217,6 +217,16 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
            std::tuple{R"qasm(x q[0];
              swap q[0], q[1]; swap q[1], q[2]; swap q[0], q[1];)qasm",
                       0U, "100"},
+           std::tuple{R"qasm(x q[0];
+             cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
+             cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2];)qasm",
+                      0U, "100"},
+           // A three-cycle followed by a CZ. Only the CZ must remain.
+           // The inverse cycle would move the marked input to q[1].
+           std::tuple{R"qasm(x q[0];
+             cx q[0], q[1]; cx q[1], q[0]; cx q[2], q[1];
+             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1]; cz q[0], q[2];)qasm",
+                      1U, "100"},
            std::tuple{R"qasm(x q[1];
              cx q[0], q[1]; rz(0.13) q[0];
              cx q[0], q[1]; rz(0.27) q[0];
@@ -233,17 +243,86 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
     ASSERT_TRUE(mlir::succeeded(program));
     ASSERT_TRUE(mlir::succeeded(program->compileForTarget(TargetEnvironment(
         makeSparseUCZTarget(true), makePayloadSpecification()))));
-    size_t twoQubitGates = 0;
-    program->module().walk([&](qco::UnitaryOpInterface unitary) {
-      twoQubitGates += unitary.isTwoQubit();
-    });
-    EXPECT_EQ(twoQubitGates, expectedTwoQubitGates);
+    EXPECT_EQ(program->numTwoQubitGates(), expectedTwoQubitGates);
     const auto counts =
         qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
     ASSERT_TRUE(succeeded(counts));
     ASSERT_EQ(counts->size(), 1U);
     EXPECT_EQ(counts->begin()->first, expectedBits);
   }
+}
+
+TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::fromOperations(
+                                 makeSparseUCZTarget(true).operations())));
+  for (const auto* middle :
+       {"cx q[1], q[0];", "h q[1]; h q[0]; cx q[0], q[1]; h q[0]; h q[1];"}) {
+    SCOPED_TRACE(middle);
+    const auto swap =
+        (llvm::Twine("cx q[0], q[1];") + middle + "cx q[0], q[1];").str();
+    auto qc = QCProgram::fromOpenQASMString(
+        (llvm::Twine("OPENQASM 3.0; include \"stdgates.inc\"; qubit[3] q; "
+                     "bit[3] c; x q[2];") +
+         swap + "cx q[2], q[1];" + swap + "c = measure q;")
+            .str());
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    // Check the boundary before later passes can resynthesize the network.
+    auto sparse = program->copy();
+    const TargetEnvironment line(makeSparseUCZTarget(true),
+                                 makePayloadSpecification());
+    ASSERT_TRUE(succeeded(sparse.runPassPipeline(
+        "mqt-target-prepare,elide-terminal-swaps", {}, &line, true)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(sparse.module())));
+    EXPECT_EQ(sparse.numTwoQubitGates(), 4U);
+
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    EXPECT_EQ(program->numTwoQubitGates(), 1U);
+    const auto counts =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, "101");
+  }
+}
+
+TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create(
+              "reset", 1, 0,
+              {llvm::cantFail(CompilerTarget::SiteTuple::create({0}))})),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit c; "
+      "x q[0]; cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1]; "
+      "reset q[0]; c = measure q[1];");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  // Eliding the exchange would move the reset to an unsupported site.
+  auto prepared = program->copy();
+  ASSERT_TRUE(succeeded(prepared.runPassPipeline(
+      "mqt-target-prepare,elide-permutations", {}, &environment, true)));
+  EXPECT_EQ(prepared.numTwoQubitGates(), 3U);
+
+  ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+  const auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1");
 }
 
 TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
@@ -359,6 +438,28 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
     ASSERT_NO_FATAL_FAILURE(
         countTwoQubitGates(qft.str() + "swap q[0], q[2];", 3, qftGates[1]));
     EXPECT_EQ(qftGates[0], qftGates[1]);
+    // Independent CX triples may be interleaved in a terminal permutation.
+    size_t reversalGates = 0;
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(R"qasm(
+      cx q[0],q[3]; cx q[1],q[2];
+      cx q[2],q[1]; cx q[1],q[2];
+      cx q[3],q[0]; cx q[0],q[3];)qasm",
+                                               4, reversalGates));
+    EXPECT_EQ(reversalGates, 0U);
+    // A fermionic reversal leaves a CZ on every pair. A parity tree
+    // implements these phases with two CX gates per edge.
+    constexpr size_t width = 16;
+    std::string network;
+    llvm::raw_string_ostream stream(network);
+    for (size_t layer = 0; layer < width; ++layer) {
+      for (size_t i = layer % 2; i + 1 < width; i += 2) {
+        stream << "cx q[" << i << "],q[" << i + 1 << "]; cx q[" << i + 1
+               << "],q[" << i << "]; cx q[" << i << "],q[" << i + 1
+               << "]; cz q[" << i << "],q[" << i + 1 << "];";
+      }
+    }
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(network, width, reversalGates));
+    EXPECT_LE(reversalGates, 2 * (width - 1));
     // Each adjacent SWAP+CX needs two CZ gates when executed. All-to-all
     // targets elide the SWAPs; lines keep source SWAPs that already route.
     size_t chainGates = 0;
@@ -619,6 +720,35 @@ TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 3U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, CliffordPermutationPreservesPhaseAndLayout) {
+  // The CX exchange is recovered first. A second exchange in the CZ basis
+  // completes a three-cycle. (HS)^3 contributes a scalar phase of pi/4.
+  for (const bool perturbed : {false, true}) {
+    SCOPED_TRACE(perturbed);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(R"qasm(OPENQASM 3; include "stdgates.inc"; qubit[3] q;
+          cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
+          h q[2]; cz q[1], q[2]; h q[2];
+          h q[1]; s q[1]; h q[1]; s q[1]; h q[1]; s q[1];)qasm") +
+        (perturbed ? "ry(1e-7) q[1];" : "") +
+        "h q[1]; cz q[2], q[1]; h q[1]; h q[2]; cz q[1], q[2]; h q[2]; "
+        "rx(0.37) q[2];");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+        cliffordTarget("all-to-all"), makePayloadSpecification()))));
+    EXPECT_EQ(program->numTwoQubitGates() != 0, perturbed);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module()->emitError(); });
     ASSERT_TRUE(succeeded(layout));
     ASSERT_EQ(layout->initial.size(), 3U);
     checkPlacedUnitary(expected.module(), program->module(), *layout);

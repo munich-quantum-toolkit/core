@@ -53,6 +53,14 @@ def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
     After QCO cleanup, save entanglers without increasing two-qubit depth.
     With `use-target`, honor the prepared phase policy and allow placement
     of dense whole circuits on uniform CX or CZ graphs before routing.
+    In a prepared straight-line circuit with uniform operation support, a
+    terminal Clifford block can include an output permutation. If the inverse
+    X and Z images of each output anticommute on a unique input, factor out
+    the permutation and synthesize the remaining interactions. Non-Clifford
+    rotations inside the block prevent recovery. Local rotations may follow
+    the last interaction.
+    The same circuit restrictions apply as for decomposed SWAP recovery
+    in `elide-permutations`.
   }];
 }
 
@@ -327,6 +335,13 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     composes them into the `routing` of the circuit-wire `mqt.layout`, the form
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
+
+    For targets with uniform operation support, both modes also recognize
+    three alternating CX gates as a SWAP. The middle CX can reverse direction
+    through Hadamards on both wires. This requires a prepared, straight-line
+    entry circuit without helper functions, delays or fixed qubits. On explicit
+    graphs, recovery skips circuits mixing scalar allocations and tensor
+    accesses.
 
     With `terminal-only`, the pass only elides SWAPs in the straight-line
     suffix of the entry block that follows its last non-SWAP multi-qubit
