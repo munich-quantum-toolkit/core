@@ -29,6 +29,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -46,8 +47,10 @@
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 
 #include <cassert>
@@ -776,25 +779,6 @@ struct ConvertQCODelayOp final : OpConversionPattern<qco::DelayOp> {
   }
 };
 
-struct ConvertQCOResetOp final : OpConversionPattern<qco::ResetOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::ResetOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    // OpAdaptor provides the already type-converted input qubit
-    auto qcQubit = adaptor.getQubitIn();
-
-    // Create qc.reset (in-place operation, no result)
-    qc::ResetOp::create(rewriter, op.getLoc(), qcQubit);
-
-    // Replace the output qubit with the same qc reference
-    rewriter.replaceOp(op, qcQubit);
-
-    return success();
-  }
-};
-
 struct ConvertQCOBarrierOp final : OpConversionPattern<qco::BarrierOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1065,6 +1049,96 @@ struct ConvertQCOSCFConditionOp final : OpConversionPattern<scf::ConditionOp> {
   }
 };
 
+} // namespace
+
+static void forEachGatePair(function_ref<void(StringRef, StringRef)> add) {
+  add(qco::GPhaseOp::getOperationName(), qc::GPhaseOp::getOperationName());
+  add(qco::ResetOp::getOperationName(), qc::ResetOp::getOperationName());
+#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+  add(qco::KEY##Op::getOperationName(), qc::KEY##Op::getOperationName());
+#include "mqt/Conversion/GateTable.def"
+}
+
+/// Forward references directly through a placed, straight-line circuit.
+///
+/// Leave signatures, tensors and control flow to dialect conversion.
+/// Check the entire circuit before changing any uses.
+[[nodiscard]] static bool lowerStaticCircuit(ModuleOp moduleOp) {
+  if (!llvm::hasSingleElement(*moduleOp.getBody())) {
+    return false;
+  }
+  auto function = dyn_cast<func::FuncOp>(moduleOp.getBody()->front());
+  if (!function || !function.getBody().hasOneBlock() ||
+      llvm::any_of(function.getArgumentTypes(), isQuantumStateType) ||
+      llvm::any_of(function.getResultTypes(), isQuantumStateType)) {
+    return false;
+  }
+
+  auto* context = moduleOp.getContext();
+  DenseMap<OperationName, OperationName> gates;
+  forEachGatePair([&](StringRef source, StringRef destination) {
+    gates.try_emplace(OperationName(source, context), destination, context);
+  });
+  auto& body = function.getBody();
+  auto supported = body.walk([&](Operation* op) {
+    if (gates.contains(op->getName()) ||
+        isa<qco::StaticOp, qco::SinkOp, qco::MeasureOp, qco::BarrierOp,
+            qco::CtrlOp, qco::YieldOp, arith::ConstantOp, func::ReturnOp>(op) ||
+        isa_and_nonnull<cbit::CBitDialect>(op->getDialect())) {
+      return WalkResult::advance();
+    }
+    return WalkResult::interrupt();
+  });
+  if (supported.wasInterrupted()) {
+    return false;
+  }
+
+  OpBuilder builder(context);
+  auto* dialect = context->getLoadedDialect<QCODialect>();
+  const auto qubitType = qc::QubitType::get(context);
+  body.walk([&](Operation* op) {
+    if (op->getDialect() != dialect) {
+      return;
+    }
+    builder.setInsertionPoint(op);
+    auto loc = op->getLoc();
+    auto operands = op->getOperands();
+    if (auto gate = gates.find(op->getName()); gate != gates.end()) {
+      builder.create(OperationState(loc, gate->second, operands, TypeRange{}));
+    } else if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
+      auto out = qc::CtrlOp::create(builder, loc, ctrl.getControlsIn(),
+                                    ctrl.getTargetsIn());
+      // The post-order walk has already lowered the operations in this body.
+      out.getRegion().takeBody(ctrl.getRegion());
+      for (auto argument : out.getBody()->getArguments()) {
+        argument.setType(qubitType);
+      }
+    } else if (auto barrier = dyn_cast<qco::BarrierOp>(op)) {
+      qc::BarrierOp::create(builder, loc, operands, barrier.getLabelAttr());
+    } else if (isa<qco::YieldOp>(op)) {
+      qc::YieldOp::create(builder, loc);
+    } else if (auto site = dyn_cast<qco::StaticOp>(op)) {
+      auto ref = qc::StaticOp::create(builder, loc, site.getIndex());
+      site.getResult().replaceAllUsesWith(ref.getResult());
+      op->erase();
+      return;
+    } else if (isa<qco::MeasureOp>(op)) {
+      auto measure = qc::MeasureOp::create(builder, loc, operands.front());
+      op->getResult(1).replaceAllUsesWith(measure.getResult());
+    } else {
+      assert(isa<qco::SinkOp>(op));
+    }
+    // Targets precede angles on gates. A measurement also returns a bit.
+    for (auto [result, ref] : llvm::zip(op->getResults(), operands)) {
+      result.replaceAllUsesWith(ref);
+    }
+    op->erase();
+  });
+  return true;
+}
+
+namespace {
+
 /// Convert QCO's linear SSA chains to QC qubit references.
 ///
 /// Check allocation mode, wire correspondence, and tensor lifetimes before
@@ -1091,6 +1165,9 @@ protected:
     LoweringState state(*mode);
     if (failed(verifyConversionInput(moduleOp, state))) {
       signalPassFailure();
+      return;
+    }
+    if (*mode == AllocationMode::Static && lowerStaticCircuit(moduleOp)) {
       return;
     }
 
@@ -1123,18 +1200,13 @@ protected:
     });
 
     // Register operation conversion patterns that do not need state tracking
-    patterns.add<ConvertQCOMeasureOp, ConvertQCOResetOp, ConvertQCODelayOp,
-                 ConvertQCOUnitaryOp, ConvertQTensorExtractOp,
-                 ConvertQTensorInsertOp, ConvertQCOAllocOp, ConvertQCOStaticOp>(
-        typeConverter, context);
-    patterns.add<ConvertQCOGateToQC>(typeConverter, context,
-                                     qco::GPhaseOp::getOperationName(),
-                                     qc::GPhaseOp::getOperationName());
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<ConvertQCOGateToQC>(typeConverter, context,                     \
-                                   qco::KEY##Op::getOperationName(),           \
-                                   qc::KEY##Op::getOperationName());
-#include "mqt/Conversion/GateTable.def"
+    patterns.add<ConvertQCOMeasureOp, ConvertQCODelayOp, ConvertQCOUnitaryOp,
+                 ConvertQTensorExtractOp, ConvertQTensorInsertOp,
+                 ConvertQCOAllocOp, ConvertQCOStaticOp>(typeConverter, context);
+    forEachGatePair([&](StringRef source, StringRef destination) {
+      patterns.add<ConvertQCOGateToQC>(typeConverter, context, source,
+                                       destination);
+    });
 
     patterns.add<ConvertQCOBarrierOp, ConvertQCOCtrlOp, ConvertQCOInvOp,
                  ConvertQCOPowOp, ConvertQCOYieldOp, ConvertQCOIfOp,

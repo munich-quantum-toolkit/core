@@ -496,17 +496,20 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   MLIRContext context;
   context.loadDialect<qc::QCDialect, qco::QCODialect, func::FuncDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() attributes {mqt.entry_point} {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
       %left = qco.static 0 : !qco.qubit
       %right = qco.static 1 : !qco.qubit
       %control, %target = qco.ctrl(%left) targets(%arg = %right) {
         %flipped = qco.z %arg : !qco.qubit
         qco.yield %flipped : !qco.qubit
       } : ({!qco.qubit}, {!qco.qubit})
-      %flipped = qco.x %control : !qco.qubit
+      %a, %b = qco.barrier %target, %control {label = "readout"} : !qco.qubit, !qco.qubit
+      %reset = qco.reset %b : !qco.qubit
+      %flipped = qco.x %reset : !qco.qubit
+      %measured, %bit = qco.measure %a : !qco.qubit
       qco.sink %flipped : !qco.qubit
-      qco.sink %target : !qco.qubit
-      return
+      qco.sink %measured : !qco.qubit
+      return %bit : i1
     }
   })mlir",
                                               &context);
@@ -522,9 +525,20 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   auto controlled = *function.getOps<qc::CtrlOp>().begin();
   EXPECT_EQ(controlled.getControls().front(), qubits[0].getResult());
   EXPECT_EQ(controlled.getTargets().front(), qubits[1].getResult());
+  ASSERT_FALSE(function.getOps<qc::BarrierOp>().empty());
+  auto barrier = *function.getOps<qc::BarrierOp>().begin();
+  EXPECT_EQ(barrier.getLabel(), StringRef("readout"));
+  EXPECT_EQ(barrier.getQubits().front(), qubits[1].getResult());
+  ASSERT_FALSE(function.getOps<qc::ResetOp>().empty());
+  auto reset = *function.getOps<qc::ResetOp>().begin();
+  EXPECT_EQ(reset->getOperand(0), qubits[0].getResult());
   ASSERT_FALSE(function.getOps<qc::XOp>().empty());
   auto flipped = *function.getOps<qc::XOp>().begin();
   EXPECT_EQ(flipped->getOperand(0), qubits[0].getResult());
+  auto returned = cast<func::ReturnOp>(function.getBody().front().back());
+  auto measure = returned.getOperand(0).getDefiningOp<qc::MeasureOp>();
+  ASSERT_TRUE(measure);
+  EXPECT_EQ(measure->getOperand(0), qubits[1].getResult());
 }
 
 TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
