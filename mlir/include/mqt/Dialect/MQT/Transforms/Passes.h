@@ -25,6 +25,18 @@ class Value;
 
 namespace mlir::mqt {
 
+/// Record which classical transformations have work in the current module.
+///
+/// Consecutive passes share one walk until a transformation changes the IR.
+struct ClassicalWorkAnalysis {
+  explicit ClassicalWorkAnalysis(Operation* operation);
+
+  bool hasCalls = false;
+  bool hasControlFlow = false;
+  bool hasConditions = false;
+  bool needsMemoryPromotion = false;
+};
+
 /// Propagate scoped QCO branch conditions.
 void simplifyClassicalControl(Operation* operation);
 

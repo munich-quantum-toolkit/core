@@ -83,7 +83,13 @@ struct SimplifyClassicalControl final
   using SimplifyClassicalControlBase::SimplifyClassicalControlBase;
 
 protected:
-  void runOnOperation() override { simplifyClassicalControl(getOperation()); }
+  void runOnOperation() override {
+    if (!getAnalysis<ClassicalWorkAnalysis>().hasConditions) {
+      markAllAnalysesPreserved();
+      return;
+    }
+    simplifyClassicalControl(getOperation());
+  }
 };
 
 } // namespace

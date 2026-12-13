@@ -10,13 +10,18 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/MemorySlotInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LogicalResult.h"
@@ -30,6 +35,45 @@ namespace mlir::mqt {
 
 #define GEN_PASS_DEF_PROMOTECLASSICALMEMORY
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
+
+// A returned register must retain its storage. With only constant-index
+// stores there are no reads or access indices to simplify either.
+static bool isOutputOnly(cbit::AllocOp allocation) {
+  bool returned = false;
+  for (auto* user : allocation->getUsers()) {
+    if (isa<func::ReturnOp>(user)) {
+      returned = true;
+      continue;
+    }
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    if (!store || !getConstantIntValue(store.getIndex())) {
+      return false;
+    }
+  }
+  return returned;
+}
+
+ClassicalWorkAnalysis::ClassicalWorkAnalysis(Operation* operation) {
+  bool hasAllocation = false;
+  operation->walk([&](Operation* op) {
+    hasCalls = hasCalls || isa<CallOpInterface>(op);
+    if (op->getNumRegions() != 0) {
+      hasControlFlow = hasControlFlow || isa<RegionBranchOpInterface>(op);
+      hasConditions = hasConditions || isa<qco::IfOp>(op);
+    }
+    if (!needsMemoryPromotion && isa<PromotableAllocationOpInterface,
+                                     DestructurableAllocationOpInterface>(op)) {
+      hasAllocation = true;
+      auto reg = dyn_cast<cbit::AllocOp>(op);
+      needsMemoryPromotion = !reg || !isOutputOnly(reg);
+    }
+  });
+  // Promotion also folds loop bounds before payload checks. Inlining can
+  // turn a register returned by a helper into a local allocation.
+  if (hasAllocation && (hasControlFlow || hasCalls)) {
+    needsMemoryPromotion = true;
+  }
+}
 
 namespace {
 struct PromoteClassicalMemory final
@@ -54,13 +98,7 @@ struct PromoteClassicalMemory final
 
 protected:
   void runOnOperation() override {
-    const auto allocation = getOperation().walk([](Operation* op) {
-      return isa<PromotableAllocationOpInterface,
-                 DestructurableAllocationOpInterface>(op)
-                 ? WalkResult::interrupt()
-                 : WalkResult::advance();
-    });
-    if (!allocation.wasInterrupted()) {
+    if (!getAnalysis<ClassicalWorkAnalysis>().needsMemoryPromotion) {
       markAllAnalysesPreserved();
       return;
     }
