@@ -118,6 +118,30 @@ TEST(TopologyEmbedding, AttachOneWireToAnEvenCycle) {
     graph[wire].emplace_back(next, 1);
     graph[next].emplace_back(wire, 1);
   }
+  // A complete target has no pair at distance two, regardless of how
+  // its connectivity is specified.
+  using Connectivity = CompilerTarget::Connectivity;
+  const auto explicitGraph = Connectivity::fromCouplings({
+      {0, 1},
+      {0, 2},
+      {0, 3},
+      {0, 4},
+      {1, 2},
+      {1, 3},
+      {1, 4},
+      {2, 3},
+      {2, 4},
+      {3, 4},
+  });
+  for (const auto& links : {Connectivity::allToAll(), explicitGraph}) {
+    const auto complete = llvm::cantFail(CompilerTarget::create(
+        5, links, CompilerTarget::NativeOperations::unrestricted()));
+    size_t completeBudget = 1000;
+    EXPECT_FALSE(findTopologyLayout(graph, complete, completeBudget,
+                                    /*cutoff=*/0,
+                                    /*attachLeaf=*/true));
+  }
+
   size_t budget = 1000;
   EXPECT_FALSE(findTopologyLayout(graph, target, budget));
   auto layout = findTopologyLayout(graph, target, budget, /*cutoff=*/0,

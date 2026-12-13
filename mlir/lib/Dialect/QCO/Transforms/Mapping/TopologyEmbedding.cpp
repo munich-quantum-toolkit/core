@@ -133,6 +133,9 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
   auto sites = llvm::to_vector(llvm::seq(target.numSites()));
   if (target.connectivityKind() ==
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    if (attachLeaf) {
+      return std::nullopt;
+    }
     budget -= graph.size();
     return sites;
   }
@@ -184,6 +187,12 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
         llvm::any_of(step.previous, [&](size_t neighbor) {
           return !target.areAdjacent(site, layout[neighbor]);
         })) {
+      continue;
+    }
+    // A chord between the leaf and the last site of the shorter cycle
+    // would make the omitted interaction adjacent as well.
+    if (attachLeaf && depth == cycleSize &&
+        target.areAdjacent(site, layout[steps[cycleSize - 1].wire])) {
       continue;
     }
     if (step.otherEnd && probeBudget != 0 &&
