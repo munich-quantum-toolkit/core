@@ -2309,14 +2309,13 @@ struct OutputParameters {
 
 class NativeCircuitWriter final : public CircuitWriter {
 public:
-  NativeCircuitWriter(uint32_t looseQubits, uint32_t looseClbits,
-                      SharedPythonTypes python,
+  NativeCircuitWriter(uint32_t looseQubits, SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
                       std::shared_ptr<NativeGateRegistry> gates,
                       const mlir::CompilerTarget* target)
-      : NativeCircuitWriter(qk_circuit_new(looseQubits, looseClbits),
-                            std::move(python), std::move(parameters),
-                            std::move(gates), {}, target) {}
+      : NativeCircuitWriter(qk_circuit_new(looseQubits, 0), std::move(python),
+                            std::move(parameters), std::move(gates), {},
+                            target) {}
 
   NativeCircuitWriter(QkCircuit* circuit, SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
@@ -3181,10 +3180,10 @@ public:
   }
 
   [[nodiscard]] std::unique_ptr<CircuitWriter>
-  createCircuit(const uint32_t looseQubits, const uint32_t looseClbits,
+  createCircuit(const uint32_t looseQubits,
                 const mlir::CompilerTarget* target) const override {
-    return std::make_unique<NativeCircuitWriter>(
-        looseQubits, looseClbits, python_, parameters_, gates_, target);
+    return std::make_unique<NativeCircuitWriter>(looseQubits, python_,
+                                                 parameters_, gates_, target);
   }
 
   void registerNativeGate(std::string_view symbol,

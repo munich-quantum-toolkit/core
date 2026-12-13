@@ -483,7 +483,7 @@ public:
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>
-  createCircuit(uint32_t looseQubits, uint32_t looseClbits,
+  createCircuit(uint32_t looseQubits,
                 const mlir::CompilerTarget* target = nullptr) const = 0;
   virtual void registerNativeGate(std::string_view symbol,
                                   std::string_view name) = 0;
