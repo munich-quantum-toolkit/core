@@ -32,7 +32,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
-#include "llvm/Support/JSON.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -126,11 +125,6 @@ public:
     if (measurementCount_ == 0) {
       return entry.emitOpError("requires at least one terminal measurement");
     }
-    if (auto names = entry->getAttr("output_names")) {
-      if (failed(selectCombinedOutputs(entry, dyn_cast<StringAttr>(names)))) {
-        return failure();
-      }
-    }
     auto result =
         builder_.allocClassicalBitRegister(measurementCount_, "result");
     // Defer measurements past operations on disjoint qubits so the exported
@@ -153,45 +147,6 @@ private:
     bool measured = false;
     bool released = false;
   };
-
-  // combine-measurements widens mz to the whole register and records the
-  // original [result, [qubit, name]] pairs in a single JSON output map.
-  LogicalResult selectCombinedOutputs(func::FuncOp entry, StringAttr names) {
-    auto json = llvm::json::parse(names ? names.getValue() : StringRef{});
-    if (!json) {
-      return entry.emitOpError("invalid output_names: ")
-             << llvm::toString(json.takeError());
-    }
-    const auto* maps = json->getAsArray();
-    const auto* outputs = maps != nullptr && maps->size() == 1
-                              ? maps->front().getAsArray()
-                              : nullptr;
-    if (outputs == nullptr || outputs->empty()) {
-      return entry.emitOpError("expected one nonempty output_names map");
-    }
-    SmallVector<bool> selected(sites_.size());
-    for (auto [ordinal, item] : llvm::enumerate(*outputs)) {
-      const auto* pair = item.getAsArray();
-      const auto* info = pair != nullptr && pair->size() == 2
-                             ? (*pair)[1].getAsArray()
-                             : nullptr;
-      auto index = info != nullptr && info->size() == 2
-                       ? info->front().getAsUINT64()
-                       : std::nullopt;
-      if (!index || *index >= sites_.size() || !sites_[*index].measured ||
-          selected[*index] || pair->front().getAsUINT64() != ordinal ||
-          !(*info)[1].getAsString()) {
-        return entry.emitOpError(
-            "invalid combined measurement in output_names");
-      }
-      selected[*index] = true;
-    }
-    for (auto [site, measured] : llvm::zip_equal(sites_, selected)) {
-      site.measured = measured;
-    }
-    measurementCount_ = static_cast<int64_t>(outputs->size());
-    return success();
-  }
 
   FailureOr<ArrayRef<size_t>> liveSites(Operation& op, Value value) {
     auto refs = references_.lookup(value);
@@ -459,6 +414,12 @@ static OwningOpRef<ModuleOp> translateModule(ModuleOp sourceModule,
       entry->hasAttr("mapping_reorder_idx")) {
     sourceModule.emitError(
         "expected one specialized, unmapped, void CUDA-Q entry point");
+    return {};
+  }
+  // combine-measurements widens each mz to its register and records the
+  // measured subset in output_names.
+  if (entry->hasAttr("output_names")) {
+    entry.emitOpError("combined CUDA-Q measurements are unsupported");
     return {};
   }
   auto converted = QuakeImporter(targetContext).run(entry);
