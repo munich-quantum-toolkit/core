@@ -1243,24 +1243,25 @@ TEST_F(CompilerPipelineTest, TracingReportsWriteFailure) {
   EXPECT_FALSE(context->hasActionHandler());
 }
 
-TEST(MergeSingleQubitRotations, CrossesSuccessiveCXsOnEitherWire) {
+TEST(MergeSingleQubitRotations, CrossesControlsAndSameAxisTargets) {
   auto qc = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
-    input float a;
-    input float b;
-    rz(a) $0;
-    rx(b) $2;
-    cx $0, $1;
-    cx $0, $2;
-    cx $1, $2;
-    rz(0.25) $0;
+    input float a; input float b;
+    rz(a) $0; rx(b) $2;
+    cx $0,$1; cx $0,$2; cx $1,$2;
+    ccx $0,$1,$2; ctrl @ sx $1,$2; crx(0.7) $0,$2;
     rx(a + b) $2;
+
+    ry(0.3) $1; cy $2,$1; cry(0.5) $0,$1; ry(0.6) $1;
+
+    cz $2,$0; cp(0.6) $1,$0; crz(0.7) $2,$0; ctrl @ t $1,$0;
+    rz(0.25) $0;
   )"));
   auto program = value(std::move(qc).intoQCO());
   auto reference = program.copy();
   ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
-  EXPECT_LE(program.numSingleQubitGates(), 2U);
-  // A full turn on the control must retain its minus sign.
+  EXPECT_LE(program.numSingleQubitGates(), 3U);
+  // A full RZ turn must retain its minus sign.
   for (auto* circuit : {&reference, &program}) {
     ASSERT_TRUE(succeeded(circuit->bindParameters(
         {{"a", 2 * std::numbers::pi - 0.25}, {"b", 0.37}})));
@@ -1269,25 +1270,46 @@ TEST(MergeSingleQubitRotations, CrossesSuccessiveCXsOnEitherWire) {
 }
 
 TEST(MergeSingleQubitRotations, CancelsAcrossTheWholeRun) {
-  OpenQASMProgram input(R"(
+  std::string source = R"(
     OPENQASM 3; include "stdgates.inc";
-    input float a;
-    input float b;
-    rz(a) $0;
-    rx(0.5) $1;
-    cx $0, $1;
-    rz(b) $0;
-    rx(-0.5) $1;
-    cx $0, $1;
-    rz(-a) $0;
-    cx $0, $1;
+    input float a; input float b;
+    rz(a) $0; rx(0.5) $1; cx $0,$1;
+    rz(b) $0; rx(-0.5) $1; cx $0,$1;
+    rz(-a) $0; cx $0,$1;
     rz(-b) $0;
-  )");
-  auto result =
-      value(runDefaultPipeline(std::move(input), ProgramFormat::QCOOptimized));
+  )";
+  // A floating-point sum of ten copies of pi leaves a spurious phase.
+  for (int i = 0; i < 10; ++i) {
+    source += "z $2; cx $2,$3;";
+  }
+  auto result = value(runDefaultPipeline(OpenQASMProgram(std::move(source)),
+                                         ProgramFormat::QCOOptimized));
   const auto& program = std::get<QCOProgram>(result);
   EXPECT_EQ(program.numSingleQubitGates(), 0U);
   EXPECT_EQ(program.numTwoQubitGates(), 1U);
+}
+
+TEST(MergeSingleQubitRotations, SharesRepeatedAngleSums) {
+  std::string source = R"(OPENQASM 3; include "stdgates.inc";
+                          input float a; input float b;)";
+  for (int i = 0; i < 16; ++i) {
+    source += "rz(b) $0; rx(pi/8) $2; ccx $1,$0,$2; p(a) $0; cx $0,$1;";
+  }
+  auto qc = value(QCProgram::fromOpenQASMString(source));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  // Before CSE, normalize each distinct angle once per sum and share
+  // repeated pairs at every level of the balanced tree.
+  auto counts = program.operationCounts();
+  EXPECT_LE(counts["math.tan"], 4U);
+  EXPECT_LE(counts["arith.addf"], 5U);
+  // The repeated RX gates sum to a full turn at compile time, giving -I.
+  EXPECT_LE(program.numSingleQubitGates(), 2U);
+  for (auto* circuit : {&reference, &program}) {
+    ASSERT_TRUE(succeeded(circuit->bindParameters({{"a", 0.73}, {"b", 0.31}})));
+  }
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
 }
 
 TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
@@ -1312,31 +1334,46 @@ TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
   EXPECT_LE(program.numSingleQubitGates(), 4U);
 }
 
+TEST(MergeSingleQubitRotations, PreservesPhaseOnAnyControl) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3; include "stdgates.inc";
+    input float a;
+    p(a) $0; z $1;
+    ccx $1,$0,$2; cswap $0,$2,$3;
+    rz(-a) $0; z $1;
+
+    t $2; cx $2,$3; cz $2,$3; sdg $2;
+  )"));
+  auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
+  // Only the T/S† pair across the composite control leaves a gate.
+  // P(a) and RZ(-a) cancel up to a phase that the matrix must retain.
+  ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
+  ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
+  EXPECT_LE(program.numSingleQubitGates(), 1U);
+  for (auto* circuit : {&reference, &program}) {
+    ASSERT_TRUE(succeeded(circuit->bindParameters({{"a", 0.73}})));
+  }
+  expectFullUnitaryEqual(reference.module(), program.module(), 4);
+}
+
 TEST(MergeSingleQubitRotations, RespectsWiresBarriersAndControlBodies) {
   auto qc = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
-    rx(0.2) $1;
-    rz(0.1) $0;
-    cx $1, $0;
-    rz(0.2) $0;
-    rx(0.3) $1;
-    cz $0, $1;
-    rx(0.4) $1;
-    cx $0, $1;
-    barrier $1;
-    rx(0.5) $1;
-    rz(0.2) $0;
-    ccx $0, $1, $2;
-    rz(0.4) $0;
-    cx $0, $1;
-    cz $0, $1;
-    rz(0.8) $0;
+    rx(0.2) $1; rz(0.1) $0; cx $1,$0; rz(0.2) $0;
+    rx(0.3) $1; cz $0,$1; rx(0.4) $1;
+    cx $0,$1; barrier $1; rx(0.5) $1;
+    ry(0.2) $0; ccx $0,$1,$2; ry(0.4) $0;
+    rx(0.2) $2; cx $0,$2; cz $0,$2; rx(0.8) $2;
+    ry(0.1) $1; crz(0.2) $0,$1; ry(0.2) $1;
   )"));
   auto program = value(std::move(qc).intoQCO());
+  auto reference = program.copy();
   ASSERT_TRUE(succeeded(program.runPassPipeline("combine-controlled-gates")));
   const auto singles = program.numSingleQubitGates();
   ASSERT_TRUE(succeeded(program.mergeSingleQubitRotationGates()));
   EXPECT_EQ(program.numSingleQubitGates(), singles);
+  expectFullUnitaryEqual(reference.module(), program.module(), 3);
 }
 
 TEST_F(CompilerPipelineTest, DecompositionEntryPointsPreserveFullUnitary) {

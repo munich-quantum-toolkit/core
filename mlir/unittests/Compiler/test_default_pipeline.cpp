@@ -548,21 +548,30 @@ ok = measure q;
 
 TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
   // Without stdgates.inc, x can be a custom gate. Here x² = RY(π).
-  auto emitted = runDefaultPipeline(
-      OpenQASMProgram("OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "
-                      "qubit q; pow(2) @ x q; output bit c; c = measure q;"),
-      ProgramFormat::OpenQASM3);
-  MQT_ASSERT_SUCCESS(emitted);
-  auto restored = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*emitted).source());
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(succeeded(qco));
-  ASSERT_TRUE(succeeded(qco->runPassPipeline("unroll-modifiers")));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-  ASSERT_TRUE(succeeded(counts));
-  ASSERT_EQ(counts->size(), 1);
-  EXPECT_EQ(counts->begin()->first, "1");
+  constexpr auto square = "OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "
+                          "qubit q; pow(2) @ x q; output bit c; c = measure q;";
+  // inner implements Z. Its principal square root is S, so H S S H = X.
+  // Fusing the two S† gates into P(-π) can switch the root to S†.
+  constexpr auto root = R"(
+    OPENQASM 3; include "stdgates.inc";
+    gate inner a,b { sdg a; cx a,b; sdg a; cx a,b; }
+    gate outer a,b { inner a,b; }
+    h $0; pow(0.5) @ outer $0,$1; s $0; h $0;
+    output bit c; c = measure $0;
+  )";
+  for (const auto* source : {square, root}) {
+    SCOPED_TRACE(source);
+    auto emitted = value(
+        runDefaultPipeline(OpenQASMProgram(source), ProgramFormat::OpenQASM3));
+    auto restored = value(QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(emitted).source()));
+    auto program = value(std::move(restored).intoQCO());
+    ASSERT_TRUE(succeeded(program.runPassPipeline("unroll-modifiers")));
+    auto counts =
+        value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 42));
+    ASSERT_EQ(counts.size(), 1);
+    EXPECT_EQ(counts.begin()->first, "1");
+  }
 }
 
 TEST(OpenQASMCompilerOutputTest, PreservesDefinedValuesOnUnreachableLoopEdges) {
