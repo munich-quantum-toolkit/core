@@ -431,6 +431,18 @@ TEST(DDPackageTest, CNotKronTrace) {
   auto const cxGateKron = value(dd->kronecker(cxGate, cxGate, 2));
   auto const fullTrace = value(dd->trace(cxGateKron, 4));
   ASSERT_EQ(fullTrace, 0.25);
+
+  // Widths must cover the operands, and products must fit the package.
+  EXPECT_EQ(errorCode([&] { return dd->kronecker(cxGate, cxGate, 1); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return dd->kronecker(cxGateKron, cxGate, 2); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return dd->trace(cxGateKron, 3); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] {
+              return dd->partialTrace(cxGateKron, {true, true, true});
+            }),
+            std::errc::invalid_argument);
 }
 
 TEST(DDPackageTest, PartialSWapMatTrace) {
@@ -1567,6 +1579,13 @@ TEST(DDPackageTest, KroneckerProductVectors) {
 
   auto const expected = value(makeZeroState(2, *dd));
   EXPECT_EQ(kronecker, expected);
+
+  // The first operand occupies the upper qubit.
+  auto const oneState = value(makeBasisState(1, std::vector<bool>{true}, *dd));
+  EXPECT_EQ(value(dd::getVector(value(dd->kronecker(oneState, zeroState, 1)))),
+            (CVec{0., 0., 1., 0.}));
+  EXPECT_EQ(errorCode([&] { return dd->kronecker(kronecker, zeroState, 1); }),
+            std::errc::invalid_argument);
 }
 
 TEST(DDPackageTest, KroneckerIdentityHandling) {
