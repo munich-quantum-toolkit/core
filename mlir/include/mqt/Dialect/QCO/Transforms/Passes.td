@@ -487,24 +487,26 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     neighbors with fewer unused edges. A bounded embedding search also tries the
     full interaction graph. When discarding the least frequent edges retains
     at least 80% of interactions, it can try that subgraph. Both searches
-    share up to 100,000 attempted assignments. For a single cycle, the search
-    skips partial paths that cannot reach the opposite end through enough
-    unused sites. A separate limit on site visits bounds these checks.
-    A bipartite graph cannot contain an odd cycle. In that case the mapper
-    can try a cycle with one fewer vertex and place the last wire next to
-    it. This leaves one interaction at distance two. The remaining gates
-    still route.
+    share up to 100,000 attempted assignments. Before searching for an
+    embedding, the pass checks that enough sites have the required number
+    of neighbors. For a single cycle, it skips partial paths that cannot
+    reach the opposite end through enough unused sites. A separate limit
+    on site visits bounds these checks.
+    A bipartite target cannot contain an odd cycle. If all program qubits
+    form one odd cycle, the mapper can try a cycle with one fewer vertex
+    and place the last wire next to it. This leaves one interaction at
+    distance two.
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
-    scores a complete embedding in one forward traversal. On a uniform CZ or CX
-    target, a forest of single-use controlled Pauli gates already attains one
-    entangler per edge, so a complete embedding can skip trials there too.
-    An identity or path layout can also skip trials for repeated edges in a
-    forest if another two-qubit interaction on either wire separates successive
-    uses of each edge. Each two-qubit run then contains just one controlled
-    Pauli.
-    Otherwise the greedy layout places frequently interacting qubits near each
-    other. Other control flow and
+    scores a complete embedding in one forward traversal. On a target with
+    uniform operation support and no iSWAP synthesis basis, it can skip trials
+    if each two-qubit run contains only one controlled gate, ECR, or Pauli
+    rotation (RXX, RYY, RZZ, RZX). This includes cycles and repeated pairs
+    separated by an interaction with another qubit. Constant single-qubit
+    gates alone do not separate runs. If the selected layout needs no SWAPs,
+    only control flow that carries qubits needs a final routing traversal.
+    When no complete embedding is available, the greedy layout places
+    frequently interacting qubits near each other. Other control flow and
     zero or unknown trip counts use identity and random starts.
 
     The `ntrials` option sets the number of starting layouts to generate.
@@ -518,9 +520,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     distances and may move a qubit to an unused site. A distinct improved
     layout replaces the last distinct random start.
     It refines each distinct starting layout once. Each trial performs up to
-    `niterations` rounds of forward and backward routing, stopping when both
-    the layout and wire cursors repeat at the end of a round. With zero
-    rounds the starting layouts are compared directly.
+    `niterations` rounds of forward and backward routing, stopping when
+    a forward traversal needs no SWAPs or a round returns to its starting
+    layout. With zero rounds the starting layouts are compared directly.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

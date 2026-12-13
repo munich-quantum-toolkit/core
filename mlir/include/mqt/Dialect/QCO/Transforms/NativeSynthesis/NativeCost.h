@@ -35,6 +35,10 @@ namespace decomposition {
 struct PauliRotationCounts;
 } // namespace decomposition
 
+/// Check whether both inputs of a two-qubit gate follow the same constant
+/// two-qubit gate through zero or more constant single-qubit gates.
+[[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
+
 /// Immutable Weyl coordinates prepared once before routing trials.
 ///
 /// Construction requires linear QCO IR. No IR handles survive construction;

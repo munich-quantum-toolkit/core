@@ -125,7 +125,8 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
         llvm::count_if(neighbors, [cutoff](const auto& edge) {
           return edge.weight > cutoff;
         }));
-    if (count > target.maxDegree()) {
+    // Only try the distance-two start when the entire graph is a cycle.
+    if (count > target.maxDegree() || (attachLeaf && count != 2)) {
       return std::nullopt;
     }
     degree.push_back(count);
@@ -138,6 +139,25 @@ findTopologyLayout(ArrayRef<SmallVector<Interaction>> graph,
     }
     budget -= graph.size();
     return sites;
+  }
+
+  // At every degree threshold, each wire needs a distinct site with at
+  // least that many neighbors. Attaching a leaf changes the required degrees.
+  if (!attachLeaf) {
+    SmallVector<ptrdiff_t> spare(target.maxDegree() + 1, 0);
+    for (const auto site : sites) {
+      ++spare[target.explicitNeighbours(site).size()];
+    }
+    for (const auto count : degree) {
+      --spare[count];
+    }
+    ptrdiff_t available = 0;
+    for (const auto delta : llvm::reverse(spare)) {
+      available += delta;
+      if (available < 0) {
+        return std::nullopt;
+      }
+    }
   }
 
   auto steps = planSearch(graph, degree, cutoff);

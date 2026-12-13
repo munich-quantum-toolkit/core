@@ -15,7 +15,6 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -684,6 +683,12 @@ private:
       }
     }
 
+    // Fall back to the SWAP count if native lowering is unavailable.
+    Score score(Statistics stats) {
+      return (costs ? costs->score() : std::nullopt)
+          .value_or(Score{std::numeric_limits<size_t>::max(), stats.nswaps});
+    }
+
     Wires wires;
     Layout<QubitIndex> layout;
     std::optional<NativeCostTracker> costs;
@@ -1138,11 +1143,10 @@ protected:
         .numProgramQubits = static_cast<QubitIndex>(computation->wires.size()),
         .routingMeasurements = findRoutingMeasurements(func),
     };
-    const auto [layout, expectedScore] =
+    const auto [layout, adjacent, expectedScore] =
         generateLayout(computation->wires, func, env);
 
     IRRewriter rewriter(&getContext());
-    Arena arena(target.numSites(), searchMemoryLimit);
     auto wires = applyPlacement(func.getFunctionBody(), target, layout,
                                 *computation, rewriter);
     if (failed(wires)) {
@@ -1150,15 +1154,19 @@ protected:
       return;
     }
 
+    Block& block = func.getFunctionBody().front();
     RoutingState state(std::move(*wires), layout, env);
-    const auto stats = route<WireDirection::Forward, RoutingMode::Hot>(
-        func.getFunctionBody().front(), state, arena, env, &rewriter);
-
-    assert((!expectedScore ||
-            (state.costs ? state.costs->score() : std::nullopt)
-                    .value_or(std::pair{std::numeric_limits<size_t>::max(),
-                                        stats.nswaps}) == *expectedScore) &&
-           "cold scoring and hot routing must agree");
+    // Even a SWAP-free route threads physical wires through regions.
+    if (!adjacent ||
+        Boundary<WireDirection::Forward>(block).operation() != nullptr) {
+      Arena arena(target.numSites(), searchMemoryLimit);
+      const auto stats = route<WireDirection::Forward, RoutingMode::Hot>(
+          block, state, arena, env, &rewriter);
+      assert((!expectedScore || state.score(stats) == *expectedScore) &&
+             "cold scoring and hot routing must agree");
+      numSwaps += stats.nswaps;
+    }
+    reorderTopologically(block, rewriter);
 
     if (auto attr = moduleOp->getAttr(mqt::kLayoutAttr)) {
       auto parsed = mqt::QubitLayout::fromAttr(
@@ -1184,12 +1192,6 @@ protected:
       parsed->routing = std::move(routing);
       moduleOp->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
-
-    // Collect statistics.
-    numSwaps += stats.nswaps;
-
-    // Fix SSA dominance errors.
-    reorderTopologically(func.getFunctionBody().front(), rewriter);
   }
 
 private:
@@ -1344,49 +1346,13 @@ private:
     return newWhileOp;
   }
 
-  /// Track controlled-Pauli trees whose adjacent placement needs no ranking.
-  struct InteractionForest {
-    llvm::IntEqClasses components;
-    SmallVector<size_t> lastPartner;
-    bool hasRepeatedEdge = false;
-
-    explicit InteractionForest(unsigned width)
-        : components(width), lastPartner(width, width) {}
-
-    bool record(Operation* op, QubitIndex a, QubitIndex b, bool repeated) {
-      auto ctrl = dyn_cast<CtrlOp>(op);
-      if (!ctrl || ctrl.getNumControls() != 1) {
-        return false;
-      }
-      auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
-      if (!inner || !isa<XOp, YOp, ZOp>(inner.getOperation())) {
-        return false;
-      }
-      if (repeated) {
-        // A different interaction on either wire separates two-qubit runs.
-        // Otherwise the pair may fuse, even across single-qubit gates.
-        if (lastPartner[a] == b && lastPartner[b] == a) {
-          return false;
-        }
-        hasRepeatedEdge = true;
-      } else {
-        if (components.findLeader(a) == components.findLeader(b)) {
-          return false;
-        }
-        components.join(a, b);
-      }
-      lastPartner[a] = b;
-      lastPartner[b] = a;
-      return true;
-    }
-  };
-
   /// Collect bounded interaction frequencies through wire-preserving loops.
-  static bool
-  collectInteractionWeights(Wires wires,
-                            DenseMap<QubitIndexPair, size_t>& weights,
-                            size_t repetitions, size_t maximumWeight,
-                            std::optional<InteractionForest>& forest) {
+  ///
+  /// Track whether each two-qubit run contains just one gate whose cost
+  /// cannot improve with routing. Loop boundaries end runs.
+  static bool collectInteractionWeights(
+      Wires wires, DenseMap<QubitIndexPair, size_t>& weights,
+      size_t repetitions, size_t maximumWeight, bool& canSkipRanking) {
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
@@ -1405,16 +1371,14 @@ private:
                 auto argument = loop.getRegionIterArgs()[position];
                 children[index] = WireIterator(argument);
               }
-              if (!tripCount->isOne()) {
-                forest.reset();
-              }
               const size_t iterations =
                   tripCount->getLimitedValue(maximumWeight);
               const size_t weight = repetitions > maximumWeight / iterations
                                         ? maximumWeight
                                         : repetitions * iterations;
               if (!collectInteractionWeights(std::move(children), weights,
-                                             weight, maximumWeight, forest)) {
+                                             weight, maximumWeight,
+                                             canSkipRanking)) {
                 supported = false;
                 return WalkResult::interrupt();
               }
@@ -1423,14 +1387,15 @@ private:
               supported = false;
               return WalkResult::interrupt();
             }
-            if (indices.size() == 2 && !isa<BarrierOp>(op) &&
-                isa<UnitaryOpInterface>(op)) {
-              const QubitIndexPair pair = std::minmax(indices[0], indices[1]);
-              auto& weight = weights[pair];
-              if (forest &&
-                  !forest->record(op, pair.first, pair.second, weight != 0)) {
-                forest.reset();
-              }
+            if (auto gate = dyn_cast<UnitaryOpInterface>(op);
+                gate && indices.size() == 2 && !isa<BarrierOp>(op)) {
+              auto& weight = weights[std::minmax(indices[0], indices[1])];
+              // Routing SWAPs within a run preserve the unordered program
+              // pair. A SWAP involving a third site ends the run.
+              canSkipRanking = canSkipRanking &&
+                               (gate.isControlled() ||
+                                isa<ECROp, RXXOp, RYYOp, RZZOp, RZXOp>(op)) &&
+                               (weight == 0 || !feedsFromSameTwoQubitRun(gate));
               weight += std::min(repetitions, maximumWeight - weight);
             }
             released.emplace_back(op);
@@ -1443,8 +1408,7 @@ private:
   struct Trial {
     Layout<QubitIndex> layout;
     bool adjacent = false;
-    // Use (native gate count, depth) or (max, swaps) without synthesis.
-    Score score;
+    std::optional<Score> score;
   };
 
   struct InitialLayouts {
@@ -1453,16 +1417,15 @@ private:
     bool rankAdjacent = false;
   };
 
-  // On a connected graph, distance parity gives a two-coloring exactly
-  // when no edge joins sites at the same distance from the first site.
-  static bool isBipartite(const CompilerTarget& target) {
-    auto levels = target.distanceMatrix();
-    if (levels.empty()) {
-      return false;
-    }
-    for (size_t u = 0; u < target.numSites(); ++u) {
-      for (const auto v : target.explicitNeighbours(u)) {
-        if (levels[u] == levels[v]) {
+  // The neighbors of a vertex must all have the opposite color.
+  // Join their color classes and reject any edge within one class.
+  static bool isBipartite(size_t size, auto neighbors) {
+    llvm::IntEqClasses colors(static_cast<unsigned>(size));
+    for (const auto u : llvm::seq(size)) {
+      auto adjacent = neighbors(u);
+      for (const auto v : adjacent) {
+        colors.join(adjacent.front(), v);
+        if (colors.findLeader(u) == colors.findLeader(v)) {
           return false;
         }
       }
@@ -1477,15 +1440,16 @@ private:
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
     size_t remaining = budget - reserved;
-    // An odd cycle can never embed in a bipartite target. Compete with a
-    // routed start whose single nonlocal interaction spans two couplings.
-    const bool attachLeaf = cutoff == 0 && target.maxDegree() >= 3 &&
-                            graph.size() >= 5 && graph.size() % 2 != 0 &&
-                            llvm::all_of(graph,
-                                         [](const auto& neighbors) {
-                                           return neighbors.size() == 2;
-                                         }) &&
-                            isBipartite(target);
+    // A bipartite target cannot contain an odd cycle. The solver can
+    // still place a single odd cycle with one distance-two interaction.
+    const auto neighbors = [&](size_t wire) {
+      return graph[wire] | std::views::transform(&Interaction::neighbor);
+    };
+    const bool attachLeaf = cutoff == 0 &&
+                            !isBipartite(graph.size(), neighbors) &&
+                            isBipartite(target.numSites(), [&](size_t site) {
+                              return target.explicitNeighbours(site);
+                            });
     auto vertices = findTopologyLayout(graph, target, remaining, 0, attachLeaf);
     const bool adjacent = vertices.has_value() && !attachLeaf;
     if (!vertices && cutoff != 0) {
@@ -1502,23 +1466,26 @@ private:
   /// Generate at most two structured starts for the routing trials.
   [[nodiscard]] InitialLayouts generateInitialLayouts(const Wires& wires,
                                                       const Environment& env) {
-    bool rankAdjacent = env.canScoreNative();
+    const bool scoreNative = env.canScoreNative();
     DenseMap<QubitIndexPair, size_t> weights;
     // Bound both sums over neighbors and their distance-weighted costs.
     const size_t maximumWeight = std::numeric_limits<size_t>::max() /
                                  std::max(wires.size(), size_t{1}) /
                                  env.target.numSites();
-    std::optional<InteractionForest> forest;
-    const auto& basis = env.target.synthesisBasis();
-    if (rankAdjacent && env.target.hasUniformOperationSupport() &&
-        (basis->entangler->gate == CompilerTarget::GateKind::CZ ||
-         basis->entangler->gate == CompilerTarget::GateKind::CX)) {
-      forest.emplace(static_cast<unsigned>(wires.size()));
-    }
-    if (!collectInteractionWeights(wires, weights, 1, maximumWeight, forest)) {
+
+    // A controlled gate, ECR or Pauli rotation has at most one nonzero
+    // Weyl coordinate and costs at most two entanglers. With a SWAP, two
+    // coordinates are pi/4. Only iSWAP can realize that with one gate.
+    bool canSkipRanking =
+        scoreNative && env.target.hasUniformOperationSupport() &&
+        llvm::none_of(env.target.synthesisEntanglers(), [](auto entangler) {
+          return entangler.gate == CompilerTarget::GateKind::ISWAP;
+        });
+    if (!collectInteractionWeights(wires, weights, 1, maximumWeight,
+                                   canSkipRanking)) {
       return {};
     }
-    rankAdjacent = rankAdjacent && !forest;
+    const bool rankAdjacent = scoreNative && !canSkipRanking;
 
     if (llvm::all_of(weights, [&](const auto& interaction) {
           const auto [a, b] = interaction.first;
@@ -1622,11 +1589,6 @@ private:
       }
     }
 
-    // Keep the normal trial order when a repeated interaction needs a
-    // different embedding. A later candidate can tie the primary layout.
-    if (forest && forest->hasRepeatedEdge) {
-      rankAdjacent = true;
-    }
     std::optional<Trial> alternative;
     if (!rankAdjacent || ntrials >= 3) {
       const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;
@@ -1748,13 +1710,12 @@ private:
   ///
   /// Score each candidate with a forward traversal, preserving its start
   /// layout.
-  std::pair<Layout<QubitIndex>, std::optional<Score>>
-  generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
-                 Environment& env) {
+  Trial generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
+                       Environment& env) {
     auto [primary, alternative, rankAdjacent] =
         generateInitialLayouts(Wires(wires), env);
     if (primary && primary->adjacent && !rankAdjacent) {
-      return {std::move(primary->layout), std::nullopt};
+      return std::move(*primary);
     }
     // Avoid embedding a layout in the vector object.
     SmallVector<Trial, 0> trials;
@@ -1794,60 +1755,39 @@ private:
 
     // A sole complete embedding needs neither ranking nor SWAP guidance.
     if (trials.size() == 1 && trials.front().adjacent) {
-      return {std::move(trials.front().layout), std::nullopt};
+      return std::move(trials.front());
     }
     env.prepareNativeCosts(func);
     if (trials.size() == 1 && niterations == 0) {
-      return {std::move(trials.front().layout), std::nullopt};
+      return std::move(trials.front());
     }
 
     Block& block = func.getFunctionBody().front();
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
-      std::optional<Trial> best;
-      const auto scoreForward = [&](RoutingState& state) {
+      auto state = RoutingState::fromLayout(wires, t.layout, env);
+      for (size_t i = 0;; ++i) {
+        const auto start = state.layout;
         const auto stats =
             route<WireDirection::Forward>(block, state, arena, env);
-        return (state.costs ? state.costs->score() : std::nullopt)
-            .value_or(Score{std::numeric_limits<size_t>::max(), stats.nswaps});
-      };
-
-      if (!t.adjacent && niterations != 0) {
-        auto state = RoutingState::fromLayout(wires, t.layout, env);
-        for (size_t i = 0; i < niterations; ++i) {
-          auto start = state.layout;
-          const bool canRefineAgain = i + 1 < niterations;
-          const auto startWires = canRefineAgain ? state.wires : Wires{};
-          const auto score = scoreForward(state);
-          route<WireDirection::Backward>(block, state, arena, env);
-          // Another deterministic round from the same state cannot improve it.
-          const bool converged = canRefineAgain && state.layout == start &&
-                                 state.wires == startWires;
-          if (!best || score <= best->score) {
-            best = Trial{std::move(start), false, score};
-          }
-          if (converged) {
-            break;
-          }
+        const auto score = state.score(stats);
+        if (!t.score || score <= *t.score) {
+          t.layout = start;
+          t.adjacent = stats.nswaps == 0;
+          t.score = score;
         }
-        t.layout = std::move(state.layout);
-      }
-
-      // Refinement may permute wire cursors. Score from the original roots,
-      // preserving only the initial layout selected for final placement.
-      auto state = RoutingState::fromLayout(wires, t.layout, env);
-
-      t.score = scoreForward(state);
-      if (best && best->score < t.score) {
-        t = std::move(*best);
+        if (i == niterations || stats.nswaps == 0) {
+          break;
+        }
+        route<WireDirection::Backward>(block, state, arena, env);
+        // Back at the roots each wire occupies its layout entry.
+        if (state.layout == start) {
+          break;
+        }
       }
     });
 
-    Trial* const best = min_element(trials, [](const Trial& a, const Trial& b) {
-      return a.score < b.score;
-    });
-
-    return {std::move(best->layout), best->score};
+    return std::move(*std::ranges::min_element(trials, {}, &Trial::score));
   }
 
   /// Route the leading interaction with bounded A* node storage.
