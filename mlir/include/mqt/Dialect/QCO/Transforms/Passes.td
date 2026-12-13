@@ -932,6 +932,33 @@ def AuxiliaryQubitHoisting
                            "mlir::qco::QCODialect"];
 }
 
+def QuantumFunctionBoundaryCommutation
+    : Pass<"quantum-function-boundary-commutation", "mlir::ModuleOp"> {
+  let summary = "Cancel inverse gate pairs across direct calls";
+  let description = [{
+    A caller may apply S just before passing a qubit to a private helper
+    that starts with Sdg. If every caller supplies the same inverse, the
+    pass can remove Sdg from the helper and S from each caller. The same
+    rule applies to gates on returned qubits.
+
+    If only some callers match a fixed single-qubit gate, the pass moves
+    it to the calls that still need it. All calls keep the same helper and
+    signature. By default, the number of gates stored in the IR cannot
+    increase. Set `allow-gate-growth` to cancel more gates on the way into a
+    helper. This allows at most one extra stored gate per call site in total
+    across the helper's inputs.
+
+    The pass matches standard fixed-gate inverses such as H/H, S/Sdg,
+    T/Tdg, and SX/SXdg, as well as gates such as SWAP, ECR, and DCX. It also
+    matches rotations and phase gates with opposite constant angles or
+    an explicit negation of the same SSA value. A multi-qubit gate must
+    meet the call boundary on all of its wires. Indirect symbol uses and
+    self-recursion prevent cancellation.
+  }];
+  let options = [Option<"allowGateGrowth", "allow-gate-growth", "bool", "false",
+                        "Allow bounded gate growth at helper inputs">];
+}
+
 //===----------------------------------------------------------------------===//
 // Verification Passes
 //===----------------------------------------------------------------------===//

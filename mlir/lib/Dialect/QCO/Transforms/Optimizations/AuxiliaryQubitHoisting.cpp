@@ -120,7 +120,8 @@ static bool planScratch(Block& entry, SmallVectorImpl<ScratchScope>& scopes,
   return true;
 }
 
-static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
+static LogicalResult hoist(func::FuncOp function,
+                           ArrayRef<CallOpInterface> calls,
                            ArrayRef<ScratchScope> scopes) {
   SmallVector<Type> types(scopes.size(), QubitType::get(function.getContext()));
   auto locations = llvm::map_to_vector(
@@ -153,7 +154,7 @@ static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
   for (auto call : calls) {
     OpBuilder builder(call);
     auto loc = call.getLoc();
-    SmallVector<Value> operands(call.getOperands());
+    SmallVector<Value> operands(call.getArgOperands());
     for (size_t i = 0; i < scopes.size(); ++i) {
       operands.push_back(AllocOp::create(builder, loc));
     }
@@ -164,7 +165,7 @@ static LogicalResult hoist(func::FuncOp function, ArrayRef<func::CallOp> calls,
     }
     call->replaceAllUsesWith(
         replacement.getResults().take_front(originalResults));
-    call.erase();
+    call->erase();
   }
   return success();
 }
