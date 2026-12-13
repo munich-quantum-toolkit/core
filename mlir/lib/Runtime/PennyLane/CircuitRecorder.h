@@ -45,8 +45,12 @@ public:
   [[nodiscard]] bool canPrepareBasisState() const {
     return builder_ != nullptr && initialState_;
   }
+  /// Map the qubit IDs of both lists to register indices, in order.
+  ///
+  /// Throws if an ID is not allocated or occurs more than once.
   [[nodiscard]] llvm::SmallVector<size_t>
-  wireIndices(llvm::ArrayRef<intptr_t> wires) const;
+  wireIndices(llvm::ArrayRef<intptr_t> first,
+              llvm::ArrayRef<intptr_t> second = {}) const;
   void namedOperation(const std::string& name,
                       const std::vector<double>& parameters,
                       const std::vector<intptr_t>& wires, bool inverse = false,
