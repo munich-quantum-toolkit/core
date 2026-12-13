@@ -31,15 +31,18 @@ def CombineControlledGates
     classical computations can be discarded. A one control can be removed
     from any controlled body. Barriers and unknown states stop propagation.
 
-    Removes a shared control from a sequence of Toffoli gates when the
-    resulting CX gates restore every wire and preserve the phase for
-    control zero. The sequence is unchanged for control one. The pass
-    tracks XORs and cancels opposite phases on equal parities across
-    at most 128 operations. It also simplifies a controlled swap formed
-    by three Toffolis to two CX gates around one Toffoli. It recognizes
-    both explicit Toffolis and their six-CX decomposition in wire order.
-    Target compilation retains native Toffolis, including those available
-    only on specific triples of sites.
+    Removes a shared control from Toffolis in a function block when
+    the resulting CX gates preserve all wire values and phases for
+    control zero. The control can appear in either position. If the
+    remaining operations act independently of the control, the pass
+    can delete the Toffolis entirely.
+
+    The pass follows up to 128 operations on the affected wires, tracks
+    XORs through CX gates and cancels opposite phases on equal parities.
+    It can retain intermediate gates on other targets, as in a controlled
+    swap. It recognizes explicit Toffolis and the six-CX decomposition
+    with H, T and Tdg gates. Target compilation preserves native Toffolis
+    even when only specific triples of sites support them.
 
     Cancels matching multi-controlled Paulis when the intervening operations
     preserve Z on the controls and the Pauli axis on the target. Control order

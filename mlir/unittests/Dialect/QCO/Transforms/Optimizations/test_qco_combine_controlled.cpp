@@ -163,10 +163,12 @@ TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
 TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
   for (const StringRef middle : {
            "controlled phase",
+           "controlled RZ on shared",
            "balanced phases",
            "residual phase",
            "changed control",
            "controlled swap",
+           "overlapping pair",
        }) {
     SCOPED_TRACE(middle.str());
     auto moduleOp =
@@ -175,20 +177,27 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
               b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
           auto shared = controls[0];
           auto other = controls[1];
-          if (middle == "controlled swap") {
-            auto [next, flipped] = b.mcx({shared, target}, other);
-            b.mcx({next[0], flipped}, next[1]);
+          if (middle == "controlled swap" || middle == "overlapping pair") {
+            auto [next, flipped] = b.mcx({target, shared}, other);
+            auto [last, out] = b.mcx({flipped, next[1]}, next[0]);
+            if (middle == "overlapping pair") {
+              // Cancelling the last pair saves more than reducing the swap.
+              b.mcx(last, out);
+            }
           } else {
             if (middle == "balanced phases" || middle == "residual phase") {
               target = b.t(target);
             }
-            std::tie(shared, target) = b.cp(0.37, shared, target);
+            // RZ also phases |0>. With a control this is a relative phase.
+            std::tie(target, shared) = middle == "controlled RZ on shared"
+                                           ? b.crz(0.37, target, shared)
+                                           : b.cp(0.37, target, shared);
             if (middle == "balanced phases") {
               target = b.tdg(target);
             } else if (middle == "changed control") {
               shared = b.h(shared);
             }
-            b.mcx({shared, other}, target);
+            b.mcx({other, shared}, target);
           }
           return SmallVector<Value>{};
         });
@@ -196,11 +205,44 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
     OwningOpRef<ModuleOp> original(moduleOp->clone());
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
-    if (middle != "residual phase" && middle != "changed control") {
+    if (middle == "overlapping pair") {
+      EXPECT_LE(countControls(*moduleOp), 2U);
+    } else if (middle == "controlled phase" || middle == "balanced phases" ||
+               middle == "controlled swap") {
       size_t toffolis = 0;
       moduleOp->walk([&](CtrlOp op) { toffolis += op.getNumControls() == 2; });
       EXPECT_LE(toffolis, middle == "controlled swap" ? 1U : 0U);
       EXPECT_LE(countControls(*moduleOp), 3U);
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
+  for (const bool action : {false, true}) {
+    SCOPED_TRACE(action);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto shared = controls[0];
+          auto aux = b.h(b.staticQubit(3));
+          if (action) {
+            std::tie(shared, t) = b.cp(0.37, shared, t);
+          }
+          // The CX also copies the extra parity into aux. Both flips must
+          // be undone, even though the original CX remains in the circuit.
+          std::tie(t, aux) = b.cx(t, aux);
+          auto next = b.mcx({controls[1], shared}, t).first;
+          b.mcx(next, aux);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    if (!action) {
+      EXPECT_EQ(countControls(*moduleOp), 1U);
     }
   }
 }
@@ -231,9 +273,12 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
             other = changePhase ? b.t(other) : b.tdg(other);
             std::tie(shared, other) = b.cx(shared, other);
           };
-          toffoli(false);
-          std::tie(shared, target) = b.cp(0.37, shared, target);
-          toffoli(wrongPhase);
+          // The second pair consumes the first pair's rewritten outputs.
+          for (const bool changePhase : {false, wrongPhase}) {
+            toffoli(false);
+            std::tie(shared, target) = b.cp(0.37, shared, target);
+            toffoli(changePhase);
+          }
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
@@ -241,7 +286,7 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
     if (!wrongPhase) {
-      EXPECT_LE(countControls(*moduleOp), 3U);
+      EXPECT_LE(countControls(*moduleOp), 6U);
       moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
     }
   }
@@ -250,7 +295,7 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
 TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
   context.loadDialect<mlir::mqt::MQTDialect>();
   using Capability = CompilerTarget::OperationCapability;
-  // These sites support the original CCX gates but no replacement CX.
+  // A synthesis basis exists, but only one triple supports CCX.
   const auto target = llvm::cantFail(CompilerTarget::create(
       3, CompilerTarget::Connectivity::allToAll(),
       CompilerTarget::NativeOperations::fromOperations({
@@ -258,6 +303,7 @@ TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
               "ccx", 3, 0,
               {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1, 2}))})),
           llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
       })));
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::create(
