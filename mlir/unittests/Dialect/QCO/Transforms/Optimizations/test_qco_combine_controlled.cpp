@@ -292,6 +292,43 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, PreservesControlFanoutBeforeRouting) {
+  using Connectivity = CompilerTarget::Connectivity;
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      5, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
+      })));
+  for (const bool chained : {false, true}) {
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto a = b.staticQubit(0);
+          auto c = b.staticQubit(1);
+          if (chained) {
+            auto [controls, t] = b.mcx({a, b.staticQubit(4)}, c);
+            a = controls[0];
+            c = t;
+          }
+          auto [controls, t] = b.mcx({c, a}, b.staticQubit(2));
+          auto shared = b.cx(controls[0], b.staticQubit(3)).first;
+          b.mcx({controls[1], shared}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    PassManager pm(&context);
+    pm.addPass(createCombineControlledGates(target));
+    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, chained ? 5 : 4);
+    // Keep the chain available for joint decomposition on the line.
+    size_t toffolis = 0;
+    moduleOp->walk([&](CtrlOp op) { toffolis += op.getNumControls() == 2; });
+    EXPECT_EQ(toffolis, chained ? 3U : 0U);
+  }
+}
+
 TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
   context.loadDialect<mlir::mqt::MQTDialect>();
   using Capability = CompilerTarget::OperationCapability;

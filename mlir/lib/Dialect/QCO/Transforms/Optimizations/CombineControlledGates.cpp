@@ -111,33 +111,26 @@ struct Toffoli {
     return true;
   }
 
-  // The second CX on the target follows all inputs and precedes all outputs.
-  static std::optional<Toffoli> match(Operation& op) {
-    Toffoli match;
+  bool match(Operation& op) {
+    ops.push_back(&op);
     if (auto ctrl = dyn_cast<CtrlOp>(op)) {
       if (ctrl.getNumControls() != 2 || !isControlledX(ctrl)) {
-        return std::nullopt;
+        return false;
       }
-      llvm::copy(ctrl.getResults(), match.outputs.begin());
-      match.anchor = ctrl;
-      match.ops.push_back(ctrl);
-      return match;
+      llvm::copy(ctrl.getResults(), outputs.begin());
+      anchor = ctrl;
+      return true;
     }
-    auto start = cast<HOp>(op);
-    match.ops.push_back(start);
-    auto& [a, b, t] = match.outputs;
-    t = start.getQubitOut();
-    if (!match.takeCX(b, t) || !match.take<TdgOp>(t) || !match.takeCX(a, t)) {
-      return std::nullopt;
+    auto& [a, b, t] = outputs;
+    t = cast<HOp>(op).getQubitOut();
+    if (!takeCX(b, t) || !take<TdgOp>(t) || !takeCX(a, t)) {
+      return false;
     }
-    match.anchor = match.ops.back();
-    if (!match.take<TOp>(t) || !match.takeCX(b, t) || !match.take<TdgOp>(t) ||
-        !match.takeCX(a, t) || !match.take<TOp>(b) || !match.take<TOp>(t) ||
-        !match.take<HOp>(t) || !match.takeCX(a, b) || !match.take<TOp>(a) ||
-        !match.take<TdgOp>(b) || !match.takeCX(a, b)) {
-      return std::nullopt;
-    }
-    return match;
+    // The second CX on the target follows all inputs and precedes all outputs.
+    anchor = ops.back();
+    return take<TOp>(t) && takeCX(b, t) && take<TdgOp>(t) && takeCX(a, t) &&
+           take<TOp>(b) && take<TOp>(t) && take<HOp>(t) && takeCX(a, b) &&
+           take<TOp>(a) && take<TdgOp>(b) && takeCX(a, b);
   }
 };
 
@@ -152,7 +145,7 @@ struct InactiveControl {
     uint64_t before;
     uint64_t after;
   };
-  SmallVector<Wire> wires;
+  SmallVector<Wire, 4> wires;
   SmallVector<std::pair<uint64_t, double>> phases;
   bool controlledAction = false;
   bool multipleTargets = false;
@@ -160,13 +153,12 @@ struct InactiveControl {
 
   [[nodiscard]] Value shared() const { return wires.front().tail; }
 
-  // Forward only known wires. A retained controlled gate is inactive on
-  // this branch, so its other operands need not enter the proof.
+  // Retained actions only need to forward wires already in the proof.
   void follow(ValueRange inputs, ValueRange outputs) {
-    for (auto& wire : wires) {
-      auto it = llvm::find(inputs, wire.tail);
-      if (it != inputs.end()) {
-        wire.tail = outputs[it - inputs.begin()];
+    for (auto [input, output] : llvm::zip_equal(inputs, outputs)) {
+      auto* wire = std::ranges::find(wires, input, &Wire::tail);
+      if (wire != wires.end()) {
+        wire->tail = output;
       }
     }
   }
@@ -239,7 +231,7 @@ struct InactiveControl {
     return true;
   }
 
-  bool tryReduce(Toffoli& first, unsigned i, bool sameTarget,
+  bool tryReduce(Toffoli& first, unsigned i, bool sameTarget, bool routing,
                  DenseMap<Operation*, Toffoli*>& gates, IRRewriter& rewriter) {
     // The shared control is zero. Only the proposed CX flips the target.
     wires.push_back({first.outputs[i], 0, 0});
@@ -272,6 +264,15 @@ struct InactiveControl {
         continue;
       }
       const auto inputs = gate->inputs();
+      // Keep fanout along a chain of explicit Toffolis available for
+      // placement. Isolated pairs and decompositions can still simplify.
+      if (routing && step > 1 && first.outputs[2] == inputs[2] &&
+          first.ops.size() == 1 && gate->ops.size() == 1 &&
+          llvm::any_of(
+              cast<CtrlOp>(first.anchor).getControlsIn(),
+              [&](Value c) { return gates.contains(c.getDefiningOp()); })) {
+        return false;
+      }
       const unsigned index = inputs[0] == shared() ? 0U : 1U;
       if (inputs[index] != shared()) {
         return false;
@@ -303,18 +304,17 @@ struct InactiveControl {
 };
 } // namespace
 
-static void reduceToffoliControls(Block& block, IRRewriter& rewriter) {
+static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
+                                  bool routing) {
   std::deque<Toffoli> matches;
   DenseMap<Operation*, Toffoli*> gates;
   for (auto& op : block) {
+    // Only the final H of a matched expansion can start another one.
     if (!isa<HOp, CtrlOp>(op) || gates.contains(&op)) {
       continue;
     }
-    if (auto match = Toffoli::match(op);
-        match && llvm::none_of(match->ops, [&](auto* member) {
-          return gates.contains(member);
-        })) {
-      auto& gate = matches.emplace_back(std::move(*match));
+    if (Toffoli candidate; candidate.match(op)) {
+      auto& gate = matches.emplace_back(std::move(candidate));
       for (auto* member : gate.ops) {
         gates.try_emplace(member, &gate);
       }
@@ -324,12 +324,10 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter) {
   // simplify just one target can leave a more expensive circuit.
   SmallVector<std::pair<Toffoli*, unsigned>> retries;
   for (auto& gate : matches) {
-    if (gate.ops.empty()) {
-      continue;
-    }
     for (unsigned i : {0U, 1U}) {
       InactiveControl state;
-      if (state.tryReduce(gate, i, false, gates, rewriter)) {
+      if (gate.ops.empty() ||
+          state.tryReduce(gate, i, false, routing, gates, rewriter)) {
         break;
       }
       if (state.multipleTargets) {
@@ -344,7 +342,7 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter) {
   });
   for (auto [gate, i] : retries) {
     if (!gate->ops.empty()) {
-      InactiveControl{}.tryReduce(*gate, i, true, gates, rewriter);
+      InactiveControl{}.tryReduce(*gate, i, true, routing, gates, rewriter);
     }
   }
 }
@@ -352,16 +350,15 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter) {
 /// Append a body once, at the point where its parameters are available.
 static void combine(CtrlOp op, IRRewriter& rewriter,
                     const CompilerTarget* target, bool nativeToffoli) {
-  const auto preserve = [&](CtrlOp gate) {
-    return nativeToffoli && gate.getNumControls() == 2 && isControlledX(gate);
-  };
-  if (op.getNumControls() == 0 || preserve(op)) {
+  if (op.getNumControls() == 0) {
     return;
   }
   auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
-  if (!first || preserve(first) || first->getBlock() != op->getBlock() ||
+  if (!first || first->getBlock() != op->getBlock() ||
       first.getNumControls() != op.getNumControls() ||
       !llvm::equal(first.getOutputQubits(), op.getInputQubits()) ||
+      (nativeToffoli && op.getNumControls() == 2 &&
+       (isControlledX(first) || isControlledX(op))) ||
       (target != nullptr && target->supports(first))) {
     return;
   }
@@ -410,14 +407,11 @@ protected:
                               target->supportsOperation("x", 3, 0));
     const auto basis =
         target != nullptr ? target->synthesisBasis() : std::nullopt;
-    if (target == nullptr || (!nativeToffoli && basis && basis->entangler)) {
-      IRRewriter rewriter(&getContext());
-      for (auto function : getOperation().getOps<func::FuncOp>()) {
-        for (auto& block : function.getBody()) {
-          reduceToffoliControls(block, rewriter);
-        }
-      }
-    }
+    const bool reduce =
+        target == nullptr || (!nativeToffoli && basis && basis->entangler);
+    const bool routing =
+        target != nullptr && target->connectivityKind() !=
+                                 CompilerTarget::Connectivity::Kind::AllToAll;
     // Site-specific control groups need the placement-aware native checks
     // in decomposition before we can change their arity.
     const bool uniform =
@@ -426,6 +420,9 @@ protected:
     getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
       if (mayBeGraphRegion(*block->getParent())) {
         return;
+      }
+      if (reduce && isa<func::FuncOp>(block->getParentOp())) {
+        reduceToffoliControls(*block, rewriter, routing);
       }
       if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
         if (!block->getOps<ResetOp>().empty()) {

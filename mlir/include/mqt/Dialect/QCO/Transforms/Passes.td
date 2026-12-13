@@ -42,7 +42,9 @@ def CombineControlledGates
     It can retain intermediate gates on other targets, as in a controlled
     swap. It recognizes explicit Toffolis and the six-CX decomposition
     with H, T and Tdg gates. Target compilation preserves native Toffolis
-    even when only specific triples of sites support them.
+    even when only specific triples of sites support them. Before routing,
+    a pair with an idle target can instead be left to the commuting
+    cancellation below to preserve control fanout.
 
     Cancels matching multi-controlled Paulis when the intervening operations
     preserve Z on the controls and the Pauli axis on the target. Control order
