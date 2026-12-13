@@ -2093,6 +2093,7 @@ def submit_program(
     num_shots: int = 1024,
     program_format: mqt.core.qdmi.ProgramFormat | None = None,
     seed: int | None = None,
+    reservation_id: str | None = None,
     custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
     options: CompilationOptions | None = None,
 ) -> mqt.core.qdmi.Job:
@@ -2101,7 +2102,8 @@ def submit_program(
     ``target`` accepts a registered device ID or an open device. For source input,
     ``program_format`` selects the exact QDMI execution format, including text or
     binary QIR; omitting it selects a supported native format. Pass provider
-    settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
+    settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Use
+    ``reservation_id`` to run under an existing provider reservation.
 
     A compiled program reuses its serialized data after checking compatibility with
     the destination. Job results use the device's measurement order. When

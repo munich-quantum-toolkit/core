@@ -550,6 +550,7 @@ mqt\.core\.mlir\.submit_program$:
         num_shots: int = 1024,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         seed: int | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
         options: CompilationOptions | None = None,
     ) -> mqt.core.qdmi.Job:

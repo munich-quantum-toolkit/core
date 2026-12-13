@@ -199,6 +199,21 @@ the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
 
+### Provider reservations
+
+Use `support = device.job_parameter_support()` to check `seed` and
+`reservation_id` in one query. If `support.reservation_id` is true, pass
+`reservation_id` to `device.submit_job`, `device.try_submit_job` or
+`submit_program` to use an existing reservation. The provider defines the ID. It
+applies to every program in the job. Omitting it leaves the provider default in
+effect.
+
+Read the effective ID with `job.reservation_id`. For a job that creates a
+reservation, use this property to attach subsequent jobs. The retrieval ID
+`job.id` may differ. The query can fail if the job has no reservation or the
+provider cannot supply this metadata. If the provider rejects the reservation,
+submission or execution fails without falling back to another queue.
+
 ### Simulator seed
 
 On devices that support seeded execution, pass `seed` to set an unsigned 32-bit

@@ -501,6 +501,10 @@ when the custom slot is unsupported.)pb");
       "result"_a, "program_index"_a = 0,
       "Returns an indexed result as exact bytes.");
 
+  job.def_prop_ro("reservation_id", bindResult(&qdmi::Job::getReservationId),
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "The effective provider reservation ID for the job.");
+
   job.def_prop_ro("seed", bindResult(&qdmi::Job::getSeed),
                   nb::call_guard<nb::gil_scoped_release>(),
                   "The explicit base seed of the job.");
@@ -573,6 +577,14 @@ Returns:
       .value("CUSTOM5", qdmi::CustomProperty::Custom5);
 
   // Device class
+  nb::class_<qdmi::JobParameterSupport>(
+      qdmiModule, "JobParameterSupport",
+      "Optional job parameters accepted in this device session.")
+      .def_ro("seed", &qdmi::JobParameterSupport::seed,
+              "Whether jobs accept a simulator seed.")
+      .def_ro("reservation_id", &qdmi::JobParameterSupport::reservationId,
+              "Whether jobs accept a provider reservation ID.");
+
   auto device = nb::class_<qdmi::Device>(
       qdmiModule, "Device",
       "A device represents a quantum device with its properties and "
@@ -669,9 +681,10 @@ Returns:
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of program formats supported by the device.");
 
-  device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
+  device.def("job_parameter_support",
+             bindResult(&qdmi::Device::getJobParameterSupport),
              nb::call_guard<nb::gil_scoped_release>(),
-             "Check whether jobs in this session accept a simulator seed.");
+             "Check optional job parameters without submitting a job.");
 
   device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
              nb::call_guard<nb::gil_scoped_release>(),
@@ -709,42 +722,37 @@ The caller must provide the type documented by the device implementation.
 Use ``bytes`` to retrieve the value without interpretation. Returns ``None``
 when the custom slot is unsupported.)pb");
 
-  device.def(
+  const auto bindSubmission = [&](const char* name, auto submit,
+                                  const char* doc) {
+    device.def(
+        name,
+        [submit](const qdmi::Device& self, const PythonProgram& program,
+                 QDMI_Program_Format format, std::optional<size_t> numShots,
+                 std::optional<uint32_t> seed,
+                 std::optional<std::string> reservationId,
+                 const std::optional<JobParameterMap>& customParameters) {
+          const auto parameters = toJobParameters(
+              customParameters, std::move(reservationId), numShots, seed);
+          return withProgramPayload(program, [&](const auto& payload) {
+            const nb::gil_scoped_release release;
+            return bindings::invoke(submit, self, payload, format, parameters);
+          });
+        },
+        "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
+        nb::kw_only(), "seed"_a = nb::none(), "reservation_id"_a = nb::none(),
+        "custom_parameters"_a.noconvert() = nb::none(), doc);
+  };
+  bindSubmission(
       "submit_job",
-      [](const qdmi::Device& self, const PythonProgram& program,
-         QDMI_Program_Format format, std::optional<size_t> numShots,
-         std::optional<uint32_t> seed,
-         const std::optional<JobParameterMap>& customParameters) {
-        const auto parameters =
-            toJobParameters(numShots, seed, customParameters);
-        return withProgramPayload(program, [&](const auto& payload) {
-          const nb::gil_scoped_release release;
-          return invoke(
-              [&] { return self.submitJob(payload, format, parameters); });
-        });
+      [](const qdmi::Device& self, const auto&... args) {
+        return self.submitJob(args...);
       },
-      "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "seed"_a = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
       "Submit one program or an ordered list with common parameters.");
-
-  device.def(
+  bindSubmission(
       "try_submit_job",
-      [](const qdmi::Device& self, const PythonProgram& program,
-         QDMI_Program_Format format, std::optional<size_t> numShots,
-         std::optional<uint32_t> seed,
-         const std::optional<JobParameterMap>& customParameters) {
-        const auto parameters =
-            toJobParameters(numShots, seed, customParameters);
-        return withProgramPayload(program, [&](const auto& payload) {
-          const nb::gil_scoped_release release;
-          return invoke(
-              [&] { return self.trySubmitJob(payload, format, parameters); });
-        });
+      [](const qdmi::Device& self, const auto&... args) {
+        return self.trySubmitJob(args...);
       },
-      "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "seed"_a = nb::none(),
-      "custom_parameters"_a.noconvert() = nb::none(),
       "Return no job only when the device rejects the program before "
       "submission.");
 

@@ -49,7 +49,11 @@ def backend_for_snapshot(
     monkeypatch.setattr(
         "mqt.core.plugins.qiskit.backend.Context", lambda _device: SimpleNamespace(environment=environment)
     )
-    device = SimpleNamespace(name=lambda: "snapshot", version=lambda: "1.0", supports_seed=lambda: False)
+    device = SimpleNamespace(
+        name=lambda: "snapshot",
+        version=lambda: "1.0",
+        job_parameter_support=lambda: SimpleNamespace(seed=False, reservation_id=False),
+    )
     return QDMIBackend(device)  # ty: ignore[invalid-argument-type] Prepared snapshot fixture.
 
 

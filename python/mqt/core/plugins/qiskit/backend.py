@@ -119,8 +119,11 @@ class QDMIBackend(BackendV2):
             self._environment = self._context.environment
         except ValueError as exc:
             raise UnsupportedDeviceError(str(exc)) from exc
-        if device.supports_seed():
+        support = device.job_parameter_support()
+        if support.seed:
             self._options.update_options(seed_simulator=None)
+        if support.reservation_id:
+            self._options.update_options(reservation_id=None)
         self._supported_options = frozenset(self._options.keys())
         self.last_job: QDMIJob | None = None
         self._target = self._build_target()
@@ -272,6 +275,7 @@ class QDMIBackend(BackendV2):
             **options: Execution options: nonnegative integer ``shots`` and ``max_retries``, and boolean ``memory``.
                 Memory requires genuine QDMI SHOTS results. Supporting devices accept
                 ``seed_simulator`` for reproducible sampling.
+                Devices with reservation support accept ``reservation_id`` for the whole run.
                 Generic backends accept a ``custom_parameters`` mapping keyed by ``CustomJobParameter``.
                 Provider backends expose named options instead.
 
@@ -322,6 +326,7 @@ class QDMIBackend(BackendV2):
 
         options = {**self._options, **options}
         unsupported = options.keys() - self._supported_options
+        reservation_id = options.pop("reservation_id", None)
         seed = options.pop("seed_simulator", None)
         # Qiskit's primitives pass seed_simulator=None even on hardware.
         if seed is None:
@@ -409,6 +414,7 @@ class QDMIBackend(BackendV2):
             memory=memory,
             max_retries=max_retries,
             job_parameters=job_parameters,
+            reservation_id=reservation_id,
             seed=seed,
         )
         self.last_job = job

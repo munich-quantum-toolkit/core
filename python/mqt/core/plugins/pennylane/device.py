@@ -121,6 +121,7 @@ class QDMIDevice(Device):
         device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
         job_parameters: Provider-specific QDMI job parameter values.
+        reservation_id: Existing provider reservation for all jobs on this device.
         seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
             advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
@@ -162,6 +163,7 @@ class QDMIDevice(Device):
         device: QDMIDeviceHandle | None = None,
         session_parameters: QDMISessionParameters | None = None,
         job_parameters: QDMIJobParameters | None = None,
+        reservation_id: str | None = None,
         seed: int | None = None,
         max_retries: int = 0,
         program_format: ProgramFormat | None = None,
@@ -218,6 +220,7 @@ class QDMIDevice(Device):
                 program_format=program_format,
                 options=compile_options,
                 seed=seed,
+                reservation_id=reservation_id,
                 custom_parameters=job_parameters,
             )
         except (RuntimeError, TypeError, ValueError) as exc:

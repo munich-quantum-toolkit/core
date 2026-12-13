@@ -25,6 +25,7 @@ class Context(_ExecutionContext):
         self,
         device: mqt.core.qdmi.Device,
         *,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[mqt.core.qdmi.CustomJobParameter, str | bool | int | float | bytes] | None = None,
         program_format: mqt.core.qdmi.ProgramFormat | None = None,
         options: mqt.core.mlir.CompilationOptions | None = None,
@@ -38,6 +39,7 @@ class Context(_ExecutionContext):
             program_format: Preferred program format, or automatic selection.
             options: Compiler controls for each recorded program, or the defaults.
             seed: Optional base seed for the device stream.
+            reservation_id: Provider reservation to use for all submitted jobs.
 
         Byte parameters are copied so later submissions do not borrow Python storage.
         """

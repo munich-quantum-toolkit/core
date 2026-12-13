@@ -16,6 +16,7 @@ import string
 import struct
 from io import BytesIO
 from math import pi
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, cast
 from unittest.mock import Mock
 
@@ -56,9 +57,9 @@ class MockQDMIDevice:
     """
 
     @staticmethod
-    def supports_seed() -> bool:
-        """Return whether the mock device supports a simulator seed."""
-        return False
+    def job_parameter_support() -> SimpleNamespace:
+        """Return the optional parameters supported by the mock device."""
+        return SimpleNamespace(seed=False, reservation_id=False)
 
     @staticmethod
     def query_custom_property(*_args: object) -> None:
