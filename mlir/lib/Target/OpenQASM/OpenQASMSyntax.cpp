@@ -182,6 +182,13 @@ LogicalResult SyntaxBuilder::reset(SMLoc location, const Operand& operand) {
   return success();
 }
 
+LogicalResult
+SyntaxBuilder::durationDecl(SMLoc location,
+                            SyntaxDurationDeclaration declaration) {
+  std::ignore = addStatement(location, declaration);
+  return success();
+}
+
 LogicalResult SyntaxBuilder::delay(SMLoc location, SyntaxDelay delay) {
   std::ignore = addStatement(location, delay);
   return success();

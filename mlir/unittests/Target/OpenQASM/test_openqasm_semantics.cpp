@@ -53,6 +53,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
               def g() -> int { int f = 2; return f(); })",
            "def f() -> int { return g(); } def g() -> int { return 1; }",
            "int x = 1; def f() -> int { return x; }",
+           "duration t = 1ns; def f() { duration local = t; }",
            "bit[2] x = 0; def f() -> bit[2] { return x; }",
            "array[int, 1] x = {1}; def f() -> int { return x[0]; }",
            "def f(int x, int x) {}",
@@ -1100,12 +1101,55 @@ TEST(OpenQASMFrontendTest, PreservesTicksInScientificAndDecimalLiterals) {
   EXPECT_EQ(std::get<double>(time.duration), 0.5);
 }
 
+TEST(OpenQASMFrontendTest, ResolvesConstantDurationsInSubroutines) {
+  const auto result = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3;
+const duration tick = 1dt;
+def f() { const duration local = tick; }
+f();
+)qasm");
+  ASSERT_TRUE(result) << result.diagnostics.front().message;
+}
+
+TEST(OpenQASMFrontendTest, ReportsInvalidDurationReferencesAtUse) {
+  for (const auto* source : {
+           "OPENQASM 3; int value = 1;\ndelay[value] $0;",
+           "OPENQASM 3; int value = 1;\nduration t = value;",
+           "OPENQASM 3; const duration value = 1ns;\nconst int n = value;",
+       }) {
+    SCOPED_TRACE(source);
+    const auto result = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(result);
+    ASSERT_FALSE(result.diagnostics.empty());
+    const auto& diagnostic = result.diagnostics.front();
+    EXPECT_EQ(diagnostic.location.line, 2U);
+    EXPECT_EQ(diagnostic.location.column,
+              StringRef(source).split('\n').second.find("value") + 1);
+    EXPECT_NE(diagnostic.message.find("duration"), std::string::npos);
+  }
+}
+
 TEST(OpenQASMFrontendTest, DiagnosesUnsupportedDelayForms) {
   constexpr auto cases =
       std::to_array<std::pair<llvm::StringLiteral, llvm::StringLiteral>>({
           {"OPENQASM 2.0; qreg q[1]; delay[1dt] q[0];", "requires OpenQASM 3"},
           {"OPENQASM 3; qubit[2] q; delay[1ns] q;", "single qubit"},
-          {"OPENQASM 3; delay[1ps] $0;", "literal delay duration"},
+          {"OPENQASM 3; delay[1ps] $0;", "time unit"},
+          {"OPENQASM 2.0; duration t = 1ns;", "requires OpenQASM 3"},
+          {"OPENQASM 3; duration t = 10;", "time unit"},
+          {"OPENQASM 3; duration t = 0.5dt;", "unsigned 64-bit integer"},
+          {"OPENQASM 3; duration t = 1ns; int t;", "already declared"},
+          {
+              "OPENQASM 3; duration t = 1ns; const duration u = t;",
+              "constant initializer",
+          },
+          {"OPENQASM 3; duration t = 1ns; float f = t;", "duration 't'"},
+          {"OPENQASM 3; duration t = 1ns; t = t;", "cannot assign"},
+          {"OPENQASM 3; delay[missing] $0;", "unknown duration"},
+          {
+              "OPENQASM 3; if (true) { duration t = 1ns; } delay[t] $0;",
+              "unknown duration",
+          },
           {"OPENQASM 3; delay[1.5dt] $0;", "unsigned 64-bit integer"},
           {
               "OPENQASM 3; delay[18446744073709551616dt] $0;",

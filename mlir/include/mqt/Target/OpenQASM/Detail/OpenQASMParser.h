@@ -132,10 +132,8 @@ private:
     case TokenKind::Uint:
     case TokenKind::Float:
     case TokenKind::Angle:
-      return parseScalarDeclaration(IOQualifier::None);
     case TokenKind::Duration:
-      return sink.error(current().loc,
-                        "'duration' declarations are not supported yet");
+      return parseScalarDeclaration(IOQualifier::None);
     case TokenKind::Qubit:
       return parseQuantumDecl();
     case TokenKind::Qreg:
@@ -541,10 +539,8 @@ private:
     case TokenKind::Uint:
     case TokenKind::Float:
     case TokenKind::Angle:
-      break;
     case TokenKind::Duration:
-      return sink.error(current().loc,
-                        "'duration' declarations are not supported yet");
+      break;
     case TokenKind::UnsupportedKeyword:
       return unsupportedKeyword();
     default:
@@ -578,6 +574,20 @@ private:
     }
     if (hasInitializer) {
       advance();
+    }
+    if (kind == TokenKind::Duration) {
+      if (!hasInitializer) {
+        return sink.error(loc, "duration declarations require an initializer");
+      }
+      auto duration = parseDuration(TokenKind::Semicolon);
+      if (failed(duration)) {
+        return failure();
+      }
+      return sink.durationDecl(loc, {
+                                        .identifier = id,
+                                        .initializer = *duration,
+                                        .isConst = isConst,
+                                    });
     }
     if (isConst && !hasInitializer) {
       return sink.error(loc, Twine("'const' declaration of '") + id +
@@ -706,8 +716,7 @@ private:
     if (current().kind == TokenKind::Angle ||
         current().kind == TokenKind::Duration) {
       return sink.error(current().loc,
-                        "'angle' and 'duration' declarations are not supported "
-                        "yet");
+                        "angle and duration outputs are not supported");
     }
     return sink.error(current().loc, "expected a classical output type");
   }
@@ -915,12 +924,7 @@ private:
     return sink.reset(loc, *operand);
   }
 
-  [[nodiscard]] LogicalResult parseDelay() {
-    const auto loc = current().loc;
-    advance(); // delay
-    if (failed(expect(TokenKind::LBracket))) {
-      return failure();
-    }
+  [[nodiscard]] FailureOr<DurationLiteral> parseDurationLiteral() {
     const auto& amount = current();
     const bool integer = amount.kind == TokenKind::IntegerLiteral;
     auto unit = peek().identifier;
@@ -934,42 +938,76 @@ private:
          amount.spelling.find_first_not_of("0123456789_") != StringRef::npos) ||
         !std::all_of(amount.spelling.end(), peek().loc.getPointer(),
                      [](char ch) { return ch == ' ' || ch == '\t'; })) {
-      return sink.error(amount.loc,
-                        "expected a literal delay duration with a time unit");
+      return sink.error(
+          amount.loc, "expected a duration name or a literal with a time unit");
     }
-    SyntaxDelay delay{.unit = unit};
+    DurationLiteral literal{.unit = unit};
     if (unit == "dt") {
       const auto ticks = amount.exactUnsignedValue();
       if (!ticks) {
         return sink.error(
             amount.loc,
-            "delay in dt requires an unsigned 64-bit integer value");
+            "duration in dt requires an unsigned 64-bit integer value");
       }
-      delay.duration = *ticks;
+      literal.value = *ticks;
     } else if (amount.wideInteger) {
       llvm::SmallString<32> digits;
       llvm::copy_if(amount.spelling, std::back_inserter(digits),
                     [](char ch) { return ch != '_'; });
       double value = 0;
       if (StringRef(digits).getAsDouble(value) || !std::isfinite(value)) {
-        return sink.error(amount.loc, "delay duration is too large");
+        return sink.error(amount.loc, "duration is too large");
       }
-      delay.duration = value;
+      literal.value = value;
     } else {
-      delay.duration =
+      literal.value =
           integer ? static_cast<double>(amount.intValue) : amount.floatValue;
     }
     advance(); // amount
     advance(); // unit
-    if (failed(expect(TokenKind::RBracket))) {
+    return literal;
+  }
+
+  [[nodiscard]] FailureOr<SyntaxDuration>
+  parseDuration(const TokenKind terminator) {
+    SyntaxDuration duration;
+    if (current().kind == TokenKind::Identifier) {
+      duration = DurationReference{
+          .location = current().loc,
+          .identifier = current().identifier,
+      };
+      advance();
+    } else {
+      auto literal = parseDurationLiteral();
+      if (failed(literal)) {
+        return failure();
+      }
+      duration = *literal;
+    }
+    if (current().kind != terminator) {
+      return sink.error(current().loc, Twine("expected ") +
+                                           describe(terminator) +
+                                           " after duration literal or name");
+    }
+    advance();
+    return duration;
+  }
+
+  [[nodiscard]] LogicalResult parseDelay() {
+    const auto loc = current().loc;
+    advance(); // delay
+    if (failed(expect(TokenKind::LBracket))) {
+      return failure();
+    }
+    auto duration = parseDuration(TokenKind::RBracket);
+    if (failed(duration)) {
       return failure();
     }
     auto operand = parseGateOperand();
     if (failed(operand) || failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    delay.operand = *operand;
-    return sink.delay(loc, delay);
+    return sink.delay(loc, {.operand = *operand, .duration = *duration});
   }
 
   //===--- Barrier ------------------------------------------------------===//

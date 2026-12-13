@@ -11,6 +11,7 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -77,6 +78,36 @@ TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesWithinTheEmissionBudget) {
       qc::translateOpenQASMToQC(source, &context, {.maxOperations = 16});
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST(OpenQASMTargetTest, ResolvesNamedDurationsInTheirLexicalScope) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(R"qasm(
+OPENQASM 3.0;
+qubit q;
+duration wait_time = 10ns;
+delay[wait_time] q;
+if (true) {
+  const duration wait_time = 9007199254740993dt;
+  duration ticks = wait_time;
+  delay[ticks] q;
+}
+delay[wait_time] q;
+)qasm",
+                                            &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  SmallVector<qc::DelayOp> delays;
+  moduleOp->walk([&](qc::DelayOp op) { delays.push_back(op); });
+  ASSERT_EQ(delays.size(), 3U);
+  for (auto op : {delays.front(), delays.back()}) {
+    EXPECT_EQ(op.getUnit(), mlir::mqt::DelayUnit::ns);
+    EXPECT_EQ(cast<FloatAttr>(op.getDuration()).getValueAsDouble(), 10.);
+  }
+  EXPECT_EQ(delays[1].getUnit(), mlir::mqt::DelayUnit::dt);
+  EXPECT_EQ(
+      cast<IntegerAttr>(delays[1].getDuration()).getValue().getZExtValue(),
+      9007199254740993ULL);
 }
 
 TEST(OpenQASMTargetTest, PreservesOneBarrierForConstantSelections) {

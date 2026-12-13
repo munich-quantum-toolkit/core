@@ -566,8 +566,8 @@ TEST(OpenQASMFrontendTest, DiagnosesMalformedLexicalAndGrammarFamilies) {
           .source = "OPENQASM 3.1; float value = 1e99999;",
       },
       {
-          .name = "unsupported-duration",
-          .source = "OPENQASM 3.1; duration delay;",
+          .name = "missing-duration-initializer",
+          .source = "OPENQASM 3.1; duration wait_time;",
       },
       {
           .name = "opaque-with-body",

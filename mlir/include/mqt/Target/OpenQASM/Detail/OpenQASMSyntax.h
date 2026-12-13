@@ -259,10 +259,27 @@ struct SyntaxReset {
   Operand operand;
 };
 
+struct DurationLiteral {
+  std::variant<uint64_t, double> value;
+  StringRef unit;
+};
+
+struct DurationReference {
+  SMLoc location;
+  StringRef identifier;
+};
+
+using SyntaxDuration = std::variant<DurationLiteral, DurationReference>;
+
+struct SyntaxDurationDeclaration {
+  StringRef identifier;
+  SyntaxDuration initializer;
+  bool isConst = false;
+};
+
 struct SyntaxDelay {
   Operand operand;
-  std::variant<uint64_t, double> duration;
-  StringRef unit;
+  SyntaxDuration duration;
 };
 
 struct SyntaxBarrier {
@@ -351,13 +368,15 @@ struct SyntaxStandardLibraryInclude {
   StandardLibraryKind kind = StandardLibraryKind::StdGates;
 };
 
-using SyntaxStatementData = std::variant<
-    SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
-    SyntaxArrayDeclaration, SyntaxAssignment, SyntaxQubitDeclaration,
-    SyntaxBitDeclaration, SyntaxMeasurement, SyntaxReset, SyntaxDelay,
-    SyntaxBarrier, SyntaxGateCall, SyntaxGateDefinition, SyntaxIf, SyntaxFor,
-    SyntaxWhile, SyntaxSwitch, SyntaxBreak, SyntaxContinue,
-    SyntaxSubroutineDefinition, SyntaxReturn, SyntaxSubroutineCallStatement>;
+using SyntaxStatementData =
+    std::variant<SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
+                 SyntaxDurationDeclaration, SyntaxArrayDeclaration,
+                 SyntaxAssignment, SyntaxQubitDeclaration, SyntaxBitDeclaration,
+                 SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier,
+                 SyntaxGateCall, SyntaxGateDefinition, SyntaxIf, SyntaxFor,
+                 SyntaxWhile, SyntaxSwitch, SyntaxBreak, SyntaxContinue,
+                 SyntaxSubroutineDefinition, SyntaxReturn,
+                 SyntaxSubroutineCallStatement>;
 
 struct SyntaxStatement {
   SMLoc location;
@@ -420,6 +439,8 @@ public:
   [[nodiscard]] LogicalResult
   measure(SMLoc location, const BitReference* target, const Operand& source);
   [[nodiscard]] LogicalResult reset(SMLoc location, const Operand& operand);
+  [[nodiscard]] LogicalResult
+  durationDecl(SMLoc location, SyntaxDurationDeclaration declaration);
   [[nodiscard]] LogicalResult delay(SMLoc location, SyntaxDelay delay);
   [[nodiscard]] LogicalResult barrier(SMLoc location,
                                       ArrayRef<Operand> operands);
