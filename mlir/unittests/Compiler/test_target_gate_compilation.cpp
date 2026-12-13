@@ -887,6 +887,34 @@ TEST_F(CompilerPipelineTest,
         1);
 }
 
+TEST_F(CompilerPipelineTest, CancelSharedTargetBeforeNativeSynthesis) {
+  // The outer CXs commute with the middle one. Resynthesizing the whole
+  // phase network hides the pair and costs an extra CZ.
+  auto source = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[3] q;
+    cx q[0],q[1]; cx q[2],q[1]; cx q[0],q[1];
+    rz(0.375) q[2]; cx q[1],q[2];
+    rz(0.29) q[1]; rz(0.375) q[2]; cx q[2],q[0];
+  )");
+  MQT_ASSERT_SUCCESS(source);
+  auto program = std::move(*source).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto reference = program->copy();
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  EXPECT_LE(program->numTwoQubitGates(), 3U);
+  expectFullUnitaryEqual(reference.module(), program->module(), 3);
+}
+
 TEST_F(CompilerPipelineTest, SimplifySeparatedRotations) {
   const auto checkTwoRotations = [](const std::string& sequence) {
     SCOPED_TRACE(sequence);

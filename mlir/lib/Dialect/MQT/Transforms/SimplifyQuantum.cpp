@@ -317,10 +317,10 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
     if (def == nullptr || def->getBlock() != rotation->getBlock()) {
       return false;
     }
-    auto* pos =
-        llvm::lower_bound(pending, def, [](const Pending& p, Operation* op) {
-          return p.op->isBeforeInBlock(op);
-        });
+    auto* pos = pending.end();
+    while (pos != pending.begin() && !pos[-1].op->isBeforeInBlock(def)) {
+      --pos;
+    }
     if (pos == pending.end() || pos->op != def) {
       pos = pending.insert(pos, {def, {}, {}});
     }
@@ -340,7 +340,7 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
       }
       b.x = b.x != a.x;
       a.z = a.z != b.z;
-      if (!push(ctrl.getInputTarget(0), b)) {
+      if (!push(op->getOperand(1), b)) {
         return failure();
       }
     } else if (isa<RXOp, RYOp, RZOp>(op)) {

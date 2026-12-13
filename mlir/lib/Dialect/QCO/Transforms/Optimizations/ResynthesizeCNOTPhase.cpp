@@ -356,7 +356,8 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
 }
 
 static OwningOpRef<ModuleOp>
-createCandidate(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates) {
+createCandidate(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates,
+                OwningOpRef<ModuleOp>* cancelled = nullptr) {
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock()) {
     return {};
@@ -373,6 +374,10 @@ createCandidate(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates) {
     return {};
   }
   OwningOpRef<ModuleOp> candidate = moduleOp.clone();
+  if (cancelled != nullptr && cancelCommutingPairs(*candidate)) {
+    *cancelled = std::move(candidate);
+    candidate = moduleOp.clone();
+  }
   optimizeBlock(mqt::getEntryPoint(*candidate).front(), maxQubits, maxGates);
   return candidate;
 }
@@ -420,9 +425,14 @@ protected:
 
 } // namespace
 
-OwningOpRef<ModuleOp> createCNOTPhaseCandidate(ModuleOp moduleOp) {
+OwningOpRef<ModuleOp>
+createCNOTPhaseCandidate(ModuleOp moduleOp, OwningOpRef<ModuleOp>* cancelled) {
+  if (cancelled != nullptr) {
+    *cancelled = {};
+  }
   const ResynthesizeCNOTPhaseOptions limits;
-  return createCandidate(moduleOp, limits.maxQubits, limits.maxGates);
+  return createCandidate(moduleOp, limits.maxQubits, limits.maxGates,
+                         cancelled);
 }
 
 void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate) {
