@@ -525,10 +525,17 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   auto controlled = *function.getOps<qc::CtrlOp>().begin();
   EXPECT_EQ(controlled.getControls().front(), qubits[0].getResult());
   EXPECT_EQ(controlled.getTargets().front(), qubits[1].getResult());
+  auto* body = controlled.getBody();
+  ASSERT_EQ(body->getNumArguments(), 1U);
+  auto z = dyn_cast<qc::ZOp>(body->front());
+  ASSERT_TRUE(z);
+  EXPECT_EQ(z->getOperand(0), body->getArgument(0));
   ASSERT_FALSE(function.getOps<qc::BarrierOp>().empty());
   auto barrier = *function.getOps<qc::BarrierOp>().begin();
   EXPECT_EQ(barrier.getLabel(), StringRef("readout"));
+  ASSERT_EQ(barrier.getQubits().size(), 2U);
   EXPECT_EQ(barrier.getQubits().front(), qubits[1].getResult());
+  EXPECT_EQ(barrier.getQubits().back(), qubits[0].getResult());
   ASSERT_FALSE(function.getOps<qc::ResetOp>().empty());
   auto reset = *function.getOps<qc::ResetOp>().begin();
   EXPECT_EQ(reset->getOperand(0), qubits[0].getResult());
