@@ -2093,6 +2093,13 @@ build = [
     { name = "nanobind" },
     { name = "scikit-build-core" },
 ]
+build-backend = [
+    { name = "nanobind" },
+    { name = "scikit-build-core" },
+]
+build-cmake = [
+    { name = "cmake" },
+]
 catalyst = [
     { name = "mqt-core", extra = ["catalyst"] },
 ]
@@ -2202,6 +2209,11 @@ build = [
     { name = "nanobind", specifier = "~=3.1.0" },
     { name = "scikit-build-core", specifier = ">=1.2" },
 ]
+build-backend = [
+    { name = "nanobind", specifier = "~=3.1.0" },
+    { name = "scikit-build-core", specifier = ">=1.2" },
+]
+build-cmake = [{ name = "cmake", specifier = ">=4.4.1" }]
 catalyst = [{ name = "mqt-core", extras = ["catalyst"], editable = "." }]
 cpp-lint = [
     { name = "cpp-linter", specifier = "==1.16.1" },

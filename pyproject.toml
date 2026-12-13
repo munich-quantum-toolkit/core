@@ -171,10 +171,14 @@ docs = [
   "sphinxext-opengraph>=0.13",
 ]
 build = [
-  "cmake>=4.4.1",
+  { include-group = "build-backend" },
+  { include-group = "build-cmake" },
+]
+build-backend = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.2",
 ]
+build-cmake = [ "cmake>=4.4.1" ]
 catalyst = [ "mqt-core[catalyst]" ]
 cpp-lint = [
   "cpp-linter==1.16.1",
@@ -308,8 +312,13 @@ skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
-environment = { DEPLOY = "ON" }
-before-build = 'uv pip install --project "{package}" --group build'
+# CMake before 4.6 re-clones FetchContent dependencies when its executable
+# moves between the CPython 3.11 and free-threaded wheel builds.
+environment = { CMAKE_EXECUTABLE = "build/wheel-tools/cmake/data/bin/cmake", DEPLOY = "ON" }
+before-build = [
+  'uv pip install --project "{package}" --target "{package}/build/wheel-tools" --group build-cmake',
+  'uv pip install --project "{package}" --group build-backend',
+]
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
 test-sources = [
@@ -356,6 +365,7 @@ test-sources = []
 # Native executables are shared by all interpreters using the same ABI3 wheel.
 select = [ "cp311-*", "cp3??t-*" ]
 test-command = "python scripts/check_wheel_runtime.py"
+test-requires = [ "cmake>=3.28" ]
 test-sources = [ "docs/cpp_api.md", "scripts/check_wheel_runtime.py" ]
 inherit.test-command = "prepend"
 inherit.test-sources = "append"
