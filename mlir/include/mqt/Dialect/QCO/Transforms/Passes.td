@@ -459,7 +459,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     neighbors with fewer unused edges. A bounded embedding search also tries the
     full interaction graph. When discarding the least frequent edges retains
     at least 80% of interactions, it can try that subgraph. Both searches
-    share up to 100,000 attempted assignments. The remaining gates still route.
+    share up to 100,000 attempted assignments. For a single cycle, the search
+    skips partial paths that cannot reach the opposite end through enough
+    unused sites. A separate limit on site visits bounds these checks.
+    A bipartite graph cannot contain an odd cycle. In that case the mapper
+    can try a cycle with one fewer vertex and place the last wire next to
+    it. This leaves one interaction at distance two. The remaining gates
+    still route.
     A complete embedding skips trials when scoring SWAPs or when only one
     distinct layout remains. When comparing layouts by native cost, the mapper
     scores a complete embedding in one forward traversal. On a uniform CZ or CX
