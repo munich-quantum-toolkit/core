@@ -251,40 +251,24 @@ void populateTwoQubitRotationPatterns(RewritePatternSet& patterns,
           patterns.getContext(), target, sites);
 }
 
-/// Require an opportunity to cancel CX gates before changing a parity network.
-static bool canSaveCX(Operation* first, Operation* last, double sum,
-                      bool spread, bool branched) {
+/// Can the CXs around this rotation cancel if it disappears?
+static bool exposesPair(Operation* rotation) {
   using namespace qco;
-  bool companion = false;
-  const auto exposesPair = [&](Operation* rotation) {
-    auto input = rotation->getOperand(0);
-    auto before = input.getDefiningOp<CtrlOp>();
-    auto after = dyn_cast<CtrlOp>(*rotation->user_begin());
-    if (!isCX(before) || !isCX(after)) {
-      return false;
-    }
-    // A companion RX on the target or RZ on the control commutes with CX.
-    const bool onControl = input == before.getOutputControl(0);
-    const size_t other = onControl ? 1 : 0;
-    auto wire = before.getOutputQubit(other);
-    auto* gate = *wire.user_begin();
-    if (onControl ? isa<RXOp>(gate) : isa<RZOp>(gate)) {
-      companion = true;
-      wire = gate->getResult(0);
-    }
-    return wire == after.getInputQubit(other);
-  };
-
-  if (std::abs(sum) <= PARAMETER_COMPARISON_TOLERANCE) {
-    return exposesPair(last) || exposesPair(first);
-  }
-  if (!exposesPair(last)) {
+  auto input = rotation->getOperand(0);
+  auto before = input.getDefiningOp<CtrlOp>();
+  auto after = dyn_cast<CtrlOp>(*rotation->user_begin());
+  if (!isCX(before) || !isCX(after)) {
     return false;
   }
-  // Leave isolated two-wire parities to network synthesis. Merge a
-  // surviving parity only when its support branches or the CX pair
-  // also encloses a commuting rotation on the other wire.
-  return !spread || (exposesPair(first) && (branched || companion));
+  // An RX on the target or RZ on the control commutes with CX.
+  const bool onControl = input == before.getOutputControl(0);
+  const size_t other = onControl ? 1 : 0;
+  auto wire = before.getOutputQubit(other);
+  auto* gate = *wire.user_begin();
+  if (onControl ? isa<RXOp>(gate) : isa<RZOp>(gate)) {
+    wire = gate->getResult(0);
+  }
+  return wire == after.getInputQubit(other);
 }
 
 /// Pull a rotation's signed Pauli generator back along the affected wires.
@@ -304,8 +288,24 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
     Operation* op;
     Pauli first, second;
   };
+  // Distinguish an isolated parity from one that branches at a CX or
+  // overlaps another rotation about the same axis.
   bool spread = false;
-  bool branched = false;
+  bool shared = false;
+  bool interior = false;
+  const auto profitable = [&](Operation* earlier, double sum) {
+    // Inside a multi-wire phase network, merge repeated terms directly.
+    if (interior) {
+      return true;
+    }
+    // A zero sum removes both rotations. Otherwise only the later one
+    // disappears. Leave isolated two-wire parities to network synthesis.
+    if (std::abs(sum) <= PARAMETER_COMPARISON_TOLERANCE) {
+      return exposesPair(rotation) || exposesPair(earlier);
+    }
+    return exposesPair(rotation) &&
+           (!spread || (shared && exposesPair(earlier)));
+  };
   unsigned phase = isa<RYOp>(rotation) ? 1U : 0U;
   SmallVector<Pending> pending;
   // Visit the latest producer first so both outputs of a CX are known.
@@ -329,13 +329,14 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
   };
 
   // Bound work per rotation independently of circuit width and depth.
-  auto axis = generator(rotation);
+  const auto initial = generator(rotation);
+  auto axis = initial;
   for (size_t step = 0; step < 128 && push(wire, axis); ++step) {
     auto [op, a, b] = pending.pop_back_val();
     if (auto ctrl = dyn_cast<CtrlOp>(op); isCX(ctrl)) {
       if (a.x || b.z) {
         spread = true;
-        branched |= !pending.empty();
+        shared |= !pending.empty();
       }
       b.x = b.x != a.x;
       a.z = a.z != b.z;
@@ -355,7 +356,7 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
             lhs && rhs
                 ? addConstantAngles(*lhs, (phase & 2U) != 0 ? -*rhs : *rhs)
                 : std::nullopt;
-        if (!sum || !canSaveCX(op, rotation, *sum, spread, branched)) {
+        if (!sum || !profitable(op, *sum)) {
           return failure();
         }
         rewriter.setInsertionPoint(op);
@@ -364,6 +365,9 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
         rewriter.replaceOp(rotation, rotation->getOperand(0));
         return success();
       }
+      shared |= a == initial;
+      // This rotation lies on one of at least three active wires.
+      interior |= pending.size() > 1;
     } else if (isa<HOp>(op)) {
       phase += a.x && a.z ? 2U : 0U;
       std::swap(a.x, a.z);

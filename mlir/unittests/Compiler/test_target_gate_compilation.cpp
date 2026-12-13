@@ -887,17 +887,11 @@ TEST_F(CompilerPipelineTest,
         1);
 }
 
-TEST_F(CompilerPipelineTest, KeepSeparatedRotationsAtSemanticAndNumericLimits) {
-  for (const auto* sequence : {
-           "cx $0, $1; rz(0.13) $1; cx $0, $1; barrier $1;",
-           "bit b; cx $0, $1; rz(0.13) $1; cx $0, $1; b = measure $1;",
-           "input float[64] theta; cx $0, $1; rz(theta) $1; cx $0, $1; x $1;",
-           "cx $0, $1; rz(1.0e16) $1; cx $0, $1; x $1;",
-       }) {
+TEST_F(CompilerPipelineTest, SimplifySeparatedRotations) {
+  const auto checkTwoRotations = [](const std::string& sequence) {
     SCOPED_TRACE(sequence);
     auto source = QCProgram::fromOpenQASMString(
-        std::string("OPENQASM 3.0; include \"stdgates.inc\"; ") + sequence +
-        "cx $0, $1; rz(0.25) $1; cx $0, $1;");
+        R"(OPENQASM 3.0; include "stdgates.inc";)" + sequence);
     MQT_ASSERT_SUCCESS(source);
     auto program = std::move(*source).intoQCO();
     ASSERT_TRUE(mlir::succeeded(program));
@@ -907,6 +901,22 @@ TEST_F(CompilerPipelineTest, KeepSeparatedRotationsAtSemanticAndNumericLimits) {
     size_t rotations = 0;
     program->module().walk([&](qco::RZOp) { ++rotations; });
     EXPECT_EQ(rotations, 2U);
+  };
+
+  // A local Z rotation separates two equal ZZZ terms. The final parity
+  // is still in use, so the last CX has no matching partner.
+  checkTwoRotations("cx $0,$1; cx $1,$2; rz(0.25) $2; cx $1,$2; cx $0,$1;"
+                    "rz(0.375) $1; cx $0,$1; cx $1,$2; rz(0.25) $2;");
+
+  // Both rotations must survive a semantic or numerical boundary.
+  for (const auto* sequence : {
+           "cx $0, $1; rz(0.13) $1; cx $0, $1; barrier $1;",
+           "bit b; cx $0, $1; rz(0.13) $1; cx $0, $1; b = measure $1;",
+           "input float[64] theta; cx $0, $1; rz(theta) $1; cx $0, $1; x $1;",
+           "cx $0, $1; rz(1.0e16) $1; cx $0, $1; x $1;",
+       }) {
+    checkTwoRotations(std::string(sequence) +
+                      "cx $0, $1; rz(0.25) $1; cx $0, $1;");
   }
 }
 

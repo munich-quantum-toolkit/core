@@ -11,6 +11,7 @@
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -32,7 +33,6 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
@@ -45,7 +45,7 @@ using namespace mlir::qco;
 
 namespace {
 
-/// Expose adjacent controlled inverse or rotation pairs to gate simplification.
+/// Cancel adjacent controlled inverses and combine constant rotations.
 struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -67,77 +67,83 @@ struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
         !llvm::equal(second.getInputQubits(), next.getBody()->getArguments())) {
       return failure();
     }
-    const bool inverse = getFixedGateInverseType(first.getOperation()) ==
-                         second->getName().getTypeID();
-    const auto rotation =
-        TypeSwitch<Operation*, bool>(first)
-            .Case<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(
-                [&](auto gate) {
-                  auto other = dyn_cast<decltype(gate)>(second.getOperation());
-                  if (!other) {
-                    return false;
-                  }
-                  const auto lhs = mqt::valueToDouble(gate.getTheta());
-                  const auto rhs = mqt::valueToDouble(other.getTheta());
-                  return lhs && rhs && mqt::addConstantAngles(*lhs, *rhs);
-                })
-            .Default(false);
-    if (!inverse && !rotation) {
+    // Folding in place keeps the order of every surviving operation valid.
+    if (getFixedGateInverseType(first.getOperation()) ==
+        second->getName().getTypeID()) {
+      rewriter.replaceOp(next, op.getInputQubits());
+      rewriter.eraseOp(op);
+      return success();
+    }
+    if (first->getName() != second->getName() ||
+        !isa<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(
+            first.getOperation())) {
       return failure();
     }
-    if (!inverse) {
-      auto moduleOp = op->getParentOfType<ModuleOp>();
-      // Target-aware combining preserves native fixed-angle gates.
-      if (moduleOp && moduleOp->hasAttr("mqt.target_env")) {
-        return failure();
-      }
+    // Target-aware combining preserves native fixed-angle gates.
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (moduleOp && moduleOp->hasAttr("mqt.target_env")) {
+      return failure();
     }
-
-    // Moving the shell preserves dominance of the second body's parameters.
-    rewriter.moveOpBefore(op, next);
-    rewriter.modifyOpInPlace(op, [&] {
-      auto* yield = op.getBody()->getTerminator();
-      SmallVector<Value> values(yield->getOperands());
-      rewriter.inlineBlockBefore(next.getBody(), yield, values);
-      rewriter.eraseOp(yield);
+    const auto lhs = mqt::valueToDouble(first.getParameter(0));
+    const auto rhs = mqt::valueToDouble(second.getParameter(0));
+    const auto sum =
+        lhs && rhs ? mqt::addConstantAngles(*lhs, *rhs) : std::nullopt;
+    if (!sum) {
+      return failure();
+    }
+    auto theta = mqt::constantFromScalar(rewriter, op.getLoc(), *sum);
+    rewriter.modifyOpInPlace(first, [&] {
+      first->setOperand(first.getParameters().getBeginOperandIndex(), theta);
     });
     rewriter.replaceOp(next, op.getResults());
     return success();
   }
 };
 
-/// Merge nested control modifiers into a single one.
-struct MergeNestedCtrl final : OpRewritePattern<CtrlOp> {
+/// Inline uncontrolled bodies and reduce controls around a single gate.
+struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
   using OpRewritePattern::OpRewritePattern;
-
   LogicalResult matchAndRewrite(CtrlOp op,
                                 PatternRewriter& rewriter) const override {
-    // Require at least one control
-    // Trivial case is handled by ReduceCtrl
     if (op.getNumControls() == 0) {
-      return failure();
+      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter);
+      return success();
     }
 
     auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
+    if (!inner || inner.getNumQubits() != op.getNumTargets()) {
       return failure();
     }
-    auto innerCtrlOp = dyn_cast<CtrlOp>(inner.getOperation());
-    if (!innerCtrlOp) {
+    auto* innerOp = inner.getOperation();
+    if (auto nested = dyn_cast<CtrlOp>(innerOp)) {
+      mergeNested(op, nested, rewriter);
+      return success();
+    }
+    // Control does not change an identity gate or barrier.
+    if (isa<IdOp, BarrierOp>(innerOp)) {
+      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter,
+                              op.getControlsIn());
+      return success();
+    }
+
+    auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
+    if (!gPhaseOp) {
       return failure();
     }
 
-    // The rewrite hands the qubits of the modifier to the inner operation, so
-    // it must act on all of them.
-    if (innerCtrlOp.getNumQubits() != op.getNumTargets()) {
-      return failure();
-    }
+    mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
 
-    // The inner control's controls and targets are block arguments of the outer
-    // body that alias outer targets. Re-resolve them to the outer qubits: inner
-    // controls join the outer controls, inner targets become the merged
-    // targets. Inner-target order is kept so the inner body's block arguments
-    // line up with the merged targets and the body can be reused verbatim.
+    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
+        rewriter, op.getLoc(), op.getControlsIn(), gPhaseOp.getTheta());
+    rewriter.replaceOp(op, relative);
+    return success();
+  }
+
+private:
+  static void mergeNested(CtrlOp op, CtrlOp innerCtrlOp,
+                          PatternRewriter& rewriter) {
+    // Resolve the inner block arguments to outer targets. Preserve target
+    // order so the merged control can reuse the inner body.
     auto outerTargets = op.getTargetsIn();
     auto innerControls = innerCtrlOp.getControlsIn();
     auto innerTargets = innerCtrlOp.getTargetsIn();
@@ -162,52 +168,6 @@ struct MergeNestedCtrl final : OpRewritePattern<CtrlOp> {
     // Every qubit output of the original control follows its input qubit to the
     // corresponding output of the merged control.
     qco::detail::replacePermutedModifier(op, merged, rewriter);
-    return success();
-  }
-};
-
-/// Reduce controls for well-known gates.
-///
-/// Removes empty control ops and handles controlled IdOp, GPhaseOp and
-/// BarrierOp.
-struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (op.getNumControls() == 0) {
-      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter);
-      return success();
-    }
-
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto* innerOp = inner.getOperation();
-    // The modifier is replaced by a single operation, so it must not act on
-    // more qubits than its body.
-    if (inner.getNumQubits() != op.getNumTargets()) {
-      return failure();
-    }
-
-    // Control does not change an identity gate or barrier.
-    if (isa<IdOp, BarrierOp>(innerOp)) {
-      mqt::inlineModifierBody(op, *op.getBody(), op.getTargetsIn(), rewriter,
-                              op.getControlsIn());
-      return success();
-    }
-
-    auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
-    if (!gPhaseOp) {
-      return failure();
-    }
-
-    mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
-
-    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
-        rewriter, op.getLoc(), op.getControlsIn(), gPhaseOp.getTheta());
-    rewriter.replaceOp(op, relative);
-    return success();
   }
 };
 
@@ -307,7 +267,7 @@ LogicalResult CtrlOp::verifyRegions() {
 
 void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
                                  MLIRContext* context) {
-  results.add<MergeNestedCtrl, ReduceCtrl>(context);
+  results.add<ReduceCtrl>(context);
   getCanonicalizationPatterns(results, context);
 }
 
