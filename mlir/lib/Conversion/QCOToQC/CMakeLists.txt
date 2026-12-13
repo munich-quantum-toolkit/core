@@ -15,7 +15,6 @@ add_mlir_conversion_library(
   DEPENDS
   QCOToQCIncGen
   LINK_LIBS
-  MLIRCBitDialect
   MLIRQCDialect
   MLIRQCODialect
   MLIRQCOUtils
@@ -26,7 +25,7 @@ add_mlir_conversion_library(
   MLIRFunctionInterfaces
   MLIRMemRefDialect
   MLIRMQTDialect
-  MLIRTransforms
+  MLIRSCFDialect
   MLIRValueBoundsOpInterface)
 
 mqt_mlir_target_use_project_options(MLIRQCOToQC)

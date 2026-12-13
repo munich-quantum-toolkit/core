@@ -17,11 +17,13 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     after its ordinary results. QC updates the arguments in place and retains
     the ordinary results. Private helpers may borrow fixed-size rank-one qubit
     tensors. They may return fresh scalar qubits. Register ownership stays
-    with the caller.
+    with the caller. Use direct calls for functions whose signatures contain
+    QCO qubits or registers. The pass cannot convert their function pointers.
 
     Quantum values yielded by modifiers, branches and loops must correspond to
     their region arguments in order. The pass retains classical region results
-    and loop-carried state. Extracting a qubit becomes a load. Reinsertion needs
+    and loop-carried state, including existing QC references that can change
+    between iterations. Extracting a qubit becomes a load. Reinsertion needs
     no store when the pass can prove that it restores the original slot.
     Borrowed registers must be complete when passed through calls or regions
     and when returned. A scalar helper can operate on an extracted qubit while
