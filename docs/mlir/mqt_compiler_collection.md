@@ -452,38 +452,23 @@ share a physical qubit if it is reset between uses. Use `reuse_qubits()` to
 apply this transformation directly, or `run_qubit_reuse_pipeline()` to prepare
 the program first.
 
-The example below uses individual QCO qubit values. Register operations and
-intervening classical stores can prevent `reuse_qubits()` from establishing that
-reuse is safe:
+The Bell circuit above needs two qubits for the controlled X. The combined
+pipeline moves the control measurement before the gate and uses its result to
+decide whether to apply X. It can then reset the first qubit and reuse it for
+the target. This preserves the measured correlations. Use this transformation
+only when you need the measurement results and can discard the quantum state.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import QCOProgram
-
-independent_qubits = """module {
-  func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
-    %q0 = qco.alloc : !qco.qubit
-    %q1 = qco.alloc : !qco.qubit
-    %h0 = qco.h %q0 : !qco.qubit
-    %h1 = qco.h %q1 : !qco.qubit
-    %m0, %c0 = qco.measure %h0 : !qco.qubit
-    %m1, %c1 = qco.measure %h1 : !qco.qubit
-    qco.sink %m0 : !qco.qubit
-    qco.sink %m1 : !qco.qubit
-    return %c0, %c1 : i1, i1
-  }
-}
-"""
-raw_reuse = QCOProgram.from_mlir_str(independent_qubits)
-before = raw_reuse.ir.count("qco.alloc")
+raw_reuse = QCProgram.from_openqasm_str(bell_qasm).to_qco()
+composite_reuse = raw_reuse.copy()
 raw_reuse.reuse_qubits()
-
-composite_reuse = QCOProgram.from_mlir_str(independent_qubits)
 composite_reuse.run_qubit_reuse_pipeline()
-assert raw_reuse.is_valid and composite_reuse.is_valid
-after = raw_reuse.ir.count("qco.alloc")
-assert before == 2 and after == 1
-print(f"Qubit allocations: {before} → {after}")
-print(raw_reuse.ir)
+
+assert raw_reuse.inspect().num_qubits == 2
+assert composite_reuse.inspect().num_qubits == 1
+counts = composite_reuse.sample(shots=128, seed=7)
+assert set(counts) == {"00", "11"}
+print(counts)
 ```
 
 The same flows can be composed with the default optimization pipeline in the
@@ -496,11 +481,10 @@ mqt-core compile input.qasm --emit=qco-optimized \
   --pass-pipeline='builtin.module(mqt-qubit-reuse,mqt-qco-default)'
 ```
 
-The {code}`mqt-qubit-reuse` pipeline moves measurements and replaces classical
-controls with quantum controls before applying {code}`reuse-qubits`. It also
-runs {code}`remove-dead-gates`, which can remove gates whose results are unused,
-including operations on unmeasured qubits. Use these passes only when those
-results may be discarded.
+The {code}`mqt-qubit-reuse` pipeline can also remove gates whose results are
+unused, including operations on unmeasured qubits. Both flows can replace local
+registers with individual qubits when the register size and access indices are
+known at compile time.
 
 The {code}`qco_pipeline` argument replaces the default QCO optimization
 pipeline. It is applied when compilation proceeds beyond the raw

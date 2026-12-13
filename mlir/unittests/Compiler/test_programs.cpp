@@ -1288,6 +1288,30 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
   EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
 }
 
+TEST_F(CompilerPipelineTest, ReusesRegisterAfterLiftingMeasuredControls) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[3] q;
+    bit[3] out;
+    h q[0];
+    h q[1];
+    ccx q[0], q[1], q[2];
+    x q[0];
+    out = measure q;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.runQubitReusePipeline()));
+  EXPECT_EQ(program.inspect().numQubits, 1U);
+
+  // The target records the AND of the controls before the first bit flips.
+  const auto samples =
+      value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 256, 42));
+  ASSERT_EQ(samples.size(), 4U);
+  for (const auto* outcome : {"000", "001", "011", "110"}) {
+    EXPECT_TRUE(samples.contains(outcome)) << outcome;
+  }
+}
+
 TEST_F(CompilerPipelineTest, TracingPreservesExistingHandler) {
   std::atomic<size_t> actions = 0;
   auto input = QCProgram::fromOpenQASMString(qasm::multipleControlledX);

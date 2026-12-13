@@ -242,6 +242,10 @@ CircuitKind classifyCircuit(func::FuncOp function,
           llvm::count_if(function.getResultTypes(), isLinearQubitType)) {
     return CircuitKind::Unsupported;
   }
+  auto isGate = [](Operation& gate) {
+    return isa<UnitaryOpInterface>(gate) && !isa<BarrierOp, CallOp>(gate) &&
+           isPure(&gate);
+  };
   auto kind = CircuitKind::StorageFree;
   for (auto& op : function.front().without_terminator()) {
     if (isa<AllocOp>(op)) {
@@ -263,13 +267,24 @@ CircuitKind classifyCircuit(func::FuncOp function,
       if (!getConstantIntValue(insert.getIndex())) {
         return CircuitKind::Unsupported;
       }
-    } else if (allowRegisters && isa<cbit::AllocOp, cbit::StoreOp>(op)) {
-      // The local dependency graph orders writes that callers cannot see.
+    } else if (allowRegisters && (isa<cbit::AllocOp, cbit::StoreOp>(op) ||
+                                  (isa<arith::XOrIOp, arith::AndIOp>(op) &&
+                                   op.getResult(0).getType().isInteger(1)))) {
+      // The local dependency graph orders register writes and tracks
+      // inverted measurement results and combined controls through SSA.
       continue;
+    } else if (auto branch = dyn_cast<IfOp>(op)) {
+      // Schedule a conditional gate as one operation. All its qubits must
+      // enter and leave through scalar operands and results.
+      if (!allowRegisters || !branch.getClassicalResults().empty() ||
+          llvm::any_of(branch.getQubits().getTypes(), isRegister) ||
+          !llvm::all_of(branch.thenBlock()->without_terminator(), isGate) ||
+          !llvm::all_of(branch.elseBlock()->without_terminator(), isGate)) {
+        return CircuitKind::Unsupported;
+      }
     } else if (!isa<SinkOp, qtensor::DeallocOp, MeasureOp, ResetOp,
                     arith::ConstantOp>(op) &&
-               (!isa<UnitaryOpInterface>(op) || isa<BarrierOp, CallOp>(op) ||
-                !isPure(&op))) {
+               !isGate(op)) {
       return CircuitKind::Unsupported;
     }
   }

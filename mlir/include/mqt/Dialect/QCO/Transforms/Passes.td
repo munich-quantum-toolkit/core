@@ -761,7 +761,11 @@ def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
     slots accessed at constant indices. It schedules independent operations
     to finish lifetimes early and keeps the original order unless reordering
     reduces peak width. Classical dependencies include values captured by
-    controlled gates.
+    controlled gates. The scheduler also follows Boolean XOR and AND
+    operations introduced when lifting measurements and combining controls.
+    It treats a `qco.if` as one operation when both branches contain only
+    pure gates and pass through scalar qubits without classical results.
+    Registers carried through control flow do not participate in scheduling.
 
     A call can participate in the schedule if the private helper and its
     callees use only the qubits passed to them and have no other effects.
