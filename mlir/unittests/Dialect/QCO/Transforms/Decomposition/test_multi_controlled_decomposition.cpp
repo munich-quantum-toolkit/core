@@ -1761,6 +1761,23 @@ TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {
   }
 }
 
+TEST_F(MultiControlledDecompositionTest, DistributesControlOverRCCX) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    b.ctrl(ValueRange{b.staticQubit(0)},
+           ValueRange{b.staticQubit(1), b.staticQubit(2), b.staticQubit(3)},
+           [&](ValueRange args) {
+             auto [a, c, t] = b.rccx(args[0], args[1], args[2]);
+             return SmallVector<Value>{a, c, b.x(t)};
+           });
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original(moduleOp->clone());
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  expectFullyLowered(*moduleOp);
+  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+}
+
 TEST_F(MultiControlledDecompositionTest,
        PreservesTargetNativeControlledRCCXBody) {
   auto moduleOp =

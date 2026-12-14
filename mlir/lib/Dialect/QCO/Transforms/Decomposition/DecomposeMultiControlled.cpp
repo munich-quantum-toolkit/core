@@ -2056,7 +2056,7 @@ protected:
     }
 
     SmallVector<Operation*> worklist;
-    bool tensorCleanup = false;
+    bool fixedPoint = false;
     bool planControls = false;
     bool seenControl = false;
     const auto collect = [&](Operation* op) {
@@ -2076,10 +2076,11 @@ protected:
         }
         worklist.push_back(ctrl);
       } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-        tensorCleanup |= insert.maySimplifyAccess();
+        fixedPoint |= insert.maySimplifyAccess();
       } else if (isa<RCCXOp, InvOp, PowOp>(op) ||
                  (op->getNumResults() != 0 && !isa<arith::ConstantOp>(op) &&
                   !isLinearQubitType(op->getResult(0).getType()))) {
+        fixedPoint |= isa<RCCXOp>(op) && op->getParentOfType<CtrlOp>();
         worklist.push_back(op);
       }
       return WalkResult::advance();
@@ -2102,7 +2103,7 @@ protected:
       }
       return collect(op);
     });
-    if (worklist.empty() && !tensorCleanup) {
+    if (worklist.empty() && !fixedPoint) {
       markAllAnalysesPreserved();
       return;
     }
@@ -2179,13 +2180,14 @@ protected:
 
     GreedyRewriteConfig config;
     config.setScope(&getOperation().getBodyRegion()).setListener(sites);
-    // Process outer controls first. Tensor chains need a fixed point when
-    // folding an index enables a rewrite on an earlier insert.
+    // Process outer controls first. Folding indices can expose earlier
+    // inserts, and distributing a control can clone a nested RCCX into
+    // a new region outside the initial worklist.
     std::ranges::reverse(worklist);
-    if (failed(tensorCleanup ? applyPatternsGreedily(
-                                   getOperation(), std::move(patterns), config)
-                             : applyOpPatternsGreedily(
-                                   worklist, std::move(patterns), config))) {
+    if (failed(fixedPoint ? applyPatternsGreedily(getOperation(),
+                                                  std::move(patterns), config)
+                          : applyOpPatternsGreedily(
+                                worklist, std::move(patterns), config))) {
       signalPassFailure();
     }
   }
