@@ -91,48 +91,10 @@ namespace frontend = openqasm::frontend;
 using openqasm::frontend::GateCatalogEntry;
 
 class OpenQASMToQCEmitter {
-  class EmissionBudget final : public OpBuilder::Listener {
-  public:
-    explicit EmissionBudget(MLIRContext& mlirContext, size_t limit)
-        : operationLimit(limit), location(UnknownLoc::get(&mlirContext)) {}
-
-    void setLocation(const Location newLocation) { location = newLocation; }
-
-    [[nodiscard]] bool isExhausted() const { return exhausted; }
-
-    void notifyOperationInserted(Operation* /*operation*/,
-                                 OpBuilder::InsertPoint /*previous*/) override {
-      if (exhausted) {
-        return;
-      }
-      ++operationCount;
-      if (operationCount > operationLimit) {
-        report();
-      }
-    }
-
-  private:
-    size_t operationCount = 0;
-    size_t operationLimit;
-    Location location;
-    bool exhausted = false;
-
-    void report() {
-      if (exhausted) {
-        return;
-      }
-      exhausted = true;
-      emitError(location)
-          << "OpenQASM QC emission error: emitted operation count exceeds the "
-             "safe emission limit";
-    }
-  };
-
 public:
   OpenQASMToQCEmitter(const openqasm::frontend::TypedProgram& typedProgram,
-                      MLIRContext& mlirContext, size_t operationLimit)
-      : program(typedProgram), context(mlirContext),
-        emissionBudget(context, operationLimit), builder(&context),
+                      MLIRContext& mlirContext)
+      : program(typedProgram), context(mlirContext), builder(&context),
         qubitValues(program.registers.size()),
         classicalRegisters(program.registers.size()),
         scalarValues(program.scalars.size()),
@@ -142,7 +104,6 @@ public:
         qc::QCDialect, arith::ArithDialect, cf::ControlFlowDialect,
         func::FuncDialect, math::MathDialect, memref::MemRefDialect,
         scf::SCFDialect, ub::UBDialect, bufferization::BufferizationDialect>();
-    builder.setListener(&emissionBudget);
     builder.initialize();
     mainEntry = builder.getInsertionBlock();
     const auto isMain = [](const auto& definition) {
@@ -157,7 +118,7 @@ public:
   }
 
   OwningOpRef<ModuleOp> emit() {
-    if (stopped() || !preflight()) {
+    if (!preflight()) {
       return nullptr;
     }
     auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
@@ -188,21 +149,21 @@ public:
     for (const auto& gate : program.gates) {
       emitGateDefinition(gate);
       scalarUpdates_.clear();
-      if (stopped()) {
+      if (emissionFailed) {
         return nullptr;
       }
     }
     for (const auto [index, subroutine] :
          llvm::enumerate(program.subroutines)) {
       emitSubroutineDefinition(index, subroutine);
-      if (stopped()) {
+      if (emissionFailed) {
         return nullptr;
       }
     }
     for (const auto statement : program.body) {
       emitStatement(statement);
       scalarUpdates_.clear();
-      if (stopped()) {
+      if (emissionFailed) {
         return nullptr;
       }
     }
@@ -234,11 +195,7 @@ public:
       results.push_back(reg);
     }
 
-    auto moduleOp = builder.finalize(results);
-    if (!moduleOp || stopped()) {
-      return nullptr;
-    }
-    return moduleOp;
+    return builder.finalize(results);
   }
 
 private:
@@ -249,7 +206,6 @@ private:
   const frontend::SourceFile* filenameSource = nullptr;
   Block* mainEntry = nullptr;
   DenseMap<uint64_t, Value> registerIndices;
-  EmissionBudget emissionBudget;
   qc::QCProgramBuilder builder;
   std::vector<Value> qubitValues;
   std::vector<Value> classicalRegisters;
@@ -264,6 +220,7 @@ private:
   };
   SmallVector<EmittedGate> customGates;
   SmallVector<func::FuncOp> subroutineFunctions_;
+  /// Set after a diagnostic; the module is discarded then.
   bool emissionFailed = false;
   QCProgramBuilder::LoopBuilder* activeLoop = nullptr;
   /// Arguments of the gate definition whose body is being emitted.
@@ -276,14 +233,6 @@ private:
   using StateSlot = frontend::ScalarId;
   /// Undo only writes since a branch/loop checkpoint, including new locals.
   SmallVector<std::pair<StateSlot, Value>> scalarUpdates_;
-
-  /// Whether emission failed or exceeded the operation budget.
-  ///
-  /// The module is discarded then. Statements and the loops over the qubits or
-  /// bits that one statement addresses check this; expressions always finish.
-  [[nodiscard]] bool stopped() const {
-    return emissionFailed || emissionBudget.isExhausted();
-  }
 
   [[nodiscard]] Location getLocation(const frontend::SourceLocation& source) {
     // Statements of one file share its record; skip re-uniquing its name.
@@ -493,9 +442,6 @@ private:
         Value packed = arith::ConstantIntOp::create(builder, type, 0);
         for (const auto& [ordinal, reference] :
              llvm::enumerate(expression.selection)) {
-          if (stopped()) {
-            return {};
-          }
           auto bit = readBit(reference);
           if (!bit) {
             return {};
@@ -507,9 +453,6 @@ private:
       SmallVector<Value> bits;
       bits.reserve(expression.selection.size());
       for (const auto& reference : expression.selection) {
-        if (stopped()) {
-          return {};
-        }
         auto bit = readBit(reference);
         if (!bit) {
           return {};
@@ -983,9 +926,6 @@ private:
   emitQubitIndices(ArrayRef<frontend::QubitReference> references) {
     SmallVector<Value> indices(references.size());
     for (const auto [position, reference] : llvm::enumerate(references)) {
-      if (stopped()) {
-        return {};
-      }
       if (reference.kind != frontend::QubitReferenceKind::Register ||
           program.registers.at(reference.symbol).isScalar) {
         continue;
@@ -1005,9 +945,6 @@ private:
     SmallVector<Value> resolved;
     resolved.reserve(references.size());
     for (const auto [position, reference] : llvm::enumerate(references)) {
-      if (stopped()) {
-        return {};
-      }
       resolved.push_back(resolveQubit(reference, indices[position]));
     }
     return resolved;
@@ -1126,7 +1063,7 @@ private:
             }
           }
           emitStatements(subroutine.body);
-          if (stopped()) {
+          if (emissionFailed) {
             return SmallVector<Value>{};
           }
           if (!subroutine.result) {
@@ -1134,7 +1071,6 @@ private:
           }
           const auto& result = *subroutine.result;
           builder.setLoc(getLocation(result.location));
-          emissionBudget.setLocation(builder.getLoc());
           auto value = emitSubroutineValue(result.type, result.value);
           if (!value) {
             emissionFailed = true;
@@ -1333,9 +1269,6 @@ private:
       parameters.push_back(parameter);
     }
     const auto qubitIndices = emitQubitIndices(application.qubits);
-    if (stopped()) {
-      return;
-    }
     SmallVector<int64_t> controlCounts(application.modifiers.size(), 0);
     for (const auto [position, modifier] :
          llvm::enumerate(application.modifiers)) {
@@ -1369,9 +1302,6 @@ private:
     }
 
     const auto qubits = resolveQubits(application.qubits, qubitIndices);
-    if (stopped()) {
-      return;
-    }
     // A negative control is a positive control conjugated by X.
     const auto flipNegativeControls = [&] {
       size_t offset = 0;
@@ -1671,13 +1601,12 @@ private:
   }
 
   void emitStatement(const frontend::StatementId id) {
-    if (stopped() || !flowReachable) {
+    if (emissionFailed || !flowReachable) {
       return;
     }
     const auto& statement = program.statements.at(id);
     const auto loc = getLocation(statement.location);
     builder.setLoc(loc);
-    emissionBudget.setLocation(loc);
     std::visit(
         [&](const auto& data) {
           using T = std::decay_t<decltype(data)>;
@@ -1712,9 +1641,6 @@ private:
           } else if constexpr (std::is_same_v<T, frontend::ResetStatement>) {
             for (const auto& qubit : data.qubits) {
               const auto indices = emitQubitIndices({qubit});
-              if (stopped()) {
-                return;
-              }
               builder.reset(resolveQubit(qubit, indices.front()));
             }
           } else if constexpr (std::is_same_v<T, frontend::DelayStatement>) {
@@ -1732,13 +1658,7 @@ private:
                                 duration, *mqt::symbolizeDelayUnit(data.unit));
           } else if constexpr (std::is_same_v<T, frontend::BarrierStatement>) {
             const auto indices = emitQubitIndices(data.qubits);
-            if (stopped()) {
-              return;
-            }
             const auto qubits = resolveQubits(data.qubits, indices);
-            if (stopped()) {
-              return;
-            }
             builder.barrier(qubits);
           } else if constexpr (std::is_same_v<T, frontend::IfStatement>) {
             emitIf(data);
@@ -1763,12 +1683,9 @@ private:
         statement.data);
   }
 
-  /// Emit `statements` in order until emission stops.
+  /// Emit `statements` in order.
   void emitStatements(ArrayRef<frontend::StatementId> statements) {
     for (const auto statement : statements) {
-      if (stopped()) {
-        return;
-      }
       emitStatement(statement);
     }
   }
@@ -2252,7 +2169,8 @@ private:
     if (cast<IntegerType>(value.getType()).getWidth() <= 64) {
       for (const auto& [ordinal, target] :
            llvm::enumerate(assignment.selection)) {
-        if (stopped()) {
+        // A dynamic index can call a subroutine that fails.
+        if (emissionFailed) {
           return;
         }
         assignBit(target, extractBit(value, ordinal));
@@ -2263,7 +2181,7 @@ private:
     splitBits(value, bits);
     for (const auto [bit, target] :
          llvm::zip_equal(bits, assignment.selection)) {
-      if (stopped()) {
+      if (emissionFailed) {
         return;
       }
       assignBit(target, bit);
@@ -2341,9 +2259,6 @@ private:
     if (measurement.targets.empty()) {
       for (const auto& qubit : measurement.qubits) {
         const auto indices = emitQubitIndices({qubit});
-        if (stopped()) {
-          return;
-        }
         std::ignore = builder.measure(resolveQubit(qubit, indices.front()));
       }
       return;
@@ -2467,7 +2382,7 @@ private:
       }
       builder.setInsertionPointToEnd(&block);
       emitStatements(statements);
-      if (stopped()) {
+      if (emissionFailed) {
         return;
       }
       scf::YieldOp::create(builder, stateValues(slots));
@@ -2619,7 +2534,7 @@ private:
             assignState(slots, forOp.getRegionIterArgs());
             bindInductionVariable(forOp.getInductionVar());
             emitStatements(loop.body);
-            if (stopped()) {
+            if (emissionFailed) {
               return;
             }
             scf::YieldOp::create(builder, stateValues(slots));
@@ -2696,7 +2611,7 @@ private:
           assignState(slots, arguments.drop_front(2));
           setScalarValue(loop.inductionVariable, arguments.front());
           emitStatements(loop.body);
-          if (stopped()) {
+          if (emissionFailed) {
             return;
           }
           const auto next =
@@ -2780,7 +2695,7 @@ private:
       }
     }
     emitStatements(loop.body);
-    if (stopped()) {
+    if (emissionFailed) {
       return;
     }
     if (flowReachable) {
@@ -2826,7 +2741,7 @@ private:
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments);
           emitStatements(loop.body);
-          if (stopped()) {
+          if (emissionFailed) {
             return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
@@ -2941,7 +2856,7 @@ private:
           builder.setInsertionPointToEnd(&block);
           restoreScalars(scalarCheckpoint);
           emitStatements(statements);
-          if (stopped()) {
+          if (emissionFailed) {
             return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
@@ -2965,9 +2880,8 @@ Location getOpenQASMLocation(const frontend::SourceLocation& source,
 }
 
 OwningOpRef<ModuleOp> emitOpenQASMToQC(const frontend::TypedProgram& program,
-                                       MLIRContext& context,
-                                       size_t operationLimit) {
-  return OpenQASMToQCEmitter(program, context, operationLimit).emit();
+                                       MLIRContext& context) {
+  return OpenQASMToQCEmitter(program, context).emit();
 }
 
 void defineNativeOpenQASM2OpaqueGates(

@@ -27,7 +27,7 @@ namespace mlir::qc {
 
 static OwningOpRef<ModuleOp>
 emitProgram(const openqasm::frontend::AnalysisResult& analyzed,
-            MLIRContext* context, const OpenQASMImportOptions& options) {
+            MLIRContext* context) {
   if (!analyzed) {
     for (const auto& diagnostic : analyzed.diagnostics) {
       emitError(detail::getOpenQASMLocation(diagnostic.location, *context))
@@ -35,8 +35,7 @@ emitProgram(const openqasm::frontend::AnalysisResult& analyzed,
     }
     return nullptr;
   }
-  auto moduleOp = detail::emitOpenQASMToQC(*analyzed.program, *context,
-                                           options.maxOperations);
+  auto moduleOp = detail::emitOpenQASMToQC(*analyzed.program, *context);
   if (!moduleOp) {
     return nullptr;
   }
@@ -50,15 +49,14 @@ translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
                       const OpenQASMImportOptions& options) {
   return emitProgram(
       openqasm::frontend::analyzeOpenQASM(sourceMgr, options.gatePolicy),
-      context, options);
+      context);
 }
 
 OwningOpRef<ModuleOp>
 translateOpenQASMToQC(const StringRef source, MLIRContext* context,
                       const OpenQASMImportOptions& options) {
   return emitProgram(
-      openqasm::frontend::analyzeOpenQASM(source, options.gatePolicy), context,
-      options);
+      openqasm::frontend::analyzeOpenQASM(source, options.gatePolicy), context);
 }
 
 } // namespace mlir::qc
