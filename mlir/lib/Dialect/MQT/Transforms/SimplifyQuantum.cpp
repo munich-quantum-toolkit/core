@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
@@ -23,15 +24,21 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
@@ -244,6 +251,154 @@ void populateTwoQubitRotationPatterns(RewritePatternSet& patterns,
           patterns.getContext(), target, sites);
 }
 
+/// Can the CXs around this rotation cancel if it disappears?
+static bool exposesPair(Operation* rotation) {
+  using namespace qco;
+  auto input = rotation->getOperand(0);
+  auto before = input.getDefiningOp<CtrlOp>();
+  auto after = dyn_cast<CtrlOp>(*rotation->user_begin());
+  if (!isCX(before) || !isCX(after)) {
+    return false;
+  }
+  // An RX on the target or RZ on the control commutes with CX.
+  const bool onControl = input == before.getOutputControl(0);
+  const size_t other = onControl ? 1 : 0;
+  auto wire = before.getOutputQubit(other);
+  auto* gate = *wire.user_begin();
+  if (onControl ? isa<RXOp>(gate) : isa<RZOp>(gate)) {
+    wire = gate->getResult(0);
+  }
+  return wire == after.getInputQubit(other);
+}
+
+/// Pull a rotation's signed Pauli generator back along the affected wires.
+static LogicalResult pullRotation(Operation* rotation, Value wire,
+                                  PatternRewriter& rewriter) {
+  using namespace qco;
+  // Write the generator as i^phase X^x Z^z, with all X factors first.
+  struct Pauli {
+    bool x = false;
+    bool z = false;
+    bool operator==(const Pauli&) const = default;
+  };
+  const auto generator = [](Operation* op) {
+    return Pauli{.x = !isa<RZOp, ZOp>(op), .z = !isa<RXOp, XOp>(op)};
+  };
+  struct Pending {
+    Operation* op;
+    Pauli first, second;
+  };
+  // Distinguish an isolated parity from one that branches at a CX or
+  // overlaps another rotation about the same axis.
+  bool spread = false;
+  bool shared = false;
+  bool interior = false;
+  const auto profitable = [&](Operation* earlier, double sum) {
+    // Inside a multi-wire phase network, merge repeated terms directly.
+    if (interior) {
+      return true;
+    }
+    // A zero sum removes both rotations. Otherwise only the later one
+    // disappears. Leave isolated two-wire parities to network synthesis.
+    if (std::abs(sum) <= PARAMETER_COMPARISON_TOLERANCE) {
+      return exposesPair(rotation) || exposesPair(earlier);
+    }
+    return exposesPair(rotation) &&
+           (!spread || (shared && exposesPair(earlier)));
+  };
+  unsigned phase = isa<RYOp>(rotation) ? 1U : 0U;
+  SmallVector<Pending> pending;
+  // Visit the latest producer first so both outputs of a CX are known.
+  const auto push = [&](Value value, Pauli axis) {
+    if (!axis.x && !axis.z) {
+      return true;
+    }
+    auto* def = value.getDefiningOp();
+    if (def == nullptr || def->getBlock() != rotation->getBlock()) {
+      return false;
+    }
+    auto* pos = pending.end();
+    while (pos != pending.begin() && !pos[-1].op->isBeforeInBlock(def)) {
+      --pos;
+    }
+    if (pos == pending.end() || pos->op != def) {
+      pos = pending.insert(pos, {def, {}, {}});
+    }
+    (value == def->getResult(0) ? pos->first : pos->second) = axis;
+    return true;
+  };
+
+  // Bound work per rotation independently of circuit width and depth.
+  const auto initial = generator(rotation);
+  auto axis = initial;
+  for (size_t step = 0; step < 128 && push(wire, axis); ++step) {
+    auto [op, a, b] = pending.pop_back_val();
+    if (auto ctrl = dyn_cast<CtrlOp>(op); isCX(ctrl)) {
+      if (a.x || b.z) {
+        spread = true;
+        shared |= !pending.empty();
+      }
+      b.x = b.x != a.x;
+      a.z = a.z != b.z;
+      if (!push(op->getOperand(1), b)) {
+        return failure();
+      }
+    } else if (isa<RXOp, RYOp, RZOp>(op)) {
+      // A nonidentity factor must match the rotation axis to commute.
+      if (a != generator(op)) {
+        return failure();
+      }
+      if (pending.empty()) {
+        const auto lhs = valueToDouble(op->getOperand(1));
+        const auto rhs = valueToDouble(rotation->getOperand(1));
+        // Y = iXZ. The high bit of the phase modulo four gives the sign.
+        const auto sum =
+            lhs && rhs
+                ? addConstantAngles(*lhs, (phase & 2U) != 0 ? -*rhs : *rhs)
+                : std::nullopt;
+        if (!sum || !profitable(op, *sum)) {
+          return failure();
+        }
+        rewriter.setInsertionPoint(op);
+        auto parameter = constantFromScalar(rewriter, op->getLoc(), *sum);
+        rewriter.modifyOpInPlace(op, [&] { op->setOperand(1, parameter); });
+        rewriter.replaceOp(rotation, rotation->getOperand(0));
+        return success();
+      }
+      shared |= a == initial;
+      // This rotation lies on one of at least three active wires.
+      interior |= pending.size() > 1;
+    } else if (isa<HOp>(op)) {
+      phase += a.x && a.z ? 2U : 0U;
+      std::swap(a.x, a.z);
+    } else if (isa<SOp, SdgOp>(op)) {
+      if (a.x) {
+        phase += isa<SOp>(op) ? 3U : 1U;
+        a.z = !a.z;
+      }
+    } else if (isa<XOp, YOp, ZOp>(op)) {
+      phase += a != generator(op) ? 2U : 0U;
+    } else {
+      return failure();
+    }
+    wire = op->getOperand(0);
+    axis = a;
+  }
+  return failure();
+}
+
+template <typename Gate>
+static LogicalResult mergeCommutingRotations(Gate rotation,
+                                             PatternRewriter& rewriter) {
+  using namespace qco;
+  Value input = rotation.getQubitIn();
+  if (!input.getDefiningOp<CtrlOp>() ||
+      !isEntryPoint(rotation->getParentOp())) {
+    return failure();
+  }
+  return pullRotation(rotation, input, rewriter);
+}
+
 namespace {
 
 struct SimplifyQuantum final : impl::SimplifyQuantumBase<SimplifyQuantum> {
@@ -279,6 +434,9 @@ protected:
       qco::RXOp::getOptimizationPatterns(patterns, &getContext());
       qco::RYOp::getOptimizationPatterns(patterns, &getContext());
       qco::RZOp::getOptimizationPatterns(patterns, &getContext());
+      patterns.add(mergeCommutingRotations<qco::RXOp>);
+      patterns.add(mergeCommutingRotations<qco::RYOp>);
+      patterns.add(mergeCommutingRotations<qco::RZOp>);
       qco::SOp::getOptimizationPatterns(patterns, &getContext());
       qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
       qco::SXOp::getOptimizationPatterns(patterns, &getContext());
