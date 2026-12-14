@@ -176,6 +176,6 @@ report failures with `llvm::Error`. Use `llvm::raw_string_ostream` to collect
 output in a `std::string`.
 
 `dd::serialize` writes one binary format, and `Package::deserialize` reads it
-from borrowed `llvm::StringRef` bytes. Use `Package::deserializeFile` for a
-filename. The format stores weights in their native representation, so it
-preserves every finite value exactly but is not portable between architectures.
+from borrowed `llvm::StringRef` bytes. The format stores weights in their native
+representation, so it preserves every finite value exactly but is not portable
+between architectures.

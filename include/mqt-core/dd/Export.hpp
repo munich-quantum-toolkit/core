@@ -61,11 +61,4 @@ void serialize(const vEdge& basic, llvm::raw_ostream& os);
 /// @copydoc serialize(const vEdge&, llvm::raw_ostream&)
 void serialize(const mEdge& basic, llvm::raw_ostream& os);
 
-/// Serialize a DD to a file.
-///
-/// Returns an error if the file cannot be written.
-template <class Node>
-[[nodiscard]] llvm::Error serialize(const Edge<Node>& basic,
-                                    llvm::StringRef outputFilename);
-
 } // namespace dd

@@ -21,7 +21,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -223,20 +222,7 @@ Expected<Edge> Package::deserialize(StringRef data) {
   return cn.lookup(result);
 }
 
-template <class Node, class Edge>
-Expected<Edge> Package::deserializeFile(StringRef inputFilename) {
-  auto input = llvm::MemoryBuffer::getFile(inputFilename);
-  if (!input) {
-    return createStringError(
-        std::errc::io_error, "Cannot open serialized file: %s: %s",
-        inputFilename.str().c_str(), input.getError().message().c_str());
-  }
-  return deserialize<Node>((*input)->getBuffer());
-}
-
 template Expected<vEdge> Package::deserialize<vNode>(StringRef);
 template Expected<mEdge> Package::deserialize<mNode>(StringRef);
-template Expected<vEdge> Package::deserializeFile<vNode>(StringRef);
-template Expected<mEdge> Package::deserializeFile<mNode>(StringRef);
 
 } // namespace dd

@@ -936,13 +936,6 @@ private:
 public:
   ComputeTable<mCachedEdge(mNode*)> matrixTrace{config_.ctMatTraceNumBucket};
 
-  /// Get the compute table for trace operations.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  [[nodiscard]] auto& getTraceComputeTable() { return matrixTrace; }
-
   /// Computes the partial trace of a matrix decision diagram.
   ///
   /// @param a The matrix decision diagram.
@@ -989,11 +982,6 @@ public:
   template <class Node, class Edge = Edge<Node>,
             size_t N = std::tuple_size_v<decltype(Node::e)>>
   [[nodiscard]] llvm::Expected<Edge> deserialize(llvm::StringRef data);
-
-  /// Deserialize a vector (`vNode`) or matrix (`mNode`) DD from a file.
-  template <class Node, class Edge = Edge<Node>>
-  [[nodiscard]] llvm::Expected<Edge>
-  deserializeFile(llvm::StringRef inputFilename);
 };
 
 } // namespace dd

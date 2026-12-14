@@ -21,7 +21,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -314,38 +313,6 @@ Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
   return Error::success();
 }
 
-Error printVector(const vEdge& edge) {
-  if (!edge.isTerminal() &&
-      edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (edge.isTerminal()) {
-    output << "0: "
-           << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << (edge.p->v + 1U);
-  for (size_t i = 0; i < element; ++i) {
-    const auto amplitude = llvm::cantFail(getValueByIndex(edge, i));
-    const auto n = static_cast<size_t>(edge.p->v) + 1U;
-    for (auto j = n; j > 0; --j) {
-      output << ((i >> (j - 1)) & 1ULL);
-    }
-    output << ": "
-           << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-           << "\n";
-  }
-  output.flush();
-  return Error::success();
-}
-
 //-----------------------------------------------------------------------------
 //                      \n Methods for matrix DDs \n
 //-----------------------------------------------------------------------------
@@ -488,38 +455,6 @@ Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
     return error;
   }
   return mat;
-}
-
-Error printMatrix(const mEdge& edge, const size_t numQubits) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Matrix dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (numQubits == 0U) {
-    output << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << numQubits;
-  for (size_t i = 0; i < element; ++i) {
-    for (size_t j = 0; j < element; ++j) {
-      const auto amplitude =
-          llvm::cantFail(getValueByIndex(edge, numQubits, i, j));
-      output << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-             << " ";
-    }
-    output << "\n";
-  }
-  output.flush();
-  return Error::success();
 }
 
 Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,

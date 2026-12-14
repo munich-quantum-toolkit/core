@@ -174,12 +174,6 @@ getValueByIndex(const Edge<vNode>& edge, size_t i);
 [[nodiscard]] llvm::Error traverseVector(const Edge<vNode>& edge,
                                          AmplitudeFunc f, fp threshold = 0.);
 
-/// Print the vector represented by the DD
-///
-/// @note This function scales exponentially with the number of qubits.
-/// Returns an error if the vector dimension does not fit in size_t.
-[[nodiscard]] llvm::Error printVector(const Edge<vNode>& edge);
-
 /// Get a normalized matrix DD from a fresh node and a list of edges
 ///
 /// @param p the fresh node
@@ -228,16 +222,6 @@ getValueByIndex(const Edge<mNode>& edge, size_t numQubits, size_t i, size_t j);
 /// @return the matrix
 [[nodiscard]] llvm::Expected<CMat>
 getMatrix(const Edge<mNode>& edge, size_t numQubits, fp threshold = 0.);
-
-/// Print the matrix represented by the DD
-///
-/// @param edge the matrix DD
-/// @param numQubits number of qubits in the considered DD
-/// @note This function scales exponentially with the number of qubits.
-/// Returns an error if the width does not cover the DD or the matrix
-/// dimension does not fit in size_t.
-[[nodiscard]] llvm::Error printMatrix(const Edge<mNode>& edge,
-                                      size_t numQubits);
 
 /// Recursively traverse the DD and call a function for each non-zero
 /// matrix entry.

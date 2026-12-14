@@ -19,8 +19,6 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/Support/raw_ostream.h"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -91,8 +89,6 @@ TEST(VectorFunctionality, WideIndices) {
             std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] { return dd::getVector(ones, 2.); }),
             std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] { return dd::printVector(ones); }),
-            std::errc::result_out_of_range);
 }
 
 TEST(VectorFunctionality, InvalidPaths) {
@@ -126,8 +122,6 @@ TEST(MatrixFunctionality, WideIndices) {
         std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::getMatrix(twoQubit, width); }),
               std::errc::invalid_argument);
-    EXPECT_EQ(errorCode([&] { return dd::printMatrix(twoQubit, width); }),
-              std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] {
                 return dd::traverseMatrix(
                     twoQubit, 1., 0, 0,
@@ -160,8 +154,6 @@ TEST(MatrixFunctionality, WideIndices) {
                   [](size_t, size_t, const std::complex<fp>&) {}, digits + 1U,
                   2.);
             }),
-            std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] { return dd::printMatrix(mEdge::zero(), digits); }),
             std::errc::result_out_of_range);
 }
 
@@ -230,36 +222,6 @@ TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   indices.clear();
   value(dd::traverseVector(state, collect, 0.6));
   EXPECT_EQ(indices, (std::vector<size_t>{3}));
-}
-
-TEST(VectorFunctionality, PrintVectorTerminal) {
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printVector(vEdge::zero()));
-  const auto zeroStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(zeroStr, "0: (0,0)\n");
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printVector(vEdge::one()));
-  const auto oneStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(oneStr, "0: (1,0)\n");
-}
-
-TEST(VectorFunctionality, PrintVector) {
-  auto dd = value(Package::create(2));
-  const CVec state = {
-      std::sqrt(0.1),
-      std::sqrt(0.2),
-      std::sqrt(0.3),
-      std::sqrt(0.4),
-  };
-  const auto stateDD = value(makeStateFromVector(state, *dd));
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printVector(stateDD));
-  const auto stateStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(stateStr,
-            "00: (0.316,0)\n01: (0.447,0)\n10: (0.548,0)\n11: (0.632,0)\n");
 }
 
 TEST(VectorFunctionality, SizeTerminal) {
@@ -395,40 +357,6 @@ TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
        }) {
     EXPECT_EQ(std::ranges::count(above, dropped), 0);
   }
-}
-
-TEST(MatrixFunctionality, PrintMatrixTerminal) {
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printMatrix(mEdge::zero(), 0));
-  const auto zeroStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(zeroStr, "(0,0)\n");
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printMatrix(mEdge::one(), 0));
-  const auto oneStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(oneStr, "(1,0)\n");
-}
-
-TEST(MatrixFunctionality, PrintMatrix) {
-  auto dd = value(Package::create(2));
-  // clang-format off
-  const CMat mat = {
-    {std::sqrt(0.1),  std::sqrt(0.2),  std::sqrt(0.3),  std::sqrt(0.4)},
-    {-std::sqrt(0.2), -std::sqrt(0.3), std::sqrt(0.4),  std::sqrt(0.1)},
-    {-std::sqrt(0.3), -std::sqrt(0.4), std::sqrt(0.1),  std::sqrt(0.2)},
-    {-std::sqrt(0.4), -std::sqrt(0.1), -std::sqrt(0.2), std::sqrt(0.3)},};
-  // clang-format on
-
-  const auto matDD = value(dd->makeDDFromMatrix(mat));
-  llvm::outs().flush();
-  testing::internal::CaptureStdout();
-  value(dd::printMatrix(matDD, dd->qubits()));
-  const auto matStr = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(matStr, "(0.316,-0) (0.447,-0) (0.548,0) (0.632,0) \n"
-                    "(-0.447,0) (-0.548,0) (0.632,0) (0.316,0) \n"
-                    "(-0.548,0) (-0.632,0) (0.316,0) (0.447,0) \n"
-                    "(-0.632,0) (-0.316,0) (-0.447,0) (0.548,0) \n");
 }
 
 TEST(MatrixFunctionality, TraversalUsesOneCallbackAcrossIdentityLevels) {

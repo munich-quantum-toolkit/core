@@ -674,19 +674,11 @@ Error exportToDot(const Edge<Node>& basic, const llvm::StringRef outputFilename,
   return show ? renderDotToSvg(outputFilename) : Error::success();
 }
 
-template <class Node>
-Error serialize(const Edge<Node>& basic, const llvm::StringRef outputFilename) {
-  return writeFile(outputFilename, "serialized",
-                   [&](raw_ostream& os) { serialize(basic, os); });
-}
-
 template void toDot(const vEdge&, raw_ostream&, bool, bool, bool, bool, bool);
 template Error exportToDot(const vEdge&, llvm::StringRef, bool, bool, bool,
                            bool, bool, bool);
 template Error exportToDot(const mEdge&, llvm::StringRef, bool, bool, bool,
                            bool, bool, bool);
-template Error serialize(const vEdge&, llvm::StringRef);
-template Error serialize(const mEdge&, llvm::StringRef);
 template void toDot(const mEdge&, raw_ostream&, bool, bool, bool, bool, bool);
 
 } // namespace dd

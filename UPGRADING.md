@@ -167,10 +167,9 @@ construction. Operations using a caller-owned MLIR context retain
 provides a checked construction example.
 
 Replace `std::ostream` sinks with `llvm::raw_ostream`, and pass bytes to
-`Package::deserialize` or filenames to `Package::deserializeFile`. Replace
-`dd::export2Dot` with `dd::exportToDot`. DD packages and unique tables can only
-grow; use `Package::reset()` for a full reset, which invalidates existing DDs.
-The partial-reset helpers are removed.
+`Package::deserialize`. Replace `dd::export2Dot` with `dd::exportToDot`. DD
+packages and unique tables can only grow; use `Package::reset()` for a full
+reset, which invalidates existing DDs. The partial-reset helpers are removed.
 
 Use LLVM JSON values in native benchmark, statistics, and configuration APIs.
 Replace `evaluationToJSON(caseId, shots, result)` with

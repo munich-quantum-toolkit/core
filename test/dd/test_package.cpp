@@ -592,7 +592,7 @@ TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
     traceA = next;
   }
   EXPECT_EQ(value(dd->trace(a, width)), ComplexValue(traceA));
-  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 4 * width);
+  EXPECT_LE(dd->matrixTrace.getStats().lookups, 4 * width);
 }
 
 TEST(DDPackageTest, TraceSharesSubdiagrams) {
@@ -604,8 +604,8 @@ TEST(DDPackageTest, TraceSharesSubdiagrams) {
     product = value(dd->kronecker(product, gate, 1));
   }
   EXPECT_EQ(value(dd->trace(product, width)), ComplexValue(1.));
-  EXPECT_GT(dd->getTraceComputeTable().getStats().hits, 0U);
-  EXPECT_LE(dd->getTraceComputeTable().getStats().lookups, 2 * width);
+  EXPECT_GT(dd->matrixTrace.getStats().hits, 0U);
+  EXPECT_LE(dd->matrixTrace.getStats().lookups, 2 * width);
 
   // Tracing the low factor leaves the same product on one fewer qubit.
   // Count rebuilds at the bottom of the retained DD, where paths converge.
@@ -637,10 +637,10 @@ TEST(DDPackageTest, VectorSerializationTest) {
 
   auto const bellState = dd->multiply(dd->multiply(cxGate, hGate), zeroState);
 
-  const TemporaryDirectory temp;
-  const auto filename = (temp.path() / "bell_state.dd").string();
-  MQT_ASSERT_SUCCESS(serialize(bellState, filename));
-  EXPECT_EQ(value(dd->deserializeFile<vNode>(filename)), bellState);
+  std::string serializedStorage;
+  llvm::raw_string_ostream serialized(serializedStorage);
+  serialize(bellState, serialized);
+  EXPECT_EQ(value(dd->deserialize<vNode>(serialized.str())), bellState);
 }
 
 TEST(DDPackageTest, BellMatrix) {
@@ -679,21 +679,14 @@ TEST(DDPackageTest, MatrixSerializationTest) {
 
   auto const bellMatrix = dd->multiply(cxGate, hGate);
 
-  const TemporaryDirectory temp;
-  const auto filename = (temp.path() / "bell_matrix.dd").string();
-  MQT_ASSERT_SUCCESS(serialize(bellMatrix, filename));
-  EXPECT_EQ(value(dd->deserializeFile<mNode>(filename)), bellMatrix);
+  std::string bellStorage;
+  llvm::raw_string_ostream bellSerialized(bellStorage);
+  serialize(bellMatrix, bellSerialized);
+  EXPECT_EQ(value(dd->deserialize<mNode>(bellSerialized.str())), bellMatrix);
 }
 
 TEST(DDPackageTest, SerializationErrors) {
   auto package = value(Package::create(1));
-  const TemporaryDirectory temp;
-  const auto missing = (temp.path() / "missing" / "state.dd").string();
-  EXPECT_EQ(errorCode([&] { return serialize(vEdge::one(), missing); }),
-            std::errc::io_error);
-  EXPECT_EQ(errorCode([&] { return package->deserializeFile<vNode>(missing); }),
-            std::errc::io_error);
-
   std::string binary;
   llvm::raw_string_ostream stream(binary);
   const uint64_t version = SERIALIZATION_VERSION + 1;
@@ -729,27 +722,24 @@ TEST(DDPackageTest, DeserializationRejectsTruncatedInput) {
   }
 }
 
-TEST(DDPackageTest, SerializationReportsWriteFailures) {
+TEST(DDPackageTest, DotExportReportsWriteFailures) {
   if (!std::filesystem::exists("/dev/full")) {
     GTEST_SKIP() << "Requires /dev/full to reject writes after opening";
   }
-  EXPECT_EQ(errorCode([&] { return serialize(vEdge::one(), "/dev/full"); }),
-            std::errc::io_error);
-  EXPECT_EQ(errorCode([&] { return serialize(mEdge::one(), "/dev/full"); }),
+  EXPECT_EQ(errorCode([&] {
+              return exportToDot(vEdge::one(), "/dev/full", true, false, false,
+                                 false, false);
+            }),
             std::errc::io_error);
 }
 
 TEST(DDPackageTest, OutputFilesCanReuseClosedStandardDescriptors) {
   const TemporaryDirectory temp;
-  const auto filename = (temp.path() / "output.dd").string();
+  const auto filename = (temp.path() / "output.dot").string();
   EXPECT_EXIT(
       {
         if (llvm::sys::Process::SafelyCloseFileDescriptor(0)) {
           std::exit(2);
-        }
-        if (auto error = serialize(vEdge::one(), filename)) {
-          llvm::logAllUnhandledErrors(std::move(error), llvm::errs());
-          std::exit(3);
         }
         if (auto error = exportToDot(vEdge::one(), filename, true, false, false,
                                      false, false)) {
