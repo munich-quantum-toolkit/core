@@ -833,16 +833,18 @@ protected:
     if (failed(runPipeline(preparation, moduleOp))) {
       return signalPassFailure();
     }
-    auto candidate = compare ? qco::createCNOTPhaseCandidate(moduleOp)
-                             : OwningOpRef<ModuleOp>{};
+    OwningOpRef<ModuleOp> candidate, cancelled;
+    if (compare) {
+      candidate = qco::createCNOTPhaseCandidate(moduleOp, &cancelled);
+    }
     const auto lower = [&](OpPassManager& pm) {
       populateTargetMapping(pm, target, mapping, pipeline);
       qco::populateTargetNativeSynthesisPipeline(pm);
     };
     auto ordinary = failure();
-    auto alternative = failure();
+    const size_t count = cancelled ? 3 : (candidate ? 2 : 1);
     auto* context = moduleOp.getContext();
-    parallelFor(context, 0, candidate ? 2 : 1, [&](size_t i) {
+    parallelFor(context, 0, count, [&](size_t i) {
       if (i == 0) {
         OpPassManager pm(ModuleOp::getOperationName());
         lower(pm);
@@ -854,22 +856,28 @@ protected:
       ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
         return success(std::this_thread::get_id() == worker);
       });
-      alternative = runWithPassManager(*candidate, lower,
-                                       "failed to lower CNOT-phase alternative",
-                                       {}, /*preservesLayout=*/true);
-      if (succeeded(alternative)) {
-        alternative = qco::verifyLinearity(*candidate);
+      auto& alternative = i == 1 ? candidate : cancelled;
+      if (failed(runWithPassManager(*alternative, lower,
+                                    "failed to lower CNOT-phase alternative",
+                                    {}, /*preservesLayout=*/true)) ||
+          failed(qco::verifyLinearity(*alternative))) {
+        alternative = {};
+      } else if (i == 2) {
+        qco::cancelCommutingPairs(*alternative);
       }
     });
     if (failed(ordinary)) {
       return signalPassFailure();
     }
-    if (succeeded(alternative)) {
+    if (candidate) {
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
-    // Cancel only in the winner. Shortening one candidate first can change
-    // the depth comparison and rule out a circuit with fewer entanglers.
+    // Preserve the depth comparison above. Early cancellation must beat
+    // the circuit we would have returned, including its final cleanup.
     qco::cancelCommutingPairs(moduleOp);
+    if (cancelled) {
+      qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
+    }
   }
 
 private:

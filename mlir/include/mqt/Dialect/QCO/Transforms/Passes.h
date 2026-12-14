@@ -57,19 +57,21 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
-/// Return a shorter CNOT-phase alternative for a prepared linear QCO program.
+/// Build shorter alternatives for a prepared linear QCO circuit.
 ///
-/// Only the entry block is considered. An empty result means that the
-/// original can proceed directly to placement and native synthesis.
-[[nodiscard]] OwningOpRef<ModuleOp> createCNOTPhaseCandidate(ModuleOp moduleOp);
+/// Only the entry block is considered. If requested, keep the circuit
+/// obtained by cancelling commuting pairs separately from resynthesis.
+[[nodiscard]] OwningOpRef<ModuleOp>
+createCNOTPhaseCandidate(ModuleOp moduleOp,
+                         OwningOpRef<ModuleOp>* cancelled = nullptr);
 
 /// Move a verified alternative and its layout into the original module if
 /// it reduces two-qubit gates without increasing total gates or wire depth.
 /// Both modules must be at the same compilation stage.
 void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
 
-/// Cancel commuting CX, CY and CZ pairs in linear QCO after circuit selection.
-void cancelCommutingPairs(ModuleOp moduleOp);
+/// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
+bool cancelCommutingPairs(ModuleOp moduleOp);
 
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>
