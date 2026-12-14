@@ -92,6 +92,20 @@ TEST(GenerateProgramTest, RoutingUsesVariadicControls) {
   EXPECT_EQ(routing.program.gateCounts().at("cx"), 1U);
 }
 
+TEST(GenerateProgramTest, RoutesWideFullyConnectedTarget) {
+  using Target = CompilerTarget;
+  // Enumerating every ordered pair at this width would take over 1 GiB.
+  constexpr size_t width = 8192;
+  const auto target = value(
+      Target::create(width, Target::Connectivity::allToAll(),
+                     Target::NativeOperations::fromOperations({
+                         value(Target::OperationCapability::create("cx", 2, 0)),
+                     })));
+  const auto routing = value(generateRoutingBenchmark(target, 2));
+  EXPECT_EQ(routing.initialLayout.size(), width);
+  EXPECT_EQ(routing.program.gateCounts().at("cx"), width);
+}
+
 TEST(GenerateProgramTest, RoutingRejectsUnavailableAngles) {
   using Target = CompilerTarget;
   const auto zz = value(Target::OperationCapability::create(

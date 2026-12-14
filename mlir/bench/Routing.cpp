@@ -19,6 +19,7 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -27,7 +28,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <numeric>
 #include <optional>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -46,6 +49,12 @@ struct Placement {
   size_t gate;
   size_t first;
   size_t last; // Equals first for a one-qubit gate.
+};
+
+struct Placements {
+  SmallVector<size_t> singles;
+  SmallVector<size_t> pairs;
+  std::vector<Placement> local;
 };
 
 } // namespace
@@ -89,6 +98,80 @@ nativeGate(const mlir::CompilerTarget::OperationCapability& op, size_t width) {
   return gate;
 }
 
+// Draw from the legal gate placements without enumerating all ordered pairs.
+// A shuffled site list supplies uniform endpoints as the layer fills up.
+static SmallVector<Placement> sampleLayer(Placements& choices, size_t numSites,
+                                          std::optional<size_t> anchor,
+                                          std::mt19937& rng) {
+  using namespace mlir;
+  SmallVector<Placement> layer;
+  SmallVector<bool> used(numSites);
+  SmallVector<size_t> sites;
+  if (!choices.singles.empty() || !choices.pairs.empty()) {
+    sites.resize(numSites);
+    std::iota(sites.begin(), sites.end(), size_t{0});
+    llvm::shuffle(sites.begin(), sites.end(), rng);
+  }
+  auto nextSite = [&] {
+    while (used[sites.back()]) {
+      sites.pop_back();
+    }
+    return sites.pop_back_val();
+  };
+
+  // Start with a two-qubit gate, then start each later layer on the anchor.
+  MutableArrayRef<Placement> local(choices.local);
+  auto rest = std::ranges::partition(local, [&](const Placement& p) {
+    return anchor ? p.first == *anchor || p.last == *anchor : p.first != p.last;
+  });
+  const auto starts = local.size() - rest.size();
+  size_t available = numSites;
+  while (available != 0) {
+    const auto eligible = layer.empty() ? starts : local.size();
+    const bool pinned = layer.empty() && anchor.has_value();
+    const auto singles =
+        layer.empty() && !anchor
+            ? 0
+            : choices.singles.size() * (pinned ? 1 : available);
+    // The pinned site can be either endpoint of an ordered pair.
+    const auto pairs =
+        choices.pairs.size() * (pinned ? 2 : available) * (available - 1);
+    const auto total = eligible + singles + pairs;
+    if (total == 0) {
+      break;
+    }
+    const auto pick = std::uniform_int_distribution<size_t>(0, total - 1)(rng);
+    Placement p{};
+    if (pick < eligible) {
+      // Discard blocked local placements lazily, each at most once.
+      p = local[pick];
+      std::swap(local[pick], local.back());
+      local = local.drop_back();
+      if (used[p.first] || used[p.last]) {
+        continue;
+      }
+    } else {
+      p.first = pinned ? *anchor : nextSite();
+      if (pick < eligible + singles) {
+        p.gate = choices.singles[(pick - eligible) % choices.singles.size()];
+        p.last = p.first;
+      } else {
+        p.gate =
+            choices.pairs[(pick - eligible - singles) % choices.pairs.size()];
+        used[p.first] = true;
+        p.last = nextSite();
+        if (pinned && rng() % 2 == 0) {
+          std::swap(p.first, p.last);
+        }
+      }
+    }
+    used[p.first] = used[p.last] = true;
+    available -= p.first == p.last ? 1 : 2;
+    layer.push_back(p);
+  }
+  return layer;
+}
+
 llvm::Expected<RoutingBenchmark>
 generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
                          uint64_t seed) {
@@ -102,7 +185,7 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
   }
 
   std::vector<Gate> gates;
-  std::vector<Placement> placements;
+  Placements choices;
   for (const auto& op : target.operations()) {
     for (size_t width = 1; width <= 2; ++width) {
       auto gate = nativeGate(op, width);
@@ -114,7 +197,7 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
       if (!op.siteTuples().empty()) {
         for (const auto& tuple : op.siteTuples()) {
           auto sites = tuple.sites();
-          placements.push_back({
+          choices.local.push_back({
               .gate = index,
               .first = *target.vertexForSite(sites.front()),
               .last = *target.vertexForSite(sites.back()),
@@ -122,12 +205,15 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
         }
         continue;
       }
-      for (size_t v = 0; v < target.numSites(); ++v) {
-        if (width == 1) {
-          placements.push_back({.gate = index, .first = v, .last = v});
-        } else {
+      if (width == 1) {
+        choices.singles.push_back(index);
+      } else if (target.connectivityKind() ==
+                 CompilerTarget::Connectivity::Kind::AllToAll) {
+        choices.pairs.push_back(index);
+      } else {
+        for (size_t v = 0; v < target.numSites(); ++v) {
           target.forEachNeighbour(v, [&](size_t other) {
-            placements.push_back({.gate = index, .first = v, .last = other});
+            choices.local.push_back({.gate = index, .first = v, .last = other});
           });
         }
       }
@@ -135,15 +221,6 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
   }
 
   auto rng = makeMt19937(seed);
-  llvm::shuffle(placements.begin(), placements.end(), rng);
-  auto start = llvm::find_if(
-      placements, [](const Placement& p) { return p.first != p.last; });
-  if (start == placements.end()) {
-    return llvm::createStringError(
-        "Routing requires a supported two-qubit gate");
-  }
-  const auto anchor = rng() % 2 == 0 ? start->first : start->last;
-
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
   builder.initialize();
@@ -157,23 +234,19 @@ generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
     wires[*target.vertexForSite(id)] = qubits[i];
   }
 
-  SmallVector<bool> used(layout.size());
+  std::optional<size_t> anchor;
   for (int64_t layer = 0; layer < depth; ++layer) {
-    if (layer != 0) {
-      llvm::shuffle(placements.begin(), placements.end(), rng);
-      start = llvm::find_if(placements, [&](const Placement& p) {
-        return p.first == anchor || p.last == anchor;
-      });
+    auto placements = sampleLayer(choices, layout.size(), anchor, rng);
+    if (placements.empty()) {
+      return llvm::createStringError(
+          "Routing requires a supported two-qubit gate");
     }
-    // A gate on the same qubit in every layer proves the lower bound.
-    std::iter_swap(placements.begin(), start);
-    llvm::fill(used, false);
+    if (!anchor) {
+      // A gate on the same qubit in every layer proves the lower bound.
+      const auto& start = placements.front();
+      anchor = rng() % 2 == 0 ? start.first : start.last;
+    }
     for (const auto& p : placements) {
-      if (used[p.first] || used[p.last]) {
-        continue;
-      }
-      used[p.first] = true;
-      used[p.last] = true;
       const auto& gate = gates[p.gate];
       SmallVector<Value> parameters;
       for (double angle : gate.angles) {
