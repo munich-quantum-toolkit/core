@@ -1536,9 +1536,46 @@ private:
     return std::nullopt;
   }
 
+  /// Return the value of a scalar literal.
+  ///
+  /// Literals wider than 64 bits are only valid in bit-register contexts, and
+  /// literals above the signed 64-bit range are unsigned.
+  [[nodiscard]] static std::optional<Constant>
+  literalConstant(const SyntaxExpression& expression) {
+    switch (expression.kind) {
+    case Expr::Kind::Int:
+      if (!expression.wideInteger().empty()) {
+        return std::nullopt;
+      }
+      if (expression.integer <=
+          static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return Constant{
+            .type = ScalarType::Int,
+            .value = static_cast<int64_t>(expression.integer),
+        };
+      }
+      return Constant{.type = ScalarType::Uint, .value = expression.integer};
+    case Expr::Kind::Float:
+      return Constant{
+          .type = ScalarType::Float,
+          .value = expression.floatingPoint,
+      };
+    case Expr::Kind::Bool:
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = expression.integer != 0,
+      };
+    default:
+      return std::nullopt;
+    }
+  }
+
   [[nodiscard]] FailureOr<Constant>
   evaluateConstant(const SyntaxExpressionId id) {
     const auto& expression = syntax.expressions[id];
+    if (const auto literal = literalConstant(expression)) {
+      return *literal;
+    }
     const bool hasOperands =
         expression.lhs || expression.rhs || !expression.operands.empty();
     if (hasOperands) {
@@ -1549,28 +1586,8 @@ private:
     const auto result = [&]() -> FailureOr<Constant> {
       switch (expression.kind) {
       case Expr::Kind::Int:
-        if (!expression.wideInteger().empty()) {
-          return fail(expression.location,
-                      "integer literal exceeds 64-bit constant evaluation");
-        }
-        if (expression.integer <=
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-          return Constant{
-              .type = ScalarType::Int,
-              .value = static_cast<int64_t>(expression.integer),
-          };
-        }
-        return Constant{.type = ScalarType::Uint, .value = expression.integer};
-      case Expr::Kind::Float:
-        return Constant{
-            .type = ScalarType::Float,
-            .value = expression.floatingPoint,
-        };
-      case Expr::Kind::Bool:
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = expression.integer != 0,
-        };
+        return fail(expression.location,
+                    "integer literal exceeds 64-bit constant evaluation");
       case Expr::Kind::SizeOf: {
         MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
         const auto& value = program.expressions[size];
@@ -2681,6 +2698,9 @@ private:
           .integerWidth = isInteger(type) ? result->type.width : 0,
           .call = call,
       });
+    }
+    if (const auto constant = literalConstant(expression)) {
+      return addConstant(*constant);
     }
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
     if (isConstant) {
