@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
@@ -1578,9 +1579,23 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
   return twoQubitChanged;
 }
 
+/// Placement can leave unused sites or expose a simplification inside a
+/// modifier. Keep the general canonicalizer for these cases.
+static bool needsCanonicalization(Operation* op) {
+  if (auto sink = dyn_cast<SinkOp>(op)) {
+    return sink.getQubit().getDefiningOp<StaticOp>() != nullptr;
+  }
+  if (auto control = dyn_cast<CtrlOp>(op)) {
+    auto gate = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*control.getBody());
+    return control.getNumTargets() != 1 || !gate || !gate.isSingleQubit();
+  }
+  return isa<BarrierOp, ResetOp, InvOp, PowOp>(op);
+}
+
 /// With only wire operations left, angle literals are the sole CSE candidates.
 /// Delegate classical expressions and control flow to MLIR.
-static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
+static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter,
+                                bool beforeSynthesis = false) {
   auto function = dyn_cast<func::FuncOp>(topLevel);
   if (!function || !function.getBody().hasOneBlock()) {
     return false;
@@ -1606,8 +1621,16 @@ static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
           rewriter.replaceOp(literal, previous.getResult());
         }
       }
+    } else if (auto reg = dyn_cast<cbit::AllocOp>(op)) {
+      if (llvm::none_of(reg->getUsers(), [](Operation* user) {
+            return isa<func::ReturnOp>(user);
+          })) {
+        return WalkResult::interrupt();
+      }
     } else if (!isa<UnitaryOpInterface, StaticOp, AllocOp, SinkOp, MeasureOp,
-                    ResetOp, DelayOp, YieldOp, func::ReturnOp>(op)) {
+                    ResetOp, DelayOp, YieldOp, cbit::StoreOp, func::ReturnOp>(
+                   op) ||
+               (beforeSynthesis && needsCanonicalization(op))) {
       return WalkResult::interrupt();
     }
     return WalkResult::advance();
@@ -1754,6 +1777,20 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
+    if (cleanup_) {
+      IRRewriter cleanup(&getContext());
+      if (!llvm::all_of(moduleOp.getOps(), [&](Operation& op) {
+            return cleanupWireLiterals(op, cleanup, /*beforeSynthesis=*/true);
+          })) {
+        OpPassManager pm(ModuleOp::getOperationName());
+        pm.addPass(createCanonicalizerPass());
+        // Share classical reads before synthesis splits their uses.
+        pm.addPass(createCSEPass());
+        if (failed(runPipeline(pm, moduleOp))) {
+          return signalPassFailure();
+        }
+      }
+    }
     const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
     if (!environment) {
       moduleOp.emitError()
@@ -2132,9 +2169,6 @@ std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
 }
 
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass());
-  // Reuse unchanged classical reads before native synthesis splits their uses.
-  pm.addPass(createCSEPass());
   pm.addPass(std::make_unique<TargetNativeSynthesisPass>(true));
   pm.addPass(createVerifyTargetConformance());
 }
