@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
@@ -44,7 +45,6 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Iterators.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -1577,41 +1577,54 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
   return twoQubitChanged;
 }
 
-/// With only wire operations left, angle literals are the sole CSE candidates.
-/// Delegate classical expressions and control flow to MLIR.
-static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
-  auto function = dyn_cast<func::FuncOp>(topLevel);
-  if (!function || !function.getBody().hasOneBlock()) {
-    return false;
-  }
-  auto* block = &function.front();
-  DenseMap<Attribute, arith::ConstantOp> literals;
-  const auto result = block->walk([&](Operation* op) {
-    if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
-      if (literal->getBlock() != block ||
-          !literal->getDiscardableAttrs().empty()) {
-        return WalkResult::interrupt();
-      }
+/// Share constants and fold structural operations on straight-line circuits.
+///
+/// Linear wires and register writes cannot be common subexpressions. Leave
+/// classical computations and control flow to the general cleanup passes.
+static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis) {
+  auto* context = moduleOp.getContext();
+  OperationFolder folder(context);
+  SmallVector<Operation*> worklist;
+  bool wiresOnly = true;
+  moduleOp.getBody()->walk([&](Operation* op) {
+    if (auto literal = dyn_cast<arith::ConstantOp>(op);
+        literal && literal->getDiscardableAttrs().empty()) {
       if (literal->use_empty()) {
-        rewriter.eraseOp(literal);
+        literal.erase();
       } else {
-        const auto [it, inserted] =
-            literals.try_emplace(literal.getValue(), literal);
-        if (!inserted) {
-          auto previous = it->second;
-          if (isa<UnknownLoc>(previous.getLoc())) {
-            previous->setLoc(literal.getLoc());
-          }
-          rewriter.replaceOp(literal, previous.getResult());
-        }
+        folder.insertKnownConstant(literal, literal.getValue());
       }
+    } else if (auto function = dyn_cast<func::FuncOp>(op)) {
+      wiresOnly &= function.getBody().hasOneBlock();
     } else if (!isa<UnitaryOpInterface, StaticOp, AllocOp, SinkOp, MeasureOp,
-                    ResetOp, DelayOp, YieldOp, func::ReturnOp>(op)) {
-      return WalkResult::interrupt();
+                    ResetOp, DelayOp, YieldOp, cbit::AllocOp, cbit::StoreOp,
+                    cbit::WriteOp, func::ReturnOp>(op)) {
+      wiresOnly = false;
+    } else if (beforeSynthesis) {
+      // A modifier can shrink if its body is empty or forwards a target.
+      if (auto yield = dyn_cast<YieldOp>(op)) {
+        wiresOnly = yield->getNumOperands() != 0 &&
+                    llvm::none_of(yield->getOperands(), [](Value value) {
+                      return isa<BlockArgument>(value);
+                    });
+      } else if (auto sink = dyn_cast<SinkOp>(op);
+                 isa<ResetOp, BarrierOp, cbit::AllocOp>(op) ||
+                 (sink && sink.getQubit().getDefiningOp<StaticOp>())) {
+        worklist.push_back(op);
+      }
     }
-    return WalkResult::advance();
+    // After synthesis, finish sharing literals across branch boundaries.
+    return beforeSynthesis && !wiresOnly ? WalkResult::interrupt()
+                                         : WalkResult::advance();
   });
-  return !result.wasInterrupted();
+  if (!wiresOnly || worklist.empty()) {
+    return wiresOnly;
+  }
+  RewritePatternSet patterns(context);
+  SinkOp::getCanonicalizationPatterns(patterns, context);
+  BarrierOp::getCanonicalizationPatterns(patterns, context);
+  cbit::AllocOp::getCanonicalizationPatterns(patterns, context);
+  return succeeded(applyOpPatternsGreedily(worklist, std::move(patterns)));
 }
 
 namespace {
@@ -1698,15 +1711,12 @@ public:
   }
 
   void foldLiterals(ModuleOp moduleOp) const {
-    if (standalone_ && generated_.empty()) {
+    if (generated_.empty()) {
       return;
     }
     OperationFolder folder(moduleOp.getContext());
     moduleOp.walk([&](arith::ConstantOp literal) {
-      // Share branch-local angles in their enclosing materialization scope.
-      if (standalone_ ? generated_.contains(literal)
-                      : !isa<func::FuncOp>(literal->getParentOp()) &&
-                            literal->getDiscardableAttrs().empty()) {
+      if (generated_.contains(literal)) {
         folder.insertKnownConstant(literal, literal.getValue());
       }
     });
@@ -1753,6 +1763,15 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
+    if (cleanup_ && !cleanupWires(moduleOp, /*beforeSynthesis=*/true)) {
+      OpPassManager pm(ModuleOp::getOperationName());
+      pm.addPass(createCanonicalizerPass());
+      // Share classical reads before synthesis splits their uses.
+      pm.addPass(createCSEPass());
+      if (failed(runPipeline(pm, moduleOp))) {
+        return signalPassFailure();
+      }
+    }
     const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
     if (!environment) {
       moduleOp.emitError()
@@ -1953,13 +1972,9 @@ protected:
         return;
       }
     }
-    if (cleanup_ && llvm::all_of(moduleOp.getOps(), [&](Operation& op) {
-          return cleanupWireLiterals(op, rewriter);
-        })) {
-      return;
-    }
-    listener.foldLiterals(moduleOp);
-    if (cleanup_) {
+    if (!cleanup_) {
+      listener.foldLiterals(moduleOp);
+    } else if (!cleanupWires(moduleOp, /*beforeSynthesis=*/false)) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }
@@ -2162,9 +2177,6 @@ std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
 }
 
 void populateTargetNativeSynthesisPipeline(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass());
-  // Reuse unchanged classical reads before native synthesis splits their uses.
-  pm.addPass(createCSEPass());
   pm.addPass(std::make_unique<TargetNativeSynthesisPass>(true));
   pm.addPass(createVerifyTargetConformance());
 }
