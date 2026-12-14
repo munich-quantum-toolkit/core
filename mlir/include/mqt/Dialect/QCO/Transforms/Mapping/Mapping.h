@@ -11,3 +11,24 @@
 #pragma once
 
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+
+namespace mlir::qco {
+
+/// Estimates for a complete straight-line route, before native synthesis.
+struct RouteEstimate {
+  size_t twoQubitGates;
+  size_t twoQubitDepth;
+  size_t swaps;
+};
+
+/// Report the winning estimate when available. The output must outlive
+/// the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createMappingPass(const MappingPassOptions& options,
+                  std::optional<RouteEstimate>& estimate);
+
+} // namespace mlir::qco

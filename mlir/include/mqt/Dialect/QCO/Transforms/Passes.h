@@ -32,7 +32,6 @@ class Block;
 class IRRewriter;
 class OpPassManager;
 class Operation;
-class TargetEnvironment;
 } // namespace mlir
 
 namespace mlir::qco {
@@ -60,15 +59,10 @@ void sharePauliRotations(ModuleOp moduleOp);
 [[nodiscard]] OwningOpRef<ModuleOp>
 createPauliRotationCandidate(ModuleOp moduleOp);
 
-/// Resynthesize Clifford blocks for an explicit routing target.
-///
-/// Requires the prepared target environment on the module. Return logical
-/// rewrites of a straight-line circuit in `alternative` for comparison.
-/// Direct placement modifies the input and leaves `alternative` empty.
-[[nodiscard]] LogicalResult
-resynthesizeCliffordForRouting(ModuleOp moduleOp,
-                               const TargetEnvironment& environment,
-                               OwningOpRef<ModuleOp>& alternative);
+/// Keep logical rewrites for comparison after routing. Direct placement
+/// still updates the input. The output must outlive the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(OwningOpRef<ModuleOp>& alternative);
 
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.

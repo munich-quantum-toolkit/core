@@ -416,8 +416,7 @@ original straight-line circuit and the logical Clifford rewrite. For example, a
 sequence of CNOTs with a common control or target may need more neighbors than
 any site has. In a sparse block the compiler can try computing the parity along
 two paths and then undoing the intermediate steps. The compiler runs CNOT-phase
-synthesis once, after the Clifford rewrite. It compares the results with the
-original after native synthesis and keeps the winning layout.
+synthesis once, after the Clifford rewrite.
 
 ### CNOT-phase resynthesis
 
@@ -427,18 +426,25 @@ original. If commuting controlled gates cancel in the original, the compiler
 also tries removing those pairs before routing. This gives the mapper a chance
 to avoid routing interactions that would disappear after native synthesis.
 
-The compiler uses the same mapping settings for each circuit. After native
-synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
-even if this increases depth or requires more single-qubit gates. It breaks ties
-by two-qubit depth, then total gate count, then total wire depth. An exact tie
-keeps the earlier circuit. The selected circuit keeps its layout.
+The compiler uses the same mapping settings for each circuit. On an explicit
+graph it can discard a rewrite before native synthesis if another route uses
+fewer SWAPs and has both a lower estimated native two-qubit count and lower
+estimated two-qubit depth. It always keeps the original and routes without
+estimates. This saves the cost of expanding losing circuits. Cleanup can change
+the ranking, so this heuristic can miss a better rewrite.
+
+After native synthesis and cleanup, the compiler selects the circuit with the
+fewest two-qubit gates, even if this increases depth or requires more
+single-qubit gates. It breaks ties by two-qubit depth, then total gate count,
+then total wire depth. An exact tie keeps the earlier circuit. The selected
+circuit keeps its layout.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
 Barriers synchronize wires without adding a layer. Global phases use no wires
 and contribute to neither count nor depth.
 
-Up to four lowerings can run concurrently in the MLIR thread pool. This costs
+Alternative circuits can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,
 allocated qubits and a synthesis basis with an entangler. Fixed sites,
 site-dependent multi-qubit decomposition and targets with MOVE operations keep
@@ -500,11 +506,11 @@ trial, so it can insert the winning sequence without repeating the search. The
 extra storage scales with the number of recorded SWAPs.
 
 When several layouts compete and the winner still needs SWAPs, the mapper can
-try one more refinement from that layout. It favors moves that bring ready pairs
-closer together, using later interactions to break ties. It keeps the result
-only if the estimated native two-qubit count decreases without increasing the
-SWAP count or estimated two-qubit depth. This requires a native cost estimate,
-nonzero lookahead, refinement rounds and search storage.
+refine that layout using the same round limit. It favors moves that bring ready
+pairs closer together, using later interactions to break ties. It keeps the
+result only if the estimated native two-qubit count decreases without increasing
+the SWAP count or estimated two-qubit depth. This requires a native cost
+estimate, nonzero lookahead, refinement rounds and search storage.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

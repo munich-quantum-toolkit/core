@@ -575,8 +575,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     On straight-line circuits the mapper records each trial's best SWAP
     sequence and replays the winning sequence when it rewrites the circuit.
     If several layouts were scored and the winner still needs SWAPs, the
-    mapper can try one more refinement from that layout. This requires a
-    native cost estimate, enabled refinement, lookahead and search storage.
+    mapper can refine that layout for up to `niterations` rounds. This requires
+    a native cost estimate, enabled refinement, lookahead and search storage.
 
     The extra refinement prefers SWAPs that shorten the sum of distances
     between ready pairs. It breaks ties by the distance saved on later

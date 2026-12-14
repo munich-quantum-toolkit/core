@@ -606,16 +606,16 @@ private:
       }
     }
 
-    optimize(environment, pipeline, compare);
+    optimize(target, pipeline, compare);
   }
 
-  void optimize(const TargetEnvironment& environment, TargetPipeline pipeline,
+  void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
   static void populateOptimizations(OpPassManager& pm,
                                     const CompilerTarget& target,
                                     TargetPipeline pipeline,
                                     ModuleOp input = {}, bool simple = false,
-                                    bool deferClifford = false);
+                                    OwningOpRef<ModuleOp>* clifford = nullptr);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
                        OwningOpRef<ModuleOp> pauli, bool simple);
@@ -777,10 +777,9 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
          isFlatCircuit(moduleOp, /*allowReadout=*/false);
 }
 
-void CompileForTargetPass::optimize(const TargetEnvironment& environment,
+void CompileForTargetPass::optimize(const CompilerTarget& target,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
-  const auto& target = environment.target();
   const bool simple = pipeline != TargetPipeline::PrepareOnly &&
                       isFlatCircuit(moduleOp, /*allowReadout=*/true);
   if (!simple) {
@@ -803,18 +802,15 @@ void CompileForTargetPass::optimize(const TargetEnvironment& environment,
   if (routed) {
     pauli = qco::createPauliRotationCandidate(moduleOp);
   }
+  OwningOpRef<ModuleOp> clifford;
   OpPassManager pm(ModuleOp::getOperationName());
-  populateOptimizations(pm, target, pipeline, moduleOp, simple, routed);
+  populateOptimizations(pm, target, pipeline, moduleOp, simple,
+                        routed ? &clifford : nullptr);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
   if (environment_) {
     return;
-  }
-  OwningOpRef<ModuleOp> clifford;
-  if (routed && failed(qco::resynthesizeCliffordForRouting(
-                    moduleOp, environment, clifford))) {
-    return signalPassFailure();
   }
   SmallVector<OwningOpRef<ModuleOp>> candidates;
   if (compare) {
@@ -829,11 +825,9 @@ void CompileForTargetPass::optimize(const TargetEnvironment& environment,
   lowerCandidates(target, pipeline, candidates, std::move(pauli), simple);
 }
 
-void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
-                                                 const CompilerTarget& target,
-                                                 TargetPipeline pipeline,
-                                                 ModuleOp input, bool simple,
-                                                 bool deferClifford) {
+void CompileForTargetPass::populateOptimizations(
+    OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
+    ModuleOp input, bool simple, OwningOpRef<ModuleOp>* clifford) {
   if (simple && mayContain<qco::GPhaseOp>(input)) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -870,15 +864,15 @@ void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
                         CompilerTarget::Connectivity::Kind::Explicit,
     }));
   }
-  if (!deferClifford) {
-    pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
-  }
+  pm.addPass(clifford != nullptr
+                 ? qco::createResynthesizeCliffordForRouting(*clifford)
+                 : qco::createResynthesizeClifford({.useTarget = true}));
 }
 
-static void populateTargetMapping(OpPassManager& pm,
-                                  const CompilerTarget& target,
-                                  const MappingOptions& mapping,
-                                  TargetPipeline pipeline) {
+static void
+populateTargetMapping(OpPassManager& pm, const CompilerTarget& target,
+                      const MappingOptions& mapping, TargetPipeline pipeline,
+                      std::optional<qco::RouteEstimate>* estimate = nullptr) {
   if (target.hasDeviceConstraints() &&
       target.connectivityKind() ==
           CompilerTarget::Connectivity::Kind::AllToAll) {
@@ -904,7 +898,9 @@ static void populateTargetMapping(OpPassManager& pm,
     mappingOptions.niterations = mapping.iterations;
     mappingOptions.nlookahead = mapping.lookahead;
     mappingOptions.searchMemoryLimit = mapping.searchMemoryLimit;
-    pm.addPass(qco::createMappingPass(mappingOptions));
+    pm.addPass(estimate != nullptr
+                   ? qco::createMappingPass(mappingOptions, *estimate)
+                   : qco::createMappingPass(mappingOptions));
   }
 }
 
@@ -943,37 +939,72 @@ void CompileForTargetPass::lowerCandidates(
   if (pauli) {
     candidates.push_back(std::move(pauli));
   }
-  const auto lower = [&](OpPassManager& pm, ModuleOp circuit) {
-    if (circuit == shared) {
-      populateOptimizations(pm, target, pipeline, circuit, simple);
-    }
-    populateTargetMapping(pm, target, mapping, pipeline);
-    qco::populateTargetNativeSynthesisPipeline(pm);
-  };
-  auto ordinary = failure();
   auto* context = moduleOp.getContext();
-  parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
-    if (i == 0) {
-      OpPassManager pm(ModuleOp::getOperationName());
-      lower(pm, moduleOp);
-      ordinary = runPipeline(pm, moduleOp);
-      return;
-    }
-    // Discard only diagnostics from the speculative lowering.
-    const auto worker = std::this_thread::get_id();
-    ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
-      return success(std::this_thread::get_id() == worker);
+  // Only explicit routing produces estimates. Keep a single pipeline when
+  // there is nothing to compare.
+  const bool compare =
+      !candidates.empty() &&
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  SmallVector<std::optional<qco::RouteEstimate>> estimates(candidates.size() +
+                                                           1);
+  const auto lower = [&](auto populate) {
+    auto ordinary = failure();
+    parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
+      if (i == 0) {
+        OpPassManager pm(ModuleOp::getOperationName());
+        populate(pm, i);
+        ordinary = runPipeline(pm, moduleOp);
+        return;
+      }
+      auto& alternative = candidates[i - 1];
+      if (!alternative) {
+        return;
+      }
+      // Discard only diagnostics from the speculative lowering.
+      const auto worker = std::this_thread::get_id();
+      ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
+        return success(std::this_thread::get_id() == worker);
+      });
+      const auto status = runWithPassManager(
+          *alternative, [&](OpPassManager& pm) { populate(pm, i); },
+          "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
+      if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
+        alternative = {};
+        estimates[i].reset();
+      }
     });
-    auto& alternative = candidates[i - 1];
-    const auto status = runWithPassManager(
-        *alternative, [&](OpPassManager& pm) { lower(pm, *alternative); },
-        "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
-    if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
-      alternative = {};
-    }
-  });
-  if (failed(ordinary)) {
+    return ordinary;
+  };
+  if (failed(lower([&](OpPassManager& pm, size_t i) {
+        if (i != 0 && *candidates[i - 1] == shared) {
+          populateOptimizations(pm, target, pipeline, shared, simple);
+        }
+        populateTargetMapping(pm, target, mapping, pipeline,
+                              compare ? &estimates[i] : nullptr);
+        if (!compare) {
+          qco::populateTargetNativeSynthesisPipeline(pm);
+        }
+      }))) {
     return signalPassFailure();
+  }
+  if (compare) {
+    // Cleanup can change a route's cost. Always finish the original and
+    // retain ties, tradeoffs and routes with no usable estimate.
+    for (auto [i, candidate] : llvm::enumerate(candidates)) {
+      const auto& route = estimates[i + 1];
+      if (route && llvm::any_of(estimates, [&](const auto& other) {
+            return other && other->twoQubitGates < route->twoQubitGates &&
+                   other->twoQubitDepth < route->twoQubitDepth &&
+                   other->swaps < route->swaps;
+          })) {
+        candidate = {};
+      }
+    }
+    if (failed(lower([](OpPassManager& pm, size_t) {
+          qco::populateTargetNativeSynthesisPipeline(pm);
+        }))) {
+      return signalPassFailure();
+    }
   }
   qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
 }

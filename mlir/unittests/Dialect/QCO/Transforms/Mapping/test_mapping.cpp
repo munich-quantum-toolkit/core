@@ -75,6 +75,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <tuple>
@@ -3054,8 +3055,11 @@ TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
         makeRoutingBasisProgram(context.get(), false, false, basis, pairs);
     const auto expected = qco::sample(getEntryPoint(*circuit), 1, 42);
     ASSERT_TRUE(succeeded(expected));
-    ASSERT_TRUE(succeeded(runMapping(
-        *circuit, target, MappingPassOptions{.niterations = 1, .ntrials = 2})));
+    attachTestEnvironment(*circuit, target);
+    std::optional<RouteEstimate> estimate;
+    PassManager pm(context.get());
+    pm.addPass(createMappingPass({.niterations = 1, .ntrials = 2}, estimate));
+    ASSERT_TRUE(succeeded(pm.run(*circuit)));
     ASSERT_TRUE(succeeded(verify(*circuit)));
     ASSERT_TRUE(succeeded(verifyLinearity(*circuit)));
     EXPECT_TRUE(isExecutable(getEntryPoint(*circuit), target));
@@ -3065,6 +3069,11 @@ TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
     size_t swaps = 0;
     circuit->walk([&](SWAPOp) { ++swaps; });
     EXPECT_LE(swaps, 6U);
+    ASSERT_TRUE(estimate);
+    EXPECT_EQ(estimate->swaps, swaps);
+    // A second pass on an already placed circuit must not report a stale cost.
+    ASSERT_TRUE(succeeded(pm.run(*circuit)));
+    EXPECT_FALSE(estimate);
   }
 }
 

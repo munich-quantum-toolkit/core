@@ -657,34 +657,41 @@ struct ResynthesizeCliffordPass final
     : impl::ResynthesizeCliffordBase<ResynthesizeCliffordPass> {
   using Base::Base;
 
-  static FailureOr<bool> resynthesize(ModuleOp moduleOp,
-                                      const TargetEnvironment* environment,
-                                      OwningOpRef<ModuleOp>* alternative) {
+  OwningOpRef<ModuleOp>* alternative = nullptr;
+
+protected:
+  void runOnOperation() override {
+    if (alternative != nullptr) {
+      *alternative = {};
+    }
+    auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
-    if (environment != nullptr) {
-      const auto& target = environment->target();
+    if (useTarget) {
+      const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+      if (!analysis) {
+        moduleOp.emitError() << analysis.error();
+        return signalPassFailure();
+      }
+      const auto& env = analysis.environment();
+      const auto& target = env.target();
       auto bases = target.synthesisEntanglers();
       using enum CompilerTarget::NativeOperations::Kind;
       if ((entry && !entry.getOps<StaticOp>().empty()) ||
           (target.hasDeviceConstraints() && target.placeableSiteSubset()) ||
           (bases.empty() && target.nativeOperationsKind() != Unrestricted)) {
-        return false;
+        return markAllAnalysesPreserved();
       }
-      preservePhase = !environment->dropsGlobalPhases();
+      preservePhase = !env.dropsGlobalPhases();
       if (target.hasDeviceConstraints()) {
         permutationTarget = &target;
       }
       // The unprojected device owns MOVE and calibration data.
-      const auto attr =
-          moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
-      if (!attr) {
-        moduleOp.emitError("expected a prepared target environment");
-        return failure();
-      }
-      auto device = attr.getCompilationTarget();
+      auto device =
+          moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)
+              .getCompilationTarget();
       using enum CompilerTarget::GateKind;
       using Connectivity = CompilerTarget::Connectivity::Kind;
       if (target.connectivityKind() == Connectivity::Explicit &&
@@ -792,7 +799,7 @@ struct ResynthesizeCliffordPass final
       return WalkResult::advance();
     });
     if (result.wasInterrupted()) {
-      return failure();
+      return signalPassFailure();
     }
     if (original) {
       // Terminal SWAPs can change the output layout. Keep each circuit's
@@ -802,37 +809,18 @@ struct ResynthesizeCliffordPass final
       moduleOp->setAttrs((*original)->getAttrDictionary());
       moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
     }
-    return changed;
-  }
-
-protected:
-  void runOnOperation() override {
-    const TargetEnvironment* environment = nullptr;
-    if (useTarget) {
-      const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!analysis) {
-        getOperation().emitError() << analysis.error();
-        return signalPassFailure();
-      }
-      environment = &analysis.environment();
-    }
-    auto changed = resynthesize(getOperation(), environment, nullptr);
-    if (failed(changed)) {
-      return signalPassFailure();
-    }
-    if (!*changed) {
+    if (!changed) {
       markAllAnalysesPreserved();
     }
   }
 };
 } // namespace
 
-LogicalResult
-resynthesizeCliffordForRouting(ModuleOp moduleOp,
-                               const TargetEnvironment& environment,
-                               OwningOpRef<ModuleOp>& alternative) {
-  alternative = {};
-  return ResynthesizeCliffordPass::resynthesize(moduleOp, &environment,
-                                                &alternative);
+std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(OwningOpRef<ModuleOp>& alternative) {
+  auto pass = std::make_unique<ResynthesizeCliffordPass>(
+      ResynthesizeCliffordOptions{.useTarget = true});
+  pass->alternative = &alternative;
+  return pass;
 }
 } // namespace mlir::qco
