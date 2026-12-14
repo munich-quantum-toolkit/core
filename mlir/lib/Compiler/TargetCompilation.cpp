@@ -476,6 +476,14 @@ protected:
     if (failed(verifyInputLayout(getOperation()))) {
       return signalPassFailure();
     }
+    // Share before inlining so repeated calls copy the smaller circuit.
+    // The new interactions can connect any pair of participating wires.
+    if (const auto basis = target.synthesisBasis();
+        pipeline_ != TargetPipeline::PrepareOnly && basis && basis->entangler &&
+        target.connectivityKind() ==
+            CompilerTarget::Connectivity::Kind::AllToAll) {
+      qco::sharePauliRotations(getOperation());
+    }
     prepareCircuit(hasCalls);
   }
 

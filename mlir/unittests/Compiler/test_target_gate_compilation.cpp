@@ -536,6 +536,77 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      4, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("rz", 1, 1)),
+          llvm::cantFail(Capability::create("sx", 1, 0)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  enum class Case : uint8_t { Share, Interrupt, Uncompute };
+  for (const auto scenario : {Case::Share, Case::Interrupt, Case::Uncompute}) {
+    SCOPED_TRACE(testing::PrintToString(scenario));
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [scenario](QCOProgramBuilder& builder) {
+          auto a = builder.staticQubit(0);
+          auto b = builder.staticQubit(1);
+          auto c = builder.staticQubit(2);
+          auto d = builder.staticQubit(3);
+          // Alternate XYZX and YXZY. Operations on the two branches
+          // can appear in either order around the RZ.
+          const auto rotate = [&](double theta, bool alternate) {
+            a = alternate ? builder.sx(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sx(b);
+            d = alternate ? builder.sx(d) : builder.h(d);
+            std::tie(a, b) = builder.cx(a, b);
+            std::tie(c, d) = builder.cx(c, d);
+            std::tie(b, d) = builder.cx(b, d);
+            d = builder.rz(theta, d);
+            std::tie(b, d) = builder.cx(b, d);
+            std::tie(a, b) = builder.cx(a, b);
+            std::tie(c, d) = builder.cx(c, d);
+            a = alternate ? builder.sxdg(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sxdg(b);
+            d = alternate ? builder.sxdg(d) : builder.h(d);
+          };
+          rotate(0.37, false);
+          rotate(-0.61, true);
+          if (scenario == Case::Interrupt) {
+            a = builder.ry(0.28, a);
+          }
+          if (scenario == Case::Uncompute) {
+            // A third word, XYXX, changes which pairs can share a CNOT.
+            for (const auto theta : {0.19, -0.19}) {
+              c = builder.h(c);
+              rotate(theta, false);
+              c = builder.h(c);
+            }
+            rotate(0.61, true);
+            rotate(-0.37, false);
+          } else {
+            rotate(0.19, false);
+          }
+          return SmallVector<Value>{};
+        });
+    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program->module(), 4);
+    if (scenario == Case::Share) {
+      // Two shared CNOTs and their inverses, plus one pair per rotation.
+      EXPECT_LE(program->numTwoQubitGates(), 10U);
+    } else if (scenario == Case::Uncompute) {
+      EXPECT_EQ(program->numTwoQubitGates(), 0U);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),
