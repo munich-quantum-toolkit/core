@@ -312,6 +312,41 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
   }
 }
 
+TEST_F(CompilerPipelineTest, RoutesOnCalibratedPairsAndElidesTheFinalSwap) {
+  using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  // All sites support local gates. Only two of the three links have a CZ,
+  // each reported in one operand order.
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(
+              Capability::create("cz", 2, 0,
+                                 {
+                                     llvm::cantFail(Tuple::create({1, 0})),
+                                     llvm::cantFail(Tuple::create({1, 2})),
+                                 })),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+      })));
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+      "h q[0]; cx q[0], q[1]; x q[2]; "
+      "cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2]; barrier q; c = measure q;");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  EXPECT_EQ(program->numTwoQubitGates(), 1U);
+  const auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->size(), 2U);
+  EXPECT_TRUE(counts->contains("010"));
+  EXPECT_TRUE(counts->contains("111"));
+}
+
 TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(

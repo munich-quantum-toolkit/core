@@ -61,7 +61,7 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 [[nodiscard]] Operation* getTerminalInteraction(Block& block,
                                                 const CompilerTarget& target);
 
-/// Track explicit SWAPs and recover local decompositions on a uniform target.
+/// Track explicit SWAPs and recover decompositions when gates can move.
 [[nodiscard]] LogicalResult
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);

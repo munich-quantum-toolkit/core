@@ -621,6 +621,9 @@ public:
   /// Whether each native capability covers every legal ordered placement.
   [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
 
+  /// Whether native gate counts are independent of the chosen routing edge.
+  [[nodiscard]] bool hasUniformRoutingCosts() const noexcept;
+
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;
 

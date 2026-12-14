@@ -604,10 +604,13 @@ private:
       }
       nativeCosts = NativeCostTable::precompute(root, seed);
 
-      // Uniform SWAP costs keep the distance heuristic in native-gate units.
+      // A synthesized SWAP costs the same on every edge. Each synthesis
+      // entangler covers every edge in at least one order, and exchanging
+      // operands leaves SWAP unchanged. Only a native SWAP can vary by edge.
       NativeCostAnalysis analysis(seed, nativeCosts.get());
       auto couplings = target.couplings();
-      if (target.hasUniformOperationSupport()) {
+      if (target.hasUniformOperationSupport() ||
+          !target.supportsOperation("swap", 2, 0)) {
         couplings = couplings.take_front(1);
       }
       for (const auto& [a, b] : couplings) {
@@ -1588,7 +1591,7 @@ private:
     // Weyl coordinate and costs at most two entanglers. With a SWAP, two
     // coordinates are pi/4. Only iSWAP can realize that with one gate.
     bool canSkipRanking =
-        scoreNative && env.target.hasUniformOperationSupport() &&
+        scoreNative && env.target.hasUniformRoutingCosts() &&
         llvm::none_of(env.target.synthesisEntanglers(), [](auto entangler) {
           return entangler.gate == CompilerTarget::GateKind::ISWAP;
         });

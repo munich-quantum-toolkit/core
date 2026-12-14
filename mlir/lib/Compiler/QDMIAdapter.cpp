@@ -27,6 +27,7 @@
 #include "Export.h"
 #include "TerminalReadout.h"
 
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 
@@ -1079,7 +1080,10 @@ CompiledProgram::serializeAttached(QCProgram program,
     } else {
       populateQCCleanupPipeline(pm);
     }
-    pm.addPass(mqt::createLegalizeControlFlow());
+    if (mayContain<BranchOpInterface, RegionBranchOpInterface>(
+            program.module())) {
+      pm.addPass(mqt::createLegalizeControlFlow());
+    }
   };
   if (failed(runWithPassManager(program.module(), prepare,
                                 "failed to prepare native QC", options,
@@ -1118,7 +1122,8 @@ CompiledProgram::serializeAttached(QCProgram program,
       return exporter(std::move(program));
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
-    auto exported = finishQCExport(std::move(program), *output, options);
+    auto exported =
+        finishQCExport(std::move(program), *output, environment, options);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));

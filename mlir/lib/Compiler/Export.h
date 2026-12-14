@@ -12,8 +12,19 @@
 
 #include "mqt/Compiler/Programs.h"
 
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/WalkResult.h"
+
 namespace mlir {
 class OpPassManager;
+
+// A reusable pipeline has no input yet and must handle every operation.
+template <typename... Ops> bool mayContain(ModuleOp input) {
+  const auto find = [](Operation* op) {
+    return isa<Ops...>(op) ? WalkResult::interrupt() : WalkResult::advance();
+  };
+  return !input || input.walk(find).wasInterrupted();
+}
 
 /// Check whether device compilation needs only gates and qubit storage.
 [[nodiscard]] bool isFlatDeviceCircuit(ModuleOp moduleOp,
@@ -30,6 +41,7 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
 /// Lower prepared native QC and wrap or emit it in the selected format.
 [[nodiscard]] FailureOr<CompilerProgram>
 finishQCExport(QCProgram qc, ProgramFormat output,
+               const TargetEnvironment& environment,
                const CompilationOptions& options = {});
 
 /// Prepare and export native QC using the selected output format.

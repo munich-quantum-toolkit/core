@@ -10,7 +10,6 @@
 
 #include "mqt/Compiler/TargetCompilation.h"
 
-#include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
@@ -60,6 +59,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -80,21 +80,40 @@ projectPlacementTarget(const CompilerTarget& target,
                        ArrayRef<CompilerTarget::SiteId> placeable) {
   DenseSet<CompilerTarget::SiteId> selected(placeable.begin(), placeable.end());
   SmallVector<CompilerTarget::Coupling> edges;
-  for (const auto& edge : target.couplings()) {
-    if (selected.contains(edge.first) && selected.contains(edge.second)) {
-      edges.push_back(edge);
-    }
-  }
   std::set<CompilerTarget::Coupling> virtualPairs;
+  llvm::SmallDenseSet<CompilerTarget::SiteId> movable;
+  llvm::SmallDenseSet<CompilerTarget::SiteId> stationary;
   forEachVirtualCZ(target, computational, [&](auto a, auto b, auto, bool) {
     if (!selected.contains(a) || !selected.contains(b)) {
       return;
     }
+    movable.insert(a);
+    stationary.insert(b);
     virtualPairs.emplace(a, b);
     virtualPairs.emplace(b, a);
   });
   if (target.connectivityKind() !=
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    // A physical link can lack every two-qubit operation. The target already
+    // verifies that each reported pair belongs to the physical graph.
+    for (const auto& op : target.operations()) {
+      if (!op.arity().accepts(2)) {
+        continue;
+      }
+      if (op.siteTuples().empty()) {
+        edges.clear();
+        break;
+      }
+      for (const auto& tuple : op.siteTuples()) {
+        edges.emplace_back(tuple.sites()[0], tuple.sites()[1]);
+      }
+    }
+    if (edges.empty()) {
+      llvm::append_range(edges, target.couplings());
+    }
+    llvm::erase_if(edges, [&](const auto& edge) {
+      return !selected.contains(edge.first) || !selected.contains(edge.second);
+    });
     for (const auto& [a, b] : virtualPairs) {
       if (a < b) {
         edges.emplace_back(a, b);
@@ -133,6 +152,13 @@ projectPlacementTarget(const CompilerTarget& target,
     if (selected.contains(site.id())) {
       sites.push_back(site);
     }
+  }
+  // Prefer sites that can play either role in a virtual CZ. This allows
+  // adjacent CZs to share MOVEs without excluding less flexible sites.
+  if (!virtualPairs.empty()) {
+    std::ranges::stable_partition(sites, [&](const auto& site) {
+      return movable.contains(site.id()) && stationary.contains(site.id());
+    });
   }
   using Capability = CompilerTarget::OperationCapability;
   std::vector<Capability> operations;
@@ -203,9 +229,7 @@ placementTarget(const CompilerTarget& target,
         std::errc::invalid_argument,
         "no site supports the operations required for qubit placement");
   }
-  auto projected = candidates.size() == target.numSites()
-                       ? llvm::Expected<CompilerTarget>(target)
-                       : projectPlacementTarget(target, candidates, candidates);
+  auto projected = projectPlacementTarget(target, candidates, candidates);
   if (!projected || projected->synthesisBasis()) {
     return projected;
   }
@@ -218,19 +242,50 @@ placementTarget(const CompilerTarget& target,
   return projectPlacementTarget(target, candidates, calibrated);
 }
 
+// Use the same live slots as register shrinking without rewriting the input
+// before decomposition can borrow idle qubits.
+static bool fitsPlacement(Block& block, size_t capacity, bool compact) {
+  for (Operation& op : block) {
+    if (auto alloc = dyn_cast<qco::AllocOp>(op)) {
+      if (compact && alloc.getResult().hasOneUse() &&
+          isa<qco::SinkOp>(*alloc.getResult().getUsers().begin())) {
+        continue;
+      }
+      if (capacity == 0) {
+        return false;
+      }
+      --capacity;
+    } else if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
+      const auto size = compact ? qtensor::compactedSize(tensor)
+                                : getConstantIntValue(tensor.getSize());
+      if (!size || *size < 0 || std::cmp_greater(*size, capacity)) {
+        return false;
+      }
+      capacity -= static_cast<size_t>(*size);
+    }
+  }
+  return true;
+}
+
 static llvm::Expected<std::optional<CompilerTarget>>
 createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (!physical.hasDeviceConstraints()) {
     return std::nullopt;
   }
   const auto subset = physical.placeableSiteSubset();
-  // A site may support readout and a gate but lack a complete unary basis.
-  if (!subset &&
-      (physical.synthesisBasis() || physical.hasUniformOperationSupport())) {
+  // A common entangler already covers every edge in at least one direction.
+  const bool onlyLinks = !subset && physical.synthesisBasis();
+  if ((!subset && physical.hasUniformOperationSupport()) ||
+      (onlyLinks && (physical.couplings().empty() ||
+                     !physical.synthesisEntanglers().empty()))) {
     return std::nullopt;
   }
-  const QuantumProgramAnalysis program(moduleOp);
-  if (program.info().numQubits == 0) {
+  // Placement requires qubit roots in the entry block.
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || entry.isExternal() ||
+      llvm::none_of(entry.front(), [](Operation& op) {
+        return isa<qco::AllocOp, qtensor::AllocOp, qco::StaticOp>(op);
+      })) {
     return std::nullopt;
   }
   const auto candidates =
@@ -239,12 +294,25 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (!routing) {
     return routing.takeError();
   }
-  if (routing->numSites() == physical.numSites()) {
+  if (routing->numSites() == physical.numSites() &&
+      routing->couplings() == physical.couplings()) {
     return std::nullopt;
   }
-  for (const auto index : program.info().staticQubits) {
+  // Check accesses only on overflow. A layout needs all declared inputs.
+  const auto capacity = routing->numSites();
+  if (onlyLinks && capacity < physical.numSites() &&
+      !fitsPlacement(entry.front(), capacity, /*compact=*/false) &&
+      (moduleOp->hasAttr(mqt::kLayoutAttr) ||
+       !fitsPlacement(entry.front(), capacity, /*compact=*/true))) {
+    return std::nullopt;
+  }
+  for (auto op : entry.front().getOps<qco::StaticOp>()) {
+    const auto index = op.getIndex();
     const auto site = static_cast<CompilerTarget::SiteId>(index);
     if (physical.vertexForSite(site) && !routing->vertexForSite(site)) {
+      if (onlyLinks) {
+        return std::nullopt;
+      }
       return llvm::createStringError(
           std::errc::invalid_argument,
           "static site %" PRIu64 " is unavailable for qubit placement", index);
@@ -348,14 +416,6 @@ static LogicalResult verifyInputLayout(ModuleOp moduleOp) {
                               "an attached layout; discard it");
   }
   return mqt::getCircuitLayout(moduleOp, count.getInt());
-}
-
-// Dialect registration needs all passes before the input is available.
-template <typename... Ops> static bool mayContain(ModuleOp input) {
-  const auto find = [](Operation* op) {
-    return isa<Ops...>(op) ? WalkResult::interrupt() : WalkResult::advance();
-  };
-  return !input || input.walk(find).wasInterrupted();
 }
 
 namespace {

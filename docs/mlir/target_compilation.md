@@ -300,10 +300,24 @@ subset. If that subset lacks a common single-qubit synthesis basis, preparation
 excludes candidates that cannot support any complete single-qubit basis and
 tries placement once more. The retained sites must still share a basis. Missing
 optional gates do not exclude a site. Synthesis and target-conformance checks
-enforce the required gate support. When excluding sites from an explicit
-topology, preparation keeps the largest connected component, including any
-[virtual resonator connections](#resonator-mediated-compilation). Only the
-retained sites count toward the available qubit capacity.
+enforce the required gate support.
+
+A physical link may have no calibrated two-qubit gate. When all two-qubit
+operations list their placements, routing uses the union of those pairs. Either
+operand order connects a pair. Native instructions still respect the reported
+order. Preparation keeps the largest connected component, including any
+[virtual resonator connections](#resonator-mediated-compilation). If only links
+are missing, idle qubits and unused register slots can be left out of placement.
+An attached layout still requires space for every input. When the remaining
+qubits or fixed sites do not fit, the compiler keeps the physical graph. This
+allows native gates on a connected pair alongside independent readout on an
+isolated site. Two-qubit synthesis still needs a common entangler.
+
+When CZ is available on every routing edge, its operand order alone cannot
+improve the cost of an adjacent placement. The mapper can skip ranking such
+placements when the interactions cannot benefit from routing and all other
+operations have uniform support. An extra gate on a subset of edges keeps the
+cost comparison enabled.
 
 With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
 `rzx` and `rzz` at integer multiples of π by local gates and a global phase. For
@@ -320,18 +334,20 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
-Explicit coupling graphs keep source SWAPs before later interactions because
-they can help routing. The compiler elides terminal straight-line SWAPs and
-records the output permutation in the qubit layout. All-to-all targets also
-elide nonterminal permutations through supported tensor accesses and structured
-control flow.
+Explicit coupling graphs and targets with site-specific operations keep SWAPs
+before later interactions or resets. The compiler can absorb a final permutation
+into the output layout even when single-qubit gates and barriers precede
+readout. Barriers stay on the corresponding logical wires. On nonuniform
+targets, the compiler checks that it can synthesize or directly apply the
+trailing gates at any site and that readout can follow the permutation. Uniform
+all-to-all targets also elide nonterminal permutations through supported tensor
+accesses and structured control flow.
 
-On targets with uniform operation support, the compiler also recognizes three
-alternating CX gates as a SWAP, including a middle CX reversed by Hadamards on
-both wires. Recovery requires a straight-line entry without helper functions,
-delays or fixed qubits. On explicit graphs it skips programs that mix scalar
-allocations with tensor accesses, since restoring ownership can require physical
-SWAPs.
+The compiler recognizes three alternating CX gates as a SWAP, including a middle
+CX reversed by Hadamards on both wires. Recovery requires a straight-line entry
+without helper functions, delays or fixed qubits. On explicit graphs it skips
+programs that mix scalar allocations with tensor accesses, since restoring
+ownership can require physical SWAPs.
 
 ### Shared Pauli rotations
 
@@ -619,6 +635,9 @@ contains the following sequence, which returns the state to the original qubit:
 ```text
 move(a, r); cz(r, b); move(a, r)
 ```
+
+Placement considers sites with both MOVE and CZ first. Sites that support only
+one of the two operations remain available for wider circuits and fixed inputs.
 
 On a single resonator, MQT Core can keep a state there for several CZs when each
 virtual CZ supports moving either endpoint. For example, `cz(a, b)` and
