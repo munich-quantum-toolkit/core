@@ -2163,6 +2163,8 @@ TEST_F(TargetSynthesisTest,
 
 TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   auto moduleOp = build([](QCOProgramBuilder& builder) {
+    // Routing can leave an unused site alongside the measured wires.
+    builder.sink(builder.staticQubit(4));
     std::array qubits{
         builder.staticQubit(0),
         builder.staticQubit(1),
@@ -2190,7 +2192,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
     return bits;
   });
   const auto target = valid(
-      Target::create(4, Connectivity::allToAll(),
+      Target::create(5, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
                          valid(OperationCapability::create("r", 1, 2)),
                          valid(OperationCapability::create("cz", 2, 0)),
@@ -2200,6 +2202,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   mlir::PassManager manager(context.get());
   mlir::qco::populateTargetNativeSynthesisPipeline(manager);
   ASSERT_TRUE(mlir::succeeded(manager.run(*moduleOp)));
+  EXPECT_EQ(countOps<mlir::qco::StaticOp>(*moduleOp), 4U);
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }
