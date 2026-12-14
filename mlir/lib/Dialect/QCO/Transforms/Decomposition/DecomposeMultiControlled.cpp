@@ -2078,7 +2078,36 @@ protected:
       target = &environment.environment().target();
     }
     bool hasStatic = false;
-    getOperation().walk([&](StaticOp) { hasStatic = true; });
+    bool needsLowering = false;
+    getOperation().walk([&](Operation* op) {
+      hasStatic |= isa<StaticOp>(op);
+      if (needsLowering) {
+        return;
+      }
+      if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+        // A single control on a plain one-qubit gate needs neither
+        // decomposition nor modifier simplification.
+        auto body =
+            mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
+        needsLowering =
+            ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 || !body ||
+            !body.isSingleQubit() || isa<IdOp, BarrierOp>(body.getOperation());
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        // Placement also relies on this pass to flatten interleaved tensor
+        // accesses and fold untouched slots.
+        needsLowering =
+            insert.getScalar().getDefiningOp<qtensor::ExtractOp>() ||
+            llvm::any_of(insert->getUsers(), [](Operation* user) {
+              return isa<qtensor::ExtractOp>(user);
+            });
+      } else {
+        needsLowering = isa<RCCXOp, InvOp, PowOp>(op);
+      }
+    });
+    if (!needsLowering) {
+      markAllAnalysesPreserved();
+      return;
+    }
     const CompilerTarget* nativeTarget =
         target != nullptr &&
                 (target->connectivityKind() ==

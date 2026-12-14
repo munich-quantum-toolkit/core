@@ -26,6 +26,7 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -358,6 +359,12 @@ protected:
         return;
       }
       target = &environment.environment().target();
+    }
+    if (!getOperation()
+             .walk([](CtrlOp) { return WalkResult::interrupt(); })
+             .wasInterrupted()) {
+      markAllAnalysesPreserved();
+      return;
     }
     // Keep CCX if even one triple supports it before placement.
     const bool nativeToffoli =
