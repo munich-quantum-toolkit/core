@@ -351,11 +351,15 @@ template <typename... Ops> static bool mayContain(ModuleOp input) {
   return !input || input.walk(find).wasInterrupted();
 }
 
-static void populateTargetPreparationCleanup(OpPassManager& pm,
-                                             ModuleOp input = {}) {
-  if (mayContain<CallOpInterface>(input)) {
-    pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+static bool addTargetInliner(OpPassManager& pm, ModuleOp input = {}) {
+  if (!mayContain<CallOpInterface>(input)) {
+    return false;
   }
+  pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  return true;
+}
+
+static void populateTargetPreparationCleanup(OpPassManager& pm) {
   // Defer tensor shrinking until decomposition and placement.
   populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
 }
@@ -477,6 +481,20 @@ private:
   TargetSource source_;
 };
 
+} // namespace
+
+/// Schedule validation and report whether we also added the inliner.
+static bool populateTargetInput(OpPassManager& pm,
+                                const TargetEnvironment& environment,
+                                const MappingOptions& mapping,
+                                TargetSource source, TargetPipeline pipeline,
+                                ModuleOp input) {
+  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+      environment, pipeline, mapping, source));
+  return addTargetInliner(pm, input);
+}
+
+namespace {
 class PrepareStagedTargetCompilationPass final
     : public PassWrapper<PrepareStagedTargetCompilationPass,
                          OperationPass<ModuleOp>> {
@@ -495,6 +513,7 @@ public:
   void getDependentDialects(DialectRegistry& registry) const override {
     registry.insert<mqt::MQTDialect>();
     OpPassManager pm(ModuleOp::getOperationName());
+    addTargetInliner(pm);
     populateTargetPreparationCleanup(pm);
     pm.getDependentDialects(registry);
   }
@@ -524,10 +543,9 @@ protected:
       return;
     }
     OpPassManager pm(ModuleOp::getOperationName());
-    pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
-        *working, TargetPipeline::Compile, MappingOptions{},
-        TargetSource::Attached));
-    populateTargetPreparationCleanup(pm, moduleOp);
+    populateTargetInput(pm, *working, MappingOptions{}, TargetSource::Attached,
+                        TargetPipeline::Compile, moduleOp);
+    populateTargetPreparationCleanup(pm);
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
       signalPassFailure();
@@ -657,15 +675,11 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   return !result.wasInterrupted();
 }
 
-static void populateTargetPreparation(
-    OpPassManager& pm, const TargetEnvironment& environment,
-    const MappingOptions& mapping, TargetSource source, TargetPipeline pipeline,
-    ModuleOp input = {}, bool gatesOnly = false) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
-      environment, pipeline, mapping, source));
-  const auto& target = environment.target();
+static void populateTargetBody(OpPassManager& pm, const CompilerTarget& target,
+                               TargetPipeline pipeline, ModuleOp input,
+                               bool gatesOnly) {
   if (!gatesOnly) {
-    populateTargetPreparationCleanup(pm, input);
+    populateTargetPreparationCleanup(pm);
   } else if (mayContain<qco::GPhaseOp>(input)) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -696,6 +710,16 @@ static void populateTargetPreparation(
     pm.addPass(qco::createDecomposeMultiControlled(target));
   }
   prepareSynthesis(pm, target);
+}
+
+static void populateTargetPreparation(OpPassManager& pm,
+                                      const TargetEnvironment& environment,
+                                      const MappingOptions& mapping,
+                                      TargetPipeline pipeline) {
+  populateTargetInput(pm, environment, mapping, TargetSource::Explicit,
+                      pipeline, {});
+  populateTargetBody(pm, environment.target(), pipeline, {},
+                     /*gatesOnly=*/false);
 }
 
 static void populateTargetMapping(OpPassManager& pm,
@@ -729,8 +753,7 @@ static void populateTargetMapping(OpPassManager& pm,
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
                                        const MappingOptions& mapping) {
-  populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
-                            TargetPipeline::Compile);
+  populateTargetPreparation(pm, environment, mapping, TargetPipeline::Compile);
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Compile);
   pm.addPass(std::make_unique<FinalizeStagedTargetCompilationPass>());
@@ -739,7 +762,7 @@ void populateTargetCompilationPipeline(OpPassManager& pm,
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping) {
-  populateTargetPreparation(pm, environment, mapping, TargetSource::Explicit,
+  populateTargetPreparation(pm, environment, mapping,
                             TargetPipeline::Synthesize);
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Synthesize);
@@ -824,12 +847,21 @@ protected:
     const auto pipeline = target.hasDeviceConstraints()
                               ? TargetPipeline::Compile
                               : TargetPipeline::Synthesize;
-    const auto& physical = analysis.environment().target();
+    // Keep the target alive across the dynamic inlining pipeline.
+    const auto physical = analysis.environment().target();
     const bool compare = canCompareNativeCircuits(target, physical);
     OpPassManager preparation(ModuleOp::getOperationName());
-    populateTargetPreparation(preparation, *working, mapping,
-                              TargetSource::Attached, pipeline, moduleOp,
-                              isFlatDeviceCircuit(moduleOp, physical));
+    // Inlining can leave just a flat gate circuit. Check the resulting
+    // body before scheduling classical propagation and control-flow cleanup.
+    if (populateTargetInput(preparation, *working, mapping,
+                            TargetSource::Attached, pipeline, moduleOp)) {
+      if (failed(runPipeline(preparation, moduleOp))) {
+        return signalPassFailure();
+      }
+      preparation = OpPassManager(ModuleOp::getOperationName());
+    }
+    populateTargetBody(preparation, target, pipeline, moduleOp,
+                       isFlatDeviceCircuit(moduleOp, physical));
     if (failed(runPipeline(preparation, moduleOp))) {
       return signalPassFailure();
     }
