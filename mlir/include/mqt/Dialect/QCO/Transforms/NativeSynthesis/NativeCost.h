@@ -35,28 +35,43 @@ namespace decomposition {
 struct PauliRotationCounts;
 } // namespace decomposition
 
+/// Return the forward matrix of a constant single-qubit run member.
+[[nodiscard]] std::optional<Matrix2x2>
+oneQubitRunMemberMatrix(UnitaryOpInterface unitary);
+
 /// Check whether both inputs of a two-qubit gate follow the same constant
 /// two-qubit gate through zero or more constant single-qubit gates.
 [[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
 
 /// Immutable Weyl coordinates prepared once before routing trials.
 ///
-/// Construction requires linear QCO IR. No IR handles survive construction;
-/// target support and operand direction remain the caller's responsibility.
+/// Construction requires linear QCO IR. Supplying a target also caches
+/// two-qubit gate data for repeated traversal. Only that mode borrows
+/// the target and the original gates. Keep their parameters unchanged.
 class NativeCostTable {
 public:
-  static std::unique_ptr<const NativeCostTable> precompute(Operation* root,
-                                                           uint64_t seed);
+  static std::unique_ptr<const NativeCostTable>
+  precompute(Operation* root, uint64_t seed,
+             const CompilerTarget* target = nullptr);
 
 private:
   friend class NativeCostAnalysis;
+  friend class NativeCostTracker;
+  struct Gate {
+    std::optional<size_t> index;
+    std::optional<size_t> cost;
+    bool fixed = false;
+  };
+  const CompilerTarget* target_ = nullptr;
+  DenseMap<Operation*, Gate> gates_;
+
   struct Entry {
     Matrix4x4 matrix;
     std::optional<std::array<double, 3>> coordinates;
   };
 
-  [[nodiscard]] const Entry* lookup(const Matrix4x4& matrix,
-                                    uint64_t hash) const;
+  [[nodiscard]] std::optional<size_t> lookup(const Matrix4x4& matrix,
+                                             uint64_t hash) const;
 
   uint64_t seed_ = 0;
   std::vector<Entry> entries_;
@@ -131,27 +146,13 @@ public:
   decompose(const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
             function_ref<bool(size_t)> improves = {});
 
-  /// Forward matrix of a numeric single-qubit run member, if available.
-  [[nodiscard]] static std::optional<Matrix2x2> prepareSingle(Operation* op);
-
-  /// A site-independent two-qubit run member. The matrix is borrowed from
-  /// the shared table and is null when traversal must inspect the operation.
-  struct PreparedPair {
-    const Matrix4x4* matrix = nullptr;
-    size_t cost = 0;
-  };
-
-  /// Prepare an operation for repeated traversal of the same linear IR.
-  /// The shared table must outlive all uses of the returned pair.
-  [[nodiscard]] PreparedPair preparePair(UnitaryOpInterface operation,
-                                         const CompilerTarget& target);
-
   /// Native two-qubit count.
   ///
+  /// Supply the operation matrix when it is already available in operand order.
   /// Unavailable lowering is never a zero-cost gate.
   std::optional<size_t> operationCost(UnitaryOpInterface operation,
-                                      const CompilerTarget& target,
-                                      Sites sites);
+                                      const CompilerTarget& target, Sites sites,
+                                      const Matrix4x4* knownMatrix = nullptr);
   std::optional<size_t> matrixCost(const Matrix4x4& matrix,
                                    const CompilerTarget& target, Sites sites);
   std::optional<size_t> swapCost(const CompilerTarget& target,
@@ -213,11 +214,8 @@ public:
   /// operand order.
   ///
   /// Matrices always represent forward circuit execution.
-  /// A prepared pair must describe this operation on the same target.
-  void append(Operation* operation, ArrayRef<size_t> vertices,
-              NativeCostAnalysis::PreparedPair prepared = {});
-  /// Observe a numeric single-qubit gate known to cost zero entanglers.
-  /// Supply its forward matrix even in backward traversal.
+  void append(Operation* operation, ArrayRef<size_t> vertices);
+  /// Observe a numeric single-qubit gate with zero entangler cost.
   void appendSingle(const Matrix2x2& matrix, size_t vertex);
   /// Observe a routing SWAP before updating the logical-to-physical layout.
   void appendSwap(size_t first, size_t second);
@@ -257,6 +255,7 @@ private:
 
   const CompilerTarget& target_;
   NativeCostAnalysis analysis_;
+  const NativeCostTable* prepared_;
   std::optional<size_t> uniformSwapCost_;
   // Keep per-site matrix buffers on the heap to limit each tracker's size.
   SmallVector<Run, 0> runs_;

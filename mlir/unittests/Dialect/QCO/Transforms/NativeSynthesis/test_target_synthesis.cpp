@@ -851,6 +851,21 @@ TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
   expectEquivalent(expected, compiled);
 }
 
+TEST_F(TargetSynthesisTest, NativeFusionPreservesControlledGateParameters) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto [a, b] =
+        builder.cp(.37, builder.staticQubit(0), builder.staticQubit(1));
+    std::tie(b, a) = builder.cu(.61, -.25, .48, b, a);
+    builder.cp(-.73, a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> compiled = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*compiled, mlir::qco::createFuseTwoQubitGates())));
+  EXPECT_LT(countOps<CtrlOp>(*compiled), 3U);
+  expectEquivalent(expected, compiled);
+}
+
 TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   auto expected = build([](QCOProgramBuilder& builder) {
     auto control = builder.staticQubit(0);
@@ -1592,89 +1607,64 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
   }
 }
 
-TEST_F(TargetSynthesisTest, PreparedPairsPreserveControlledPhaseCosts) {
-  using mlir::qco::NativeCostTracker;
-  using mlir::qco::WireDirection;
-  const auto target =
-      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}));
+TEST_F(TargetSynthesisTest, SharedGateCostsRespectParametersAndSites) {
   auto moduleOp = build([](QCOProgramBuilder& builder) {
-    auto a = builder.staticQubit(0);
-    auto b = builder.staticQubit(1);
-    auto c = builder.staticQubit(2);
-    std::tie(b, a) = builder.cp(std::numbers::pi, b, a);
-    std::tie(c, b) = builder.cp(std::numbers::pi / 2., c, b);
+    auto [a, b] = builder.cp(std::numbers::pi, builder.staticQubit(0),
+                             builder.staticQubit(1));
+    builder.cp(std::numbers::pi / 2., b, a);
     return llvm::SmallVector<Value>{};
   });
-  const auto shared = mlir::qco::NativeCostTable::precompute(*moduleOp, 2023);
-  mlir::qco::NativeCostAnalysis analysis(2023, shared.get());
-  auto gates = llvm::to_vector(mainFunction(*moduleOp).getOps<CtrlOp>());
+  const auto gates = llvm::to_vector(mainFunction(*moduleOp).getOps<CtrlOp>());
   ASSERT_EQ(gates.size(), 2U);
-  const std::array pairs{
-      analysis.preparePair(gates[0], target),
-      analysis.preparePair(gates[1], target),
-  };
-  ASSERT_NE(pairs[0].matrix, nullptr);
-  ASSERT_NE(pairs[1].matrix, nullptr);
-  EXPECT_EQ(pairs[0].cost, 1U);
-  EXPECT_EQ(pairs[1].cost, 2U);
-  EXPECT_EQ(analysis.preparePair(gates[0], makeUCxLineTarget()).matrix,
-            nullptr);
-
-  NativeCostTracker ordinary(target, 2023);
-  NativeCostTracker prepared(target, 2023, shared.get());
-  for (auto direction : {WireDirection::Forward, WireDirection::Backward}) {
-    ordinary.reset(direction);
-    prepared.reset(direction);
-    for (size_t i = 0; i < gates.size(); ++i) {
-      const auto index = direction == WireDirection::Forward ? i : 1 - i;
-      const std::array vertices{index + 1, index};
-      ordinary.append(gates[index], vertices);
-      prepared.append(gates[index], vertices, pairs[index]);
-    }
-    EXPECT_EQ(prepared.score(), ordinary.score());
+  const auto restricted = valid(
+      Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("cx", 2, 0)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                         valid(OperationCapability::create(
+                             "cp", 2, 1, {valid(SiteTuple::create({0, 1}))})),
+                     })));
+  for (const auto& target : {makeUCxTarget(3), restricted}) {
+    const auto shared =
+        mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
+    mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
+    const auto check = [&](CtrlOp gate, size_t site, size_t expected) {
+      costs.reset(mlir::qco::WireDirection::Forward);
+      costs.append(gate, std::array{site, site + 1});
+      EXPECT_EQ(costs.score(), std::pair(expected, expected));
+    };
+    check(gates.front(), 1, 1);
+    check(gates.back(), 1, 2);
+    check(gates.back(), 0, target.hasUniformOperationSupport() ? 2 : 1);
   }
 }
 
-TEST_F(TargetSynthesisTest, PreparedPairsRetainBasisChangesForFusion) {
-  using mlir::qco::NativeCostTracker;
+TEST_F(TargetSynthesisTest, SharedGateCostsKeepBasisChangesForFusion) {
   using mlir::qco::WireDirection;
-  const auto target =
-      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}));
+  const auto target = makeOneWayUCxTarget();
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
     builder.cz(a, builder.h(b));
     return llvm::SmallVector<Value>{};
   });
-  const auto shared = mlir::qco::NativeCostTable::precompute(*moduleOp, 2023);
-  mlir::qco::NativeCostAnalysis analysis(2023, shared.get());
+  const auto shared =
+      mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
   auto gates = llvm::to_vector(
       mainFunction(*moduleOp).getOps<mlir::qco::UnitaryOpInterface>());
   ASSERT_EQ(gates.size(), 3U);
-  const auto cx = analysis.preparePair(gates.front(), target);
-  const auto h =
-      mlir::qco::NativeCostAnalysis::prepareSingle(gates[1].getOperation());
-  const auto cz = analysis.preparePair(gates.back(), target);
+  const auto h = mlir::qco::oneQubitRunMemberMatrix(gates[1]);
   ASSERT_TRUE(h);
-  ASSERT_NE(cx.matrix, nullptr);
-  ASSERT_NE(cz.matrix, nullptr);
   const std::array<size_t, 2> vertices{0, 1};
-  NativeCostTracker tracker(target, 2023, shared.get());
+  mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
   for (auto direction : {WireDirection::Forward, WireDirection::Backward}) {
-    for (bool reuse : {false, true}) {
-      tracker.reset(direction);
-      const bool forward = direction == WireDirection::Forward;
-      tracker.append(forward ? gates.front() : gates.back(), vertices,
-                     forward ? cx : cz);
-      if (reuse) {
-        tracker.appendSingle(*h, 1);
-      } else {
-        tracker.append(gates[1], llvm::ArrayRef<size_t>{1});
-      }
-      tracker.append(forward ? gates.back() : gates.front(), vertices,
-                     forward ? cz : cx);
-      // The target Hadamard changes CX into CZ, so both entanglers cancel.
-      EXPECT_EQ(tracker.score(), (std::pair<size_t, size_t>{0, 0}));
-    }
+    costs.reset(direction);
+    const bool forward = direction == WireDirection::Forward;
+    costs.append(forward ? gates.front() : gates.back(), vertices);
+    costs.appendSingle(*h, 1);
+    costs.append(forward ? gates.back() : gates.front(), vertices);
+    // The target Hadamard changes CX into CZ, so both entanglers cancel.
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{0, 0}));
   }
 }
 
@@ -1741,7 +1731,9 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
       sites[gate.getOutputQubit(i)] = vertices[i];
     }
   }
-  mlir::qco::NativeCostTracker costs(target, 2023);
+  const auto shared =
+      mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
+  mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,
@@ -2249,6 +2241,8 @@ TEST_F(TargetSynthesisTest,
 
 TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   auto moduleOp = build([](QCOProgramBuilder& builder) {
+    // Routing can leave an unused site alongside the measured wires.
+    builder.sink(builder.staticQubit(4));
     std::array qubits{
         builder.staticQubit(0),
         builder.staticQubit(1),
@@ -2276,7 +2270,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
     return bits;
   });
   const auto target = valid(
-      Target::create(4, Connectivity::allToAll(),
+      Target::create(5, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
                          valid(OperationCapability::create("r", 1, 2)),
                          valid(OperationCapability::create("cz", 2, 0)),
@@ -2286,6 +2280,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   mlir::PassManager manager(context.get());
   mlir::qco::populateTargetNativeSynthesisPipeline(manager);
   ASSERT_TRUE(mlir::succeeded(manager.run(*moduleOp)));
+  EXPECT_EQ(countOps<mlir::qco::StaticOp>(*moduleOp), 4U);
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }
