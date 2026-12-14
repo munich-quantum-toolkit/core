@@ -367,23 +367,23 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     into the published qubit layout.
 
     Both modes recognize three alternating CX gates as a SWAP. The middle CX
-    can reverse direction through Hadamards on both wires. On targets with
-    nonuniform support, recovery requires a common synthesis basis including
-    an entangler. Operations other than numeric one- and two-qubit gates must
-    be available at every placement. This requires a prepared, straight-line
-    entry circuit without helper functions, delays or fixed qubits. On explicit
-    graphs, recovery skips circuits mixing scalar allocations and tensor
-    accesses.
+    can reverse direction through Hadamards on both wires. Recovery requires
+    a prepared, straight-line entry circuit without helper functions, delays
+    or fixed qubits. On explicit graphs, recovery skips circuits mixing
+    scalar allocations and tensor accesses.
 
     With `terminal-only`, the pass only elides SWAPs in the straight-line
-    suffix of the entry block that follows its last non-SWAP multi-qubit
-    operation, reset, region, or opaque quantum boundary. Intermediate
-    measurements and disposal also end the suffix. Single-qubit gates may
-    follow those SWAPs. Earlier SWAPs remain, so a program already routed for a
-    sparse topology keeps its local interactions. This mode requires source
-    labels from `mqt-target-prepare`; other programs remain unchanged. Target
-    compilation uses it for explicit coupling graphs, and the
-    `elide-terminal-swaps` pipeline is a shorthand for it.
+    suffix of the entry block after its last interaction, reset, region or
+    opaque quantum boundary. Intermediate measurements and disposal also end
+    the suffix. Single-qubit gates and barriers may follow those SWAPs.
+    Earlier SWAPs remain, so a program already routed for a sparse topology
+    keeps its local interactions. This mode requires source labels from
+    `mqt-target-prepare`. The `elide-terminal-swaps` pipeline selects it.
+
+    Target compilation uses terminal mode for explicit coupling graphs.
+    Nonuniform targets always use terminal mode. Trailing single-qubit gates
+    must be synthesizable or supported on every site, and terminal readout
+    must be available on every site.
 
     Run after inlining and cleanup, before fusion and placement.
   }];

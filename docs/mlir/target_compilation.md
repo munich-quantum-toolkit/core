@@ -327,23 +327,20 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
-Explicit coupling graphs keep source SWAPs before later interactions because
-they can help routing. The compiler elides terminal straight-line SWAPs and
-records the output permutation in the qubit layout. All-to-all targets also
-elide nonterminal permutations through supported tensor accesses and structured
-control flow.
+Explicit coupling graphs and targets with site-specific operations keep SWAPs
+before later interactions or resets. The compiler can absorb a final permutation
+into the output layout even when single-qubit gates and barriers precede
+readout. Barriers stay on the corresponding logical wires. On nonuniform
+targets, the compiler checks that it can synthesize or directly apply the
+trailing gates at any site and that readout can follow the permutation. Uniform
+all-to-all targets also elide nonterminal permutations through supported tensor
+accesses and structured control flow.
 
-The compiler also recognizes three alternating CX gates as a SWAP, including a
-middle CX reversed by Hadamards on both wires. Recovery requires a straight-line
-entry without helper functions, delays or fixed qubits. On explicit graphs it
-skips programs that mix scalar allocations with tensor accesses, since restoring
+The compiler recognizes three alternating CX gates as a SWAP, including a middle
+CX reversed by Hadamards on both wires. Recovery requires a straight-line entry
+without helper functions, delays or fixed qubits. On explicit graphs it skips
+programs that mix scalar allocations with tensor accesses, since restoring
 ownership can require physical SWAPs.
-
-On targets with nonuniform operation support, recovery requires a common
-single-qubit basis and an entangler available on every coupling. This lets the
-compiler resynthesize numeric one- and two-qubit gates after moving them. All
-other gates, measurements and resets in the circuit must be supported at every
-legal placement.
 
 ### Clifford resynthesis
 

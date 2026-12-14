@@ -312,50 +312,39 @@ TEST_F(CompilerPipelineTest, ElidesDecomposedSwapsAroundAnInteraction) {
   }
 }
 
-TEST_F(CompilerPipelineTest, ChecksSiteSpecificGatesBeforeRecoveringSwaps) {
+TEST_F(CompilerPipelineTest, RoutesOnCalibratedPairsAndElidesTheFinalSwap) {
   using Capability = CompilerTarget::OperationCapability;
+  using Tuple = CompilerTarget::SiteTuple;
+  // All sites support local gates. Only two of the three links have a CZ,
+  // each reported in one operand order.
   const auto target = llvm::cantFail(CompilerTarget::create(
-      3, CompilerTarget::Connectivity::allToAll(),
+      3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
       CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create(
-              "cx", 2, 0,
-              {llvm::cantFail(CompilerTarget::SiteTuple::create({1, 2}))})),
-          llvm::cantFail(Capability::create(
-              "ccx", 3, 0,
-              {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1, 2}))})),
-          llvm::cantFail(Capability::create("measure", 1, 0)),
           llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
+          llvm::cantFail(
+              Capability::create("cz", 2, 0,
+                                 {
+                                     llvm::cantFail(Tuple::create({1, 0})),
+                                     llvm::cantFail(Tuple::create({1, 2})),
+                                 })),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
       })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  // Only one pair has a native CX. On the other pairs U and CZ suffice.
-  // The same guarantee does not extend to the native three-qubit gate.
-  for (const auto& [gate, canRecover] : {
-           std::pair{"cx q[1], q[2];", true},
-           std::pair{"ccx q[0], q[1], q[2];", false},
-       }) {
-    SCOPED_TRACE(gate);
-    auto qc = QCProgram::fromOpenQASMString(
-        (llvm::Twine("OPENQASM 3.0; include \"stdgates.inc\"; qubit[3] q; "
-                     "bit c; x q[0]; cx q[0], q[1]; cx q[1], q[0]; "
-                     "cx q[0], q[1]; ") +
-         gate + "c = measure q[2];")
-            .str());
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    ASSERT_TRUE(succeeded(program));
-    auto prepared = program->copy();
-    ASSERT_TRUE(succeeded(prepared.runPassPipeline(
-        "mqt-target-prepare,elide-permutations", {}, &environment, true)));
-    EXPECT_EQ(prepared.numTwoQubitGates(), canRecover ? 1U : 3U);
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    const auto counts =
-        qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
-    ASSERT_TRUE(succeeded(counts));
-    ASSERT_EQ(counts->size(), 1U);
-    EXPECT_EQ(counts->begin()->first, canRecover ? "1" : "0");
-  }
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+      "h q[0]; cx q[0], q[1]; x q[2]; "
+      "cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2]; barrier q; c = measure q;");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  EXPECT_EQ(program->numTwoQubitGates(), 1U);
+  const auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->size(), 2U);
+  EXPECT_TRUE(counts->contains("010"));
+  EXPECT_TRUE(counts->contains("111"));
 }
 
 TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
