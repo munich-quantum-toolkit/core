@@ -46,6 +46,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -56,11 +57,9 @@
 #include "llvm/Support/SaveAndRestore.h"
 
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -95,14 +94,6 @@ class OpenQASMToQCEmitter {
         : operationLimit(limit), location(UnknownLoc::get(&mlirContext)) {}
 
     void setLocation(const Location newLocation) { location = newLocation; }
-
-    [[nodiscard]] bool canConstruct(const size_t amount) {
-      if (exhausted || amount > operationLimit - operationCount) {
-        report();
-        return false;
-      }
-      return true;
-    }
 
     [[nodiscard]] bool isExhausted() const { return exhausted; }
 
@@ -303,34 +294,25 @@ private:
                : withIncludeStack(location, source, context);
   }
 
-  [[nodiscard]] static bool
-  isExactlyRepresentableAsDouble(const uint64_t magnitude) {
-    if (magnitude == 0) {
-      return true;
-    }
-    auto significand = magnitude;
-    while ((significand & 1U) == 0) {
-      significand >>= 1U;
-    }
-    return std::bit_width(significand) <= std::numeric_limits<double>::digits;
-  }
-
-  [[nodiscard]] static bool
-  isExactlyRepresentableAsDouble(const frontend::ScalarExpression& expression) {
-    if (expression.kind != frontend::ExpressionKind::Constant) {
-      return true;
-    }
-    if (expression.type == frontend::ScalarType::Uint) {
-      return isExactlyRepresentableAsDouble(
-          std::get<uint64_t>(expression.constant));
-    }
-    if (expression.type != frontend::ScalarType::Int) {
-      return true;
-    }
-    const auto value = std::get<int64_t>(expression.constant);
-    const auto magnitude = value < 0 ? static_cast<uint64_t>(-(value + 1)) + 1U
-                                     : static_cast<uint64_t>(value);
-    return isExactlyRepresentableAsDouble(magnitude);
+  /// Return a numeric constant as an f64, or nothing if that loses precision.
+  [[nodiscard]] static std::optional<double>
+  exactF64(const frontend::ScalarExpression& constant) {
+    return std::visit(
+        [](auto value) -> std::optional<double> {
+          using T = decltype(value);
+          if constexpr (std::is_same_v<T, double>) {
+            return value;
+          } else {
+            APFloat converted(0.0);
+            const auto status = converted.convertFromAPInt(
+                APInt(64, static_cast<uint64_t>(value), std::is_signed_v<T>),
+                std::is_signed_v<T>, APFloat::rmNearestTiesToEven);
+            return status == APFloat::opOK
+                       ? std::optional(converted.convertToDouble())
+                       : std::nullopt;
+          }
+        },
+        constant.constant);
   }
 
   [[nodiscard]] bool statementsRequireStructuredControlFlow(
@@ -1195,11 +1177,8 @@ private:
               setScalarValue(parameter.symbol, value);
             }
           }
-          for (const auto statement : subroutine.body) {
-            emitStatement(statement, {}, {});
-            if (emissionFailed || emissionBudget.isExhausted()) {
-              return SmallVector<Value>{};
-            }
+          if (!emitStatements(subroutine.body, {}, {})) {
+            return SmallVector<Value>{};
           }
           if (!subroutine.result) {
             return SmallVector<Value>{};
@@ -1223,11 +1202,8 @@ private:
     const auto emitBody = [&](ValueRange arguments) {
       auto parameters = arguments.take_front(gate.parameterCount);
       auto qubits = arguments.drop_front(gate.parameterCount);
-      for (const auto statement : gate.body) {
-        emitStatement(statement, parameters, qubits);
-        if (emissionFailed || emissionBudget.isExhausted()) {
-          return;
-        }
+      if (!emitStatements(gate.body, parameters, qubits)) {
+        return;
       }
     };
 
@@ -1346,36 +1322,28 @@ private:
     if (position == application.modifiers.size()) {
       return emitResolvedGate(opBuilder, application, loc, parameters, qubits);
     }
-    const auto kind = application.modifiers[position].kind;
-    if (kind == frontend::ModifierKind::Inv) {
-      LogicalResult result = success();
-      qc::InvOp::create(opBuilder, loc, qubits, [&](ValueRange aliases) {
-        result = emitModifiers(opBuilder, application, loc, parameters,
-                               controlCounts, modifierOperands, position + 1,
-                               aliases);
-      });
-      return result;
-    }
-    if (kind == frontend::ModifierKind::Pow) {
-      LogicalResult result = success();
-      qc::PowOp::create(opBuilder, loc, modifierOperands[position], qubits,
-                        [&](ValueRange aliases) {
-                          result = emitModifiers(opBuilder, application, loc,
-                                                 parameters, controlCounts,
-                                                 modifierOperands, position + 1,
-                                                 aliases);
-                        });
-      return result;
-    }
-    const auto count = static_cast<size_t>(controlCounts[position]);
     LogicalResult result = success();
-    qc::CtrlOp::create(opBuilder, loc, qubits.take_front(count),
-                       qubits.drop_front(count), [&](ValueRange aliases) {
-                         result = emitModifiers(opBuilder, application, loc,
-                                                parameters, controlCounts,
-                                                modifierOperands, position + 1,
-                                                aliases);
-                       });
+    const auto emitBody = [&](ValueRange aliases) {
+      result =
+          emitModifiers(opBuilder, application, loc, parameters, controlCounts,
+                        modifierOperands, position + 1, aliases);
+    };
+    switch (application.modifiers[position].kind) {
+    case frontend::ModifierKind::Inv:
+      qc::InvOp::create(opBuilder, loc, qubits, emitBody);
+      break;
+    case frontend::ModifierKind::Pow:
+      qc::PowOp::create(opBuilder, loc, modifierOperands[position], qubits,
+                        emitBody);
+      break;
+    case frontend::ModifierKind::Ctrl:
+    case frontend::ModifierKind::NegCtrl: {
+      const auto count = static_cast<size_t>(controlCounts[position]);
+      qc::CtrlOp::create(opBuilder, loc, qubits.take_front(count),
+                         qubits.drop_front(count), emitBody);
+      break;
+    }
+    }
     return result;
   }
 
@@ -1383,15 +1351,25 @@ private:
                            const frontend::GateApplication& application,
                            const Location loc, ValueRange gateParameters,
                            ValueRange gateQubits) {
-    for (const auto& modifier : application.modifiers) {
-      if (modifier.kind == frontend::ModifierKind::Pow &&
-          !isExactlyRepresentableAsDouble(
-              program.expressions.at(*modifier.operand))) {
+    SmallVector<std::variant<double, Value>> modifierOperands(
+        application.modifiers.size());
+    for (const auto [position, modifier] :
+         llvm::enumerate(application.modifiers)) {
+      if (modifier.kind != frontend::ModifierKind::Pow) {
+        continue;
+      }
+      const auto& exponent = program.expressions.at(*modifier.operand);
+      if (exponent.kind != frontend::ExpressionKind::Constant) {
+        continue;
+      }
+      const auto value = exactF64(exponent);
+      if (!value) {
         emissionFailed = true;
         emitError(loc) << "OpenQASM QC emission error: power modifier exponent "
                           "cannot be represented exactly as an f64";
         return;
       }
+      modifierOperands[position] = *value;
     }
     if (const auto* id = std::get_if<frontend::GateId>(&application.callee);
         id != nullptr && !application.modifiers.empty() &&
@@ -1418,30 +1396,11 @@ private:
       return;
     }
     SmallVector<int64_t> controlCounts(application.modifiers.size(), 0);
-    SmallVector<std::variant<double, Value>> modifierOperands(
-        application.modifiers.size());
     for (const auto [position, modifier] :
          llvm::enumerate(application.modifiers)) {
       if (modifier.kind == frontend::ModifierKind::Pow) {
         const auto& expression = program.expressions.at(*modifier.operand);
         if (expression.kind == frontend::ExpressionKind::Constant) {
-          switch (expression.type) {
-          case frontend::ScalarType::Int:
-            modifierOperands[position] =
-                static_cast<double>(std::get<int64_t>(expression.constant));
-            break;
-          case frontend::ScalarType::Uint:
-            modifierOperands[position] =
-                static_cast<double>(std::get<uint64_t>(expression.constant));
-            break;
-          case frontend::ScalarType::Float:
-            modifierOperands[position] = std::get<double>(expression.constant);
-            break;
-          case frontend::ScalarType::Angle:
-          case frontend::ScalarType::Bool:
-            llvm_unreachable(
-                "boolean and angle power modifiers fail semantic analysis");
-          }
           continue;
         }
         auto exponent =
@@ -1474,43 +1433,25 @@ private:
     if (emissionBudget.isExhausted()) {
       return;
     }
-    size_t negativeOffset = 0;
-    for (const auto [position, modifier] :
-         llvm::enumerate(application.modifiers)) {
-      if (modifier.kind == frontend::ModifierKind::Ctrl ||
-          modifier.kind == frontend::ModifierKind::NegCtrl) {
+    // A negative control is a positive control conjugated by X.
+    const auto flipNegativeControls = [&] {
+      size_t offset = 0;
+      for (const auto [position, modifier] :
+           llvm::enumerate(application.modifiers)) {
+        const auto count = static_cast<size_t>(controlCounts[position]);
         if (modifier.kind == frontend::ModifierKind::NegCtrl) {
-          for (auto control : ValueRange(qubits).slice(
-                   negativeOffset, controlCounts[position])) {
-            if (!emissionBudget.canConstruct(1)) {
-              return;
-            }
+          for (auto control : ValueRange(qubits).slice(offset, count)) {
             qc::XOp::create(opBuilder, loc, control);
           }
         }
-        negativeOffset += static_cast<size_t>(controlCounts[position]);
+        offset += count;
       }
-    }
+    };
+    flipNegativeControls();
     const auto result =
         emitModifiers(opBuilder, application, loc, parameters, controlCounts,
                       modifierOperands, 0, qubits);
-    negativeOffset = 0;
-    for (const auto [position, modifier] :
-         llvm::enumerate(application.modifiers)) {
-      if (modifier.kind == frontend::ModifierKind::Ctrl ||
-          modifier.kind == frontend::ModifierKind::NegCtrl) {
-        if (modifier.kind == frontend::ModifierKind::NegCtrl) {
-          for (auto control : ValueRange(qubits).slice(
-                   negativeOffset, controlCounts[position])) {
-            if (!emissionBudget.canConstruct(1)) {
-              return;
-            }
-            qc::XOp::create(opBuilder, loc, control);
-          }
-        }
-        negativeOffset += static_cast<size_t>(controlCounts[position]);
-      }
-    }
+    flipNegativeControls();
     if (failed(result)) {
       emissionFailed = true;
       const auto* id = std::get_if<frontend::GateId>(&application.callee);
@@ -1528,12 +1469,39 @@ private:
                                             const frontend::ScalarType source,
                                             const frontend::ScalarType target,
                                             const unsigned integerWidth = 0) {
-    if (isa<IntegerType>(value.getType()) &&
-        (target == frontend::ScalarType::Int ||
-         target == frontend::ScalarType::Uint)) {
+    const bool fromFloat = source == frontend::ScalarType::Float ||
+                           source == frontend::ScalarType::Angle;
+    assert((fromFloat ? isa<FloatType>(value.getType())
+                      : isa<IntegerType>(value.getType())) &&
+           "the value must have the type of its source kind");
+    switch (target) {
+    case frontend::ScalarType::Bool:
+      assert(source == frontend::ScalarType::Bool &&
+             "semantic analysis lowers conversions to bool to conditions");
+      return value;
+    case frontend::ScalarType::Float:
+    case frontend::ScalarType::Angle:
+      if (fromFloat) {
+        return value;
+      }
+      if (source == frontend::ScalarType::Int) {
+        return opBuilder.createOrFold<arith::SIToFPOp>(
+            loc, opBuilder.getF64Type(), value);
+      }
+      return opBuilder.createOrFold<arith::UIToFPOp>(
+          loc, opBuilder.getF64Type(), value);
+    case frontend::ScalarType::Int:
+    case frontend::ScalarType::Uint: {
       auto resultType =
           opBuilder.getIntegerType(integerWidth != 0 ? integerWidth : 64);
-      auto width = cast<IntegerType>(value.getType()).getWidth();
+      if (fromFloat) {
+        return target == frontend::ScalarType::Uint
+                   ? arith::FPToUIOp::create(opBuilder, loc, resultType, value)
+                         .getResult()
+                   : arith::FPToSIOp::create(opBuilder, loc, resultType, value)
+                         .getResult();
+      }
+      const auto width = cast<IntegerType>(value.getType()).getWidth();
       if (width == resultType.getWidth()) {
         return value;
       }
@@ -1546,47 +1514,8 @@ private:
                  : arith::ExtUIOp::create(opBuilder, loc, resultType, value)
                        .getResult();
     }
-    if (source == target ||
-        (source == frontend::ScalarType::Int &&
-         target == frontend::ScalarType::Uint) ||
-        (source == frontend::ScalarType::Uint &&
-         target == frontend::ScalarType::Int) ||
-        ((source == frontend::ScalarType::Float ||
-          source == frontend::ScalarType::Angle) &&
-         (target == frontend::ScalarType::Float ||
-          target == frontend::ScalarType::Angle))) {
-      return value;
     }
-    if (target == frontend::ScalarType::Float ||
-        target == frontend::ScalarType::Angle) {
-      if (source == frontend::ScalarType::Bool ||
-          source == frontend::ScalarType::Uint) {
-        return opBuilder.createOrFold<arith::UIToFPOp>(
-            loc, opBuilder.getF64Type(), value);
-      }
-      return opBuilder.createOrFold<arith::SIToFPOp>(
-          loc, opBuilder.getF64Type(), value);
-    }
-    if (source == frontend::ScalarType::Bool) {
-      return arith::ExtUIOp::create(opBuilder, loc, opBuilder.getI64Type(),
-                                    value);
-    }
-    if ((source == frontend::ScalarType::Float ||
-         source == frontend::ScalarType::Angle) &&
-        target == frontend::ScalarType::Uint) {
-      return arith::FPToUIOp::create(
-          opBuilder, loc,
-          opBuilder.getIntegerType(integerWidth != 0 ? integerWidth : 64),
-          value);
-    }
-    if (source == frontend::ScalarType::Float ||
-        source == frontend::ScalarType::Angle) {
-      return arith::FPToSIOp::create(
-          opBuilder, loc,
-          opBuilder.getIntegerType(integerWidth != 0 ? integerWidth : 64),
-          value);
-    }
-    llvm_unreachable("unsupported standard scalar conversion");
+    llvm_unreachable("unknown scalar type");
   }
 
   [[nodiscard]] Value emitBitIndex(const frontend::BitReference& reference) {
@@ -1711,54 +1640,31 @@ private:
       return arith::XOrIOp::create(builder, operand,
                                    builder.boolConstant(true));
     }
-    case frontend::ConditionKind::And: {
-      auto lhs = emitCondition(condition.lhs, gateParameters, gateQubits);
-      if (!lhs) {
-        return {};
-      }
-      auto ifOp = scf::IfOp::create(builder, builder.getI1Type(), lhs, true);
-      OpBuilder::InsertionGuard guard(builder);
-      auto& thenBlock = ifOp.getThenRegion().front();
-      if (!thenBlock.empty()) {
-        thenBlock.back().erase();
-      }
-      builder.setInsertionPointToEnd(&thenBlock);
-      auto rhs = emitCondition(condition.rhs, gateParameters, gateQubits);
-      if (!rhs) {
-        return {};
-      }
-      scf::YieldOp::create(builder, rhs);
-      auto& elseBlock = ifOp.getElseRegion().front();
-      if (!elseBlock.empty()) {
-        elseBlock.back().erase();
-      }
-      builder.setInsertionPointToEnd(&elseBlock);
-      scf::YieldOp::create(builder, builder.boolConstant(false));
-      return ifOp.getResult(0);
-    }
+    case frontend::ConditionKind::And:
     case frontend::ConditionKind::Or: {
       auto lhs = emitCondition(condition.lhs, gateParameters, gateQubits);
       if (!lhs) {
         return {};
       }
+      // Short-circuit: only the region that still depends on the right-hand
+      // side evaluates it; the other one yields the known result.
+      const bool isAnd = condition.kind == frontend::ConditionKind::And;
       auto ifOp = scf::IfOp::create(builder, builder.getI1Type(), lhs, true);
       OpBuilder::InsertionGuard guard(builder);
-      auto& thenBlock = ifOp.getThenRegion().front();
-      if (!thenBlock.empty()) {
-        thenBlock.back().erase();
-      }
-      builder.setInsertionPointToEnd(&thenBlock);
-      scf::YieldOp::create(builder, builder.boolConstant(true));
-      auto& elseBlock = ifOp.getElseRegion().front();
-      if (!elseBlock.empty()) {
-        elseBlock.back().erase();
-      }
-      builder.setInsertionPointToEnd(&elseBlock);
-      auto rhs = emitCondition(condition.rhs, gateParameters, gateQubits);
-      if (!rhs) {
+      const auto emitBranch = [&](Region& region, const bool evaluatesRhs) {
+        builder.setInsertionPointToEnd(&region.front());
+        auto value = evaluatesRhs ? emitCondition(condition.rhs, gateParameters,
+                                                  gateQubits)
+                                  : builder.boolConstant(!isAnd);
+        if (value) {
+          scf::YieldOp::create(builder, value);
+        }
+        return static_cast<bool>(value);
+      };
+      if (!emitBranch(ifOp.getThenRegion(), isAnd) ||
+          !emitBranch(ifOp.getElseRegion(), !isAnd)) {
         return {};
       }
-      scf::YieldOp::create(builder, rhs);
       return ifOp.getResult(0);
     }
     case frontend::ConditionKind::Comparison:
@@ -1943,6 +1849,18 @@ private:
           }
         },
         statement.data);
+  }
+
+  /// Emit `statements` in order and return whether emission can continue.
+  bool emitStatements(ArrayRef<frontend::StatementId> statements,
+                      ValueRange gateParameters, ValueRange gateQubits) {
+    for (const auto statement : statements) {
+      emitStatement(statement, gateParameters, gateQubits);
+      if (emissionFailed || emissionBudget.isExhausted()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   [[nodiscard]] Type scalarType(const frontend::ScalarType type,
@@ -2388,15 +2306,9 @@ private:
     const auto& declaration = program.registers.at(statement.reg);
     if (declaration.kind == frontend::RegisterKind::Qubit) {
       if (declaration.isScalar) {
-        if (!emissionBudget.canConstruct(1)) {
-          return;
-        }
         qubitValues[statement.reg] = builder.allocQubit();
         qubitValues[statement.reg].getDefiningOp()->setLoc(NameLoc::get(
             builder.getStringAttr(declaration.name), builder.getLoc()));
-        return;
-      }
-      if (!emissionBudget.canConstruct(1)) {
         return;
       }
       qubitValues[statement.reg] = builder.allocQubitRegisterStorage(
@@ -2404,9 +2316,6 @@ private:
       return;
     }
 
-    if (!emissionBudget.canConstruct(1)) {
-      return;
-    }
     classicalRegisters[statement.reg] = builder.allocClassicalBitRegister(
         static_cast<int64_t>(declaration.width),
         builder.getInsertionBlock() == mainEntry ? StringRef(declaration.name)
@@ -2558,12 +2467,7 @@ private:
       const auto& selected = typedCondition.literal
                                  ? conditional.thenStatements
                                  : conditional.elseStatements;
-      for (const auto statement : selected) {
-        emitStatement(statement, gateParameters, gateQubits);
-        if (emissionFailed || emissionBudget.isExhausted()) {
-          return;
-        }
-      }
+      emitStatements(selected, gateParameters, gateQubits);
       return;
     }
     auto condition =
@@ -2580,20 +2484,12 @@ private:
       emitCFGIf(
           condition, slots,
           [&] {
-            for (auto statement : conditional.thenStatements) {
-              emitStatement(statement, gateParameters, gateQubits);
-              if (emissionFailed || emissionBudget.isExhausted()) {
-                return;
-              }
-            }
+            emitStatements(conditional.thenStatements, gateParameters,
+                           gateQubits);
           },
           [&] {
-            for (auto statement : conditional.elseStatements) {
-              emitStatement(statement, gateParameters, gateQubits);
-              if (emissionFailed || emissionBudget.isExhausted()) {
-                return;
-              }
-            }
+            emitStatements(conditional.elseStatements, gateParameters,
+                           gateQubits);
           });
       return;
     }
@@ -2617,11 +2513,8 @@ private:
         block.back().erase();
       }
       builder.setInsertionPointToEnd(&block);
-      for (const auto statement : statements) {
-        emitStatement(statement, gateParameters, gateQubits);
-        if (emissionFailed || emissionBudget.isExhausted()) {
-          return;
-        }
+      if (!emitStatements(statements, gateParameters, gateQubits)) {
+        return;
       }
       scf::YieldOp::create(builder, stateValues(slots));
     };
@@ -2757,6 +2650,29 @@ private:
     const auto slots = mutatedState(loop.body);
     const auto initialValues = stateValues(slots);
     const auto scalarCheckpoint = scalarUpdates_.size();
+    const auto emitCountedLoop =
+        [&](Value lowerBound, Value upperBound, Value step,
+            function_ref<void(Value)> bindInductionVariable) {
+          auto forOp = scf::ForOp::create(builder, lowerBound, upperBound, step,
+                                          initialValues);
+          {
+            OpBuilder::InsertionGuard guard(builder);
+            auto* body = forOp.getBody();
+            if (!body->empty()) {
+              body->back().erase();
+            }
+            builder.setInsertionPointToEnd(body);
+            restoreScalars(scalarCheckpoint);
+            assignState(slots, forOp.getRegionIterArgs());
+            bindInductionVariable(forOp.getInductionVar());
+            if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+              return;
+            }
+            scf::YieldOp::create(builder, stateValues(slots));
+          }
+          restoreScalars(scalarCheckpoint);
+          assignState(slots, forOp.getResults());
+        };
 
     if (loop.iterable || loop.provenPositiveRange) {
       Value view;
@@ -2787,38 +2703,17 @@ private:
         exclusiveStop = builder.createOrFold<arith::AddIOp>(
             stop, arith::ConstantIndexOp::create(builder, 1));
       }
-      auto forOp = scf::ForOp::create(builder, start, exclusiveStop, step,
-                                      initialValues);
-      {
-        OpBuilder::InsertionGuard guard(builder);
-        auto* body = forOp.getBody();
-        if (!body->empty()) {
-          body->back().erase();
-        }
-        builder.setInsertionPointToEnd(body);
-        restoreScalars(scalarCheckpoint);
-        assignState(slots, forOp.getRegionIterArgs());
+      emitCountedLoop(start, exclusiveStop, step, [&](Value induction) {
         if (view) {
-          bindArrayElement(loop, view, forOp.getInductionVar());
-        } else {
-          provenInductionValues[loop.inductionVariable] =
-              forOp.getInductionVar();
-          setScalarValue(loop.inductionVariable,
-                         arith::IndexCastOp::create(builder,
-                                                    builder.getI64Type(),
-                                                    forOp.getInductionVar()));
+          bindArrayElement(loop, view, induction);
+          return;
         }
-        for (const auto statement : loop.body) {
-          emitStatement(statement, gateParameters, gateQubits);
-          if (emissionFailed || emissionBudget.isExhausted()) {
-            return;
-          }
-        }
-        scf::YieldOp::create(builder, stateValues(slots));
-      }
-      restoreScalars(scalarCheckpoint);
+        provenInductionValues[loop.inductionVariable] = induction;
+        setScalarValue(loop.inductionVariable,
+                       arith::IndexCastOp::create(builder, builder.getI64Type(),
+                                                  induction));
+      });
       provenInductionValues.erase(loop.inductionVariable);
-      assignState(slots, forOp.getResults());
       return;
     }
 
@@ -2830,32 +2725,13 @@ private:
       auto lowerBound = arith::ConstantIndexOp::create(builder, 0);
       auto upperBound = arith::ConstantIndexOp::create(builder, *tripCount);
       auto indexStep = arith::ConstantIndexOp::create(builder, 1);
-      auto forOp = scf::ForOp::create(builder, lowerBound, upperBound,
-                                      indexStep, initialValues);
-      {
-        OpBuilder::InsertionGuard guard(builder);
-        auto* body = forOp.getBody();
-        if (!body->empty()) {
-          body->back().erase();
-        }
-        builder.setInsertionPointToEnd(body);
-        restoreScalars(scalarCheckpoint);
-        assignState(slots, forOp.getRegionIterArgs());
-        auto counter = arith::IndexCastOp::create(builder, builder.getI64Type(),
-                                                  forOp.getInductionVar());
-        auto offset = arith::MulIOp::create(builder, counter, stepValue);
+      emitCountedLoop(lowerBound, upperBound, indexStep, [&](Value counter) {
+        auto count =
+            arith::IndexCastOp::create(builder, builder.getI64Type(), counter);
+        auto offset = arith::MulIOp::create(builder, count, stepValue);
         setScalarValue(loop.inductionVariable,
                        arith::AddIOp::create(builder, startValue, offset));
-        for (const auto statement : loop.body) {
-          emitStatement(statement, gateParameters, gateQubits);
-          if (emissionFailed || emissionBudget.isExhausted()) {
-            return;
-          }
-        }
-        scf::YieldOp::create(builder, stateValues(slots));
-      }
-      restoreScalars(scalarCheckpoint);
-      assignState(slots, forOp.getResults());
+      });
       return;
     }
 
@@ -2877,11 +2753,8 @@ private:
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments.drop_front(2));
           setScalarValue(loop.inductionVariable, arguments.front());
-          for (const auto statement : loop.body) {
-            emitStatement(statement, gateParameters, gateQubits);
-            if (emissionFailed || emissionBudget.isExhausted()) {
-              return;
-            }
+          if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+            return;
           }
           const auto next =
               advanceRange(arguments.front(), stepValue, stopValue, ascending);
@@ -2965,11 +2838,8 @@ private:
                                                     arguments.front()));
       }
     }
-    for (auto statement : loop.body) {
-      emitStatement(statement, gateParameters, gateQubits);
-      if (emissionFailed || emissionBudget.isExhausted()) {
-        return;
-      }
+    if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+      return;
     }
     if (flowReachable) {
       auto state = breakPrefix;
@@ -3024,11 +2894,8 @@ private:
                                     nested.getInsertionPoint());
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments);
-          for (const auto statement : loop.body) {
-            emitStatement(statement, gateParameters, gateQubits);
-            if (emissionFailed || emissionBudget.isExhausted()) {
-              return;
-            }
+          if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+            return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
         });
@@ -3096,12 +2963,7 @@ private:
         const auto& statements = begin == end
                                      ? switchStatement.defaultStatements
                                      : switchStatement.cases[begin].body;
-        for (auto statement : statements) {
-          emitStatement(statement, gateParameters, gateQubits);
-          if (emissionFailed || emissionBudget.isExhausted()) {
-            return;
-          }
-        }
+        emitStatements(statements, gateParameters, gateQubits);
       };
       const auto count = switchStatement.cases.size();
       if (count == 0) {
@@ -3162,11 +3024,8 @@ private:
           auto& block = region.emplaceBlock();
           builder.setInsertionPointToEnd(&block);
           restoreScalars(scalarCheckpoint);
-          for (const auto statement : statements) {
-            emitStatement(statement, gateParameters, gateQubits);
-            if (emissionFailed || emissionBudget.isExhausted()) {
-              return;
-            }
+          if (!emitStatements(statements, gateParameters, gateQubits)) {
+            return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
         };
