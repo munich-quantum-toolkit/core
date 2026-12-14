@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/Complex.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -16,7 +17,6 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 #include "dd/UniqueTable.hpp"
 
@@ -55,7 +55,7 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   const auto left = value(makeStateFromVector(amplitudes, first));
   const auto right = value(makeStateFromVector(amplitudes, second));
   ASSERT_NE(left.p, right.p);
-  ASSERT_NE(left.w.r, right.w.r);
+  ASSERT_NE(left.w, right.w);
   EXPECT_EQ(left.p->id, right.p->id);
   EXPECT_EQ(std::hash<Complex>{}(left.w), std::hash<Complex>{}(right.w));
   EXPECT_EQ(std::hash<vEdge>{}(left), std::hash<vEdge>{}(right));
@@ -370,5 +370,5 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
   };
   check.operator()<vNode>();
   check.operator()<mNode>();
-  check.operator()<RealNumber>();
+  check.operator()<ComplexEntry>();
 }

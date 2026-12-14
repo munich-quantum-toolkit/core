@@ -143,20 +143,19 @@ Expected<VectorDD> makeGHZState(const std::size_t n, Package& dd) {
                                  std::array{vEdge::zero(), rightSubtree});
   }
 
-  const vEdge e = dd.makeDDNode(
-      static_cast<Qubit>(n - 1),
-      std::array<vEdge, RADIX>{
-          {
-              {
-                  .p = leftSubtree.p,
-                  .w = {.r = &constants::sqrt2over2, .i = &constants::zero},
-              },
-              {
-                  .p = rightSubtree.p,
-                  .w = {.r = &constants::sqrt2over2, .i = &constants::zero},
-              },
-          },
-      });
+  const vEdge e = dd.makeDDNode(static_cast<Qubit>(n - 1),
+                                std::array<vEdge, RADIX>{
+                                    {
+                                        {
+                                            .p = leftSubtree.p,
+                                            .w = dd.cn.lookup(SQRT2_2),
+                                        },
+                                        {
+                                            .p = rightSubtree.p,
+                                            .w = dd.cn.lookup(SQRT2_2),
+                                        },
+                                    },
+                                });
   dd.incRef(e);
   return e;
 }

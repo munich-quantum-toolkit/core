@@ -15,7 +15,6 @@
 
 #include "dd/Complex.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
@@ -79,8 +78,7 @@ template <class Node> struct Edge {
   /// @param e The edge to check.
   /// @return Whether the edge requires tracking.
   [[nodiscard]] static constexpr bool trackingRequired(const Edge& e) {
-    return !e.isTerminal() || !constants::isStaticNumber(e.w.r) ||
-           !constants::isStaticNumber(e.w.i);
+    return !e.isTerminal() || !e.w.isStatic();
   }
 
   /// Check whether this is a terminal

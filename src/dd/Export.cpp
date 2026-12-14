@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -86,6 +87,19 @@ std::string colorFromPhase(const Complex& a) {
 }
 fp thicknessFromMagnitude(const Complex& a) {
   return 3.0 * std::max(ComplexNumbers::mag(a), 0.10);
+}
+/// Print a part of an edge weight as 0, √½, 1, or an identifier of its value.
+void printLabelPart(raw_ostream& os, const fp part) {
+  if (part == 0.) {
+    os << "0";
+  } else if (part == SQRT2_2) {
+    os << "\xe2\x88\x9a\xc2\xbd";
+  } else if (part == 1.) {
+    os << "1";
+  } else {
+    os << llvm::format_hex_no_prefix(murmur64(std::bit_cast<uint64_t>(part)),
+                                     1);
+  }
 }
 } // namespace
 
@@ -268,27 +282,9 @@ raw_ostream& memoryHeader(const Edge<Node>& e, raw_ostream& os,
     } else if (e.w.exactlyOne()) {
       os << "1";
     } else {
-      if (RealNumber::exactlyZero(e.w.r)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(e.w.r)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(e.w.r)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(e.w.r), 1);
-      }
+      printLabelPart(os, e.w.real());
       os << " ";
-      if (RealNumber::exactlyZero(e.w.i)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(e.w.i)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(e.w.i)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(e.w.i), 1);
-      }
+      printLabelPart(os, e.w.imag());
     }
     os << "]</font>>";
   }
@@ -483,27 +479,9 @@ raw_ostream& memoryEdge(const Edge<Node>& to, size_t fromId, size_t toId,
     if (to.w.exactlyOne()) {
       os << "1";
     } else {
-      if (RealNumber::exactlyZero(to.w.r)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(to.w.r)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(to.w.r)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(to.w.r), 1);
-      }
+      printLabelPart(os, to.w.real());
       os << " ";
-      if (RealNumber::exactlyZero(to.w.i)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(to.w.i)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(to.w.i)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(to.w.i), 1);
-      }
+      printLabelPart(os, to.w.imag());
     }
     os << "]</font>>";
   }

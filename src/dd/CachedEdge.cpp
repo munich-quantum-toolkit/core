@@ -80,7 +80,7 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
   const auto maxWeight = maxMag / norm;
   p->e[argMax] = {.p = e[argMax].p, .w = cn.lookup(maxWeight)};
   // Preserve the dominant coefficient after interning its normalized weight.
-  const auto topWeight = e[argMax].w / RealNumber::val(p->e[argMax].w.r);
+  const auto topWeight = e[argMax].w / p->e[argMax].w.real();
   const auto minWeight = e[argMin].w / topWeight;
   assert(!p->e[argMax].w.exactlyZero() &&
          "Max edge weight should not be zero.");

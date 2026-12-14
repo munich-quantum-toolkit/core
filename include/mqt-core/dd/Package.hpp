@@ -25,8 +25,6 @@
 #include "dd/Node.hpp"
 #include "dd/Package_fwd.hpp" // IWYU pragma: export
 #include "dd/Pauli.hpp"
-#include "dd/RealNumber.hpp"
-#include "dd/RealNumberUniqueTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
@@ -126,11 +124,7 @@ private:
       MemoryManager::create<mNode>(config_.utMatInitialAllocationSize),
   };
   /// The memory manager for complex numbers
-  ///
-  /// @note The real and imaginary part of complex numbers are treated
-  /// separately. Hence, it suffices for the manager to only manage real
-  /// numbers.
-  MemoryManager cMemoryManager{MemoryManager::create<RealNumber>()};
+  MemoryManager cMemoryManager{MemoryManager::create<ComplexEntry>()};
 
   /// Get the memory manager for a given type
   ///
@@ -141,7 +135,7 @@ private:
       return vMemoryManager;
     } else if constexpr (std::is_same_v<T, mNode>) {
       return mMemoryManager;
-    } else if constexpr (std::is_same_v<T, RealNumber>) {
+    } else if constexpr (std::is_same_v<T, ComplexEntry>) {
       return cMemoryManager;
     }
   }
@@ -166,10 +160,8 @@ private:
   };
   /// The unique table used for complex numbers
   ///
-  /// @note The table actually only stores real numbers in the interval [0, 1],
-  /// but is used to manages all complex numbers throughout the package.
-  /// @see RealNumberUniqueTable
-  RealNumberUniqueTable cUniqueTable{cMemoryManager};
+  /// @see ComplexTable
+  ComplexTable cUniqueTable{cMemoryManager};
 
 public:
   /// Interns the complex weights of this package's DDs.
@@ -185,7 +177,7 @@ private:
       return vUniqueTable;
     } else if constexpr (std::is_same_v<T, mNode>) {
       return mUniqueTable;
-    } else if constexpr (std::is_same_v<T, RealNumber>) {
+    } else if constexpr (std::is_same_v<T, ComplexEntry>) {
       return cUniqueTable;
     }
   }
@@ -239,9 +231,8 @@ public:
   }
 
 private:
-  /// Identify a referenced DD by its node and the addresses of its weight.
+  /// Identify a referenced DD by its node and its canonical weight.
   template <class Node> struct RootInfo {
-    using Key = std::tuple<const Node*, const RealNumber*, const RealNumber*>;
     static Edge<Node> getEmptyKey() {
       return {.p = llvm::DenseMapInfo<Node*>::getEmptyKey(),
               .w = Complex::zero()};
@@ -251,10 +242,12 @@ private:
               .w = Complex::zero()};
     }
     static unsigned getHashValue(const Edge<Node>& e) {
-      return llvm::DenseMapInfo<Key>::getHashValue(Key{e.p, e.w.r, e.w.i});
+      return static_cast<unsigned>(
+          combineHash(llvm::DenseMapInfo<const Node*>::getHashValue(e.p),
+                      std::hash<Complex>{}(e.w)));
     }
     static bool isEqual(const Edge<Node>& a, const Edge<Node>& b) {
-      return a.p == b.p && a.w.r == b.w.r && a.w.i == b.w.i;
+      return a.p == b.p && a.w == b.w;
     }
   };
   template <class Node>

@@ -22,7 +22,6 @@
 #include "dd/Node.hpp"
 #include "dd/Pauli.hpp"
 #include "dd/RealNumber.hpp"
-#include "dd/RealNumberUniqueTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"

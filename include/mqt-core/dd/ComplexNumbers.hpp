@@ -15,10 +15,10 @@
 
 #include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
+#include "dd/ComplexTable.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
-#include "dd/RealNumberUniqueTable.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -34,8 +34,7 @@ class ComplexNumbers {
 
 public:
   /// Default constructor.
-  explicit ComplexNumbers(RealNumberUniqueTable& table)
-      : uniqueTable(&table) {};
+  explicit ComplexNumbers(ComplexTable& table) : uniqueTable(&table) {};
   /// Default destructor.
   ~ComplexNumbers() = default;
 
@@ -73,10 +72,25 @@ public:
   ///
   /// @param a The complex number.
   /// @returns The complex conjugate.
-  /// @note Conjugation is efficiently handled by just flipping the sign of the
-  /// imaginary pointer.
+  /// @note Conjugation only changes the pointer tags.
   [[nodiscard]] static Complex conj(const Complex& a) noexcept {
-    return {.r = a.r, .i = RealNumber::flipPointerSign(a.i)};
+    if (a.entry()->im == 0.) {
+      return a;
+    }
+    return Complex::tagged(a.entry(), a.tag() ^ Complex::CONJ);
+  }
+
+  /// Compute the negation of a complex number.
+  ///
+  /// @param a The complex number.
+  /// @returns The negation.
+  /// @note Negation only changes the pointer tags. A zero real part keeps its
+  /// sign, so negating a purely imaginary number conjugates it instead.
+  [[nodiscard]] static Complex neg(const Complex& a) noexcept {
+    if (a.entry()->re != 0.) {
+      return Complex::tagged(a.entry(), a.tag() ^ Complex::NEG);
+    }
+    return conj(a);
   }
 
   /// Lookup a complex value in the complex table; if not found add it.
@@ -84,10 +98,10 @@ public:
   /// @param c The complex number.
   /// @return The found or added complex number.
   [[nodiscard]] Complex lookup(const Complex& c) {
-    if (isStaticComplex(c)) {
+    if (c.isStatic()) {
       return c;
     }
-    return lookup(RealNumber::val(c.r), RealNumber::val(c.i));
+    return lookup(c.real(), c.imag());
   }
 
   /// @see lookup(fp r, fp i)
@@ -106,7 +120,7 @@ public:
   /// @return The found or added complex number with real part r and imaginary
   /// part zero.
   [[nodiscard]] Complex lookup(const fp r) {
-    return {.r = uniqueTable->lookup(r), .i = &constants::zero};
+    return uniqueTable->lookup(r, 0.);
   }
 
   /// Lookup a complex value in the complex table; if not found add it.
@@ -114,19 +128,16 @@ public:
   /// @param r The real part.
   /// @param i The imaginary part.
   /// @return The found or added complex number.
-  /// @see RealNumberUniqueTable::lookup
+  /// @see ComplexTable::lookup
   [[nodiscard]] Complex lookup(const fp r, const fp i) {
-    return {.r = uniqueTable->lookup(r), .i = uniqueTable->lookup(i)};
+    return uniqueTable->lookup(r, i);
   }
 
   /// Preserve matrix root components, including nonzero values below tolerance.
   ///
   /// Nonzero special constants keep their existing tolerance priority.
   [[nodiscard]] Complex lookupRoot(const ComplexValue& c) {
-    return {
-        .r = uniqueTable->lookupRoot(c.r),
-        .i = uniqueTable->lookupRoot(c.i),
-    };
+    return uniqueTable->lookupRoot(c.r, c.i);
   }
 
   /// Turn a root CachedEdge into Edge via lookup.
@@ -153,16 +164,8 @@ public:
     return e;
   }
 
-  /// Check whether a complex number is one of the static ones.
-  ///
-  /// @param c The complex number.
-  /// @return Whether the complex number is one of the static ones.
-  [[nodiscard]] static constexpr bool isStaticComplex(const Complex& c) {
-    return c.exactlyZero() || c.exactlyOne();
-  }
-
 private:
   /// A pointer to the unique table to use for calculations
-  RealNumberUniqueTable* uniqueTable;
+  ComplexTable* uniqueTable;
 };
 } // namespace dd
