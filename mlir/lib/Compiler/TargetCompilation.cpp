@@ -411,14 +411,6 @@ static LogicalResult verifyInputLayout(ModuleOp moduleOp) {
   return mqt::getCircuitLayout(moduleOp, count.getInt());
 }
 
-// A reusable pipeline has no input yet and must handle every operation.
-template <typename... Ops> static bool mayContain(ModuleOp input) {
-  const auto find = [](Operation* op) {
-    return isa<Ops...>(op) ? WalkResult::interrupt() : WalkResult::advance();
-  };
-  return !input || input.walk(find).wasInterrupted();
-}
-
 static void populateTargetPreparationCleanup(OpPassManager& pm,
                                              ModuleOp input = {}) {
   if (mayContain<CallOpInterface>(input)) {
