@@ -53,16 +53,26 @@ protected:
       markAllAnalysesPreserved();
       return;
     }
-    // Tensor rewrites may expose idle slots. Without tensor accesses only
-    // a release that directly consumes an allocation can match.
+    // Tensor cleanup can start at an insert followed by an extract,
+    // or when an extracted qubit goes straight back into its tensor.
     const auto work = getOperation().walk([](Operation* op) {
-      if (isa<qtensor::ExtractOp, qtensor::InsertOp>(op)) {
-        return WalkResult::interrupt();
-      }
-      if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op) &&
-          isa_and_present<qc::AllocOp, qco::AllocOp, qtensor::AllocOp>(
-              op->getOperand(0).getDefiningOp())) {
-        return WalkResult::interrupt();
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+        if (extract.getTensor().getDefiningOp<qtensor::InsertOp>()) {
+          return WalkResult::interrupt();
+        }
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        if (auto source =
+                insert.getScalar().getDefiningOp<qtensor::ExtractOp>();
+            source && source.getOutTensor() == insert.getDest()) {
+          return WalkResult::interrupt();
+        }
+      } else if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op)) {
+        auto value = op->getOperand(0);
+        if (value.hasOneUse() &&
+            isa_and_present<qc::AllocOp, qco::AllocOp, qtensor::AllocOp>(
+                value.getDefiningOp())) {
+          return WalkResult::interrupt();
+        }
       }
       return WalkResult::advance();
     });
