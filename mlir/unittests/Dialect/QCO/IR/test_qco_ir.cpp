@@ -2278,19 +2278,15 @@ TEST_F(QCOTest, CanonicalizesRedundantClassicalIfResults) {
   IfOp ifOp;
   moduleOp->walk([&](IfOp candidate) { ifOp = candidate; });
   ASSERT_TRUE(ifOp);
-  ASSERT_EQ(ifOp.getClassicalResults().size(), 2);
+  // Removing the idle tensor also makes its branch-dependent extent dead.
+  ASSERT_EQ(ifOp.getClassicalResults().size(), 1);
   ASSERT_EQ(ifOp.getLinearResults().size(), 1);
   EXPECT_EQ(ifOp.getProperties().getResultSegmentSizes(),
-            ArrayRef<int32_t>({2, 1}));
+            ArrayRef<int32_t>({1, 1}));
   for (YieldOp yield : {ifOp.thenYield(), ifOp.elseYield()}) {
-    ASSERT_EQ(yield.getTargets().size(), 3);
-    EXPECT_EQ(yield.getTargets().drop_back().getTypes(),
-              ifOp.getClassicalResults().getTypes());
-    EXPECT_EQ(yield.getTargets().back().getType(),
-              ifOp.getLinearResults().front().getType());
+    EXPECT_EQ(yield.getTargets().getTypes(), ifOp->getResultTypes());
   }
-  // Unused-qubit removal follows canonicalization and leaves the extent idle.
-  EXPECT_TRUE(ifOp.getClassicalResults().back().use_empty());
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
 
   auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
   ASSERT_TRUE(main);

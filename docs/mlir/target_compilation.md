@@ -349,6 +349,20 @@ without helper functions, delays or fixed qubits. On explicit graphs it skips
 programs that mix scalar allocations with tensor accesses, since restoring
 ownership can require physical SWAPs.
 
+### Shared Pauli rotations
+
+On all-to-all targets with a common entangler, the compiler recognizes an RZ
+between a tree of CNOTs and its inverse. The tree can be a chain, a star or a
+branching computation. The compiler follows the qubit wires, so gates on other
+qubits can appear between the CNOTs.
+
+Successive Pauli rotations can share part of this computation even when their
+axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
+its target. An intervening operation on either wire stops sharing for that pair.
+The compiler cancels matching rotations with opposite constant angles and keeps
+the order and angles of the remaining rotations. Sharing may introduce new
+interactions, so the compiler skips it on explicit coupling graphs.
+
 ### Clifford resynthesis
 
 Before gate fusion, the compiler looks for
@@ -396,11 +410,16 @@ original. If commuting controlled gates cancel in the original, the compiler
 also tries removing those pairs before routing. This gives the mapper a chance
 to avoid routing interactions that would disappear after native synthesis.
 
-All alternatives use the same mapping settings. The compiler selects a circuit
-and its layout only if it has fewer native two-qubit gates, no more gates in
-total and no greater depth. Depth counts one layer per gate on its participating
-wires. The circuit with early cancellation must beat the better of the first two
-circuits after final cleanup.
+The compiler uses the same mapping settings for each circuit. After native
+synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
+even if this increases depth or requires more single-qubit gates. It breaks ties
+by two-qubit depth, then total gate count, then total wire depth. An exact tie
+keeps the earlier circuit. The selected circuit keeps its layout.
+
+Depth counts layers along qubit wires. Each gate adds one layer after the latest
+layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
+Barriers synchronize wires without adding a layer. Global phases use no wires
+and contribute to neither count nor depth.
 
 Up to three lowerings can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,
@@ -410,11 +429,22 @@ the ordinary path.
 
 ### Cancellation of controlled gates
 
-After selecting a native circuit, MQT Core removes pairs of CX, CY and CZ gates
-when the intervening operations commute with them on both wires. For example,
-two CX gates can cancel across an RZ on their control and an RX on their target.
-An RZ on the target blocks that cancellation. Only CZ allows the two gates to
-use their operands in opposite order.
+During native synthesis, MQT Core cancels pairs of CX, CY and CZ gates when the
+intervening operations commute with them on both wires. For example, two CX
+gates can cancel across an RZ on their control and an RX on their target. Only
+CZ allows the two gates to use their operands in opposite order.
+
+If one wire changes, the compiler checks the combined effect of consecutive
+single-qubit gates with known matrices. In the eigenbasis of the corresponding
+Pauli, a bit flip removes both controlled gates and adds a phase correction on
+the other wire. A rotation that maps the Pauli axis to a perpendicular axis
+needs one controlled gate. For example, two CZ gates separated by an SX on one
+wire need only one CZ, even if the other wire interacts with a third qubit
+through another CZ.
+
+The compiler combines the local corrections with neighboring gates and preserves
+the global phase. It compares the resulting native circuits after this cleanup.
+A reduction in two-qubit gates can increase the total gate count.
 
 This cleanup preserves the selected layout and stays within each block.
 Barriers, measurements and resets stop the search on the affected wires. MQT

@@ -382,12 +382,19 @@ TEST_F(CompilerPipelineTest, KeepsDecomposedSwapBeforeSiteSpecificReset) {
   EXPECT_EQ(counts->begin()->first, "1");
 }
 
+static void checkPlacedUnitary(ModuleOp before, ModuleOp after,
+                               const mlir::mqt::QubitLayout& layout);
+
 TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
+  using Capability = CompilerTarget::OperationCapability;
   const TargetEnvironment environment(
       llvm::cantFail(CompilerTarget::create(
           3, CompilerTarget::Connectivity::fromCouplings({{0, 2}, {1, 2}}),
-          CompilerTarget::NativeOperations::fromOperations(
-              makeSparseUCZTarget(true).operations()))),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
       makePayloadSpecification());
   const CompilationOptions options{.seed = 11, .mapping = {.trials = 1}};
   for (const auto& [gates, takeCandidate] : {
@@ -412,7 +419,7 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
              cx q[2], q[0]; rz(0.3) q[0]; cx q[2], q[1]; rz(0.4) q[1];
              cx q[2], q[1]; rz(0.5) q[1]; cx q[2], q[0]; rz(0.6) q[0];
              cx q[1], q[2]; rz(0.7) q[2]; cx q[2], q[0]; rz(0.8) q[0];)qasm",
-                     false},
+                     true},
        }) {
     SCOPED_TRACE(gates);
     auto qc = QCProgram::fromOpenQASMString(
@@ -444,9 +451,17 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
       ASSERT_TRUE(
           succeeded(runWithCompilationOptions(pm, program->module(), options)));
     }
-    ASSERT_NE(ordinary.str(), candidate.str());
-    ASSERT_TRUE(succeeded(input->compileForTarget(environment, options)));
-    EXPECT_EQ(input->str(), takeCandidate ? candidate.str() : ordinary.str());
+    const auto& better = takeCandidate ? candidate : ordinary;
+    const auto& worse = takeCandidate ? ordinary : candidate;
+    ASSERT_LT(better.numTwoQubitGates(), worse.numTwoQubitGates());
+    auto compiled = input->copy();
+    ASSERT_TRUE(succeeded(compiled.compileForTarget(environment, options)));
+    EXPECT_LE(compiled.numTwoQubitGates(), better.numTwoQubitGates());
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        compiled.module()->getAttr("mqt.layout"),
+        [&] { return compiled.module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    checkPlacedUnitary(input->module(), compiled.module(), *layout);
   }
 }
 

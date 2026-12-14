@@ -455,8 +455,10 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
   ASSERT_TRUE(succeeded(qco));
   PassManager manager(context.get());
   populateQCOCleanupPipeline(manager);
+  bool checked = false;
   for (auto& pass : manager.getPasses()) {
-    if (pass.getArgument() == "canonicalize") {
+    if (pass.getArgument() == "remove-unused-qubits") {
+      checked = true;
       ASSERT_TRUE(succeeded(pass.initializeOptions(
           "test-convergence=true", [](const llvm::Twine& message) {
             ADD_FAILURE() << message.str();
@@ -464,6 +466,7 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
           })));
     }
   }
+  ASSERT_TRUE(checked);
   ASSERT_TRUE(succeeded(manager.run(qco->module())));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(qco->module())));
 }
