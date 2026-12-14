@@ -1094,9 +1094,9 @@ TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
     pair q[1], q[0];
   )");
   MQT_ASSERT_SUCCESS(qc);
-  auto program = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(program));
-  auto reference = program->copy();
+  auto input = std::move(*qc).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(input));
+  auto reference = input->copy();
   ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
@@ -1106,9 +1106,15 @@ TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
           llvm::cantFail(Capability::create("cz", 2, 0)),
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
-  ASSERT_TRUE(succeeded(program->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
-  expectFullUnitaryEqual(reference.module(), program->module(), 2);
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const bool synthesisOnly : {false, true}) {
+    SCOPED_TRACE(synthesisOnly);
+    auto program = input->copy();
+    ASSERT_TRUE(succeeded(synthesisOnly
+                              ? program.synthesizeForTarget(environment)
+                              : program.compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program.module(), 2);
+  }
 }
 
 TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
