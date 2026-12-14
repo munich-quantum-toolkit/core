@@ -1656,7 +1656,7 @@ TEST(DDPackageTest, MeasurementProbabilitiesMatchDenseState) {
         expected[(i >> qubit) & 1U] += std::norm(amplitudes[i]);
       }
       const auto [zero, one] =
-          Package::determineMeasurementProbabilities(state, qubit);
+          value(Package::measurementProbabilities(state, qubit, 1.5));
       EXPECT_NEAR(zero, expected[0], 1e-12);
       EXPECT_NEAR(one, expected[1], 1e-12);
     }
@@ -1698,31 +1698,58 @@ TEST(DDPackageTest, CollapsingMeasurementPreservesComplexAmplitudes) {
     }
     const auto original = value(makeStateFromVector(amplitudes, package));
     for (Qubit qubit = 0; qubit < 3; ++qubit) {
-      for (const bool measureZero : {true, false}) {
-        fp probability = 0.;
-        for (size_t i = 0; i < amplitudes.size(); ++i) {
-          if (((i >> qubit) & 1U) == (measureZero ? 0U : 1U)) {
-            probability += std::norm(amplitudes[i]);
+      const auto bit = size_t{1} << qubit;
+      for (const bool one : {false, true}) {
+        for (const bool reset : {false, true}) {
+          SCOPED_TRACE(::testing::Message() << "qubit " << qubit << ", one "
+                                            << one << ", reset " << reset);
+          fp probability = 0.;
+          for (size_t i = 0; i < amplitudes.size(); ++i) {
+            if (((i & bit) != 0) == one) {
+              probability += std::norm(amplitudes[i]);
+            }
           }
+          auto state = original;
+          package.incRef(state);
+          package.collapse(state, qubit, one, probability, reset);
+          const auto actual = value(dd::getVector(state));
+          for (size_t i = 0; i < amplitudes.size(); ++i) {
+            // A reset moves the kept amplitudes to the qubit's |0>.
+            const auto source = reset && one ? i | bit : i;
+            const bool kept = reset ? (i & bit) == 0 : ((i & bit) != 0) == one;
+            const auto expected =
+                kept ? amplitudes[source] / std::sqrt(probability)
+                     : std::complex<fp>{};
+            EXPECT_NEAR(std::abs(actual[i] - expected), 0., 1e-12);
+          }
+          package.decRef(state);
         }
-        auto state = original;
-        package.incRef(state);
-        package.performCollapsingMeasurement(state, qubit, probability,
-                                             measureZero);
-        const auto actual = value(dd::getVector(state));
-        for (size_t i = 0; i < amplitudes.size(); ++i) {
-          const auto expected = ((i >> qubit) & 1U) == (measureZero ? 0U : 1U)
-                                    ? amplitudes[i] / std::sqrt(probability)
-                                    : std::complex<fp>{};
-          EXPECT_NEAR(std::abs(actual[i] - expected), 0., 1e-12);
-        }
-        package.decRef(state);
       }
     }
     package.decRef(original);
     package.garbageCollect(true);
     EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
   }
+}
+
+TEST(DDPackageTest, ResetLeavesQubitInZero) {
+  auto packageOwner = value(Package::create(2));
+  auto& package = *packageOwner;
+  const CVec amplitudes{0.5, {0., 0.5}, -0.5, 0.5};
+  std::mt19937_64 rng(3);
+  for (size_t trial = 0; trial < 8; ++trial) {
+    auto state = value(makeStateFromVector(amplitudes, package));
+    MQT_ASSERT_SUCCESS(package.resetQubit(state, 0, rng));
+    const auto actual = value(dd::getVector(state));
+    EXPECT_EQ(actual[1], 0.);
+    EXPECT_EQ(actual[3], 0.);
+    EXPECT_NEAR(std::norm(actual[0]) + std::norm(actual[2]), 1., 1e-12);
+    package.decRef(state);
+  }
+  auto state = value(makeZeroState(1, package));
+  EXPECT_EQ(errorCode([&] { return package.resetQubit(state, 1, rng); }),
+            std::errc::invalid_argument);
+  package.decRef(state);
 }
 
 TEST(DDPackageTest, FullMeasurementPreservesBitOrder) {

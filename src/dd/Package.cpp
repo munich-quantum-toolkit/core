@@ -549,10 +549,10 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
   }
   return counts;
 }
-std::pair<fp, fp>
-Package::determineMeasurementProbabilities(const vEdge& rootEdge,
-                                           const Qubit index) {
-  assert(!rootEdge.isTerminal() && index <= rootEdge.p->v);
+namespace {
+/// Sum the probabilities of both outcomes of a qubit in breadth-first order.
+std::pair<fp, fp> outcomeProbabilities(const vEdge& rootEdge,
+                                       const Qubit index) {
   if (rootEdge.p->v == index) {
     const auto probability = ComplexNumbers::mag2(rootEdge.w);
     const auto zero = static_cast<ComplexValue>(rootEdge.p->e[0].w);
@@ -586,58 +586,86 @@ Package::determineMeasurementProbabilities(const vEdge& rootEdge,
   }
   return {outcomes[0], outcomes[1]};
 }
-Expected<char> Package::measureOneCollapsing(vEdge& rootEdge, const Qubit index,
-                                             std::mt19937_64& mt,
-                                             const fp epsilon) {
-  if (rootEdge.isTerminal() || index > rootEdge.p->v) {
+} // namespace
+
+Expected<std::pair<fp, fp>>
+Package::measurementProbabilities(const vEdge& state, const Qubit qubit,
+                                  const fp epsilon) {
+  if (state.isTerminal() || qubit > state.p->v) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Measurement qubit is outside the state.");
   }
-  const auto [pzero, pone] = determineMeasurementProbabilities(rootEdge, index);
-  const fp sum = pzero + pone;
-  if (std::abs(sum - 1) > epsilon) {
+  const auto probabilities = outcomeProbabilities(state, qubit);
+  const auto sum = probabilities.first + probabilities.second;
+  if (!std::isfinite(sum) || std::abs(sum - 1) > epsilon) {
     return createStringError(
         std::make_error_code(std::errc::argument_out_of_domain),
         "Numerical instability occurred during measurement: |alpha|^2 + "
         "|beta|^2 = " +
-            std::to_string(pzero) + " + " + std::to_string(pone) + " = " +
-            std::to_string(pzero + pone) + ", but should be 1!");
+            std::to_string(probabilities.first) + " + " +
+            std::to_string(probabilities.second) + " = " + std::to_string(sum) +
+            ", but should be 1!");
   }
-  std::uniform_real_distribution<fp> dist(0., 1.);
-  if (const auto threshold = dist(mt); threshold < pzero / sum) {
-    performCollapsingMeasurement(rootEdge, index, pzero, true);
-    return '0';
-  }
-  performCollapsingMeasurement(rootEdge, index, pone, false);
-  return '1';
+  return probabilities;
 }
-void Package::performCollapsingMeasurement(vEdge& rootEdge, const Qubit index,
-                                           const fp probability,
-                                           const bool measureZero) {
-  assert(!rootEdge.isTerminal() && index <= rootEdge.p->v);
+
+Expected<char> Package::measureOneCollapsing(vEdge& rootEdge, const Qubit index,
+                                             std::mt19937_64& mt,
+                                             const fp epsilon) {
+  auto probabilities = measurementProbabilities(rootEdge, index, epsilon);
+  if (!probabilities) {
+    return probabilities.takeError();
+  }
+  const auto [pzero, pone] = *probabilities;
+  std::uniform_real_distribution<fp> dist(0., 1.);
+  const bool one = dist(mt) >= pzero / (pzero + pone);
+  collapse(rootEdge, index, one, one ? pone : pzero);
+  return one ? '1' : '0';
+}
+
+Error Package::resetQubit(vEdge& state, const Qubit qubit, std::mt19937_64& mt,
+                          const fp epsilon) {
+  auto probabilities = measurementProbabilities(state, qubit, epsilon);
+  if (!probabilities) {
+    return probabilities.takeError();
+  }
+  const auto [pzero, pone] = *probabilities;
+  std::uniform_real_distribution<fp> dist(0., 1.);
+  const bool one = dist(mt) >= pzero / (pzero + pone);
+  collapse(state, qubit, one, one ? pone : pzero, /*resetToZero=*/true);
+  return Error::success();
+}
+
+void Package::collapse(vEdge& state, const Qubit qubit, const bool one,
+                       const fp probability, const bool resetToZero) {
+  assert(!state.isTerminal() && qubit <= state.p->v);
+  assert(probability > 0.);
+  const size_t from = one ? 1 : 0;
+  const size_t to = resetToZero ? 0 : from;
   vCachedEdge projected{};
-  if (rootEdge.p->v == index) {
+  if (state.p->v == qubit) {
     std::array<vCachedEdge, RADIX> edges{};
-    const auto& successor = rootEdge.p->e[measureZero ? 0 : 1];
-    edges[measureZero ? 0 : 1] = {successor.p, successor.w};
-    projected = makeDDNode(index, edges);
-    projected.w = projected.w * static_cast<ComplexValue>(rootEdge.w);
+    const auto& successor = state.p->e[from];
+    edges[to] = {successor.p, successor.w};
+    projected = makeDDNode(qubit, edges);
+    projected.w = projected.w * static_cast<ComplexValue>(state.w);
   } else {
+    // The projector |to><from| as a matrix node; its unique-table entry keys
+    // the projection in the multiplication cache.
     std::array<mCachedEdge, NEDGE> edges{};
-    edges[measureZero ? 0 : 3] = mCachedEdge::one();
-    const auto projector = makeDDNode(index, edges);
-    projected = project(rootEdge, projector.p, measureZero);
+    edges[(RADIX * to) + from] = mCachedEdge::one();
+    const auto projector = makeDDNode(qubit, edges);
+    projected = project(state, projector.p, from, to);
   }
   auto e = cn.lookup(projected);
-
-  assert(probability > 0.);
   e.w = cn.lookup(e.w / std::sqrt(probability));
   incRef(e);
-  decRef(rootEdge);
-  rootEdge = e;
+  decRef(state);
+  state = e;
 }
+
 vCachedEdge Package::project(const vEdge& state, mNode* projector,
-                             const bool measureZero) {
+                             const size_t from, const size_t to) {
   if (state.w.exactlyZero()) {
     return vCachedEdge::zero();
   }
@@ -651,12 +679,12 @@ vCachedEdge Package::project(const vEdge& state, mNode* projector,
 
   std::array<vCachedEdge, RADIX> edges{};
   if (state.p->v == projector->v) {
-    const auto& successor = state.p->e[measureZero ? 0 : 1];
-    edges[measureZero ? 0 : 1] = {successor.p, successor.w};
+    const auto& successor = state.p->e[from];
+    edges[to] = {successor.p, successor.w};
   } else {
     edges = {
-        project(state.p->e[0], projector, measureZero),
-        project(state.p->e[1], projector, measureZero),
+        project(state.p->e[0], projector, from, to),
+        project(state.p->e[1], projector, from, to),
     };
   }
   auto result = makeDDNode(state.p->v, edges);
