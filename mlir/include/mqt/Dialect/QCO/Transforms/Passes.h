@@ -66,10 +66,12 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 createCNOTPhaseCandidate(ModuleOp moduleOp,
                          OwningOpRef<ModuleOp>* cancelled = nullptr);
 
-/// Move a verified alternative and its layout into the original module if
-/// it reduces two-qubit gates without increasing total gates or wire depth.
-/// Both modules must be at the same compilation stage.
-void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
+/// Select a verified circuit and its layout at the same compilation stage.
+///
+/// Require fewer two-qubit gates without increasing total gates or wire depth.
+/// For early cancellation, also reject increases in two-qubit depth.
+void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate,
+                              bool preserveTwoQubitDepth = false);
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);

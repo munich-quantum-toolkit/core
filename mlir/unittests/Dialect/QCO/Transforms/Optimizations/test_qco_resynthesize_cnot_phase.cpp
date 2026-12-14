@@ -316,6 +316,36 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, PreservesTwoQubitDepthForEarlyCancellation) {
+  // Both circuits have depth four. The first uses three layers of CNOTs
+  // followed by an RZ. The second saves a CNOT but needs four CNOT layers.
+  auto qubits = staticQubits(builder, 4);
+  cx(builder, qubits, 0, 1);
+  cx(builder, qubits, 0, 3);
+  cx(builder, qubits, 1, 2);
+  cx(builder, qubits, 1, 3);
+  cx(builder, qubits, 2, 0);
+  qubits[3] = builder.rz(0.3, qubits[3]);
+  auto baseline = builder.finalize();
+
+  QCOProgramBuilder other(&context);
+  other.initialize();
+  auto wires = staticQubits(other, 4);
+  cx(other, wires, 1, 3);
+  cx(other, wires, 0, 1);
+  cx(other, wires, 1, 2);
+  cx(other, wires, 2, 0);
+  wires[3] = other.rz(0.3, wires[3]);
+  auto candidate = other.finalize();
+  ::mqt::test::expectFullUnitaryEqual(*baseline, *candidate, 4);
+
+  selectCNOTPhaseCandidate(*baseline, *candidate,
+                           /*preserveTwoQubitDepth=*/true);
+  ASSERT_EQ(countOps<CtrlOp>(*baseline), 5U);
+  selectCNOTPhaseCandidate(*baseline, *candidate);
+  EXPECT_EQ(countOps<CtrlOp>(*baseline), 4U);
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,

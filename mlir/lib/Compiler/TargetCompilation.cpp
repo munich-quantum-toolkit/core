@@ -876,7 +876,8 @@ protected:
     // the circuit we would have returned, including its final cleanup.
     qco::cancelCommutingPairs(moduleOp);
     if (cancelled) {
-      qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
+      qco::selectCNOTPhaseCandidate(moduleOp, *cancelled,
+                                    /*preserveTwoQubitDepth=*/true);
     }
   }
 

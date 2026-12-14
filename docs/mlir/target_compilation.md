@@ -383,8 +383,8 @@ to avoid routing interactions that would disappear after native synthesis.
 All alternatives use the same mapping settings. The compiler selects a circuit
 and its layout only if it has fewer native two-qubit gates, no more gates in
 total and no greater depth. Depth counts one layer per gate on its participating
-wires. The circuit with early cancellation must beat the better of the first two
-circuits after final cleanup.
+wires. The circuit with early cancellation must improve on the best remaining
+circuit after commuting pairs cancel, without increasing two-qubit depth.
 
 Up to three lowerings can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,

@@ -262,6 +262,7 @@ struct CircuitCost {
   size_t twoQubitGates = 0;
   size_t gates = 0;
   size_t depth = 0;
+  size_t twoQubitDepth = 0;
 };
 
 } // namespace
@@ -309,10 +310,14 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
     return std::nullopt;
   }
   CircuitCost cost;
-  DenseMap<Value, size_t> levels;
+  struct Level {
+    size_t all = 0;
+    size_t twoQubit = 0;
+  };
+  DenseMap<Value, Level> levels;
   for (auto& op : entry.front()) {
     if (isa<AllocOp, StaticOp, qtensor::AllocOp>(op)) {
-      levels.try_emplace(op.getResult(0), 0);
+      levels.try_emplace(op.getResult(0));
       continue;
     }
     if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
@@ -321,8 +326,8 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
       if (!levels.erase(extract.getTensor())) {
         return std::nullopt;
       }
-      levels.try_emplace(extract.getOutTensor(), 0);
-      levels.try_emplace(extract.getResult(), 0);
+      levels.try_emplace(extract.getOutTensor());
+      levels.try_emplace(extract.getResult());
       continue;
     }
     auto wire = dyn_cast<WireOpInterface>(op);
@@ -330,23 +335,28 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
       continue;
     }
     auto inputs = wire.getInputQubits();
-    size_t level = 0;
+    Level level;
     for (auto input : inputs) {
       const auto it = levels.find(input);
       if (it == levels.end() || !isa<QubitType>(input.getType())) {
         return std::nullopt;
       }
-      level = std::max(level, it->second);
+      level.all = std::max(level.all, it->second.all);
+      level.twoQubit = std::max(level.twoQubit, it->second.twoQubit);
       levels.erase(it);
     }
     if (!inputs.empty() && !isa<BarrierOp>(op)) {
       if (inputs.size() > 2) {
         return std::nullopt;
       }
-      cost.twoQubitGates += static_cast<size_t>(inputs.size() == 2);
+      if (inputs.size() == 2) {
+        ++cost.twoQubitGates;
+        ++level.twoQubit;
+        cost.twoQubitDepth = std::max(cost.twoQubitDepth, level.twoQubit);
+      }
       ++cost.gates;
-      ++level;
-      cost.depth = std::max(cost.depth, level);
+      ++level.all;
+      cost.depth = std::max(cost.depth, level.all);
     }
     for (auto output : wire.getOutputQubits()) {
       levels[output] = level;
@@ -435,11 +445,14 @@ createCNOTPhaseCandidate(ModuleOp moduleOp, OwningOpRef<ModuleOp>* cancelled) {
                          cancelled);
 }
 
-void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate) {
+void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate,
+                              bool preserveTwoQubitDepth) {
   const auto baseline = circuitCost(moduleOp);
   const auto cost = circuitCost(candidate);
   if (baseline && cost && cost->twoQubitGates < baseline->twoQubitGates &&
-      cost->gates <= baseline->gates && cost->depth <= baseline->depth) {
+      cost->gates <= baseline->gates && cost->depth <= baseline->depth &&
+      (!preserveTwoQubitDepth ||
+       cost->twoQubitDepth <= baseline->twoQubitDepth)) {
     // The chosen program owns its initial and final layout.
     moduleOp->setAttrs(candidate->getAttrDictionary());
     moduleOp.getBodyRegion().takeBody(candidate.getBodyRegion());
