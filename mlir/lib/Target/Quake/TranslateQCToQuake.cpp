@@ -292,7 +292,8 @@ private:
     SmallVector<NamedAttribute> properties{
         builder_.getNamedAttr("operandSegmentSizes", sizes),
     };
-    if (adjoint) {
+    // Quake rejects the adjoint modifier on self-adjoint gates.
+    if (adjoint && !isa<HOp, XOp, YOp, ZOp, SWAPOp>(body.getOperation())) {
       properties.push_back(
           builder_.getNamedAttr("is_adj", builder_.getUnitAttr()));
     }

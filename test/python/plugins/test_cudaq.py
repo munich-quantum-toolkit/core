@@ -113,8 +113,9 @@ def test_cudaq_verifies_exported_quake() -> None:
         OPENQASM 3.0;
         include "stdgates.inc";
         qubit[2] q;
-        rx(pi/4) q[0];
-        cx q[0], q[1];
+        inv @ h q[0];
+        inv @ rx(pi/4) q[0];
+        inv @ ctrl @ x q[0], q[1];
         sdg q[1];
         reset q[0];
         bit[2] first;
@@ -131,7 +132,14 @@ with ir.Context():
     module = ir.Module.parse(sys.stdin.read())
     assert module.operation.verify()
     ops = module.body.operations[0].regions[0].blocks[0].operations
-    assert any(op.operation.name == "quake.reset" for op in ops)
+    gates = {op.operation.name: op for op in ops}
+    assert "quake.reset" in gates
+    assert not gates["quake.h"].is_adj
+    assert gates["quake.rx"].is_adj and gates["quake.s"].is_adj
+    x = gates["quake.x"]
+    assert not x.is_adj
+    assert x.controls[0].owner.attributes["rawIndex"].value == 0
+    assert x.targets[0].owner.attributes["rawIndex"].value == 1
     measurements = {
         op.operands[0].owner.attributes["rawIndex"].value: op.attributes["registerName"].value
         for op in ops if op.operation.name == "quake.mz"
