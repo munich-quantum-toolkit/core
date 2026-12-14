@@ -853,18 +853,17 @@ protected:
     if (failed(runPipeline(preparation, moduleOp))) {
       return signalPassFailure();
     }
-    OwningOpRef<ModuleOp> candidate, cancelled;
+    SmallVector<OwningOpRef<ModuleOp>> candidates;
     if (compare) {
-      candidate = qco::createCNOTPhaseCandidate(moduleOp, &cancelled);
+      candidates = qco::createCNOTPhaseCandidates(moduleOp);
     }
     const auto lower = [&](OpPassManager& pm) {
       populateTargetMapping(pm, target, mapping, pipeline);
       qco::populateTargetNativeSynthesisPipeline(pm);
     };
     auto ordinary = failure();
-    const size_t count = cancelled ? 3 : (candidate ? 2 : 1);
     auto* context = moduleOp.getContext();
-    parallelFor(context, 0, count, [&](size_t i) {
+    parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
       if (i == 0) {
         OpPassManager pm(ModuleOp::getOperationName());
         lower(pm);
@@ -876,7 +875,7 @@ protected:
       ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
         return success(std::this_thread::get_id() == worker);
       });
-      auto& alternative = i == 1 ? candidate : cancelled;
+      auto& alternative = candidates[i - 1];
       if (failed(runWithPassManager(*alternative, lower,
                                     "failed to lower CNOT-phase alternative",
                                     {}, /*preservesLayout=*/true)) ||
@@ -887,12 +886,7 @@ protected:
     if (failed(ordinary)) {
       return signalPassFailure();
     }
-    if (candidate) {
-      qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
-    }
-    if (cancelled) {
-      qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
-    }
+    qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
   }
 
 private:

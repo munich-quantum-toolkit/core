@@ -380,11 +380,16 @@ original. If commuting controlled gates cancel in the original, the compiler
 also tries removing those pairs before routing. This gives the mapper a chance
 to avoid routing interactions that would disappear after native synthesis.
 
-All alternatives use the same mapping settings. The compiler selects a circuit
-and its layout only if it has fewer native two-qubit gates, no more gates in
-total and no greater depth. Depth counts one layer per gate on its participating
-wires. The circuit with early cancellation must beat the better of the first two
-circuits after final cleanup.
+The compiler uses the same mapping settings for each circuit. After native
+synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
+even if this increases depth or requires more single-qubit gates. It breaks ties
+by two-qubit depth, then total gate count, then total wire depth. An exact tie
+keeps the earlier circuit. The selected circuit keeps its layout.
+
+Depth counts layers along qubit wires. Each gate adds one layer after the latest
+layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
+Barriers synchronize wires without adding a layer. Global phases use no wires
+and contribute to neither count nor depth.
 
 Up to three lowerings can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,

@@ -17,8 +17,10 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
@@ -58,18 +60,18 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
-/// Build shorter alternatives for a prepared linear QCO circuit.
-///
-/// Only the entry block is considered. If requested, keep the circuit
-/// obtained by cancelling commuting pairs separately from resynthesis.
-[[nodiscard]] OwningOpRef<ModuleOp>
-createCNOTPhaseCandidate(ModuleOp moduleOp,
-                         OwningOpRef<ModuleOp>* cancelled = nullptr);
+/// Build shorter CNOT-phase networks and early cancellations before mapping.
+[[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
+createCNOTPhaseCandidates(ModuleOp moduleOp);
 
-/// Move a verified alternative and its layout into the original module if
-/// it reduces two-qubit gates without increasing total gates or wire depth.
-/// Both modules must be at the same compilation stage.
-void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
+/// Replace the circuit and its layout if a verified alternative improves them.
+///
+/// Minimize two-qubit count, two-qubit depth, total count and wire depth in
+/// order. The logical pass can require nonincreasing wire depth. Return
+/// whether the circuit changed.
+bool selectCircuit(ModuleOp moduleOp,
+                   ArrayRef<OwningOpRef<ModuleOp>> candidates,
+                   bool preserveDepth);
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);
