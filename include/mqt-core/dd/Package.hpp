@@ -27,7 +27,6 @@
 #include "dd/Pauli.hpp"
 #include "dd/RealNumber.hpp"
 #include "dd/RealNumberUniqueTable.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/StringRef.h"
@@ -731,9 +730,9 @@ public:
   ///
   /// Addition
   ///
-  ComputeTable<vCachedEdge, vCachedEdge, vCachedEdge> vectorAdd{
+  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAdd{
       config_.ctVecAddNumBucket};
-  ComputeTable<mCachedEdge, mCachedEdge, mCachedEdge> matrixAdd{
+  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAdd{
       config_.ctMatAddNumBucket};
 
   /// Get the compute table for addition operations.
@@ -749,9 +748,9 @@ public:
     }
   }
 
-  ComputeTable<vCachedEdge, vCachedEdge, vCachedEdge> vectorAddMagnitudes{
+  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAddMagnitudes{
       config_.ctVecAddMagNumBucket};
-  ComputeTable<mCachedEdge, mCachedEdge, mCachedEdge> matrixAddMagnitudes{
+  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAddMagnitudes{
       config_.ctMatAddMagNumBucket};
 
   /// Get the compute table for addition operations with magnitudes.
@@ -914,8 +913,7 @@ public:
   ///
   /// Vector conjugation
   ///
-  UnaryComputeTable<vNode*, vCachedEdge> conjugateVector{
-      config_.ctVecConjNumBucket};
+  ComputeTable<vCachedEdge(vNode*)> conjugateVector{config_.ctVecConjNumBucket};
 
   /// Conjugates a given decision diagram edge.
   ///
@@ -931,7 +929,7 @@ public:
   ///
   /// Matrix (conjugate) transpose
   ///
-  UnaryComputeTable<mNode*, mCachedEdge> conjugateMatrixTranspose{
+  ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{
       config_.ctMatConjTransNumBucket};
 
   /// Computes the conjugate transpose of a given matrix edge.
@@ -948,9 +946,9 @@ public:
   ///
   /// Multiplication
   ///
-  ComputeTable<mNode*, vNode*, vCachedEdge> matrixVectorMultiplication{
+  ComputeTable<vCachedEdge(mNode*, vNode*)> matrixVectorMultiplication{
       config_.ctMatVecMultNumBucket};
-  ComputeTable<mNode*, mNode*, mCachedEdge> matrixMatrixMultiplication{
+  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixMatrixMultiplication{
       config_.ctMatMatMultNumBucket};
 
   /// Get the compute table for multiplication operations.
@@ -1024,7 +1022,7 @@ private:
   /// Inner product, fidelity, expectation value
   ///
 public:
-  ComputeTable<vNode*, vNode*, vCachedEdge> vectorInnerProduct{
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{
       config_.ctVecInnerProdNumBucket};
 
   /// Calculates the inner product of two vector decision diagrams.
@@ -1110,9 +1108,9 @@ public:
   /// Kronecker/tensor product
   ///
 
-  ComputeTable<vNode*, vNode*, vCachedEdge> vectorKronecker{
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{
       config_.ctVecKronNumBucket};
-  ComputeTable<mNode*, mNode*, mCachedEdge> matrixKronecker{
+  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{
       config_.ctMatKronNumBucket};
 
   /// Get the compute table for Kronecker product operations.
@@ -1233,8 +1231,7 @@ private:
   /// (Partial) trace
   ///
 public:
-  UnaryComputeTable<mNode*, mCachedEdge> matrixTrace{
-      config_.ctMatTraceNumBucket};
+  ComputeTable<mCachedEdge(mNode*)> matrixTrace{config_.ctMatTraceNumBucket};
 
   /// Get the compute table for trace operations.
   ///

@@ -23,7 +23,6 @@
 #include "dd/Pauli.hpp"
 #include "dd/RealNumber.hpp"
 #include "dd/RealNumberUniqueTable.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"

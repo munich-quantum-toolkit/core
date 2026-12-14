@@ -21,7 +21,6 @@
 #include "dd/Package.hpp"
 #include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
 #include "dd/statistics/PackageStatistics.hpp"
@@ -271,8 +270,8 @@ TEST(DDPackageTest, TrivialTest) {
 }
 
 TEST(DDPackageTest, ComputeTableConfigurationAndClear) {
-  using BinaryTable = ComputeTable<size_t, size_t, size_t>;
-  using UnaryTable = UnaryComputeTable<size_t, size_t>;
+  using BinaryTable = ComputeTable<size_t(size_t, size_t)>;
+  using UnaryTable = ComputeTable<size_t(size_t)>;
   for (const size_t buckets : {0U, 3U}) {
     EXPECT_EQ(errorCode([&] { return BinaryTable::create(buckets); }),
               std::errc::invalid_argument);

@@ -18,7 +18,6 @@
 #include "dd/Package.hpp"
 #include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "support/TestSupport.hpp"
@@ -63,8 +62,8 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
       std::hash<vCachedEdge>{}(vCachedEdge{left.p, ComplexValue{left.w}}),
       std::hash<vCachedEdge>{}(vCachedEdge{right.p, ComplexValue{right.w}}));
   const auto binary =
-      value(ComputeTable<vNode*, vNode*, vCachedEdge>::create(64));
-  const auto unary = value(UnaryComputeTable<vNode*, vCachedEdge>::create(64));
+      value(ComputeTable<vCachedEdge(vNode*, vNode*)>::create(64));
+  const auto unary = value(ComputeTable<vCachedEdge(vNode*)>::create(64));
   EXPECT_EQ(binary.hash(left.p, left.p), binary.hash(right.p, right.p));
   EXPECT_EQ(unary.hash(left.p), unary.hash(right.p));
   const GateMatrix gate{1., 2., 3., 4.};
@@ -74,7 +73,7 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   EXPECT_EQ(leftMatrix.p->id, rightMatrix.p->id);
   EXPECT_EQ(std::hash<mEdge>{}(leftMatrix), std::hash<mEdge>{}(rightMatrix));
   const auto matrixVector =
-      value(ComputeTable<mNode*, vNode*, vCachedEdge>::create(64));
+      value(ComputeTable<vCachedEdge(mNode*, vNode*)>::create(64));
   EXPECT_EQ(matrixVector.hash(leftMatrix.p, left.p),
             matrixVector.hash(rightMatrix.p, right.p));
 
@@ -241,7 +240,7 @@ TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
 TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
   struct alignas(64) Key {};
   std::array<Key, 64> keys{};
-  auto table = value(UnaryComputeTable<const Key*, size_t>::create(64));
+  auto table = value(ComputeTable<size_t(const Key*)>::create(64));
   for (size_t i = 0; i < keys.size(); ++i) {
     table.insert(&keys[i], i);
     ASSERT_NE(table.lookup(&keys[i]), nullptr);
