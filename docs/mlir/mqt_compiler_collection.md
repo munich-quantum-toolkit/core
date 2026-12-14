@@ -104,6 +104,32 @@ Save either representation in a `.qke` file to use it with `compile_program`,
 `mqt-core compile` or `mqt-core run` on a machine without CUDA-Q. For other file
 extensions, specify `mqt-core compile --input-format=quake`.
 
+## Export a CUDA-Q kernel
+
+Use {py:meth}`~mqt.core.mlir.QCProgram.to_quake` to export the Bell circuit as
+generic Quake MLIR text. You can reuse the QC program after export. Neither
+export nor import requires CUDA-Q.
+
+```{code-cell} ipython3
+quake = compiled.to_quake()
+print(quake)
+assert QCProgram.from_quake(quake).is_valid
+```
+
+Use one straight-line entry point without arguments. Allocate program qubits
+with a fixed size or use static device sites. Bind all gate parameters and use
+constant indices. The exporter supports H, X, Y, Z, S, S†, T, T†, P, R, RX, RY,
+RZ, U2, U and SWAP, including controlled gates. Decompose other gates before
+export. MQT Core omits barriers and the program's global phase.
+
+You can reset a qubit before measuring it. Measure each qubit at most once,
+after its last operation. Store each measurement in a distinct output bit.
+
+Each measurement name `cN` records the bit index across all output registers.
+For example, `c3` denotes the fourth bit. When you import the kernel, MQT Core
+returns results in qubit allocation order. Keep the mapping from qubits to
+measurement names to recover the original bit order.
+
 ## Inspect a quantum program
 
 Use `inspect()` on a {py:class}`~mqt.core.mlir.QCProgram` or

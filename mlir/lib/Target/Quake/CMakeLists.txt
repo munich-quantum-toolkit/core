@@ -9,6 +9,7 @@
 add_mlir_library(
   MLIRQCQuakeTranslation
   EXCLUDE_FROM_LIBMLIR
+  TranslateQCToQuake.cpp
   TranslateQuakeToQC.cpp
   LINK_LIBS
   PUBLIC
@@ -16,7 +17,9 @@ add_mlir_library(
   PRIVATE
   LLVMSupport
   MLIRArithDialect
+  MLIRCBitDialect
   MLIRFuncDialect
+  MLIRMemRefDialect
   MLIRMQTUtils
   MLIRParser
   MLIRQCDialect
@@ -30,4 +33,5 @@ target_sources(
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/Quake/TranslateQuakeToQC.h)
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/Quake/TranslateQCToQuake.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/Quake/TranslateQuakeToQC.h)

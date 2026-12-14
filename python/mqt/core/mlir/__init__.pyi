@@ -996,6 +996,14 @@ class QCProgram(Program):
     def normalize_global_phases(self) -> None:
         """Normalize scoped global phases in place."""
 
+    def to_quake(self) -> str:
+        """Export a static CUDA-Q kernel as generic Quake MLIR assembly.
+
+        The program remains usable. Each terminal measurement must write a distinct
+        output bit. Its register name is ``c`` followed by the flattened bit index.
+        Barriers and program-wide global phase are omitted.
+        """
+
     def to_openqasm2(self, *, copy: bool = False) -> OpenQASMProgram:
         """Emit OpenQASM 2, discarding program-wide global phase.
 

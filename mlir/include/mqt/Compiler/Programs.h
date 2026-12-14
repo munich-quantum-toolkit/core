@@ -239,6 +239,12 @@ public:
   [[nodiscard]] static FailureOr<QCProgram>
   fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
 
+  /// Emit a static CUDA-Q kernel in generic Quake MLIR assembly.
+  ///
+  /// The program remains usable. Terminal measurements are named by their
+  /// flattened classical bit index. Barriers and global phase are omitted.
+  [[nodiscard]] llvm::Expected<std::string> toQuake() const;
+
   /// Translate supported OpenQASM source to QC.
   ///
   /// Accepts versionless input and versions 2.0, 3.0, and 3.1.

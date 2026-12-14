@@ -2173,6 +2173,16 @@ cancel, fuse, or specialize gates.)pb")
           &FallibleMemberAdapter<&mlir::QCProgram::normalizeGlobalPhases>::call,
           "Normalize scoped global phases in place.")
       .def(
+          "to_quake",
+          [](const mlir::QCProgram& program) {
+            return unwrap(program.toQuake());
+          },
+          R"pb(Export a static CUDA-Q kernel as generic Quake MLIR assembly.
+
+The program remains usable. Each terminal measurement must write a distinct
+output bit. Its register name is ``c`` followed by the flattened bit index.
+Barriers and program-wide global phase are omitted.)pb")
+      .def(
           "to_openqasm2",
           [](mlir::QCProgram& program, const bool copy) {
             auto source = copiedOrConsumed(program, copy);

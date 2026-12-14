@@ -102,8 +102,8 @@ def test_mlir_parser_details_reach_python(capfd: pytest.CaptureFixture[str]) -> 
     assert not capfd.readouterr().err
 
 
-def test_quake_import(tmp_path: Path) -> None:
-    """Import Quake assembly from either Python input representation."""
+def test_quake_round_trip(tmp_path: Path) -> None:
+    """Import Quake text or bytes and sample the exported kernel."""
     source = """module {
       func.func @kernel(%unused: f64) attributes {"cudaq-entrypoint"} {
         %q = "quake.alloca"() : () -> !quake.ref
@@ -119,8 +119,11 @@ def test_quake_import(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="in bytecode version 4"):
         QCProgram.from_quake(b"ML\xefR\x09\x00")
     path = tmp_path / "kernel.qke"
-    path.write_text(source, encoding="utf-8")
+    path.write_text(program.to_quake(), encoding="utf-8")
     assert sample(path, shots=1) == {"1": 1}
+    program.to_qco()
+    with pytest.raises(RuntimeError, match="consumed"):
+        program.to_quake()
 
 
 def test_mlir_verifier_notes_reach_python(capfd: pytest.CaptureFixture[str]) -> None:

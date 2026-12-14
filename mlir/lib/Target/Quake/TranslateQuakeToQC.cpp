@@ -15,6 +15,8 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
+#include "QuakeGates.h"
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/AsmState.h"
@@ -31,7 +33,6 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Allocator.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SourceMgr.h"
@@ -90,25 +91,12 @@ static std::optional<size_t> referenceIndex(Operation& op) {
 }
 
 static const qc::StandardGateDescriptor* lookupQuakeGate(StringRef name) {
-  using Gate = qc::StandardGate;
-  const auto gate = llvm::StringSwitch<std::optional<Gate>>(name)
-                        .Case("h", Gate::H)
-                        .Case("phase", Gate::GPhase)
-                        .Case("phased_rx", Gate::R)
-                        .Case("r1", Gate::P)
-                        .Case("rx", Gate::RX)
-                        .Case("ry", Gate::RY)
-                        .Case("rz", Gate::RZ)
-                        .Case("s", Gate::S)
-                        .Case("swap", Gate::SWAP)
-                        .Case("t", Gate::T)
-                        .Case("u2", Gate::U2)
-                        .Case("u3", Gate::U)
-                        .Case("x", Gate::X)
-                        .Case("y", Gate::Y)
-                        .Case("z", Gate::Z)
-                        .Default(std::nullopt);
-  return gate ? &qc::getStandardGateDescriptor(*gate) : nullptr;
+  for (const auto& mapping : qc::QUAKE_GATES) {
+    if (mapping.name == name) {
+      return &qc::getStandardGateDescriptor(mapping.gate);
+    }
+  }
+  return nullptr;
 }
 
 namespace {

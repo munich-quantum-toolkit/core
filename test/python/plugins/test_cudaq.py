@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import sys
 from base64 import b64decode
 from pathlib import Path
@@ -101,6 +102,45 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         failed.cancel.assert_called_once_with()
     finally:
         cudaq.reset_target()
+
+
+def test_cudaq_verifies_exported_quake() -> None:
+    """Check the exported operations against CUDA-Q's Quake dialect."""
+    pytest.importorskip("cudaq")
+    from mqt.core.mlir import QCProgram
+
+    program = QCProgram.from_openqasm_str("""
+        OPENQASM 3.0;
+        include "stdgates.inc";
+        qubit[2] q;
+        rx(pi/4) q[0];
+        cx q[0], q[1];
+        sdg q[1];
+        reset q[0];
+        bit[2] first;
+        bit second;
+        second = measure q[0];
+        first[1] = measure q[1];
+    """)
+    # CUDA-Q and MQT Core can load incompatible MLIR runtimes in one process.
+    verify = """
+import sys
+from cudaq.mlir import ir
+
+with ir.Context():
+    module = ir.Module.parse(sys.stdin.read())
+    assert module.operation.verify()
+    ops = module.body.operations[0].regions[0].blocks[0].operations
+    assert any(op.operation.name == "quake.reset" for op in ops)
+    measurements = {
+        op.operands[0].owner.attributes["rawIndex"].value: op.attributes["registerName"].value
+        for op in ops if op.operation.name == "quake.mz"
+    }
+    assert measurements == {0: "c2", 1: "c1"}
+"""
+    subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [sys.executable, "-c", verify], input=program.to_quake(), text=True, check=True
+    )
 
 
 def test_cudaq_direct_bytecode() -> None:

@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/Quake/TranslateQCToQuake.h"
 #include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
@@ -366,6 +367,18 @@ QCProgram::fromQuake(llvm::SourceMgr& sourceMgr,
     return failure();
   }
   return fromModule(std::move(context), std::move(converted));
+}
+
+Expected<std::string> QCProgram::toQuake() const {
+  if (!isValid()) {
+    return llvm::createStringError("cannot export a consumed QC program");
+  }
+  CompilerDiagnostics diagnostics(context().get());
+  auto source = qc::translateQCToQuake(mod());
+  if (failed(source)) {
+    return diagnostics.takeError();
+  }
+  return std::move(*source);
 }
 
 Expected<QCProgram>

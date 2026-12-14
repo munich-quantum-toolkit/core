@@ -49,6 +49,40 @@ static void expectQuakeShots(std::string_view source, const std::string& row) {
   EXPECT_EQ(rows, std::vector<std::string>(8, row));
 }
 
+TEST(QuakeExport, PreservesGateModifiersAndSparseReadout) {
+  auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 2.0;
+    include "qelib1.inc";
+    qreg q[3];
+    creg c[4];
+    h q[2]; sdg q[2]; rz(-pi/2) q[2]; h q[2];
+    cx q[1], q[0]; cx q[2], q[0];
+    measure q[1] -> c[1];
+    measure q[0] -> c[3];
+  )qasm");
+  MQT_ASSERT_SUCCESS(qc);
+  auto source = qc->toQuake();
+  MQT_ASSERT_SUCCESS(source);
+  EXPECT_NE(source->find(R"(registerName = "c1")"), std::string::npos);
+  EXPECT_NE(source->find(R"(registerName = "c3")"), std::string::npos);
+
+  // The two phases combine to Z, so the Hadamards turn them into X.
+  // Only q[2] controls a flip of q[0]. MQT Core reads q[0] then q[1].
+  expectQuakeShots(*source, "10");
+}
+
+TEST(QuakeExport, RejectsOverwrittenMeasurement) {
+  auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit c;
+    c = measure q[0];
+    c = measure q[1];
+  )qasm");
+  MQT_ASSERT_SUCCESS(qc);
+  EXPECT_TRUE(llvm::errorToBool(qc->toQuake().takeError()));
+}
+
 TEST(QuakeImport, PreservesPrecisionAndOrdersSparseMeasurements) {
   // The angle is π modulo 2π in f64 and close to zero modulo 2π in f32.
   std::string source = R"mlir(
