@@ -166,6 +166,9 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
            "commuting pair",
            "controlled phase",
            "controlled RZ on shared",
+           "compensated RZ",
+           "residual RZ",
+           "ZZ rotation",
            "balanced phases",
            "residual phase",
            "changed control",
@@ -195,6 +198,17 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
             if (middle == "balanced phases" || middle == "residual phase") {
               target = b.t(target);
             }
+            if (middle == "compensated RZ" || middle == "residual RZ") {
+              // CRZ differs from CP by a phase on the control.
+              std::tie(target, other) = b.crz(0.74, target, other);
+              std::tie(other, target) = b.cp(-0.74, other, target);
+              if (middle == "compensated RZ") {
+                target = b.p(0.37, target);
+              }
+            } else if (middle == "ZZ rotation") {
+              std::tie(shared, target) = b.rzz(0.74, shared, target);
+              target = b.rz(-0.74, target);
+            }
             // RZ also phases |0>. With a control this is a relative phase.
             std::tie(target, shared) = middle == "controlled RZ on shared"
                                            ? b.crz(0.37, target, shared)
@@ -216,6 +230,8 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
       EXPECT_EQ(countControls(*moduleOp), 1U);
     } else if (middle == "overlapping pair") {
       EXPECT_LE(countControls(*moduleOp), 2U);
+    } else if (middle == "compensated RZ" || middle == "ZZ rotation") {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
     } else if (middle == "controlled phase" || middle == "balanced phases" ||
                middle == "controlled swap") {
       size_t toffolis = 0;
@@ -317,6 +333,47 @@ TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
     moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
     if (!action) {
       EXPECT_EQ(countControls(*moduleOp), 1U);
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, PreservesSignsAcrossParityChanges) {
+  for (const StringRef kind : {"linear", "expanded", "quadratic", "residual"}) {
+    SCOPED_TRACE(kind.str());
+    const bool linear = kind == "linear" || kind == "expanded";
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto aux = b.staticQubit(3);
+          // Dropping the first control flips t by y on the zero branch.
+          // CX copies that difference to aux. The first CZ contributes
+          // y*y = y in the linear case and y*z otherwise.
+          auto z = linear ? controls[1] : Value(b.staticQubit(4));
+          if (kind == "expanded") {
+            // S(z) S(t) Sdg(z XOR t) implements CZ.
+            std::tie(z, t) = b.cx(b.s(z), b.t(b.t(t)));
+            std::tie(z, t) = b.cx(z, b.sdg(t));
+          } else {
+            std::tie(t, z) = b.cz(t, z);
+          }
+          std::tie(t, aux) = b.cx(t, aux);
+          if (kind == "quadratic") {
+            std::tie(z, aux) = b.cz(z, aux);
+          } else {
+            // A Z cancels y, but leaves y*z XOR y in the residual case.
+            aux = b.z(aux);
+          }
+          auto next = b.mcx({linear ? z : controls[1], controls[0]}, t).first;
+          b.mcx(next, aux);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, linear ? 4 : 5);
+    if (kind != "residual") {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
     }
   }
 }
