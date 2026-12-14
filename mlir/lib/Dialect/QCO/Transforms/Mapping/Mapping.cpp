@@ -592,7 +592,7 @@ private:
     static constexpr QubitIndex END = std::numeric_limits<QubitIndex>::max();
     struct Step {
       WireIterator wire;
-      // A boundary or readout barrier ends the interaction window.
+      // END marks a stream boundary or a barrier on multiple wires.
       QubitIndex other = END;
       bool first = false;
       // One-based index into singleMatrices. Zero retains ordinary scoring.
@@ -603,6 +603,7 @@ private:
     SmallVector<SmallVector<Step>> streams;
     std::vector<Matrix2x2> singleMatrices;
     bool sawBarrier = false;
+    bool pairAfterBarrier = false;
 
     explicit Lookahead(size_t width) : streams(width) {
       for (auto& stream : streams) {
@@ -619,8 +620,6 @@ private:
         streams[wire].push_back({wires[wire], wire});
         return true;
       }
-      // A barrier before final readout cannot change the interaction order.
-      // Fall back if a later interaction depends on crossing a barrier.
       if (isa<BarrierOp>(op)) {
         sawBarrier = true;
         for (const auto q : indices) {
@@ -628,9 +627,10 @@ private:
         }
         return true;
       }
-      if (sawBarrier || indices.size() != 2 || !isa<UnitaryOpInterface>(op)) {
+      if (indices.size() != 2 || !isa<UnitaryOpInterface>(op)) {
         return false;
       }
+      pairAfterBarrier |= sawBarrier;
       const auto a = static_cast<QubitIndex>(indices[0]);
       const auto b = static_cast<QubitIndex>(indices[1]);
       const bool first =
@@ -640,12 +640,129 @@ private:
       return true;
     }
 
-    /// Reuse storage across SWAP searches in one traversal.
+    /// Track arrivals across successive SWAP searches in one traversal.
     struct Replay {
+      // Unmatched arrivals follow program qubits across SWAPs.
       SmallVector<QubitIndex> pending;
+      // Physical sites to visit next and the later site of each blocked pair.
+      llvm::SmallBitVector revisit;
+      llvm::SmallBitVector blocked;
+
+      // Reuse storage across SWAP searches in this traversal. Looking ahead
+      // advances only the copies of the live cursors and pending arrivals.
+      SmallVector<const Step*> cursors;
+      SmallVector<QubitIndex> pendingCopy;
       SmallVector<QubitIndex> active;
       SmallVector<QubitIndex> next;
+      Window ready;
+      Window previous;
+      Window window;
+
+      Replay(size_t width, size_t sites)
+          : pending(width, END), revisit(sites, true), blocked(sites) {}
+
+      // Invalidate only interactions whose placement may change. Both
+      // operands must re-enter the traversal in their new physical order.
+      void moved(QubitIndex site, ArrayRef<const Step*> positions,
+                 const Layout<QubitIndex>& layout) {
+        revisit.set(site);
+        const auto q = layout.getProgramIndex(site);
+        if (q >= positions.size() || pending[q] != END) {
+          return;
+        }
+        const auto other = positions[q]->other;
+        if (other != END && other != q) {
+          const auto partner = layout.getHardwareIndex(other);
+          blocked.reset(std::max(site, partner));
+          revisit.set(partner);
+        }
+      }
     };
+
+    /// The window borrows the replay buffers until the next search.
+    template <WireDirection Direction>
+    [[nodiscard]] std::optional<ArrayRef<QubitIndexPair>>
+    get(ArrayRef<const Step*> positions, const Layout<QubitIndex>& layout,
+        Replay& frontier, size_t nlookahead) const {
+      // A blocked pair becomes ready at the second site in physical order.
+      auto* ready = &frontier.ready;
+      ready->clear();
+      for (const auto site : frontier.blocked.set_bits()) {
+        const auto q = layout.getProgramIndex(site);
+        ready->emplace_back(positions[q]->other, q);
+        if (ready->size() - 1 == nlookahead) {
+          break;
+        }
+      }
+      if (ready->empty() || ready->size() - 1 == nlookahead) {
+        for (auto& [a, b] : *ready) {
+          if (a > b) {
+            std::swap(a, b);
+          }
+        }
+        return *ready;
+      }
+
+      auto& cursors = frontier.cursors;
+      cursors.assign(positions.begin(), positions.end());
+      auto& pending = frontier.pendingCopy;
+      pending = frontier.pending;
+      auto& active = frontier.active;
+      active.clear();
+      auto& window = frontier.window;
+      window.clear();
+      auto* previous = &frontier.previous;
+      previous->clear();
+      constexpr auto stride = WireTraversalTraits<Direction>::stride();
+      do {
+        size_t singles = 0;
+        for (const auto q : active) {
+          const auto other = cursors[q]->other;
+          if (other == END) {
+            // A barrier can release another layer, even on a wire already
+            // waiting when the search began. Let the graph order that window.
+            if (pairAfterBarrier && cursors[q]->wire != std::default_sentinel) {
+              return std::nullopt;
+            }
+            continue;
+          }
+          if (other == q) {
+            cursors[q] += stride;
+            active[singles++] = q;
+          } else if (pending[other] == q) {
+            pending[other] = END;
+            ready->emplace_back(other, q);
+          } else {
+            pending[q] = other;
+          }
+        }
+        active.resize(singles);
+        if (!active.empty()) {
+          continue;
+        }
+
+        // Release the layer only after all single-qubit steps. Keep the two
+        // wires of each interaction in arrival order for the next layer.
+        for (auto& pair : *ready) {
+          for (const auto q : {pair.first, pair.second}) {
+            cursors[q] += stride;
+            active.push_back(q);
+          }
+          if (pair.first > pair.second) {
+            std::swap(pair.first, pair.second);
+          }
+          if (!is_contained(*previous, pair)) {
+            window.push_back(pair);
+            if (window.size() - 1 == nlookahead) {
+              return window;
+            }
+          }
+        }
+        std::swap(previous, ready);
+        ready->clear();
+      } while (!active.empty());
+      return window;
+    }
   };
 
   /// Invocation data is prepared before trials, then borrowed read-only.
@@ -2369,18 +2486,18 @@ private:
     constexpr auto stride = WireTraversalTraits<Direction>::stride();
     auto& positions = state.positions;
     auto& pending = frontier.pending;
-    pending.assign(positions.size(), Lookahead::END);
     DenseMap<Operation*, SmallVector<size_t>> barriers;
     auto* active = &frontier.active;
     active->clear();
     auto* next = &frontier.next;
-    for (const auto site : llvm::seq(state.wires.size())) {
+    for (const auto site : frontier.revisit.set_bits()) {
       const auto q = state.layout.getProgramIndex(site);
-      if (q < positions.size()) {
+      if (q < positions.size() && pending[q] == Lookahead::END) {
         assert(positions[q]->wire == state.wires[site]);
         active->push_back(q);
       }
     }
+    frontier.revisit.reset();
 
     while (!active->empty()) {
       next->clear();
@@ -2391,8 +2508,7 @@ private:
         state.wires[site] = step.wire;
         auto* op = step.wire.operation();
         if (other == Lookahead::END) {
-          // Reaching a readout barrier on the last wire releases all
-          // participants in their arrival order.
+          // The last arrival releases all barrier wires in arrival order.
           auto& sites = barriers[op];
           sites.push_back(site);
           if (sites.size() == op->getNumOperands()) {
@@ -2404,6 +2520,7 @@ private:
               positions[wire] += stride;
               next->push_back(wire);
             }
+            barriers.erase(op);
           }
           continue;
         }
@@ -2433,6 +2550,7 @@ private:
           pending[other] = Lookahead::END;
           const size_t partner = state.layout.getHardwareIndex(other);
           if (!env.target.areAdjacent(partner, site)) {
+            frontier.blocked.set(std::max(partner, site));
             continue;
           }
           // Score in operand order, but advance the wires in arrival order.
@@ -2449,6 +2567,12 @@ private:
         next->push_back(q);
       }
       std::swap(active, next);
+    }
+    // Gather incomplete barriers again in physical order after the SWAPs.
+    for (const auto& [op, sites] : barriers) {
+      for (const auto site : sites) {
+        frontier.revisit.set(site);
+      }
     }
   }
 
@@ -2800,7 +2924,9 @@ private:
     Statistics stats;
     // Recorded streams contain no control-flow boundaries.
     Boundary<Direction> boundary(state.positions.empty() ? &block : nullptr);
-    Lookahead::Replay frontier;
+    Lookahead::Replay frontier(state.positions.size(),
+                               state.positions.empty() ? 0
+                                                       : state.wires.size());
 
     while (true) {
       std::optional<CompositeUnitary> composite;
@@ -2828,13 +2954,33 @@ private:
           }
         }
       } else {
-        const auto window =
-            getWindow<Direction>(state.wires, state.layout, boundary);
-        if (window.empty()) {
+        std::optional<ArrayRef<QubitIndexPair>> window;
+        if (!state.positions.empty()) {
+          window = env.lookahead->get<Direction>(state.positions, state.layout,
+                                                 frontier, nlookahead);
+        }
+        if (!window) {
+          frontier.window =
+              getWindow<Direction>(state.wires, state.layout, boundary);
+          window = frontier.window;
+        } else {
+          assert(window->equals(getWindow<Direction>(state.wires, state.layout,
+                                                     boundary)) &&
+                 "lookahead must preserve the wire frontier order");
+        }
+        if (window->empty()) {
           break;
         }
 
-        const auto swaps = search(window, state, arena, env);
+        const auto swaps = search(*window, state, arena, env);
+        if (!state.positions.empty()) {
+          // The SWAPs permute only their endpoints. Mark them all using
+          // the old layout, then visit them in the new physical order.
+          for (const auto& [a, b] : swaps) {
+            frontier.moved(a, state.positions, state.layout);
+            frontier.moved(b, state.positions, state.layout);
+          }
+        }
         insertSWAPs<Mode>(swaps, state, stats, rewriter);
       }
     }

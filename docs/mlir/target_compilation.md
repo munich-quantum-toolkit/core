@@ -413,9 +413,15 @@ the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
 For repeated layout trials on a straight-line circuit, the mapper can record the
-operations on each wire once. It reuses these steps in both directions. For
-control flow or incomplete wire traversals, it follows the program graph on each
+operations on each wire once. It reuses these steps in both directions. A
+barrier releases its wires together when the last one arrives. For control flow
+or incomplete wire traversals, the mapper follows the program graph on each
 trial.
+
+After a SWAP, the mapper updates the recorded interactions that depend on the
+moved qubits. It also checks wires waiting at a barrier. If lookahead reaches a
+barrier that can hide further interactions, the mapper follows the program graph
+for that window. Each trial keeps its own position on each wire.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
