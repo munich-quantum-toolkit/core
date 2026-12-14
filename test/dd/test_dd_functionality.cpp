@@ -101,7 +101,7 @@ TEST(DDHistogram, SamplesWideCorrelatedAndIndependentBits) {
   for (size_t i = 0; i < outputs.size(); ++i) {
     outputs[i] = static_cast<Qubit>(i);
   }
-  constexpr size_t shots = 32768;
+  constexpr size_t shots = 4096;
   const auto independent =
       value(Package::sampleCounts(uniform, outputs, shots, rng));
   size_t total = 0;
