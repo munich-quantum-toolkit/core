@@ -13,6 +13,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Target/OpenQASM/Detail/Frontend.h"
@@ -3002,6 +3003,39 @@ TEST(OpenQASMTargetTest, ImportsHardwareQubitFirstUsedInWhileBody) {
       &context);
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST(OpenQASMTargetTest, AssignsBitSlicesWiderThanAWord) {
+  // The leftmost character is the most significant bit, so `d[k]` is
+  // character `71 - k`. Uneven runs expose swapped halves and off-by-one
+  // shifts in the 70-bit selection.
+  const std::string bits = "001011001110001111000011111000001111110000000111111"
+                           "110000000001111111101";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; bit[72] d = \"" + bits +
+          "\"; output bit[72] c; c = 0; c[1:70] = ~d[2:71];",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager manager(&context);
+  manager.addPass(mlir::mqt::createPromoteClassicalMemory());
+  manager.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
+
+  std::string expected(bits.size(), '0');
+  for (size_t index = 1; index <= 70; ++index) {
+    expected[index] = bits[71 - (index + 1)] == '0' ? '1' : '0';
+  }
+  std::string stored(bits.size(), '0');
+  moduleOp->walk([&](cbit::StoreOp store) {
+    APInt index;
+    APInt value;
+    ASSERT_TRUE(matchPattern(store.getIndex(), m_ConstantInt(&index)));
+    ASSERT_TRUE(matchPattern(store.getValue(), m_ConstantInt(&value)));
+    stored[index.getZExtValue()] = value.isOne() ? '1' : '0';
+  });
+  EXPECT_EQ(stored, expected);
 }
 
 TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {

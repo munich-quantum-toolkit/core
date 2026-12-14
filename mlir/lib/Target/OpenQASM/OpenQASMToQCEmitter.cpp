@@ -489,9 +489,24 @@ private:
       if (expression.selection.empty()) {
         return cbit::ReadOp::create(builder, type, reg).getResult();
       }
-      Value packed = arith::ConstantIntOp::create(builder, type, 0);
-      for (const auto& [ordinal, reference] :
-           llvm::enumerate(expression.selection)) {
+      if (type.getWidth() <= 64) {
+        Value packed = arith::ConstantIntOp::create(builder, type, 0);
+        for (const auto& [ordinal, reference] :
+             llvm::enumerate(expression.selection)) {
+          if (stopped()) {
+            return {};
+          }
+          auto bit = readBit(reference);
+          if (!bit) {
+            return {};
+          }
+          packed = insertBit(packed, bit, ordinal);
+        }
+        return packed;
+      }
+      SmallVector<Value> bits;
+      bits.reserve(expression.selection.size());
+      for (const auto& reference : expression.selection) {
         if (stopped()) {
           return {};
         }
@@ -499,15 +514,9 @@ private:
         if (!bit) {
           return {};
         }
-        auto extended =
-            emitScalarCast(bit, frontend::ScalarType::Bool,
-                           frontend::ScalarType::Uint, type.getWidth());
-        auto shift = arith::ConstantIntOp::create(
-            builder, type, static_cast<int64_t>(ordinal));
-        auto shifted = arith::ShLIOp::create(builder, extended, shift);
-        packed = arith::OrIOp::create(builder, packed, shifted);
+        bits.push_back(bit);
       }
-      return packed;
+      return packBits(bits);
     }
     case frontend::BitVectorExpressionKind::Not: {
       auto operand = emitBitVectorExpression(expression.operand);
@@ -2240,19 +2249,92 @@ private:
     }
     // Read the complete RHS before storing any bit, including overlapping
     // slices.
-    auto type = cast<IntegerType>(value.getType());
-    for (const auto& [ordinal, target] :
-         llvm::enumerate(assignment.selection)) {
+    if (cast<IntegerType>(value.getType()).getWidth() <= 64) {
+      for (const auto& [ordinal, target] :
+           llvm::enumerate(assignment.selection)) {
+        if (stopped()) {
+          return;
+        }
+        assignBit(target, extractBit(value, ordinal));
+      }
+      return;
+    }
+    SmallVector<Value> bits;
+    splitBits(value, bits);
+    for (const auto [bit, target] :
+         llvm::zip_equal(bits, assignment.selection)) {
       if (stopped()) {
         return;
       }
-      auto shift = arith::ConstantIntOp::create(builder, type,
-                                                static_cast<int64_t>(ordinal));
-      auto shifted = arith::ShRUIOp::create(builder, value, shift);
-      auto bit = emitScalarCast(shifted, frontend::ScalarType::Uint,
-                                frontend::ScalarType::Uint, 1);
       assignBit(target, bit);
     }
+  }
+
+  [[nodiscard]] Value insertBit(Value packed, Value bit, size_t ordinal) {
+    auto type = cast<IntegerType>(packed.getType());
+    auto extended = emitScalarCast(bit, frontend::ScalarType::Bool,
+                                   frontend::ScalarType::Uint, type.getWidth());
+    auto shift = arith::ConstantIntOp::create(builder, type,
+                                              static_cast<int64_t>(ordinal));
+    auto shifted = arith::ShLIOp::create(builder, extended, shift);
+    return arith::OrIOp::create(builder, packed, shifted);
+  }
+
+  /// Pack `bits`, least significant first, into one integer.
+  ///
+  /// Inserting each bit into the full width needs one constant of that width
+  /// per bit, which is quadratic in the width. Packing the halves first keeps
+  /// the constants at most 64 bits wide below the top levels.
+  [[nodiscard]] Value packBits(ArrayRef<Value> bits) {
+    const auto width = static_cast<unsigned>(bits.size());
+    auto type = builder.getIntegerType(width);
+    if (width <= 64) {
+      Value packed = arith::ConstantIntOp::create(builder, type, 0);
+      for (const auto [ordinal, bit] : llvm::enumerate(bits)) {
+        packed = insertBit(packed, bit, ordinal);
+      }
+      return packed;
+    }
+    const auto low = width / 2;
+    auto lowPart =
+        arith::ExtUIOp::create(builder, type, packBits(bits.take_front(low)));
+    auto highPart =
+        arith::ExtUIOp::create(builder, type, packBits(bits.drop_front(low)));
+    auto shift = arith::ConstantIntOp::create(builder, type, low);
+    auto shifted = arith::ShLIOp::create(builder, highPart, shift);
+    return arith::OrIOp::create(builder, lowPart, shifted);
+  }
+
+  [[nodiscard]] Value extractBit(Value value, size_t ordinal) {
+    auto shift = arith::ConstantIntOp::create(builder, value.getType(),
+                                              static_cast<int64_t>(ordinal));
+    auto shifted = arith::ShRUIOp::create(builder, value, shift);
+    return emitScalarCast(shifted, frontend::ScalarType::Uint,
+                          frontend::ScalarType::Uint, 1);
+  }
+
+  /// Append the bits of `value`, least significant first.
+  ///
+  /// Extracting each bit of a wide value directly needs one constant of the
+  /// full width per bit, which is quadratic in the width. Halving keeps the
+  /// constants at most 64 bits wide below the top levels.
+  void splitBits(Value value, SmallVectorImpl<Value>& bits) {
+    const auto width = cast<IntegerType>(value.getType()).getWidth();
+    if (width <= 64) {
+      for (unsigned ordinal = 0; ordinal < width; ++ordinal) {
+        bits.push_back(extractBit(value, ordinal));
+      }
+      return;
+    }
+    const auto low = width / 2;
+    splitBits(
+        arith::TruncIOp::create(builder, builder.getIntegerType(low), value),
+        bits);
+    auto shift = arith::ConstantIntOp::create(builder, value.getType(), low);
+    auto high = arith::ShRUIOp::create(builder, value, shift);
+    splitBits(arith::TruncIOp::create(
+                  builder, builder.getIntegerType(width - low), high),
+              bits);
   }
 
   void emitMeasurement(const frontend::MeasurementStatement& measurement) {
