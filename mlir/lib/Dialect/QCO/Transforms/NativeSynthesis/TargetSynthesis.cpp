@@ -151,21 +151,29 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
   return unitary.getUnitaryMatrix<Matrix2x2>();
 }
 
-/// Share one matrix per fixed controlled gate across routing trials.
+/// Avoid composing a dynamic matrix for simple controlled gates.
 static std::optional<Matrix4x4> gateMatrix4x4(UnitaryOpInterface unitary) {
   auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
   auto* body = getSingleTargetGate(ctrl);
   if (body == nullptr || ctrl.getNumControls() != 1) {
     return unitary.getUnitaryMatrix<Matrix4x4>();
   }
-  // Each specialization stores only the numeric result of composing the
-  // control body. Parameterized gates still depend on the individual IR.
+  // Share each fixed gate's numeric matrix across routing trials. A
+  // controlled phase depends on the angle of the individual operation.
   return TypeSwitch<Operation*, std::optional<Matrix4x4>>(body)
       .Case<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
           [&](auto) {
             static const auto MATRIX = unitary.getUnitaryMatrix<Matrix4x4>();
             return MATRIX;
           })
+      .Case([](POp phase) -> std::optional<Matrix4x4> {
+        const auto matrix = phase.getUnitaryMatrix();
+        if (!matrix) {
+          return std::nullopt;
+        }
+        // Only |11> acquires the phase of the target's |1> state.
+        return Matrix4x4::fromDiagonal(1, 1, 1, (*matrix)(1, 1));
+      })
       .Default([&](auto) { return unitary.getUnitaryMatrix<Matrix4x4>(); });
 }
 

@@ -851,6 +851,22 @@ TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
   expectEquivalent(expected, compiled);
 }
 
+TEST_F(TargetSynthesisTest, NativeFusionPreservesDistinctControlledPhases) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto [a, b] =
+        builder.cp(.37, builder.staticQubit(0), builder.staticQubit(1));
+    std::tie(a, b) = builder.cx(a, b);
+    builder.cp(-.73, a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> compiled = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*compiled, mlir::qco::createFuseTwoQubitGates())));
+  // On the active branch the target flips with a different phase per input.
+  EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
+  expectEquivalent(expected, compiled);
+}
+
 TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   auto expected = build([](QCOProgramBuilder& builder) {
     auto control = builder.staticQubit(0);
