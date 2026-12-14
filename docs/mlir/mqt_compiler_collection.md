@@ -119,11 +119,13 @@ assert QCProgram.from_quake(quake).is_valid
 Use one straight-line entry point without arguments. Allocate program qubits
 with a fixed size or use static device sites. Bind all gate parameters and use
 constant indices. The exporter supports H, X, Y, Z, S, S†, T, T†, P, R, RX, RY,
-RZ, U2, U and SWAP, including controlled gates. Decompose other gates before
+RZ, U2, U and SWAP. You can apply controls and inverses to a single gate when
+its operands follow the declared qubit order. Decompose other gates before
 export. MQT Core omits barriers and the program's global phase.
 
 You can reset a qubit before measuring it. Measure each qubit at most once,
-after its last operation. Store each measurement in a distinct output bit.
+after its last operation. Store each measurement in a distinct output bit. If
+you plan to import the kernel into MQT Core, include at least one measurement.
 
 Each measurement name `cN` records the bit index across all output registers.
 For example, `c3` denotes the fourth bit. When you import the kernel, MQT Core

@@ -51,14 +51,16 @@ static void expectQuakeShots(std::string_view source, const std::string& row) {
 
 TEST(QuakeExport, PreservesGateModifiersAndSparseReadout) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(
-    OPENQASM 2.0;
-    include "qelib1.inc";
-    qreg q[3];
-    creg c[4];
-    h q[2]; sdg q[2]; rz(-pi/2) q[2]; h q[2];
-    cx q[1], q[0]; cx q[2], q[0];
-    measure q[1] -> c[1];
-    measure q[0] -> c[3];
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[3] q;
+    bit[4] c;
+    x q[2];
+    h q[0]; ctrl @ sdg q[2], q[0]; rz(-pi/2) q[0]; h q[0];
+    h q[1]; inv @ ctrl @ sdg q[0], q[1]; rz(-pi/2) q[1]; h q[1];
+    cx q[1], q[0];
+    c[1] = measure q[1];
+    c[3] = measure q[0];
   )qasm");
   MQT_ASSERT_SUCCESS(qc);
   auto source = qc->toQuake();
@@ -66,9 +68,32 @@ TEST(QuakeExport, PreservesGateModifiersAndSparseReadout) {
   EXPECT_NE(source->find(R"(registerName = "c1")"), std::string::npos);
   EXPECT_NE(source->find(R"(registerName = "c3")"), std::string::npos);
 
-  // The two phases combine to Z, so the Hadamards turn them into X.
-  // Only q[2] controls a flip of q[0]. MQT Core reads q[0] then q[1].
-  expectQuakeShots(*source, "10");
+  // The phases combine to Z on q[0] and cancel on q[1]. Import represents
+  // the controlled S dagger as a control around an inverse modifier.
+  auto imported = mlir::QCProgram::fromQuakeString(*source);
+  MQT_ASSERT_SUCCESS(imported);
+  auto exported = imported->toQuake();
+  MQT_ASSERT_SUCCESS(exported);
+  expectQuakeShots(*exported, "10");
+}
+
+TEST(QuakeExport, RejectsOverflowingOutputWidth) {
+  auto qc = mlir::QCProgram::fromMLIRString(R"mlir(
+    module {
+      func.func @main() -> (!cbit.reg<9223372036854775807>, !cbit.reg<2>) attributes {mqt.entry_point} {
+        %q = qc.alloc : !qc.qubit
+        %a = cbit.alloc(#cbit.init<zero>) : !cbit.reg<9223372036854775807>
+        %b = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
+        %m = qc.measure %q : !qc.qubit -> i1
+        %one = arith.constant 1 : index
+        cbit.store %m, %b[%one] : !cbit.reg<2>
+        qc.dealloc %q : !qc.qubit
+        return %a, %b : !cbit.reg<9223372036854775807>, !cbit.reg<2>
+      }
+    }
+  )mlir");
+  MQT_ASSERT_SUCCESS(qc);
+  EXPECT_TRUE(llvm::errorToBool(qc->toQuake().takeError()));
 }
 
 TEST(QuakeExport, RejectsOverwrittenMeasurement) {

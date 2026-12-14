@@ -72,6 +72,9 @@ struct Layout {
           !outputs.try_emplace(reg, bits).second) {
         return ret.emitOpError("requires distinct output registers");
       }
+      if (type.getWidth() > std::numeric_limits<int64_t>::max() - bits) {
+        return ret.emitOpError("flattened output width exceeds int64_t");
+      }
       bits += type.getWidth();
     }
 
@@ -233,20 +236,27 @@ private:
 
   LogicalResult emitGate(UnitaryOpInterface gate) {
     auto body = gate;
-    if (auto ctrl = dyn_cast<CtrlOp>(gate.getOperation())) {
-      body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
-      if (!body ||
-          !llvm::equal(body.getTargets(), ctrl.getBody()->getArguments())) {
-        return ctrl.emitOpError(
-            "requires a single gate on the declared targets");
+    bool adjoint = false;
+    // Each control adds leading qubits. Preserving block argument order lets
+    // us use the outer operands for both ctrl(inv(gate)) and inv(ctrl(gate)).
+    while (isa<CtrlOp, InvOp>(body.getOperation())) {
+      if (isa<InvOp>(body.getOperation())) {
+        adjoint = !adjoint;
       }
+      auto& block = body->getRegion(0).front();
+      auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(block);
+      if (!inner || !llvm::equal(inner.getQubits(), block.getArguments())) {
+        return body->emitOpError(
+            "requires one gate using the declared qubits in order");
+      }
+      body = inner;
     }
     auto kind = getStandardGate(body.getOperation());
     if (kind == StandardGate::Id) {
       return success();
     }
-    const bool adjoint = kind == StandardGate::Sdg || kind == StandardGate::Tdg;
-    if (adjoint) {
+    if (kind == StandardGate::Sdg || kind == StandardGate::Tdg) {
+      adjoint = !adjoint;
       kind = kind == StandardGate::Sdg ? StandardGate::S : StandardGate::T;
     }
     ArrayRef<QuakeGate> gates(QUAKE_GATES);
@@ -265,14 +275,14 @@ private:
       operands.push_back(
           arith::ConstantOp::create(builder_, builder_.getUnknownLoc(), attr));
     }
-    auto controls = gate.getControls();
-    auto targets = gate.getTargets();
+    auto qubits = gate.getQubits();
+    const auto targets = body.getNumTargets();
     auto sizes = builder_.getDenseI32ArrayAttr({
         static_cast<int32_t>(operands.size()),
-        static_cast<int32_t>(controls.size()),
-        static_cast<int32_t>(targets.size()),
+        static_cast<int32_t>(qubits.size() - targets),
+        static_cast<int32_t>(targets),
     });
-    for (auto qubit : llvm::concat<Value>(controls, targets)) {
+    for (auto qubit : qubits) {
       auto ref = reference(qubit);
       if (!ref || llvm::is_contained(operands, ref)) {
         return gate->emitOpError("requires distinct unmeasured qubits");
