@@ -223,7 +223,7 @@ static void absorbOneQubitIntoRun(FusableTwoQubitRun& run,
                                   UnitaryOpInterface op,
                                   const Matrix2x2& opMatrix,
                                   unsigned wireIndex) {
-  run.composed.premultiplyBy(opMatrix.embedInTwoQubit(wireIndex));
+  run.composed.premultiplyByEmbedded1Q(opMatrix, wireIndex);
   run.ops.push_back(op.getOperation());
   (wireIndex == 0 ? run.tailA : run.tailB) = op.getOutputQubit(0);
 }
@@ -298,7 +298,7 @@ static SmallVector<Value> getQubitValues(ValueRange values,
 static SmallVector<SiteId, 2> getOperationSites(OperandRange wires,
                                                 const SiteMap* sites) {
   SmallVector<SiteId, 2> result;
-  if (sites != nullptr) {
+  if (sites != nullptr && !sites->empty()) {
     for (Value wire : wires) {
       auto found = sites->find(wire);
       if (found == sites->end()) {
@@ -965,7 +965,7 @@ Matrix4x4 NativeCostTracker::withTrailingGates(Matrix4x4 matrix, size_t a,
                                                size_t b) const {
   for (size_t vertex : {a, b}) {
     if (const auto& gate = trailingGates_[vertex]) {
-      matrix.premultiplyBy(gate->embedInTwoQubit(vertex == a ? 0 : 1));
+      matrix.premultiplyByEmbedded1Q(*gate, vertex == a ? 0 : 1);
     }
   }
   return matrix;
@@ -1090,8 +1090,7 @@ void NativeCostTracker::append(Operation* operation,
     } else if (const size_t partner = partners_[vertex];
                partner != partners_.size()) {
       auto& run = runs_[std::min(vertex, partner)];
-      run.matrix.premultiplyBy(
-          matrix->embedInTwoQubit(vertex < partner ? 0 : 1));
+      run.matrix.premultiplyByEmbedded1Q(*matrix, vertex < partner ? 0 : 1);
       if (run.fusion == Fusion::Single) {
         run.fusion = Fusion::Composed;
       }
@@ -1803,7 +1802,19 @@ protected:
     const bool checkTopology =
         !indexed && target.connectivityKind() ==
                         CompilerTarget::Connectivity::Kind::Explicit;
+    const bool uniform = target.hasUniformOperationSupport();
+    bool needsSites = !uniform;
     const auto topology = [&](Operation* op, ArrayRef<SiteId> placement) {
+      // Uniform capabilities cover legal placements only. Keep the exact
+      // queries for malformed input to standalone synthesis.
+      if (placement.empty()) {
+        if (auto wire = dyn_cast<StaticOp>(op)) {
+          const auto site = static_cast<SiteId>(wire.getIndex());
+          needsSites = needsSites || !target.vertexForSite(site);
+        }
+      } else if (placement.size() == 2 && placement[0] == placement[1]) {
+        needsSites = true;
+      }
       return checkTopology ? verifyTopology(op, placement, target) : success();
     };
     auto sites = target.hasDeviceConstraints()
@@ -1814,13 +1825,19 @@ protected:
       return;
     }
 
+    // Fusion and lowering act on the same wires. After checking topology
+    // and regional joins, uniform targets need no further site tracking.
+    if (!needsSites) {
+      *sites = SiteMap{};
+    }
     SynthesisListener listener(*sites, !cleanup_);
-    IRRewriter rewriter(&getContext(), &listener);
+    auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
+    IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
     if (targetBasis) {
       RewritePatternSet patterns(&getContext());
       decomposition::populateRotationCompositionPatterns(patterns);
-      if (!target.hasUniformOperationSupport()) {
+      if (!uniform) {
         mqt::populateTwoQubitRotationPatterns(patterns, &target, &*sites);
       }
       if (targetBasis->entangler) {
@@ -1829,12 +1846,13 @@ protected:
       }
       auto config = compositionConfig;
       if (failed(applyPatternsGreedily(moduleOp, std::move(patterns),
-                                       config.setListener(&listener)))) {
+                                       config.setListener(fusionListener)))) {
         signalPassFailure();
         return;
       }
       decomposition::SingleQubitRunFusion fusion(
-          *targetBasis, &target, GreedyRewriteConfig{}.setListener(&listener));
+          *targetBasis, &target,
+          GreedyRewriteConfig{}.setListener(fusionListener));
       if (failed(fuseGateRuns(rewriter, moduleOp, *emissionBasis, analysis,
                               &target, &*sites, false,
                               equatorial ? nullptr : &fusion))) {
@@ -1877,7 +1895,7 @@ protected:
       return;
     }
     // Uniform capabilities cover both directions of every legal coupling.
-    if (needsOrientation && !target.hasUniformOperationSupport() &&
+    if (needsOrientation && !uniform &&
         llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;
@@ -2032,8 +2050,9 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
 }
 
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
-/// Two controlled Paulis on the same pair of segments cancel exactly.
-static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
+/// Two controlled Paulis on the same segments cancel exactly.
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target) {
   using enum mqt::PauliAxis;
   struct Segment {
     size_t id;
@@ -2041,15 +2060,25 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
   };
   // Operand addresses stay valid when we replace their incoming SSA values.
   DenseMap<OpOperand*, Segment> active;
-  DenseMap<std::pair<size_t, size_t>, CtrlOp> pending;
+  DenseMap<SmallVector<size_t, 3>, CtrlOp> pending;
+  // Preserve fanout for placement. Removing a pair across another edge
+  // on a control can break a cheaper joint decomposition.
+  const bool routing =
+      target != nullptr && target->connectivityKind() !=
+                               CompilerTarget::Connectivity::Kind::AllToAll;
   size_t next = 0;
   bool changed = false;
   for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+    if (multi && active.empty() && gate.getNumControls() < 2) {
+      continue;
+    }
     auto* body = getSingleTargetGate(gate);
     const auto targetAxis = body != nullptr ? commutingAxis(body) : I;
     const bool candidate =
-        gate.getNumControls() == 1 && isa_and_present<XOp, YOp, ZOp>(body);
-    std::pair<size_t, size_t> key;
+        (multi ? gate.getNumControls() >= 2 : gate.getNumControls() == 1) &&
+        isa_and_present<XOp, YOp, ZOp>(body) &&
+        (target == nullptr || !target->supports(gate));
+    SmallVector<size_t, 3> key;
     bool continues = true;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
@@ -2060,11 +2089,13 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
       if (it != active.end()) {
         active.erase(it);
       }
-      if (id == 0 && !candidate) {
+      if (!candidate && (id == 0 || (routing && control))) {
         continue;
       }
       const auto segment = id != 0 ? id : ++next;
-      (control ? key.first : key.second) = segment;
+      if (candidate) {
+        key.push_back(segment);
+      }
 
       // Each wire has one user. Visit each intervening edge at most once.
       auto wire = gate.getOutputQubit(i);
@@ -2083,10 +2114,8 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
     if (!candidate) {
       continue;
     }
-    // A segment has a fixed axis. Only CZ has two Z segments.
-    if (targetAxis == Z && key.second < key.first) {
-      std::swap(key.first, key.second);
-    }
+    // Controls are symmetric. A controlled Z is symmetric in all wires.
+    llvm::sort(key.begin(), targetAxis == Z ? key.end() : key.end() - 1);
     if (auto it = pending.find(key); it != pending.end()) {
       auto first = it->second;
       pending.erase(it);
@@ -2120,7 +2149,8 @@ bool cancelCommutingPairs(ModuleOp moduleOp) {
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::skip();
       }
-      changed |= cancelCommutingPairs(*block, rewriter);
+      changed |= cancelCommutingPairs(*block, rewriter,
+                                      /*multi=*/false, nullptr);
       return WalkResult::advance();
     });
   }

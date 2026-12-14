@@ -28,6 +28,8 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "ExactUnitaryTest.h"
+
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1625,6 +1627,84 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
     }
   });
   EXPECT_EQ(singleControlled, 6U);
+}
+
+TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
+  for (const StringRef middle : {
+           "control",
+           "Z",
+           "H",
+           "barrier",
+           "nested",
+           "parity",
+           "broken parity",
+           "opposite phases",
+           "residual phase",
+       }) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
+          auto [bits, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto a = bits[0];
+          auto c = bits[1];
+          if (middle == "Z") {
+            t = b.z(t);
+          } else if (middle == "H") {
+            a = b.h(a);
+          } else if (middle == "barrier") {
+            t = b.barrier({t})[0];
+          } else if (middle == "control") {
+            t = b.cx(t, b.staticQubit(3)).first;
+          } else if (middle == "opposite phases" ||
+                     middle == "residual phase") {
+            std::tie(c, t) = b.cx(c, t);
+            std::tie(c, t) = b.cx(c, b.p(0.25, t));
+            t = b.rz(middle == "opposite phases" ? -0.25 : 0.25, t);
+          } else {
+            const bool parity = middle != "nested";
+            Value d = b.staticQubit(3);
+            if (parity) {
+              std::tie(a, c) = b.cx(a, c);
+            } else {
+              std::tie(d, t) = b.cx(d, t);
+            }
+            auto [inputs, value] = b.mcx({c, parity ? d : t}, parity ? t : d);
+            value = b.cx(value, b.staticQubit(4)).first;
+            auto [outputs, restored] = b.mcx({inputs[1], inputs[0]}, value);
+            c = outputs[1];
+            if (parity) {
+              t = restored;
+              std::tie(a, c) = b.cx(a, middle == "parity" ? c : b.h(c));
+            } else {
+              t = b.cx(restored, outputs[0]).second;
+            }
+          }
+          b.mcx({c, a}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+    expectFullyLowered(*moduleOp);
+    ::mqt::test::expectFullUnitaryEqual(
+        *original, *moduleOp,
+        countStaticQubits(*moduleOp->getOps<func::FuncOp>().begin()));
+
+    const auto cost = countEffectiveCxOps(*moduleOp) +
+                      countSingleControlledGates<ZOp>(*moduleOp);
+    if (middle == "control") {
+      EXPECT_LE(cost, 7U);
+    } else if (middle == "Z") {
+      EXPECT_LE(cost, 1U);
+    } else if (middle == "parity" || middle == "nested") {
+      EXPECT_LE(cost, middle == "parity" ? 13U : 15U);
+    } else if (middle == "opposite phases") {
+      EXPECT_LE(cost, 4U);
+    } else if (middle == "barrier") {
+      EXPECT_EQ(cost, 12U);
+    }
+  }
 }
 
 TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {

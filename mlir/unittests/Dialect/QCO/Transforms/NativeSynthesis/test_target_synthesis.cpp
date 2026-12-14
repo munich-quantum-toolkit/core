@@ -4889,6 +4889,9 @@ TEST_F(TargetSynthesisTest,
     [[maybe_unused]] auto [q30, q20] = builder.cx(q30Input, q20Input);
     return llvm::SmallVector<Value>{};
   });
+  EXPECT_FALSE(expectTargetFailure(*unknownSite, target,
+                                   mlir::qco::createTargetNativeSynthesis())
+                   .empty());
   const auto diagnostics = expectTargetFailure(
       *unknownSite, target, mlir::qco::createVerifyTargetConformance());
   EXPECT_NE(diagnostics.find("target does not contain static site 30"),

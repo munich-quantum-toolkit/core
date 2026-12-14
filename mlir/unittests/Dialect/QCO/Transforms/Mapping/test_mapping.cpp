@@ -68,6 +68,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -3000,7 +3001,7 @@ static constexpr std::array<size_t, 8> K_ROUTING_BASIS_STATES{
 
 /// Build a CX network with deterministic X- or Z-basis output.
 static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
-    MLIRContext* context, bool structured, bool xBasis, size_t basis,
+    MLIRContext* context, bool structured, bool xBasis, uint64_t basis,
     ArrayRef<std::pair<size_t, size_t>> interactions =
         {{5, 0}, {0, 3}, {3, 1}, {1, 4}, {4, 2}, {2, 5}, {2, 0}},
     size_t width = 6) {
@@ -3009,7 +3010,7 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
     SmallVector<Value> qubits;
     for (size_t i = 0; i < width; ++i) {
       Value qubit = builder.allocQubit();
-      if ((basis & (size_t{1} << i)) != 0) {
+      if ((basis & (uint64_t{1} << i)) != 0) {
         qubit = builder.x(qubit);
       }
       qubits.push_back(xBasis ? builder.h(qubit) : qubit);
@@ -3036,6 +3037,44 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
     }
     return bits;
   });
+}
+
+TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
+  // Round-robin pairings give each wire 21 partners in 21 layers of 20 CXs.
+  constexpr size_t width = 40;
+  constexpr uint64_t basis = 0xA5'39'BC'17'62ULL;
+  std::bitset<width> expected(basis);
+  SmallVector<std::pair<size_t, size_t>> interactions;
+  auto order = llvm::to_vector(llvm::seq(width));
+  for (size_t layer = 0; layer < 21; ++layer) {
+    for (size_t i = 0; i < width / 2; ++i) {
+      const auto control = order[i];
+      const auto target = order[width - 1 - i];
+      interactions.emplace_back(control, target);
+      if (expected[control]) {
+        expected.flip(target);
+      }
+    }
+    std::rotate(order.begin() + 1, order.begin() + 2, order.end());
+  }
+  const auto target = withNativeBasis(getSquareGridTarget(7), "cz");
+  // Exercise both the fallback and bounded A* search with nine spare sites.
+  for (const size_t budget : {1U, 64U * 1024U}) {
+    SCOPED_TRACE(budget);
+    auto moduleOp = makeRoutingBasisProgram(context.get(), false, false, basis,
+                                            interactions, width);
+    ASSERT_TRUE(succeeded(runMapping(
+        *moduleOp, target,
+        MappingPassOptions{
+            .niterations = 1, .ntrials = 2, .searchMemoryLimit = budget})));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    ASSERT_EQ(actual->size(), 1U);
+    EXPECT_EQ(actual->begin()->first, expected.to_string());
+  }
 }
 
 TEST_F(MappingPassFixture, PreserveInteractionPathBasisStates) {

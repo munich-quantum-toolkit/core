@@ -23,8 +23,38 @@ class TargetAwareQCOOptimization<string argument>
 def CombineControlledGates
     : TargetAwareQCOOptimization<"combine-controlled-gates"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "Combine gates along the same ordered control and target wires";
+  let summary =
+      "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Tracks known Pauli eigenstates along scalar wires after explicit resets.
+    A zero control disables the body. The pass removes it only if its
+    classical computations can be discarded. A one control can be removed
+    from any controlled body. Barriers and unknown states stop propagation.
+
+    Cancels matching multi-controlled Paulis when the intervening operations
+    preserve Z on the controls and the Pauli axis on the target. Control order
+    can differ. Before routing, an intervening gate that uses a control on
+    another edge can stop cancellation to preserve the fanout for placement.
+    These rewrites run within a block before combining bodies and
+    require uniform operation support when a target is specified.
+
+    Removes a shared control from Toffolis in a function block when
+    the resulting CX gates preserve all wire values and phases for
+    control zero. The control can appear in either position. If the
+    other controlled operations only apply phases on unchanged values,
+    the pass can delete the Toffolis entirely.
+
+    The pass follows up to 128 operations on the affected wires, tracks
+    XORs through CX gates and cancels opposite phases on equal parities.
+    A wire whose values agree can leave the network while the proof
+    continues on the remaining wires. Other targets can stay controlled,
+    as in a controlled swap.
+    The pass recognizes explicit Toffolis and the six-CX decomposition
+    with H, T and Tdg gates. Target compilation preserves native Toffolis
+    even when only specific triples of sites support them. Before routing,
+    the pass can leave a pair with an idle target in a Toffoli chain
+    for joint decomposition after placement.
+
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The
     control/target partition must match. Linear qubit values make intervening
@@ -858,6 +888,18 @@ def DecomposeMultiControlled
     targets). Set `min-controls` to also require a minimum number of controls.
     For example, `min-controls=256` preserves gates with up to 255 controls
     regardless of the number of targets. The `qco.rccx` gate has two controls.
+
+    Matching Toffoli gates can use relative-phase Toffolis when the
+    intervening circuit preserves the computational basis values of all three
+    wires. The pass follows diagonal gates, controls and nested CX or Toffoli
+    pairs that restore their targets. Both replacements use the same control
+    order so their phases cancel. A single Z on the target reduces the pair
+    to Z and a CZ on the controls. Nested pairs that share a parity can use
+    one relative-phase Toffoli per half.
+
+    A pair can instead drop a shared control when setting it to zero leaves
+    the target unchanged. The pass proves this for target operations guarded
+    by that control and pairs of opposite P or RZ angles.
 
     HP24 borrows one of the gate's qubits as a dirty ancilla for odd control
     counts and two for even counts. The exact adjoint restores them and cancels

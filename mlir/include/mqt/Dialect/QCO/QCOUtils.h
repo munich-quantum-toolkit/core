@@ -12,11 +12,14 @@
 
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -51,6 +54,25 @@ namespace mlir::qco {
 [[nodiscard]] inline bool isCX(CtrlOp op) {
   return isa_and_present<XOp>(getSingleTargetGate(op)) &&
          op->getNumOperands() == 2;
+}
+
+/// Match a single-qubit gate diagonal in the computational basis.
+[[nodiscard]] inline bool isDiagonalSingleQubitGate(Operation* op) {
+  return isa_and_present<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
+}
+
+/// Look through single-operation controls and inverses of diagonal gates.
+[[nodiscard]] inline bool isDiagonalGate(Operation* op) {
+  while (isa_and_present<CtrlOp, InvOp>(op)) {
+    op = mqt::getSoleBodyUnitary<UnitaryOpInterface>(op->getRegion(0).front());
+  }
+  return isDiagonalSingleQubitGate(op);
+}
+
+/// Match a controlled X with one or more controls and no other body operations.
+[[nodiscard]] inline bool isControlledX(CtrlOp op) {
+  return isa_and_present<XOp>(getSingleTargetGate(op)) &&
+         op->getNumOperands() > 1;
 }
 
 /// Eliminate a rotation within the explicit optimization tolerance.
