@@ -350,6 +350,16 @@ TEST(UnitaryMatrix4x4, PremultiplyBy) {
   EXPECT_TRUE(acc.isApprox(phase * swap));
 }
 
+TEST(UnitaryMatrix4x4, PremultiplyByEmbedded1Q) {
+  const auto gate = Matrix2x2::fromElements(0.6, 0.8i, 0.8, -0.6i);
+  const auto input = Matrix4x4::kron(gate, gate.adjoint()) * swapMatrix();
+  for (size_t wire = 0; wire < 2; ++wire) {
+    auto product = input;
+    product.premultiplyByEmbedded1Q(gate, wire);
+    EXPECT_TRUE(product.isApprox(gate.embedInTwoQubit(wire) * input));
+  }
+}
+
 TEST(UnitaryMatrix4x4, IsApprox) {
   const Matrix4x4 a = Matrix4x4::identity();
   Matrix4x4 b = a;

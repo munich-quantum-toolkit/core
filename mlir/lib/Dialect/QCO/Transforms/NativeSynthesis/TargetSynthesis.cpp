@@ -223,7 +223,7 @@ static void absorbOneQubitIntoRun(FusableTwoQubitRun& run,
                                   UnitaryOpInterface op,
                                   const Matrix2x2& opMatrix,
                                   unsigned wireIndex) {
-  run.composed.premultiplyBy(opMatrix.embedInTwoQubit(wireIndex));
+  run.composed.premultiplyByEmbedded1Q(opMatrix, wireIndex);
   run.ops.push_back(op.getOperation());
   (wireIndex == 0 ? run.tailA : run.tailB) = op.getOutputQubit(0);
 }
@@ -965,7 +965,7 @@ Matrix4x4 NativeCostTracker::withTrailingGates(Matrix4x4 matrix, size_t a,
                                                size_t b) const {
   for (size_t vertex : {a, b}) {
     if (const auto& gate = trailingGates_[vertex]) {
-      matrix.premultiplyBy(gate->embedInTwoQubit(vertex == a ? 0 : 1));
+      matrix.premultiplyByEmbedded1Q(*gate, vertex == a ? 0 : 1);
     }
   }
   return matrix;
@@ -1090,8 +1090,7 @@ void NativeCostTracker::append(Operation* operation,
     } else if (const size_t partner = partners_[vertex];
                partner != partners_.size()) {
       auto& run = runs_[std::min(vertex, partner)];
-      run.matrix.premultiplyBy(
-          matrix->embedInTwoQubit(vertex < partner ? 0 : 1));
+      run.matrix.premultiplyByEmbedded1Q(*matrix, vertex < partner ? 0 : 1);
       if (run.fusion == Fusion::Single) {
         run.fusion = Fusion::Composed;
       }
