@@ -44,6 +44,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <numbers>
 #include <tuple>
 #include <utility>
 
@@ -223,6 +224,71 @@ TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
       EXPECT_LE(countControls(*moduleOp), 3U);
     }
   }
+}
+
+TEST_F(CombineControlledGatesTest, RestoresControlInAnotherBasis) {
+  for (const StringRef basis :
+       {"H", "SX", "different axes", "rotations", "residual"}) {
+    SCOPED_TRACE(basis.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto shared = controls[0];
+          auto other = controls[1];
+          if (basis == "H") {
+            // CZ changes the bit in the Hadamard basis on control one.
+            std::tie(shared, other) = b.cz(shared, b.h(other));
+            other = b.h(other);
+          } else if (basis == "SX") {
+            // SX Z SX is diagonal even though SX is not self-inverse.
+            constexpr auto quarter = std::numbers::pi / 4;
+            std::tie(shared, other) =
+                b.cx(shared, b.rz(3 * quarter, b.sx(other)));
+            other = b.sx(b.rz(quarter, other));
+          } else if (basis == "different axes") {
+            constexpr auto half = std::numbers::pi / 2;
+            std::tie(shared, other) = b.cx(shared, b.ry(half, other));
+            other = b.rx(half, b.rz(half, other));
+          } else {
+            std::tie(shared, other) =
+                b.cx(shared, b.rz(0.37, b.rx(-0.9, other)));
+            const double angle = basis == "residual" ? -0.36 : -0.37;
+            other = b.rx(0.9, b.rz(angle, other));
+          }
+          b.mcx({other, shared}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+    if (basis != "residual") {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, FoldsCXChainAcrossReductions) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+    auto [first, y] =
+        b.mcx({b.staticQubit(0), b.staticQubit(2)}, b.staticQubit(3));
+    auto [next, x] = b.mcx({first[0], b.staticQubit(1)}, first[1]);
+    auto [shared, t] = b.cp(0.37, next[0], x);
+    auto [left, u] = b.mcx({shared, next[1]}, t);
+    auto middle = b.mcx({left[0], u}, y).first;
+    auto [right, v] = b.mcx({left[1], middle[0]}, middle[1]);
+    auto [control, a] = b.cz(right[1], b.h(right[0]));
+    b.mcx({control, b.h(a)}, v);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original(moduleOp->clone());
+  ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+  // The six Toffolis need only five CXs in addition to CZ and CP.
+  moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+  EXPECT_LE(countControls(*moduleOp), 7U);
 }
 
 TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {

@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -47,13 +48,57 @@ namespace mlir::qco {
 #define GEN_PASS_DEF_COMBINECONTROLLEDGATES
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
+static std::optional<double> rotationAngle(UnitaryOpInterface op) {
+  if (op.getNumParams() != 0) {
+    auto angle = mqt::valueToDouble(op.getParameter(0));
+    return angle && std::isfinite(*angle) ? angle : std::nullopt;
+  }
+  if (isa<IdOp>(op)) {
+    return 0.;
+  }
+  const auto period = mqt::getFixedGatePowerPeriod(op.getBaseSymbol());
+  return (isa<SdgOp, TdgOp, SXdgOp>(op) ? -2. : 2.) * std::numbers::pi / period;
+}
+
 namespace {
+
+// Direction of the rotated |0> state. H is its own inverse.
+// RX tilts towards -Y and RY towards X on the Bloch sphere.
+struct Basis {
+  double tilt;
+  double azimuth;
+
+  static std::optional<Basis> get(Operation* op, bool inverse) {
+    constexpr auto half = std::numbers::pi / 2;
+    if (isa<HOp>(op)) {
+      return Basis{.tilt = half, .azimuth = 0.};
+    }
+    if (isa<SXOp, SXdgOp, RXOp, RYOp>(op)) {
+      if (auto angle = rotationAngle(cast<UnitaryOpInterface>(op))) {
+        const auto tilt = inverse ? -*angle : *angle;
+        return Basis{.tilt = tilt, .azimuth = isa<RYOp>(op) ? 0. : -half};
+      }
+    }
+    return std::nullopt;
+  }
+
+  // A half turn around Z reverses the tilt.
+  [[nodiscard]] bool matches(Basis other, double phase) const {
+    constexpr auto pi = std::numbers::pi;
+    const auto offset = other.azimuth - azimuth;
+    return (phase == offset && tilt == other.tilt) ||
+           ((phase == offset + pi || phase == offset - pi) &&
+            tilt == -other.tilt);
+  }
+};
 
 // A matched expansion stays on the two-qubit path even if the proof fails.
 struct Toffoli {
   SmallVector<Operation*, 15> ops;
   std::array<Value, 3> out;
   std::array<bool, 2> retry{};
+  bool startsReduction = false;
+  CtrlOp replacement;
 
   // The second CX follows all three inputs and precedes all three outputs.
   [[nodiscard]] Operation* anchor() const {
@@ -125,6 +170,11 @@ static void rewriteToffolis(ArrayRef<std::pair<Toffoli*, unsigned>> reduced,
       auto cx = CtrlOp::create(
           rewriter, loc, ValueRange{values[keep]}, values[2],
           [&](Value q) { return XOp::create(rewriter, loc, q).getQubitOut(); });
+      // Expansions can interleave, so only record CXs in block order.
+      if (gate->ops.size() == 1) {
+        gate->replacement = cx;
+        gate->startsReduction = gate == reduced.front().first;
+      }
       values[keep] = cx.getOutputControl(0);
       values[2] = cx.getOutputTarget(0);
     }
@@ -135,6 +185,50 @@ static void rewriteToffolis(ArrayRef<std::pair<Toffoli*, unsigned>> reduced,
     }
     gate->ops.clear();
   }
+}
+
+static constexpr unsigned MAX_STEPS = 128;
+
+// On control zero only the basis changes and phases act. A diagonal
+// remainder is harmless because it acts on the same bit in both circuits.
+static Value restoredControl(Operation* first, Value shared,
+                             const Toffolis& gates, unsigned& step) {
+  auto ctrl = dyn_cast<CtrlOp>(*shared.user_begin());
+  const auto from = Basis::get(first, false);
+  if (!from || !ctrl || ctrl.getNumControls() != 1 ||
+      ctrl.getNumTargets() != 1 || ctrl.getInputControl(0) != shared) {
+    return {};
+  }
+  // The shared wire will visit ctrl separately.
+  Value out = first->getResult(0);
+  double phase = 0.;
+  while (++step < MAX_STEPS) {
+    auto* op = *out.user_begin();
+    if (op->getBlock() != first->getBlock() || gates.contains(op)) {
+      return {};
+    }
+    if (op == ctrl) {
+      out = ctrl.getOutputTarget(0);
+      ctrl = nullptr;
+      continue;
+    }
+    if (!isDiagonalSingleQubitGate(op)) {
+      const auto to = Basis::get(op, true);
+      return !ctrl && to && from->matches(*to, phase) ? op->getResult(0)
+                                                      : Value{};
+    }
+    const auto angle = rotationAngle(cast<UnitaryOpInterface>(op));
+    if (!angle) {
+      return {};
+    }
+    const auto [sum, error] = mqt::twoSum(phase, *angle);
+    if (error != 0.) {
+      return {};
+    }
+    phase = sum;
+    out = op->getResult(0);
+  }
+  return {};
 }
 
 // For control one a CX already agrees with its CCX. Compare the two
@@ -173,7 +267,7 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
   };
   bool keepCX = false;
   // A CX can introduce two more parity bits. The shared control needs none.
-  for (unsigned step = 1; step < 128 && wires.size() <= 63; ++step) {
+  for (unsigned step = 1; step < MAX_STEPS && wires.size() <= 63; ++step) {
     auto shared = wires.front().tail;
     Operation* next = nullptr;
     for (auto& w : wires) {
@@ -187,9 +281,20 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
       if (!isa<CtrlOp>(op) && !isDiagonalSingleQubitGate(op)) {
         // An unchanged wire can leave unless its parity is the missing
         // XOR on the first target. If it returns it gets a fresh bit.
-        if (w.tail == shared || w.before != w.after ||
-            w.after == (wires[1].before ^ wires[1].after)) {
+        if (w.tail == shared || w.before != w.after) {
           return;
+        }
+        // The shared wire comes first. Process earlier gates before
+        // trying to recover the missing bit in a different basis.
+        if (w.after == (wires[1].before ^ wires[1].after) &&
+            !next->isBeforeInBlock(op)) {
+          w.tail = restoredControl(op, shared, gates, step);
+          if (!w.tail) {
+            return;
+          }
+          // The gate can change this bit on one, even for a diagonal
+          // operation in the intermediate basis.
+          keepCX = true;
         }
         continue;
       }
@@ -205,12 +310,8 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
       if (w.before == w.after || isa<IdOp>(next)) {
         continue;
       }
-      const auto angle =
-          isa<POp, RZOp>(next)
-              ? mqt::valueToDouble(phase.getParameter(0))
-              : (isa<SdgOp, TdgOp>(next) ? -2. : 2.) * std::numbers::pi /
-                    mqt::getFixedGatePowerPeriod(phase.getBaseSymbol());
-      if (!angle || !std::isfinite(*angle)) {
+      const auto angle = rotationAngle(phase);
+      if (!angle) {
         return;
       }
       addPhase(w.before, -*angle);
@@ -275,6 +376,30 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
   }
 }
 
+// A new reduction can close a CX chain left by an earlier reduction.
+// Fold it before CNOT synthesis tries a second mapping.
+// CX(a,b) CX(b,c) CX(a,b) restores b and adds both a and b to c.
+static void foldCXChains(const std::deque<Toffoli>& matches,
+                         IRRewriter& rewriter) {
+  CtrlOp first, second;
+  for (const auto& match : matches) {
+    auto last = match.replacement;
+    if (match.startsReduction && first && second && last &&
+        first.getOutputControl(0) == last.getInputControl(0) &&
+        first.getOutputTarget(0) == second.getInputControl(0) &&
+        second.getOutputControl(0) == last.getInputTarget(0)) {
+      rewriter.moveOpBefore(first, second);
+      auto b = first.getInputTarget(0);
+      first.getTargetsInMutable()[0].set(second.getInputTarget(0));
+      second->setOperands({b, first.getOutputTarget(0)});
+      rewriter.replaceOp(last, last.getInputQubits());
+      continue;
+    }
+    first = second;
+    second = last;
+  }
+}
+
 static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
                                   bool routing) {
   std::deque<Toffoli> matches;
@@ -303,6 +428,7 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
       }
     }
   }
+  foldCXChains(matches, rewriter);
 }
 
 /// Append a body once, at the point where its parameters are available.
