@@ -12,6 +12,11 @@
 
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
+
+#include "llvm/ADT/SmallVector.h"
+
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -23,6 +28,9 @@ struct RouteEstimate {
   size_t twoQubitGates;
   size_t twoQubitDepth;
   size_t swaps;
+  // Allow for one SWAP fusing differently on each side of a comparison.
+  size_t fusionMargin;
+  llvm::SmallVector<OwningOpRef<ModuleOp>, 0> alternatives;
 };
 
 /// Report the winning estimate when available. The output must outlive

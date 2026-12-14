@@ -420,24 +420,30 @@ more SWAPs. On an explicit graph, the default compiler can route both the
 original straight-line circuit and the logical Clifford rewrite. For example, a
 sequence of CNOTs with a common control or target may need more neighbors than
 any site has. In a sparse block the compiler can try computing the parity along
-two paths and then undoing the intermediate steps. The compiler runs CNOT-phase
-synthesis once, after the Clifford rewrite.
+two paths and then undoing the intermediate steps.
+
+A rewrite can introduce as many new interacting pairs as it saves gates. If
+other blocks improve without this tradeoff, the compiler also compares a circuit
+with just those improvements. It plans each block once and keeps at most one
+intermediate circuit, regardless of the number of blocks.
 
 ### CNOT-phase resynthesis
 
 After early decomposition, GraySynth looks for shared parities that save CNOTs.
 When it finds a shorter network, the compiler compares that network with the
-original. When there is no separate Clifford rewrite, the compiler also tries
-canceling commuting controlled gates before routing. This can save SWAPs for
-interactions that would disappear after native synthesis.
+original. The compiler also tries canceling commuting controlled gates before
+routing. This can save SWAPs for interactions that would disappear after native
+synthesis. Clifford rewrites can expose or hide shared parities, so each network
+gets this opportunity. If a separate Clifford rewrite exists and the source
+exceeds the 64-qubit parity window, only the fully rewritten circuit undergoes
+phase synthesis and the separate cancellation trial is skipped.
 
 The compiler uses the same mapping settings for each circuit. On an explicit
 graph it can discard a rewrite before native synthesis if another route has both
-a lower estimated native two-qubit count and lower estimated two-qubit depth. A
-SWAP can fuse with a neighboring gate, so the estimate already accounts for its
-native cost. It always keeps the original and routes without estimates. This
-saves the cost of expanding losing circuits. Cleanup can change the ranking, so
-this heuristic can miss a better rewrite.
+lower estimated two-qubit depth and a native two-qubit count lower by more than
+the cost of two SWAPs. This margin allows for one SWAP fusing differently in
+each circuit. The compiler always keeps the original and routes without
+estimates. Cleanup can still change the ranking outside that margin.
 
 After native synthesis and cleanup, the compiler selects the circuit with the
 fewest two-qubit gates, even if this increases depth or requires more
@@ -515,10 +521,14 @@ extra storage scales with the number of recorded SWAPs.
 
 When several layouts compete and the winner still needs SWAPs, the mapper can
 refine that layout using the same round limit. It favors moves that bring ready
-pairs closer together, using later interactions to break ties. It keeps the
-result only if the estimated native two-qubit count decreases without increasing
-the SWAP count or estimated two-qubit depth. This requires a native cost
-estimate, nonzero lookahead, refinement rounds and search storage.
+pairs closer together, using later interactions to break ties. This requires a
+native cost estimate, nonzero lookahead, refinement rounds and search storage.
+
+When the lookahead can cover a full layer of disjoint pairs, the mapper also
+tries keeping the window fixed as the ready layer grows. With the default decay
+it can refine the placement with more weight on later interactions. The compiler
+carries distinct routes within the same two-SWAP margin through native
+synthesis, since cleanup can reverse their estimated order.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

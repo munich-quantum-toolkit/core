@@ -199,6 +199,7 @@ struct CliffordBlock {
   SmallVector<std::pair<size_t, Gate>> rotations;
   unsigned phase = 0;
   size_t entanglers = 0;
+  bool marginal = false;
   const CompilerTarget* terminalTarget = nullptr;
   SmallVector<std::pair<size_t, size_t>> exchanges;
 
@@ -599,15 +600,19 @@ struct CliffordBlock {
         gates.push_back(gates[i - 1].inverse());
       }
     }
+    const auto pairs = distinct.size();
     llvm::fill(levels, 0);
     for (auto [kind, a, b, angle] : gates) {
       if (kind == CX) {
+        distinct.insert(std::minmax(a, b));
         levels[a] = levels[b] = 1 + std::max(levels[a], levels[b]);
       }
     }
     if (*llvm::max_element(levels) > maxDepth) {
       return false;
     }
+    // A move for each new pair could consume the remaining saving.
+    marginal = distinct.size() - pairs >= budget;
     auto prefix = ArrayRef(gates).take_front(end);
     phase = preserve ? (phase + relativePhase(width, source, prefix)) & 7U : 0;
     return true;
@@ -657,13 +662,10 @@ struct ResynthesizeCliffordPass final
     : impl::ResynthesizeCliffordBase<ResynthesizeCliffordPass> {
   using Base::Base;
 
-  OwningOpRef<ModuleOp>* alternative = nullptr;
+  SmallVectorImpl<OwningOpRef<ModuleOp>>* alternatives = nullptr;
 
 protected:
   void runOnOperation() override {
-    if (alternative != nullptr) {
-      *alternative = {};
-    }
     auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
@@ -726,13 +728,15 @@ protected:
       // Barriers and mid-circuit readout prevent direct placement, but a
       // straight-line entry block can still be compared after routing.
       const bool compare =
-          alternative != nullptr && prepared && top &&
+          alternatives != nullptr && prepared && top &&
           (count != 0 || llvm::none_of(*block, [](Operation& op) {
              return op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op);
            }));
       auto* last = top && prepared && permutationTarget != nullptr
                        ? getTerminalInteraction(*block, *permutationTarget)
                        : nullptr;
+      SmallVector<CliffordBlock, 0> deferred;
+      DenseMap<Value, Value> origins;
       CliffordBlock region;
       for (Operation& op : llvm::make_early_inc_range(*block)) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
@@ -764,37 +768,58 @@ protected:
         if ((compare && permutationTarget &&
              region.planFan(*permutationTarget)) ||
             region.plan(graph, !top || preservePhase)) {
-          DenseMap<Value, Value> origins;
-          if ((!changed || !region.sites.empty()) &&
+          if (((!changed && !original) || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
             return WalkResult::interrupt();
           }
           // A shorter logical circuit may need more SWAPs. Save the input
           // only once, and only if the mapper still has to choose sites.
-          if (compare && !changed && region.sites.empty()) {
+          if (compare && !original && !changed && region.sites.empty()) {
             original = moduleOp.clone();
+          }
+          if (compare && count > region.entanglers &&
+              region.exchanges.empty() && region.marginal) {
+            deferred.push_back(std::move(region));
+            region = CliffordBlock();
+            continue;
           }
           region.replace();
           changed = true;
-          if (!region.exchanges.empty() &&
-              failed(elidePermutations(moduleOp, /*terminalOnly=*/true))) {
-            return WalkResult::interrupt();
-          }
-          if (!region.sites.empty()) {
-            DenseMap<Value, size_t> layout;
-            for (auto [input, site] :
-                 llvm::zip_equal(region.inputs, region.sites)) {
-              layout.try_emplace(origins.lookup_or(input, input), site);
-            }
-            if (failed(placeOnSites(entry, *topology, std::move(layout)))) {
-              return WalkResult::interrupt();
-            }
-          }
           if (!region.exchanges.empty() || !region.sites.empty()) {
             break;
           }
         }
         region = CliffordBlock();
+      }
+      const bool terminal = !region.exchanges.empty();
+      // Save at most one intermediate circuit, regardless of block count.
+      // Replace consumers before producers so their saved inputs stay live.
+      if (!deferred.empty()) {
+        if (changed) {
+          auto& partial = alternatives->emplace_back(moduleOp.clone());
+          if (terminal &&
+              failed(elidePermutations(*partial, /*terminalOnly=*/true))) {
+            return WalkResult::interrupt();
+          }
+        }
+        for (auto& pending : llvm::reverse(deferred)) {
+          pending.replace();
+        }
+        changed = true;
+      }
+      if (terminal &&
+          failed(elidePermutations(moduleOp, /*terminalOnly=*/true))) {
+        return WalkResult::interrupt();
+      }
+      if (!region.sites.empty()) {
+        DenseMap<Value, size_t> layout;
+        for (auto [input, site] :
+             llvm::zip_equal(region.inputs, region.sites)) {
+          layout.try_emplace(origins.lookup_or(input, input), site);
+        }
+        if (failed(placeOnSites(entry, *topology, std::move(layout)))) {
+          return WalkResult::interrupt();
+        }
       }
       return WalkResult::advance();
     });
@@ -804,8 +829,8 @@ protected:
     if (original) {
       // Terminal SWAPs can change the output layout. Keep each circuit's
       // attributes with its body and the original program as the incumbent.
-      *alternative = moduleOp.cloneWithoutRegions();
-      (*alternative)->getBodyRegion().takeBody(moduleOp.getBodyRegion());
+      auto& full = alternatives->emplace_back(moduleOp.cloneWithoutRegions());
+      full->getBodyRegion().takeBody(moduleOp.getBodyRegion());
       moduleOp->setAttrs((*original)->getAttrDictionary());
       moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
     }
@@ -816,11 +841,11 @@ protected:
 };
 } // namespace
 
-std::unique_ptr<Pass>
-createResynthesizeCliffordForRouting(OwningOpRef<ModuleOp>& alternative) {
+std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
+    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives) {
   auto pass = std::make_unique<ResynthesizeCliffordPass>(
       ResynthesizeCliffordOptions{.useTarget = true});
-  pass->alternative = &alternative;
+  pass->alternatives = &alternatives;
   return pass;
 }
 } // namespace mlir::qco

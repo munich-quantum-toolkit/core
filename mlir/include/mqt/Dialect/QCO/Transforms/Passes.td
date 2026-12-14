@@ -584,8 +584,14 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     later interactions, with at most one more interaction than there are
     program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
     the mapper discards the sequence and runs A* on the leading pair. The
-    refinement must reduce the estimated native two-qubit count without
-    increasing the SWAP count or estimated two-qubit depth.
+    full-layer refinement must reduce the estimated native two-qubit count
+    without increasing the SWAP count or estimated two-qubit depth.
+
+    When a complete matching fits in the lookahead, the mapper also tries
+    a single forward traversal with the original fixed window. With default
+    decay it can refine the placement with slower decay (0.85) and use up
+    to one interaction per program qubit for joint routing. The search
+    storage and round limits still apply to each refinement.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
@@ -609,7 +615,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     without execution frequencies. Depth is the maximum within any block; it
     excludes classical scheduling and is not a runtime control-flow bound.
     General canonicalization and cleanup are not simulated, so the estimate can
-    differ from final synthesis. Only the winning route is materialized.
+    differ from final synthesis. Standalone mapping emits the winning route.
+    The target compiler can also request distinct alternatives within the
+    estimated cost of two SWAPs for comparison after native synthesis.
 
     If native scoring is unavailable, the candidate uses its forward traversal's
     SWAP count as a fallback. Candidates with an available native estimate rank

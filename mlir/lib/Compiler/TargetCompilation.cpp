@@ -615,11 +615,10 @@ private:
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
-  static void populateOptimizations(OpPassManager& pm,
-                                    const CompilerTarget& target,
-                                    TargetPipeline pipeline,
-                                    CircuitFeatures features,
-                                    OwningOpRef<ModuleOp>* clifford = nullptr);
+  static void populateOptimizations(
+      OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
+      CircuitFeatures features,
+      SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford = nullptr);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
                        OwningOpRef<ModuleOp> pauli, CircuitFeatures features,
@@ -822,25 +821,31 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (routed) {
     pauli = qco::createPauliRotationCandidate(moduleOp);
   }
-  OwningOpRef<ModuleOp> clifford;
+  SmallVector<OwningOpRef<ModuleOp>> candidates;
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, target, pipeline, features,
-                        routed ? &clifford : nullptr);
+                        routed ? &candidates : nullptr);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
   if (environment_) {
     return;
   }
-  SmallVector<OwningOpRef<ModuleOp>> candidates;
   if (compare) {
-    // Run phase synthesis once in its usual place after Clifford synthesis.
-    // With a Clifford alternative, keep it and its phase synthesis without
-    // also routing a third variant with just commuting cancellations.
-    candidates = qco::createCNOTPhaseCandidates(
-        clifford ? *clifford : moduleOp, /*earlyCancellation=*/!clifford);
-    if (clifford) {
-      candidates.insert(candidates.begin(), std::move(clifford));
+    // Clifford synthesis can expose or hide shared parities. Extend each
+    // network once. Beyond one synthesis window, limit the extra work to
+    // phase synthesis of the fully rewritten circuit.
+    const auto networks = candidates.size();
+    auto width =
+        moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+    const bool expand =
+        networks == 0 || !width ||
+        width.getInt() <= qco::ResynthesizeCNOTPhaseOptions{}.maxQubits;
+    for (size_t i = expand ? 0 : networks; i <= networks; ++i) {
+      auto input = i == 0 ? moduleOp : *candidates[i - 1];
+      for (auto& variant : qco::createCNOTPhaseCandidates(input, expand)) {
+        candidates.push_back(std::move(variant));
+      }
     }
   }
   lowerCandidates(target, pipeline, candidates, std::move(pauli), features,
@@ -849,7 +854,8 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
 
 void CompileForTargetPass::populateOptimizations(
     OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-    CircuitFeatures features, OwningOpRef<ModuleOp>* clifford) {
+    CircuitFeatures features,
+    SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford) {
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -988,9 +994,6 @@ void CompileForTargetPass::lowerCandidates(
     candidates.push_back(std::move(pauli));
   }
   auto* context = moduleOp.getContext();
-  // Only explicit routing produces estimates. Keep a single pipeline when
-  // there is nothing to compare.
-  const bool compare = routed && !candidates.empty();
   SmallVector<std::optional<qco::RouteEstimate>> estimates(candidates.size() +
                                                            1);
   const auto lower = [&](auto populate) {
@@ -1016,7 +1019,9 @@ void CompileForTargetPass::lowerCandidates(
           "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
       if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
         alternative = {};
-        estimates[i].reset();
+        if (!estimates.empty()) {
+          estimates[i].reset();
+        }
       }
     });
     return ordinary;
@@ -1030,26 +1035,36 @@ void CompileForTargetPass::lowerCandidates(
           pm.addPass(qco::createElidePermutations());
         }
         populateTargetMapping(pm, target, mapping, pipeline,
-                              compare ? &estimates[i] : nullptr,
+                              routed ? &estimates[i] : nullptr,
                               unroll || input == shared);
-        if (!compare) {
+        if (!routed) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }
       }))) {
     return signalPassFailure();
   }
-  if (compare) {
+  if (routed) {
     // Cleanup can change a route's cost. Always finish the original and
     // retain ties, tradeoffs and routes with no usable estimate.
     for (auto [i, candidate] : llvm::enumerate(candidates)) {
       const auto& route = estimates[i + 1];
       if (route && llvm::any_of(estimates, [&](const auto& other) {
-            return other && other->twoQubitGates < route->twoQubitGates &&
+            return other &&
+                   other->twoQubitGates + route->fusionMargin <
+                       route->twoQubitGates &&
                    other->twoQubitDepth < route->twoQubitDepth;
           })) {
         candidate = {};
       }
     }
+    for (auto [i, route] : llvm::enumerate(estimates)) {
+      if (route && (i == 0 || candidates[i - 1])) {
+        for (auto& alternative : route->alternatives) {
+          candidates.push_back(std::move(alternative));
+        }
+      }
+    }
+    estimates.clear();
     if (failed(lower([](OpPassManager& pm, size_t) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }))) {

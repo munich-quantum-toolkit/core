@@ -46,6 +46,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Threading.h"
@@ -601,6 +602,14 @@ private:
   struct Route {
     SmallVector<QubitIndexPair, 0> swaps;
     SmallVector<size_t, 0> ends;
+    bool operator==(const Route&) const = default;
+  };
+
+  struct Trial {
+    Layout<QubitIndex> layout;
+    bool adjacent = false;
+    std::optional<Score> score;
+    Route route;
   };
 
   /// Invocation data is prepared before trials, then borrowed read-only.
@@ -696,6 +705,10 @@ private:
     size_t size_;
   };
 
+  // Route the leading pair, a complete ready layer, or just the pairs in
+  // a fixed window. A* always has the same search budget.
+  enum class Focus : uint8_t { Pair, Layer, Window };
+
   /// Wire slots are physical sites; layout alone tracks logical qubits.
   struct RoutingState {
     /// Create state from layout, enforcing wire[i] = i-th site.
@@ -731,7 +744,8 @@ private:
     Layout<QubitIndex> layout;
     std::optional<NativeCostTracker> costs;
     Route route;
-    bool layer = false;
+    Focus focus = Focus::Pair;
+    bool extended = false;
   };
 
   /// Describes a node in the A* search graph.
@@ -1179,18 +1193,57 @@ protected:
         .numProgramQubits = static_cast<QubitIndex>(computation->wires.size()),
         .routingMeasurements = findRoutingMeasurements(func),
     };
-    auto [layout, adjacent, expectedScore, chosen] =
-        generateLayout(computation->wires, func, env);
-
-    IRRewriter rewriter(&getContext());
-    auto wires = applyPlacement(func.getFunctionBody(), target, layout,
-                                *computation, rewriter);
-    if (failed(wires)) {
+    SmallVector<Trial, 0> runners;
+    auto winner = generateLayout(computation->wires, func, env, runners);
+    if (estimate_ != nullptr && winner.score && !env.streams.empty() &&
+        winner.score->first != std::numeric_limits<size_t>::max()) {
+      auto& result = estimate_->emplace(RouteEstimate{
+          .twoQubitGates = winner.score->first,
+          .twoQubitDepth = winner.score->second,
+          .swaps = winner.route.swaps.size(),
+          .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
+      });
+      // Replay close, distinct routes before changing the operations
+      // referenced by the shared wire streams.
+      SmallVector<const Trial*> seen{&winner};
+      for (auto& trial : runners) {
+        if (trial.score->first - result.twoQubitGates > result.fusionMargin ||
+            llvm::any_of(seen, [&](const Trial* other) {
+              return trial.layout == other->layout &&
+                     trial.route == other->route;
+            })) {
+          continue;
+        }
+        seen.push_back(&trial);
+        auto& copy = result.alternatives.emplace_back(moduleOp.clone());
+        auto program = discoverComputation(mqt::getEntryPoint(*copy));
+        if (failed(program) ||
+            failed(applyRoute(*copy, trial, *program, env))) {
+          return signalPassFailure();
+        }
+      }
+    }
+    if (failed(applyRoute(moduleOp, winner, *computation, env))) {
       signalPassFailure();
-      return;
+    }
+  }
+
+private:
+  std::optional<RouteEstimate>* estimate_ = nullptr;
+
+  LogicalResult applyRoute(ModuleOp circuit, Trial& trial, Computation& program,
+                           const Environment& env) {
+    const auto& target = env.target;
+    auto& [layout, adjacent, expectedScore, chosen] = trial;
+    auto entry = mqt::getEntryPoint(circuit);
+    IRRewriter rewriter(&getContext());
+    auto wires = applyPlacement(entry.getFunctionBody(), target, layout,
+                                program, rewriter);
+    if (failed(wires)) {
+      return failure();
     }
 
-    Block& block = func.getFunctionBody().front();
+    Block& block = entry.getFunctionBody().front();
     RoutingState state(std::move(*wires), layout, env);
     state.route = std::move(chosen);
 #ifdef NDEBUG
@@ -1207,22 +1260,23 @@ protected:
           block, state, arena, env, &rewriter);
       assert((!expectedScore || state.score(stats) == *expectedScore) &&
              "cold scoring and hot routing must agree");
-      numSwaps += stats.nswaps;
+      if (circuit == getOperation()) {
+        numSwaps += stats.nswaps;
+      }
     }
+    chosen = std::move(state.route);
     reorderTopologically(block, rewriter);
 
-    if (auto attr = moduleOp->getAttr(mqt::kLayoutAttr)) {
-      auto parsed = mqt::QubitLayout::fromAttr(
-          attr, [&] { return moduleOp.emitError(); });
+    if (auto attr = circuit->getAttr(mqt::kLayoutAttr)) {
+      auto parsed =
+          mqt::QubitLayout::fromAttr(attr, [&] { return circuit.emitError(); });
       if (failed(parsed)) {
-        signalPassFailure();
-        return;
+        return failure();
       }
       const auto permutation = sitePermutation(layout, state.layout);
       if (std::cmp_not_equal(parsed->initial.size(), permutation.size())) {
-        moduleOp.emitError("routing layout width does not match the target");
-        signalPassFailure();
-        return;
+        circuit.emitError("routing layout width does not match the target");
+        return failure();
       }
       // Compose this routing after any routing an earlier pass recorded.
       std::vector<int64_t> routing(permutation.size());
@@ -1233,20 +1287,10 @@ protected:
                             : site]);
       }
       parsed->routing = std::move(routing);
-      moduleOp->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
+      circuit->setAttr(mqt::kLayoutAttr, parsed->toAttr(&getContext()));
     }
-    if (estimate_ != nullptr && expectedScore && !env.streams.empty() &&
-        expectedScore->first != std::numeric_limits<size_t>::max()) {
-      *estimate_ = RouteEstimate{
-          .twoQubitGates = expectedScore->first,
-          .twoQubitDepth = expectedScore->second,
-          .swaps = state.route.swaps.size(),
-      };
-    }
+    return success();
   }
-
-private:
-  std::optional<RouteEstimate>* estimate_ = nullptr;
 
   /// Return true, if a precedes b (or b precedes a for backwards iteration).
   template <WireDirection Direction>
@@ -1487,13 +1531,6 @@ private:
     }
     return supported;
   }
-
-  struct Trial {
-    Layout<QubitIndex> layout;
-    bool adjacent = false;
-    std::optional<Score> score;
-    Route route;
-  };
 
   struct InitialLayouts {
     std::optional<Trial> primary;
@@ -1803,7 +1840,7 @@ private:
   /// Score each candidate with a forward traversal, preserving its start
   /// layout.
   Trial generateLayout(ArrayRef<WireIterator> wires, func::FuncOp func,
-                       Environment& env) {
+                       Environment& env, SmallVectorImpl<Trial>& runners) {
     auto [primary, alternative, rankAdjacent] =
         generateInitialLayouts(Wires(wires), env);
     if (primary && primary->adjacent && !rankAdjacent) {
@@ -1857,10 +1894,12 @@ private:
     Block& block = func.getFunctionBody().front();
     std::mutex endsMutex;
     std::map<SmallVector<QubitIndex>, const Trial*> ends;
-    const auto refine = [&, this](Trial& t, bool layer) {
+    const auto refine = [&, this](Trial& t, Focus focus,
+                                  bool extended = false) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
       auto state = RoutingState::fromLayout(wires, t.layout, env);
-      state.layer = layer;
+      state.focus = focus;
+      state.extended = extended;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
         state.route.swaps.clear();
@@ -1869,25 +1908,38 @@ private:
         const auto stats =
             route<WireDirection::Forward>(block, state, arena, env);
         const auto score = state.score(stats);
-        // A projected fusion saving may disappear in native synthesis.
-        // Do not pay for more SWAPs on the strength of that estimate.
-        const bool accept = layer ? stats.nswaps <= t.route.swaps.size() &&
-                                        score.first < t.score->first &&
-                                        score.second <= t.score->second
-                                  : !t.score || score <= *t.score;
+        // A layer rewrite must pay for its extra moves. Keep the
+        // original layout and its route until a rewrite improves it.
+        const bool accept = focus == Focus::Pair
+                                ? !t.score || score <= *t.score
+                                : score.first < t.score->first &&
+                                      score.second <= t.score->second &&
+                                      (focus != Focus::Layer ||
+                                       stats.nswaps <= t.route.swaps.size());
         if (accept) {
-          t.layout = start;
-          t.adjacent = stats.nswaps == 0;
-          t.score = score;
-          std::swap(t.route, state.route);
+          Trial previous = std::exchange(t, Trial{
+                                                start,
+                                                stats.nswaps == 0,
+                                                score,
+                                                std::move(state.route),
+                                            });
+          if (focus == Focus::Layer) {
+            // Keep only the preceding improvement, even for many rounds.
+            runners.clear();
+            runners.push_back(std::move(previous));
+          } else {
+            state.route = std::move(previous.route);
+          }
         }
-        if (i == niterations || stats.nswaps == 0) {
+        if (i == niterations || stats.nswaps == 0 ||
+            (focus == Focus::Window && !extended)) {
           break;
         }
         // On fixed streams the end layout determines the backward route.
         // An earlier trial at that layout on its first round explores the
         // same suffix with at least as many rounds left and wins any tie.
-        if (!layer && !env.streams.empty() && trials.size() > 1) {
+        if (focus == Focus::Pair && !extended && !env.streams.empty() &&
+            trials.size() > 1) {
           auto end = llvm::to_vector(state.layout.getProgramToHardware());
           std::scoped_lock lock(endsMutex);
           if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
@@ -1905,14 +1957,58 @@ private:
       }
     };
     parallelForEach(&getContext(), trials,
-                    [&](Trial& t) { refine(t, /*layer=*/false); });
+                    [&](Trial& t) { refine(t, Focus::Pair); });
     auto best = std::move(*std::ranges::min_element(trials, {}, &Trial::score));
-    // Refine the winning layout using the same round limit.
-    if (!best.route.swaps.empty() &&
-        best.score->first != std::numeric_limits<size_t>::max() &&
-        niterations != 0 && nlookahead != 0 && searchMemoryLimit != 0 &&
-        trials.size() > 1) {
-      refine(best, /*layer=*/true);
+    if (best.route.swaps.empty() ||
+        best.score->first == std::numeric_limits<size_t>::max() ||
+        niterations == 0 || nlookahead == 0 || searchMemoryLimit == 0 ||
+        trials.size() == 1) {
+      return best;
+    }
+
+    // A dense front can fill the window before a later pair gets a vote.
+    // Compare both views from the same layout. A window that can hold
+    // an entire matching also admits a second placement refinement with
+    // slower decay, provided the user did not override the decay factor.
+    const auto swaps = best.route.swaps.size();
+    const size_t width = env.numProgramQubits;
+    if (width / 2 > nlookahead) {
+      refine(best, Focus::Layer);
+      return best;
+    }
+    const bool extend = lambda == MappingPassOptions{}.lambda;
+    const auto initial = *best.score;
+    Trial fixed{best.layout, false, initial};
+    Trial distant{best.layout};
+    parallelFor(&getContext(), 0, extend ? 3 : 2, [&](size_t i) {
+      if (i == 0) {
+        refine(best, Focus::Layer);
+      } else if (i == 1) {
+        refine(fixed, Focus::Window);
+      } else {
+        const auto start = distant.layout;
+        refine(distant, Focus::Pair, true);
+        if (distant.score->first >= initial.first ||
+            distant.score->second > initial.second) {
+          distant = Trial{start, false, initial};
+        }
+        if (distant.layout != start || width > nlookahead) {
+          refine(distant, Focus::Window, true);
+        }
+      }
+    });
+    const auto consider = [&](Trial& t) {
+      if (t.route.swaps.empty()) {
+        return;
+      }
+      if (t.score < best.score) {
+        std::swap(t, best);
+      }
+      runners.push_back(std::move(t));
+    };
+    consider(fixed);
+    if (distant.route.swaps.size() <= swaps) {
+      consider(distant);
     }
     return best;
   }
@@ -2010,8 +2106,10 @@ private:
       return SmallVector<QubitIndexPair>{};
     }
 
+    // Give interactions four steps away roughly half the leading weight.
+    constexpr float slowDecay = 0.85F;
     frontier.addRoot(root, state.layout, interactions, env.numProgramQubits,
-                     lambda);
+                     state.extended ? slowDecay : lambda.getValue());
     const auto standalone = env.nativeSwapCost.value_or(1L);
     for (Node* curr = root; curr != nullptr; curr = frontier.pop()) {
       const auto& sites = curr->programToHardware;
@@ -2834,19 +2932,20 @@ private:
         insertSWAPs<Mode>(swaps, state, stats, rewriter);
       } else {
         ahead.preview(live, state.layout);
-        // Each blocked pair defers one wire. Include the whole ready
-        // layer before looking ahead on the remaining wires.
-        const auto extra = live.deferred.size() - 1;
-        const size_t limit =
-            state.layer ? extra + std::min<size_t>(nlookahead,
-                                                   env.numProgramQubits - extra)
-                        : nlookahead.getValue();
+        const size_t extra = live.deferred.size() - 1;
+        size_t limit = nlookahead;
+        if (state.focus == Focus::Layer) {
+          limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
+        } else if (state.extended && state.focus == Focus::Window) {
+          limit = env.numProgramQubits;
+        }
         ahead.walk<Direction, RoutingMode::Lookahead>(state, env, limit);
         const ArrayRef<QubitIndexPair> window = ahead.lookahead.window;
         Window swaps;
-        if (state.layer) {
-          swaps = routeLayer(window, live.deferred.size(), state.layout,
-                             env.target, nlookahead);
+        if (state.focus != Focus::Pair) {
+          const auto ready = std::min(window.size(), live.deferred.size());
+          swaps =
+              routeLayer(window, ready, state.layout, env.target, nlookahead);
         }
         if (swaps.empty()) {
           const auto size = 1 + std::min<size_t>(window.size() - 1, nlookahead);

@@ -61,8 +61,8 @@ createPauliRotationCandidate(ModuleOp moduleOp);
 
 /// Keep logical rewrites for comparison after routing. Direct placement
 /// still updates the input. The output must outlive the module pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createResynthesizeCliffordForRouting(OwningOpRef<ModuleOp>& alternative);
+[[nodiscard]] std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
+    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives);
 
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.

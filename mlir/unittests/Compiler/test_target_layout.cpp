@@ -827,7 +827,7 @@ static CompilerTarget cliffordTarget(StringRef mode) {
       })));
 }
 
-TEST_F(CompilerPipelineTest, CliffordSelectionAccountsForRouting) {
+TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
@@ -837,27 +837,65 @@ TEST_F(CompilerPipelineTest, CliffordSelectionAccountsForRouting) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  const CompilationOptions options{.seed = 11, .mapping = {.trials = 1}};
-  for (const auto& [gates, budget] : {
+  struct Example {
+    const char* gates;
+    size_t budget;
+    size_t trials = 1;
+  };
+  for (const auto& [gates, budget, trials] : {
            // Four logical CXs need a SWAP. The original five already fit.
-           std::pair{R"qasm(
+           Example{
+               R"qasm(
              cx q[1], q[2]; h q[1]; cx q[0], q[1]; cx q[2], q[1];
              cx q[3], q[2]; cx q[2], q[1];)qasm",
-                     5U},
+               5U,
+           },
            // Clifford followed by phase synthesis exposes a two-edge path.
-           std::pair{R"qasm(
+           Example{
+               R"qasm(
              cx q[0], q[1]; cx q[1], q[2]; cx q[0], q[1]; cx q[1], q[2];
              cx q[2], q[3];)qasm",
-                     2U},
+               2U,
+           },
+           // Cancel on the original wires before the tableau changes them.
+           Example{
+               R"qasm(
+             cx q[0], q[1]; cx q[2], q[1]; cx q[0], q[1]; cx q[0], q[2];
+             rz(0.29) q[1];)qasm",
+               2U,
+           },
+           // The controlled phase separates two Clifford regions. Rewriting
+           // just one of them saves two CZs over rewriting both or neither.
+           Example{
+               R"qasm(
+             cx q[1], q[3]; cx q[3], q[2]; cx q[0], q[2]; rz(0.4) q[2];
+             cx q[0], q[2]; cx q[3], q[2]; cx q[3], q[0]; cx q[2], q[0];
+             cp(0.56) q[3], q[0];
+             cx q[1], q[3]; cx q[0], q[1]; cx q[2], q[1]; rz(0.4) q[1];
+             cx q[2], q[1]; cx q[0], q[1]; cx q[1], q[2]; cx q[1], q[3];)qasm",
+               14U,
+           },
            // Only the Clifford candidate can absorb this CZ-basis SWAP.
            // Its output permutation must accompany the selected circuit.
-           std::pair{R"qasm(
+           Example{
+               R"qasm(
              x q[0]; h q[3]; h q[2]; cz q[1], q[2]; h q[2];
              h q[1]; cz q[2], q[1]; h q[1];
              h q[2]; cz q[1], q[2]; h q[2];)qasm",
-                     0U},
+               0U,
+           },
+           // Native cleanup reverses the order of two close routes.
+           Example{
+               R"qasm(
+             cz q[2], q[1]; cx q[3], q[2]; cx q[2], q[1]; cz q[1], q[3];
+             cp(0.3) q[0], q[1]; cx q[0], q[1]; cz q[0], q[3]; cz q[1], q[2];
+             cx q[1], q[2]; cz q[1], q[2]; cx q[1], q[3]; cp(0.3) q[0], q[2];)qasm",
+               15U,
+               4U,
+           },
        }) {
     SCOPED_TRACE(gates);
+    const CompilationOptions options{.seed = 11, .mapping = {.trials = trials}};
     auto qc = QCProgram::fromOpenQASMString(
         std::string(
             R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q;)qasm") +
