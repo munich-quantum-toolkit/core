@@ -23,8 +23,21 @@ class TargetAwareQCOOptimization<string argument>
 def CombineControlledGates
     : TargetAwareQCOOptimization<"combine-controlled-gates"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "Combine gates along the same ordered control and target wires";
+  let summary =
+      "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Tracks known Pauli eigenstates along scalar wires after explicit resets.
+    A zero control disables the body. The pass removes it only if its
+    classical computations can be discarded. A one control can be removed
+    from any controlled body. Barriers and unknown states stop propagation.
+
+    Cancels matching multi-controlled Paulis when the intervening operations
+    preserve Z on the controls and the Pauli axis on the target. Control order
+    can differ. Before routing, an intervening gate that uses a control on
+    another edge can stop cancellation to preserve the fanout for placement.
+    These rewrites run within a block before combining bodies and
+    require uniform operation support when a target is specified.
+
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The
     control/target partition must match. Linear qubit values make intervening

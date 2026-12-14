@@ -11,6 +11,7 @@
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -47,7 +48,7 @@ static bool isDiagonal(Operation* op) {
     return isDiagonal(mqt::getSoleBodyUnitary<UnitaryOpInterface>(
         *op->getRegion(0).getBlocks().begin()));
   }
-  return isa<ZOp, SOp, TOp, POp, RZOp, SdgOp, TdgOp, IdOp>(op);
+  return isDiagonalSingleQubitGate(op);
 }
 
 /// This method swaps a gate with a measurement.

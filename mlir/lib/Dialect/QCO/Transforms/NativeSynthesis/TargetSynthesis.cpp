@@ -2032,8 +2032,9 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
 }
 
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
-/// Two controlled Paulis on the same pair of segments cancel exactly.
-static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
+/// Two controlled Paulis on the same segments cancel exactly.
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target) {
   using enum mqt::PauliAxis;
   struct Segment {
     size_t id;
@@ -2041,15 +2042,25 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
   };
   // Operand addresses stay valid when we replace their incoming SSA values.
   DenseMap<OpOperand*, Segment> active;
-  DenseMap<std::pair<size_t, size_t>, CtrlOp> pending;
+  DenseMap<SmallVector<size_t, 3>, CtrlOp> pending;
+  // Preserve fanout for placement. Removing a pair across another edge
+  // on a control can break a cheaper joint decomposition.
+  const bool routing =
+      target != nullptr && target->connectivityKind() !=
+                               CompilerTarget::Connectivity::Kind::AllToAll;
   size_t next = 0;
   bool changed = false;
   for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
+    if (multi && active.empty() && gate.getNumControls() < 2) {
+      continue;
+    }
     auto* body = getSingleTargetGate(gate);
     const auto targetAxis = body != nullptr ? commutingAxis(body) : I;
     const bool candidate =
-        gate.getNumControls() == 1 && isa_and_present<XOp, YOp, ZOp>(body);
-    std::pair<size_t, size_t> key;
+        (multi ? gate.getNumControls() >= 2 : gate.getNumControls() == 1) &&
+        isa_and_present<XOp, YOp, ZOp>(body) &&
+        (target == nullptr || !target->supports(gate));
+    SmallVector<size_t, 3> key;
     bool continues = true;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
@@ -2060,11 +2071,13 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
       if (it != active.end()) {
         active.erase(it);
       }
-      if (id == 0 && !candidate) {
+      if (!candidate && (id == 0 || (routing && control))) {
         continue;
       }
       const auto segment = id != 0 ? id : ++next;
-      (control ? key.first : key.second) = segment;
+      if (candidate) {
+        key.push_back(segment);
+      }
 
       // Each wire has one user. Visit each intervening edge at most once.
       auto wire = gate.getOutputQubit(i);
@@ -2083,10 +2096,8 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter) {
     if (!candidate) {
       continue;
     }
-    // A segment has a fixed axis. Only CZ has two Z segments.
-    if (targetAxis == Z && key.second < key.first) {
-      std::swap(key.first, key.second);
-    }
+    // Controls are symmetric. A controlled Z is symmetric in all wires.
+    llvm::sort(key.begin(), targetAxis == Z ? key.end() : key.end() - 1);
     if (auto it = pending.find(key); it != pending.end()) {
       auto first = it->second;
       pending.erase(it);
@@ -2120,7 +2131,8 @@ bool cancelCommutingPairs(ModuleOp moduleOp) {
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::skip();
       }
-      changed |= cancelCommutingPairs(*block, rewriter);
+      changed |= cancelCommutingPairs(*block, rewriter,
+                                      /*multi=*/false, nullptr);
       return WalkResult::advance();
     });
   }

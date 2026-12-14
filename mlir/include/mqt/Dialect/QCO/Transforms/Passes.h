@@ -27,6 +27,7 @@
 
 namespace mlir {
 class Block;
+class IRRewriter;
 class OpPassManager;
 class Operation;
 } // namespace mlir
@@ -72,6 +73,15 @@ void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);
+
+/// Simplify controls after explicit resets, preserving native groups.
+void simplifyResetControls(Block& block, IRRewriter& rewriter,
+                           const CompilerTarget* target);
+
+/// Cancel commuting controlled Paulis of the selected width and report
+/// removals.
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target);
 
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>

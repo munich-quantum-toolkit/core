@@ -16,12 +16,12 @@
 
 #include "mlir/IR/Block.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/IR/ValueRange.h"
-#include "mlir/Support/LogicalResult.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallVector.h"
 
 #include <memory>
 #include <optional>
@@ -32,51 +32,35 @@ namespace mlir::qco {
 #define GEN_PASS_DEF_COMBINECONTROLLEDGATES
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-namespace {
-
-struct CombineControls final : OpRewritePattern<CtrlOp> {
-  CombineControls(MLIRContext* context, const CompilerTarget* target)
-      : OpRewritePattern(context), target_(target) {}
-
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (op.getNumControls() == 0) {
-      return failure();
-    }
-    auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
-    if (!next || next->getBlock() != op->getBlock() ||
-        op.getNumControls() != next.getNumControls() ||
-        !llvm::equal(op.getOutputQubits(), next.getInputQubits())) {
-      return failure();
-    }
-    if (target_ != nullptr) {
-      if (target_->supports(next)) {
-        return failure();
-      }
-      for (auto unitary = cast<UnitaryOpInterface>(op.getOperation()); unitary;
-           unitary = unitary->getParentOfType<UnitaryOpInterface>()) {
-        if (target_->supports(unitary)) {
-          return failure();
-        }
-      }
-    }
-
-    // Linear wires bypass intervening operations; moving the shell preserves
-    // parameter dominance and appends each body only once in long chains.
-    rewriter.moveOpBefore(op, next);
-    rewriter.modifyOpInPlace(op, [&] {
-      auto* yield = op.getBody()->getTerminator();
-      SmallVector<Value> values(yield->getOperands());
-      rewriter.inlineBlockBefore(next.getBody(), yield, values);
-      rewriter.eraseOp(yield);
-    });
-    rewriter.replaceOp(next, op.getResults());
-    return success();
+/// Append a body once, at the point where its parameters are available.
+static void combine(CtrlOp op, IRRewriter& rewriter,
+                    const CompilerTarget* target) {
+  if (op.getNumControls() == 0) {
+    return;
   }
+  auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
+  if (!first || first->getBlock() != op->getBlock() ||
+      first.getNumControls() != op.getNumControls() ||
+      !llvm::equal(first.getOutputQubits(), op.getInputQubits()) ||
+      (target != nullptr && target->supports(first))) {
+    return;
+  }
+  if (target != nullptr) {
+    for (auto unitary = cast<UnitaryOpInterface>(op.getOperation()); unitary;
+         unitary = unitary->getParentOfType<UnitaryOpInterface>()) {
+      if (target->supports(unitary)) {
+        return;
+      }
+    }
+  }
+  rewriter.moveOpBefore(first, op);
+  auto* yield = first.getBody()->getTerminator();
+  rewriter.inlineBlockBefore(op.getBody(), yield, yield->getOperands());
+  rewriter.eraseOp(yield);
+  rewriter.replaceOp(op, first.getResults());
+}
 
-private:
-  const CompilerTarget* target_;
-};
+namespace {
 
 struct CombineControlledGates final
     : impl::CombineControlledGatesBase<CombineControlledGates> {
@@ -100,13 +84,25 @@ protected:
       }
       target = &environment.environment().target();
     }
-    RewritePatternSet patterns(&getContext());
-    patterns.add<CombineControls>(&getContext(), target);
-    if (failed(applyPatternsGreedily(
-            getOperation(), std::move(patterns),
-            GreedyRewriteConfig{}.setUseTopDownTraversal()))) {
-      signalPassFailure();
-    }
+    // Site-specific control groups need the placement-aware native checks
+    // in decomposition before we can change their arity.
+    const bool uniform =
+        target == nullptr || target->hasUniformOperationSupport();
+    IRRewriter rewriter(&getContext());
+    getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
+      if (mayBeGraphRegion(*block->getParent())) {
+        return;
+      }
+      if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
+        if (!block->getOps<ResetOp>().empty()) {
+          simplifyResetControls(*block, rewriter, target);
+        }
+        cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
+      }
+      for (auto op : llvm::make_early_inc_range(block->getOps<CtrlOp>())) {
+        combine(op, rewriter, target);
+      }
+    });
   }
 
 private:
