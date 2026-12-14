@@ -526,6 +526,67 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+static CompilerTarget makeRZSXCZTarget(size_t sites) {
+  using Capability = CompilerTarget::OperationCapability;
+  return llvm::cantFail(CompilerTarget::create(
+      sites, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("rz", 1, 1)),
+          llvm::cantFail(Capability::create("sx", 1, 0)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+}
+
+TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
+  const TargetEnvironment environment(makeRZSXCZTarget(4),
+                                      makePayloadSpecification());
+  for (const bool interrupt : {false, true}) {
+    SCOPED_TRACE(interrupt);
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [interrupt](QCOProgramBuilder& builder) {
+          auto a = builder.staticQubit(0);
+          auto b = builder.staticQubit(1);
+          auto c = builder.staticQubit(2);
+          auto d = builder.staticQubit(3);
+          // Alternate XYZX and YXZY. The first pair changes both
+          // axes while the second pair keeps its Z axis.
+          const auto rotate = [&](double theta, bool alternate) {
+            a = alternate ? builder.sx(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sx(b);
+            d = alternate ? builder.sx(d) : builder.h(d);
+            std::tie(a, b) = builder.cx(a, b);
+            std::tie(b, c) = builder.cx(b, c);
+            std::tie(c, d) = builder.cx(c, d);
+            d = builder.rz(theta, d);
+            std::tie(c, d) = builder.cx(c, d);
+            std::tie(b, c) = builder.cx(b, c);
+            std::tie(a, b) = builder.cx(a, b);
+            a = alternate ? builder.sxdg(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sxdg(b);
+            d = alternate ? builder.sxdg(d) : builder.h(d);
+          };
+          rotate(0.37, false);
+          rotate(-0.61, true);
+          if (interrupt) {
+            a = builder.ry(0.28, a);
+          }
+          rotate(0.19, false);
+          return SmallVector<Value>{};
+        });
+    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program->module(), 4);
+    if (!interrupt) {
+      // Two shared CNOTs and their inverses, plus one pair per rotation.
+      EXPECT_LE(program->numTwoQubitGates(), 10U);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),

@@ -45,6 +45,12 @@ namespace mlir::qco {
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
 
+/// Share Clifford basis changes and parities across ordered Pauli rotations.
+///
+/// Run before simplification while the mirrored CNOT ladders are intact.
+/// The resulting interactions can connect any pair of participating wires.
+void sharePauliRotations(ModuleOp moduleOp);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);

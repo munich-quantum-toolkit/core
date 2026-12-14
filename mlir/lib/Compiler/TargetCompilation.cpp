@@ -466,7 +466,15 @@ protected:
       }
     }
     if (failed(verifyInputLayout(getOperation()))) {
-      signalPassFailure();
+      return signalPassFailure();
+    }
+    // Sharing a parity can introduce arbitrary interactions. Keep the
+    // original ladders when these edges would need routing.
+    if (const auto basis = target.synthesisBasis();
+        basis && basis->entangler &&
+        target.connectivityKind() ==
+            CompilerTarget::Connectivity::Kind::AllToAll) {
+      qco::sharePauliRotations(getOperation());
     }
   }
 

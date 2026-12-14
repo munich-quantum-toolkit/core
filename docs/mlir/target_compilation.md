@@ -333,6 +333,14 @@ delays or fixed qubits. On explicit graphs it skips programs that mix scalar
 allocations with tensor accesses, since restoring ownership can require physical
 SWAPs.
 
+### Shared Pauli rotations
+
+On all-to-all targets with a common entangler, the compiler looks for an RZ
+between a CNOT ladder and its inverse. It can share the parity computation and
+basis changes across successive Pauli rotations, even when some axes change. The
+rotations keep their original order and angles. An intervening operation on
+either wire stops sharing for that pair.
+
 ### Clifford resynthesis
 
 Before gate fusion, the compiler looks for
