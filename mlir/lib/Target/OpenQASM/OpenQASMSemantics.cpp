@@ -1597,21 +1597,6 @@ private:
         }
         return *symbol->constant;
       }
-      case Expr::Kind::FloatCast: {
-        MQT_OQ3_TRY_ASSIGN(
-            width, bitVectorCastWidth(expression.lhs, expression.location));
-        if (width != 64) {
-          return fail(expression.location, "float casts support only width 64");
-        }
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        return foldCast(operand, ScalarType::Float, 0, expression.location);
-      }
-      case Expr::Kind::AngleCast: {
-        MQT_OQ3_TRY_ASSIGN(width,
-                           angleWidth(expression.lhs, expression.location));
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        return convertToFixedAngle(operand, width, expression.location);
-      }
       case Expr::Kind::BoolCast: {
         if (expression.lhs) {
           return fail(expression.location, "bool casts do not have a width");
@@ -1623,44 +1608,6 @@ private:
       case Expr::Kind::BitCast:
         return fail(expression.location,
                     "bit-register value is not a scalar constant");
-      case Expr::Kind::IntCast:
-      case Expr::Kind::UintCast: {
-        MQT_OQ3_TRY_ASSIGN(
-            width, bitVectorCastWidth(expression.lhs, expression.location));
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        if (!isInteger(operand.type) && operand.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "integer casts require integer or bool operands");
-        }
-        return foldCast(operand,
-                        expression.kind == Expr::Kind::IntCast
-                            ? ScalarType::Int
-                            : ScalarType::Uint,
-                        expression.lhs ? static_cast<unsigned>(width) : 0,
-                        expression.location);
-      }
-      case Expr::Kind::Neg: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        promoteIntegerConstant(operand);
-        if (operand.type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "numeric negation requires a numeric operand");
-        }
-        // Only the literal 2^63 negates to the signed minimum.
-        if (operand.type == ScalarType::Uint &&
-            syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
-          if (std::get<uint64_t>(operand.value) > (1ULL << 63U)) {
-            return valueFailure(expression.location,
-                                "integer negation overflows i64",
-                                ScalarType::Int);
-          }
-          return Constant{
-              .type = ScalarType::Int,
-              .value = std::numeric_limits<int64_t>::min(),
-          };
-        }
-        return foldUnary(ExpressionKind::Negate, operand, expression.location);
-      }
       case Expr::Kind::Not: {
         MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
         if (operand.type != ScalarType::Bool) {
@@ -1672,8 +1619,6 @@ private:
             .value = !std::get<bool>(operand.value),
         };
       }
-      case Expr::Kind::BitNot:
-        return evaluateConstantBitwise(expression);
       case Expr::Kind::And:
       case Expr::Kind::Or: {
         MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
@@ -1746,53 +1691,6 @@ private:
             .value = foldCompare(kind, lhs, rhs),
         };
       }
-      case Expr::Kind::ArcCos:
-      case Expr::Kind::ArcSin:
-      case Expr::Kind::ArcTan:
-      case Expr::Kind::Ceiling:
-      case Expr::Kind::Cos:
-      case Expr::Kind::Exp:
-      case Expr::Kind::Floor:
-      case Expr::Kind::Log:
-      case Expr::Kind::Sin:
-      case Expr::Kind::Sqrt:
-      case Expr::Kind::Tan: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        if (operand.type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        const bool inverseTrig = expression.kind == Expr::Kind::ArcCos ||
-                                 expression.kind == Expr::Kind::ArcSin ||
-                                 expression.kind == Expr::Kind::ArcTan;
-        const bool trig = expression.kind == Expr::Kind::Cos ||
-                          expression.kind == Expr::Kind::Sin ||
-                          expression.kind == Expr::Kind::Tan;
-        if (operand.type == ScalarType::Angle && !trig) {
-          return fail(
-              expression.location,
-              inverseTrig
-                  ? "inverse trigonometric functions require a float operand"
-                  : "this math function does not accept an angle operand");
-        }
-        return foldUnary(scalarOperatorKind(expression.kind), operand,
-                         expression.location);
-      }
-      case Expr::Kind::Add:
-      case Expr::Kind::Sub:
-      case Expr::Kind::Mul:
-      case Expr::Kind::Div:
-      case Expr::Kind::Mod:
-      case Expr::Kind::BuiltinMod:
-      case Expr::Kind::BuiltinPow:
-      case Expr::Kind::Pow:
-        return evaluateConstantBinary(expression);
-      case Expr::Kind::BitAnd:
-      case Expr::Kind::BitOr:
-      case Expr::Kind::BitXor:
-      case Expr::Kind::ShiftLeft:
-      case Expr::Kind::ShiftRight:
-        return evaluateConstantBitwise(expression);
       case Expr::Kind::Index:
       case Expr::Kind::Call:
       case Expr::Kind::Slice:
@@ -1805,8 +1703,9 @@ private:
       case Expr::Kind::RotateRight:
         return fail(expression.location,
                     "bit-register expressions are not compile-time constants");
+      default:
+        return foldOperator(id);
       }
-      llvm_unreachable("unknown syntax expression kind");
     }();
     if (failed(result)) {
       return failure();
@@ -1816,102 +1715,6 @@ private:
       constantValues.try_emplace(id, *result);
     }
     return *result;
-  }
-
-  [[nodiscard]] FailureOr<Constant>
-  evaluateConstantBitwise(const SyntaxExpression& expression) {
-    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-    const auto width = lhs.integerWidth != 0 ? lhs.integerWidth : 64;
-    if (!coerceUnsignedConstant(lhs, width) &&
-        !zeroSkippedInteger(lhs, width)) {
-      return fail(expression.location,
-                  "bitwise operands require explicitly sized uint");
-    }
-    const auto kind = scalarOperatorKind(expression.kind);
-    if (kind == ExpressionKind::BitNot) {
-      return foldUnary(kind, lhs, expression.location);
-    }
-    MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-    if (kind == ExpressionKind::ShiftLeft ||
-        kind == ExpressionKind::ShiftRight) {
-      if (!isInteger(rhs.type)) {
-        return fail(expression.location,
-                    "shift distance must be a nonnegative integer");
-      }
-    } else if (!coerceUnsignedConstant(rhs, lhs.integerWidth) &&
-               !zeroSkippedInteger(rhs, lhs.integerWidth)) {
-      return fail(expression.location,
-                  "bitwise operands require matching explicitly sized uint");
-    }
-    return foldBitwise(kind, lhs.integerWidth, lhs, rhs, expression.location);
-  }
-
-  [[nodiscard]] FailureOr<Constant>
-  evaluateConstantBinary(const SyntaxExpression& expression) {
-    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-    MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-    promoteIntegerConstant(lhs);
-    promoteIntegerConstant(rhs);
-    if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
-      return fail(expression.location,
-                  "arithmetic operators require numeric operands");
-    }
-    const auto kind = scalarOperatorKind(expression.kind);
-    const bool builtinFloatPower = expression.kind == Expr::Kind::BuiltinPow &&
-                                   rhs.type == ScalarType::Int &&
-                                   std::get<int64_t>(rhs.value) < 0;
-    if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
-      if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
-        if (lhs.type != ScalarType::Angle || rhs.type != ScalarType::Angle) {
-          return fail(expression.location,
-                      "angle addition and subtraction require angle operands");
-        }
-        const auto bitWidth =
-            std::max(std::get<FixedAngle>(lhs.value).bitWidth,
-                     std::get<FixedAngle>(rhs.value).bitWidth);
-        return foldAngleBinary(kind, bitWidth, lhs, rhs, expression.location);
-      }
-      // The integer factor of a fixed angle must be a literal.
-      const bool scale =
-          (kind == ExpressionKind::Multiply &&
-           (lhs.type == ScalarType::Angle) !=
-               (rhs.type == ScalarType::Angle)) ||
-          (kind == ExpressionKind::Divide && lhs.type == ScalarType::Angle &&
-           rhs.type != ScalarType::Angle);
-      if (!scale) {
-        return fail(expression.location,
-                    "unsupported compile-time arithmetic on angle operands");
-      }
-      const auto& angle = lhs.type == ScalarType::Angle ? lhs : rhs;
-      const auto bitWidth = std::get<FixedAngle>(angle.value).bitWidth;
-      MQT_OQ3_TRY_ASSIGN(factor,
-                         angleIntegerLiteral(lhs.type == ScalarType::Angle
-                                                 ? *expression.rhs
-                                                 : *expression.lhs,
-                                             bitWidth));
-      return foldAngleBinary(
-          kind, bitWidth, angle,
-          Constant{.type = ScalarType::Uint, .value = factor},
-          expression.location);
-    }
-    if (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float ||
-        builtinFloatPower) {
-      if (expression.kind == Expr::Kind::Mod) {
-        return fail(expression.location,
-                    "the '%' operator requires integer operands; use mod() "
-                    "for floating-point remainder");
-      }
-      return foldFloatBinary(kind, asDouble(lhs), asDouble(rhs),
-                             expression.location);
-    }
-    // The built-in pow of an int base by a uint exponent stays an int.
-    if ((lhs.type == ScalarType::Uint || rhs.type == ScalarType::Uint) &&
-        !(expression.kind == Expr::Kind::BuiltinPow &&
-          lhs.type == ScalarType::Int)) {
-      return foldUnsignedBinary(kind, lhs, rhs, expression.location);
-    }
-    return foldSignedBinary(kind, std::get<int64_t>(lhs.value), rhs,
-                            expression.location);
   }
 
   [[nodiscard]] static ExpressionKind scalarOperatorKind(Expr::Kind kind) {
@@ -2790,6 +2593,28 @@ private:
     });
   }
 
+  /// Names, sizeof, wide literals and bool expressions have no typed fold.
+  [[nodiscard]] static bool evaluatesOnSyntax(Expr::Kind kind) {
+    switch (kind) {
+    case Expr::Kind::Identifier:
+    case Expr::Kind::Int:
+    case Expr::Kind::SizeOf:
+    case Expr::Kind::BoolCast:
+    case Expr::Kind::Not:
+    case Expr::Kind::And:
+    case Expr::Kind::Or:
+    case Expr::Kind::Equal:
+    case Expr::Kind::NotEqual:
+    case Expr::Kind::Less:
+    case Expr::Kind::LessEqual:
+    case Expr::Kind::Greater:
+    case Expr::Kind::GreaterEqual:
+      return true;
+    default:
+      return false;
+    }
+  }
+
   [[nodiscard]] FailureOr<ExpressionId>
   analyzeExpression(const SyntaxExpressionId syntaxId,
                     const bool allowWideBitVectorCast = false) {
@@ -2826,7 +2651,7 @@ private:
     }
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
     if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
+      MQT_OQ3_TRY_ASSIGN(constant, constantOperand(syntaxId));
       return addConstant(constant);
     }
     if (expression.kind == Expr::Kind::SizeOf) {
@@ -3078,23 +2903,10 @@ private:
       *rhs = promotedRhs;
       rhsType = program.expressions[*rhs].type;
     }
-    const bool inverseTrig = kind == ExpressionKind::ArcCos ||
-                             kind == ExpressionKind::ArcSin ||
-                             kind == ExpressionKind::ArcTan;
-    const bool trig = kind == ExpressionKind::Cos ||
-                      kind == ExpressionKind::Sin ||
-                      kind == ExpressionKind::Tan;
-    const bool otherMath =
-        kind == ExpressionKind::Ceiling || kind == ExpressionKind::Exp ||
-        kind == ExpressionKind::Floor || kind == ExpressionKind::Log ||
-        kind == ExpressionKind::Sqrt;
-    if (inverseTrig || trig || otherMath) {
+    if (isMathFunction(kind)) {
+      const bool trig = isTrigonometric(kind);
       if (lhsType == ScalarType::Angle && !trig) {
-        return fail(
-            expression.location,
-            inverseTrig
-                ? "inverse trigonometric functions require a float operand"
-                : "this math function does not accept an angle operand");
+        return fail(expression.location, angleMathOperandError(kind));
       }
       MQT_OQ3_TRY_ASSIGN(
           convertedLhs,
@@ -3162,52 +2974,275 @@ private:
           {.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
     }
 
-    if (expression.kind == Expr::Kind::BuiltinPow) {
-      auto type = ScalarType::Float;
-      if (lhsType == ScalarType::Int && *rhsType == ScalarType::Uint) {
-        type = ScalarType::Int;
-      } else if (lhsType == ScalarType::Int && *rhsType == ScalarType::Int &&
-                 program.expressions[*rhs].kind == ExpressionKind::Constant &&
-                 std::get<int64_t>(program.expressions[*rhs].constant) >= 0) {
-        type = ScalarType::Int;
+    const auto& exponent = program.expressions[*rhs];
+    const auto type =
+        arithmeticType(expression.kind, lhsType, *rhsType,
+                       exponent.kind == ExpressionKind::Constant &&
+                           exponent.type == ScalarType::Int &&
+                           std::get<int64_t>(exponent.constant) >= 0);
+    // An integer power converts only its exponent, and only to uint.
+    if (expression.kind == Expr::Kind::BuiltinPow &&
+        type != ScalarType::Float) {
+      if (type == ScalarType::Uint || *rhsType == ScalarType::Int) {
         MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Uint,
                                                         expression.location));
-        *rhs = convertedRhs;
-      } else if (lhsType == ScalarType::Uint &&
-                 (*rhsType == ScalarType::Uint ||
-                  (*rhsType == ScalarType::Int &&
-                   program.expressions[*rhs].kind == ExpressionKind::Constant &&
-                   std::get<int64_t>(program.expressions[*rhs].constant) >=
-                       0))) {
-        type = ScalarType::Uint;
-        MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Uint,
-                                                        expression.location));
-        *rhs = convertedRhs;
-      } else {
-        MQT_OQ3_TRY_ASSIGN(convertedLhs, castExpression(lhs, ScalarType::Float,
-                                                        expression.location));
-        MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Float,
-                                                        expression.location));
-        lhs = convertedLhs;
         *rhs = convertedRhs;
       }
-      return addExpression(
-          {.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+    } else {
+      MQT_OQ3_TRY_ASSIGN(convertedLhs,
+                         castExpression(lhs, type, expression.location));
+      MQT_OQ3_TRY_ASSIGN(convertedRhs,
+                         castExpression(*rhs, type, expression.location));
+      lhs = convertedLhs;
+      *rhs = convertedRhs;
     }
-
-    auto type = ScalarType::Int;
-    if (lhsType == ScalarType::Float || *rhsType == ScalarType::Float) {
-      type = ScalarType::Float;
-    } else if (lhsType == ScalarType::Uint || *rhsType == ScalarType::Uint) {
-      type = ScalarType::Uint;
-    }
-    MQT_OQ3_TRY_ASSIGN(convertedLhs,
-                       castExpression(lhs, type, expression.location));
-    MQT_OQ3_TRY_ASSIGN(convertedRhs,
-                       castExpression(*rhs, type, expression.location));
-    lhs = convertedLhs;
-    *rhs = convertedRhs;
     return addExpression({.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+  }
+
+  [[nodiscard]] static bool isMathFunction(ExpressionKind kind) {
+    switch (kind) {
+    case ExpressionKind::ArcCos:
+    case ExpressionKind::ArcSin:
+    case ExpressionKind::ArcTan:
+    case ExpressionKind::Ceiling:
+    case ExpressionKind::Cos:
+    case ExpressionKind::Exp:
+    case ExpressionKind::Floor:
+    case ExpressionKind::Log:
+    case ExpressionKind::Sin:
+    case ExpressionKind::Sqrt:
+    case ExpressionKind::Tan:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  [[nodiscard]] static bool isTrigonometric(ExpressionKind kind) {
+    return kind == ExpressionKind::Cos || kind == ExpressionKind::Sin ||
+           kind == ExpressionKind::Tan;
+  }
+
+  /// Only trigonometric functions take an angle operand.
+  [[nodiscard]] static StringRef angleMathOperandError(ExpressionKind kind) {
+    return kind == ExpressionKind::ArcCos || kind == ExpressionKind::ArcSin ||
+                   kind == ExpressionKind::ArcTan
+               ? "inverse trigonometric functions require a float operand"
+               : "this math function does not accept an angle operand";
+  }
+
+  /// Return the result type of binary arithmetic on promoted numeric operands
+  /// that are not angles.
+  ///
+  /// The built-in pow keeps an integer base when the exponent is a uint or a
+  /// nonnegative int constant.
+  [[nodiscard]] static ScalarType
+  arithmeticType(Expr::Kind kind, ScalarType lhs, ScalarType rhs,
+                 bool nonnegativeConstantExponent) {
+    if (kind == Expr::Kind::BuiltinPow) {
+      return isInteger(lhs) &&
+                     (rhs == ScalarType::Uint || nonnegativeConstantExponent)
+                 ? lhs
+                 : ScalarType::Float;
+    }
+    if (lhs == ScalarType::Float || rhs == ScalarType::Float) {
+      return ScalarType::Float;
+    }
+    if (lhs == ScalarType::Uint || rhs == ScalarType::Uint) {
+      return ScalarType::Uint;
+    }
+    return ScalarType::Int;
+  }
+
+  /// Return the value of an operand of a constant operator.
+  [[nodiscard]] FailureOr<Constant> constantOperand(SyntaxExpressionId id) {
+    const auto& expression = syntax.expressions[id];
+    if (const auto literal = literalConstant(expression)) {
+      return *literal;
+    }
+    if (evaluatesOnSyntax(expression.kind)) {
+      return evaluateConstant(id);
+    }
+    return foldOperator(id);
+  }
+
+  /// Fold a constant scalar operator or cast with the typed builder's rules.
+  [[nodiscard]] FailureOr<Constant> foldOperator(SyntaxExpressionId id) {
+    const auto& expression = syntax.expressions[id];
+    switch (expression.kind) {
+    case Expr::Kind::FloatCast: {
+      MQT_OQ3_TRY_ASSIGN(
+          width, bitVectorCastWidth(expression.lhs, expression.location));
+      if (width != 64) {
+        return fail(expression.location, "float casts support only width 64");
+      }
+      MQT_OQ3_TRY_ASSIGN(operand, constantOperand(*expression.rhs));
+      return foldCast(operand, ScalarType::Float, 0, expression.location);
+    }
+    case Expr::Kind::AngleCast: {
+      MQT_OQ3_TRY_ASSIGN(width,
+                         angleWidth(expression.lhs, expression.location));
+      MQT_OQ3_TRY_ASSIGN(operand, constantOperand(*expression.rhs));
+      return convertToFixedAngle(operand, width, expression.location);
+    }
+    case Expr::Kind::IntCast:
+    case Expr::Kind::UintCast: {
+      MQT_OQ3_TRY_ASSIGN(
+          width, bitVectorCastWidth(expression.lhs, expression.location));
+      MQT_OQ3_TRY_ASSIGN(operand, constantOperand(*expression.rhs));
+      // Constant floats are not truncated to integers.
+      if (!isInteger(operand.type) && operand.type != ScalarType::Bool) {
+        return fail(expression.location,
+                    "integer casts require integer or bool operands");
+      }
+      return foldCast(operand,
+                      expression.kind == Expr::Kind::IntCast ? ScalarType::Int
+                                                             : ScalarType::Uint,
+                      expression.lhs ? static_cast<unsigned>(width) : 0,
+                      expression.location);
+    }
+    case Expr::Kind::BitNot:
+    case Expr::Kind::BitAnd:
+    case Expr::Kind::BitOr:
+    case Expr::Kind::BitXor:
+    case Expr::Kind::ShiftLeft:
+    case Expr::Kind::ShiftRight:
+      return foldBitwiseOperator(expression);
+    default:
+      return foldArithmeticOperator(expression);
+    }
+  }
+
+  /// Fold a constant bitwise operator; the left operand's width decides.
+  ///
+  /// The left operand is coerced before the right one is analyzed.
+  [[nodiscard]] FailureOr<Constant>
+  foldBitwiseOperator(const SyntaxExpression& expression) {
+    MQT_OQ3_TRY_ASSIGN(lhs, constantOperand(*expression.lhs));
+    const auto width = lhs.integerWidth != 0 ? lhs.integerWidth : 64;
+    if (!coerceUnsignedConstant(lhs, width) &&
+        !zeroSkippedInteger(lhs, width)) {
+      return fail(expression.location,
+                  "bitwise operands require explicitly sized uint");
+    }
+    const auto kind = scalarOperatorKind(expression.kind);
+    if (kind == ExpressionKind::BitNot) {
+      return foldUnary(kind, lhs, expression.location);
+    }
+    MQT_OQ3_TRY_ASSIGN(rhs, constantOperand(*expression.rhs));
+    if (kind == ExpressionKind::ShiftLeft ||
+        kind == ExpressionKind::ShiftRight) {
+      if (!isInteger(rhs.type)) {
+        return fail(expression.location,
+                    "shift distance must be a nonnegative integer");
+      }
+    } else if (!coerceUnsignedConstant(rhs, lhs.integerWidth) &&
+               !zeroSkippedInteger(rhs, lhs.integerWidth)) {
+      return fail(expression.location,
+                  "bitwise operands require matching explicitly sized uint");
+    }
+    return foldBitwise(kind, lhs.integerWidth, lhs, rhs, expression.location);
+  }
+
+  [[nodiscard]] FailureOr<Constant>
+  foldArithmeticOperator(const SyntaxExpression& expression) {
+    const auto kind = scalarOperatorKind(expression.kind);
+    MQT_OQ3_TRY_ASSIGN(lhs, constantOperand(*expression.lhs));
+    if (!expression.rhs) {
+      if (lhs.type == ScalarType::Bool) {
+        return fail(expression.location,
+                    kind == ExpressionKind::Negate
+                        ? "numeric negation requires a numeric operand"
+                        : "math functions require numeric operands");
+      }
+      promoteIntegerConstant(lhs);
+      if (kind == ExpressionKind::Negate) {
+        return foldNegation(expression, lhs);
+      }
+      if (lhs.type == ScalarType::Angle && !isTrigonometric(kind)) {
+        return fail(expression.location, angleMathOperandError(kind));
+      }
+      return foldUnary(kind, lhs, expression.location);
+    }
+    MQT_OQ3_TRY_ASSIGN(rhs, constantOperand(*expression.rhs));
+    if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
+      return fail(expression.location,
+                  "arithmetic operators require numeric operands");
+    }
+    promoteIntegerConstant(lhs);
+    promoteIntegerConstant(rhs);
+    if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
+      return foldFixedAngleBinary(expression, kind, lhs, rhs);
+    }
+    if (expression.kind == Expr::Kind::Mod &&
+        (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float)) {
+      return fail(expression.location,
+                  "the '%' operator requires integer operands; use mod() for "
+                  "floating-point remainder");
+    }
+    switch (arithmeticType(expression.kind, lhs.type, rhs.type,
+                           rhs.type == ScalarType::Int &&
+                               std::get<int64_t>(rhs.value) >= 0)) {
+    case ScalarType::Float:
+      return foldFloatBinary(kind, asDouble(lhs), asDouble(rhs),
+                             expression.location);
+    case ScalarType::Uint:
+      return foldUnsignedBinary(kind, lhs, rhs, expression.location);
+    default:
+      return foldSignedBinary(kind, std::get<int64_t>(lhs.value), rhs,
+                              expression.location);
+    }
+  }
+
+  [[nodiscard]] FailureOr<Constant>
+  foldNegation(const SyntaxExpression& expression, const Constant& operand) {
+    // Only the literal 2^63 negates to the signed minimum.
+    if (operand.type == ScalarType::Uint &&
+        syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
+      if (std::get<uint64_t>(operand.value) > (1ULL << 63U)) {
+        return valueFailure(expression.location,
+                            "integer negation overflows i64", ScalarType::Int);
+      }
+      return Constant{
+          .type = ScalarType::Int,
+          .value = std::numeric_limits<int64_t>::min(),
+      };
+    }
+    return foldUnary(ExpressionKind::Negate, operand, expression.location);
+  }
+
+  /// Fold exact fixed-angle arithmetic: angles add to angles, and only an
+  /// integer literal scales an angle.
+  [[nodiscard]] FailureOr<Constant>
+  foldFixedAngleBinary(const SyntaxExpression& expression, ExpressionKind kind,
+                       const Constant& lhs, const Constant& rhs) {
+    if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
+      if (lhs.type != ScalarType::Angle || rhs.type != ScalarType::Angle) {
+        return fail(expression.location,
+                    "angle addition and subtraction require angle operands");
+      }
+      const auto bitWidth = std::max(std::get<FixedAngle>(lhs.value).bitWidth,
+                                     std::get<FixedAngle>(rhs.value).bitWidth);
+      return foldAngleBinary(kind, bitWidth, lhs, rhs, expression.location);
+    }
+    const bool scale =
+        (kind == ExpressionKind::Multiply &&
+         (lhs.type == ScalarType::Angle) != (rhs.type == ScalarType::Angle)) ||
+        (kind == ExpressionKind::Divide && lhs.type == ScalarType::Angle &&
+         rhs.type != ScalarType::Angle);
+    if (!scale) {
+      return fail(expression.location,
+                  "unsupported compile-time arithmetic on angle operands");
+    }
+    const auto& angle = lhs.type == ScalarType::Angle ? lhs : rhs;
+    const auto bitWidth = std::get<FixedAngle>(angle.value).bitWidth;
+    MQT_OQ3_TRY_ASSIGN(factor, angleIntegerLiteral(lhs.type == ScalarType::Angle
+                                                       ? *expression.rhs
+                                                       : *expression.lhs,
+                                                   bitWidth));
+    return foldAngleBinary(kind, bitWidth, angle,
+                           Constant{.type = ScalarType::Uint, .value = factor},
+                           expression.location);
   }
 
   [[nodiscard]] FailureOr<uint64_t>
