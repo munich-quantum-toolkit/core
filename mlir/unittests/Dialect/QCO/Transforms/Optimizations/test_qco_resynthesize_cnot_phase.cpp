@@ -316,34 +316,27 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
-TEST_F(CNOTPhaseResynthesisTest, PreservesTwoQubitDepthForEarlyCancellation) {
-  // Both circuits have depth four. The first uses three layers of CNOTs
-  // followed by an RZ. The second saves a CNOT but needs four CNOT layers.
-  auto qubits = staticQubits(builder, 4);
-  cx(builder, qubits, 0, 1);
-  cx(builder, qubits, 0, 3);
-  cx(builder, qubits, 1, 2);
-  cx(builder, qubits, 1, 3);
-  cx(builder, qubits, 2, 0);
-  qubits[3] = builder.rz(0.3, qubits[3]);
-  auto baseline = builder.finalize();
-
-  QCOProgramBuilder other(&context);
-  other.initialize();
-  auto wires = staticQubits(other, 4);
-  cx(other, wires, 1, 3);
-  cx(other, wires, 0, 1);
-  cx(other, wires, 1, 2);
-  cx(other, wires, 2, 0);
-  wires[3] = other.rz(0.3, wires[3]);
-  auto candidate = other.finalize();
-  ::mqt::test::expectFullUnitaryEqual(*baseline, *candidate, 4);
-
-  selectCNOTPhaseCandidate(*baseline, *candidate,
-                           /*preserveTwoQubitDepth=*/true);
-  ASSERT_EQ(countOps<CtrlOp>(*baseline), 5U);
-  selectCNOTPhaseCandidate(*baseline, *candidate);
-  EXPECT_EQ(countOps<CtrlOp>(*baseline), 4U);
+TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
+  // The four CNOTs commute. The two-layer ordering saves two CNOT
+  // layers even with a pair of cancelling Z gates on the first wire.
+  const auto network = [&](bool parallel) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 4);
+    cx(circuit, q, 0, 2);
+    cx(circuit, q, parallel ? 1 : 0, 3);
+    cx(circuit, q, parallel ? 0 : 1, 3);
+    cx(circuit, q, 1, 2);
+    if (parallel) {
+      q[0] = circuit.z(circuit.z(q[0]));
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
+  EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
