@@ -6654,6 +6654,18 @@ private:
 } // namespace
 
 static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
+                                     llvm::SMLoc location, unsigned bufferId) {
+  const auto [line, column] = sources.getLineAndColumn(location, bufferId);
+  return {
+      .filename =
+          sources.getMemoryBuffer(bufferId)->getBufferIdentifier().str(),
+      .line = line,
+      .column = column,
+      .includeStack = {},
+  };
+}
+
+static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
                                      llvm::SMLoc location) {
   if (!location.isValid()) {
     return {};
@@ -6662,14 +6674,7 @@ static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
   if (bufferId == 0) {
     return {};
   }
-  const auto [line, column] = sources.getLineAndColumn(location, bufferId);
-  const auto* buffer = sources.getMemoryBuffer(bufferId);
-  return {
-      .filename = buffer->getBufferIdentifier().str(),
-      .line = line,
-      .column = column,
-      .includeStack = {},
-  };
+  return sourcePosition(sources, location, bufferId);
 }
 
 SourceLocation sourceLocation(const llvm::SourceMgr& sources,
@@ -6677,27 +6682,23 @@ SourceLocation sourceLocation(const llvm::SourceMgr& sources,
   if (!location.isValid()) {
     return {};
   }
-  auto result = sourcePosition(sources, location);
-  const auto bufferId = sources.FindBufferContainingLoc(location);
+  auto bufferId = sources.FindBufferContainingLoc(location);
   if (bufferId == 0) {
-    return result;
+    return {};
   }
-  auto parent = sources.getParentIncludeLoc(bufferId);
-  while (parent.isValid()) {
-    const auto parentBufferId = sources.FindBufferContainingLoc(parent);
-    if (parentBufferId == 0) {
+  auto result = sourcePosition(sources, location, bufferId);
+  for (auto parent = sources.getParentIncludeLoc(bufferId); parent.isValid();
+       parent = sources.getParentIncludeLoc(bufferId)) {
+    bufferId = sources.FindBufferContainingLoc(parent);
+    if (bufferId == 0) {
       break;
     }
-    const auto [parentLine, parentColumn] =
-        sources.getLineAndColumn(parent, parentBufferId);
+    auto frame = sourcePosition(sources, parent, bufferId);
     result.includeStack.push_back({
-        .filename = sources.getMemoryBuffer(parentBufferId)
-                        ->getBufferIdentifier()
-                        .str(),
-        .line = parentLine,
-        .column = parentColumn,
+        .filename = std::move(frame.filename),
+        .line = frame.line,
+        .column = frame.column,
     });
-    parent = sources.getParentIncludeLoc(parentBufferId);
   }
   return result;
 }
