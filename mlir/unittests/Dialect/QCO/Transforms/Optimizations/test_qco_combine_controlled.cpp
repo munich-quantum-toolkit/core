@@ -255,6 +255,52 @@ TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, PreservesPhasesOnParities) {
+  for (const StringRef kind :
+       {"expanded CZ", "controlled RZ", "residual", "quadratic", "RZZ"}) {
+    SCOPED_TRACE(kind.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto shared = controls[0];
+          auto other = controls[1];
+          if (kind == "expanded CZ") {
+            // S(x) S(y) Sdg(x XOR y) implements CZ. Its sign change
+            // under x -> x XOR y cancels the sign change of Z(x).
+            std::tie(other, t) = b.cx(b.s(other), b.t(b.t(t)));
+            std::tie(other, t) = b.cx(other, b.sdg(t));
+            t = b.z(t);
+          } else if (kind == "quadratic") {
+            // The product of two independent bits leaves an uncancelled sign.
+            t = b.cz(t, b.staticQubit(3)).first;
+          } else if (kind == "RZZ") {
+            std::tie(shared, t) = b.rzz(0.74, shared, t);
+            t = b.rz(-0.74, t);
+          } else {
+            // Controlled RZ differs from controlled P by a phase on
+            // the control. Omitting that correction changes the unitary.
+            std::tie(t, other) = b.crz(0.74, t, other);
+            std::tie(other, t) = b.cp(-0.74, other, t);
+            if (kind != "residual") {
+              t = b.p(0.37, t);
+            }
+          }
+          std::tie(shared, t) = b.cp(0.27, shared, t);
+          b.mcx({other, shared}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp,
+                                        kind == "quadratic" ? 4 : 3);
+    if (kind != "residual" && kind != "quadratic") {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
 TEST_F(CombineControlledGatesTest, ReleasesRestoredWires) {
   for (const bool restored : {false, true}) {
     SCOPED_TRACE(restored);

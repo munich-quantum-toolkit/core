@@ -45,7 +45,10 @@ def CombineControlledGates
     the pass can delete the Toffolis entirely.
 
     The pass follows up to 128 operations on the affected wires, tracks
-    XORs through CX gates and cancels opposite phases on equal parities.
+    XORs through CX gates and compares phases on the resulting parities.
+    It expresses controlled phases, controlled RZ and RZZ in terms of these
+    parities. It combines constant angles when the sum is exact and compares
+    quarter turns by tracking the phase on each bit and sign on each pair.
     A wire whose values agree can leave the network while the proof
     continues on the remaining wires. Other targets can stay controlled,
     as in a controlled swap.
