@@ -154,7 +154,7 @@ public:
   }
 
   OwningOpRef<ModuleOp> emit() {
-    if (emissionBudget.isExhausted() || !preflight()) {
+    if (stopped() || !preflight()) {
       return nullptr;
     }
     auto entry = cast<func::FuncOp>(builder.getInsertionBlock()->getParentOp());
@@ -185,21 +185,21 @@ public:
     for (const auto& gate : program.gates) {
       emitGateDefinition(gate);
       scalarUpdates_.clear();
-      if (emissionFailed || emissionBudget.isExhausted()) {
+      if (stopped()) {
         return nullptr;
       }
     }
     for (const auto [index, subroutine] :
          llvm::enumerate(program.subroutines)) {
       emitSubroutineDefinition(index, subroutine);
-      if (emissionFailed || emissionBudget.isExhausted()) {
+      if (stopped()) {
         return nullptr;
       }
     }
     for (const auto statement : program.body) {
       emitStatement(statement, {}, {});
       scalarUpdates_.clear();
-      if (emissionFailed || emissionBudget.isExhausted()) {
+      if (stopped()) {
         return nullptr;
       }
     }
@@ -244,7 +244,7 @@ public:
     }
 
     auto moduleOp = builder.finalize(results);
-    if (!moduleOp || emissionBudget.isExhausted()) {
+    if (!moduleOp || stopped()) {
       return nullptr;
     }
     return moduleOp;
@@ -281,6 +281,14 @@ private:
   using StateSlot = frontend::ScalarId;
   /// Undo only writes since a branch/loop checkpoint, including new locals.
   SmallVector<std::pair<StateSlot, Value>> scalarUpdates_;
+
+  /// Whether emission failed or exceeded the operation budget.
+  ///
+  /// The module is discarded then. Statements and the loops over the qubits or
+  /// bits that one statement addresses check this; expressions always finish.
+  [[nodiscard]] bool stopped() const {
+    return emissionFailed || emissionBudget.isExhausted();
+  }
 
   [[nodiscard]] Location getLocation(const frontend::SourceLocation& source) {
     // Statements of one file share its name; skip re-uniquing it per statement.
@@ -355,10 +363,7 @@ private:
     });
   }
 
-  Value emitProvenIndexExpression(const frontend::ExpressionId id) {
-    if (emissionBudget.isExhausted()) {
-      return {};
-    }
+  Value emitProvenIndexExpression(frontend::ExpressionId id) {
     const auto& expression = program.expressions.at(id);
     switch (expression.kind) {
     case frontend::ExpressionKind::Constant: {
@@ -380,22 +385,13 @@ private:
     case frontend::ExpressionKind::Negate: {
       auto zero = arith::ConstantIndexOp::create(builder, 0);
       auto operand = emitProvenIndexExpression(expression.lhs);
-      if (!operand) {
-        return {};
-      }
       return arith::SubIOp::create(builder, zero, operand);
     }
     case frontend::ExpressionKind::Add:
     case frontend::ExpressionKind::Subtract:
     case frontend::ExpressionKind::Multiply: {
       auto lhs = emitProvenIndexExpression(expression.lhs);
-      if (!lhs) {
-        return {};
-      }
       auto rhs = emitProvenIndexExpression(expression.rhs);
-      if (!rhs) {
-        return {};
-      }
       switch (expression.kind) {
       case frontend::ExpressionKind::Add:
         return arith::AddIOp::create(builder, lhs, rhs);
@@ -479,10 +475,7 @@ private:
   }
 
   [[nodiscard]] Value
-  emitBitVectorExpression(const frontend::BitVectorExpressionId id) {
-    if (emissionBudget.isExhausted()) {
-      return {};
-    }
+  emitBitVectorExpression(frontend::BitVectorExpressionId id) {
     const auto& expression = program.bitVectorExpressions.at(id);
     const auto type =
         builder.getIntegerType(static_cast<unsigned>(expression.width));
@@ -505,7 +498,7 @@ private:
       Value packed = arith::ConstantIntOp::create(builder, type, 0);
       for (const auto& [ordinal, reference] :
            llvm::enumerate(expression.selection)) {
-        if (emissionBudget.isExhausted()) {
+        if (stopped()) {
           return {};
         }
         auto bit = readBit(reference);
@@ -663,11 +656,7 @@ private:
         expression.constant);
   }
 
-  Value emitExpression(const frontend::ExpressionId id,
-                       ValueRange gateParameters) {
-    if (emissionBudget.isExhausted()) {
-      return {};
-    }
+  Value emitExpression(frontend::ExpressionId id, ValueRange gateParameters) {
     if (assignmentLhs_ && assignmentLhs_->first == id) {
       return assignmentLhs_->second;
     }
@@ -699,7 +688,7 @@ private:
               ? arrayExtent(query.array, query.dimension)
               : arith::ConstantIntOp::create(builder, query.extent, 64);
       auto range = emitArrayRange(query.range, extent, gateParameters);
-      if (!range[1] || emissionBudget.isExhausted()) {
+      if (!range[1]) {
         return {};
       }
       return arith::IndexCastOp::create(builder, builder.getI64Type(),
@@ -893,9 +882,9 @@ private:
     llvm_unreachable("unknown scalar expression kind");
   }
 
-  [[nodiscard]] Value
-  emitClassicalIndex(const frontend::ExpressionId expression, Value width,
-                     ValueRange gateParameters) {
+  [[nodiscard]] Value emitClassicalIndex(frontend::ExpressionId expression,
+                                         Value width,
+                                         ValueRange gateParameters) {
     auto index = emitExpression(expression, gateParameters);
     if (!index) {
       return {};
@@ -996,7 +985,7 @@ private:
   emitQubitIndices(ArrayRef<frontend::QubitReference> references) {
     SmallVector<Value> indices(references.size());
     for (const auto [position, reference] : llvm::enumerate(references)) {
-      if (emissionBudget.isExhausted()) {
+      if (stopped()) {
         return {};
       }
       if (reference.kind != frontend::QubitReferenceKind::Register ||
@@ -1008,9 +997,6 @@ private:
         continue;
       }
       indices[position] = emitProvenIndexExpression(*reference.provenIndex);
-      if (!indices[position]) {
-        return {};
-      }
     }
     return indices;
   }
@@ -1021,7 +1007,7 @@ private:
     SmallVector<Value> resolved;
     resolved.reserve(references.size());
     for (const auto [position, reference] : llvm::enumerate(references)) {
-      if (emissionBudget.isExhausted()) {
+      if (stopped()) {
         return {};
       }
       resolved.push_back(
@@ -1138,16 +1124,14 @@ private:
               arrayValues_.at(parameter.symbol) = value;
             } else if (parameter.type.bitVector) {
               emitDeclaration({.reg = parameter.symbol});
-              if (emissionBudget.isExhausted()) {
-                return SmallVector<Value>{};
-              }
               cbit::WriteOp::create(builder, value,
                                     classicalRegisters.at(parameter.symbol));
             } else {
               setScalarValue(parameter.symbol, value);
             }
           }
-          if (!emitStatements(subroutine.body, {}, {})) {
+          emitStatements(subroutine.body, {}, {});
+          if (stopped()) {
             return SmallVector<Value>{};
           }
           if (!subroutine.result) {
@@ -1172,9 +1156,7 @@ private:
     const auto emitBody = [&](ValueRange arguments) {
       auto parameters = arguments.take_front(gate.parameterCount);
       auto qubits = arguments.drop_front(gate.parameterCount);
-      if (!emitStatements(gate.body, parameters, qubits)) {
-        return;
-      }
+      emitStatements(gate.body, parameters, qubits);
     };
 
     builder.setLoc(getLocation(gate.location));
@@ -1355,7 +1337,7 @@ private:
       parameters.push_back(parameter);
     }
     const auto qubitIndices = emitQubitIndices(application.qubits);
-    if (emissionBudget.isExhausted()) {
+    if (stopped()) {
       return;
     }
     SmallVector<int64_t> controlCounts(application.modifiers.size(), 0);
@@ -1392,7 +1374,7 @@ private:
 
     const auto qubits =
         resolveQubits(application.qubits, gateQubits, qubitIndices);
-    if (emissionBudget.isExhausted()) {
+    if (stopped()) {
       return;
     }
     // A negative control is a positive control conjugated by X.
@@ -1566,9 +1548,6 @@ private:
   [[nodiscard]] Value emitCondition(const frontend::ConditionId id,
                                     ValueRange gateParameters,
                                     ValueRange gateQubits) {
-    if (emissionBudget.isExhausted()) {
-      return {};
-    }
     const auto& condition = program.conditions.at(id);
     switch (condition.kind) {
     case frontend::ConditionKind::Literal:
@@ -1609,7 +1588,7 @@ private:
       const bool isAnd = condition.kind == frontend::ConditionKind::And;
       auto ifOp = scf::IfOp::create(builder, builder.getI1Type(), lhs, true);
       OpBuilder::InsertionGuard guard(builder);
-      const auto emitBranch = [&](Region& region, const bool evaluatesRhs) {
+      const auto emitBranch = [&](Region& region, bool evaluatesRhs) {
         builder.setInsertionPointToEnd(&region.front());
         auto value = evaluatesRhs ? emitCondition(condition.rhs, gateParameters,
                                                   gateQubits)
@@ -1713,7 +1692,7 @@ private:
 
   void emitStatement(const frontend::StatementId id, ValueRange gateParameters,
                      ValueRange gateQubits) {
-    if (emissionFailed || emissionBudget.isExhausted() || !flowReachable) {
+    if (stopped() || !flowReachable) {
       return;
     }
     const auto& statement = program.statements.at(id);
@@ -1754,16 +1733,13 @@ private:
           } else if constexpr (std::is_same_v<T, frontend::ResetStatement>) {
             for (const auto& qubit : data.qubits) {
               const auto indices = emitQubitIndices({qubit});
-              if (emissionBudget.isExhausted()) {
+              if (stopped()) {
                 return;
               }
               builder.reset(resolveQubit(qubit, gateQubits, indices.front()));
             }
           } else if constexpr (std::is_same_v<T, frontend::DelayStatement>) {
             const auto indices = emitQubitIndices({data.qubit});
-            if (emissionBudget.isExhausted()) {
-              return;
-            }
             Attribute duration;
             if (const auto* ticks = std::get_if<uint64_t>(&data.duration)) {
               duration = builder.getIntegerAttr(
@@ -1778,11 +1754,11 @@ private:
                 *mqt::symbolizeDelayUnit(data.unit));
           } else if constexpr (std::is_same_v<T, frontend::BarrierStatement>) {
             const auto indices = emitQubitIndices(data.qubits);
-            if (emissionBudget.isExhausted()) {
+            if (stopped()) {
               return;
             }
             const auto qubits = resolveQubits(data.qubits, gateQubits, indices);
-            if (emissionBudget.isExhausted()) {
+            if (stopped()) {
               return;
             }
             builder.barrier(qubits);
@@ -1809,16 +1785,15 @@ private:
         statement.data);
   }
 
-  /// Emit `statements` in order and return whether emission can continue.
-  bool emitStatements(ArrayRef<frontend::StatementId> statements,
+  /// Emit `statements` in order until emission stops.
+  void emitStatements(ArrayRef<frontend::StatementId> statements,
                       ValueRange gateParameters, ValueRange gateQubits) {
     for (const auto statement : statements) {
-      emitStatement(statement, gateParameters, gateQubits);
-      if (emissionFailed || emissionBudget.isExhausted()) {
-        return false;
+      if (stopped()) {
+        return;
       }
+      emitStatement(statement, gateParameters, gateQubits);
     }
-    return true;
   }
 
   [[nodiscard]] Type scalarType(const frontend::ScalarType type,
@@ -1890,7 +1865,7 @@ private:
     for (const auto [index, expression] :
          llvm::enumerate(statement.initializer)) {
       auto value = emitExpression(expression, {});
-      if (!value || emissionBudget.isExhausted()) {
+      if (!value) {
         return;
       }
       auto offset = static_cast<int64_t>(index);
@@ -1945,7 +1920,7 @@ private:
                     ? emitClassicalIndex(*range.stop, extent, gateParameters)
                     : arith::SelectOp::create(builder, positive, last, zero)
                           .getResult();
-    if (!stop || emissionBudget.isExhausted()) {
+    if (!stop) {
       return {};
     }
     // In-bounds endpoints bound the difference, even for an INT64_MIN step.
@@ -2027,7 +2002,7 @@ private:
         continue;
       }
       auto offset = emitArrayIndex(index.offset, array, dimension);
-      if (!offset || emissionBudget.isExhausted()) {
+      if (!offset) {
         return {};
       }
       offsets.push_back(offset);
@@ -2134,7 +2109,7 @@ private:
         continue;
       }
       auto view = emitArrayView(source.array, source.indices);
-      if (!view || emissionBudget.isExhausted()) {
+      if (!view) {
         return;
       }
       sources.push_back(view);
@@ -2144,7 +2119,7 @@ private:
       return;
     }
     auto target = emitArrayView(statement.target, statement.targetIndices);
-    if (!target || emissionBudget.isExhausted()) {
+    if (!target) {
       return;
     }
     auto targetType = cast<MemRefType>(target.getType());
@@ -2159,9 +2134,6 @@ private:
     }
     Value offset = zero;
     for (const auto [index, source] : llvm::enumerate(sources)) {
-      if (emissionBudget.isExhausted()) {
-        return;
-      }
       SmallVector<OpFoldResult> offsets(targetType.getRank(),
                                         builder.getIndexAttr(0));
       offsets.front() = getAsOpFoldResult(offset);
@@ -2200,7 +2172,7 @@ private:
     }
     auto source = emitArrayView(input.array, input.indices);
     auto target = emitArrayView(statement.target, statement.targetIndices);
-    if (source && target && source != target && !emissionBudget.isExhausted()) {
+    if (source && target && source != target) {
       const auto isPrefix = [&](ArrayRef<frontend::ArraySelection> selection) {
         return coversTrailingDimensions(
             input.array, selection.drop_while([](const auto& index) {
@@ -2211,9 +2183,6 @@ private:
           (!isPrefix(input.indices) || !isPrefix(statement.targetIndices))) {
         // Capture the RHS before an overlapping assignment changes it.
         auto snapshot = emitArraySnapshot(input.array, source);
-        if (emissionBudget.isExhausted()) {
-          return;
-        }
         memref::CopyOp::create(builder, source, snapshot);
         memref::CopyOp::create(builder, snapshot, target);
         return;
@@ -2225,7 +2194,7 @@ private:
   void
   emitArrayAssignment(const frontend::ArrayAssignmentStatement& statement) {
     auto indices = emitArrayIndices(statement.array, statement.indices);
-    if (failed(indices) || emissionBudget.isExhausted()) {
+    if (failed(indices)) {
       return;
     }
     llvm::SaveAndRestore lhsScope(assignmentLhs_);
@@ -2235,7 +2204,7 @@ private:
       assignmentLhs_ = std::pair(*statement.compoundLhs, previous.getResult());
     }
     auto value = emitExpression(statement.value, {});
-    if (!value || emissionBudget.isExhausted()) {
+    if (!value) {
       return;
     }
     memref::StoreOp::create(builder, value, arrayValues_.at(statement.array),
@@ -2311,7 +2280,7 @@ private:
     auto type = cast<IntegerType>(value.getType());
     for (const auto& [ordinal, target] :
          llvm::enumerate(assignment.selection)) {
-      if (emissionBudget.isExhausted()) {
+      if (stopped()) {
         return;
       }
       auto shift = arith::ConstantIntOp::create(builder, type,
@@ -2328,7 +2297,7 @@ private:
     if (measurement.targets.empty()) {
       for (const auto& qubit : measurement.qubits) {
         const auto indices = emitQubitIndices({qubit});
-        if (emissionBudget.isExhausted()) {
+        if (stopped()) {
           return;
         }
         std::ignore =
@@ -2463,7 +2432,8 @@ private:
         block.back().erase();
       }
       builder.setInsertionPointToEnd(&block);
-      if (!emitStatements(statements, gateParameters, gateQubits)) {
+      emitStatements(statements, gateParameters, gateQubits);
+      if (stopped()) {
         return;
       }
       scf::YieldOp::create(builder, stateValues(slots));
@@ -2615,7 +2585,8 @@ private:
             restoreScalars(scalarCheckpoint);
             assignState(slots, forOp.getRegionIterArgs());
             bindInductionVariable(forOp.getInductionVar());
-            if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+            emitStatements(loop.body, gateParameters, gateQubits);
+            if (stopped()) {
               return;
             }
             scf::YieldOp::create(builder, stateValues(slots));
@@ -2634,22 +2605,13 @@ private:
       }
       auto start = view ? arith::ConstantIndexOp::create(builder, 0).getResult()
                         : emitProvenIndexExpression(loop.start);
-      if (!start) {
-        return;
-      }
       auto step = view ? arith::ConstantIndexOp::create(builder, 1).getResult()
                        : emitProvenIndexExpression(loop.step);
-      if (!step) {
-        return;
-      }
       Value exclusiveStop;
       if (view) {
         exclusiveStop = builder.createOrFold<memref::DimOp>(view, 0);
       } else {
         auto stop = emitProvenIndexExpression(loop.stop);
-        if (!stop) {
-          return;
-        }
         exclusiveStop = builder.createOrFold<arith::AddIOp>(
             stop, arith::ConstantIndexOp::create(builder, 1));
       }
@@ -2700,7 +2662,8 @@ private:
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments.drop_front(2));
           setScalarValue(loop.inductionVariable, arguments.front());
-          if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+          emitStatements(loop.body, gateParameters, gateQubits);
+          if (stopped()) {
             return;
           }
           const auto next =
@@ -2771,7 +2734,7 @@ private:
       assignState(slots, arguments);
       condition = emitCondition(loop.condition, gateParameters, gateQubits);
     }
-    if (!condition || emissionBudget.isExhausted()) {
+    if (!condition) {
       return;
     }
     cfg.enterBody(condition, arguments);
@@ -2785,16 +2748,14 @@ private:
                                                     arguments.front()));
       }
     }
-    if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+    emitStatements(loop.body, gateParameters, gateQubits);
+    if (stopped()) {
       return;
     }
     if (flowReachable) {
       auto state = breakPrefix;
       llvm::append_range(state, stateValues(slots));
       cfg.branch(true, state);
-    }
-    if (emissionFailed || emissionBudget.isExhausted()) {
-      return;
     }
     auto results = cfg.finish();
     flowReachable = true;
@@ -2835,7 +2796,8 @@ private:
         [&](OpBuilder&, Location, ValueRange arguments) {
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments);
-          if (!emitStatements(loop.body, gateParameters, gateQubits)) {
+          emitStatements(loop.body, gateParameters, gateQubits);
+          if (stopped()) {
             return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
@@ -2864,24 +2826,15 @@ private:
       SmallVector<Value> leftMatches(switchStatement.cases.size());
       const auto matchCases = [&](auto&& self, size_t begin,
                                   size_t end) -> Value {
-        if (emissionFailed || emissionBudget.isExhausted()) {
-          return {};
-        }
         if (end - begin > 1) {
           const auto middle = begin + (end - begin) / 2;
           auto left = self(self, begin, middle);
           auto right = self(self, middle, end);
-          if (!left || !right) {
-            return {};
-          }
           leftMatches[middle] = left;
           return arith::OrIOp::create(builder, left, right);
         }
         Value match = builder.boolConstant(false);
         for (const auto label : switchStatement.cases[begin].labels) {
-          if (emissionBudget.isExhausted()) {
-            return {};
-          }
           auto equal = arith::CmpIOp::create(
               builder, arith::CmpIPredicate::eq, control,
               arith::ConstantIntOp::create(builder, control.getType(), label));
@@ -2891,9 +2844,6 @@ private:
       };
       const auto emitCases = [&](auto&& self, size_t begin,
                                  size_t end) -> void {
-        if (emissionFailed || emissionBudget.isExhausted()) {
-          return;
-        }
         if (end - begin > 1) {
           const auto middle = begin + (end - begin) / 2;
           emitCFGIf(
@@ -2934,9 +2884,6 @@ private:
           builder.setInsertionPoint(dispatch);
           auto caseIndex = builder.intConstant(static_cast<int64_t>(index));
           for ([[maybe_unused]] auto label : switchCase.labels) {
-            if (emissionBudget.isExhausted()) {
-              return;
-            }
             builder.setInsertionPointToEnd(
                 &dispatch.getCaseRegions()[region++].emplaceBlock());
             scf::YieldOp::create(builder, caseIndex);
@@ -2965,16 +2912,14 @@ private:
           auto& block = region.emplaceBlock();
           builder.setInsertionPointToEnd(&block);
           restoreScalars(scalarCheckpoint);
-          if (!emitStatements(statements, gateParameters, gateQubits)) {
+          emitStatements(statements, gateParameters, gateQubits);
+          if (stopped()) {
             return;
           }
           scf::YieldOp::create(builder, stateValues(slots));
         };
     for (auto [index, switchCase] : llvm::enumerate(switchStatement.cases)) {
       emitBranch(switchOp.getCaseRegions()[index], switchCase.body);
-      if (emissionFailed || emissionBudget.isExhausted()) {
-        return;
-      }
     }
     emitBranch(switchOp.getDefaultRegion(), switchStatement.defaultStatements);
     restoreScalars(scalarCheckpoint);
