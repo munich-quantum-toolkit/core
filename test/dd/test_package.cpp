@@ -573,7 +573,8 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
 
 TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
   constexpr size_t width = 9;
-  auto dd = value(Package::create(width, {.ctMatTraceNumBucket = 1}));
+  auto dd = value(Package::create(width));
+  value(dd->matrixTrace.resize(1));
   auto a = value(makeGate(*dd, Z_MAT, {0}));
   auto b = value(makeGate(*dd, GateMatrix{1., 0., 0., 0.5}, {0}));
   fp traceA = 0.;
@@ -2630,10 +2631,9 @@ TEST(DDPackageTest, RejectsInvalidConfigurationBeforeAllocation) {
             }),
             std::errc::invalid_argument);
   DDPackageConfig config;
-  config.ctVecAddNumBucket = 3;
+  config.utMatNumBucket = 3;
   EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
             std::errc::invalid_argument);
-  config.ctVecAddNumBucket = 1;
   config.utMatNumBucket = 0;
   EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
             std::errc::invalid_argument);

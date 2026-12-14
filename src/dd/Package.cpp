@@ -113,18 +113,6 @@ Package::create(const size_t nq, const DDPackageConfig& config) {
       return error;
     }
   }
-  const std::array buckets{
-      config.ctVecAddNumBucket,     config.ctMatAddNumBucket,
-      config.ctVecConjNumBucket,    config.ctMatConjTransNumBucket,
-      config.ctMatVecMultNumBucket, config.ctMatMatMultNumBucket,
-      config.ctVecKronNumBucket,    config.ctMatKronNumBucket,
-      config.ctMatTraceNumBucket,   config.ctVecInnerProdNumBucket,
-  };
-  if (std::ranges::any_of(
-          buckets, [](size_t count) { return !std::has_single_bit(count); })) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Number of buckets must be a power of two.");
-  }
   if (config.utVecInitialAllocationSize == 0 ||
       config.utMatInitialAllocationSize == 0) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
@@ -958,7 +946,7 @@ Package::expectationValues(const vEdge& state,
             }
             sum += contribution;
           }
-          if (memo.size() < config_.ctVecInnerProdNumBucket) {
+          if (memo.size() < vectorInnerProduct.getStats().numBuckets) {
             memo.try_emplace(key, sum);
           }
           return sum * weight;

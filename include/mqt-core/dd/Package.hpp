@@ -524,13 +524,16 @@ public:
   void performCollapsingMeasurement(vEdge& rootEdge, Qubit index,
                                     fp probability, bool measureZero);
 
+  /// Initial bucket counts of the compute tables.
+  static constexpr size_t ADD_BUCKETS = 16384U;
+  static constexpr size_t MULTIPLY_BUCKETS = 16384U;
+  static constexpr size_t SMALL_BUCKETS = 4096U;
+
   ///
   /// Addition
   ///
-  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAdd{
-      config_.ctVecAddNumBucket};
-  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAdd{
-      config_.ctMatAddNumBucket};
+  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAdd{ADD_BUCKETS};
+  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAdd{ADD_BUCKETS};
 
   /// Get the compute table for addition operations.
   ///
@@ -691,7 +694,7 @@ public:
   ///
   /// Vector conjugation
   ///
-  ComputeTable<vCachedEdge(vNode*)> conjugateVector{config_.ctVecConjNumBucket};
+  ComputeTable<vCachedEdge(vNode*)> conjugateVector{SMALL_BUCKETS};
 
   /// Conjugates a given decision diagram edge.
   ///
@@ -707,8 +710,7 @@ public:
   ///
   /// Matrix (conjugate) transpose
   ///
-  ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{
-      config_.ctMatConjTransNumBucket};
+  ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{SMALL_BUCKETS};
 
   /// Computes the conjugate transpose of a given matrix edge.
   ///
@@ -725,9 +727,9 @@ public:
   /// Multiplication
   ///
   ComputeTable<vCachedEdge(mNode*, vNode*)> matrixVectorMultiplication{
-      config_.ctMatVecMultNumBucket};
+      MULTIPLY_BUCKETS};
   ComputeTable<mCachedEdge(mNode*, mNode*)> matrixMatrixMultiplication{
-      config_.ctMatMatMultNumBucket};
+      MULTIPLY_BUCKETS};
 
   /// Get the compute table for multiplication operations.
   ///
@@ -800,8 +802,7 @@ private:
   /// Inner product, fidelity, expectation value
   ///
 public:
-  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{
-      config_.ctVecInnerProdNumBucket};
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{SMALL_BUCKETS};
 
   /// Calculates the inner product of two vector decision diagrams.
   ///
@@ -863,10 +864,8 @@ public:
   /// Kronecker/tensor product
   ///
 
-  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{
-      config_.ctVecKronNumBucket};
-  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{
-      config_.ctMatKronNumBucket};
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{SMALL_BUCKETS};
+  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{SMALL_BUCKETS};
 
   /// Get the compute table for Kronecker product operations.
   ///
@@ -986,7 +985,7 @@ private:
   /// (Partial) trace
   ///
 public:
-  ComputeTable<mCachedEdge(mNode*)> matrixTrace{config_.ctMatTraceNumBucket};
+  ComputeTable<mCachedEdge(mNode*)> matrixTrace{SMALL_BUCKETS};
 
   /// Computes the partial trace of a matrix decision diagram.
   ///

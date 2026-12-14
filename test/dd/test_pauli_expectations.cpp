@@ -63,9 +63,9 @@ fp densePauliExpectation(const CVec& state, const llvm::StringRef paulis) {
 
 TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
   // A tiny memo also exercises contraction without caching every node pair.
-  auto packageOwner =
-      mqt::test::value(Package::create(3, {.ctVecInnerProdNumBucket = 1}));
+  auto packageOwner = mqt::test::value(Package::create(3));
   auto& package = *packageOwner;
+  mqt::test::value(package.vectorInnerProduct.resize(1));
   CVec amplitudes{
       {.1, .2},  {.3, -.4}, {-.2, .3}, {.4, .1},
       {.2, -.1}, {-.3, .2}, {.1, -.3}, {.4, -.2},

@@ -268,10 +268,9 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
   }
 
   for (const size_t initialBuckets : {4U, 64U}) {
-    DDPackageConfig config;
-    config.ctMatVecMultNumBucket = initialBuckets;
-    auto packageOwner = value(Package::create(3, config));
+    auto packageOwner = value(Package::create(3));
     auto& package = *packageOwner;
+    value(package.matrixVectorMultiplication.resize(initialBuckets));
     const auto state = value(makeStateFromVector(input, package));
     const auto gate = value(
         package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2},
