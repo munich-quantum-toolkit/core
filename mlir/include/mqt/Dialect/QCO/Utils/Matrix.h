@@ -350,6 +350,12 @@ struct Matrix4x4 {
   /// @param lhs Left-hand factor.
   void premultiplyBy(const Matrix4x4& lhs);
 
+  /// Premultiply by a single-qubit gate without forming its Kronecker product.
+  ///
+  /// @param gate Single-qubit unitary.
+  /// @param qubitIndex Target wire, with the most significant bit first.
+  void premultiplyByEmbedded1Q(const Matrix2x2& gate, size_t qubitIndex);
+
   /// Element-wise scaling by a complex scalar.
   ///
   /// @param scalar Factor applied to every matrix entry.
