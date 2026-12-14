@@ -458,6 +458,11 @@ qubits on adjacent sites. A complete placement can avoid routing trials. If only
 the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
+For a straight-line circuit, the mapper records the operations on each wire
+once. Layout trials and final SWAP insertion use the same records. A barrier
+releases its wires together when the last one arrives. For control flow or
+incomplete wire traversals, the mapper follows the program graph.
+
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Final synthesis can change
