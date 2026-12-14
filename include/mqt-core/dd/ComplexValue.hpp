@@ -90,12 +90,6 @@ struct ComplexValue {
   /// @param os The output stream to write to.
   void writeBinary(llvm::raw_ostream& os) const;
 
-  /// Parse the real and imaginary components of a serialized DD weight.
-  ///
-  /// The caller validates the complex-number syntax.
-  [[nodiscard]] llvm::Error fromString(llvm::StringRef realStr,
-                                       llvm::StringRef imagStr);
-
   /// Get the closest fraction to the given number.
   ///
   /// @param x The number to approximate.

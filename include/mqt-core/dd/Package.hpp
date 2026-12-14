@@ -1271,20 +1271,22 @@ public:
 
   ///
   /// Deserialization
-  /// Note: do not rely on the binary format being portable across different
-  /// architectures/platforms
   ///
 
   /// Deserialize a vector (`vNode`) or matrix (`mNode`) DD from borrowed bytes.
+  ///
+  /// The bytes must come from @ref dd::serialize on the same platform; the
+  /// format is not portable between architectures.
+  /// Returns an error for a malformed, truncated, or inconsistent input and
+  /// for a DD that exceeds the package capacity.
   template <class Node, class Edge = Edge<Node>,
             size_t N = std::tuple_size_v<decltype(Node::e)>>
-  [[nodiscard]] llvm::Expected<Edge> deserialize(llvm::StringRef data,
-                                                 bool readBinary = false);
+  [[nodiscard]] llvm::Expected<Edge> deserialize(llvm::StringRef data);
 
   /// Deserialize a vector (`vNode`) or matrix (`mNode`) DD from a file.
   template <class Node, class Edge = Edge<Node>>
   [[nodiscard]] llvm::Expected<Edge>
-  deserializeFile(llvm::StringRef inputFilename, bool readBinary);
+  deserializeFile(llvm::StringRef inputFilename);
 };
 
 } // namespace dd

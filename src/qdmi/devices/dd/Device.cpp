@@ -870,7 +870,7 @@ auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
       serializedState_.reset();
       return;
     }
-    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_, true);
+    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_);
     if (!state) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(state.takeError()));

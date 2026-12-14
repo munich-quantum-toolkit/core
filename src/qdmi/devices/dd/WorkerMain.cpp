@@ -398,7 +398,7 @@ qdmi::dd::WorkerResponse execute(const qdmi::dd::WorkerRequest& request,
       response.qubits =
           root.isTerminal() ? 0 : static_cast<uint32_t>(root.p->v) + 1;
       raw_string_ostream bytes(response.state.emplace());
-      dd::serialize(root, bytes, true);
+      dd::serialize(root, bytes);
     }
   }
   return response;

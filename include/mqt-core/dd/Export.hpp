@@ -52,24 +52,20 @@ exportToDot(const Edge<Node>& basic, llvm::StringRef outputFilename,
             bool colored = true, bool edgeLabels = false, bool classic = false,
             bool memory = false, bool show = true, bool formatAsPolar = true);
 
+/// Serialize a DD in the binary format that Package::deserialize reads.
 ///
-/// Serialization
-/// Note: do not rely on the binary format being portable across different
-/// architectures/platforms
-///
+/// The format stores native floating-point values and is not portable between
+/// architectures or platforms.
+void serialize(const vEdge& basic, llvm::raw_ostream& os);
 
-void serialize(const vEdge& basic, llvm::raw_ostream& os,
-               bool writeBinary = false);
-
-void serialize(const mEdge& basic, llvm::raw_ostream& os,
-               bool writeBinary = false);
+/// @copydoc serialize(const vEdge&, llvm::raw_ostream&)
+void serialize(const mEdge& basic, llvm::raw_ostream& os);
 
 /// Serialize a DD to a file.
 ///
 /// Returns an error if the file cannot be written.
 template <class Node>
 [[nodiscard]] llvm::Error serialize(const Edge<Node>& basic,
-                                    llvm::StringRef outputFilename,
-                                    bool writeBinary = false);
+                                    llvm::StringRef outputFilename);
 
 } // namespace dd

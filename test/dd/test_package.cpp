@@ -611,12 +611,10 @@ TEST(DDPackageTest, VectorSerializationTest) {
            value(
                makeBasisState(2, {BasisStates::right, BasisStates::left}, *dd)),
        }) {
-    for (const bool binary : {false, true}) {
-      std::string serializedStorage;
-      llvm::raw_string_ostream serialized(serializedStorage);
-      serialize(state, serialized, binary);
-      EXPECT_EQ(value(dd->deserialize<vNode>(serialized.str(), binary)), state);
-    }
+    std::string serializedStorage;
+    llvm::raw_string_ostream serialized(serializedStorage);
+    serialize(state, serialized);
+    EXPECT_EQ(value(dd->deserialize<vNode>(serialized.str())), state);
   }
 
   auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
@@ -627,10 +625,8 @@ TEST(DDPackageTest, VectorSerializationTest) {
 
   const TemporaryDirectory temp;
   const auto filename = (temp.path() / "bell_state.dd").string();
-  for (const bool binary : {false, true}) {
-    MQT_ASSERT_SUCCESS(serialize(bellState, filename, binary));
-    EXPECT_EQ(value(dd->deserializeFile<vNode>(filename, binary)), bellState);
-  }
+  MQT_ASSERT_SUCCESS(serialize(bellState, filename));
+  EXPECT_EQ(value(dd->deserializeFile<vNode>(filename)), bellState);
 }
 
 TEST(DDPackageTest, BellMatrix) {
@@ -659,13 +655,10 @@ TEST(DDPackageTest, BellMatrix) {
 TEST(DDPackageTest, MatrixSerializationTest) {
   auto dd = value(Package::create(2));
 
-  for (const bool binary : {false, true}) {
-    std::string serializedStorage;
-    llvm::raw_string_ostream serialized(serializedStorage);
-    serialize(mEdge::one(), serialized, binary);
-    EXPECT_EQ(value(dd->deserialize<mNode>(serialized.str(), binary)),
-              mEdge::one());
-  }
+  std::string serializedStorage;
+  llvm::raw_string_ostream serialized(serializedStorage);
+  serialize(mEdge::one(), serialized);
+  EXPECT_EQ(value(dd->deserialize<mNode>(serialized.str())), mEdge::one());
 
   auto const hGate = getDD(TestGate(1, Fixture::H), *dd);
   auto const cxGate = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
@@ -674,10 +667,8 @@ TEST(DDPackageTest, MatrixSerializationTest) {
 
   const TemporaryDirectory temp;
   const auto filename = (temp.path() / "bell_matrix.dd").string();
-  for (const bool binary : {false, true}) {
-    MQT_ASSERT_SUCCESS(serialize(bellMatrix, filename, binary));
-    EXPECT_EQ(value(dd->deserializeFile<mNode>(filename, binary)), bellMatrix);
-  }
+  MQT_ASSERT_SUCCESS(serialize(bellMatrix, filename));
+  EXPECT_EQ(value(dd->deserializeFile<mNode>(filename)), bellMatrix);
 }
 
 TEST(DDPackageTest, SerializationErrors) {
@@ -686,30 +677,18 @@ TEST(DDPackageTest, SerializationErrors) {
   const auto missing = (temp.path() / "missing" / "state.dd").string();
   EXPECT_EQ(errorCode([&] { return serialize(vEdge::one(), missing); }),
             std::errc::io_error);
-  EXPECT_EQ(
-      errorCode([&] { return package->deserializeFile<vNode>(missing, true); }),
-      std::errc::io_error);
-
-  for (const auto* input :
-       {"2\n1\n", "1\nnot_complex\n", "1\n1\nno_node_here\n"}) {
-    SCOPED_TRACE(input);
-    EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(input); }),
-              std::errc::state_not_recoverable);
-    EXPECT_EQ(errorCode([&] { return package->deserialize<mNode>(input); }),
-              std::errc::state_not_recoverable);
-  }
+  EXPECT_EQ(errorCode([&] { return package->deserializeFile<vNode>(missing); }),
+            std::errc::io_error);
 
   std::string binary;
   llvm::raw_string_ostream stream(binary);
   const uint64_t version = SERIALIZATION_VERSION + 1;
   stream.write(reinterpret_cast<const char*>(&version), sizeof(version));
   ComplexValue{1., 0.}.writeBinary(stream);
-  EXPECT_EQ(
-      errorCode([&] { return package->deserialize<vNode>(binary, true); }),
-      std::errc::state_not_recoverable);
-  EXPECT_EQ(
-      errorCode([&] { return package->deserialize<mNode>(binary, true); }),
-      std::errc::state_not_recoverable);
+  EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(binary); }),
+            std::errc::state_not_recoverable);
+  EXPECT_EQ(errorCode([&] { return package->deserialize<mNode>(binary); }),
+            std::errc::state_not_recoverable);
 }
 
 TEST(DDPackageTest, DeserializationRejectsTruncatedInput) {
@@ -717,7 +696,7 @@ TEST(DDPackageTest, DeserializationRejectsTruncatedInput) {
   const auto state = value(makeZeroState(2, *package));
   std::string binaryStorage;
   llvm::raw_string_ostream binary(binaryStorage);
-  serialize(state, binary, true);
+  serialize(state, binary);
   const auto bytes = binary.str();
   constexpr auto rootOffset = sizeof(SERIALIZATION_VERSION);
   constexpr auto nodeOffset = rootOffset + (2 * sizeof(fp));
@@ -731,31 +710,19 @@ TEST(DDPackageTest, DeserializationRejectsTruncatedInput) {
        }) {
     SCOPED_TRACE(length);
     const std::string input(bytes.substr(0, length));
-    EXPECT_EQ(
-        errorCode([&] { return package->deserialize<vNode>(input, true); }),
-        std::errc::state_not_recoverable);
-  }
-  for (const auto* text : {"", "1\n"}) {
-    const std::string input(text);
     EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(input); }),
               std::errc::state_not_recoverable);
   }
-  EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>("\n"); }),
-            std::errc::invalid_argument);
 }
 
 TEST(DDPackageTest, SerializationReportsWriteFailures) {
   if (!std::filesystem::exists("/dev/full")) {
     GTEST_SKIP() << "Requires /dev/full to reject writes after opening";
   }
-  for (const bool binary : {false, true}) {
-    EXPECT_EQ(
-        errorCode([&] { return serialize(vEdge::one(), "/dev/full", binary); }),
-        std::errc::io_error);
-    EXPECT_EQ(
-        errorCode([&] { return serialize(mEdge::one(), "/dev/full", binary); }),
-        std::errc::io_error);
-  }
+  EXPECT_EQ(errorCode([&] { return serialize(vEdge::one(), "/dev/full"); }),
+            std::errc::io_error);
+  EXPECT_EQ(errorCode([&] { return serialize(mEdge::one(), "/dev/full"); }),
+            std::errc::io_error);
 }
 
 TEST(DDPackageTest, OutputFilesCanReuseClosedStandardDescriptors) {
@@ -766,7 +733,7 @@ TEST(DDPackageTest, OutputFilesCanReuseClosedStandardDescriptors) {
         if (llvm::sys::Process::SafelyCloseFileDescriptor(0)) {
           std::exit(2);
         }
-        if (auto error = serialize(vEdge::one(), filename, true)) {
+        if (auto error = serialize(vEdge::one(), filename)) {
           llvm::logAllUnhandledErrors(std::move(error), llvm::errs());
           std::exit(3);
         }
@@ -780,147 +747,48 @@ TEST(DDPackageTest, OutputFilesCanReuseClosedStandardDescriptors) {
       testing::ExitedWithCode(0), "");
 }
 
-TEST(DDPackageTest, DeserializationPreservesImaginaryUnits) {
-  auto package = value(Package::create(1));
-  for (const auto* unit : {"i", "I", "+i", "+I", "-i", "-I"}) {
-    SCOPED_TRACE(unit);
-    const std::complex<fp> phase{0., *unit == '-' ? -1. : 1.};
-    const std::string root(std::string("1\n") + unit + "\n");
-    EXPECT_EQ(
-        value(dd::getValueByIndex(value(package->deserialize<vNode>(root)), 0)),
-        phase);
-  }
-  // Edge weights share the root weight grammar.
-  EXPECT_EQ(
-      value(dd::getValueByIndex(
-          value(package->deserialize<vNode>("1\n1\n0 0 (-1 -I) ()\n")), 0)),
-      (std::complex<fp>{0., -1.}));
-}
-
-TEST(DDPackageTest, DeserializationPreservesImaginaryExponents) {
-  auto package = value(Package::create(1));
-  for (const auto& [weight, expected] :
-       std::array<std::pair<const char*, std::complex<fp>>, 4>{
-           {
-               {"11e2i", {0., 1100.}},
-               {"-3.1e2I", {0., -310.}},
-               {".25e+2i", {0., 25.}},
-               {"1 - 11e-2i", {1., -0.11}},
-           },
-       }) {
-    SCOPED_TRACE(weight);
-    const auto root = std::string("1\n") + weight + "\n";
-    EXPECT_EQ(
-        value(getValueByIndex(value(package->deserialize<vNode>(root)), 0)),
-        expected);
-  }
-  EXPECT_EQ(value(getValueByIndex(value(package->deserialize<vNode>(
-                                      "1\n1\n0 0 (-1 1 - 11e-2i) ()\n")),
-                                  0)),
-            (std::complex<fp>{1., -0.11}));
-}
-
-TEST(DDPackageTest, TextDeserializationPreservesSpacingAndVersionGrammar) {
-  auto package = value(Package::create(1));
-  for (const auto* weight :
-       {"1+2 3i", "1  + 2i", "1+  2i", "1+2i ", "1+2\ti", "1 2e3i"}) {
-    SCOPED_TRACE(weight);
-    const auto input = std::string("1\n") + weight + "\n";
-    EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(input); }),
-              std::errc::state_not_recoverable);
-  }
-  for (const auto* version : {"1", "+1", " 1", "\t1"}) {
-    for (const auto* weight : {"1+2i", "1 + 2i", "1 +2i", "1+ 2i"}) {
-      SCOPED_TRACE(::testing::Message() << version << ": " << weight);
-      auto state = package->deserialize<vNode>(std::string(version) + "\n" +
-                                               weight + "\n");
-      ASSERT_TRUE(static_cast<bool>(state))
-          << llvm::toString(state.takeError());
-      EXPECT_EQ(value(getValueByIndex(*state, 0)), (std::complex<fp>{1., 2.}));
-    }
-  }
-}
-
 TEST(DDPackageTest, DeserializationPreservesSharedChildWeights) {
   auto dd = value(Package::create(2));
-  const auto vector = value(dd->deserialize<vNode>(
-      "1\n1\n0 0 (-1 1e154) ()\n1 1 (0 1e100) (0 -2e100)\n"));
+  // Build records by hand: index, level, then a child index and weight per
+  // edge. A child index of -1 names the terminal.
+  const auto put = [](std::string& bytes, const auto field) {
+    bytes.append(reinterpret_cast<const char*>(&field), sizeof(field));
+  };
+  const auto header = [&put] {
+    std::string bytes;
+    put(bytes, SERIALIZATION_VERSION);
+    put(bytes, fp{1.});
+    put(bytes, fp{0.});
+    return bytes;
+  };
+  const auto node =
+      [&put](std::string& bytes, const int64_t index, const Qubit level,
+             std::initializer_list<std::pair<int64_t, fp>> edges) {
+        put(bytes, index);
+        put(bytes, level);
+        for (const auto& [child, weight] : edges) {
+          put(bytes, child);
+          put(bytes, weight);
+          put(bytes, fp{0.});
+        }
+      };
+  auto vectorBytes = header();
+  node(vectorBytes, 0, 0, {{-1, 1e154}, {-1, 0.}});
+  node(vectorBytes, 1, 1, {{0, 1e100}, {0, -2e100}});
+  const auto vector = value(dd->deserialize<vNode>(vectorBytes));
   const auto amplitudes = value(getVector(vector));
   ASSERT_EQ(amplitudes.size(), 4);
   EXPECT_NEAR(std::abs(amplitudes[0] / 1e254 - 1.), 0., 1e-12);
   EXPECT_NEAR(std::abs(amplitudes[2] / 1e254 + 2.), 0., 1e-12);
   EXPECT_EQ(amplitudes[1], 0.);
   EXPECT_EQ(amplitudes[3], 0.);
-  const auto matrix = value(dd->deserialize<mNode>(
-      "1\n1\n0 0 (-1 2) () () (-1 2)\n1 1 (0 3) () () ()\n"));
+  auto matrixBytes = header();
+  node(matrixBytes, 0, 0, {{-1, 2.}, {-1, 0.}, {-1, 0.}, {-1, 2.}});
+  node(matrixBytes, 1, 1, {{0, 3.}, {-1, 0.}, {-1, 0.}, {-1, 0.}});
+  const auto matrix = value(dd->deserialize<mNode>(matrixBytes));
   CMat expected(4, CVec(4));
   expected[0][0] = expected[1][1] = 6.;
   EXPECT_EQ(value(getMatrix(matrix, 2)), expected);
-}
-
-TEST(DDPackageTest, DeserializationRespectsTextSliceBounds) {
-  auto package = value(Package::create(1));
-  const std::string storage = "1\n1\n0 0 (-1 1) ()suffix";
-  const llvm::StringRef input(storage.data(), storage.size() - 6);
-  EXPECT_EQ(value(package->deserialize<vNode>(input)),
-            value(makeZeroState(1, *package)));
-  std::string embeddedNull(input);
-  embeddedNull += '\0';
-  embeddedNull += "ignored";
-  EXPECT_EQ(
-      errorCode([&] { return package->deserialize<vNode>(embeddedNull); }),
-      std::errc::state_not_recoverable);
-}
-
-TEST(DDPackageTest, DeserializationRejectsMalformedTextAndRecovers) {
-  auto package = value(Package::create(2));
-  for (const auto* text : {
-           "1x\n1\n",
-           "1\n\n",
-           "1\n1\nx\n",
-           "1\n1\n0 0\n",
-           "1\n1\n0 0 (\n",
-           "1\n1\n0 0 (x 1) ()\n",
-           "1\n1\n0 0 (-1 ) ()\n",
-           "1\n1\n0 0 (-1 nan) ()\n",
-           "1\n1\n0 0 (-1 1.7e308) (-1 1.7e308)\n",
-           "1\n1\n0 0 (-1 1) () trailing\n",
-           "1\n1\n0 0 (-1 1) ()\n0 0 (-1 1) ()\n",
-           "1\n1\n0 0 (99 1) ()\n",
-           "1\n1\n0 0 (0 1) ()\n",
-           "1\n1\n0 0 (-3 1) ()\n",
-           "1\n1\n0 0 (-1 1) ()\n1 0 (0 1) ()\n",
-           "1\n1\n0 2 (-1 1) ()\n",
-           "1\n1\n0 65536 (-1 1) ()\n",
-           "1\nnan\n",
-           "1\ninf\n",
-           "1\n0x1p2\n",
-           "1\n1e+\n",
-           "1\n1+2\n",
-           "1\n1,5\n",
-           "1\n1+infi\n",
-       }) {
-    SCOPED_TRACE(text);
-    const std::string input(text);
-    EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(input); }),
-              std::errc::state_not_recoverable);
-  }
-  for (const auto* text : {
-           "2147483648\n1\n",
-           "1\n1e9999\n",
-           "1\n1+1e400i\n",
-           "1\n1\n999999999999999999999999999 0 (-1 1) ()\n",
-           "1\n1\n0 999999999999999999999999999 (-1 1) ()\n",
-           "1\n1\n0 0 (999999999999999999999999999 1) ()\n",
-       }) {
-    SCOPED_TRACE(text);
-    EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(text); }),
-              std::errc::result_out_of_range);
-  }
-  const std::string valid("1\n1\n2147483648 0 (-1 1) ()\n9223372036854775807 "
-                          "1 (2147483648 1) ()\n");
-  EXPECT_EQ(value(package->deserialize<vNode>(valid)),
-            value(makeZeroState(2, *package)));
 }
 
 TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
@@ -928,7 +796,7 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
   const auto state = value(makeZeroState(2, *package));
   std::string binaryStorage;
   llvm::raw_string_ostream binary(binaryStorage);
-  serialize(state, binary, true);
+  serialize(state, binary);
   const auto bytes = binary.str();
   constexpr auto rootOffset = sizeof(SERIALIZATION_VERSION);
   constexpr auto nodeOffset = rootOffset + (2 * sizeof(fp));
@@ -940,7 +808,7 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
   auto scaled = bytes;
   constexpr fp factor = 2.;
   std::memcpy(&scaled.at(weightOffset), &factor, sizeof(factor));
-  const auto restored = value(package->deserialize<vNode>(scaled, true));
+  const auto restored = value(package->deserialize<vNode>(scaled));
   EXPECT_EQ(value(getVector(restored)), (CVec{2., 0., 0., 0.}));
 
   const auto reject = [&](const size_t offset, const auto value) {
@@ -948,16 +816,17 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
     auto invalid = bytes;
     std::memcpy(&invalid.at(offset), &value, sizeof(value));
     const std::string input(invalid);
-    EXPECT_EQ(
-        errorCode([&] { return package->deserialize<vNode>(input, true); }),
-        std::errc::state_not_recoverable);
+    EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(input); }),
+              std::errc::state_not_recoverable);
   };
+  // A record index must equal the record's position.
   reject(nodeOffset, int64_t{-1});
-  reject(nodeOffset, int64_t{-2});
+  reject(nodeOffset, int64_t{1});
   reject(nodeOffset + nodeSize, int64_t{0});
+  reject(nodeOffset + nodeSize, int64_t{2});
   reject(qubitOffset, Qubit{2});
   reject(qubitOffset + nodeSize, Qubit{0});
-  for (const int64_t target : {-3, 0, 99}) {
+  for (const int64_t target : {-3, -2, 0, 99}) {
     reject(edgeOffset, target);
   }
   for (const auto offset : {
@@ -973,34 +842,24 @@ TEST(DDPackageTest, DeserializationRejectsInvalidBinaryFieldsAndRecovers) {
       reject(offset, weight);
     }
   }
-  for (const bool isBinary : {false, true}) {
-    std::string streamStorage;
-    llvm::raw_string_ostream stream(streamStorage);
-    serialize(state, stream, isBinary);
-    EXPECT_EQ(value(package->deserialize<vNode>(stream.str(), isBinary)),
-              state);
-  }
+  EXPECT_EQ(value(package->deserialize<vNode>(bytes)), state);
 }
 
 TEST(DDPackageTest, DeserializationRejectsSkippedVectorLevels) {
   auto package = value(Package::create(3));
   const auto oneQubit = value(makeZeroState(1, *package));
-  for (const bool binary : {false, true}) {
-    for (const auto& child : {vEdge::one(), oneQubit}) {
-      SCOPED_TRACE(::testing::Message() << "binary=" << binary
-                                        << ", terminal=" << child.isTerminal());
-      vNode node{};
-      node.v = 2;
-      node.e = {child, vEdge::zero()};
-      std::string streamStorage;
-      llvm::raw_string_ostream stream(streamStorage);
+  for (const auto& child : {vEdge::one(), oneQubit}) {
+    SCOPED_TRACE(::testing::Message() << "terminal=" << child.isTerminal());
+    vNode node{};
+    node.v = 2;
+    node.e = {child, vEdge::zero()};
+    std::string streamStorage;
+    llvm::raw_string_ostream stream(streamStorage);
 
-      serialize(vEdge{.p = &node, .w = Complex::one()}, stream, binary);
-      EXPECT_EQ(errorCode([&] {
-                  return package->deserialize<vNode>(stream.str(), binary);
-                }),
-                std::errc::state_not_recoverable);
-    }
+    serialize(vEdge{.p = &node, .w = Complex::one()}, stream);
+    EXPECT_EQ(
+        errorCode([&] { return package->deserialize<vNode>(stream.str()); }),
+        std::errc::state_not_recoverable);
   }
 }
 
@@ -1009,13 +868,10 @@ TEST(DDPackageTest, DeserializationPreservesSkippedMatrixLevels) {
   const auto high = value(package->makeGateDD(X_MAT, 2));
   const auto low = value(package->makeGateDD(X_MAT, 0));
   for (const auto& matrix : {high, package->multiply(high, low)}) {
-    for (const bool binary : {false, true}) {
-      std::string streamStorage;
-      llvm::raw_string_ostream stream(streamStorage);
-      serialize(matrix, stream, binary);
-      EXPECT_EQ(value(package->deserialize<mNode>(stream.str(), binary)),
-                matrix);
-    }
+    std::string streamStorage;
+    llvm::raw_string_ostream stream(streamStorage);
+    serialize(matrix, stream);
+    EXPECT_EQ(value(package->deserialize<mNode>(stream.str())), matrix);
   }
 }
 
@@ -3242,13 +3098,10 @@ TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
   check(value(package->partialTrace(matrix, std::vector<bool>(width, false))),
         width, expected);
   auto other = value(Package::create(width));
-  for (const bool binary : {false, true}) {
-    std::string streamStorage;
-    llvm::raw_string_ostream stream(streamStorage);
-    serialize(matrix, stream, binary);
-    check(value(other->deserialize<mNode>(stream.str(), binary)), width,
-          expected);
-  }
+  std::string streamStorage;
+  llvm::raw_string_ostream stream(streamStorage);
+  serialize(matrix, stream);
+  check(value(other->deserialize<mNode>(stream.str())), width, expected);
   const auto h = value(package->makeGateDD(H_MAT, 0));
   for (size_t repetition = 0; repetition < 2; ++repetition) {
     check(value(package->kronecker(matrix, h, 1)), width + 1,
@@ -3302,15 +3155,13 @@ TEST(DDPackageTest, MatrixRootSerializationPreservesSubnormals) {
        {1e-100, 1e-310, std::numeric_limits<fp>::denorm_min()}) {
     SCOPED_TRACE(value);
     const auto root = mEdge::terminal(package->cn.lookupRoot({value, -value}));
-    for (const bool binary : {false, true}) {
-      std::string streamStorage;
-      llvm::raw_string_ostream stream(streamStorage);
-      serialize(root, stream, binary);
-      const auto restored =
-          mqt::test::value(package->deserialize<mNode>(stream.str(), binary));
-      EXPECT_EQ(RealNumber::val(restored.w.r), value);
-      EXPECT_EQ(RealNumber::val(restored.w.i), -value);
-    }
+    std::string streamStorage;
+    llvm::raw_string_ostream stream(streamStorage);
+    serialize(root, stream);
+    const auto restored =
+        mqt::test::value(package->deserialize<mNode>(stream.str()));
+    EXPECT_EQ(RealNumber::val(restored.w.r), value);
+    EXPECT_EQ(RealNumber::val(restored.w.i), -value);
   }
 }
 
@@ -3425,7 +3276,7 @@ TEST(DDPackageTest, BinarySerializationPreservesNulsAndRejectsTrailingBytes) {
   auto package = value(Package::create(0));
   std::string bytes;
   llvm::raw_string_ostream output(bytes);
-  serialize(vEdge::one(), output, true);
+  serialize(vEdge::one(), output);
   ASSERT_EQ(bytes.size(), sizeof(SERIALIZATION_VERSION) + (2 * sizeof(fp)));
   ASSERT_NE(bytes.find('\0'), std::string::npos);
   ASSERT_EQ(bytes.back(), '\0');
@@ -3436,9 +3287,9 @@ TEST(DDPackageTest, BinarySerializationPreservesNulsAndRejectsTrailingBytes) {
   std::memcpy(std::addressof(expected.at(sizeof(SERIALIZATION_VERSION))), &real,
               sizeof(real));
   EXPECT_EQ(bytes, expected);
-  EXPECT_EQ(value(package->deserialize<vNode>(bytes, true)), vEdge::one());
+  EXPECT_EQ(value(package->deserialize<vNode>(bytes)), vEdge::one());
   bytes.push_back('\0');
-  EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(bytes, true); }),
+  EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(bytes); }),
             std::errc::state_not_recoverable);
 }
 } // namespace dd

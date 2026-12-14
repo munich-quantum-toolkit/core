@@ -15,8 +15,6 @@
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/StringRef.h"
-#include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -27,70 +25,13 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <system_error>
 #include <utility>
-
-using llvm::createStringError;
-using llvm::Error;
-using llvm::StringRef;
 
 namespace dd {
 void ComplexValue::writeBinary(llvm::raw_ostream& os) const {
   RealNumber::writeBinary(r, os);
   RealNumber::writeBinary(i, os);
 }
-Error ComplexValue::fromString(StringRef realStr, StringRef imagStr) {
-  const auto parse = [](StringRef text) -> llvm::Expected<fp> {
-    if (text.empty()) {
-      return 0.;
-    }
-    llvm::APFloat value(0.);
-    auto status =
-        value.convertFromString(text, llvm::APFloat::rmNearestTiesToEven);
-    if (!status) {
-      return createStringError(
-          std::make_error_code(std::errc::invalid_argument),
-          llvm::toString(status.takeError()));
-    }
-    if ((*status & llvm::APFloat::opOverflow) != 0 ||
-        ((*status & llvm::APFloat::opUnderflow) != 0 && value.isZero())) {
-      return createStringError(
-          std::errc::result_out_of_range,
-          "Serialized number is outside the finite floating-point range.");
-    }
-    if (!value.isFinite()) {
-      return createStringError(std::errc::invalid_argument,
-                               "Serialized number must be finite.");
-    }
-    return value.convertToDouble();
-  };
-  auto real = parse(realStr);
-  if (!real) {
-    return real.takeError();
-  }
-
-  imagStr = imagStr.trim(" ");
-  const auto hasImaginaryPart = !imagStr.empty();
-  if (hasImaginaryPart) {
-    imagStr = imagStr.drop_back();
-  }
-  const bool negative = imagStr.consume_front("-");
-  if (!negative) {
-    imagStr.consume_front("+");
-  }
-  imagStr = imagStr.ltrim(" ");
-  if (hasImaginaryPart && imagStr.empty()) {
-    imagStr = "1";
-  }
-  auto imaginary = parse(imagStr);
-  if (!imaginary) {
-    return imaginary.takeError();
-  }
-  r = *real;
-  i = negative ? -*imaginary : *imaginary;
-  return Error::success();
-}
-
 std::pair<std::uint64_t, std::uint64_t>
 ComplexValue::getLowestFraction(const fp x,
                                 const std::uint64_t maxDenominator) {

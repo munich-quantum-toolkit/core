@@ -250,42 +250,6 @@ TEST(DDComplexTest, LowestFractions) {
               ::testing::Pair(1, 1));
 }
 
-TEST(DDComplexTest, ParsesFiniteSerializedComponents) {
-  for (const auto& [real, imaginary, expected] :
-       std::to_array<std::tuple<const char*, const char*, ComplexValue>>({
-           {"", "", {}},
-           {"+1.25", "", {1.25}},
-           {"-2.5e-3", "", {-0.0025}},
-           {"", "i", {0., 1.}},
-           {"", "I", {0., 1.}},
-           {"", "+i", {0., 1.}},
-           {"", "+I", {0., 1.}},
-           {"", "-i", {0., -1.}},
-           {"", "-I", {0., -1.}},
-           {"0.5", "+i", {0.5, 1.}},
-           {"0.5", "-I", {0.5, -1.}},
-           {"0.5", "", {0.5, 0.}},
-           {"", "-2.5e+3i", {0., -2500.}},
-           {"-0", " - 0i", {-0., -0.}},
-           {"1.25", " - 2.5e-3i", {1.25, -0.0025}},
-           {"0e-400", "", {}},
-           {
-               "4.9406564584124654e-324",
-               "",
-               {std::numeric_limits<fp>::denorm_min()},
-           },
-       })) {
-    SCOPED_TRACE(::testing::Message() << real << ": " << imaginary);
-    ComplexValue parsed;
-    MQT_ASSERT_SUCCESS(parsed.fromString(real, imaginary));
-    EXPECT_DOUBLE_EQ(parsed.r, expected.r);
-    EXPECT_DOUBLE_EQ(parsed.i, expected.i);
-    EXPECT_EQ(std::fpclassify(parsed.r), std::fpclassify(expected.r));
-    EXPECT_EQ(std::signbit(parsed.r), std::signbit(expected.r));
-    EXPECT_EQ(std::signbit(parsed.i), std::signbit(expected.i));
-  }
-}
-
 TEST_F(CNTest, NumberPrintingToString) {
   auto const imag = cn.lookup(0., 1.);
   auto const imagStr = imag.toString(false);
@@ -493,41 +457,7 @@ TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {
   EXPECT_EQ(mixed / ComplexValue{1.}, mixed);
 }
 
-TEST(DDComplexTest, ComplexTextRejectsUnrepresentableValues) {
-  ComplexValue value;
-  for (const auto* real : {"invalid", "nan", "inf"}) {
-    SCOPED_TRACE(real);
-    EXPECT_EQ(errorCode([&] { return value.fromString(real, ""); }),
-              std::errc::invalid_argument);
-  }
-  for (const auto* real : {"1e-400", "1e400"}) {
-    SCOPED_TRACE(real);
-    EXPECT_EQ(errorCode([&] { return value.fromString(real, ""); }),
-              std::errc::result_out_of_range);
-  }
-  EXPECT_EQ(errorCode([&] { return value.fromString("", "1e400i"); }),
-            std::errc::result_out_of_range);
-}
-
-TEST(DDComplexTest, ParsesFiniteSerializedNumbers) {
-  for (const auto value : {
-           std::numeric_limits<fp>::denorm_min(),
-           std::numeric_limits<fp>::min(),
-           std::numeric_limits<fp>::max(),
-           -1e-310,
-       }) {
-    SCOPED_TRACE(value);
-    ComplexValue parsed;
-    MQT_ASSERT_SUCCESS(parsed.fromString(
-        ComplexValue::toString(value, 0., false,
-                               std::numeric_limits<fp>::max_digits10),
-        ""));
-    EXPECT_EQ(parsed.r, value);
-    EXPECT_EQ(parsed.i, 0.);
-  }
-}
-
-TEST(DDComplexTest, SerializedNumbersIgnoreNumericLocale) {
+TEST(DDComplexTest, PrintedNumbersIgnoreNumericLocale) {
   const auto originalLocale = std::string(std::setlocale(LC_NUMERIC, nullptr));
   const llvm::scope_exit restoreLocale(
       [&] { std::setlocale(LC_NUMERIC, originalLocale.c_str()); });
@@ -536,8 +466,4 @@ TEST(DDComplexTest, SerializedNumbersIgnoreNumericLocale) {
     GTEST_SKIP() << "A comma-decimal numeric locale is unavailable";
   }
   EXPECT_EQ(ComplexValue::toString(0.125, -0.375, false), "0.125-0.375i");
-  ComplexValue parsed;
-  MQT_ASSERT_SUCCESS(parsed.fromString("0.125", "-0.375i"));
-  EXPECT_EQ(parsed.r, 0.125);
-  EXPECT_EQ(parsed.i, -0.375);
 }
