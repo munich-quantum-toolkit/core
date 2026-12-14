@@ -126,29 +126,6 @@ void serialize(const mEdge& basic, llvm::raw_ostream& os, bool writeBinary) {
   serializeDD(basic, os, writeBinary);
 }
 
-template <class Node> Edge<Node> Package::transfer(Edge<Node>& original) {
-  const auto root = postorder(
-      original.p, Edge<Node>::one(),
-      [this](const Node& node, const auto& copies) {
-        std::array<Edge<Node>, std::tuple_size_v<decltype(Node::e)>> edges{};
-        for (size_t i = 0; i < edges.size(); ++i) {
-          const auto& edge = node.e[i];
-          const auto child = copies.lookup(edge.p);
-          const auto weight =
-              cn.lookup(static_cast<ComplexValue>(child.w) * edge.w);
-          edges[i] = weight.exactlyZero()
-                         ? Edge<Node>::zero()
-                         : Edge<Node>{.p = child.p, .w = weight};
-        }
-        return makeDDNode(node.v, edges);
-      });
-  return cn.lookup(
-      CachedEdge<Node>{root.p, static_cast<ComplexValue>(root.w) * original.w});
-}
-
-template vEdge Package::transfer(vEdge&);
-template mEdge Package::transfer(mEdge&);
-
 namespace {
 bool splitWeight(StringRef text, StringRef& real, StringRef& imaginary) {
   static constexpr auto NUMBER =

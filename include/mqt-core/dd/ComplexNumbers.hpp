@@ -79,19 +79,6 @@ public:
     return {.r = a.r, .i = RealNumber::flipPointerSign(a.i)};
   }
 
-  /// Compute the negation of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The negation.
-  /// @note Negation is efficiently handled by just flipping the sign of both
-  /// pointers.
-  [[nodiscard]] static Complex neg(const Complex& a) noexcept {
-    return {
-        .r = RealNumber::flipPointerSign(a.r),
-        .i = RealNumber::flipPointerSign(a.i),
-    };
-  }
-
   /// Lookup a complex value in the complex table; if not found add it.
   ///
   /// @param c The complex number.
@@ -173,11 +160,6 @@ public:
   [[nodiscard]] static constexpr bool isStaticComplex(const Complex& c) {
     return c.exactlyZero() || c.exactlyOne();
   }
-
-  /// Get the number of stored real numbers.
-  ///
-  /// @return The number of stored real numbers.
-  [[nodiscard]] std::size_t realCount() const noexcept;
 
 private:
   /// A pointer to the unique table to use for calculations

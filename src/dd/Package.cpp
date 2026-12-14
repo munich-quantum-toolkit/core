@@ -39,7 +39,6 @@
 #include <array>
 #include <bit>
 #include <cassert>
-#include <charconv>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -931,30 +930,6 @@ ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y) {
 fp Package::fidelity(const vEdge& x, const vEdge& y) {
   return innerProduct(x, y).mag2();
 }
-Expected<fp>
-Package::fidelityOfMeasurementOutcomes(const vEdge& e, const SparsePVec& probs,
-                                       const Permutation& permutation) {
-  const auto numQubits =
-      e.isTerminal() ? size_t{0} : static_cast<size_t>(e.p->v) + 1U;
-  if (numQubits > std::numeric_limits<size_t>::digits ||
-      permutation.size() > std::numeric_limits<size_t>::digits) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Measurement outcomes must fit size_t.");
-  }
-  for (const auto& [physical, logical] : permutation) {
-    if (physical >= numQubits || logical >= permutation.size()) {
-      return createStringError(
-          std::make_error_code(std::errc::result_out_of_range),
-          "Measurement permutation index is out of range.");
-    }
-  }
-  if (e.w.approximatelyZero()) {
-    return 0.;
-  }
-  return fidelityOfMeasurementOutcomesRecursive(e, probs, 0, permutation,
-                                                numQubits);
-}
 
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
                                    const size_t var) {
@@ -999,44 +974,6 @@ ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
   }
   vectorInnerProduct.insertAt(key, x.p, y.p, vCachedEdge::terminal(sum));
   return sum * rWeight;
-}
-fp Package::fidelityOfMeasurementOutcomesRecursive(
-    const vEdge& e, const SparsePVec& probs, const std::size_t i,
-    const Permutation& permutation, const std::size_t nQubits) {
-  const auto top = ComplexNumbers::mag(e.w);
-  if (e.isTerminal()) {
-    auto idx = i;
-    if (!permutation.empty()) {
-      const auto binaryString = intToBinaryString(i, nQubits);
-      std::string filteredString(permutation.size(), '0');
-      for (const auto& [physical, logical] : permutation) {
-        filteredString[logical] = binaryString[physical];
-      }
-      [[maybe_unused]] const auto parsed = std::from_chars(
-          filteredString.data(), std::to_address(filteredString.end()), idx, 2);
-      assert(parsed.ec == std::errc{});
-    }
-    if (auto const it = probs.find(idx); it != probs.end()) {
-      return top * std::sqrt(it->second);
-    }
-    return 0.;
-  }
-
-  const std::size_t leftIdx = i;
-  fp leftContribution = 0.;
-  if (!e.p->e[0].w.approximatelyZero()) {
-    leftContribution = fidelityOfMeasurementOutcomesRecursive(
-        e.p->e[0], probs, leftIdx, permutation, nQubits);
-  }
-
-  const std::size_t rightIdx = i | (1ULL << e.p->v);
-  auto rightContribution = 0.;
-  if (!e.p->e[1].w.approximatelyZero()) {
-    rightContribution = fidelityOfMeasurementOutcomesRecursive(
-        e.p->e[1], probs, rightIdx, permutation, nQubits);
-  }
-
-  return top * (leftContribution + rightContribution);
 }
 Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   if (x.minWidth() > y.minWidth()) {

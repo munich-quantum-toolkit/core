@@ -40,8 +40,6 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 using llvm::createStringError;
 using llvm::Error;
@@ -635,61 +633,6 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
   os << "}\n";
 }
 
-template <typename Node>
-void exportEdgeWeights(const Edge<Node>& edge, raw_ostream& stream) {
-  struct Priocmp {
-    bool operator()(const Edge<Node>* left, const Edge<Node>* right) {
-      if (left->p == nullptr) {
-        return right->p != nullptr;
-      }
-      if (right->p == nullptr) {
-        return false;
-      }
-      return left->p->v < right->p->v;
-    }
-  };
-  stream << llvm::format("%+g%+gi\n", RealNumber::val(edge.w.r),
-                         RealNumber::val(edge.w.i));
-
-  std::unordered_set<decltype(edge.p)> nodes{};
-
-  std::priority_queue<const Edge<Node>*, std::vector<const Edge<Node>*>,
-                      Priocmp>
-      q;
-  q.push(&edge);
-
-  // bfs until finished
-  while (!q.empty()) {
-    auto edgePtr = q.top();
-    q.pop();
-
-    // base case
-    if (edgePtr->isTerminal()) {
-      continue;
-    }
-
-    // check if edgePtr has already been processed
-    if (const auto ret = nodes.emplace(edgePtr->p); !ret.second) {
-      continue;
-    }
-
-    // iterate over edges in reverse to guarantee correct processing order
-    for (auto i = static_cast<std::int16_t>(edgePtr->p->e.size() - 1); i >= 0;
-         --i) {
-      const auto& child = edgePtr->p->e[static_cast<std::size_t>(i)];
-      if (child.w.approximatelyZero()) {
-        // potentially add zero stubs here
-        continue;
-      }
-
-      // non-zero child to be included
-      q.push(&child);
-      stream << llvm::format("%+g%+gi\n", RealNumber::val(child.w.r),
-                             RealNumber::val(child.w.i));
-    }
-  }
-}
-
 namespace {
 /// Write a file through @p write and report open, write, and close failures.
 Error writeFile(const llvm::StringRef filename, const llvm::StringRef kind,
@@ -746,7 +689,5 @@ template Error exportToDot(const mEdge&, llvm::StringRef, bool, bool, bool,
 template Error serialize(const vEdge&, llvm::StringRef, bool);
 template Error serialize(const mEdge&, llvm::StringRef, bool);
 template void toDot(const mEdge&, raw_ostream&, bool, bool, bool, bool, bool);
-template void exportEdgeWeights(const vEdge&, raw_ostream&);
-template void exportEdgeWeights(const mEdge&, raw_ostream&);
 
 } // namespace dd

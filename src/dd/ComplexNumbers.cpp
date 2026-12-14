@@ -18,7 +18,6 @@
 #include "llvm/Support/Error.h"
 
 #include <cmath>
-#include <cstddef>
 #include <system_error>
 
 namespace dd {
@@ -36,10 +35,6 @@ llvm::Error ComplexNumbers::setTolerance(fp tol) {
 fp ComplexNumbers::arg(const Complex& a) noexcept {
   const auto val = static_cast<ComplexValue>(a);
   return std::atan2(val.i, val.r);
-}
-
-std::size_t ComplexNumbers::realCount() const noexcept {
-  return uniqueTable->getStats().numEntries;
 }
 
 } // namespace dd

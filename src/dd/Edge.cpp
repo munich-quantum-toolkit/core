@@ -315,21 +315,6 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   return vec;
 }
 
-Expected<SparseCVec> getSparseVector(const vEdge& edge, const fp threshold) {
-  if (edge.isTerminal()) {
-    return SparseCVec{{0, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto vec = SparseCVec{};
-  if (auto error = traverseVector(
-          edge,
-          [&vec](const size_t i, const std::complex<fp>& c) { vec[i] = c; },
-          threshold)) {
-    return error;
-  }
-  return vec;
-}
-
 Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
   if (!edge.isTerminal() && edge.p->v >= std::numeric_limits<size_t>::digits) {
     return createStringError(
@@ -369,36 +354,6 @@ Error printVector(const vEdge& edge) {
            << "\n";
   }
   output.flush();
-  return Error::success();
-}
-
-Error addToVector(const vEdge& edge, CVec& amplitudes) {
-  if (edge.isTerminal()) {
-    if (amplitudes.empty()) {
-      return createStringError(
-          std::make_error_code(std::errc::result_out_of_range),
-          "Destination vector is too small.");
-    }
-    amplitudes[0] += static_cast<std::complex<fp>>(edge.w);
-    return Error::success();
-  }
-  if (edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  if (amplitudes.size() < (size_t{1} << (edge.p->v + 1U))) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Destination vector is too small.");
-  }
-
-  traverseVectorImpl(
-      edge, 1., 0,
-      [&amplitudes](const size_t i, const std::complex<fp>& c) {
-        amplitudes[i] += c;
-      },
-      0.);
   return Error::success();
 }
 
@@ -543,28 +498,6 @@ Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
           numQubits, threshold)) {
     return error;
   }
-  return mat;
-}
-
-Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
-                                     const fp threshold) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits == 0U) {
-    return SparseCMat{{{0U, 0U}, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto mat = SparseCMat{};
-  if (auto error = traverseMatrix(
-          edge, 1, 0ULL, 0ULL,
-          [&mat](const size_t i, const size_t j, const std::complex<fp>& c) {
-            mat[{i, j}] = c;
-          },
-          numQubits, threshold)) {
-    return error;
-  }
-
   return mat;
 }
 

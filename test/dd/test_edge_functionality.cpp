@@ -21,6 +21,7 @@
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -28,7 +29,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
-#include <tuple>
+#include <utility>
 #include <vector>
 
 using mqt::test::errorCode;
@@ -89,14 +90,7 @@ TEST(VectorFunctionality, WideIndices) {
             std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] { return dd::getVector(ones, 2.); }),
             std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] { return dd::getSparseVector(zero, 2.); }),
-            std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] { return dd::printVector(ones); }),
-            std::errc::result_out_of_range);
-  CVec amplitudes(1);
-  EXPECT_EQ(errorCode([&] { return dd::addToVector(ones, amplitudes); }),
-            std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] { return dd::addToVector(zero, amplitudes); }),
             std::errc::result_out_of_range);
 }
 
@@ -131,8 +125,6 @@ TEST(MatrixFunctionality, WideIndices) {
         std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::getMatrix(twoQubit, width); }),
               std::errc::invalid_argument);
-    EXPECT_EQ(errorCode([&] { return dd::getSparseMatrix(twoQubit, width); }),
-              std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::printMatrix(twoQubit, width); }),
               std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] {
@@ -160,10 +152,6 @@ TEST(MatrixFunctionality, WideIndices) {
       errorCode([&] { return dd::getValueByIndex(mEdge::one(), 1, 0, 2); }),
       std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] { return dd::getMatrix(mEdge::zero(), digits, 2.); }),
-            std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] {
-              return dd::getSparseMatrix(mEdge::zero(), digits + 1U, 2.);
-            }),
             std::errc::result_out_of_range);
   EXPECT_EQ(errorCode([&] {
               return dd::traverseMatrix(
@@ -194,12 +182,8 @@ TEST(EdgeFunctionality, NonpositiveExportThresholds) {
   for (const auto threshold : {0., -1., std::numeric_limits<fp>::quiet_NaN()}) {
     EXPECT_EQ(value(dd::getVector(vector, threshold)),
               value(dd::getVector(vector)));
-    EXPECT_EQ(value(dd::getSparseVector(vector, threshold)),
-              value(dd::getSparseVector(vector)));
     EXPECT_EQ(value(dd::getMatrix(matrix, 1, threshold)),
               value(dd::getMatrix(matrix, 1)));
-    EXPECT_EQ(value(dd::getSparseMatrix(matrix, 1, threshold)),
-              value(dd::getSparseMatrix(matrix, 1)));
   }
 }
 
@@ -225,13 +209,6 @@ TEST(VectorFunctionality, GetVectorTolerance) {
   EXPECT_EQ(stateVec2[0], 0.);
 }
 
-TEST(VectorFunctionality, GetSparseVectorTerminal) {
-  const auto zero = SparseCVec{{0, 0}};
-  EXPECT_EQ(value(dd::getSparseVector(vEdge::zero())), zero);
-  const auto one = SparseCVec{{0, 1}};
-  EXPECT_EQ(value(dd::getSparseVector(vEdge::one())), one);
-}
-
 TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   auto package = value(Package::create(2));
   const auto state = value(
@@ -252,29 +229,6 @@ TEST(VectorFunctionality, TraversalPreservesBasisOrderAndThreshold) {
   indices.clear();
   value(dd::traverseVector(state, collect, 0.6));
   EXPECT_EQ(indices, (std::vector<size_t>{3}));
-}
-
-TEST(VectorFunctionality, GetSparseVectorTolerance) {
-  auto dd = value(Package::create(2));
-  const CVec state = {
-      std::sqrt(0.1),
-      std::sqrt(0.2),
-      std::sqrt(0.3),
-      std::sqrt(0.4),
-  };
-  const auto stateDD = value(makeStateFromVector(state, *dd));
-  SparseCVec expected{
-      {0, state[0]},
-      {1, state[1]},
-      {2, state[2]},
-      {3, state[3]},
-  };
-  EXPECT_EQ(value(dd::getSparseVector(stateDD)), expected);
-  EXPECT_EQ(value(dd::getSparseVector(stateDD, std::sqrt(0.1))), expected);
-  expected.erase(0);
-  EXPECT_EQ(
-      value(dd::getSparseVector(stateDD, std::sqrt(0.1) + RealNumber::eps)),
-      expected);
 }
 
 TEST(VectorFunctionality, PrintVectorTerminal) {
@@ -305,35 +259,6 @@ TEST(VectorFunctionality, PrintVector) {
   const auto stateStr = testing::internal::GetCapturedStdout();
   EXPECT_EQ(stateStr,
             "00: (0.316,0)\n01: (0.447,0)\n10: (0.548,0)\n11: (0.632,0)\n");
-}
-
-TEST(VectorFunctionality, AddToVectorTerminal) {
-  CVec vec = {0.};
-  value(dd::addToVector(vEdge::one(), vec));
-  EXPECT_EQ(vec, CVec{1.});
-  CVec empty;
-  EXPECT_EQ(errorCode([&] { return dd::addToVector(vEdge::one(), empty); }),
-            std::errc::result_out_of_range);
-}
-
-TEST(VectorFunctionality, AddToVector) {
-  CVec vec = {0., 0., 0., 0.};
-
-  auto dd = value(Package::create(2));
-  const CVec state = {
-      std::sqrt(0.1),
-      std::sqrt(0.2),
-      std::sqrt(0.3),
-      std::sqrt(0.4),
-  };
-  const auto stateDD = value(makeStateFromVector(state, *dd));
-  const CVec initial = {1., 2.};
-  auto tooSmall = initial;
-  EXPECT_EQ(errorCode([&] { return dd::addToVector(stateDD, tooSmall); }),
-            std::errc::result_out_of_range);
-  EXPECT_EQ(tooSmall, initial);
-  value(dd::addToVector(stateDD, vec));
-  EXPECT_EQ(vec, state);
 }
 
 TEST(VectorFunctionality, SizeTerminal) {
@@ -433,14 +358,7 @@ TEST(MatrixFunctionality, GetMatrixTolerance) {
   EXPECT_EQ(matVec2[3][1], 0.);
 }
 
-TEST(MatrixFunctionality, GetSparseMatrixTerminal) {
-  const auto zero = SparseCMat{{{0, 0}, 0.}};
-  EXPECT_EQ(value(dd::getSparseMatrix(mEdge::zero(), 0)), zero);
-  const auto one = SparseCMat{{{0, 0}, 1.}};
-  EXPECT_EQ(value(dd::getSparseMatrix(mEdge::one(), 0)), one);
-}
-
-TEST(MatrixFunctionality, GetSparseMatrixTolerance) {
+TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
   auto dd = value(Package::create(2));
   // clang-format off
   const CMat mat = {
@@ -451,24 +369,30 @@ TEST(MatrixFunctionality, GetSparseMatrixTolerance) {
   // clang-format on
 
   const auto matDD = value(dd->makeDDFromMatrix(mat));
-  const auto matSparse = value(dd::getSparseMatrix(matDD, dd->qubits()));
-  ASSERT_EQ(matSparse.size(), 16U);
-  for (const auto& [index, value] : matSparse) {
-    const auto val = mat.at(index.first).at(index.second);
-    EXPECT_NEAR(value.real(), val.real(), 1e-10);
-    EXPECT_NEAR(value.imag(), val.imag(), 1e-10);
-  }
+  const auto visit = [&](const fp threshold) {
+    std::vector<std::pair<size_t, size_t>> indices;
+    value(dd::traverseMatrix(
+        matDD, 1., 0, 0,
+        [&](const size_t i, const size_t j, const std::complex<fp>& entry) {
+          EXPECT_NEAR(std::abs(entry - mat.at(i).at(j)), 0., 1e-10);
+          indices.emplace_back(i, j);
+        },
+        dd->qubits(), threshold));
+    return indices;
+  };
+  EXPECT_EQ(visit(0.).size(), 16U);
   // An entry at the threshold stays.
-  EXPECT_EQ(
-      value(dd::getSparseMatrix(matDD, dd->qubits(), std::sqrt(0.1))).size(),
-      16U);
-  const auto matSparse2 = value(dd::getSparseMatrix(
-      matDD, dd->qubits(), std::sqrt(0.1) + RealNumber::eps));
-  EXPECT_EQ(matSparse2.size(), 12U);
-  EXPECT_EQ(matSparse2.count({0, 0}), 0);
-  EXPECT_EQ(matSparse2.count({1, 3}), 0);
-  EXPECT_EQ(matSparse2.count({2, 2}), 0);
-  EXPECT_EQ(matSparse2.count({3, 1}), 0);
+  EXPECT_EQ(visit(std::sqrt(0.1)).size(), 16U);
+  const auto above = visit(std::sqrt(0.1) + RealNumber::eps);
+  EXPECT_EQ(above.size(), 12U);
+  for (const auto& dropped : {
+           std::pair<size_t, size_t>{0, 0},
+           std::pair<size_t, size_t>{1, 3},
+           std::pair<size_t, size_t>{2, 2},
+           std::pair<size_t, size_t>{3, 1},
+       }) {
+    EXPECT_EQ(std::ranges::count(above, dropped), 0);
+  }
 }
 
 TEST(MatrixFunctionality, PrintMatrixTerminal) {
@@ -519,10 +443,14 @@ TEST(MatrixFunctionality, TraversalUsesOneCallbackAcrossIdentityLevels) {
       },
       4));
   EXPECT_EQ(visited, 16U);
-  EXPECT_TRUE(value(getSparseMatrix(mEdge::zero(), 4)).empty());
-  value(traverseMatrix(
-      mEdge::one(), 0., 0, 0,
-      [](size_t, size_t, const auto&) { ADD_FAILURE(); }, 4));
+  for (const auto& [edge, weight] : {
+           std::pair{mEdge::zero(), std::complex<fp>{1.}},
+           std::pair{mEdge::one(), std::complex<fp>{0.}},
+       }) {
+    value(traverseMatrix(
+        edge, weight, 0, 0, [](size_t, size_t, const auto&) { ADD_FAILURE(); },
+        4));
+  }
 }
 
 TEST(MatrixFunctionality, SizeTerminal) {

@@ -567,62 +567,6 @@ public:
     return EdgeType<Node>{l, e.w};
   }
 
-  /// Delete an edge from the decision diagram.
-  ///
-  /// @tparam Node The type of the node.
-  /// @param e The edge to delete.
-  /// @param v The variable associated with the edge.
-  /// @param edgeIdx The index of the edge to delete.
-  /// @return The modified edge after deletion.
-  template <class Node>
-  Edge<Node> deleteEdge(const Edge<Node>& e, const Qubit v,
-                        const std::size_t edgeIdx) {
-    std::unordered_map<Node*, Edge<Node>> nodes{};
-    return deleteEdge(e, v, edgeIdx, nodes);
-  }
-
-  /// Helper function to delete an edge from the decision diagram.
-  ///
-  /// @tparam Node The type of the node.
-  /// @param e The edge to delete.
-  /// @param v The variable associated with the edge.
-  /// @param edgeIdx The index of the edge to delete.
-  /// @param nodes A map to keep track of processed nodes.
-  /// @return The modified edge after deletion.
-  template <class Node>
-  Edge<Node> deleteEdge(const Edge<Node>& e, const Qubit v,
-                        const std::size_t edgeIdx,
-                        std::unordered_map<Node*, Edge<Node>>& nodes) {
-    if (e.isTerminal()) {
-      return e;
-    }
-
-    const auto& nodeIt = nodes.find(e.p);
-    Edge<Node> r{};
-    if (nodeIt != nodes.end()) {
-      r = nodeIt->second;
-    } else {
-      constexpr std::size_t n = std::tuple_size_v<decltype(e.p->e)>;
-      std::array<Edge<Node>, n> edges{};
-      if (e.p->v == v) {
-        for (std::size_t i = 0; i < n; i++) {
-          edges[i] = i == edgeIdx
-                         ? Edge<Node>::zero()
-                         : e.p->e[i]; // optimization → node cannot occur below
-                                      // again, since dd is assumed to be free
-        }
-      } else {
-        for (std::size_t i = 0; i < n; i++) {
-          edges[i] = deleteEdge(e.p->e[i], v, edgeIdx, nodes);
-        }
-      }
-
-      r = makeDDNode(e.p->v, edges);
-      nodes[e.p] = r;
-    }
-    return cn.lookup(CachedEdge<Node>{r.p, r.w * e.w});
-  }
-
   //
   // Compute table definitions
   //
@@ -1039,17 +983,6 @@ public:
   /// @return The fidelity between the two quantum states.
   fp fidelity(const vEdge& x, const vEdge& y);
 
-  /// Calculates the fidelity between a vector decision diagram and a
-  /// sparse probability vector.
-  ///
-  /// @param e The root edge of the decision diagram.
-  /// @param probs A map of probabilities for each measurement outcome.
-  /// @param permutation Optional permutation matching the measurement order.
-  /// @return The fidelity of the measurement outcomes.
-  [[nodiscard]] static llvm::Expected<fp>
-  fidelityOfMeasurementOutcomes(const vEdge& e, const SparsePVec& probs,
-                                const Permutation& permutation = {});
-
 private:
   /// Recursively calculates the inner product of two vector decision
   /// diagrams.
@@ -1059,18 +992,6 @@ private:
   /// @param var The number of levels contained in each vector DD.
   /// @return A complex number representing the scalar product of the DDs.
   ComplexValue innerProduct(const vEdge& x, const vEdge& y, size_t var);
-
-  /// Recursively calculates the fidelity of measurement outcomes.
-  ///
-  /// @param e The root edge of the decision diagram.
-  /// @param probs A map of probabilities for each measurement outcome.
-  /// @param i The current index in the decision diagram traversal.
-  /// @param permutation Optional permutation matching the measurement order.
-  /// @param nQubits The number of qubits in the decision diagram.
-  /// @return The fidelity of the measurement outcomes.
-  static fp fidelityOfMeasurementOutcomesRecursive(
-      const vEdge& e, const SparsePVec& probs, std::size_t i,
-      const Permutation& permutation, std::size_t nQubits);
 
 public:
   /// Compute the real expectation value <y|x|y>.
@@ -1347,15 +1268,6 @@ public:
   /// for the result. A no-op leaves the input reference unchanged.
   mEdge reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
                       bool regular = true, bool normalizeWeights = false);
-
-  //
-  // Vector and matrix extraction from DDs
-  //
-  /// Copy a DD from another package without retaining any source pointers.
-  ///
-  /// The destination must cover all levels of the source DD. The caller
-  /// must acquire a reference to keep the result across garbage collection.
-  template <class Node> Edge<Node> transfer(Edge<Node>& original);
 
   ///
   /// Deserialization

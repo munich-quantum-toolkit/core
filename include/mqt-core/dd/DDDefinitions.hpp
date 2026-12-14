@@ -20,13 +20,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <numbers>
 #include <set>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace dd {
@@ -96,9 +93,6 @@ struct CompareControl {
 /// Controls sorted by qubit index and polarity.
 using Controls = std::set<Control, CompareControl>;
 
-/// Map program qubit indices to physical qubit indices.
-using Permutation = std::map<Qubit, Qubit>;
-
 /// Floating point type to use for computations
 ///
 /// @note Adjusting the precision might lead to unexpected results.
@@ -139,20 +133,8 @@ constexpr void hashCombine(std::size_t& hash, const std::size_t with) noexcept {
 
 static constexpr std::uint64_t SERIALIZATION_VERSION = 1;
 
-struct PairHash {
-  std::size_t
-  operator()(const std::pair<std::size_t, std::size_t>& p) const noexcept {
-    return combineHash(p.first, p.second);
-  }
-};
-
 using CVec = std::vector<std::complex<fp>>;
-using SparseCVec = std::unordered_map<std::size_t, std::complex<fp>>;
-using SparsePVec = std::unordered_map<std::size_t, fp>;
-using SparsePVecStrKeys = std::unordered_map<std::string, fp>;
 using CMat = std::vector<CVec>;
-using SparseCMat = std::unordered_map<std::pair<std::size_t, std::size_t>,
-                                      std::complex<fp>, PairHash>;
 
 using GateMatrix = std::array<std::complex<fp>, NEDGE>;
 using TwoQubitGateMatrix =

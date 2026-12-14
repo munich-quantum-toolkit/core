@@ -72,7 +72,4 @@ template <class Node>
                                     llvm::StringRef outputFilename,
                                     bool writeBinary = false);
 
-template <typename Node>
-void exportEdgeWeights(const Edge<Node>& edge, llvm::raw_ostream& stream);
-
 } // namespace dd

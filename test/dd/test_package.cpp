@@ -376,18 +376,6 @@ TEST(DDPackageTest, QFTState) {
   }
 }
 
-TEST(DDPackageTest, ExportSharedEdgeWeights) {
-  auto dd = value(Package::create(3));
-  const auto state =
-      value(makeStateFromVector({1., 1., 1., 0., 1., 1., 1., 0.}, *dd));
-  std::string weights;
-  llvm::raw_string_ostream output(weights);
-  exportEdgeWeights(state, output);
-  // Emit the root weight, two edges to the shared half and its five nonzero
-  // edges.
-  EXPECT_EQ(std::ranges::count(weights, '\n'), 8);
-}
-
 TEST(DDPackageTest, CorruptedBellState) {
   auto dd = value(Package::create(2));
 
@@ -613,29 +601,6 @@ TEST(DDPackageTest, TraceSharesSubdiagrams) {
   const auto reduced = value(dd->partialTrace(product, mask));
   EXPECT_LE(value(dd->mUniqueTable.getStats(0)).lookups - before, width);
   EXPECT_EQ(value(dd::getValueByIndex(reduced, width - 1, 0, 1)), 0.5);
-}
-
-TEST(DDPackageTest, TransferOwnsCopiesOfSharedAndTerminalChildren) {
-  auto target = value(Package::create(2));
-  auto source = value(Package::create(2));
-  const std::complex<fp> phase{0.6, 0.8};
-  auto gate = value(source->makeGateDD(GateMatrix{1., 0., 0., phase}, 0));
-  const auto matrix = target->transfer(gate);
-  const CVec amplitudes{{0.3, 0.4}, 0., {0.4, -0.3}, 0.};
-  auto state = value(makeStateFromVector(amplitudes, *source));
-  const auto copy = target->transfer(state);
-  ASSERT_NE(matrix.p, gate.p);
-  ASSERT_NE(copy.p, state.p);
-  target->incRef(matrix);
-  target->incRef(copy);
-  source.reset();
-  target->garbageCollect(true);
-  EXPECT_EQ(value(getMatrix(matrix, 1)), (CMat{{1., 0.}, {0., phase}}));
-  const auto actual = value(getVector(copy));
-  ASSERT_EQ(actual.size(), amplitudes.size());
-  for (size_t i = 0; i < actual.size(); ++i) {
-    EXPECT_NEAR(std::abs(actual[i] - amplitudes[i]), 0., 1e-12);
-  }
 }
 
 TEST(DDPackageTest, VectorSerializationTest) {
@@ -2247,53 +2212,6 @@ TEST(DDPackageTest, NormalizationNumericStabilityTest) {
   }
 }
 
-TEST(DDPackageTest, FidelityOfMeasurementOutcomes) {
-  const auto dd = value(Package::create(3));
-
-  const auto hGate = getDD(TestGate(2, Fixture::H), *dd);
-  const auto cxGate1 = getDD(TestGate(Control{2}, 1, Fixture::X), *dd);
-  const auto cxGate2 = getDD(TestGate(Control{1}, 0, Fixture::X), *dd);
-  const auto zeroState = value(makeZeroState(3, *dd));
-
-  const auto ghzState = dd->multiply(
-      cxGate2, dd->multiply(cxGate1, dd->multiply(hGate, zeroState)));
-
-  SparsePVec probs{};
-  probs[0] = 0.5;
-  probs[7] = 0.5;
-  const auto fidelity =
-      value(Package::fidelityOfMeasurementOutcomes(ghzState, probs));
-  EXPECT_NEAR(fidelity, 1.0, RealNumber::eps);
-}
-
-TEST(DDPackageTest, MeasurementFidelityValidatesWidthAndPermutation) {
-  const auto fidelity = [](const vEdge& state, const SparsePVec& probs,
-                           const Permutation& permutation = {}) {
-    return value(
-        Package::fidelityOfMeasurementOutcomes(state, probs, permutation));
-  };
-  EXPECT_EQ(fidelity(vEdge::one(), {{0, 1.}}), 1.);
-  EXPECT_EQ(fidelity(vEdge::zero(), {{0, 1.}}), 0.);
-  constexpr size_t width = std::numeric_limits<size_t>::digits;
-  auto package = value(Package::create(width + 1));
-  EXPECT_EQ(fidelity(value(makeZeroState(width, *package)), {{0, 1.}}), 1.);
-  const auto wide = value(makeZeroState(width + 1, *package));
-  EXPECT_EQ(errorCode([&] {
-              return Package::fidelityOfMeasurementOutcomes(wide, {{0, 1.}});
-            }),
-            std::errc::result_out_of_range);
-  const auto state =
-      value(makeBasisState(2, std::vector<bool>{true, false}, *package));
-  EXPECT_EQ(fidelity(state, {{2, 1.}}, {{0, 1}, {1, 0}}), 1.);
-  for (const auto& permutation : {Permutation{{2, 0}}, Permutation{{0, 1}}}) {
-    EXPECT_EQ(errorCode([&] {
-                return Package::fidelityOfMeasurementOutcomes(state, {{0, 1.}},
-                                                              permutation);
-              }),
-              std::errc::result_out_of_range);
-  }
-}
-
 TEST(DDPackageTest, CloseToIdentity) {
   auto dd = value(Package::create(3));
   auto const id = Package::makeIdent();
@@ -3324,7 +3242,6 @@ TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
   check(value(package->partialTrace(matrix, std::vector<bool>(width, false))),
         width, expected);
   auto other = value(Package::create(width));
-  check(other->transfer(matrix), width, expected);
   for (const bool binary : {false, true}) {
     std::string streamStorage;
     llvm::raw_string_ostream stream(streamStorage);
