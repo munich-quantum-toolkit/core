@@ -458,12 +458,17 @@ qubits on adjacent sites. A complete placement can avoid routing trials. If only
 the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
-For a straight-line circuit, the mapper records the operations on each wire
-once. Layout trials and final SWAP insertion use the same records. A barrier
-releases its wires together when the last one arrives. After each search the
-mapper retries blocked interactions and keeps track of wires waiting for their
-partners. For control flow or incomplete wire traversals, it follows the program
-graph.
+The mapper records the operations on each wire of a straight-line circuit. When
+routing requires repeated traversals, it can also record individual branches and
+loop bodies. For example, a loop inside a conditional can reuse its wire records
+while the mapper follows the program graph around the loop. The mapper also uses
+the graph when it cannot record a complete block.
+
+Layout trials and final SWAP insertion use the same records. A barrier releases
+its wires together when the last one arrives. After each search the mapper
+retries blocked interactions and keeps track of wires waiting for their
+partners. Lookahead stays within each block. Branches still converge on a common
+layout and loop iterations restore the entry layout.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the

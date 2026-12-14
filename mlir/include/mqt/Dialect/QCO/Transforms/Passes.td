@@ -451,14 +451,19 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     and inserts `qco.swap` operations to ensure that all two-qubit operations
     are executable on the target architecture, a process known as routing.
 
-    For straight-line circuits the mapper records each program wire once.
+    The mapper records each wire in a straight-line circuit once. For repeated
+    traversals it also records complete bodies of `qco.if`, `qco.index_switch`,
+    `scf.for` and `scf.while` independently. Records follow the order of the
+    qubit arguments. Each trial maps those arguments to program qubits at
+    region entry and uses its current layout to locate them after SWAPs.
     Layout trials and final SWAP insertion advance through the same records.
     A barrier waits for all its wires. After each search the mapper retries
     the blocked pairs and retains unmatched arrivals. Lookahead uses a copy
     of this frontier in physical site order.
-    For control flow or incomplete wire traversals the mapper follows the
-    program graph. Virtual SWAPs then exchange the cursors at their two
-    physical sites. Both traversal directions stop at region
+
+    In blocks with nested qubit control flow or incomplete wire traversals,
+    the mapper follows the program graph. Virtual SWAPs then exchange cursors
+    at their two physical sites. Both traversal directions stop at region
     boundaries, including on topology-only targets. Child blocks start from
     the entry layout, branches converge, and loop bodies restore their entry
     layout. For `scf.while`, the before-region exit places the after region
@@ -521,8 +526,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     layouts, and native-cost tracking use additional memory. Concurrent trials
     share precomputed Weyl coordinates and eligible two-qubit matrices.
     A uniform target also allows reuse of individual two-qubit gate costs.
-    On straight-line circuits the mapper saves numeric single-qubit matrices
-    with the wire records. Each trial tracks fusion in its own layout.
+    The mapper stores numeric single-qubit matrices with the wire records
+    for repeated traversals. Each trial tracks fusion in its own layout.
 
     For straight-line scalar interactions and scalar `scf.for` loops with
     positive static trip counts, the pass first checks the identity layout.

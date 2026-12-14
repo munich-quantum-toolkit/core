@@ -4452,6 +4452,55 @@ TEST_F(MappingPassFixture, PreserveRegionsWithIdleWiresAcrossCostAvailability) {
   }
 }
 
+TEST_F(MappingPassFixture, RouteMeasuredBranchesOnReorderedWires) {
+  const auto target = getSquareGridTarget(2);
+  for (const bool takeBranch : {false, true}) {
+    SCOPED_TRACE(takeBranch);
+    QCOProgramBuilder builder(context.get());
+    builder.initialize();
+    auto bits = builder.allocClassicalBitRegister(4);
+    SmallVector<Value> qubits;
+    for (size_t i = 0; i < 4; ++i) {
+      qubits.push_back(builder.allocQubit());
+    }
+    if (takeBranch) {
+      qubits[1] = builder.x(qubits[1]);
+    }
+    Value condition;
+    std::tie(qubits[1], condition) = builder.measure(qubits[1]);
+    qubits[1] = builder.reset(qubits[1]);
+    qubits[3] = builder.x(qubits[3]);
+
+    // A triangle needs a SWAP on the square. The idle wire can move too.
+    auto results = builder.qcoIf(
+        condition, {qubits[3], qubits[0], qubits[2]},
+        [&](ValueRange args) {
+          SmallVector<Value> wires(args);
+          std::tie(wires[0], wires[1]) = builder.cx(wires[0], wires[1]);
+          std::tie(wires[1], wires[2]) = builder.cx(wires[1], wires[2]);
+          std::tie(wires[2], wires[0]) = builder.cx(wires[2], wires[0]);
+          return wires;
+        },
+        [](ValueRange args) { return llvm::to_vector(args); });
+    qubits = {results[1], qubits[1], results[2], results[0]};
+    std::tie(qubits[3], qubits[1]) = builder.cx(qubits[3], qubits[1]);
+    for (auto [i, qubit] : llvm::enumerate(qubits)) {
+      builder.sink(builder.measure(qubit, bits, static_cast<int64_t>(i)).first);
+    }
+    auto moduleOp = builder.finalize(bits);
+    ASSERT_TRUE(succeeded(runMapping(
+        *moduleOp, target,
+        MappingPassOptions{.niterations = 1, .ntrials = 3, .seed = 42})));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    ASSERT_EQ(actual->size(), 1U);
+    EXPECT_EQ(actual->begin()->first, takeBranch ? "0101" : "1010");
+  }
+}
+
 TEST_F(MappingPassFixture, PreserveCoherenceAcrossRoutedRegionResults) {
   const auto topology = llvm::cantFail(CompilerTarget::create(
       6, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
