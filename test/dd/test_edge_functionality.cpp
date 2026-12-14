@@ -22,6 +22,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -111,10 +112,10 @@ TEST(VectorFunctionality, InvalidPaths) {
 TEST(MatrixFunctionality, WideIndices) {
   constexpr auto digits = std::numeric_limits<size_t>::digits;
   auto dd = value(Package::create(digits + 1U));
-  const auto gate =
-      value(dd->makeGateDD(GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, 0));
-  const auto twoQubit =
-      value(dd->makeGateDD(GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, 1));
+  const auto gate = value(dd->makeGateDD(
+      GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, std::array<Qubit, 1>{0}));
+  const auto twoQubit = value(dd->makeGateDD(
+      GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, std::array<Qubit, 1>{1}));
   for (const size_t width : {0U, 1U}) {
     EXPECT_EQ(errorCode([&] {
                 return twoQubit.getValueByPath(width, std::string(width, '0'));
@@ -139,8 +140,8 @@ TEST(MatrixFunctionality, WideIndices) {
   EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 1, 0)),
             std::complex<fp>(0, 1));
   EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 2, 1)), 0.);
-  const auto highGate =
-      value(dd->makeGateDD(GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, digits));
+  const auto highGate = value(dd->makeGateDD(
+      GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, std::array<Qubit, 1>{digits}));
   EXPECT_EQ(value(dd::getValueByIndex(highGate, digits + 1U, 0, 0)), 0.);
   EXPECT_EQ(value(dd::getValueByIndex(mEdge::one(), digits,
                                       std::numeric_limits<size_t>::max(),
@@ -177,8 +178,8 @@ TEST(MatrixFunctionality, InvalidPaths) {
 TEST(EdgeFunctionality, NonpositiveExportThresholds) {
   auto dd = value(Package::create(1));
   const auto vector = value(makeStateFromVector(CVec{0.6, {0., 0.8}}, *dd));
-  const auto matrix =
-      value(dd->makeGateDD(GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, 0));
+  const auto matrix = value(dd->makeGateDD(
+      GateMatrix{0., {0., -1.}, {0., 1.}, 0.}, std::array<Qubit, 1>{0}));
   for (const auto threshold : {0., -1., std::numeric_limits<fp>::quiet_NaN()}) {
     EXPECT_EQ(value(dd::getVector(vector, threshold)),
               value(dd::getVector(vector)));
@@ -291,7 +292,8 @@ TEST(MatrixFunctionality, ScalarAccessPreservesImplicitIdentities) {
   auto packageOwner = value(Package::create(3));
   auto& package = *packageOwner;
   const auto phase = package.cn.lookup(0.5, -0.5);
-  auto gate = value(package.makeGateDD(GateMatrix{0., 1., 1., 0.}, 1));
+  auto gate = value(
+      package.makeGateDD(GateMatrix{0., 1., 1., 0.}, std::array<Qubit, 1>{1}));
   gate.w = phase;
   for (const auto& matrix : {mEdge::zero(), mEdge::terminal(phase), gate}) {
     const auto dense = value(dd::getMatrix(matrix, 3));

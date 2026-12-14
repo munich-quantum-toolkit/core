@@ -714,9 +714,8 @@ MQT Core also removed `dd/GateMatrixDefinitions.hpp`,
 `dd::opToSingleQubitGateMatrix`, `dd::opToTwoQubitGateMatrix`,
 `dd::opToThreeQubitGateMatrix`, `dd::getStandardOperationDD`,
 `dd::MEAS_ZERO_MAT`, and `dd::MEAS_ONE_MAT`. Low-level consumers must pass raw
-matrices to `dd::Package::makeGateDD`, `makeTwoQubitGateDD`,
-`makeThreeQubitGateDD`, or `makeDDFromMatrix`. Circuit-facing DD functions
-continue to translate CoreIR operations internally.
+matrices to `dd::Package::makeGateDD` or `makeDDFromMatrix`. Circuit-facing DD
+functions continue to translate CoreIR operations internally.
 
 The zero, basis, GHZ, W, dense-vector, dense-matrix, raw gate-matrix, and
 sequential circuit constructors remain available.

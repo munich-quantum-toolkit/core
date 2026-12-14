@@ -191,8 +191,8 @@ makeControlledGateDD(dd::Package& package, size_t numControls,
       controls.emplace(static_cast<dd::Qubit>(i));
     }
   }
-  return llvm::cantFail(
-      package.makeGateDD(matrix, controls, static_cast<dd::Qubit>(target)));
+  return llvm::cantFail(package.makeGateDD(
+      matrix, std::array{static_cast<dd::Qubit>(target)}, controls));
 }
 
 namespace {
@@ -412,8 +412,8 @@ static void expectOperatorColumnsNear(dd::Package& package,
   constexpr dd::GateMatrix zeroProjector{1., 0., 0., 0.};
   auto inputProjector = dd::MatrixDD::one();
   for (size_t bit = inputWidth; bit < width; ++bit) {
-    const auto onZero = llvm::cantFail(
-        package.makeGateDD(zeroProjector, static_cast<dd::Qubit>(bit)));
+    const auto onZero = llvm::cantFail(package.makeGateDD(
+        zeroProjector, std::array{static_cast<dd::Qubit>(bit)}));
     inputProjector = package.multiply(onZero, inputProjector);
   }
   auto negativeExpected = expected;
@@ -1051,8 +1051,9 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     for (size_t i = width - k; i < width; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    EXPECT_EQ(*actual, llvm::cantFail(package->makeGateDD(phaseMatrix(-theta),
-                                                          controls, 0)));
+    EXPECT_EQ(*actual,
+              llvm::cantFail(package->makeGateDD(
+                  phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls)));
     package->decRef(*actual);
   }
 }

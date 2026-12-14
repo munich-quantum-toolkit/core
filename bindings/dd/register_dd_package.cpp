@@ -72,9 +72,9 @@ using VectorInput =
 using MatrixInput =
     nb::ndarray<nb::numpy, const std::complex<dd::fp>, nb::ndim<2>>;
 using SingleQubitMatrix =
-    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<2, 2>>;
+    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<2, 2>, nb::c_contig>;
 using TwoQubitMatrix =
-    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<4, 4>>;
+    nb::ndarray<nb::numpy, std::complex<dd::fp>, nb::shape<4, 4>, nb::c_contig>;
 
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void registerDDPackage(const nb::module_& m) {
@@ -314,12 +314,17 @@ Returns:
   dd.def(
       "single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat, const dd::Qubit target) {
-        return unwrap(
-            p.makeGateDD({mat(0, 0), mat(0, 1), mat(1, 0), mat(1, 1)}, target));
+        return unwrap(p.makeGateDD({mat.data(), 4}, std::array{target}));
       },
       "matrix"_a, "target"_a,
       // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Create the DD for a single-qubit gate.
+      nb::keep_alive<0, 1>(),
+      // Inputs in any memory layout are accepted and converted.
+      nb::sig(
+          "def single_qubit_gate(self, "
+          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
+          "target: int) -> mqt.core.dd.MatrixDD"),
+      R"pb(Create the DD for a single-qubit gate.
 
 Args:
     matrix: The :math:`2 \times 2` matrix representing the single-qubit gate.
@@ -332,8 +337,8 @@ Returns:
       "controlled_single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat,
          const dd::Control& control, const dd::Qubit target) {
-        return unwrap(p.makeGateDD({mat(0, 0), mat(0, 1), mat(1, 0), mat(1, 1)},
-                                   control, target));
+        return unwrap(
+            p.makeGateDD({mat.data(), 4}, std::array{target}, {control}));
       },
       "matrix"_a, "control"_a, "target"_a,
       // keep the DD package alive while the returned matrix DD is alive.
@@ -357,8 +362,8 @@ Returns:
       "multi_controlled_single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat,
          const dd::Controls& controls, const dd::Qubit target) {
-        return unwrap(p.makeGateDD({mat(0, 0), mat(0, 1), mat(1, 0), mat(1, 1)},
-                                   controls, target));
+        return unwrap(
+            p.makeGateDD({mat.data(), 4}, std::array{target}, controls));
       },
       "matrix"_a, "controls"_a, "target"_a,
       // keep the DD package alive while the returned matrix DD is alive.
@@ -382,18 +387,18 @@ Returns:
       "two_qubit_gate",
       [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Qubit target0,
          const dd::Qubit target1) {
-        return unwrap(p.makeTwoQubitGateDD(
-            {
-                std::array{mat(0, 0), mat(0, 1), mat(0, 2), mat(0, 3)},
-                {mat(1, 0), mat(1, 1), mat(1, 2), mat(1, 3)},
-                {mat(2, 0), mat(2, 1), mat(2, 2), mat(2, 3)},
-                {mat(3, 0), mat(3, 1), mat(3, 2), mat(3, 3)},
-            },
-            target0, target1));
+        return unwrap(
+            p.makeGateDD({mat.data(), 16}, std::array{target0, target1}));
       },
       "matrix"_a, "target0"_a, "target1"_a,
       // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Create the DD for a two-qubit gate.
+      nb::keep_alive<0, 1>(),
+      // Inputs in any memory layout are accepted and converted.
+      nb::sig(
+          "def two_qubit_gate(self, "
+          "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
+          "target0: int, target1: int) -> mqt.core.dd.MatrixDD"),
+      R"pb(Create the DD for a two-qubit gate.
 
 Args:
     matrix: The :math:`4 \times 4` matrix representing the two-qubit gate.
@@ -407,14 +412,8 @@ Returns:
       "controlled_two_qubit_gate",
       [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Control& control,
          const dd::Qubit target0, const dd::Qubit target1) {
-        return unwrap(p.makeTwoQubitGateDD(
-            {
-                std::array{mat(0, 0), mat(0, 1), mat(0, 2), mat(0, 3)},
-                {mat(1, 0), mat(1, 1), mat(1, 2), mat(1, 3)},
-                {mat(2, 0), mat(2, 1), mat(2, 2), mat(2, 3)},
-                {mat(3, 0), mat(3, 1), mat(3, 2), mat(3, 3)},
-            },
-            control, target0, target1));
+        return unwrap(p.makeGateDD({mat.data(), 16},
+                                   std::array{target0, target1}, {control}));
       },
       "matrix"_a, "control"_a, "target0"_a, "target1"_a,
       // keep the DD package alive while the returned matrix DD is alive.
@@ -440,14 +439,8 @@ Returns:
       [](dd::Package& p, const TwoQubitMatrix& mat,
          const dd::Controls& controls, const dd::Qubit target0,
          const dd::Qubit target1) {
-        return unwrap(p.makeTwoQubitGateDD(
-            {
-                std::array{mat(0, 0), mat(0, 1), mat(0, 2), mat(0, 3)},
-                {mat(1, 0), mat(1, 1), mat(1, 2), mat(1, 3)},
-                {mat(2, 0), mat(2, 1), mat(2, 2), mat(2, 3)},
-                {mat(3, 0), mat(3, 1), mat(3, 2), mat(3, 3)},
-            },
-            controls, target0, target1));
+        return unwrap(p.makeGateDD({mat.data(), 16},
+                                   std::array{target0, target1}, controls));
       },
       "matrix"_a, "controls"_a, "target0"_a, "target1"_a,
       // keep the DD package alive while the returned matrix DD is alive.

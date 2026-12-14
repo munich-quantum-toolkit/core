@@ -67,8 +67,10 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   EXPECT_EQ(binary.hash(left.p, left.p), binary.hash(right.p, right.p));
   EXPECT_EQ(unary.hash(left.p), unary.hash(right.p));
   const GateMatrix gate{1., 2., 3., 4.};
-  const auto leftMatrix = value(first.makeGateDD(gate, 0));
-  const auto rightMatrix = value(second.makeGateDD(gate, 0));
+  const auto leftMatrix =
+      value(first.makeGateDD(gate, std::array<Qubit, 1>{0}));
+  const auto rightMatrix =
+      value(second.makeGateDD(gate, std::array<Qubit, 1>{0}));
   ASSERT_NE(leftMatrix.p, rightMatrix.p);
   EXPECT_EQ(leftMatrix.p->id, rightMatrix.p->id);
   EXPECT_EQ(std::hash<mEdge>{}(leftMatrix), std::hash<mEdge>{}(rightMatrix));
@@ -122,7 +124,7 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
             std::sin(angle),
             std::cos(angle),
         },
-        0)));
+        std::array<Qubit, 1>{0})));
     package.incRef(gates.back());
   }
   value(package.resize(3));
@@ -146,7 +148,7 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
                       std::sin(angle),
                       std::cos(angle),
                   },
-                  0)),
+                  std::array<Qubit, 1>{0})),
               gates[i - 1]);
     const auto values = value(dd::getVector(states[i - 1]));
     ASSERT_EQ(values.size(), 2);
@@ -272,7 +274,8 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
     auto& package = *packageOwner;
     const auto state = value(makeStateFromVector(input, package));
     const auto gate = value(
-        package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2}, 0));
+        package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2},
+                           std::array<Qubit, 1>{0}));
     package.incRef(gate);
     const auto& stats = package.matrixVectorMultiplication.getStats();
     static_cast<void>(package.multiply(gate, state));
