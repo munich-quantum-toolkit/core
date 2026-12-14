@@ -2598,18 +2598,18 @@ private:
         return failure();
       }
       auto width = program.registers[reg].width;
-      std::vector<frontend::BitReference> selection;
+      SmallVector<frontend::BitReference, 1> selection;
       if (expression.slice) {
-        MQT_OQ3_TRY_ASSIGN(bits,
-                           resolveBits(
-                               {
-                                   .location = expression.location,
-                                   .identifier = expression.identifier,
-                                   .slice = expression.slice,
-                                   .additionalIndices = expression.operands,
-                               },
-                               /*collapseWholeRegisterSlice=*/true));
-        selection = std::move(bits);
+        if (failed(resolveBits(
+                {
+                    .location = expression.location,
+                    .identifier = expression.identifier,
+                    .slice = expression.slice,
+                    .additionalIndices = expression.operands,
+                },
+                selection, /*collapseWholeRegisterSlice=*/true))) {
+          return failure();
+        }
       }
       if (!selection.empty()) {
         width = selection.size();
@@ -2630,7 +2630,7 @@ private:
           .kind = BitVectorExpressionKind::Register,
           .width = width,
           .reg = reg,
-          .selection = std::move(selection),
+          .selection = ArrayRef(selection).vec(),
       });
     }
 
@@ -3604,7 +3604,10 @@ private:
               return fail(statement.location, "delay requires OpenQASM 3");
             }
             MQT_OQ3_TRY_ASSIGN(duration, resolveDuration(data.duration));
-            MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(data.operand));
+            SmallVector<QubitReference, 1> qubits;
+            if (failed(resolveQubitOperand(data.operand, qubits))) {
+              return failure();
+            }
             if (qubits.size() != 1) {
               return fail(data.operand.location,
                           "delay requires a single qubit");
@@ -4605,12 +4608,12 @@ private:
     if ((!assignment.target.index || assignment.target.slice) &&
         !program.registers[targetReg].isScalar) {
       auto width = program.registers[targetReg].width;
-      std::vector<frontend::BitReference> selection;
+      SmallVector<frontend::BitReference, 1> selection;
       if (assignment.target.slice) {
-        MQT_OQ3_TRY_ASSIGN(targets,
-                           resolveBits(assignment.target,
-                                       /*collapseWholeRegisterSlice=*/true));
-        selection = std::move(targets);
+        if (failed(resolveBits(assignment.target, selection,
+                               /*collapseWholeRegisterSlice=*/true))) {
+          return failure();
+        }
         if (!selection.empty()) {
           width = selection.size();
         }
@@ -4629,12 +4632,15 @@ private:
           addStatement(location, BitVectorAssignmentStatement{
                                      .target = targetReg,
                                      .value = bitVector,
-                                     .selection = std::move(selection),
+                                     .selection = ArrayRef(selection).vec(),
                                  }));
       destination.push_back(statement);
       return success();
     }
-    MQT_OQ3_TRY_ASSIGN(targets, resolveBits(assignment.target));
+    SmallVector<frontend::BitReference, 1> targets;
+    if (failed(resolveBits(assignment.target, targets))) {
+      return failure();
+    }
     if (targets.size() > 1) {
       return fail(
           location,
@@ -5165,11 +5171,14 @@ private:
 
   [[nodiscard]] FailureOr<StatementId>
   analyzeMeasurement(SMLoc location, const SyntaxMeasurement& measurement) {
-    MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(measurement.source));
+    SmallVector<QubitReference, 1> qubits;
+    if (failed(resolveQubitOperand(measurement.source, qubits))) {
+      return failure();
+    }
     if (!measurement.target) {
       return addStatement(location, MeasurementStatement{
                                         .targets = {},
-                                        .qubits = std::move(qubits),
+                                        .qubits = ArrayRef(qubits).vec(),
                                     });
     }
     const auto* destination = lookup(measurement.target->identifier);
@@ -5183,7 +5192,10 @@ private:
       return fail(location,
                   "measurement assignment requires a bit-register destination");
     }
-    MQT_OQ3_TRY_ASSIGN(targets, resolveBits(*measurement.target));
+    SmallVector<frontend::BitReference, 1> targets;
+    if (failed(resolveBits(*measurement.target, targets))) {
+      return failure();
+    }
     if (targets.size() != qubits.size()) {
       return fail(
           location,
@@ -5193,15 +5205,19 @@ private:
       markBitInitialized(target);
     }
     return addStatement(location, MeasurementStatement{
-                                      .targets = std::move(targets),
-                                      .qubits = std::move(qubits),
+                                      .targets = ArrayRef(targets).vec(),
+                                      .qubits = ArrayRef(qubits).vec(),
                                   });
   }
 
   [[nodiscard]] FailureOr<StatementId> analyzeReset(SMLoc location,
                                                     const SyntaxReset& reset) {
-    MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(reset.operand));
-    return addStatement(location, ResetStatement{.qubits = std::move(qubits)});
+    SmallVector<QubitReference, 1> qubits;
+    if (failed(resolveQubitOperand(reset.operand, qubits))) {
+      return failure();
+    }
+    return addStatement(location,
+                        ResetStatement{.qubits = ArrayRef(qubits).vec()});
   }
 
   [[nodiscard]] FailureOr<StatementId>
@@ -5239,7 +5255,10 @@ private:
       }
     }
     for (const auto& operand : barrier.operands) {
-      MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
+      SmallVector<QubitReference, 1> selection;
+      if (failed(resolveQubitOperand(operand, selection))) {
+        return failure();
+      }
       if (failed(checkRegisterExpansion(qubits.size() + selection.size(),
                                         location))) {
         return failure();
@@ -5923,9 +5942,16 @@ private:
         return fail(condition.location, "identifier '" + condition.identifier +
                                             "' is not bool or a classical bit");
       }
-      MQT_OQ3_TRY_ASSIGN(bits, resolveBits({.location = condition.location,
-                                            .identifier = condition.identifier,
-                                            .index = std::nullopt}));
+      SmallVector<frontend::BitReference, 1> bits;
+      if (failed(resolveBits(
+              {
+                  .location = condition.location,
+                  .identifier = condition.identifier,
+                  .index = std::nullopt,
+              },
+              bits))) {
+        return failure();
+      }
       if (bits.size() != 1) {
         return fail(condition.location,
                     "condition must select exactly one classical bit");
@@ -5950,11 +5976,17 @@ private:
             addConstant({.type = ScalarType::Bool, .value = true});
         break;
       }
-      MQT_OQ3_TRY_ASSIGN(
-          bits, resolveBits({.location = condition.location,
-                             .identifier = condition.identifier,
-                             .index = condition.lhs,
-                             .additionalIndices = condition.operands}));
+      SmallVector<frontend::BitReference, 1> bits;
+      if (failed(resolveBits(
+              {
+                  .location = condition.location,
+                  .identifier = condition.identifier,
+                  .index = condition.lhs,
+                  .additionalIndices = condition.operands,
+              },
+              bits))) {
+        return failure();
+      }
       if (bits.size() != 1) {
         return fail(condition.location,
                     "condition must select exactly one classical bit");
@@ -6343,10 +6375,13 @@ private:
       emittedOperandCount = addedControls + activeBaseOperands;
     }
 
-    SmallVector<std::vector<QubitReference>, 3> selections;
+    SmallVector<SmallVector<QubitReference, 1>, 3> selections;
     std::optional<size_t> registerWidth;
     for (const auto& operand : call.operands) {
-      MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
+      auto& selection = selections.emplace_back();
+      if (failed(resolveQubitOperand(operand, selection))) {
+        return failure();
+      }
       // Registers and slices are nonempty, even when they have only one lane.
       const auto& first = selection.front();
       const bool registerOperand = !operand.index &&
@@ -6359,7 +6394,6 @@ private:
         }
         registerWidth = selection.size();
       }
-      selections.push_back(std::move(selection));
     }
 
     const auto broadcastWidth = registerWidth.value_or(1);
@@ -6408,7 +6442,8 @@ private:
     if (qubits.size() == 2) {
       return proveDistinct(qubits.front(), qubits.back(), affineComparisons);
     }
-    llvm::DenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>> seen;
+    llvm::SmallDenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>, 8>
+        seen;
     bool hasAffineOperand = false;
     for (const auto& qubit : qubits) {
       if (qubit.provenIndex) {
@@ -6446,21 +6481,22 @@ private:
     return true;
   }
 
-  [[nodiscard]] FailureOr<std::vector<QubitReference>>
-  resolveQubitOperand(const Operand& operand) {
+  /// Appends the qubits selected by @p operand to @p selection.
+  [[nodiscard]] LogicalResult
+  resolveQubitOperand(const Operand& operand,
+                      SmallVectorImpl<QubitReference>& selection) {
     if (operand.hardwareQubit) {
       if (!activeGate_.empty()) {
         return fail(operand.location,
                     "hardware qubits are not allowed in gate definitions");
       }
       hardwareQubits.insert(*operand.hardwareQubit);
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::Hardware,
-              .index = *operand.hardwareQubit,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::Hardware,
+          .index = *operand.hardwareQubit,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     const auto* symbol = lookup(operand.identifier);
     if (!activeGate_.empty()) {
@@ -6471,13 +6507,12 @@ private:
       if (operand.index || operand.slice) {
         return fail(operand.location, "gate-local qubits cannot be indexed");
       }
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::GateArgument,
-              .symbol = symbol->id,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::GateArgument,
+          .symbol = symbol->id,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     if (symbol == nullptr || symbol->kind != SymbolKind::Register ||
         program.registers[symbol->id].kind != RegisterKind::Qubit) {
@@ -6503,18 +6538,16 @@ private:
     if (operand.slice) {
       MQT_OQ3_TRY_ASSIGN(indices, resolveSliceIndices(*operand.slice, width,
                                                       operand.location));
-      std::vector<QubitReference> selection;
       for (const auto index : indices) {
         selection.push_back(makeReference(index));
       }
-      return selection;
+      return success();
     }
     if (!operand.index) {
       if (failed(checkRegisterExpansion(width, operand.location))) {
         return failure();
       }
-      std::vector<QubitReference> selection;
-      selection.reserve(width);
+      selection.reserve(selection.size() + width);
       for (uint64_t index = 0; index < width; ++index) {
         selection.push_back({
             .kind = QubitReferenceKind::Register,
@@ -6523,7 +6556,7 @@ private:
             .provenIndex = std::nullopt,
         });
       }
-      return selection;
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(constant,
                        constantIndex(*operand.index, width, operand.location));
@@ -6532,14 +6565,13 @@ private:
         return fail(operand.location,
                     "cannot prove that qubit index is in bounds");
       }
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::Register,
-              .symbol = reg,
-              .index = *constant,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::Register,
+          .symbol = reg,
+          .index = *constant,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(index, analyzeExpression(*operand.index));
     if (!isInteger(program.expressions[index].type)) {
@@ -6551,7 +6583,8 @@ private:
       return fail(operand.location,
                   "cannot prove that qubit index is in bounds");
     }
-    return std::vector<QubitReference>{makeReference(*normalized)};
+    selection.push_back(makeReference(*normalized));
+    return success();
   }
 
   [[nodiscard]] LogicalResult checkBitRegisterScope(RegisterId reg,
@@ -6564,8 +6597,10 @@ private:
     return success();
   }
 
-  [[nodiscard]] FailureOr<std::vector<frontend::BitReference>>
+  /// Appends the classical bits selected by @p reference to @p bits.
+  [[nodiscard]] LogicalResult
   resolveBits(const BitReference& reference,
+              SmallVectorImpl<frontend::BitReference>& bits,
               bool collapseWholeRegisterSlice = false) {
     if (!reference.additionalIndices.empty()) {
       return fail(reference.location, "only arrays support multiple indices");
@@ -6601,23 +6636,21 @@ private:
                          resolveSliceIndices(*reference.slice, width,
                                              reference.location,
                                              collapseWholeRegisterSlice));
-      std::vector<frontend::BitReference> result;
       for (const auto index : indices) {
-        result.push_back(makeReference(index));
+        bits.push_back(makeReference(index));
       }
-      return result;
+      return success();
     }
     if (!reference.index) {
-      std::vector<frontend::BitReference> result;
-      result.reserve(width);
+      bits.reserve(bits.size() + width);
       for (uint64_t index = 0; index < width; ++index) {
-        result.push_back({
+        bits.push_back({
             .reg = reg,
             .index = index,
             .dynamicIndex = std::nullopt,
         });
       }
-      return result;
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(
         constant, constantIndex(*reference.index, width, reference.location));
@@ -6625,9 +6658,9 @@ private:
       if (*constant >= width) {
         return fail(reference.location, "classical bit index is out of bounds");
       }
-      return std::vector<frontend::BitReference>{
-          {.reg = reg, .index = *constant, .dynamicIndex = std::nullopt},
-      };
+      bits.push_back(
+          {.reg = reg, .index = *constant, .dynamicIndex = std::nullopt});
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(dynamic, analyzeExpression(*reference.index));
     if (!isInteger(program.expressions[dynamic].type)) {
@@ -6635,11 +6668,11 @@ private:
                   "classical bit index must be an integer expression");
     }
     if (const auto normalized = normalizeProvenIndex(dynamic, width)) {
-      return std::vector<frontend::BitReference>{makeReference(*normalized)};
+      bits.push_back(makeReference(*normalized));
+      return success();
     }
-    return std::vector<frontend::BitReference>{
-        {.reg = reg, .dynamicIndex = dynamic},
-    };
+    bits.push_back({.reg = reg, .dynamicIndex = dynamic});
+    return success();
   }
 
   [[nodiscard]] bool
