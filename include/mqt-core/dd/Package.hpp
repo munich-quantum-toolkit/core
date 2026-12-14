@@ -568,24 +568,6 @@ public:
     }
   }
 
-  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAddMagnitudes{
-      config_.ctVecAddMagNumBucket};
-  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAddMagnitudes{
-      config_.ctMatAddMagNumBucket};
-
-  /// Get the compute table for addition operations with magnitudes.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  template <class Node> [[nodiscard]] auto& getAddMagnitudesComputeTable() {
-    if constexpr (IsVector<Node>) {
-      return vectorAddMagnitudes;
-    } else if constexpr (IsMatrix<Node>) {
-      return matrixAddMagnitudes;
-    }
-  }
-
   /// Add two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -670,59 +652,6 @@ public:
     for (std::size_t i = 0U; i < n; i++) {
       edge[i] = add2(weightedSuccessor(left, var, i),
                      weightedSuccessor(right, var, i), var - 1);
-    }
-    auto r = makeDDNode(var, edge);
-    computeTable.insertAt(key, left, right, r);
-    r.w = r.w * scale;
-    return r;
-  }
-
-  /// Compute the element-wise magnitude sum of two vectors or matrices.
-  ///
-  /// For two vectors (or matrices) \p x and \p y, this function returns a
-  /// result
-  /// \p r such that for each index \p i:
-  /// \f$ r[i] = \sqrt{|x[i]|^2 + |y[i]|^2} \f$
-  ///
-  /// @param x DD representation of the first operand.
-  /// @param y DD representation of the second operand.
-  /// @param var Number of qubits in the DD.
-  /// @return DD representing the result.
-  template <class Node>
-  CachedEdge<Node> addMagnitudes(const CachedEdge<Node>& x,
-                                 const CachedEdge<Node>& y, const Qubit var) {
-    if (x.w.exactlyZero()) {
-      if (y.w.exactlyZero()) {
-        return CachedEdge<Node>::zero();
-      }
-      const auto rWeight = y.w.mag();
-      return {y.p, rWeight};
-    }
-    if (y.w.exactlyZero()) {
-      const auto rWeight = x.w.mag();
-      return {x.p, rWeight};
-    }
-    if (x.p == y.p) {
-      const auto rWeight = std::hypot(x.w.mag(), y.w.mag());
-      return {x.p, rWeight};
-    }
-
-    const auto scale = std::max(
-        {std::abs(x.w.r), std::abs(x.w.i), std::abs(y.w.r), std::abs(y.w.i)});
-    const CachedEdge<Node> left{x.p, x.w / scale};
-    const CachedEdge<Node> right{y.p, y.w / scale};
-
-    auto& computeTable = getAddMagnitudesComputeTable<Node>();
-    const auto key = computeTable.hash(left, right);
-    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
-      return {r->p, r->w * scale};
-    }
-
-    constexpr std::size_t n = std::tuple_size_v<decltype(x.p->e)>;
-    std::array<CachedEdge<Node>, n> edge{};
-    for (std::size_t i = 0U; i < n; i++) {
-      edge[i] = addMagnitudes(weightedSuccessor(left, var, i),
-                              weightedSuccessor(right, var, i), var - 1);
     }
     auto r = makeDDNode(var, edge);
     computeTable.insertAt(key, left, right, r);
@@ -1056,27 +985,6 @@ public:
   [[nodiscard]] llvm::Expected<ComplexValue> trace(const mEdge& a,
                                                    std::size_t numQubits);
 
-  /// Checks if a given matrix is close to the identity matrix.
-  ///
-  /// This function checks if a given matrix is close to the identity
-  /// matrix, while ignoring any potential garbage qubits and ignoring the
-  /// diagonal weights if `checkCloseToOne` is set to false.
-  /// @param m An mEdge that represents the DD of the matrix.
-  /// @param tol The accepted complex distance of normalized edge weights from
-  /// zero or one. The lower diagonal weight may be close to either value to
-  /// allow ancillary qubits. This is a local DD tolerance, not a bound on a
-  /// matrix norm. Use dd::compareToIdentity for complete matrix comparisons
-  /// without ancillary input projection.
-  /// @param garbage A vector of boolean values that defines which qubits are
-  /// considered garbage qubits. If it's empty, then no qubit is considered to
-  /// be a garbage qubit.
-  /// @param checkCloseToOne If false, the function only checks if the matrix is
-  /// close to a diagonal matrix.
-  [[nodiscard]] static bool
-  isCloseToIdentity(const mEdge& m, fp tol = 1e-10,
-                    const std::vector<bool>& garbage = {},
-                    bool checkCloseToOne = true);
-
 private:
   /// An empty prefix requests a full trace. Otherwise entry i is the
   /// number of eliminated levels below i.
@@ -1090,60 +998,6 @@ public:
 
   /// Create identity DD represented by the one-terminal.
   static mEdge makeIdent();
-
-  /// Create the identity with the given ancillary qubits reduced.
-  ///
-  /// Equivalent to @ref reduceAncillae applied to @ref makeIdent.
-  ///
-  /// @pre The package covers every selected qubit.
-  /// @param ancillary Marks the ancillary qubits. Omitted qubits are retained.
-  mEdge createInitialMatrix(const std::vector<bool>& ancillary);
-
-  //
-  // Ancillary and garbage reduction
-  //
-
-  /// Reduces the decision diagram by handling ancillary qubits.
-  ///
-  /// @pre The package covers every selected qubit.
-  /// @param e The matrix decision diagram edge to be reduced.
-  /// @param ancillary A boolean vector indicating which qubits are ancillary
-  /// (true) or not (false). Omitted qubits are retained.
-  /// @param regular Flag indicating whether to perform regular (true) or
-  /// inverse (false) reduction.
-  /// @return The reduced matrix decision diagram edge.
-  ///
-  /// Transfers the input edge's reference to the result when reduction changes
-  /// a non-terminal DD. The input reference is unchanged for a no-op.
-  /// Identity inputs retain their reference and yield an incremented result.
-  mEdge reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
-                       bool regular = true);
-
-  /// Combine vector amplitudes that differ only on garbage qubits.
-  ///
-  /// The resulting amplitude at bit zero has magnitude
-  /// `sqrt(|a|^2 + |b|^2)`. Bit one has zero amplitude. Missing mask entries
-  /// retain their qubits. With @p normalizeWeights, all weights become real
-  /// and nonnegative, even when the mask is empty.
-  ///
-  /// The result takes over the input reference.
-  vEdge reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
-                      bool normalizeWeights = false);
-
-  /// Combine matrix rows or columns that differ only on garbage qubits.
-  ///
-  /// Regular reduction combines rows. Inverse reduction combines columns.
-  /// The entry at bit zero has magnitude `sqrt(|a|^2 + |b|^2)`. Bit one has
-  /// zero amplitude. Missing mask entries retain their qubits. With @p
-  /// normalizeWeights, all weights become real and nonnegative.
-  ///
-  /// @pre The package covers every selected qubit.
-  ///
-  /// The result takes over the input reference. As in @ref reduceAncillae,
-  /// reducing a scaled identity keeps its input reference and acquires one
-  /// for the result. A no-op leaves the input reference unchanged.
-  mEdge reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
-                      bool regular = true, bool normalizeWeights = false);
 
   ///
   /// Deserialization

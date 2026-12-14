@@ -23,8 +23,6 @@ struct DDPackageConfig {
   std::size_t utMatInitialAllocationSize = 2048U;
   std::size_t ctVecAddNumBucket = 16384U;
   std::size_t ctMatAddNumBucket = 16384U;
-  std::size_t ctVecAddMagNumBucket = 16384U;
-  std::size_t ctMatAddMagNumBucket = 16384U;
   std::size_t ctVecConjNumBucket = 4096U;
   std::size_t ctMatConjTransNumBucket = 4096U;
   /// Initial matrix-vector cache capacity; grows with reusable vector work.

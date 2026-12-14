@@ -28,7 +28,6 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -42,7 +41,6 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -117,7 +115,6 @@ Package::create(const size_t nq, const DDPackageConfig& config) {
   }
   const std::array buckets{
       config.ctVecAddNumBucket,     config.ctMatAddNumBucket,
-      config.ctVecAddMagNumBucket,  config.ctMatAddMagNumBucket,
       config.ctVecConjNumBucket,    config.ctMatConjTransNumBucket,
       config.ctMatVecMultNumBucket, config.ctMatMatMultNumBucket,
       config.ctVecKronNumBucket,    config.ctMatKronNumBucket,
@@ -188,7 +185,6 @@ bool Package::garbageCollect(const bool force) {
   // been collected
   if (invV) {
     conjugateVector.clear();
-    vectorAddMagnitudes.clear();
     vectorAdd.clear();
     vectorInnerProduct.clear();
     vectorKronecker.clear();
@@ -196,7 +192,6 @@ bool Package::garbageCollect(const bool force) {
   // invalidate all compute tables involving matrices if any matrix node has
   // been collected
   if (invM) {
-    matrixAddMagnitudes.clear();
     matrixAdd.clear();
     conjugateMatrixTranspose.clear();
     matrixKronecker.clear();
@@ -407,8 +402,6 @@ Expected<mEdge> Package::makeDDFromMatrix(const CMat& matrix) {
 void Package::clearComputeTables() {
   vectorAdd.clear();
   matrixAdd.clear();
-  vectorAddMagnitudes.clear();
-  matrixAddMagnitudes.clear();
   conjugateVector.clear();
   conjugateMatrixTranspose.clear();
   matrixMatrixMultiplication.clear();
@@ -1062,172 +1055,5 @@ mCachedEdge Package::traceImpl(const mEdge& root,
   return visit(visit, root);
 }
 
-bool Package::isCloseToIdentity(const mEdge& m, const fp tol,
-                                const std::vector<bool>& garbage,
-                                const bool checkCloseToOne) {
-  llvm::SmallPtrSet<const mNode*, 32> visited;
-  llvm::SmallVector<const mNode*> pending{m.p};
-  while (!pending.empty()) {
-    const auto* node = pending.pop_back_val();
-    if (node == nullptr || !visited.insert(node).second) {
-      continue;
-    }
-    if (node->v < garbage.size() && garbage[node->v]) {
-      for (const auto& edge : node->e) {
-        pending.push_back(edge.p);
-      }
-      continue;
-    }
-    const auto mag1 = dd::ComplexNumbers::mag(node->e[1U].w);
-    const auto mag2 = dd::ComplexNumbers::mag(node->e[2U].w);
-    if (mag1 > tol || mag2 > tol) {
-      return false;
-    }
-
-    if (checkCloseToOne) {
-      const auto weight0 = static_cast<ComplexValue>(node->e[0U].w);
-      if (std::hypot(weight0.r - 1.0, weight0.i) > tol) {
-        return false;
-      }
-
-      // Ancillary qubits also permit a zero lower diagonal weight.
-      const auto weight3 = static_cast<ComplexValue>(node->e[3U].w);
-      if (weight3.mag() > tol && std::hypot(weight3.r - 1.0, weight3.i) > tol) {
-        return false;
-      }
-    }
-    pending.push_back(node->e[3].p);
-    pending.push_back(node->e[0].p);
-  }
-  return true;
-}
 mEdge Package::makeIdent() { return mEdge::one(); }
-mEdge Package::createInitialMatrix(const std::vector<bool>& ancillary) {
-  return reduceAncillae(makeIdent(), ancillary);
-}
-namespace {
-enum class Reduction : uint8_t { Ancilla, Garbage };
-
-mEdge reduceMatrix(Package& package, const mEdge& input,
-                   const std::vector<bool>& mask, Reduction kind, bool regular,
-                   bool normalizeWeights) {
-  const auto first = std::ranges::find(mask, true);
-  if (input.isZeroTerminal() || (!normalizeWeights && first == mask.end())) {
-    return input;
-  }
-  const auto lower = static_cast<size_t>(first - mask.begin());
-  const auto ancillary = kind == Reduction::Ancilla;
-  llvm::SmallDenseMap<const mNode*, mCachedEdge> memo;
-  const auto visit = [&](const auto& self, const mEdge& edge,
-                         size_t upper) -> mCachedEdge {
-    if (edge.isZeroTerminal()) {
-      return mCachedEdge::zero();
-    }
-    mCachedEdge result{edge.p, 1.};
-    if (!edge.isTerminal() && (normalizeWeights || edge.p->v >= lower)) {
-      const auto* node = edge.p;
-      if (const auto it = memo.find(node); it != memo.end()) {
-        result = it->second;
-      } else {
-        const auto q = node->v;
-        const bool selected = q < mask.size() && mask[q];
-        std::array<mCachedEdge, NEDGE> children{};
-        for (size_t i = 0; i < NEDGE; ++i) {
-          // An ancillary input fixes the column bit, or the row bit in reverse.
-          if (selected && ancillary && (i & (regular ? 1U : 2U)) != 0) {
-            continue;
-          }
-          children[i] = self(self, node->e[i], q);
-        }
-        if (selected && !ancillary) {
-          const auto bit = regular ? 2U : 1U;
-          for (size_t i = 0; i < NEDGE; ++i) {
-            if ((i & bit) == 0) {
-              children[i] =
-                  package.addMagnitudes(children[i], children[i | bit], q - 1);
-              children[i | bit] = mCachedEdge::zero();
-            }
-          }
-        }
-        result = package.makeDDNode(q, children);
-        memo.try_emplace(node, result);
-      }
-    }
-
-    // Skipped levels represent identities. Only selected ones need nodes.
-    for (auto q = std::max(lower, edge.minWidth());
-         q < std::min(upper, mask.size()); ++q) {
-      if (mask[q]) {
-        std::array<mCachedEdge, NEDGE> children{};
-        children[0] = result;
-        if (!ancillary) {
-          children[regular ? 1 : 2] = result;
-        }
-        result = package.makeDDNode(static_cast<Qubit>(q), children);
-      }
-    }
-    result.w = result.w * edge.w;
-    if (normalizeWeights) {
-      result.w = result.w.mag();
-    }
-    return result;
-  };
-
-  const auto result = package.cn.lookup(visit(visit, input, mask.size()));
-  package.incRef(result);
-  if (!input.isTerminal()) {
-    package.decRef(input);
-  }
-  return result;
-}
-} // namespace
-
-mEdge Package::reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
-                              bool regular) {
-  return reduceMatrix(*this, e, ancillary, Reduction::Ancilla, regular, false);
-}
-
-mEdge Package::reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
-                             bool regular, bool normalizeWeights) {
-  return reduceMatrix(*this, e, garbage, Reduction::Garbage, regular,
-                      normalizeWeights);
-}
-
-vEdge Package::reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
-                             bool normalizeWeights) {
-  const auto first = std::ranges::find(garbage, true);
-  const auto lower = static_cast<size_t>(first - garbage.begin());
-  if (!normalizeWeights && (first == garbage.end() || lower >= e.minWidth())) {
-    return e;
-  }
-  llvm::SmallDenseMap<const vNode*, vCachedEdge> memo;
-  const auto visit = [&](const auto& self, const vEdge& edge) -> vCachedEdge {
-    vCachedEdge result{edge.p, 1.};
-    if (!edge.isTerminal() && (normalizeWeights || edge.p->v >= lower)) {
-      const auto* node = edge.p;
-      if (const auto it = memo.find(node); it != memo.end()) {
-        result = it->second;
-      } else {
-        const auto q = node->v;
-        auto left = self(self, node->e[0]);
-        auto right = self(self, node->e[1]);
-        if (q < garbage.size() && garbage[q]) {
-          left = addMagnitudes(left, right, q - 1);
-          right = vCachedEdge::zero();
-        }
-        result = makeDDNode(q, std::array{left, right});
-        memo.try_emplace(node, result);
-      }
-    }
-    result.w = result.w * edge.w;
-    if (normalizeWeights) {
-      result.w = result.w.mag();
-    }
-    return result;
-  };
-  const auto result = cn.lookup(visit(visit, e));
-  incRef(result);
-  decRef(e);
-  return result;
-}
 } // namespace dd
