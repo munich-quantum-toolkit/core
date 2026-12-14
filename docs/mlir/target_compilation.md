@@ -394,11 +394,22 @@ the ordinary path.
 
 ### Cancellation of controlled gates
 
-After selecting a native circuit, MQT Core removes pairs of CX, CY and CZ gates
-when the intervening operations commute with them on both wires. For example,
-two CX gates can cancel across an RZ on their control and an RX on their target.
-An RZ on the target blocks that cancellation. Only CZ allows the two gates to
-use their operands in opposite order.
+During native synthesis, MQT Core cancels pairs of CX, CY and CZ gates when the
+intervening operations commute with them on both wires. For example, two CX
+gates can cancel across an RZ on their control and an RX on their target. Only
+CZ allows the two gates to use their operands in opposite order.
+
+If one wire changes, the compiler checks the combined effect of consecutive
+single-qubit gates with known matrices. In the eigenbasis of the corresponding
+Pauli, a bit flip removes both controlled gates and adds a phase correction on
+the other wire. A rotation that maps the Pauli axis to a perpendicular axis
+needs one controlled gate. For example, two CZ gates separated by an SX on one
+wire need only one CZ, even if the other wire interacts with a third qubit
+through another CZ.
+
+The compiler combines the local corrections with neighboring gates and preserves
+the global phase. It compares the resulting native circuits after this cleanup.
+A reduction in two-qubit gates can increase the total gate count.
 
 This cleanup preserves the selected layout and stays within each block.
 Barriers, measurements and resets stop the search on the affected wires. MQT

@@ -570,7 +570,6 @@ protected:
       signalPassFailure();
       return;
     }
-    qco::cancelCommutingPairs(moduleOp);
     if (environment && environment.getRoutingTarget()) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name,
                         environment.withRoutingTarget({}));
@@ -883,8 +882,6 @@ protected:
                                     {}, /*preservesLayout=*/true)) ||
           failed(qco::verifyLinearity(*alternative))) {
         alternative = {};
-      } else if (i == 2) {
-        qco::cancelCommutingPairs(*alternative);
       }
     });
     if (failed(ordinary)) {
@@ -893,9 +890,6 @@ protected:
     if (candidate) {
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
-    // Preserve the depth comparison above. Early cancellation must beat
-    // the circuit we would have returned, including its final cleanup.
-    qco::cancelCommutingPairs(moduleOp);
     if (cancelled) {
       qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
     }
