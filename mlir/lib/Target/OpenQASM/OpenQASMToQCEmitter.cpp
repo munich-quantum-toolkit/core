@@ -440,16 +440,6 @@ private:
           return declaration.kind == frontend::RegisterKind::Qubit;
         });
     if (hasDeclaredQubits) {
-      for (const auto& condition : program.conditions) {
-        if (condition.kind == frontend::ConditionKind::Measurement &&
-            condition.measurement.kind ==
-                frontend::QubitReferenceKind::Hardware) {
-          emitError(getLocation(condition.location))
-              << "OpenQASM QC emission error: mixing physical and declared "
-                 "qubits is not supported by the QC translation";
-          return false;
-        }
-      }
       for (const auto& statement : program.statements) {
         const auto containsHardwareQubit = std::visit(
             [](const auto& data) {
@@ -1698,11 +1688,6 @@ private:
       return scalarValues.at(condition.scalar);
     case frontend::ConditionKind::Bit:
       return readBit(condition.bit);
-    case frontend::ConditionKind::Measurement:
-      return emitQubitOperation(
-          condition.measurement, gateQubits,
-          [&](Value qubit) { return builder.measure(qubit); });
-
     case frontend::ConditionKind::BitVectorComparison: {
       auto lhs =
           emitBitVectorExpression(builder, condition.bitVectorComparisonLhs);

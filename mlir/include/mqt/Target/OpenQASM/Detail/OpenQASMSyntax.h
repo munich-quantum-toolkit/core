@@ -190,7 +190,6 @@ struct SyntaxExpression {
   bool boolean = false;
   StringRef identifier;
   StringRef wideInteger;
-  std::optional<uint64_t> hardwareQubit;
   std::optional<SyntaxExpressionId> lhs;
   std::optional<SyntaxExpressionId> rhs;
   std::optional<Slice> slice;

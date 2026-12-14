@@ -208,7 +208,6 @@ struct ArrayDeclaration {
   std::vector<int64_t> shape;
   std::string name;
   SourceLocation location;
-  bool borrowed = false;
   bool readonly = false;
 };
 
@@ -255,7 +254,6 @@ enum class ConditionKind : uint8_t {
   Literal,
   Scalar,
   Bit,
-  Measurement,
   Not,
   And,
   Or,
@@ -265,11 +263,9 @@ enum class ConditionKind : uint8_t {
 
 struct ConditionExpression {
   ConditionKind kind = ConditionKind::Literal;
-  SourceLocation location;
   bool literal = false;
   ScalarId scalar = 0;
   BitReference bit;
-  QubitReference measurement;
   ConditionId lhs = 0;
   ConditionId rhs = 0;
   BitVectorExpressionId bitVectorComparisonLhs = 0;
@@ -519,8 +515,6 @@ struct ProgramOutput {
 
 struct TypedProgram {
   bool openQASM2 = false;
-  bool stdGatesIncluded = false;
-  bool qelib1Included = false;
   std::vector<ScalarExpression> expressions;
   std::vector<BitVectorExpression> bitVectorExpressions;
   std::vector<ConditionExpression> conditions;

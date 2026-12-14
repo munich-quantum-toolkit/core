@@ -451,11 +451,18 @@ include "body.inc";
   EXPECT_NE(program.expressions[*first].variable,
             program.expressions[*second].variable);
   ASSERT_EQ(program.conditions.size(), 2);
-  for (size_t i = 0; i < program.conditions.size(); ++i) {
-    const auto& location = program.conditions[i].location;
+  size_t expansions = 0;
+  for (const auto& statement : program.statements) {
+    if (!std::holds_alternative<openqasm::frontend::IfStatement>(
+            statement.data)) {
+      continue;
+    }
+    const auto& location = statement.location;
     ASSERT_EQ(location.includeStack.size(), 1);
-    EXPECT_EQ(location.includeStack.front().line, 5 + 2 * i);
+    EXPECT_EQ(location.includeStack.front().line, 5 + 2 * expansions);
+    ++expansions;
   }
+  EXPECT_EQ(expansions, 2);
 }
 
 TEST(OpenQASMFrontendTest, RejectsRecursiveAndRepeatedStandardIncludes) {

@@ -10,7 +10,6 @@
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 
-#include "mqt/Target/OpenQASM/Detail/OpenQASMParser.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 #include "mqt/Target/OpenQASM/Frontend.h"
 #include "mqt/Target/OpenQASM/GateCatalog.h"
@@ -30,11 +29,14 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -542,6 +544,10 @@ private:
   llvm::DenseMap<SyntaxExpressionId, ExpressionId> sizeOfExpressions_;
   std::optional<std::pair<SyntaxExpressionId, ExpressionId>> assignmentLhs_;
   StringRef activeGate_;
+  bool stdGatesIncluded_ = false;
+  bool qelib1Included_ = false;
+  // Array parameters view caller storage of unknown layout.
+  llvm::DenseSet<ArrayId> borrowedArrays_;
   std::set<uint64_t> hardwareQubits;
   uint64_t totalArrayElements = 0;
   std::optional<SyntaxIncludeContextId> currentIncludeContext;
@@ -1051,8 +1057,8 @@ private:
 
   [[nodiscard]] bool isGateDeclared(const GateCatalogEntry& gate) const {
     return gate.availability == GateAvailability::Language ||
-           (belongsToStdGates(gate.availability) && program.stdGatesIncluded) ||
-           (belongsToQELib1(gate.availability) && program.qelib1Included) ||
+           (belongsToStdGates(gate.availability) && stdGatesIncluded_) ||
+           (belongsToQELib1(gate.availability) && qelib1Included_) ||
            (program.openQASM2 && gate.name == "CX");
   }
 
@@ -1138,7 +1144,7 @@ private:
 
   [[nodiscard]] ConditionId addCondition(ConditionExpression condition) {
     const auto id = static_cast<ConditionId>(program.conditions.size());
-    program.conditions.push_back(std::move(condition));
+    program.conditions.push_back(condition);
     return id;
   }
 
@@ -1410,9 +1416,7 @@ private:
       });
       return addCondition({
           .kind = ConditionKind::BitVectorComparison,
-          .location = getSourceLocation(syntax.expressions[syntaxId].location),
           .bit = {},
-          .measurement = {},
           .bitVectorComparisonLhs = value,
           .bitVectorComparisonRhs = zero,
           .comparison = ComparisonKind::NotEqual,
@@ -1426,10 +1430,8 @@ private:
       MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
       return addCondition({
           .kind = ConditionKind::Literal,
-          .location = getSourceLocation(syntax.expressions[syntaxId].location),
           .literal = asDouble(constant) != 0.0,
           .bit = {},
-          .measurement = {},
       });
     }
     MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
@@ -1448,9 +1450,7 @@ private:
     const auto zero = addConstant(zeroValue);
     return addCondition({
         .kind = ConditionKind::Comparison,
-        .location = getSourceLocation(syntax.expressions[syntaxId].location),
         .bit = {},
-        .measurement = {},
         .comparisonLhs = value,
         .comparisonRhs = zero,
         .comparison = ComparisonKind::NotEqual,
@@ -3706,8 +3706,8 @@ private:
   [[nodiscard]] LogicalResult
   activateStandardLibrary(SMLoc location, const StandardLibraryKind kind) {
     auto& alreadyIncluded = kind == StandardLibraryKind::StdGates
-                                ? program.stdGatesIncluded
-                                : program.qelib1Included;
+                                ? stdGatesIncluded_
+                                : qelib1Included_;
     if (alreadyIncluded) {
       return fail(location, kind == StandardLibraryKind::StdGates
                                 ? "stdgates.inc is included more than once"
@@ -4459,7 +4459,7 @@ private:
 
   [[nodiscard]] std::optional<size_t>
   constantArrayOffset(ArrayId array, ArrayRef<ExpressionId> indices) const {
-    if (program.arrays[array].borrowed) {
+    if (borrowedArrays_.contains(array)) {
       return std::nullopt;
     }
     size_t offset = 0;
@@ -4809,9 +4809,9 @@ private:
             .shape = type.array->shape,
             .name = parameter.identifier.str(),
             .location = getSourceLocation(location),
-            .borrowed = true,
             .readonly = type.array->readonly,
         });
+        borrowedArrays_.insert(symbol);
         arrayStateSlots_.push_back(initializedBits.size());
         arraysWithInitializers_.push_back(true);
         // Callers establish complete initialization for each borrowed view.
@@ -5867,7 +5867,6 @@ private:
   analyzeCondition(const SyntaxExpressionId syntaxId) {
     const auto& condition = syntax.expressions[syntaxId];
     ConditionExpression typed{};
-    typed.location = getSourceLocation(condition.location);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
     if (isConstant) {
       MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
@@ -5876,7 +5875,7 @@ private:
       }
       typed.kind = ConditionKind::Literal;
       typed.literal = std::get<bool>(constant.value);
-      return addCondition(std::move(typed));
+      return addCondition(typed);
     }
     switch (condition.kind) {
     case Expr::Kind::Call: {
@@ -6052,10 +6051,8 @@ private:
                               registerComparison == ComparisonKind::LessEqual;
           return addCondition({
               .kind = ConditionKind::Literal,
-              .location = getSourceLocation(condition.location),
               .literal = result,
               .bit = {},
-              .measurement = {},
           });
         }
         expectedBits = expectedBits.zextOrTrunc(static_cast<unsigned>(width));
@@ -6071,9 +6068,7 @@ private:
         });
         return addCondition({
             .kind = ConditionKind::BitVectorComparison,
-            .location = getSourceLocation(condition.location),
             .bit = {},
-            .measurement = {},
             .bitVectorComparisonLhs = reg,
             .bitVectorComparisonRhs = expected,
             .comparison = registerComparison,
@@ -6101,9 +6096,7 @@ private:
         }
         return addCondition({
             .kind = ConditionKind::BitVectorComparison,
-            .location = getSourceLocation(condition.location),
             .bit = {},
-            .measurement = {},
             .bitVectorComparisonLhs = *lhs,
             .bitVectorComparisonRhs = *rhs,
             .comparison = typed.comparison,
@@ -6166,7 +6159,7 @@ private:
     default:
       return fail(condition.location, "condition must have bool type");
     }
-    return addCondition(std::move(typed));
+    return addCondition(typed);
   }
 
   [[nodiscard]] LogicalResult
