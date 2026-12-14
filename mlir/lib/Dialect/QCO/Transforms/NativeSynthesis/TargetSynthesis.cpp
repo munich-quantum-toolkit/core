@@ -75,6 +75,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1614,6 +1616,9 @@ static bool cleanupWireLiterals(Operation& topLevel, IRRewriter& rewriter) {
   return !result.wasInterrupted();
 }
 
+static bool simplifyPairs(ModuleOp moduleOp,
+                          const CompilerTarget::SynthesisBasis* basis);
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -1926,6 +1931,10 @@ protected:
         return;
       }
     }
+    // Let local fusion and frame propagation absorb the pair corrections.
+    if (cleanup_) {
+      simplifyPairs(moduleOp, emissionBasis ? &*emissionBasis : nullptr);
+    }
     // Local composition and frame propagation use the selected basis directly.
     if (targetBasis && !equatorial) {
       RewritePatternSet patterns(&getContext());
@@ -2049,53 +2058,75 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
   return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
 }
 
-/// Reduce CZ(a,b) SX(b) CZ(a,b) to S(a) CX(a,b) SX(b).
+namespace {
+struct PauliSegment {
+  size_t id = 0;
+  mqt::PauliAxis axis = mqt::PauliAxis::I;
+  UnitaryOpInterface turn{};
+  Matrix2x2 matrix = Matrix2x2::identity();
+};
+} // namespace
+
+/// Reduce a controlled Pauli pair around a local unitary U.
 ///
-/// In the RZ/SX basis the signed quarter turns below include the phase of
-/// S(a). Keep the second CZ in place, including its operand order.
-static void foldCZAcrossSX(IRRewriter& rewriter, CtrlOp first, CtrlOp last,
-                           unsigned wire) {
-  rewriter.replaceOp(first, first.getInputQubits());
-  auto sx = last.getInputQubit(wire).getDefiningOp<SXOp>();
-  const auto loc = last.getLoc();
-  constexpr auto halfPi = std::numbers::pi / 2.;
-  rewriter.setInsertionPoint(sx);
-  Value angle = arith::ConstantOp::create(rewriter, loc,
-                                          rewriter.getF64FloatAttr(halfPi));
-  auto before = RZOp::create(rewriter, loc, sx.getQubitIn(), angle);
-  rewriter.modifyOpInPlace(sx, [&] { sx->setOperand(0, before); });
-  rewriter.setInsertionPoint(last);
-  auto middle = RZOp::create(rewriter, loc, sx.getQubitOut(), -halfPi);
-  rewriter.modifyOpInPlace(last, [&] { last->setOperand(wire, middle); });
+/// In the Pauli eigenbases the two blocks are U and Z U Z. A flip
+/// changes only the sign of the second block. For equal entry magnitudes,
+/// applying S before U and U S† U† after the remaining CZ gives U and
+/// -i Z U Z. An S on the other wire restores the relative phase.
+static bool foldPair(IRRewriter& rewriter, CtrlOp first, CtrlOp last,
+                     unsigned wire, PauliSegment& segment,
+                     const CompilerTarget::SynthesisBasis& basis) {
+  const auto& u = segment.matrix;
+  const bool flip = std::abs(u(0, 0)) <= MATRIX_TOLERANCE;
+  const bool balanced = std::abs(std::norm(u(0, 0)) - 0.5) <= MATRIX_TOLERANCE;
+  if (!flip && !balanced) {
+    return false;
+  }
+  const auto frame =
+      decomposition::pauliFrame(commutingAxis(getSingleTargetGate(last)));
+  double phase = 0;
+  const auto emit = [&](unsigned i, Value qubit, const Matrix2x2& matrix) {
+    auto& use = *qubit.use_begin();
+    const auto result = decomposition::synthesizeUnitary1QEuler(
+        rewriter, last.getLoc(), qubit,
+        i == 0 ? matrix : frame * matrix * frame.adjoint(), 0, true, basis);
+    phase += result->globalPhase;
+    rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(result->qubit); });
+  };
+  const auto s = SOp::getUnitaryMatrix();
   rewriter.setInsertionPointAfter(last);
-  auto pulse = SXOp::create(rewriter, loc, last.getOutputQubit(wire));
-  auto after = RZOp::create(rewriter, loc, pulse.getQubitOut(), angle);
-  rewriter.replaceAllUsesExcept(last.getOutputQubit(wire), after, pulse);
-  auto qubitIn = last.getOutputQubit(1 - wire);
-  auto phase = RZOp::create(rewriter, loc, qubitIn, angle);
-  rewriter.replaceAllUsesExcept(qubitIn, phase, phase);
+  emit(1 - wire, last.getOutputQubit(1 - wire),
+       flip ? ZOp::getUnitaryMatrix() : s);
+  if (flip) {
+    rewriter.replaceOp(last, last.getInputQubits());
+  } else {
+    rewriter.setInsertionPoint(segment.turn);
+    emit(wire, segment.turn.getInputQubit(0), s);
+    rewriter.setInsertionPointAfter(last);
+    emit(wire, last.getOutputQubit(wire), u * s.adjoint() * u.adjoint());
+  }
+  decomposition::emitGPhaseIfNeeded(rewriter, first.getLoc(), phase);
+  rewriter.replaceOp(first, first.getInputQubits());
+  return true;
 }
 
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
 /// Two controlled Paulis on the same segments cancel exactly.
-static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
-                                 const CompilerTarget* target, bool foldSX) {
+static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target,
+                          const CompilerTarget::SynthesisBasis* basis) {
   using enum mqt::PauliAxis;
-  struct Segment {
-    size_t id;
-    mqt::PauliAxis axis;
-    bool endsWithSX;
-  };
   using Key = SmallVector<size_t, 3>;
   struct Fold {
     Key before;
     Key after;
     CtrlOp last;
     unsigned wire;
+    PauliSegment segment;
   };
   SmallVector<Fold> folds;
   // Operand addresses stay valid when we replace their incoming SSA values.
-  DenseMap<OpOperand*, Segment> active;
+  DenseMap<OpOperand*, PauliSegment> active;
   DenseMap<Key, CtrlOp> pending;
   // Preserve fanout for placement. Removing a pair across another edge
   // on a control can break a cheaper joint decomposition.
@@ -2115,67 +2146,83 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
         isa_and_present<XOp, YOp, ZOp>(body) &&
         (target == nullptr || !target->supports(gate));
     Key key;
-    size_t beforeSX = 0;
-    unsigned sxWire = 0;
+    PauliSegment prior;
+    unsigned wireIndex = 0;
     bool continues = true;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
       const auto axis = control ? Z : targetAxis;
       auto it = active.find(&input);
-      size_t id = 0;
+      size_t id =
+          it != active.end() && it->second.axis == axis ? it->second.id : 0;
       if (it != active.end()) {
-        if (it->second.endsWithSX) {
-          // Start a new segment. The other wire must keep its old Z segment.
-          beforeSX = it->second.id;
-          sxWire = static_cast<unsigned>(i);
-        } else if (it->second.axis == axis) {
-          id = it->second.id;
+        if (id != 0 && it->second.turn) {
+          prior = it->second;
+          wireIndex = static_cast<unsigned>(i);
+          id = 0;
         }
         active.erase(it);
       }
       if (!candidate && (id == 0 || (routing && control))) {
         continue;
       }
-      const auto segment = id != 0 ? id : ++next;
+      PauliSegment segment{.id = id != 0 ? id : ++next, .axis = axis};
       if (candidate) {
-        key.push_back(segment);
+        key.push_back(segment.id);
       }
-
-      // Each wire has one user. Visit each intervening edge at most once.
+      // Follow commuting operations, then at most one numeric local run.
       auto wire = gate.getOutputQubit(i);
       auto* user = *wire.user_begin();
-      while (user->getBlock() == &block && commutingAxis(user) == axis) {
-        wire = cast<UnitaryOpInterface>(user).getOutputForInput(wire);
+      while (user->getBlock() == &block && !isa<CtrlOp>(user)) {
+        auto op = dyn_cast<UnitaryOpInterface>(user);
+        if (segment.turn || commutingAxis(user) != axis) {
+          const auto matrix = basis != nullptr && candidate
+                                  ? oneQubitRunMemberMatrix(op)
+                                  : std::nullopt;
+          if (!matrix) {
+            break;
+          }
+          if (!segment.turn) {
+            segment.turn = op;
+          }
+          segment.matrix.premultiplyBy(*matrix);
+        }
+        wire = op.getOutputForInput(wire);
         user = *wire.user_begin();
       }
-      const bool endsWithSX = foldSX && candidate && targetAxis == Z &&
-                              user->getBlock() == &block && isa<SXOp>(user);
-      if (endsWithSX) {
-        wire = cast<SXOp>(user).getQubitOut();
-        user = *wire.user_begin();
-      }
-      if (user->getBlock() == &block && isa<CtrlOp>(user)) {
-        active.try_emplace(
-            &*wire.use_begin(),
-            Segment{.id = segment, .axis = axis, .endsWithSX = endsWithSX});
-      } else {
+      if (user->getBlock() != &block || !isa<CtrlOp>(user)) {
         continues = false;
+        continue;
       }
+      if (segment.turn) {
+        if (axis != Z) {
+          const auto frame = decomposition::pauliFrame(axis);
+          segment.matrix = frame.adjoint() * segment.matrix * frame;
+        }
+        // A whole run can preserve the axis even if its first gate does not.
+        if (std::abs(segment.matrix(1, 0)) <= MATRIX_TOLERANCE) {
+          segment.turn = {};
+        }
+      }
+      active.try_emplace(&*wire.use_begin(), segment);
     }
     if (!candidate) {
       continue;
     }
-    // Keep the other segment before sorting the symmetric CZ operands.
-    const auto other = beforeSX != 0 ? key[1 - sxWire] : 0;
-    // Controls are symmetric. A controlled Z is symmetric in all wires.
-    llvm::sort(key.begin(), targetAxis == Z ? key.end() : key.end() - 1);
-    if (beforeSX != 0 && targetAxis == Z) {
-      Key before{beforeSX, other};
-      llvm::sort(before);
-      if (pending.contains(before)) {
-        folds.push_back({std::move(before), key, gate, sxWire});
-        continues = true;
+    // A turn starts a new segment. A match across it requires the
+    // other wire to keep its segment, even when the CZ inputs swap.
+    Key before;
+    if (prior.turn) {
+      before = key;
+      before[wireIndex] = prior.id;
+      if (targetAxis == Z) {
+        llvm::sort(before);
       }
+    }
+    llvm::sort(key.begin(), targetAxis == Z ? key.end() : key.end() - 1);
+    if (prior.turn && pending.contains(before)) {
+      folds.push_back({std::move(before), key, gate, wireIndex, prior});
+      continues = true;
     }
     if (auto it = pending.find(key); it != pending.end()) {
       auto first = it->second;
@@ -2187,11 +2234,11 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
       pending.try_emplace(key, gate);
     }
   }
-  // Prefer outright cancellation. A CZ may participate in only one fold.
-  for (auto& [before, after, last, wire] : folds) {
+  // Prefer exact cancellations and consume each gate at most once.
+  for (auto& [before, after, last, wire, segment] : folds) {
     if (auto first = pending.lookup(before);
-        first && pending.lookup(after) == last) {
-      foldCZAcrossSX(rewriter, first, last, wire);
+        first && pending.lookup(after) == last &&
+        foldPair(rewriter, first, last, wire, segment, *basis)) {
       pending.erase(before);
       pending.erase(after);
       changed = true;
@@ -2202,10 +2249,11 @@ static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
 
 bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target) {
-  return cancelCommutingPairs(block, rewriter, multi, target, /*foldSX=*/false);
+  return simplifyPairs(block, rewriter, multi, target, nullptr);
 }
 
-bool cancelCommutingPairs(ModuleOp moduleOp, const CompilerTarget* target) {
+static bool simplifyPairs(ModuleOp moduleOp,
+                          const CompilerTarget::SynthesisBasis* basis) {
   // Removing a virtual CZ can force extra MOVEs after QCO lowering.
   auto env =
       moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
@@ -2217,13 +2265,6 @@ bool cancelCommutingPairs(ModuleOp moduleOp, const CompilerTarget* target) {
       })) {
     return false;
   }
-  const auto* basis = target != nullptr && target->synthesisBasis()
-                          ? &*target->synthesisBasis()
-                          : nullptr;
-  const bool foldSX =
-      basis != nullptr &&
-      basis->singleQubit == CompilerTarget::SingleQubitBasis::ZSXX &&
-      !basis->phaseRotation && !basis->quarterTurnGates && !basis->useSXdg;
   bool changed = false;
   IRRewriter rewriter(moduleOp.getContext());
   for (auto function : moduleOp.getOps<func::FuncOp>()) {
@@ -2232,12 +2273,16 @@ bool cancelCommutingPairs(ModuleOp moduleOp, const CompilerTarget* target) {
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::skip();
       }
-      changed |= cancelCommutingPairs(*block, rewriter, /*multi=*/false,
-                                      nullptr, foldSX);
+      changed |=
+          simplifyPairs(*block, rewriter, /*multi=*/false, nullptr, basis);
       return WalkResult::advance();
     });
   }
   return changed;
+}
+
+bool cancelCommutingPairs(ModuleOp moduleOp) {
+  return simplifyPairs(moduleOp, nullptr);
 }
 
 std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {

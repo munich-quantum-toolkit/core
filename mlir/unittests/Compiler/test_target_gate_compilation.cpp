@@ -531,17 +531,8 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
       CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  // Both wires change SSA values. Only CZ can reverse their roles.
-  for (const auto& [gates, expected] : {
-           std::pair{"cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2U},
-           {"cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2U},
-           {"cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2U},
-           {"cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4U},
-           {"cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4U},
-           {"cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4U},
-           // RZ(pi) squares to -I, a relative phase under control.
-           {"crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4U},
-       }) {
+  const auto check = [](const TargetEnvironment& env, const char* gates,
+                        size_t expected) {
     SCOPED_TRACE(gates);
     auto qc = QCProgram::fromOpenQASMString(std::string(R"(
       OPENQASM 3.0;
@@ -556,62 +547,58 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
     for (const bool synthesisOnly : {false, true}) {
       SCOPED_TRACE(synthesisOnly);
       auto program = input->copy();
-      ASSERT_TRUE(succeeded(synthesisOnly
-                                ? program.synthesizeForTarget(environment)
-                                : program.compileForTarget(environment)));
+      ASSERT_TRUE(succeeded(synthesisOnly ? program.synthesizeForTarget(env)
+                                          : program.compileForTarget(env)));
       expectFullUnitaryEqual(input->module(), program.module(), 4);
       EXPECT_EQ(program.numTwoQubitGates(), expected);
     }
-  }
-}
+  };
+  // Both wires change SSA values. Only CZ can reverse their roles.
+  check(environment, "cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2);
+  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2);
+  check(environment, "cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2);
+  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4);
+  check(environment, "cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4);
+  check(environment, "cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4);
+  // RZ(pi) squares to -I, a relative phase under control.
+  check(environment,
+        "crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4);
 
-TEST_F(CompilerPipelineTest, CancelCommutingCZsAfterNativeSynthesis) {
   using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      3, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("measure", 1, 0)),
-          llvm::cantFail(Capability::create("rz", 1, 1)),
-          llvm::cantFail(Capability::create("sx", 1, 0)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
-  for (const auto& [turnA, turnB, bound] : {
-           std::tuple{false, false, 1U},
-           {true, false, 2U},
-           {false, true, 2U},
-           {true, true, 3U},
-       }) {
-    SCOPED_TRACE(::testing::Message() << turnA << ", " << turnB);
-    auto moduleOp = QCOProgramBuilder::build(
-        context.get(), [turnA, turnB](QCOProgramBuilder& builder) {
-          auto [a, b] =
-              builder.cz(builder.staticQubit(0), builder.staticQubit(1));
-          b = builder.cz(b, builder.staticQubit(2)).first;
-          a = builder.rz(0.37, a);
-          builder.cz(turnB ? builder.sx(b) : b, turnA ? builder.sx(a) : a);
-          return SmallVector<Value>{};
-        });
-    if (turnA || turnB) {
-      // Speculative cancellation must not introduce new local gates.
-      EXPECT_FALSE(qco::cancelCommutingPairs(*moduleOp));
-    }
-    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
-    ASSERT_TRUE(succeeded(program));
-    for (const bool synthesisOnly : {false, true}) {
-      SCOPED_TRACE(synthesisOnly);
-      auto compiled = program->copy();
-      ASSERT_TRUE(succeeded(synthesisOnly
-                                ? compiled.synthesizeForTarget(environment)
-                                : compiled.compileForTarget(environment)));
-      ASSERT_TRUE(succeeded(verify(compiled.module())));
-      ASSERT_TRUE(succeeded(qco::verifyLinearity(compiled.module())));
-      expectFullUnitaryEqual(program->module(), compiled.module(), 3);
-      // Both CZs cancel on diagonal wires. One SX needs one CZ.
-      EXPECT_LE(compiled.numTwoQubitGates(), bound);
-    }
-  }
+  const auto native = [](std::initializer_list<Capability> gates) {
+    return TargetEnvironment(
+        llvm::cantFail(CompilerTarget::create(
+            4, CompilerTarget::Connectivity::allToAll(),
+            CompilerTarget::NativeOperations::fromOperations(gates))),
+        makePayloadSpecification());
+  };
+  const auto measure = llvm::cantFail(Capability::create("measure", 1, 0));
+  const auto phase = llvm::cantFail(Capability::create("gphase", 0, 1));
+  const auto cz = llvm::cantFail(Capability::create("cz", 2, 0));
+  const auto pulses = native({
+      measure,
+      phase,
+      cz,
+      llvm::cantFail(Capability::create("sx", 1, 0)),
+      llvm::cantFail(Capability::create("rz", 1, 1)),
+  });
+  check(pulses, "cz a,b; cz b,c; rz(0.37) a; sx a; cz b,a;", 2);
+  check(pulses, "cz a,b; cz b,c; sx b; cz b,a;", 2);
+  check(pulses, "cz a,b; cz b,c; sx a; sx b; cz b,a;", 3);
+  check(pulses, "cx a,b; cx c,b; sx a; cx a,b;", 2);
+  const auto rotations = native({
+      measure,
+      phase,
+      cz,
+      llvm::cantFail(Capability::create("u", 1, 3)),
+      llvm::cantFail(Capability::create("cx", 2, 0)),
+      llvm::cantFail(Capability::create("cy", 2, 0)),
+  });
+  check(rotations, "cz a,b; cz b,c; rz(0.37) a; cz b,a;", 1);
+  check(rotations, "cz a,b; cz b,c; ry(pi) a; cz b,a;", 1);
+  check(rotations, "cx a,b; cx a,c; rz(pi/2) b; cx a,b;", 2);
+  check(rotations, "cy a,b; cy c,b; h a; cy a,b;", 2);
+  check(rotations, "cz a,b; cz b,c; ry(0.37) a; cz b,a;", 3);
 }
 
 TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {

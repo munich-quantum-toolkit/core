@@ -567,8 +567,6 @@ protected:
       signalPassFailure();
       return;
     }
-    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
-    qco::cancelCommutingPairs(moduleOp, &analysis.environment().target());
     if (environment && environment.getRoutingTarget()) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name,
                         environment.withRoutingTarget({}));
@@ -863,8 +861,6 @@ protected:
                                     {}, /*preservesLayout=*/true)) ||
           failed(qco::verifyLinearity(*alternative))) {
         alternative = {};
-      } else if (i == 2) {
-        qco::cancelCommutingPairs(*alternative);
       }
     });
     if (failed(ordinary)) {
@@ -874,12 +870,8 @@ protected:
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
     if (cancelled) {
-      // Compare after both circuits have cancelled commuting pairs.
-      qco::cancelCommutingPairs(moduleOp);
       qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
     }
-    // Trade a CZ for local gates only after selecting the native circuit.
-    qco::cancelCommutingPairs(moduleOp, &target);
   }
 
 private:

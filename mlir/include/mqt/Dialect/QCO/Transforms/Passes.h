@@ -71,11 +71,8 @@ createCNOTPhaseCandidate(ModuleOp moduleOp,
 /// Both modules must be at the same compilation stage.
 void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
 
-/// Cancel commuting CX, CY and CZ pairs and return whether the circuit changed.
-///
-/// With the final target, also reduce CZ pairs separated by a square root of X.
-bool cancelCommutingPairs(ModuleOp moduleOp,
-                          const CompilerTarget* target = nullptr);
+/// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
+bool cancelCommutingPairs(ModuleOp moduleOp);
 
 /// Simplify controls after explicit resets, preserving native groups.
 void simplifyResetControls(Block& block, IRRewriter& rewriter,
