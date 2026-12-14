@@ -279,6 +279,19 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
   const mlir::TargetEnvironment environment(
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_QIRBASESTRING)));
+  // The calibrated pair suffices for synthesis. A native circuit can also
+  // read out the isolated site without routing through it.
+  for (const auto* circuit : {
+           "qubit[2] q; cx q[0], q[1]; bit[2] c = measure q;",
+           "qubit[3] q; cz q[0], q[1]; bit[3] c = measure q;",
+       }) {
+    auto output = mlir::CompiledProgram::compile(
+        mlir::OpenQASMProgram(
+            std::string("OPENQASM 3; include \"stdgates.inc\"; ") + circuit),
+        environment);
+    MQT_ASSERT_SUCCESS(output);
+    EXPECT_EQ(output->environment().target().numSites(), 3U);
+  }
   auto compiled = mlir::CompiledProgram::compile(
       mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
                             "qubit[3] q; cx q[0], q[2]; "

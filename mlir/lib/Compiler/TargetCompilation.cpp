@@ -59,6 +59,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -79,21 +80,40 @@ projectPlacementTarget(const CompilerTarget& target,
                        ArrayRef<CompilerTarget::SiteId> placeable) {
   DenseSet<CompilerTarget::SiteId> selected(placeable.begin(), placeable.end());
   SmallVector<CompilerTarget::Coupling> edges;
-  for (const auto& edge : target.couplings()) {
-    if (selected.contains(edge.first) && selected.contains(edge.second)) {
-      edges.push_back(edge);
-    }
-  }
   std::set<CompilerTarget::Coupling> virtualPairs;
+  llvm::SmallDenseSet<CompilerTarget::SiteId> movable;
+  llvm::SmallDenseSet<CompilerTarget::SiteId> stationary;
   forEachVirtualCZ(target, computational, [&](auto a, auto b, auto, bool) {
     if (!selected.contains(a) || !selected.contains(b)) {
       return;
     }
+    movable.insert(a);
+    stationary.insert(b);
     virtualPairs.emplace(a, b);
     virtualPairs.emplace(b, a);
   });
   if (target.connectivityKind() !=
       CompilerTarget::Connectivity::Kind::AllToAll) {
+    // A physical link can lack every two-qubit operation. The target already
+    // verifies that each reported pair belongs to the physical graph.
+    for (const auto& op : target.operations()) {
+      if (!op.arity().accepts(2)) {
+        continue;
+      }
+      if (op.siteTuples().empty()) {
+        edges.clear();
+        break;
+      }
+      for (const auto& tuple : op.siteTuples()) {
+        edges.emplace_back(tuple.sites()[0], tuple.sites()[1]);
+      }
+    }
+    if (edges.empty()) {
+      llvm::append_range(edges, target.couplings());
+    }
+    llvm::erase_if(edges, [&](const auto& edge) {
+      return !selected.contains(edge.first) || !selected.contains(edge.second);
+    });
     for (const auto& [a, b] : virtualPairs) {
       if (a < b) {
         edges.emplace_back(a, b);
@@ -132,6 +152,13 @@ projectPlacementTarget(const CompilerTarget& target,
     if (selected.contains(site.id())) {
       sites.push_back(site);
     }
+  }
+  // Prefer sites that can play either role in a virtual CZ. This allows
+  // adjacent CZs to share MOVEs without excluding less flexible sites.
+  if (!virtualPairs.empty()) {
+    std::ranges::stable_partition(sites, [&](const auto& site) {
+      return movable.contains(site.id()) && stationary.contains(site.id());
+    });
   }
   using Capability = CompilerTarget::OperationCapability;
   std::vector<Capability> operations;
@@ -202,9 +229,7 @@ placementTarget(const CompilerTarget& target,
         std::errc::invalid_argument,
         "no site supports the operations required for qubit placement");
   }
-  auto projected = candidates.size() == target.numSites()
-                       ? llvm::Expected<CompilerTarget>(target)
-                       : projectPlacementTarget(target, candidates, candidates);
+  auto projected = projectPlacementTarget(target, candidates, candidates);
   if (!projected || projected->synthesisBasis()) {
     return projected;
   }
@@ -223,9 +248,11 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
     return std::nullopt;
   }
   const auto subset = physical.placeableSiteSubset();
-  // A site may support readout and a gate but lack a complete unary basis.
-  if (!subset &&
-      (physical.synthesisBasis() || physical.hasUniformOperationSupport())) {
+  // A common entangler already covers every edge in at least one direction.
+  const bool onlyLinks = !subset && physical.synthesisBasis();
+  if ((!subset && physical.hasUniformOperationSupport()) ||
+      (onlyLinks && (physical.couplings().empty() ||
+                     !physical.synthesisEntanglers().empty()))) {
     return std::nullopt;
   }
   const QuantumProgramAnalysis program(moduleOp);
@@ -238,12 +265,21 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (!routing) {
     return routing.takeError();
   }
-  if (routing->numSites() == physical.numSites()) {
+  if (routing->numSites() == physical.numSites() &&
+      routing->couplings() == physical.couplings()) {
+    return std::nullopt;
+  }
+  // Native gates and independent readout may still use sites outside the
+  // connected component. Keep the physical target if the program needs them.
+  if (onlyLinks && program.info().numQubits > routing->numSites()) {
     return std::nullopt;
   }
   for (const auto index : program.info().staticQubits) {
     const auto site = static_cast<CompilerTarget::SiteId>(index);
     if (physical.vertexForSite(site) && !routing->vertexForSite(site)) {
+      if (onlyLinks) {
+        return std::nullopt;
+      }
       return llvm::createStringError(
           std::errc::invalid_argument,
           "static site %" PRIu64 " is unavailable for qubit placement", index);

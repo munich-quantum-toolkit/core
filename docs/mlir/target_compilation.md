@@ -300,10 +300,17 @@ subset. If that subset lacks a common single-qubit synthesis basis, preparation
 excludes candidates that cannot support any complete single-qubit basis and
 tries placement once more. The retained sites must still share a basis. Missing
 optional gates do not exclude a site. Synthesis and target-conformance checks
-enforce the required gate support. When excluding sites from an explicit
-topology, preparation keeps the largest connected component, including any
-[virtual resonator connections](#resonator-mediated-compilation). Only the
-retained sites count toward the available qubit capacity.
+enforce the required gate support.
+
+A physical link may have no calibrated two-qubit gate. When all two-qubit
+operations list their placements, routing uses the union of those pairs. Either
+operand order connects a pair. Native instructions still respect the reported
+order. Preparation keeps the largest connected component, including any
+[virtual resonator connections](#resonator-mediated-compilation). If only links
+are missing and this component cannot accommodate the declared qubits or fixed
+sites, the compiler keeps the physical graph. This allows native gates on a
+connected pair alongside independent readout on an isolated site. The compiler
+still needs a common entangler for two-qubit synthesis.
 
 With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
 `rzx` and `rzz` at integer multiples of π by local gates and a global phase. For
@@ -594,6 +601,9 @@ contains the following sequence, which returns the state to the original qubit:
 ```text
 move(a, r); cz(r, b); move(a, r)
 ```
+
+Placement considers sites with both MOVE and CZ first. Sites that support only
+one of the two operations remain available for wider circuits and fixed inputs.
 
 On a single resonator, MQT Core can keep a state there for several CZs when each
 virtual CZ supports moving either endpoint. For example, `cz(a, b)` and
