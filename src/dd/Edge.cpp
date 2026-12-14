@@ -45,10 +45,8 @@ using llvm::Expected;
 namespace dd {
 namespace {
 
-void traverseVectorImpl(
-    const vEdge& edge, const std::complex<fp>& amp, const size_t i,
-    llvm::function_ref<void(size_t, const std::complex<fp>&)> f,
-    const fp threshold) {
+void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
+                        const size_t i, AmplitudeFunc f, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (threshold > 0. && std::abs(c) < threshold) {
@@ -70,9 +68,8 @@ void traverseVectorImpl(
 }
 
 void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, const size_t j,
-                        const MatrixEntryFunc& f, const size_t level,
-                        const fp threshold) {
+                        const size_t i, const size_t j, MatrixEntryFunc f,
+                        const size_t level, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
@@ -333,8 +330,7 @@ Expected<SparseCVec> getSparseVector(const vEdge& edge, const fp threshold) {
   return vec;
 }
 
-Error traverseVector(const vEdge& edge, const AmplitudeFunc& f,
-                     const fp threshold) {
+Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
   if (!edge.isTerminal() && edge.p->v >= std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
@@ -605,11 +601,8 @@ Error printMatrix(const mEdge& edge, const size_t numQubits) {
 }
 
 Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
-                     const size_t i, const size_t j,
-                     // Keep one callback copy at the public traversal boundary.
-                     // NOLINTNEXTLINE(performance-unnecessary-value-param)
-                     MatrixEntryFunc f, const size_t level,
-                     const fp threshold) {
+                     const size_t i, const size_t j, MatrixEntryFunc f,
+                     const size_t level, const fp threshold) {
   if (level > std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),

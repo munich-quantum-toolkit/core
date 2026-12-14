@@ -17,6 +17,7 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/RealNumber.hpp"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
 
 #include <array>
@@ -30,10 +31,11 @@ namespace dd {
 class ComplexNumbers;
 class MemoryManager;
 
-using AmplitudeFunc = std::function<void(std::size_t, const std::complex<fp>&)>;
+using AmplitudeFunc =
+    llvm::function_ref<void(std::size_t, const std::complex<fp>&)>;
 using ProbabilityFunc = std::function<void(std::size_t, const fp&)>;
 using MatrixEntryFunc =
-    std::function<void(std::size_t, std::size_t, const std::complex<fp>&)>;
+    llvm::function_ref<void(std::size_t, std::size_t, const std::complex<fp>&)>;
 
 /// A weighted edge pointing to a DD node
 ///
@@ -184,8 +186,7 @@ getSparseVector(const Edge<vNode>& edge, fp threshold = 0.);
 /// Basis indices must fit in size_t.
 /// Fails before invoking the callback if a basis index cannot fit in size_t.
 [[nodiscard]] llvm::Error traverseVector(const Edge<vNode>& edge,
-                                         const AmplitudeFunc& f,
-                                         fp threshold = 0.);
+                                         AmplitudeFunc f, fp threshold = 0.);
 
 /// Print the vector represented by the DD
 ///
