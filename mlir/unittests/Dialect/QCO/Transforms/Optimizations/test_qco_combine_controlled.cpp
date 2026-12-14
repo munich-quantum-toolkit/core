@@ -255,6 +255,42 @@ TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, PreservesSignsAcrossParityChanges) {
+  for (const StringRef kind : {"linear", "quadratic", "residual"}) {
+    SCOPED_TRACE(kind.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto aux = b.staticQubit(3);
+          // Dropping the first control flips t by y on the zero branch.
+          // CX copies that difference to aux. The first CZ contributes
+          // y*y = y in the linear case and y*z otherwise.
+          const bool linear = kind == "linear";
+          auto z = linear ? controls[1] : Value(b.staticQubit(4));
+          std::tie(t, z) = b.cz(t, z);
+          std::tie(t, aux) = b.cx(t, aux);
+          if (kind == "quadratic") {
+            std::tie(z, aux) = b.cz(z, aux);
+          } else {
+            // A Z cancels y, but leaves y*z XOR y in the residual case.
+            aux = b.z(aux);
+          }
+          auto next = b.mcx({linear ? z : controls[1], controls[0]}, t).first;
+          b.mcx(next, aux);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp,
+                                        kind == "linear" ? 4 : 5);
+    if (kind != "residual") {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
 TEST_F(CombineControlledGatesTest, ReleasesRestoredWires) {
   for (const bool restored : {false, true}) {
     SCOPED_TRACE(restored);

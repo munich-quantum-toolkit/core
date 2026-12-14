@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -161,6 +162,28 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
     const auto bit = uint64_t{1} << (wires.size() - 1);
     return wires.emplace_back(v, bit, bit);
   };
+  // Z and CZ contribute signs (-1)^x and (-1)^(xy). Expand products of
+  // wire parities over GF(2). Row i records terms x_i x_j with j >= i,
+  // including the linear term x_i since x_i squared is x_i.
+  SmallVector<uint64_t, 4> signs;
+  auto addProduct = [&](uint64_t a, uint64_t b) {
+    while ((a | b) != 0) {
+      const auto row = static_cast<unsigned>(std::countr_zero(a | b));
+      const auto bit = uint64_t{1} << row;
+      if (signs.size() <= row) {
+        signs.resize(row + 1);
+      }
+      if ((a & bit) != 0) {
+        signs[row] ^= b;
+      }
+      // Count the diagonal only once when both parities contain x_i.
+      a &= ~bit;
+      if ((b & bit) != 0) {
+        signs[row] ^= a;
+      }
+      b &= ~bit;
+    }
+  };
   // Cancel exact opposites on equal parities, even across intervening CXs.
   SmallVector<std::pair<uint64_t, double>> phases;
   auto addPhase = [&](uint64_t parity, double angle) {
@@ -213,8 +236,14 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
       if (!angle || !std::isfinite(*angle)) {
         return;
       }
-      addPhase(w.before, -*angle);
-      addPhase(w.after, *angle);
+      if (std::abs(*angle) == std::numbers::pi) {
+        // The global factor of an RZ is common to both circuits.
+        const auto difference = w.before ^ w.after;
+        addProduct(difference, difference);
+      } else {
+        addPhase(w.before, -*angle);
+        addPhase(w.after, *angle);
+      }
       continue;
     }
 
@@ -244,6 +273,7 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
       wireFor(in[2]).after ^= mask;
       reduced.emplace_back(gate, keep);
       if (phases.empty() &&
+          llvm::all_of(signs, [](uint64_t row) { return row == 0; }) &&
           llvm::all_of(wires, [](auto& w) { return w.before == w.after; })) {
         rewriteToffolis(reduced, keepCX, gates, rewriter);
         return;
@@ -259,6 +289,11 @@ static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
           !isDiagonalSingleQubitGate(body) || llvm::any_of(wires, [&](auto& w) {
             return w.before != w.after && llvm::is_contained(inputs, w.tail);
           });
+    } else if (isa_and_present<ZOp>(body) && ctrl.getNumControls() == 1) {
+      const auto control = wireFor(inputs[0]);
+      const auto& t = wireFor(inputs[1]);
+      addProduct(control.before, t.before);
+      addProduct(control.after, t.after);
     } else if (!isToffoli && isCX(ctrl) && inputs[1] != shared) {
       const auto control = wireFor(inputs[0]);
       auto& t = wireFor(inputs[1]);

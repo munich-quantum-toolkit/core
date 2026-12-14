@@ -46,6 +46,8 @@ def CombineControlledGates
 
     The pass follows up to 128 operations on the affected wires, tracks
     XORs through CX gates and cancels opposite phases on equal parities.
+    For Z and CZ gates it compares the signs on all inputs by expanding
+    products of the wire parities modulo two.
     A wire whose values agree can leave the network while the proof
     continues on the remaining wires. Other targets can stay controlled,
     as in a controlled swap.
