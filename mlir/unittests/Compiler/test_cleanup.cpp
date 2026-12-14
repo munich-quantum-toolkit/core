@@ -13,7 +13,6 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Support/Passes.h"
 
 #include "gtest/gtest.h"
 
@@ -42,7 +41,7 @@ TEST(Cleanup, PreservesSuppliedQuantumSequence) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"(OPENQASM 3;
 include "stdgates.inc";
 input float theta;
-h $0; h $0; rx(0.0) $0; rx(1e-16) $0;
+h $0; h $0; rx(0.0) $0; rx(1e-16) $0; rx(1e-16) $0;
 barrier $0; h $0; barrier $0; h $0;
 )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
@@ -52,17 +51,22 @@ barrier $0; h $0; barrier $0; h $0;
   ASSERT_TRUE(mlir::succeeded(qco->cleanup()));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(qco->module())));
   std::vector<std::string> gates;
+  std::vector<mlir::qco::RXOp> rotations;
   qco->module().walk([&](mlir::Operation* op) {
     if (mlir::isa<mlir::qco::HOp, mlir::qco::RXOp, mlir::qco::BarrierOp>(op)) {
       gates.push_back(op->getName().getStringRef().str());
     }
     if (auto rotation = mlir::dyn_cast<mlir::qco::RXOp>(op)) {
+      rotations.push_back(rotation);
       EXPECT_TRUE(rotation.getTheta().getDefiningOp<mlir::arith::ConstantOp>());
     }
   });
   EXPECT_EQ(gates, (std::vector<std::string>{"qco.h", "qco.h", "qco.rx",
-                                             "qco.rx", "qco.barrier", "qco.h",
-                                             "qco.barrier", "qco.h"}));
+                                             "qco.rx", "qco.rx", "qco.barrier",
+                                             "qco.h", "qco.barrier", "qco.h"}));
+  ASSERT_EQ(rotations.size(), 3U);
+  EXPECT_EQ(rotations[1].getTheta(), rotations[2].getTheta());
+  EXPECT_EQ(rotations[1].getQubitOut(), rotations[2].getQubitIn());
   ASSERT_TRUE(mlir::succeeded(qco->runPassPipeline("mqt-qco-default")));
   unsigned hadamards = 0;
   qco->module().walk([&](mlir::qco::HOp) { ++hadamards; });
@@ -104,32 +108,6 @@ TEST(Cleanup, LeavesGateOnlyProgramUnchanged) {
   ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
   ASSERT_TRUE(mlir::succeeded(manager.run(qc->module())));
   EXPECT_EQ(qc->str(), before);
-}
-
-TEST(Cleanup, TargetPreparationSharesLiteralsAndPreservesWireOrder) {
-  auto program = mlir::QCOProgram::fromMLIRString(R"(
-    module {
-      func.func @main() attributes {mqt.entry_point} {
-        %wire = qco.alloc : !qco.qubit
-        %first = arith.constant 0.25 : f64
-        %a = qco.rx(%first) %wire : !qco.qubit
-        %second = arith.constant 0.25 : f64
-        %b = qco.rx(%second) %a : !qco.qubit
-        qco.sink %b : !qco.qubit
-        return
-      }
-    })");
-  ASSERT_TRUE(static_cast<bool>(program))
-      << llvm::toString(program.takeError());
-  mlir::PassManager manager(program->module().getContext());
-  populateTargetCircuitCleanup(manager);
-  ASSERT_TRUE(mlir::succeeded(manager.run(program->module())));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(program->module())));
-  std::vector<mlir::qco::RXOp> rotations;
-  program->module().walk([&](mlir::qco::RXOp op) { rotations.push_back(op); });
-  ASSERT_EQ(rotations.size(), 2U);
-  EXPECT_EQ(rotations[0].getTheta(), rotations[1].getTheta());
-  EXPECT_EQ(rotations[0].getQubitOut(), rotations[1].getQubitIn());
 }
 
 TEST(Cleanup, PreservesRuntimeBranchAndGateOrder) {

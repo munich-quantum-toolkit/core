@@ -147,9 +147,9 @@ endif()
 # Normal compilation retains cleanup on both sides of the custom pipeline.
 run_compiler(0 "${reduced}" --emit=qco-optimized "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)
-string(FIND "${error}" "Before Canonicalizer" before_cleanup)
+string(FIND "${error}" "remove-unused-qubits{canonicalize=true" before_cleanup)
 string(FIND "${error}" "Before HadamardLifting" custom_pass)
-string(FIND "${error}" "Before Canonicalizer" after_cleanup REVERSE)
+string(FIND "${error}" "remove-unused-qubits{canonicalize=true" after_cleanup REVERSE)
 if(before_cleanup LESS 0
    OR NOT before_cleanup LESS custom_pass
    OR NOT custom_pass LESS after_cleanup)

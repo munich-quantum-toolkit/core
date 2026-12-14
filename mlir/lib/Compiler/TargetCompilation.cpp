@@ -357,7 +357,7 @@ static void populateTargetPreparationCleanup(OpPassManager& pm,
     pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
   }
   // Defer tensor shrinking until decomposition and placement.
-  populateTargetCircuitCleanup(pm);
+  populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
 }
 
 namespace {

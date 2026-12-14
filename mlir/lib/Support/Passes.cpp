@@ -12,24 +12,19 @@
 
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/CBitToMemRef/CBitToMemRef.h"
-#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QIR/Transforms/Passes.h"
-#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/RandomSeed.h"
 
 #include "mlir/Debug/ExecutionContext.h"
 #include "mlir/Debug/Observers/ActionProfiler.h"
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -49,7 +44,6 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
@@ -62,7 +56,6 @@
 #include <memory>
 #include <string>
 #include <system_error>
-#include <utility>
 
 using namespace mlir;
 
@@ -83,61 +76,7 @@ runWithPassManager(ModuleOp mod,
   return success();
 }
 
-/// Linear qubit and tensor operands prevent common subexpressions between
-/// gates. Allocations and output stores have effects. The canonicalizer
-/// already folds duplicate constants, including angles and indices.
-static bool isWireCircuit(ModuleOp moduleOp) {
-  return llvm::all_of(moduleOp.getOps(), [](Operation& topLevel) {
-    auto function = dyn_cast<func::FuncOp>(topLevel);
-    if (!function || !function.getBody().hasOneBlock()) {
-      return false;
-    }
-    const auto check = [](Operation* op) {
-      if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
-        return literal->getDiscardableAttrs().empty() ? WalkResult::advance()
-                                                      : WalkResult::interrupt();
-      }
-      return isa<qco::UnitaryOpInterface, qco::YieldOp, qco::AllocOp,
-                 qco::StaticOp, qco::SinkOp, qco::MeasureOp, qco::DelayOp,
-                 qco::ResetOp, qtensor::AllocOp, qtensor::DeallocOp,
-                 qtensor::ExtractOp, qtensor::InsertOp, cbit::AllocOp,
-                 cbit::StoreOp, func::ReturnOp>(op)
-                 ? WalkResult::advance()
-                 : WalkResult::interrupt();
-    };
-    return !function.front().walk(check).wasInterrupted();
-  });
-}
-
 namespace {
-struct CanonicalizeTargetCircuit final
-    : PassWrapper<CanonicalizeTargetCircuit, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CanonicalizeTargetCircuit)
-
-  [[nodiscard]] StringRef getArgument() const override {
-    return "mqt-canonicalize-target-circuit";
-  }
-  [[nodiscard]] StringRef getDescription() const override {
-    return "Canonicalize target circuits and simplify classical expressions";
-  }
-
-protected:
-  void runOnOperation() override {
-    CanonicalizerPassOptions options;
-    if (isWireCircuit(getOperation())) {
-      options.filterDialects = {"qco", "qtensor", "cbit", "arith", "func"};
-      options.regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled;
-    } else {
-      options.cseBetweenIterations = true;
-    }
-    OpPassManager nested(ModuleOp::getOperationName());
-    nested.addPass(createCanonicalizerPass(options));
-    if (failed(runPipeline(nested, getOperation()))) {
-      signalPassFailure();
-    }
-  }
-};
-
 // SCCP revisits callers as facts about a callee change. On long chains of
 // calls that carry only qubits there are no classical facts to propagate.
 struct PropagateCallConstants final
@@ -186,7 +125,6 @@ protected:
 void registerMQTCompilerPasses() {
   static const auto REGISTERED = [] {
     registerTransformsPasses();
-    PassRegistration<CanonicalizeTargetCircuit>();
     PassRegistration<PropagateCallConstants>();
     registerConvertCBitToMemRef();
     qco::registerCombineControlledGates();
@@ -475,31 +413,15 @@ void populateQCCleanupPipeline(OpPassManager& pm) {
   populateQCStructuralCleanupPipeline(pm);
 }
 
-static void populateQCOCleanup(OpPassManager& pm,
-                               std::unique_ptr<Pass> canonicalizer,
-                               bool shrinkQubitTensors) {
+void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
   pm.addPass(mlir::mqt::createSimplifyClassicalControl());
   pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
-  pm.addPass(std::move(canonicalizer));
-  pm.addPass(mqt::createRemoveUnusedQubits());
+  pm.addPass(mqt::createRemoveUnusedQubits({.canonicalize = true}));
   if (shrinkQubitTensors) {
     pm.addPass(qtensor::createShrinkQTensorToFitPass());
   }
   pm.addPass(createSymbolDCEPass());
-}
-
-void populateTargetCircuitCleanup(OpPassManager& pm) {
-  populateQCOCleanup(pm, std::make_unique<CanonicalizeTargetCircuit>(),
-                     /*shrinkQubitTensors=*/false);
-}
-
-void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
-  populateQCOCleanup(pm,
-                     createCanonicalizerPass(CanonicalizerPassOptions{
-                         .cseBetweenIterations = true,
-                     }),
-                     shrinkQubitTensors);
 }
 
 void populateQIRCleanupPipeline(OpPassManager& pm, QIRProfile profile) {
