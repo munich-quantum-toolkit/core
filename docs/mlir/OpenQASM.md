@@ -432,7 +432,7 @@ with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
 export preparation in place. The preparation pass inlines helpers that cannot
 become gate or subroutine definitions and folds array views. It preserves global
 phases. The emitter borrows the prepared module, so you can emit it again. It
-writes to the stream only after translating the complete program.
+returns the complete source, or a failure after reporting diagnostics.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -440,16 +440,14 @@ writes to the stream only after translating the complete program.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/PassManager.h"
 
-mlir::LogicalResult writeOpenQASM3(mlir::ModuleOp moduleOp,
-                                   llvm::raw_ostream& output) {
+mlir::FailureOr<std::string> toOpenQASM3(mlir::ModuleOp moduleOp) {
   mlir::PassManager pm(moduleOp.getContext());
   pm.addPass(mlir::mqt::createPromoteClassicalMemory());
   pm.addPass(mlir::qc::createPrepareOpenQASMExport());
   if (mlir::failed(pm.run(moduleOp))) {
     return mlir::failure();
   }
-  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3,
-                                output);
+  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3);
 }
 ```
 

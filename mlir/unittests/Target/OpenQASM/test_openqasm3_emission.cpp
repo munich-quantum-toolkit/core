@@ -816,12 +816,6 @@ TEST(OpenQASM3EmissionTest, EmitsStrictPortableBellProgram) {
   auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(source));
-  std::string streamedSource;
-  llvm::raw_string_ostream stream(streamedSource);
-  EXPECT_TRUE(
-      succeeded(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
-  stream.flush();
-  EXPECT_EQ(streamedSource, *source);
   EXPECT_TRUE(source->starts_with("OPENQASM 3;\n"));
   EXPECT_NE(source->find("include \"stdgates.inc\";"), std::string::npos);
   EXPECT_NE(source->find("cx q[0], q[1];"), std::string::npos);
@@ -3228,11 +3222,7 @@ TEST(OpenQASM3EmissionTest, RejectsPhysicalReferenceArrays) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(input, &context);
   ASSERT_TRUE(original);
-  std::string output = "unchanged";
-  llvm::raw_string_ostream stream(output);
-  EXPECT_TRUE(
-      failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3, stream)));
-  EXPECT_EQ(output, "unchanged");
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, PreservesControlledGatesAndAngleTables) {
@@ -3646,18 +3636,14 @@ TEST(OpenQASM3EmissionTest, RejectsExplicitRuntimeAssertionsWithoutOutput) {
                                               &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  std::string output;
-  llvm::raw_string_ostream stream(output);
   bool diagnosed = false;
   ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
     diagnosed |= diagnostic.str().find("unsupported operation 'cf.assert'") !=
                  std::string::npos;
     return success();
   });
-  EXPECT_TRUE(
-      failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   EXPECT_TRUE(diagnosed);
-  EXPECT_TRUE(output.empty());
 }
 
 TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
@@ -3900,11 +3886,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
     SCOPED_TRACE(fixture.name.str());
     auto moduleOp = parseSourceString<ModuleOp>(fixture.source, &context);
     ASSERT_TRUE(moduleOp);
-    std::string buffered = "existing output";
-    llvm::raw_string_ostream stream(buffered);
-    EXPECT_TRUE(
-        failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
-    EXPECT_EQ(buffered, "existing output");
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
 }
 

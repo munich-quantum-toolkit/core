@@ -817,7 +817,7 @@ public:
   explicit OpenQASMEmitter(ModuleOp moduleOp, bool version2 = false)
       : version2_(version2), moduleOp(moduleOp) {}
 
-  [[nodiscard]] LogicalResult emit(llvm::raw_ostream& sourceStream) {
+  [[nodiscard]] FailureOr<std::string> emit() {
     assert(succeeded(verify(moduleOp)) && "OpenQASM export requires valid IR");
     if (failed(preflight())) {
       return failure();
@@ -861,6 +861,8 @@ public:
       requiredMinorVersion = selected->getMinor().value_or(0);
     }
 
+    std::string source;
+    llvm::raw_string_ostream sourceStream(source);
     sourceStream << (version2_ ? "OPENQASM 2.0" : "OPENQASM 3");
     if (requiredMinorVersion != 0) {
       sourceStream << '.' << requiredMinorVersion;
@@ -885,7 +887,7 @@ public:
       }
     }
     sourceStream << body;
-    return success();
+    return source;
   }
 
 private:
@@ -4378,23 +4380,12 @@ private:
 
 } // namespace
 
-LogicalResult emitOpenQASM(ModuleOp moduleOp, ProgramFormat format,
-                           llvm::raw_ostream& output) {
+FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format) {
   if (format != ProgramFormat::OpenQASM2 &&
       format != ProgramFormat::OpenQASM3) {
     return moduleOp.emitError("expected an OpenQASM output format");
   }
-  return OpenQASMEmitter(moduleOp, format == ProgramFormat::OpenQASM2)
-      .emit(output);
-}
-
-FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format) {
-  std::string source;
-  llvm::raw_string_ostream stream(source);
-  if (failed(emitOpenQASM(moduleOp, format, stream))) {
-    return failure();
-  }
-  return source;
+  return OpenQASMEmitter(moduleOp, format == ProgramFormat::OpenQASM2).emit();
 }
 
 } // namespace mlir::qc
