@@ -313,6 +313,12 @@ qubits or fixed sites do not fit, the compiler keeps the physical graph. This
 allows native gates on a connected pair alongside independent readout on an
 isolated site. Two-qubit synthesis still needs a common entangler.
 
+When CZ is available on every routing edge, its operand order alone cannot
+improve the cost of an adjacent placement. The mapper can skip ranking such
+placements when the interactions cannot benefit from routing and all other
+operations have uniform support. An extra gate on a subset of edges keeps the
+cost comparison enabled.
+
 With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
 `rzx` and `rzz` at integer multiples of π by local gates and a global phase. For
 example, `rzz(π)` applies Z to both qubits with phase −π/2. At 2π only the phase
