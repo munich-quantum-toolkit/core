@@ -10,17 +10,27 @@
 
 #pragma once
 
-#include "mqt/Target/OpenQASM/Frontend.h"
-
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace mlir {
+
+namespace openqasm::frontend {
+/// Gate availability and initialization of OpenQASM 3 bits on import.
+enum class GatePolicy : uint8_t {
+  /// Accept only gates the source declares or includes, as the specification
+  /// requires.
+  Strict,
+  /// Also accept MQT Core's standard gates without declaration and
+  /// zero-initialize OpenQASM 3 bits.
+  MQTCompatibility,
+};
+} // namespace openqasm::frontend
 
 // Forward declarations
 class MLIRContext;
@@ -64,14 +74,6 @@ translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
 [[nodiscard]] OwningOpRef<ModuleOp>
 translateOpenQASMToQC(StringRef source, MLIRContext* context,
                       const OpenQASMImportOptions& options = {});
-
-namespace detail {
-/// Supply catalog bodies for opaque gates supported by the OpenQASM 2 receiver.
-void defineNativeOpenQASM2OpaqueGates(
-    ModuleOp moduleOp,
-    llvm::function_ref<bool(StringRef name, size_t parameters, size_t qubits)>
-        supportsGate);
-} // namespace detail
 
 } // namespace qc
 

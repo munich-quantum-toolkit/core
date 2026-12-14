@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -71,11 +73,6 @@ inline llvm::StringRef SourceLocation::filename() const {
 struct Diagnostic {
   SourceLocation location;
   std::string message;
-};
-
-enum class GatePolicy : uint8_t {
-  Strict,
-  MQTCompatibility,
 };
 
 enum class ScalarType : uint8_t {

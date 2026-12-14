@@ -23,7 +23,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
 

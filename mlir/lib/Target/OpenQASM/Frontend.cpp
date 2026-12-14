@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMParser.h"

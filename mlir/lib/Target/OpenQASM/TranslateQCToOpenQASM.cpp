@@ -30,10 +30,10 @@
 #include "mqt/Dialect/QC/Translation/MeasurementStores.h"
 #include "mqt/Dialect/QC/Translation/QubitReferences.h"
 #include "mqt/Support/IntegerExpressions.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
 
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"

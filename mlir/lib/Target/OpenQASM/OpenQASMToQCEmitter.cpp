@@ -20,8 +20,9 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Support/IntegerExpressions.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/NativeOpaqueGates.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"

@@ -18,7 +18,7 @@
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
-#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/OpenQASM/Detail/NativeOpaqueGates.h"
 #include "qdmi/common/Diagnostics.hpp"
 
 #include "NativeCommands.h"

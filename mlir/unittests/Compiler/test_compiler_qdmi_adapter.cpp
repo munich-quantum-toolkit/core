@@ -18,7 +18,7 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "qdmi/QDMI.hpp"
 
 #include "Driver.hpp"
@@ -28,7 +28,9 @@
 #include "qdmi/client.h"
 #include "qdmi/device.h"
 
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -1250,8 +1252,10 @@ TEST(CompilerQDMIAdapterTest, NativeOpenQASMDeclaresStandardGates) {
           target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                       QDMI_PROGRAM_FORMAT_QASM3))));
   MQT_ASSERT_SUCCESS(compiled);
-  EXPECT_TRUE(mlir::openqasm::frontend::analyzeOpenQASM(
-      compiled->payload(), mlir::openqasm::frontend::GatePolicy::Strict));
+  mlir::MLIRContext context;
+  EXPECT_TRUE(mlir::qc::translateOpenQASMToQC(
+      compiled->payload(), &context,
+      {.gatePolicy = mlir::openqasm::frontend::GatePolicy::Strict}));
 }
 
 TEST(CompilerQDMIAdapterTest, RejectsInvalidNativeOpenQASMNames) {

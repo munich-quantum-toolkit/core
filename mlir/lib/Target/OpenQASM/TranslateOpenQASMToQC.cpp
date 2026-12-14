@@ -10,7 +10,7 @@
 
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 
 #include "OpenQASMToQCEmitter.h"
 

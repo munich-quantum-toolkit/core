@@ -10,8 +10,8 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"

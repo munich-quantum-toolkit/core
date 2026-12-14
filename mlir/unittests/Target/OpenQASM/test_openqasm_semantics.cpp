@@ -9,8 +9,8 @@
  */
 
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 
 #include "OpenQASMTestUtils.h"
 

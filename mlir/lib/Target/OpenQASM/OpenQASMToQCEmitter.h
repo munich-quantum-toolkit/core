@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 
 #include "mlir/IR/OwningOpRef.h"
 
