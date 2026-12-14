@@ -468,36 +468,92 @@ private:
 
   // One bit per initialized bit-register or classical-array element.
   using BitInitialization = llvm::BitVector;
-  struct InitializationState {
+  // The path-sensitive analysis state that control flow saves and joins.
+  struct FlowState {
     std::vector<std::shared_ptr<BitInitialization>> bits;
     std::vector<bool> scalars;
     std::vector<uint64_t> scalarGenerations;
+    std::vector<std::optional<ExpressionId>> affineScalarValues;
     bool continuing = false;
   };
-  SmallVector<SmallVector<InitializationState>> loopExits;
+  SmallVector<SmallVector<FlowState>> loopExits;
   bool reachable = true;
   bool activePath = true;
 
-  void mergeExitGenerations(ArrayRef<InitializationState> exits,
-                            size_t scalars) {
+  [[nodiscard]] FlowState snapshot() const {
+    return {
+        .bits = initializedBits,
+        .scalars = initializedScalars,
+        .scalarGenerations = scalarGenerations,
+        .affineScalarValues = affineScalarValues,
+    };
+  }
+
+  void restore(const FlowState& state) {
+    // Callers restore only after leaving every scope opened since the
+    // snapshot, so no slot was added or removed in between.
+    assert(state.bits.size() == initializedBits.size() &&
+           state.scalars.size() == initializedScalars.size() &&
+           "flow state restored across a scope boundary");
+    initializedBits = state.bits;
+    initializedScalars = state.scalars;
+    scalarGenerations = state.scalarGenerations;
+    affineScalarValues = state.affineScalarValues;
+  }
+
+  /// Intersect the current path with `other`, which shares its scopes.
+  ///
+  /// A scalar keeps its affine value only if neither path reassigned it since
+  /// `entryGenerations` or both paths assigned the same affine value.
+  void joinFlow(const FlowState& other, ArrayRef<uint64_t> entryGenerations) {
+    intersectInitialization(other);
+    for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
+      const auto otherGeneration = other.scalarGenerations[scalar];
+      if (scalarGenerations[scalar] == entryGenerations[scalar] &&
+          otherGeneration == entryGenerations[scalar]) {
+        continue;
+      }
+      scalarGenerations[scalar] =
+          std::max(scalarGenerations[scalar], otherGeneration);
+      auto& value = affineScalarValues[scalar];
+      const auto& otherValue = other.affineScalarValues[scalar];
+      if (!value || !otherValue || !sameAffineValue(*value, *otherValue)) {
+        value.reset();
+      }
+    }
+  }
+
+  // Loop exits are taken inside the body, so they may hold more slots than
+  // the current path; only the shared prefix is joined.
+  void mergeExitGenerations(ArrayRef<FlowState> exits) {
     for (const auto& exit : exits) {
-      for (size_t scalar = 0; scalar < scalars; ++scalar) {
+      for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
         scalarGenerations[scalar] =
             std::max(scalarGenerations[scalar], exit.scalarGenerations[scalar]);
       }
     }
   }
 
-  void intersectInitialization(const InitializationState& state,
-                               size_t registers, size_t scalars) {
-    for (size_t reg = 0; reg < registers; ++reg) {
+  void intersectInitialization(const FlowState& state) {
+    for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
       if (initializedBits[reg] != state.bits[reg]) {
         mutableBitInitialization(reg) &= *state.bits[reg];
       }
     }
-    for (size_t scalar = 0; scalar < scalars; ++scalar) {
+    for (size_t scalar = 0; scalar < initializedScalars.size(); ++scalar) {
       initializedScalars[scalar] =
           initializedScalars[scalar] && state.scalars[scalar];
+    }
+  }
+
+  // A loop body may run any number of times, so a scalar it reassigns has no
+  // known affine value after the loop.
+  void forgetLoopAssignments(ArrayRef<uint64_t> afterBodyGenerations) {
+    for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
+      if (afterBodyGenerations[scalar] != scalarGenerations[scalar]) {
+        scalarGenerations[scalar] = afterBodyGenerations[scalar];
+        affineScalarValues[scalar].reset();
+      }
     }
   }
 
@@ -990,26 +1046,6 @@ private:
       depths[id] = depth;
     }
     return success();
-  }
-
-  void restoreStatePrefix(
-      const std::vector<std::shared_ptr<BitInitialization>>& bitsInitialized,
-      const std::vector<bool>& scalarsInitialized,
-      const std::vector<uint64_t>& generations) {
-    for (size_t reg = 0; reg < bitsInitialized.size(); ++reg) {
-      initializedBits[reg] = bitsInitialized[reg];
-    }
-    for (size_t scalar = 0; scalar < scalarsInitialized.size(); ++scalar) {
-      initializedScalars[scalar] = scalarsInitialized[scalar];
-      scalarGenerations[scalar] = generations[scalar];
-    }
-  }
-
-  void restoreAffineScalarValuesPrefix(
-      const std::vector<std::optional<ExpressionId>>& values) {
-    const auto size = affineScalarValues.size();
-    affineScalarValues = values;
-    affineScalarValues.resize(size);
   }
 
   [[nodiscard]] BitInitialization& mutableBitInitialization(size_t reg) {
@@ -3678,13 +3714,8 @@ private:
                       : "break requires an enclosing for or while loop");
             }
             if (activePath) {
-              loopExits.back().push_back({
-                  .bits = initializedBits,
-                  .scalars = initializedScalars,
-                  .scalarGenerations = scalarGenerations,
-
-                  .continuing = continuing,
-              });
+              loopExits.back().push_back(snapshot());
+              loopExits.back().back().continuing = continuing;
             }
             reachable = false;
             using Jump = std::conditional_t<continuing, ContinueStatement,
@@ -5342,10 +5373,7 @@ private:
     const bool entryActive = activePath;
     activePath = entryActive && (!knownCondition || *knownCondition);
     reachable = entryReachable;
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto thenResult =
         analyzeBody(conditional.thenStatements, result.thenStatements,
@@ -5357,14 +5385,8 @@ private:
     const bool thenReachable =
         reachable && (!knownCondition || *knownCondition);
     leaveScope();
-    const auto afterThenBitsInitialized = initializedBits;
-    const auto afterThenInitialized = initializedScalars;
-    const auto afterThenGenerations = scalarGenerations;
-    const auto afterThenAffineScalarValues = affineScalarValues;
-
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+    const auto afterThen = snapshot();
+    restore(before);
     activePath = entryActive && (!knownCondition || !*knownCondition);
     reachable = entryReachable;
     enterScope();
@@ -5380,62 +5402,13 @@ private:
     activePath = entryActive;
     reachable = thenReachable || elseReachable;
     leaveScope();
-    const auto afterElseBitsInitialized = initializedBits;
-    const auto afterElseInitialized = initializedScalars;
-    const auto afterElseGenerations = scalarGenerations;
-    const auto afterElseAffineScalarValues = affineScalarValues;
 
-    if (!thenReachable && elseReachable) {
-      return addStatement(location, std::move(result));
-    }
-    if (thenReachable && !elseReachable) {
-      restoreStatePrefix(afterThenBitsInitialized, afterThenInitialized,
-                         afterThenGenerations);
-      restoreAffineScalarValuesPrefix(afterThenAffineScalarValues);
-      return addStatement(location, std::move(result));
-    }
-    if (knownCondition) {
-      const auto& knownBitsInitialized =
-          *knownCondition ? afterThenBitsInitialized : afterElseBitsInitialized;
-      const auto& knownInitialized =
-          *knownCondition ? afterThenInitialized : afterElseInitialized;
-      const auto& knownGenerations =
-          *knownCondition ? afterThenGenerations : afterElseGenerations;
-      const auto& knownAffineScalarValues = *knownCondition
-                                                ? afterThenAffineScalarValues
-                                                : afterElseAffineScalarValues;
-      restoreStatePrefix(knownBitsInitialized, knownInitialized,
-                         knownGenerations);
-      restoreAffineScalarValuesPrefix(knownAffineScalarValues);
-      return addStatement(location, std::move(result));
-    }
-
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
-    for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-      initializedBits[reg] = afterThenBitsInitialized[reg];
-      if (initializedBits[reg] != afterElseBitsInitialized[reg]) {
-        mutableBitInitialization(reg) &= *afterElseBitsInitialized[reg];
-      }
-    }
-    for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-      initializedScalars[scalar] =
-          afterThenInitialized[scalar] && afterElseInitialized[scalar];
-      scalarGenerations[scalar] =
-          std::max(afterThenGenerations[scalar], afterElseGenerations[scalar]);
-      if (afterThenGenerations[scalar] == beforeGenerations[scalar] &&
-          afterElseGenerations[scalar] == beforeGenerations[scalar]) {
-        continue;
-      }
-      if (afterThenAffineScalarValues[scalar] &&
-          afterElseAffineScalarValues[scalar] &&
-          sameAffineValue(*afterThenAffineScalarValues[scalar],
-                          *afterElseAffineScalarValues[scalar])) {
-        affineScalarValues[scalar] = afterThenAffineScalarValues[scalar];
-      } else {
-        affineScalarValues[scalar].reset();
-      }
+    if (knownCondition ? *knownCondition : thenReachable && !elseReachable) {
+      restore(afterThen);
+    } else if (!knownCondition && thenReachable == elseReachable) {
+      const auto afterElse = snapshot();
+      restore(afterThen);
+      joinFlow(afterElse, before.scalarGenerations);
     }
     return addStatement(location, std::move(result));
   }
@@ -5554,10 +5527,7 @@ private:
       }
     }
 
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto scalar = static_cast<ScalarId>(program.scalars.size());
     program.scalars.push_back({
@@ -5617,17 +5587,13 @@ private:
       leaveScope();
       return failure();
     }
-    const auto afterBodyBitsInitialized = initializedBits;
-    const auto afterBodyInitialized = initializedScalars;
-    mergeExitGenerations(exits, beforeGenerations.size());
-    const auto afterBodyGenerations = scalarGenerations;
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+    mergeExitGenerations(exits);
+    const auto afterBody = snapshot();
+    restore(before);
     bool rangeMayExecute = true;
     if (!loop.iterable) {
       MQT_OQ3_TRY_ASSIGN(constantStart, isConstantExpression(loop.start));
@@ -5648,24 +5614,14 @@ private:
     if (nonempty) {
       rangeMayExecute = *nonempty;
       if (*nonempty) {
-        for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-          initializedBits[reg] = afterBodyBitsInitialized[reg];
-        }
-        for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-          initializedScalars[scalar] = afterBodyInitialized[scalar];
-        }
+        initializedBits = afterBody.bits;
+        initializedScalars = afterBody.scalars;
       }
     }
     if (rangeMayExecute) {
-      for (size_t scalar = 0; scalar < beforeGenerations.size(); ++scalar) {
-        if (afterBodyGenerations[scalar] != beforeGenerations[scalar]) {
-          affineScalarValues[scalar].reset();
-        }
-        scalarGenerations[scalar] = afterBodyGenerations[scalar];
-      }
+      forgetLoopAssignments(afterBody.scalarGenerations);
       for (const auto& state : exits) {
-        intersectInitialization(state, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
+        intersectInitialization(state);
       }
     }
     return addStatement(location, std::move(result));
@@ -5678,10 +5634,7 @@ private:
         .condition = condition,
         .body = {},
     };
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto outerLoopVariantScalars = loopVariantScalars;
     llvm::DenseSet<StringRef> blockLocalScalars;
@@ -5698,30 +5651,20 @@ private:
     if (failed(bodyResult)) {
       return failure();
     }
-    mergeExitGenerations(exits, beforeGenerations.size());
+    mergeExitGenerations(exits);
     const auto afterBodyGenerations = scalarGenerations;
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
-    for (size_t scalar = 0; scalar < beforeGenerations.size(); ++scalar) {
-      scalarGenerations[scalar] =
-          std::max(beforeGenerations[scalar], afterBodyGenerations[scalar]);
-      if (afterBodyGenerations[scalar] != beforeGenerations[scalar]) {
-        affineScalarValues[scalar].reset();
-      }
-    }
+    restore(before);
+    forgetLoopAssignments(afterBodyGenerations);
     llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
     MQT_OQ3_TRY_ASSIGN(knownCondition, constantCondition(loop.condition));
     if (knownCondition && *knownCondition && !exits.empty()) {
-      for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-        initializedBits[reg] = exits.front().bits[reg];
-      }
-      for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-        initializedScalars[scalar] = exits.front().scalars[scalar];
-      }
+      const auto& first = exits.front();
+      std::copy_n(first.bits.begin(), initializedBits.size(),
+                  initializedBits.begin());
+      std::copy_n(first.scalars.begin(), initializedScalars.size(),
+                  initializedScalars.begin());
       for (const auto& state : exits) {
-        intersectInitialization(state, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
+        intersectInitialization(state);
       }
     }
     return addStatement(location, std::move(result));
@@ -5742,22 +5685,12 @@ private:
     }
 
     std::set<int64_t> labels;
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
-    InitializationState merged{
-        .bits = beforeBitsInitialized,
-        .scalars = beforeInitialized,
-        .scalarGenerations = beforeGenerations,
-    };
-    auto mergedAffineScalarValues = beforeAffineScalarValues;
+    const auto before = snapshot();
+    auto merged = before;
     const auto analyzeBranch =
         [&](const ArrayRef<SyntaxStatementId> syntaxStatements,
             std::vector<StatementId>& statements) -> LogicalResult {
-      restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                         beforeGenerations);
-      restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+      restore(before);
       reachable = entryReachable;
       enterScope();
       const auto branchResult =
@@ -5770,28 +5703,10 @@ private:
         return success();
       }
       if (anyFallthrough) {
-        intersectInitialization(merged, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
-        for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-          if (merged.scalarGenerations[scalar] == beforeGenerations[scalar] &&
-              scalarGenerations[scalar] == beforeGenerations[scalar]) {
-            continue;
-          }
-          const auto previous = mergedAffineScalarValues[scalar];
-          const auto current = affineScalarValues[scalar];
-          if (!previous || !current || !sameAffineValue(*previous, *current)) {
-            affineScalarValues[scalar].reset();
-          }
-        }
+        joinFlow(merged, before.scalarGenerations);
       }
       anyFallthrough = true;
-      merged.bits = initializedBits;
-      merged.scalars = initializedScalars;
-      mergedAffineScalarValues = affineScalarValues;
-      for (size_t index = 0; index < beforeGenerations.size(); ++index) {
-        merged.scalarGenerations[index] =
-            std::max(merged.scalarGenerations[index], scalarGenerations[index]);
-      }
+      merged = snapshot();
       return success();
     };
 
@@ -5835,11 +5750,10 @@ private:
       return failure();
     }
 
-    restoreStatePrefix(merged.bits, merged.scalars, merged.scalarGenerations);
-    restoreAffineScalarValuesPrefix(mergedAffineScalarValues);
+    restore(merged);
     if (!anyFallthrough) {
       // An absent fallthrough path must not constrain loop-exit initialization.
-      for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
+      for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
         mutableBitInitialization(reg).set();
       }
       llvm::fill(initializedScalars, true);
