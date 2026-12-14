@@ -64,37 +64,6 @@ enum class GatePolicy : uint8_t {
   MQTCompatibility,
 };
 
-struct AnalysisResult;
-struct ParseResult;
-
-class ParsedProgram {
-public:
-  ParsedProgram(ParsedProgram&&) noexcept;
-  ParsedProgram& operator=(ParsedProgram&&) noexcept;
-  ~ParsedProgram();
-
-  ParsedProgram(const ParsedProgram&) = delete;
-  ParsedProgram& operator=(const ParsedProgram&) = delete;
-
-private:
-  struct Impl;
-  std::unique_ptr<Impl> impl;
-
-  explicit ParsedProgram(std::unique_ptr<Impl> implementation);
-
-  friend ParseResult parseOpenQASM(llvm::StringRef source);
-  friend ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr);
-  friend AnalysisResult analyzeOpenQASM(const ParsedProgram& program,
-                                        GatePolicy gatePolicy);
-};
-
-struct ParseResult {
-  std::unique_ptr<ParsedProgram> program;
-  std::vector<Diagnostic> diagnostics;
-
-  [[nodiscard]] explicit operator bool() const { return program != nullptr; }
-};
-
 enum class ScalarType : uint8_t {
   Bool,
   Int,
@@ -537,14 +506,6 @@ struct AnalysisResult {
 
   [[nodiscard]] explicit operator bool() const { return program != nullptr; }
 };
-
-[[nodiscard]] ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr);
-
-[[nodiscard]] ParseResult parseOpenQASM(llvm::StringRef source);
-
-[[nodiscard]] AnalysisResult
-analyzeOpenQASM(const ParsedProgram& program,
-                GatePolicy gatePolicy = GatePolicy::MQTCompatibility);
 
 [[nodiscard]] AnalysisResult
 analyzeOpenQASM(llvm::SourceMgr& sourceMgr,
