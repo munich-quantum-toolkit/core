@@ -55,8 +55,8 @@ private:
     std::optional<std::array<double, 3>> coordinates;
   };
 
-  [[nodiscard]] const std::optional<std::array<double, 3>>*
-  lookup(const Matrix4x4& matrix, uint64_t hash) const;
+  [[nodiscard]] const Entry* lookup(const Matrix4x4& matrix,
+                                    uint64_t hash) const;
 
   uint64_t seed_ = 0;
   std::vector<Entry> entries_;
@@ -131,6 +131,21 @@ public:
   decompose(const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
             function_ref<bool(size_t)> improves = {});
 
+  /// Forward matrix of a numeric single-qubit run member, if available.
+  [[nodiscard]] static std::optional<Matrix2x2> prepareSingle(Operation* op);
+
+  /// A site-independent two-qubit run member. The matrix is borrowed from
+  /// the shared table and is null when traversal must inspect the operation.
+  struct PreparedPair {
+    const Matrix4x4* matrix = nullptr;
+    size_t cost = 0;
+  };
+
+  /// Prepare an operation for repeated traversal of the same linear IR.
+  /// The shared table must outlive all uses of the returned pair.
+  [[nodiscard]] PreparedPair preparePair(UnitaryOpInterface operation,
+                                         const CompilerTarget& target);
+
   /// Native two-qubit count.
   ///
   /// Unavailable lowering is never a zero-cost gate.
@@ -198,7 +213,12 @@ public:
   /// operand order.
   ///
   /// Matrices always represent forward circuit execution.
-  void append(Operation* operation, ArrayRef<size_t> vertices);
+  /// A prepared pair must describe this operation on the same target.
+  void append(Operation* operation, ArrayRef<size_t> vertices,
+              NativeCostAnalysis::PreparedPair prepared = {});
+  /// Observe a numeric single-qubit gate known to cost zero entanglers.
+  /// Supply its forward matrix even in backward traversal.
+  void appendSingle(const Matrix2x2& matrix, size_t vertex);
   /// Observe a routing SWAP before updating the logical-to-physical layout.
   void appendSwap(size_t first, size_t second);
   /// End pending runs before entering another region; retain this block's

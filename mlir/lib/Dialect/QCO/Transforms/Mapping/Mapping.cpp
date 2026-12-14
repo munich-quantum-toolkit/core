@@ -27,6 +27,7 @@
 #include "mqt/Dialect/QCO/Utils/Graph.h"
 #include "mqt/Dialect/QCO/Utils/Layout.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/Sorting.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -594,9 +595,13 @@ private:
       // A boundary or readout barrier ends the interaction window.
       QubitIndex other = END;
       bool first = false;
+      // One-based index into singleMatrices. Zero retains ordinary scoring.
+      uint16_t singleIndex = 0;
+      NativeCostAnalysis::PreparedPair prepared{};
     };
 
     SmallVector<SmallVector<Step>> streams;
+    std::vector<Matrix2x2> singleMatrices;
     bool sawBarrier = false;
 
     explicit Lookahead(size_t width) : streams(width) {
@@ -1967,6 +1972,29 @@ private:
       return std::move(trials.front());
     }
 
+    if (env.lookahead && env.nativeCosts &&
+        env.target.hasUniformOperationSupport()) {
+      NativeCostAnalysis analysis(env.seed, env.nativeCosts.get());
+      auto& matrices = env.lookahead->singleMatrices;
+      for (auto [q, stream] : enumerate(env.lookahead->streams)) {
+        for (auto& step : stream) {
+          if (step.first) {
+            step.prepared = analysis.preparePair(
+                cast<UnitaryOpInterface>(step.wire.operation()), env.target);
+          } else if (step.other == q &&
+                     matrices.size() < std::numeric_limits<uint16_t>::max()) {
+            // A synthesis basis guarantees zero entanglers for numeric
+            // single-qubit gates. Only the matrix affects the pending run.
+            if (auto matrix =
+                    NativeCostAnalysis::prepareSingle(step.wire.operation())) {
+              matrices.push_back(*matrix);
+              step.singleIndex = static_cast<uint16_t>(matrices.size());
+            }
+          }
+        }
+      }
+    }
+
     Block& block = func.getFunctionBody().front();
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
@@ -2389,7 +2417,12 @@ private:
             continue;
           }
           if (state.costs) {
-            state.costs->append(op, {site});
+            if (step.singleIndex != 0) {
+              state.costs->appendSingle(
+                  env.lookahead->singleMatrices[step.singleIndex - 1], site);
+            } else {
+              state.costs->append(op, {site});
+            }
           }
         } else {
           if (pending[other] != q) {
@@ -2406,7 +2439,8 @@ private:
           if (state.costs) {
             const std::array vertices = step.first ? std::array{site, partner}
                                                    : std::array{partner, site};
-            state.costs->append(op, vertices);
+            const auto& first = step.first ? step : *positions[other];
+            state.costs->append(op, vertices, first.prepared);
           }
           positions[other] += stride;
           next->push_back(other);

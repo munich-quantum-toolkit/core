@@ -1592,6 +1592,92 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
   }
 }
 
+TEST_F(TargetSynthesisTest, PreparedPairsPreserveControlledPhaseCosts) {
+  using mlir::qco::NativeCostTracker;
+  using mlir::qco::WireDirection;
+  const auto target =
+      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}));
+  auto moduleOp = build([](QCOProgramBuilder& builder) {
+    auto a = builder.staticQubit(0);
+    auto b = builder.staticQubit(1);
+    auto c = builder.staticQubit(2);
+    std::tie(b, a) = builder.cp(std::numbers::pi, b, a);
+    std::tie(c, b) = builder.cp(std::numbers::pi / 2., c, b);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto shared = mlir::qco::NativeCostTable::precompute(*moduleOp, 2023);
+  mlir::qco::NativeCostAnalysis analysis(2023, shared.get());
+  auto gates = llvm::to_vector(mainFunction(*moduleOp).getOps<CtrlOp>());
+  ASSERT_EQ(gates.size(), 2U);
+  const std::array pairs{
+      analysis.preparePair(gates[0], target),
+      analysis.preparePair(gates[1], target),
+  };
+  ASSERT_NE(pairs[0].matrix, nullptr);
+  ASSERT_NE(pairs[1].matrix, nullptr);
+  EXPECT_EQ(pairs[0].cost, 1U);
+  EXPECT_EQ(pairs[1].cost, 2U);
+  EXPECT_EQ(analysis.preparePair(gates[0], makeUCxLineTarget()).matrix,
+            nullptr);
+
+  NativeCostTracker ordinary(target, 2023);
+  NativeCostTracker prepared(target, 2023, shared.get());
+  for (auto direction : {WireDirection::Forward, WireDirection::Backward}) {
+    ordinary.reset(direction);
+    prepared.reset(direction);
+    for (size_t i = 0; i < gates.size(); ++i) {
+      const auto index = direction == WireDirection::Forward ? i : 1 - i;
+      const std::array vertices{index + 1, index};
+      ordinary.append(gates[index], vertices);
+      prepared.append(gates[index], vertices, pairs[index]);
+    }
+    EXPECT_EQ(prepared.score(), ordinary.score());
+  }
+}
+
+TEST_F(TargetSynthesisTest, PreparedPairsRetainBasisChangesForFusion) {
+  using mlir::qco::NativeCostTracker;
+  using mlir::qco::WireDirection;
+  const auto target =
+      makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}));
+  auto moduleOp = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    builder.cz(a, builder.h(b));
+    return llvm::SmallVector<Value>{};
+  });
+  const auto shared = mlir::qco::NativeCostTable::precompute(*moduleOp, 2023);
+  mlir::qco::NativeCostAnalysis analysis(2023, shared.get());
+  auto gates = llvm::to_vector(
+      mainFunction(*moduleOp).getOps<mlir::qco::UnitaryOpInterface>());
+  ASSERT_EQ(gates.size(), 3U);
+  const auto cx = analysis.preparePair(gates.front(), target);
+  const auto h =
+      mlir::qco::NativeCostAnalysis::prepareSingle(gates[1].getOperation());
+  const auto cz = analysis.preparePair(gates.back(), target);
+  ASSERT_TRUE(h);
+  ASSERT_NE(cx.matrix, nullptr);
+  ASSERT_NE(cz.matrix, nullptr);
+  const std::array<size_t, 2> vertices{0, 1};
+  NativeCostTracker tracker(target, 2023, shared.get());
+  for (auto direction : {WireDirection::Forward, WireDirection::Backward}) {
+    for (bool reuse : {false, true}) {
+      tracker.reset(direction);
+      const bool forward = direction == WireDirection::Forward;
+      tracker.append(forward ? gates.front() : gates.back(), vertices,
+                     forward ? cx : cz);
+      if (reuse) {
+        tracker.appendSingle(*h, 1);
+      } else {
+        tracker.append(gates[1], llvm::ArrayRef<size_t>{1});
+      }
+      tracker.append(forward ? gates.back() : gates.front(), vertices,
+                     forward ? cz : cx);
+      // The target Hadamard changes CX into CZ, so both entanglers cancel.
+      EXPECT_EQ(tracker.score(), (std::pair<size_t, size_t>{0, 0}));
+    }
+  }
+}
+
 TEST_F(TargetSynthesisTest, NativeCostEstimatesRuntimeControlledPhase) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
 module {

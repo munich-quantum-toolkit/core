@@ -422,6 +422,11 @@ count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Final synthesis can change
 the gate count.
 
+When the target supports the same operations at every placement, trials can
+reuse single-qubit matrices and native two-qubit costs. The mapper still
+accounts for gate fusion in each layout and checks site-dependent costs at the
+selected sites.
+
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.
