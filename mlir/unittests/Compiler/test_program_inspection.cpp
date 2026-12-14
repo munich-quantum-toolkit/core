@@ -495,18 +495,6 @@ TEST(ProgramInspection, DepthWithGateModifiers) {
                             2);
 }
 
-TEST(ProgramInspection, DepthWithFunctionCalls) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    gate foo a { h a; x a; }
-    qubit[3] q;
-    foo q[0];
-    h q[1];
-    x q[1];
-  )",
-                            std::nullopt);
-}
-
 TEST(ProgramInspection, DepthAlignsBarriersWithoutAddingLayers) {
   expectDepthInBothDialects(R"(
     OPENQASM 3.0; include "stdgates.inc";
@@ -546,19 +534,6 @@ TEST(ProgramInspection, DepthCountsMeasureResetAndIdentityButNotGlobalPhase) {
                             0);
 }
 
-TEST(ProgramInspection, DepthFollowsClassicalFeedForward) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit[2] c;
-    h q[0];              // q0: 1
-    c[0] = measure q[0]; // q0, c0: 2
-    if (c[0]) x q[1];    // c0, q1: 3 (waits for the measured bit)
-    c[1] = measure q[1]; // q1, c1: 4
-  )",
-                            4);
-}
-
 TEST(ProgramInspection, DepthOrdersMeasurementsIntoTheSameBit) {
   expectDepthInBothDialects(R"(
     OPENQASM 3.0; include "stdgates.inc";
@@ -578,19 +553,6 @@ TEST(ProgramInspection, DepthOrdersMeasurementsIntoTheSameBit) {
     c[1] = measure q[1]; // q1, c1: 1
   )",
                             3);
-}
-
-TEST(ProgramInspection, DepthWithBlockControlFlow) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit c = measure q[0];
-    if (c) {
-      x q[1];
-      y q[1];
-    }
-  )",
-                            2);
 }
 
 TEST(ProgramInspection, DepthFollowsScalarQubits) {
@@ -622,85 +584,6 @@ TEST(ProgramInspection, DepthFollowsStaticQubits) {
   )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
   expectDepthInBothDialects(std::move(*qc), 2);
-}
-
-TEST(ProgramInspection, DepthOrdersConditionalsOnBitsWrittenInIfBodies) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    bit[2] c = "00";
-    h q[0]; h q[0];                // q0: 2
-    c[0] = measure q[0];           // q0, c0: 3
-    if (c[0]) c[1] = measure q[1]; // c0, c1, q1: 4
-    if (c[1]) x q[2];              // c1, q2: 5 (waits for c1)
-  )",
-                            5);
-}
-
-TEST(ProgramInspection, DepthOrdersConditionalsOnBitsCopiedInIfBodies) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    bit[3] c = "000";
-    h q[0]; h q[0];        // q0: 2
-    c[0] = measure q[0];   // q0, c0: 3
-    if (c[2]) c[1] = c[0]; // c0, c1, c2: 4 (reads c0)
-    if (c[1]) x q[2];      // c1, q2: 5 (waits for c1)
-  )",
-                            5);
-}
-
-TEST(ProgramInspection, DepthOrdersConditionalsOnCopiedBits) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit[2] c = "00";
-    h q[0]; h q[0];      // q0: 2
-    c[0] = measure q[0]; // q0, c0: 3
-    c[1] = c[0];         // c1: 3 (a copy adds no layer)
-    if (c[1]) x q[1];    // c1, q1: 4
-  )",
-                            4);
-}
-
-TEST(ProgramInspection, DepthOrdersConditionalsOnDerivedConditions) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit c;
-    h q[0];           // q0: 1
-    c = measure q[0]; // q0, c: 2
-    if (!c) x q[1];   // c, q1: 3
-  )",
-                            3);
-}
-
-TEST(ProgramInspection, DepthOrdersConditionalsOnWholeRegisters) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    bit[2] c = "00";
-    c[0] = measure q[1];    // q1, c0: 1
-    h q[0]; h q[0]; h q[0]; // q0: 3
-    c[1] = measure q[0];    // q0, c1: 4
-    if (c == 1) x q[2];     // c0, c1, q2: 5
-  )",
-                            5);
-}
-
-TEST(ProgramInspection, DepthCountsShortCircuitConditionsAsOneLayer) {
-  // The frontend lowers `&&` to a classical `scf.if` that yields the
-  // condition; only the conditional using it is a layer.
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    bit[2] c = "00";
-    c[0] = measure q[0];      // q0, c0: 1
-    h q[1]; h q[1];           // q1: 2
-    c[1] = measure q[1];      // q1, c1: 3
-    if (c[0] && c[1]) x q[2]; // c0, c1, q2: 4
-  )",
-                            4);
 }
 
 TEST(ProgramInspection, DepthOrdersGatesOnClassicalOperands) {
@@ -738,20 +621,6 @@ TEST(ProgramInspection, DepthOrdersGatesOnClassicalOperands) {
   }
 }
 
-TEST(ProgramInspection, DepthOrdersConditionalsOnCopiedRegisters) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit[2] c = "00";
-    bit[2] d = "00";
-    h q[0]; h q[0];      // q0: 2
-    c[0] = measure q[0]; // q0, c0: 3
-    d = c;               // d0: 3 (a copy adds no layer)
-    if (d[0]) x q[1];    // d0, q1: 4
-  )",
-                            4);
-}
-
 TEST(ProgramInspection, DepthOrdersGatesOnUnstoredMeasurements) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
@@ -771,31 +640,38 @@ TEST(ProgramInspection, DepthOrdersGatesOnUnstoredMeasurements) {
   expectDepthInBothDialects(std::move(*qc), 4);
 }
 
-TEST(ProgramInspection, DepthOrdersIfBodiesOnOperandsDefinedAbove) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @main() attributes {mqt.entry_point} {
-        %zero = arith.constant 0 : index
-        %one = arith.constant 1 : index
-        %q = qc.static 0 : !qc.qubit
-        %r = qc.static 1 : !qc.qubit
-        %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<2>
-        qc.h %q : !qc.qubit
-        qc.h %q : !qc.qubit
-        %m = qc.measure %q : !qc.qubit -> i1
-        cbit.store %m, %bits[%zero] : !cbit.reg<2>
-        %b0 = cbit.load %bits[%zero] : !cbit.reg<2>
-        %angle = arith.uitofp %b0 : i1 to f64
-        %b1 = cbit.load %bits[%one] : !cbit.reg<2>
-        scf.if %b1 {
-          qc.rx(%angle) %r : !qc.qubit
+TEST(ProgramInspection, DepthOrdersGatesOnMeasurementsStoredTwice) {
+  // Overwriting either bit must not delay the gate that reads %m.
+  for (const auto* stores : {
+           "cbit.store %m, %c[%zero] : !cbit.reg<1>\n"
+           "cbit.store %m, %d[%zero] : !cbit.reg<1>",
+           "cbit.store %m, %d[%zero] : !cbit.reg<1>\n"
+           "cbit.store %m, %c[%zero] : !cbit.reg<1>",
+       }) {
+    SCOPED_TRACE(stores);
+    auto qc = mlir::QCProgram::fromMLIRString(std::string(R"(
+      module {
+        func.func @main() attributes {mqt.entry_point} {
+          %zero = arith.constant 0 : index
+          %q = qc.static 0 : !qc.qubit
+          %r = qc.static 1 : !qc.qubit
+          %s = qc.static 2 : !qc.qubit
+          %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+          %d = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+          %m = qc.measure %q : !qc.qubit -> i1
+    )") + stores + R"(
+          %n = qc.measure %r : !qc.qubit -> i1
+          cbit.store %n, %d[%zero] : !cbit.reg<1>
+          %angle = arith.uitofp %m : i1 to f64
+          qc.rx(%angle) %s : !qc.qubit
+          return
         }
-        return
       }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  expectDepthInBothDialects(std::move(*qc), 4);
+    )");
+    ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+    // q, c: 1; r, d: 2; s: 2 (waits only for %m)
+    expectDepthInBothDialects(std::move(*qc), 2);
+  }
 }
 
 TEST(ProgramInspection, DepthIgnoresGlobalPhasesWithClassicalOperands) {
@@ -812,15 +688,12 @@ TEST(ProgramInspection, DepthIgnoresGlobalPhasesWithClassicalOperands) {
         %angle = arith.uitofp %bit : i1 to f64
         qc.gphase(%angle)
         %again = cbit.load %bits[%zero] : !cbit.reg<1>
-        scf.if %again {
-          qc.x %s : !qc.qubit
-        }
         return
       }
     }
   )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  expectDepthInBothDialects(std::move(*qc), 2);
+  expectDepthInBothDialects(std::move(*qc), 1);
 }
 
 TEST(ProgramInspection, DepthFollowsQubitAliases) {
@@ -886,43 +759,106 @@ TEST(ProgramInspection, DepthFollowsQubitsThroughPackedTensors) {
   expectDepth(*qco, 3);
 }
 
-TEST(ProgramInspection, DepthWithGateModifiersInIfBodies) {
-  expectDepthInBothDialects(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[2] q;
-    bit c = measure q[0];           // q0, c: 1
-    if (c) { ctrl @ x q[0], q[1]; } // c, q0, q1: 2
-  )",
-                            2);
+TEST(ProgramInspection, DepthOrdersGatesOnlyOnTheirMeasurements) {
+  // The angle reads only %ma. The register tensor links the measurement of %a
+  // to the earlier, deeper measurement of %b, which must not delay the gate.
+  auto qco = mlir::QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %a = qco.static 0 : !qco.qubit
+        %b = qco.static 1 : !qco.qubit
+        %r = qco.static 2 : !qco.qubit
+        %t = qtensor.from_elements %a, %b : tensor<2x!qco.qubit>
+        %t1, %b0 = qtensor.extract %t[%one] : tensor<2x!qco.qubit>
+        %b1 = qco.h %b0 : !qco.qubit
+        %b2 = qco.h %b1 : !qco.qubit
+        %b3 = qco.h %b2 : !qco.qubit
+        %b4, %mb = qco.measure %b3 : !qco.qubit
+        %t2 = qtensor.insert %b4 into %t1[%one] : tensor<2x!qco.qubit>
+        %t3, %a0 = qtensor.extract %t2[%zero] : tensor<2x!qco.qubit>
+        %a1, %ma = qco.measure %a0 : !qco.qubit
+        %t4 = qtensor.insert %a1 into %t3[%zero] : tensor<2x!qco.qubit>
+        %angle = arith.uitofp %ma : i1 to f64
+        %r1 = qco.rx(%angle) %r : !qco.qubit
+        qco.sink %r1 : !qco.qubit
+        qtensor.dealloc %t4 : tensor<2x!qco.qubit>
+        return
+      }
+    }
+  )");
+  ASSERT_TRUE(static_cast<bool>(qco)) << llvm::toString(qco.takeError());
+  // b: 4; a: 1; r: 2 (waits only for %ma)
+  expectDepth(*qco, 4);
 }
 
-TEST(ProgramInspection, DepthFollowsScalarQubitsThroughIfBodies) {
+TEST(ProgramInspection, DepthOrdersMeasurementsIntoBit) {
   expectDepthInBothDialects(R"(
     OPENQASM 3.0; include "stdgates.inc";
-    qubit q;
-    qubit r;
-    bit c = measure q; // q, c: 1
-    if (c) { x r; }    // c, r: 2
-    h r;               // r: 3
+    qubit[2] q; bit[2] c = "00"; bit[2] dst;
+    h q[0]; h q[0];
+    c[0] = measure q[0];   // q0, c0: 3
+    dst = c;               // dst0, dst1: 3 (no layer)
+    dst[0] = measure q[1]; // q1, dst0: 4
+  )",
+                            4);
+}
+
+TEST(ProgramInspection, DepthWithMeasurementsIntoSeparateBits) {
+  expectDepthInBothDialects(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[3] q; bit c;
+    c = measure q[0];       // q0, c: 1
+    bool saved = c;         // saved: 1 (a copy adds no layer)
+    h q[1]; h q[1]; h q[1]; // q1: 3
+    c = measure q[1];       // q1, c: 4
+    rx(float(saved)) q[2];  // saved, q2: 2 (does not wait for c)
+  )",
+                            4);
+}
+
+TEST(ProgramInspection, DepthCountsDelaysAsLayers) {
+  expectDepthInBothDialects(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[1] q;
+    h q[0];
+    delay[1dt] q[0];
+    x q[0];
   )",
                             3);
 }
 
-TEST(ProgramInspection, DepthCountsBothIfBranchesAsOneLayer) {
+TEST(ProgramInspection, DepthRejectsAnglesFromClassicalArrays) {
+  // Depth does not analyze which store a load of a mutable array reads.
   expectDepthInBothDialects(R"(
     OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
-    bit[2] c;
-    h q[0];
-    c[0] = measure q[0];
-    if (c[0]) {
-      x q[1];
-    } else {
-      x q[2];
-    }
-    c[1] = measure q[2];
+    qubit[2] q;
+    bit c;
+    array[float, 1] a;
+    c = measure q[0];
+    a[0] = float(c);
+    rx(a[0]) q[1];
   )",
-                            4);
+                            std::nullopt);
+}
+
+TEST(ProgramInspection, DepthRejectsMeasurementsStoredToMemRefBits) {
+  // Depth would lose the order of measurements into such a bit.
+  auto qc = mlir::QCProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %zero = arith.constant 0 : index
+        %q = qc.static 0 : !qc.qubit
+        %bits = memref.alloca() : memref<1xi1>
+        %m = qc.measure %q : !qc.qubit -> i1
+        memref.store %m, %bits[%zero] : memref<1xi1>
+        return
+      }
+    }
+  )");
+  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  expectDepthInBothDialects(std::move(*qc), std::nullopt);
 }
 
 TEST(ProgramInspection, DepthRejectsUnresolvedQubits) {
@@ -940,25 +876,6 @@ TEST(ProgramInspection, DepthRejectsUnresolvedQubits) {
   ASSERT_TRUE(static_cast<bool>(dynamicIndex))
       << llvm::toString(dynamicIndex.takeError());
   expectDepth(*dynamicIndex, std::nullopt);
-}
-
-TEST(ProgramInspection, DepthRejectsUnresolvedQubitsInIfBodies) {
-  // The condition reads a known bit, so only the qubit is unresolved.
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @main(%q: !qc.qubit) attributes {mqt.entry_point} {
-        %zero = arith.constant 0 : index
-        %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-        %bit = cbit.load %bits[%zero] : !cbit.reg<1>
-        scf.if %bit {
-          qc.h %q : !qc.qubit
-        }
-        return
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  expectDepth(*qc, std::nullopt);
 }
 
 TEST(ProgramInspection, DepthRejectsUnresolvedQubitStores) {
@@ -982,23 +899,7 @@ TEST(ProgramInspection, DepthRejectsUnresolvedQubitStores) {
   expectDepth(*qc, std::nullopt);
 }
 
-TEST(ProgramInspection, DepthRejectsConditionsWithoutBits) {
-  auto qc = mlir::QCProgram::fromMLIRString(R"(
-    module {
-      func.func @main(%condition: i1) attributes {mqt.entry_point} {
-        %q = qc.static 0 : !qc.qubit
-        scf.if %condition {
-          qc.x %q : !qc.qubit
-        }
-        return
-      }
-    }
-  )");
-  ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  expectDepthInBothDialects(std::move(*qc), std::nullopt);
-}
-
-TEST(ProgramInspection, DepthWithSwitchControlFlow) {
+TEST(ProgramInspection, DepthRejectsSwitchControlFlow) {
   expectDepthInBothDialects(R"(OPENQASM 3.0;
     include "stdgates.inc";
     qubit[3] q;
@@ -1017,7 +918,7 @@ TEST(ProgramInspection, DepthWithSwitchControlFlow) {
                             std::nullopt);
 }
 
-TEST(ProgramInspection, DepthWithComplexControlFlow) {
+TEST(ProgramInspection, DepthRejectsComplexControlFlow) {
   expectDepthInBothDialects(R"(OPENQASM 3.0;
     include "stdgates.inc";
     qubit[3] q;
@@ -1034,7 +935,7 @@ TEST(ProgramInspection, DepthWithComplexControlFlow) {
                             std::nullopt);
 }
 
-TEST(ProgramInspection, DepthForDynamicLoops) {
+TEST(ProgramInspection, DepthRejectsDynamicLoops) {
   expectDepthInBothDialects(R"(OPENQASM 3.0;
     include "stdgates.inc";
     qubit[3] q;
@@ -1042,6 +943,19 @@ TEST(ProgramInspection, DepthForDynamicLoops) {
     while (condition) {
       ctrl @ x q[0], q[1];
     }
+  )",
+                            std::nullopt);
+}
+
+TEST(ProgramInspection, DepthRejectsClassicalFeedForward) {
+  expectDepthInBothDialects(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[2] q;
+    bit[2] c;
+    h q[0];              // q0: 1
+    c[0] = measure q[0]; // q0, c0: 2
+    if (c[0]) x q[1];    // c0, q1: 3 (waits for the measured bit)
+    c[1] = measure q[1]; // q1, c1: 4
   )",
                             std::nullopt);
 }

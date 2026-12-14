@@ -370,19 +370,20 @@ public:
   /// Uses the rules of numGates().
   [[nodiscard]] size_t numTwoQubitGates() const;
 
-  /// Compute the circuit depth of the entry point.
+  /// Compute the depth of the entry-point circuit.
   ///
-  /// Gates, measurements, and resets add one layer. Measurements include the
-  /// bit they are stored to. Barriers align their qubits without adding a
-  /// layer. A gate modifier or an ``if`` adds exactly one layer over every
-  /// qubit and bit it uses, regardless of the depth of its body. Operations
-  /// also wait for the bits that their classical operands and conditions read.
-  /// A bit copy and a classical ``if`` that only computes a condition, such as
-  /// a lowered ``&&``, add no layer.
+  /// Gates, measurements, resets, and delays add one layer. A measurement
+  /// also waits for earlier writes to the bits it is stored to. Barriers align
+  /// their qubits without adding a layer. A gate modifier adds exactly one
+  /// layer over its qubits, regardless of the depth of its body. A gate waits
+  /// until its classical operands, such as angles derived from measurement
+  /// results, are ready. A later write to a bit does not delay a value that was
+  /// read from it before. A bit copy adds no layer.
   ///
-  /// Returns `std::nullopt` for loops, calls, other control flow, qubits
-  /// without a known wire, qubit stores at unknown slots, conditions that read
-  /// no known bit, and an ``if`` nested in a modifier or ``if`` body.
+  /// Returns `std::nullopt` for loops, calls, conditionals and other control
+  /// flow, qubits without a known register slot, qubit stores at unknown
+  /// slots, classical operands read from a `memref`, and measurement results
+  /// stored to a `memref`.
   [[nodiscard]] std::optional<size_t> depth() const;
 
   /// Count entry-point gates by name.
