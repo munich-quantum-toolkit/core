@@ -619,9 +619,15 @@ public:
     const CachedEdge<Node> right{y.p, y.w / scale};
 
     auto& computeTable = getAddComputeTable<Node>();
-    const auto key = computeTable.hash(left, right);
-    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
-      return {r->p, r->w * scale};
+    auto& policy = IsVector<Node> ? vectorAddPolicy_ : matrixAddPolicy_;
+    const bool cached = policy.caches(var);
+    const auto key = cached ? computeTable.hash(left, right) : 0U;
+    if (cached) {
+      const auto* r = computeTable.lookupAt(key, left, right);
+      policy.record(r != nullptr);
+      if (r != nullptr) {
+        return {r->p, r->w * scale};
+      }
     }
 
     constexpr std::size_t n = std::tuple_size_v<decltype(x.p->e)>;
@@ -631,11 +637,57 @@ public:
                      weightedSuccessor(right, var, i), var - 1);
     }
     auto r = makeDDNode(var, edge);
-    computeTable.insertAt(key, left, right, r);
+    if (cached) {
+      computeTable.insertAt(key, left, right, r);
+    }
     r.w = r.w * scale;
     return r;
   }
 
+private:
+  /// Chooses the DD levels at which an addition consults its compute table.
+  ///
+  /// An addition repeats only when its operands share structure. Without
+  /// repeats, a lookup and an insertion cost more than recomputing a node
+  /// next to the terminals. The policy watches the hit rate over a window of
+  /// lookups and, while it stays low, leaves the lowest levels uncached. The
+  /// levels above stay cached, which limits the work that a missed repeat can
+  /// cause to the few nodes below them.
+  class AdditionCachePolicy {
+  public:
+    /// Whether an addition at @p level uses the compute table.
+    [[nodiscard]] bool caches(const Qubit level) const noexcept {
+      return level >= firstCachedLevel_;
+    }
+
+    /// Record the outcome of one lookup.
+    void record(const bool hit) noexcept {
+      hits_ += hit ? 1U : 0U;
+      if (++lookups_ == WINDOW) {
+        firstCachedLevel_ =
+            hits_ * MIN_LOOKUPS_PER_HIT < lookups_ ? UNCACHED_LEVELS : 0;
+        lookups_ = 0;
+        hits_ = 0;
+      }
+    }
+
+  private:
+    /// Number of lookups after which the policy decides again.
+    static constexpr uint32_t WINDOW = 4096;
+    /// The lowest levels stay cached while one lookup in this many hits.
+    static constexpr uint32_t MIN_LOOKUPS_PER_HIT = 32;
+    /// Number of levels above the terminals that a low hit rate leaves
+    /// uncached.
+    static constexpr Qubit UNCACHED_LEVELS = 2;
+
+    uint32_t lookups_ = 0;
+    uint32_t hits_ = 0;
+    Qubit firstCachedLevel_ = 0;
+  };
+  AdditionCachePolicy vectorAddPolicy_;
+  AdditionCachePolicy matrixAddPolicy_;
+
+public:
   ///
   /// Vector conjugation
   ///

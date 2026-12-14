@@ -2300,6 +2300,81 @@ TEST(DDPackageTest, AddCacheKeyRetainsCommonScale) {
   EXPECT_EQ(package.vectorAdd.getStats().hits, hits + 1);
 }
 
+TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
+  constexpr Qubit qubits = 10;
+  constexpr auto dimension = size_t{1} << qubits;
+  // Additions of shared matrix structure repeat, so the cache must stay in
+  // use: Grover iterations as a matrix hit in about half of all lookups.
+  {
+    auto packageOwner = value(Package::create(qubits));
+    auto& package = *packageOwner;
+    Controls controls;
+    for (Qubit q = 0; q + 1 < qubits; ++q) {
+      controls.emplace(q);
+    }
+    auto matrix = mEdge::one();
+    package.incRef(matrix);
+    const auto apply = [&](const mEdge& gate) {
+      matrix = package.applyOperation(gate, matrix);
+    };
+    const auto layer = [&](const GateMatrix& gate) {
+      for (Qubit q = 0; q < qubits; ++q) {
+        apply(value(makeGate(package, gate, {q})));
+      }
+    };
+    layer(H_MAT);
+    for (size_t iteration = 0; iteration < 6; ++iteration) {
+      apply(value(makeGate(package, Z_MAT, {qubits - 1}, controls)));
+      layer(H_MAT);
+      layer(X_MAT);
+      apply(value(makeGate(package, Z_MAT, {qubits - 1}, controls)));
+      layer(X_MAT);
+      layer(H_MAT);
+    }
+    const auto& stats = package.matrixAdd.getStats();
+    EXPECT_GT(stats.lookups, 8192U);
+    EXPECT_GT(4 * stats.hits, stats.lookups);
+  }
+  // Additions of unshared states never repeat. The lowest levels then stay
+  // uncached, so most additions skip the table, and the sum stays exact.
+  auto packageOwner = value(Package::create(qubits));
+  auto& package = *packageOwner;
+  CVec left(dimension);
+  CVec right(dimension);
+  for (size_t i = 0; i < dimension; ++i) {
+    left[i] = {std::cos(static_cast<fp>(i)),
+               std::sin(1.5 * static_cast<fp>(i))};
+    right[i] = {std::sin(0.7 * static_cast<fp>(i)),
+                std::cos(2.3 * static_cast<fp>(i))};
+  }
+  const auto scale = [](CVec& vector) {
+    fp norm = 0.;
+    for (const auto& entry : vector) {
+      norm += std::norm(entry);
+    }
+    for (auto& entry : vector) {
+      entry /= std::sqrt(norm);
+    }
+  };
+  scale(left);
+  scale(right);
+  const auto x = value(makeStateFromVector(left, package));
+  const auto y = value(makeStateFromVector(right, package));
+  constexpr size_t repetitions = 24;
+  auto sum = y;
+  for (size_t i = 0; i < repetitions; ++i) {
+    sum = package.add(x, sum);
+  }
+  const auto amplitudes = value(getVector(sum));
+  for (size_t i = 0; i < dimension; ++i) {
+    const auto expected = (static_cast<fp>(repetitions) * left[i]) + right[i];
+    EXPECT_NEAR(std::abs(amplitudes[i] - expected), 0., 1e-10);
+  }
+  // Every sum visits one node pair per node of a full binary tree.
+  const auto additions = repetitions * (dimension - 1);
+  EXPECT_LT(2 * package.vectorAdd.getStats().lookups, additions);
+}
+
 TEST(DDPackageTest, WideCoherentAdditionRetainsNormalizationAndPhase) {
   for (const size_t width : {8U, 120U, 150U}) {
     for (const ComplexValue phase : {ComplexValue{1., 0.}, {0., 1.}}) {

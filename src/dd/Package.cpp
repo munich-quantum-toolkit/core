@@ -163,6 +163,8 @@ void Package::reset() {
   vUniqueTable.resetIds();
   mUniqueTable.resetIds();
   clearComputeTables();
+  vectorAddPolicy_ = {};
+  matrixAddPolicy_ = {};
   roots.reset();
 }
 
