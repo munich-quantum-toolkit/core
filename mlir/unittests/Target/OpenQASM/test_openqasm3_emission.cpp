@@ -1160,6 +1160,54 @@ TEST(OpenQASM3EmissionTest, ExportsPackedSlicesWithEquivalentBounds) {
   // Emission must express the packed copy as one assignment to stay within
   // the storage limit.
   EXPECT_TRUE(succeeded(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
+
+  // A context without the bounds models of the preparation pass cannot prove
+  // the packing, so emission reports the storage limit instead of aborting.
+  std::string prepared;
+  llvm::raw_string_ostream(prepared) << *program;
+  MLIRContext fresh(emissionDialects());
+  auto reparsed = parseSourceString<ModuleOp>(prepared, &fresh);
+  ASSERT_TRUE(reparsed);
+  ScopedDiagnosticHandler ignore(&fresh, [](Diagnostic&) { return success(); });
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*reparsed, ProgramFormat::OpenQASM3)));
+}
+
+TEST(OpenQASM3EmissionTest, ExportsPackedSlicesBoundByLoopVariables) {
+  MLIRContext context(emissionDialects());
+  // `scf` promises bounds models that the preparation pass does not register.
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() -> i64 attributes {mqt.entry_point} {
+      %q = qc.alloc : !qc.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %a = memref.alloca() : memref<60000xi64>
+      %scratch = memref.alloca() : memref<60000xi64>
+      %value = arith.constant 37 : i64
+      memref.store %value, %a[%zero] : memref<60000xi64>
+      memref.store %value, %a[%one] : memref<60000xi64>
+      scf.for %index = %zero to %two step %one {
+      qc.x %q : !qc.qubit
+      %n = arith.addi %index, %one : index
+      %end = arith.muli %n, %two : index
+      %input = memref.subview %a[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %first = memref.subview %scratch[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %second = memref.subview %scratch[%n] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1], offset: ?>>
+      %packed = memref.subview %scratch[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %dest = memref.subview %a[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %first : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %second : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1], offset: ?>>
+      memref.copy %packed, %dest : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      }
+      %result = memref.load %a[%one] : memref<60000xi64>
+      qc.dealloc %q : !qc.qubit
+      return %result : i64
+    }
+})mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  prepareForOpenQASM(*program);
+  EXPECT_TRUE(succeeded(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, KeepsSnapshotAcrossSourceWrites) {

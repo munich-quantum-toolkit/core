@@ -341,7 +341,13 @@ struct ArrayAssignments {
                      {Variable(offset), Variable(size), Variable(limit)}),
             [&](Value value, std::optional<int64_t>,
                 ValueBoundsConstraintSet&) {
-              return value == dyn_cast<Value>(offset);
+              // A dialect may promise bounds models that no one registered,
+              // and querying those aborts; keep such values opaque.
+              auto* owner = isa<BlockArgument>(value)
+                                ? value.getParentBlock()->getParentOp()
+                                : value.getDefiningOp();
+              return value == dyn_cast<Value>(offset) ||
+                     !owner->getName().hasInterface<ValueBoundsOpInterface>();
             });
         return succeeded(difference) && *difference == 0;
       };
