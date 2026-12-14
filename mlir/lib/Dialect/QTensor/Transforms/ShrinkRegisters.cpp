@@ -204,9 +204,12 @@ protected:
     GreedyRewriteConfig config;
     config.setScope(&getOperation().getRegion());
     config.setStrictness(GreedyRewriteStrictness::ExistingAndNewOps);
-    if (failed(
-            applyOpPatternsGreedily(candidates, std::move(patterns), config))) {
+    bool changed = false;
+    if (failed(applyOpPatternsGreedily(candidates, std::move(patterns), config,
+                                       &changed))) {
       signalPassFailure();
+    } else if (!changed) {
+      markAllAnalysesPreserved();
     }
   }
 };

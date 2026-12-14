@@ -2024,6 +2024,7 @@ struct VerifyTargetConformancePass final
 
 protected:
   void runOnOperation() override {
+    markAllAnalysesPreserved();
     ModuleOp moduleOp = getOperation();
     const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
     if (!environment) {
