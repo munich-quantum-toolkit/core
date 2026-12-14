@@ -8,12 +8,12 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Support/Pauli.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -21,417 +21,362 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
-#include <array>
+#include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <utility>
 
 namespace mlir::qco {
 namespace {
 
 using Axis = mqt::PauliAxis;
+struct Rotation;
 
-enum class LocalGate : uint8_t { Id, H, SX, SXdg, Z, S, Sdg };
-using Basis = std::array<LocalGate, 2>;
-
-/// A nonidentity factor of one Pauli word. The next occurrence is linked
-/// only when the two rotations are consecutive users of this wire.
+// A nonidentity Pauli and the boundaries of its wire in one rotation.
+// The next factor follows the sole user until a shared frame closes.
 struct Factor {
-  size_t term;
-  size_t slot;
-  Axis axis;
+  OpOperand* input;
+  Value output;
+  Axis axis = Axis::Z;
   Factor* next = nullptr;
+  Rotation* row = nullptr;
+  Value wire = {};
 };
 
 struct Frame {
-  size_t control;
-  size_t target;
-  Basis controlBasis;
-  Basis targetBasis;
+  Factor* control;
+  Factor* target;
+  Axis z;
+  Axis x;
 };
 
 struct Rotation {
   RZOp angle;
-  SmallVector<OpOperand*> inputs;
-  SmallVector<Value> outputs;
-  SmallVector<Operation*> remove;
+  bool sameSupport = false;
+  bool reachesBasisChange = false;
   SmallVector<Factor> factors;
-  SmallVector<Frame> start;
-  SmallVector<Frame> stop;
-};
+  SmallVector<std::pair<Operation*, Operation*>> pairs;
+  SmallVector<Frame> start, stop;
 
-} // namespace
-
-// Match CX ladders growing outward from the rotation. The matching
-// control and target uses certify the entire inverse network. A boundary
-// CX or Hadamard can belong to just one rotation.
-static bool readRotation(Rotation& row, size_t index,
-                         DenseSet<Operation*>& claimed) {
-  auto* left = row.angle->getPrevNode();
-  if (isa_and_nonnull<arith::ConstantOp>(left)) {
-    left = left->getPrevNode();
-  }
-  auto* right = row.angle->getNextNode();
-  Value before = row.angle.getQubitIn();
-  Value after = row.angle.getQubitOut();
-  SmallVector<Operation*> preBasis;
-  SmallVector<Operation*> forward;
-  SmallVector<Operation*> backward;
-  while (left != nullptr && right != nullptr && before.hasOneUse() &&
-         after.hasOneUse()) {
-    auto cx = dyn_cast<CtrlOp>(left);
-    auto undo = dyn_cast<CtrlOp>(right);
-    if (claimed.contains(left) || !isCX(cx) || !isCX(undo) ||
-        cx.getOutputTarget(0) != before || undo.getInputTarget(0) != after ||
-        cx.getOutputControl(0) != undo.getInputControl(0) ||
-        !cx.getOutputControl(0).hasOneUse()) {
-      break;
-    }
-    forward.push_back(left);
-    backward.push_back(right);
-    row.inputs.push_back(&left->getOpOperand(1));
-    row.outputs.push_back(undo.getOutputTarget(0));
-    before = cx.getInputControl(0);
-    after = undo.getOutputControl(0);
-    left = left->getPrevNode();
-    right = right->getNextNode();
-  }
-  if (forward.empty()) {
-    return false;
-  }
-  row.inputs.push_back(&forward.back()->getOpOperand(0));
-  row.outputs.push_back(after);
-  std::ranges::reverse(row.inputs);
-  std::ranges::reverse(row.outputs);
-  for (auto [slot, input, output] : llvm::enumerate(row.inputs, row.outputs)) {
-    if (!input->get().hasOneUse() || !output.hasOneUse()) {
-      return false;
-    }
-    auto* a = input->get().getDefiningOp();
-    auto* b = *output.getUsers().begin();
-    Axis axis = Axis::Z;
-    if (a != nullptr && a->getBlock() == row.angle->getBlock() &&
-        b->getBlock() == row.angle->getBlock() && !claimed.contains(a)) {
-      if (isa<HOp>(a) && isa<HOp>(b)) {
-        axis = Axis::X;
-      } else if (isa<SXOp>(a) && isa<SXdgOp>(b)) {
-        axis = Axis::Y;
-      }
-      if (axis != Axis::Z) {
-        preBasis.push_back(a);
-        row.remove.push_back(b);
-        input = &a->getOpOperand(0);
-        output = b->getResult(0);
-      }
-    }
-    row.factors.push_back({index, slot, axis});
-  }
-  claimed.insert(row.remove.begin(), row.remove.end());
-  claimed.insert(backward.begin(), backward.end());
-  // Erase users before definitions after the RZ and outputs are rewired.
-  row.remove.append(backward.rbegin(), backward.rend());
-  row.remove.append(forward);
-  row.remove.append(preBasis);
-  return true;
-}
-
-// Conjugate the first axis to +Z. Send a distinct second axis to +X
-// when both qubits vary, or to +Y when only the CNOT target varies.
-// The signs matter because the RZ angle is left untouched.
-static Basis basis(Axis a, Axis b = Axis::I, bool both = false) {
-  using enum LocalGate;
-  if (b == Axis::I || b == a) {
-    if (a == Axis::X) {
-      return {H};
-    }
-    if (a == Axis::Y) {
-      return {SX};
-    }
-    return {};
-  }
-  if (a == Axis::X) {
-    if (b == Axis::Y) {
-      return {H, both ? S : Z};
-    }
-    return {H, both ? Id : S};
-  }
-  if (a == Axis::Y) {
-    if (b == Axis::X) {
-      return both ? Basis{SX} : Basis{H, SXdg};
-    }
-    return both ? Basis{H, SXdg} : Basis{SX, Z};
-  }
-  if (b == Axis::X) {
-    return {both ? Id : S};
-  }
-  return {both ? Sdg : Id};
-}
-
-static Value changeBasis(OpBuilder& builder, Location loc, Value q, Basis gates,
-                         bool inverse) {
-  using enum LocalGate;
-  if (inverse) {
-    std::ranges::reverse(gates);
-  }
-  for (const auto gate : gates) {
-    switch (gate) {
-    case Id:
-      break;
-    case H:
-      q = HOp::create(builder, loc, q).getQubitOut();
-      break;
-    case Z:
-      q = ZOp::create(builder, loc, q).getQubitOut();
-      break;
-    case SX:
-    case SXdg:
-      q = (gate == SX) != inverse
-              ? SXOp::create(builder, loc, q).getQubitOut()
-              : SXdgOp::create(builder, loc, q).getQubitOut();
-      break;
-    case S:
-    case Sdg:
-      q = (gate == S) != inverse ? SOp::create(builder, loc, q).getQubitOut()
-                                 : SdgOp::create(builder, loc, q).getQubitOut();
-      break;
-    }
-  }
-  return q;
-}
-
-namespace {
-
-/// A pair of factors with at most two distinct combinations of axes.
-/// Each occurrence uses both factors without an intervening operation
-/// on either wire. Rotations on other wires can stay between them.
-struct Run {
-  Factor* a;
-  Factor* b;
-  size_t length = 1;
-  Axis otherA = Axis::I;
-  Axis otherB = Axis::I;
-
-  void extend() {
-    auto* x = a->next;
-    auto* y = b->next;
-    while (x != nullptr && y != nullptr && x->term == y->term && length < 64) {
-      if (x->axis != a->axis || y->axis != b->axis) {
-        if (otherA != Axis::I && (otherA != x->axis || otherB != y->axis)) {
-          break;
-        }
-        otherA = x->axis;
-        otherB = y->axis;
-      }
-      ++length;
-      x = x->next;
-      y = y->next;
-    }
-  }
-
-  void apply(MutableArrayRef<Rotation> rows) const {
-    // Conjugating ZZ or ZY by CX leaves Z or Y on the target alone.
-    // Conjugating XX leaves X on the control alone.
-    const bool otherTarget = otherB != Axis::I && otherB != b->axis;
-    const bool both = otherTarget && otherA != a->axis;
-    const bool swap = otherTarget && !both;
-    const auto f = basis(a->axis, otherA, both);
-    const auto g = basis(b->axis, otherB, both);
-    const auto firstA = a->axis;
-    const auto firstB = b->axis;
-    auto* x = a;
-    auto* y = b;
-    std::array<Factor*, 2> previous{};
-    for (size_t i = 0; i < length; ++i) {
-      const auto target = swap ? y->slot : x->slot;
-      const auto control = swap ? x->slot : y->slot;
-      const Frame frame{
-          .control = control,
-          .target = target,
-          .controlBasis = swap ? f : g,
-          .targetBasis = swap ? g : f,
-      };
-      if (i == 0) {
-        rows[x->term].start.push_back(frame);
-      }
-      if (i + 1 == length) {
-        rows[x->term].stop.push_back(frame);
-      }
-      const bool changed = x->axis != firstA || y->axis != firstB;
-      const bool useControl = changed && both;
-      x->axis = useControl ? Axis::X : changed ? Axis::Y : Axis::Z;
-      x->slot = useControl ? control : target;
-      y->axis = Axis::I;
-      // A fresh factor cannot extend across its inverse frame.
-      auto*& last = previous[static_cast<size_t>(useControl)];
-      if (last != nullptr) {
-        last->next = x;
-      }
-      last = x;
-      x = x->next;
-      last->next = nullptr;
-      y = y->next;
-    }
-  }
-};
-
-} // namespace
-
-static void planPauliSharing(MutableArrayRef<Rotation> rows) {
-  llvm::EquivalenceClasses<size_t> groups;
-  DenseMap<Value, Factor*> previous;
-  for (auto [index, row] : llvm::enumerate(rows)) {
-    groups.insert(index);
-    for (auto& x : row.factors) {
-      if (auto* p = previous.lookup(row.inputs[x.slot]->get())) {
-        p->next = &x;
-        groups.unionSets(index, p->term);
-      }
-      previous[row.outputs[x.slot]] = &x;
-    }
-  }
-  // Leave diagonal networks to phase synthesis and short ladders to
-  // local fusion. Four continuing wires allow two disjoint pairs. Include
-  // smaller rotations when they continue a run on the same wires.
-  DenseSet<size_t> eligible;
-  for (auto [index, row] : llvm::enumerate(rows)) {
-    if (llvm::count_if(row.factors,
-                       [](const Factor& f) { return f.next != nullptr; }) >=
-            4 &&
-        llvm::any_of(row.factors,
-                     [](const Factor& f) { return f.axis != Axis::Z; })) {
-      eligible.insert(groups.getLeaderValue(index));
-    }
-  }
-  for (auto [index, row] : llvm::enumerate(rows)) {
-    if (!eligible.contains(groups.getLeaderValue(index))) {
-      continue;
-    }
-    // Keep the next factors at the back. A bounded window limits both
-    // pair searches and erasures to constant work per removed factor.
-    SmallVector<Factor*> active;
-    for (auto& x : llvm::reverse(row.factors)) {
-      if (x.axis != Axis::I) {
-        active.push_back(&x);
-      }
-    }
-    while (active.size() > 1) {
-      Run best{nullptr, nullptr};
-      size_t drop = 0;
-      auto begin = active.rbegin();
-      for (size_t i = 0; i < std::min(active.size(), size_t{12}); ++i) {
-        for (size_t j = i + 1; j < active.size() && j <= i + 3; ++j) {
-          Run run{
-              begin[static_cast<std::ptrdiff_t>(i)],
-              begin[static_cast<std::ptrdiff_t>(j)],
-          };
-          run.extend();
-          if (run.length > best.length) {
-            best = run;
-            drop = j;
-          }
-        }
-      }
-      if (drop == 0) {
-        active.pop_back();
+  // Peel the inverse CNOTs from the root of a parity tree. Each pair
+  // exposes two independent subtrees, in any instruction order. A gate
+  // claimed by an inverse cannot also start the next rotation.
+  bool read(DenseSet<Operation*>& claimed) {
+    factors.push_back({&angle.getQubitInMutable(), angle.getQubitOut()});
+    size_t i = 0;
+    while (i < factors.size()) {
+      auto& f = factors[i];
+      auto* a = f.input->get().getDefiningOp();
+      auto* b = *f.output.user_begin();
+      if (a == nullptr || a->getBlock() != angle->getBlock() ||
+          b->getBlock() != a->getBlock() || claimed.contains(a)) {
+        ++i;
         continue;
       }
-      best.apply(rows);
-      active.erase(active.end() - 1 - static_cast<std::ptrdiff_t>(drop));
+      if (auto cx = dyn_cast<CtrlOp>(a); isCX(cx)) {
+        auto undo = dyn_cast<CtrlOp>(b);
+        if (!isCX(undo) || cx.getOutputTarget(0) != f.input->get() ||
+            undo.getInputTarget(0) != f.output ||
+            cx.getOutputControl(0) != undo.getInputControl(0)) {
+          ++i;
+          continue;
+        }
+        f.input = &a->getOpOperand(1);
+        f.output = undo.getOutputTarget(0);
+        factors.push_back({&a->getOpOperand(0), undo.getOutputControl(0)});
+      } else {
+        ++i;
+        if (isa<HOp>(a) && isa<HOp>(b)) {
+          f.axis = Axis::X;
+        } else if (isa<SXOp>(a) && isa<SXdgOp>(b)) {
+          f.axis = Axis::Y;
+        } else {
+          continue;
+        }
+        f.input = &a->getOpOperand(0);
+        f.output = b->getResult(0);
+      }
+      pairs.emplace_back(a, b);
+      claimed.insert(b);
+    }
+    std::ranges::reverse(factors);
+    return factors.size() > 1;
+  }
+
+  void replace(bool cancel = false) {
+    for (auto& f : factors) {
+      f.output.replaceAllUsesWith(cancel ? f.input->get() : f.wire);
+    }
+    // Remove users before their definitions on both sides of the RZ.
+    for (const auto& pair : llvm::reverse(pairs)) {
+      pair.second->erase();
+    }
+    if (cancel) {
+      angle.erase();
+    }
+    for (const auto& pair : pairs) {
+      pair.first->erase();
+    }
+  }
+
+  // Sharing part of a rotation followed by its inverse can hide cancellation.
+  bool cancels(Rotation& prev) {
+    if (prev.factors.size() != factors.size()) {
+      return false;
+    }
+    for (auto [a, b] : llvm::zip_equal(prev.factors, factors)) {
+      if (a.axis != b.axis || a.output != b.input->get()) {
+        return false;
+      }
+    }
+    const auto theta = mqt::valueToDouble(angle.getTheta());
+    return theta && std::isfinite(*theta) &&
+           mqt::valueToDouble(prev.angle.getTheta()) == -*theta;
+  }
+};
+
+// Cyclic permutations of X,Y,Z preserve signs. Choose which control
+// axis maps to Z and which target axis maps to X. A CX reduces exactly
+// ZZ, ZY, XX and YX, so exactly one of the chosen axes must match.
+struct Run {
+  Frame frame{};
+  size_t length = 1;
+
+  // Prefer ending at a change of support so the next set of rotations
+  // can share its entire parity. Bound the work on long products.
+  void consider(Factor* a, Factor* b) {
+    if (a->next->row != b->next->row) {
+      return;
+    }
+    for (const auto z : {Axis::Z, Axis::X, Axis::Y}) {
+      for (const auto x : {Axis::X, Axis::Y, Axis::Z}) {
+        auto* p = a;
+        auto* q = b;
+        size_t n = 0;
+        size_t complete = 0;
+        while (p != nullptr && q != nullptr && p->row == q->row && n < 64 &&
+               (p->axis == z) != (q->axis == x)) {
+          ++n;
+          if (!p->row->sameSupport) {
+            complete = n;
+          }
+          p = p->next;
+          q = q->next;
+        }
+        if (complete > 1) {
+          n = complete;
+        }
+        if (n > length) {
+          length = n;
+          frame = {.control = a, .target = b, .z = z, .x = x};
+        }
+      }
+    }
+  }
+
+  void apply() const {
+    auto [a, b, z, x] = frame;
+    a->row->start.push_back(frame);
+    Factor* prevA = nullptr;
+    Factor* prevB = nullptr;
+    const auto next = [](Axis t) {
+      return t == Axis::Z ? Axis::X : t == Axis::X ? Axis::Y : Axis::Z;
+    };
+    for (size_t i = 0; i < length; ++i) {
+      if (i + 1 == length) {
+        a->row->stop.push_back({.control = a, .target = b, .z = z, .x = x});
+      }
+      const bool keepTarget = a->axis == z;
+      auto*& previous = keepTarget ? prevB : prevA;
+      auto* live = keepTarget ? b : a;
+      if (keepTarget) {
+        a->axis = Axis::I;
+        b->axis = b->axis == next(x) ? Axis::Y : Axis::Z;
+      } else {
+        b->axis = Axis::I;
+        a->axis = a->axis == next(z) ? Axis::X : Axis::Y;
+      }
+      // Each surviving factor can share again, but only inside the frame.
+      if (previous != nullptr) {
+        previous->next = live;
+      }
+      previous = live;
+      a = a->next;
+      b = b->next;
+      live->next = nullptr;
+    }
+  }
+};
+} // namespace
+
+// Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
+// Keep the original RZ, including its SSA angle, and close frames inside out.
+static void emitRotation(Rotation& row) {
+  auto loc = row.angle.getLoc();
+  OpBuilder builder(row.angle);
+  const auto cx = [&](Value& a, Value& b) {
+    auto op = CtrlOp::create(builder, loc, a, b, [&](Value inner) {
+      return XOp::create(builder, loc, inner).getQubitOut();
+    });
+    a = op.getOutputControl(0);
+    b = op.getOutputTarget(0);
+  };
+  const auto change = [&](Frame frame, bool inverse) {
+    auto [a, b, z, x] = frame;
+    if (inverse) {
+      cx(a->wire, b->wire);
+    }
+    const auto cycle = [&](Value& q, bool forward) {
+      if (forward != inverse) {
+        q = HOp::create(builder, loc, q).getQubitOut();
+        q = SOp::create(builder, loc, q).getQubitOut();
+      } else {
+        q = SdgOp::create(builder, loc, q).getQubitOut();
+        q = HOp::create(builder, loc, q).getQubitOut();
+      }
+    };
+    if (z != Axis::Z) {
+      cycle(a->wire, z == Axis::X);
+    }
+    if (x != Axis::X) {
+      cycle(b->wire, x == Axis::Y);
+    }
+    if (!inverse) {
+      cx(a->wire, b->wire);
+    }
+  };
+  for (auto& f : row.factors) {
+    f.wire = f.input->get();
+  }
+  for (const auto& frame : row.start) {
+    change(frame, false);
+  }
+  auto live = llvm::make_filter_range(
+      row.factors, [](const Factor& f) { return f.axis != Axis::I; });
+  const auto basis = [&](bool inverse) {
+    for (auto& f : live) {
+      auto& q = f.wire;
+      if (f.axis == Axis::X) {
+        q = HOp::create(builder, loc, q).getQubitOut();
+      } else if (f.axis == Axis::Y) {
+        q = inverse ? SXdgOp::create(builder, loc, q).getQubitOut()
+                    : SXOp::create(builder, loc, q).getQubitOut();
+      }
+    }
+  };
+  basis(false);
+  // A common target lets the basis changes of consecutive CZs cancel.
+  auto& pivot = live.begin()->wire;
+  for (auto& f : llvm::reverse(llvm::drop_begin(live))) {
+    cx(f.wire, pivot);
+  }
+  row.angle.getQubitInMutable().set(pivot);
+  pivot = row.angle.getQubitOut();
+  builder.setInsertionPointAfter(row.angle);
+  for (auto& f : llvm::drop_begin(live)) {
+    cx(f.wire, pivot);
+  }
+  basis(true);
+  for (const auto& frame : llvm::reverse(row.stop)) {
+    change(frame, true);
+  }
+  row.replace();
+}
+
+// Consider a bounded set of continuing factors. Each step retires at
+// least one, or replaces two by a factor with a shorter chain of uses.
+static void plan(Rotation& row) {
+  constexpr size_t window = 16;
+  SmallVector<Factor*, window> active;
+  auto* it = row.factors.begin();
+  while (true) {
+    while (it != row.factors.end() && active.size() < window) {
+      if (it->axis != Axis::I && it->next != nullptr) {
+        active.push_back(it);
+      }
+      ++it;
+    }
+    if (active.size() < 2) {
+      return;
+    }
+    Run best;
+    for (auto [i, a] : llvm::enumerate(active)) {
+      for (auto* b : ArrayRef(active).take_front(i)) {
+        best.consider(a, b);
+      }
+    }
+    if (best.length == 1) {
+      active.erase(active.begin());
+    } else {
+      best.apply();
+      llvm::erase_if(active, [](Factor* f) {
+        return f->axis == Axis::I || f->next == nullptr;
+      });
     }
   }
 }
 
-// Keep the original RZ, including its SSA angle. Shared frames open at
-// the first rotation and close inside out at their last occurrence.
-static void emitRotation(Rotation& row) {
-  auto wires =
-      llvm::map_to_vector(row.inputs, [](OpOperand* v) { return v->get(); });
-  auto loc = row.angle.getLoc();
-  OpBuilder builder(row.angle);
-  const auto local = [&](size_t i, Basis gates, bool inverse) {
-    wires[i] = changeBasis(builder, loc, wires[i], gates, inverse);
-  };
-  const auto cx = [&](size_t control, size_t target) {
-    auto op =
-        CtrlOp::create(builder, loc, ValueRange{wires[control]}, wires[target],
-                       [&](Value inner) {
-                         return XOp::create(builder, loc, inner).getQubitOut();
-                       });
-    wires[control] = op.getOutputControl(0);
-    wires[target] = op.getOutputTarget(0);
-  };
-  for (const auto& f : row.start) {
-    local(f.control, f.controlBasis, false);
-    local(f.target, f.targetBasis, false);
-    cx(f.control, f.target);
-  }
-  SmallVector<size_t> live;
-  for (auto& f : row.factors) {
-    if (f.axis != Axis::I) {
-      local(f.slot, basis(f.axis), false);
-      live.push_back(f.slot);
+static void share(Block& block) {
+  SmallVector<Rotation, 0> rows;
+  DenseSet<Operation*> claimed;
+  for (auto angle : llvm::make_early_inc_range(block.getOps<RZOp>())) {
+    if (!angle.getQubitIn().getDefiningOp<CtrlOp>()) {
+      continue;
+    }
+    auto& row = rows.emplace_back();
+    row.angle = angle;
+    if (!row.read(claimed)) {
+      rows.pop_back();
+    } else if (rows.size() > 1 && row.cancels(rows[rows.size() - 2])) {
+      row.replace(/*cancel=*/true);
+      rows[rows.size() - 2].replace(/*cancel=*/true);
+      rows.pop_back_n(2);
     }
   }
-  for (size_t i = live.size() - 1; i > 0; --i) {
-    cx(live[i], live[i - 1]);
+  if (rows.size() < 2) {
+    return;
   }
-  row.angle.getQubitInMutable().set(wires[live.front()]);
-  wires[live.front()] = row.angle.getQubitOut();
-  builder.setInsertionPointAfter(row.angle);
-  for (size_t i = 1; i < live.size(); ++i) {
-    cx(live[i], live[i - 1]);
-  }
-  for (auto& f : row.factors) {
-    if (f.axis != Axis::I) {
-      local(f.slot, basis(f.axis), true);
+  // Link consecutive uses only after the rows have stable addresses.
+  DenseMap<Value, Factor*> following;
+  for (auto& row : llvm::reverse(rows)) {
+    auto* next = following.lookup(row.factors.front().output);
+    row.sameSupport =
+        next != nullptr && row.factors.size() == next->row->factors.size();
+    for (auto& f : row.factors) {
+      f.row = &row;
+      f.next = following.lookup(f.output);
+      following[f.input->get()] = &f;
+      row.reachesBasisChange |=
+          f.axis != Axis::Z ||
+          (f.next != nullptr && f.next->row->reachesBasisChange);
+      row.sameSupport =
+          row.sameSupport && f.next != nullptr && f.next->row == next->row;
     }
   }
-  for (const auto& f : llvm::reverse(row.stop)) {
-    cx(f.control, f.target);
-    local(f.target, f.targetBasis, true);
-    local(f.control, f.controlBasis, true);
-  }
-  for (auto [oldWire, newWire] : llvm::zip_equal(row.outputs, wires)) {
-    oldWire.replaceAllUsesWith(newWire);
-  }
-  for (auto* op : row.remove) {
-    op->erase();
+  // Leave diagonal networks to phase synthesis and isolated pairs to fusion.
+  for (auto& row : rows) {
+    if (row.reachesBasisChange && row.factors.size() > 2) {
+      plan(row);
+    }
+    if (llvm::any_of(row.factors,
+                     [](const Factor& f) { return f.axis == Axis::I; })) {
+      emitRotation(row);
+    }
   }
 }
 
 void sharePauliRotations(ModuleOp moduleOp) {
   for (auto func : moduleOp.getOps<func::FuncOp>()) {
-    if (!func.getBody().hasOneBlock()) {
-      continue;
-    }
-    SmallVector<Rotation, 0> rows;
-    DenseSet<Operation*> claimed;
-    for (auto angle : func.front().getOps<RZOp>()) {
-      Rotation row;
-      row.angle = angle;
-      if (readRotation(row, rows.size(), claimed)) {
-        rows.push_back(std::move(row));
-      }
-    }
-    if (rows.size() < 2) {
-      continue;
-    }
-    planPauliSharing(rows);
-    for (auto& row : rows) {
-      if (llvm::any_of(row.factors,
-                       [](const Factor& f) { return f.axis == Axis::I; })) {
-        emitRotation(row);
-      }
+    if (func.getBody().hasOneBlock()) {
+      share(func.front());
     }
   }
 }

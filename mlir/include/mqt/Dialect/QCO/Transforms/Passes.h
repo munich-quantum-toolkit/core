@@ -47,7 +47,7 @@ namespace mlir::qco {
 
 /// Share Clifford basis changes and parities across ordered Pauli rotations.
 ///
-/// Run before simplification while the mirrored CNOT ladders are intact.
+/// Run before inlining and simplification while the CNOT trees are intact.
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 

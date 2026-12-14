@@ -335,11 +335,17 @@ SWAPs.
 
 ### Shared Pauli rotations
 
-On all-to-all targets with a common entangler, the compiler looks for an RZ
-between a CNOT ladder and its inverse. It can share the parity computation and
-basis changes across successive Pauli rotations, even when some axes change. The
-rotations keep their original order and angles. An intervening operation on
-either wire stops sharing for that pair.
+On all-to-all targets with a common entangler, the compiler recognizes an RZ
+between a tree of CNOTs and its inverse. The tree can be a chain, a star or a
+branching computation. The compiler follows the qubit wires, so gates on other
+qubits can appear between the CNOTs.
+
+Successive Pauli rotations can share part of this computation even when their
+axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
+its target. An intervening operation on either wire stops sharing for that pair.
+The compiler cancels matching rotations with opposite constant angles and keeps
+the order and angles of the remaining rotations. Sharing may introduce new
+interactions, so the compiler skips it on explicit coupling graphs.
 
 ### Clifford resynthesis
 

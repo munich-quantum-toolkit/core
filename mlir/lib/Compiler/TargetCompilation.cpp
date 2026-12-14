@@ -476,10 +476,10 @@ protected:
     if (failed(verifyInputLayout(getOperation()))) {
       return signalPassFailure();
     }
-    // Sharing a parity can introduce arbitrary interactions. Keep the
-    // original ladders when these edges would need routing.
+    // Share before inlining so repeated calls copy the smaller circuit.
+    // The new interactions can connect any pair of participating wires.
     if (const auto basis = target.synthesisBasis();
-        basis && basis->entangler &&
+        pipeline_ != TargetPipeline::PrepareOnly && basis && basis->entangler &&
         target.connectivityKind() ==
             CompilerTarget::Connectivity::Kind::AllToAll) {
       qco::sharePauliRotations(getOperation());
