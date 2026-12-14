@@ -79,7 +79,9 @@ nativeGate(const mlir::CompilerTarget::OperationCapability& op, size_t width) {
   const bool controlled =
       namedControl || (width == 2 && descriptor->targetCount == 1 &&
                        op.arity().kind() == Arity::Kind::Variadic);
-  if (descriptor->targetCount + static_cast<size_t>(controlled) != width) {
+  if (descriptor->targetCount + static_cast<size_t>(controlled) != width ||
+      (namedControl && qc::controlledGateName(descriptor->operationSymbol, 1) !=
+                           op.canonicalName())) {
     return std::nullopt;
   }
 

@@ -106,14 +106,16 @@ TEST(GenerateProgramTest, RoutesWideFullyConnectedTarget) {
   EXPECT_EQ(routing.program.gateCounts().at("cx"), width);
 }
 
-TEST(GenerateProgramTest, RoutingRejectsUnavailableAngles) {
+TEST(GenerateProgramTest, RoutingRejectsUnsupportedGateSignaturesAndAngles) {
   using Target = CompilerTarget;
   const auto zz = value(Target::OperationCapability::create(
       "rzz", 2, 1, {}, std::nullopt, std::nullopt, {}, std::nullopt,
       {std::pair{0., 0.1}}));
+  // A controlled U with three parameters needs the explicit cu3 capability.
+  const auto cu = value(Target::OperationCapability::create("cu", 2, 3));
   const auto target =
       value(Target::create(2, Target::Connectivity::allToAll(),
-                           Target::NativeOperations::fromOperations({zz})));
+                           Target::NativeOperations::fromOperations({zz, cu})));
   auto result = generateRoutingBenchmark(target, 1);
   EXPECT_FALSE(result);
   llvm::consumeError(result.takeError());
