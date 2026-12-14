@@ -32,6 +32,7 @@ class Block;
 class IRRewriter;
 class OpPassManager;
 class Operation;
+class TargetEnvironment;
 } // namespace mlir
 
 namespace mlir::qco {
@@ -59,6 +60,16 @@ void sharePauliRotations(ModuleOp moduleOp);
 [[nodiscard]] OwningOpRef<ModuleOp>
 createPauliRotationCandidate(ModuleOp moduleOp);
 
+/// Resynthesize Clifford blocks for an explicit routing target.
+///
+/// Requires the prepared target environment on the module. Return logical
+/// rewrites of a straight-line circuit in `alternative` for comparison.
+/// Direct placement modifies the input and leaves `alternative` empty.
+[[nodiscard]] LogicalResult
+resynthesizeCliffordForRouting(ModuleOp moduleOp,
+                               const TargetEnvironment& environment,
+                               OwningOpRef<ModuleOp>& alternative);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);
@@ -72,9 +83,16 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
-/// Build shorter CNOT-phase networks and early cancellations before mapping.
+/// Build the phase network first, followed by a separate circuit with
+/// commuting pairs removed if early cancellation is enabled and succeeds.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp);
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
+
+/// Check for strictly greater two-qubit gate count and two-qubit depth.
+///
+/// Return false if the cost of either circuit is unknown.
+[[nodiscard]] bool hasMoreTwoQubitGatesAndDepth(ModuleOp circuit,
+                                                ModuleOp sibling);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

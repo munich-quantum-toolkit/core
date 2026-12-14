@@ -436,10 +436,17 @@ protected:
 } // namespace
 
 SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp) {
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
   const ResynthesizeCNOTPhaseOptions limits;
   return createCandidates(moduleOp, limits.maxQubits, limits.maxGates,
-                          /*earlyCancellation=*/true);
+                          earlyCancellation);
+}
+
+bool hasMoreTwoQubitGatesAndDepth(ModuleOp circuit, ModuleOp sibling) {
+  const auto cost = circuitCost(circuit);
+  const auto other = circuitCost(sibling);
+  return cost && other && cost->twoQubitGates > other->twoQubitGates &&
+         cost->twoQubitDepth > other->twoQubitDepth;
 }
 
 bool selectCircuit(ModuleOp moduleOp,

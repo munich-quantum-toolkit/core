@@ -820,6 +820,95 @@ static CompilerTarget cliffordTarget(StringRef mode) {
       })));
 }
 
+TEST_F(CompilerPipelineTest, CliffordSelectionAccountsForRouting) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  const CompilationOptions options{.seed = 11, .mapping = {.trials = 1}};
+  for (const auto& [gates, budget] : {
+           // Four logical CXs need a SWAP. The original five already fit.
+           std::pair{R"qasm(
+             cx q[1], q[2]; h q[1]; cx q[0], q[1]; cx q[2], q[1];
+             cx q[3], q[2]; cx q[2], q[1];)qasm",
+                     5U},
+           // Clifford followed by phase synthesis exposes a two-edge path.
+           std::pair{R"qasm(
+             cx q[0], q[1]; cx q[1], q[2]; cx q[0], q[1]; cx q[1], q[2];
+             cx q[2], q[3];)qasm",
+                     2U},
+           // Only the Clifford candidate can absorb this CZ-basis SWAP.
+           // Its output permutation must accompany the selected circuit.
+           std::pair{R"qasm(
+             x q[0]; h q[3]; h q[2]; cz q[1], q[2]; h q[2];
+             h q[1]; cz q[2], q[1]; h q[1];
+             h q[2]; cz q[1], q[2]; h q[2];)qasm",
+                     0U},
+       }) {
+    SCOPED_TRACE(gates);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(
+            R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q;)qasm") +
+        gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    EXPECT_LE(program->numTwoQubitGates(), budget);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 4U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(6,
+                             CompilerTarget::Connectivity::fromCouplings(
+                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+                             CompilerTarget::NativeOperations::fromOperations(
+                                 cliffordTarget("all-to-all").operations())));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  const CompilationOptions options{
+      .seed = 11,
+      .mapping = {.trials = 1, .iterations = 0},
+  };
+  for (const auto* gates : {
+           "cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
+           "cx q[3], q[5]; cx q[4], q[5];",
+           "cx q[5], q[0]; cx q[5], q[1]; cx q[5], q[2]; "
+           "cx q[5], q[3]; cx q[5], q[4];",
+       }) {
+    SCOPED_TRACE(gates);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(
+            R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;)qasm") +
+        gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    // Two arms of length two and three need three and five CX gates.
+    EXPECT_LE(program->numTwoQubitGates(), 8U);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 6U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
   const auto source =
       R"(OPENQASM 3.0; include "stdgates.inc"; qubit[3] q;)" + cliffordCycle();

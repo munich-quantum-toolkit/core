@@ -606,17 +606,19 @@ private:
       }
     }
 
-    optimize(target, pipeline, compare);
+    optimize(environment, pipeline, compare);
   }
 
-  void optimize(const CompilerTarget& target, TargetPipeline pipeline,
+  void optimize(const TargetEnvironment& environment, TargetPipeline pipeline,
                 bool compare);
   static void populateOptimizations(OpPassManager& pm,
                                     const CompilerTarget& target,
                                     TargetPipeline pipeline,
-                                    ModuleOp input = {}, bool simple = false);
-  void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
-                       bool compare, OwningOpRef<ModuleOp> pauli, bool simple);
+                                    ModuleOp input = {}, bool simple = false,
+                                    bool routed = false);
+  void lowerCandidates(const TargetEnvironment& environment,
+                       TargetPipeline pipeline, bool compare,
+                       OwningOpRef<ModuleOp> pauli, bool simple);
 
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
@@ -775,9 +777,10 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
          isFlatCircuit(moduleOp, /*allowReadout=*/false);
 }
 
-void CompileForTargetPass::optimize(const CompilerTarget& target,
+void CompileForTargetPass::optimize(const TargetEnvironment& environment,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
+  const auto& target = environment.target();
   const bool simple = pipeline != TargetPipeline::PrepareOnly &&
                       isFlatCircuit(moduleOp, /*allowReadout=*/true);
   if (!simple) {
@@ -794,24 +797,27 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
   OwningOpRef<ModuleOp> pauli;
-  if (compare && target.connectivityKind() ==
-                     CompilerTarget::Connectivity::Kind::Explicit) {
+  const bool routed =
+      compare &&
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  if (routed) {
     pauli = qco::createPauliRotationCandidate(moduleOp);
   }
   OpPassManager pm(ModuleOp::getOperationName());
-  populateOptimizations(pm, target, pipeline, moduleOp, simple);
+  populateOptimizations(pm, target, pipeline, moduleOp, simple, routed);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
   if (!environment_) {
-    lowerCandidates(target, pipeline, compare, std::move(pauli), simple);
+    lowerCandidates(environment, pipeline, compare, std::move(pauli), simple);
   }
 }
 
 void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
                                                  const CompilerTarget& target,
                                                  TargetPipeline pipeline,
-                                                 ModuleOp input, bool simple) {
+                                                 ModuleOp input, bool simple,
+                                                 bool routed) {
   if (simple && mayContain<qco::GPhaseOp>(input)) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -848,7 +854,9 @@ void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
                         CompilerTarget::Connectivity::Kind::Explicit,
     }));
   }
-  pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
+  if (!routed) {
+    pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
+  }
 }
 
 static void populateTargetMapping(OpPassManager& pm,
@@ -904,7 +912,7 @@ void CompileForTargetPass::getDependentDialects(
   pm.getDependentDialects(registry);
 }
 
-void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
+void CompileForTargetPass::lowerCandidates(const TargetEnvironment& environment,
                                            TargetPipeline pipeline,
                                            bool compare,
                                            OwningOpRef<ModuleOp> pauli,
@@ -916,10 +924,38 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       .searchMemoryLimit = searchMemoryLimit,
   };
   auto moduleOp = getOperation();
+  const auto& target = environment.target();
+  const bool routed =
+      compare &&
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  OwningOpRef<ModuleOp> clifford;
+  if (routed && failed(qco::resynthesizeCliffordForRouting(
+                    moduleOp, environment, clifford))) {
+    return signalPassFailure();
+  }
   SmallVector<OwningOpRef<ModuleOp>> candidates;
   if (compare) {
     candidates = qco::createCNOTPhaseCandidates(moduleOp);
   }
+  // Give the original and the cancellation circuit the full search.
+  // If phase synthesis loses on both logical metrics, still try the
+  // greedy, identity and one alternative start on the actual device.
+  constexpr size_t initialTrials = 3;
+  auto phaseMapping = mapping;
+  if (routed && trials > initialTrials && candidates.size() == 2 &&
+      qco::hasMoreTwoQubitGatesAndDepth(*candidates.front(),
+                                        *candidates.back())) {
+    phaseMapping.trials = initialTrials;
+  }
+  if (clifford) {
+    auto phases = qco::createCNOTPhaseCandidates(*clifford,
+                                                 /*earlyCancellation=*/false);
+    candidates.push_back(std::move(clifford));
+    if (!phases.empty()) {
+      candidates.push_back(std::move(phases.front()));
+    }
+  }
+  auto phase = candidates.empty() ? ModuleOp{} : candidates.front().get();
   auto shared = pauli.get();
   if (pauli) {
     candidates.push_back(std::move(pauli));
@@ -928,7 +964,8 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     if (circuit == shared) {
       populateOptimizations(pm, target, pipeline, circuit, simple);
     }
-    populateTargetMapping(pm, target, mapping, pipeline);
+    populateTargetMapping(pm, target, circuit == phase ? phaseMapping : mapping,
+                          pipeline);
     qco::populateTargetNativeSynthesisPipeline(pm);
   };
   auto ordinary = failure();

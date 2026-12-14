@@ -597,22 +597,39 @@ private:
   };
   using Streams = SmallVector<std::vector<Step>>;
 
-  /// Invocation data is prepared before trials, then borrowed read-only.
+  /// Routing trials borrow the same wire records and native gate costs.
   struct Environment {
     const CompilerTarget& target;
     uint64_t seed;
     QubitIndex numProgramQubits;
+    float decay;
     std::unique_ptr<const NativeCostTable> nativeCosts;
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
     Streams streams;
     std::deque<Matrix2x2> singles;
+    size_t interactions = 0;
+    size_t distinctPairs = 0;
+    bool parallelPairs = false;
+    bool sawBarrier = false;
+    bool pairAfterBarrier = false;
+    // Replay the winning layer route during final SWAP insertion.
+    SmallVector<Window, 0> batches;
 
     [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
       return basis && basis->entangler &&
              target.nativeOperationsKind() ==
                  CompilerTarget::NativeOperations::Kind::Explicit;
+    }
+
+    /// Compare the mean native cost per interaction with a number of SWAPs.
+    [[nodiscard]] bool expensiveRoute(Score score, size_t swaps) const {
+      const auto swapCost = nativeSwapCost.value_or(0);
+      return !streams.empty() && !pairAfterBarrier && interactions != 0 &&
+             swapCost != 0 &&
+             score.first != std::numeric_limits<size_t>::max() &&
+             score.first / swapCost / swaps >= interactions;
     }
 
     void prepareNativeCosts(Operation* root, bool repeated) {
@@ -1292,6 +1309,7 @@ protected:
         .target = target,
         .seed = compilationSeed(moduleOp, seed),
         .numProgramQubits = static_cast<QubitIndex>(computation->wires.size()),
+        .decay = lambda,
         .routingMeasurements = findRoutingMeasurements(func),
     };
     const auto [layout, adjacent, expectedScore] =
@@ -1505,11 +1523,13 @@ private:
   collectInteractionWeights(Wires wires,
                             DenseMap<QubitIndexPair, size_t>& weights,
                             size_t repetitions, size_t maximumWeight,
-                            bool& canSkipRanking, Streams& streams) {
+                            bool& canSkipRanking, Environment& env) {
+    auto& streams = env.streams;
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
         [&](const Frontier& frontier, SmallVectorImpl<Operation*>& released) {
+          const auto start = env.interactions;
           for (const auto& [op, indices] : frontier) {
             if (auto loop = dyn_cast<scf::ForOp>(op)) {
               streams.clear();
@@ -1532,7 +1552,7 @@ private:
                                         : repetitions * iterations;
               if (!collectInteractionWeights(std::move(children), weights,
                                              weight, maximumWeight,
-                                             canSkipRanking, streams)) {
+                                             canSkipRanking, env)) {
                 supported = false;
                 return WalkResult::interrupt();
               }
@@ -1546,6 +1566,8 @@ private:
               const auto a = static_cast<QubitIndex>(indices[0]);
               const auto b = static_cast<QubitIndex>(indices[1]);
               if (!streams.empty()) {
+                env.pairAfterBarrier |= env.sawBarrier;
+                ++env.interactions;
                 const bool first = wires[a].qubit() == gate.getOutputQubit(0);
                 streams[a].push_back({op, b, first});
                 streams[b].push_back({op, a, !first});
@@ -1566,6 +1588,7 @@ private:
                 const auto q = static_cast<QubitIndex>(indices.front());
                 streams[q].push_back({op, q});
               } else if (isa<BarrierOp>(op)) {
+                env.sawBarrier = true;
                 for (auto q : indices) {
                   streams[q].push_back({op});
                 }
@@ -1575,6 +1598,7 @@ private:
             }
             released.emplace_back(op);
           }
+          env.parallelPairs |= env.interactions - start > 1;
           return WalkResult::advance();
         });
     // An incomplete frontier cannot provide a full recording.
@@ -1667,13 +1691,14 @@ private:
     auto& streams = env.streams;
     streams.resize(wires.size(), std::vector<Step>(1));
     if (!collectInteractionWeights(wires, weights, 1, maximumWeight,
-                                   canSkipRanking, streams)) {
+                                   canSkipRanking, env)) {
       streams.clear();
       return {};
     }
     for (auto& stream : streams) {
       stream.emplace_back();
     }
+    env.distinctPairs = weights.size();
     const bool rankAdjacent = scoreNative && !canSkipRanking;
 
     if (llvm::all_of(weights, [&](const auto& interaction) {
@@ -1954,7 +1979,7 @@ private:
     Block& block = func.getFunctionBody().front();
     std::mutex endsMutex;
     std::map<SmallVector<QubitIndex>, const Trial*> ends;
-    parallelForEach(&getContext(), trials, [&, this](Trial& t) {
+    const auto refine = [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
       auto state = RoutingState::fromLayout(wires, t.layout, env);
       for (size_t i = 0;; ++i) {
@@ -1989,9 +2014,131 @@ private:
           break;
         }
       }
-    });
+    };
+    parallelForEach(&getContext(), trials, refine);
 
-    return std::move(*std::ranges::min_element(trials, {}, &Trial::score));
+    auto* const best = std::ranges::min_element(trials, {}, &Trial::score);
+
+    if (trials.size() <= 1 || niterations == 0 || nlookahead == 0 ||
+        searchMemoryLimit == 0 || best->adjacent ||
+        env.decay != MappingPassOptions{}.lambda ||
+        !env.expensiveRoute(*best->score, 1)) {
+      return std::move(*best);
+    }
+
+    // On a dense interaction graph, even a moderate routing cost warrants a
+    // longer lookahead. Respect explicit changes to the window size.
+    const bool dense = nlookahead == MappingPassOptions{}.nlookahead &&
+                       !wires.empty() &&
+                       2 * env.distinctPairs / wires.size() >= nlookahead;
+    const bool expensive = env.expensiveRoute(*best->score, 2);
+    const auto improves = [&](Score score) {
+      return score.first < best->score->first &&
+             score.second <= best->score->second;
+    };
+    if (expensive || dense) {
+      env.decay = expensive ? 0.85F : 0.8F;
+      ends.clear();
+      Trial retry{best->layout};
+      refine(retry);
+      if (improves(*retry.score)) {
+        *best = std::move(retry);
+      } else {
+        env.decay = lambda;
+      }
+    }
+
+    // Independent pairs can make progress together even on sparse graphs.
+    // Keep an explicit lookahead window intact.
+    if (!best->adjacent && nlookahead == MappingPassOptions{}.nlookahead &&
+        env.parallelPairs) {
+      Arena arena(env.target.numSites(), searchMemoryLimit);
+      auto state = RoutingState::fromLayout(wires, best->layout, env);
+      SmallVector<Window, 0> batches;
+      route<WireDirection::Forward>(block, state, arena, env, nullptr,
+                                    &batches);
+      if (const auto score = state.costs->score(); score && improves(*score)) {
+        env.batches = std::move(batches);
+        best->score = *score;
+      }
+    }
+    return std::move(*best);
+  }
+
+  /// Shorten a layer of disjoint interactions together.
+  ///
+  /// Favor a hop saved on a ready pair over several hops saved later.
+  /// Commit the sequence only if at least one ready pair becomes adjacent.
+  /// Otherwise the normal search guarantees progress on the leading pair.
+  [[nodiscard]] static Window routeLayer(ArrayRef<QubitIndexPair> pairs,
+                                         size_t frontSize,
+                                         Layout<QubitIndex> layout,
+                                         const CompilerTarget& target,
+                                         size_t limit) {
+    // Each candidate moves just two program qubits. Visit only the
+    // interactions incident to those qubits, including any repeated pairs.
+    struct Partner {
+      QubitIndex wire;
+      bool ready;
+    };
+    SmallVector<SmallVector<Partner, 4>, 0> partners(layout.nProgramQubits());
+    for (const auto& [i, pair] : enumerate(pairs)) {
+      partners[pair.first].push_back(
+          {.wire = pair.second, .ready = i < frontSize});
+      partners[pair.second].push_back(
+          {.wire = pair.first, .ready = i < frontSize});
+    }
+
+    const DistanceMatrix distance(target);
+    auto front = pairs.take_front(frontSize);
+    const auto gain = [&](QubitIndex a, QubitIndex b) {
+      int ready = 0;
+      int future = 0;
+      for (const auto from : {a, b}) {
+        const auto to = from == a ? b : a;
+        for (const auto& partner : partners[layout.getProgramIndex(from)]) {
+          const auto other = layout.getHardwareIndex(partner.wire);
+          if (other == to) {
+            continue; // Exchanging the pair itself preserves its distance.
+          }
+          const auto before = distance(from, other);
+          const auto after = distance(to, other);
+          // Each affected distance changes by at most one hop.
+          (partner.ready ? ready : future) +=
+              (before > after) - (before < after);
+        }
+      }
+      return ready < 0 ? 0 : 10 * ready + future;
+    };
+
+    Window swaps;
+    while (swaps.size() < limit) {
+      int bestGain = 0;
+      QubitIndexPair best;
+      for (const auto& [a, b] : front) {
+        for (const auto wire : {a, b}) {
+          const auto from = layout.getHardwareIndex(wire);
+          for (const QubitIndex to : target.explicitNeighbours(from)) {
+            if (const int score = gain(from, to); score > bestGain) {
+              best = std::minmax(from, to);
+              bestGain = score;
+            }
+          }
+        }
+      }
+      if (bestGain == 0) {
+        break;
+      }
+      swaps.push_back(best);
+      layout.swap(best.first, best.second);
+      if (llvm::any_of(front, [&](const auto& pair) {
+            return distance(layout.getHardwareIndex(pair.first),
+                            layout.getHardwareIndex(pair.second)) == 1;
+          })) {
+        return swaps;
+      }
+    }
+    return {};
   }
 
   /// Route the leading interaction with bounded A* node storage.
@@ -2000,7 +2147,7 @@ private:
   [[nodiscard]] SmallVector<QubitIndexPair>
   search(ArrayRef<QubitIndexPair> interactions, RoutingState& state,
          Arena& arena, const Environment& env) const {
-    const Parameters params{.alpha = alpha, .lambda = lambda};
+    const Parameters params{.alpha = alpha, .lambda = env.decay};
     auto& frontier = arena.reset();
     Node* root = arena.allocate();
     assert(root != nullptr && "expected root allocation to succeed");
@@ -2807,8 +2954,10 @@ private:
 
   template <WireDirection Direction, RoutingMode Mode>
   Statistics routeStreams(RoutingState& state, Arena& arena,
-                          const Environment& env, IRRewriter* rewriter) {
+                          const Environment& env, IRRewriter* rewriter,
+                          SmallVectorImpl<Window>* batches) {
     Statistics stats;
+    size_t batch = 0;
     Traversal live;
     Traversal ahead;
     live.pending.assign(env.streams.size(), Step::NO_PARTNER);
@@ -2831,12 +2980,39 @@ private:
       if (live.deferred.empty()) {
         break;
       }
-      ahead.preview(live, state.layout);
-      ahead.walk<Direction, RoutingMode::Lookahead>(state, env, nlookahead);
-      const auto swaps = search(ahead.lookahead.window, state, arena, env);
+      if (batch < env.batches.size()) {
+        assert(Mode == RoutingMode::Hot && "only the final traversal replays");
+        insertSWAPs<Mode>(env.batches[batch++], state, stats, rewriter);
+      } else {
+        assert(env.batches.empty() && "expected a recorded SWAP sequence");
+        ahead.preview(live, state.layout);
+        const size_t limit = batches
+                                 ? std::min<size_t>(env.numProgramQubits, 128)
+                                 : static_cast<size_t>(nlookahead);
+        ahead.walk<Direction, RoutingMode::Lookahead>(state, env, limit);
+        auto& window = ahead.lookahead.window;
+        const auto choose = [&] {
+          if (batches) {
+            // Each blocked pair defers one wire. The window can end inside
+            // this first layer on wide devices.
+            const auto ready = std::min(live.deferred.size(), window.size());
+            auto swaps =
+                routeLayer(window, ready, state.layout, env.target, nlookahead);
+            if (!swaps.empty()) {
+              return swaps;
+            }
+          }
+          return search(window, state, arena, env);
+        };
+        auto swaps = choose();
+        insertSWAPs<Mode>(swaps, state, stats, rewriter);
+        if (batches) {
+          batches->push_back(std::move(swaps));
+        }
+      }
       live.active.swap(live.deferred);
-      insertSWAPs<Mode>(swaps, state, stats, rewriter);
     }
+    assert(batch == env.batches.size());
     if constexpr (Direction == WireDirection::Forward) {
       if (state.costs) {
         for (auto [q, step] : enumerate(live.positions)) {
@@ -2859,13 +3035,15 @@ private:
   template <WireDirection Direction, RoutingMode Mode = RoutingMode::Cold>
     requires(Mode != RoutingMode::Hot || Direction == WireDirection::Forward)
   Statistics route(Block& block, RoutingState& state, Arena& arena,
-                   const Environment& env, IRRewriter* rewriter = nullptr) {
+                   const Environment& env, IRRewriter* rewriter = nullptr,
+                   SmallVectorImpl<Window>* batches = nullptr) {
     if (state.costs) {
       state.costs->reset(Direction);
     }
 
     if (!env.streams.empty()) {
-      return routeStreams<Direction, Mode>(state, arena, env, rewriter);
+      return routeStreams<Direction, Mode>(state, arena, env, rewriter,
+                                           batches);
     }
     Statistics stats;
     Boundary<Direction> boundary(block);

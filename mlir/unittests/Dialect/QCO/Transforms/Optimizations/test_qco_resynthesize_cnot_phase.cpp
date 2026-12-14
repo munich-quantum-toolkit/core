@@ -316,6 +316,29 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, CompareBothCostsBeforeReducingSearch) {
+  // Cancelling pairs have the same unitary. Disjoint pairs add gates
+  // without increasing two-qubit depth.
+  const auto network = [&](unsigned pairs, bool parallel) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 4);
+    for (unsigned i = 0; i < pairs; ++i) {
+      const auto control = parallel ? 2 * i : 0U;
+      cx(circuit, q, control, control + 1);
+      cx(circuit, q, control, control + 1);
+    }
+    return circuit.finalize();
+  };
+  auto single = network(1, false);
+  auto parallel = network(2, true);
+  auto serial = network(2, false);
+  EXPECT_TRUE(hasMoreTwoQubitGatesAndDepth(*serial, *single));
+  EXPECT_FALSE(hasMoreTwoQubitGatesAndDepth(*parallel, *single));
+  EXPECT_FALSE(hasMoreTwoQubitGatesAndDepth(*serial, *parallel));
+  EXPECT_FALSE(hasMoreTwoQubitGatesAndDepth(*single, *serial));
+}
+
 TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   // The four CNOTs commute. The two-layer ordering saves two CNOT
   // layers even with a pair of cancelling Z gates on the first wire.

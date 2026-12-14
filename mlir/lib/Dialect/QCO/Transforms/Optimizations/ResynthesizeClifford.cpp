@@ -27,7 +27,9 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -381,7 +383,49 @@ struct CliffordBlock {
     return true;
   }
 
-  bool plan(const CompilerTarget* target, bool preserve) {
+  /// A fan-in that cannot fit on any site can instead collect parity along
+  /// a path. Uncompute both arms after toggling the hub. Reversing every
+  /// CNOT implements the dual fan-out by conjugation with local Hadamards.
+  bool planFan(const CompilerTarget& target) {
+    if (entanglers < 3 || entanglers <= target.maxDegree() ||
+        inputs.size() != entanglers + 1 || !rotations.empty() ||
+        source.size() < entanglers) {
+      return false;
+    }
+    const auto fan = ArrayRef(source).take_front(entanglers);
+    if (!llvm::all_of(fan, [](Gate g) { return g.kind == CX; })) {
+      return false;
+    }
+    const auto hub = fan.front();
+    const bool fanIn =
+        llvm::all_of(fan, [&](Gate g) { return g.second == hub.second; });
+    if (!fanIn &&
+        !llvm::all_of(fan, [&](Gate g) { return g.first == hub.first; })) {
+      return false;
+    }
+
+    // Center the hub to allow both arms to execute in parallel.
+    const auto arm = [&](ArrayRef<Gate> part) {
+      const auto begin = gates.size();
+      for (size_t i = 1; i < part.size(); ++i) {
+        gates.push_back(fanIn ? Gate{CX, part[i - 1].first, part[i].first}
+                              : Gate{CX, part[i].second, part[i - 1].second});
+      }
+      const auto end = gates.size();
+      gates.push_back(part.back());
+      for (auto i = end; i > begin; --i) {
+        gates.push_back(gates[i - 1]);
+      }
+    };
+    const auto half = fan.size() / 2;
+    arm(fan.take_front(half));
+    arm(fan.drop_front(half));
+    gates.append(source.begin() + entanglers, source.end());
+    phase &= 7U;
+    return true;
+  }
+
+  bool plan(const CompilerTarget* target, bool preserve, bool partial) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
     if ((terminalTarget == nullptr && n < 3) || entanglers <= n ||
@@ -424,12 +468,12 @@ struct CliffordBlock {
                3 * (distinct.size() - std::min<size_t>(edges, distinct.size()));
       maxDepth *= 2;
     }
-    return reduce(graph, budget, maxDepth, preserve);
+    return reduce(graph, budget, maxDepth, preserve, partial);
   }
 
   // Eliminate the inverse tableau on the connected prefix.
   bool reduce(ArrayRef<SmallVector<size_t>> graph, size_t budget,
-              size_t maxDepth, bool preserve) {
+              size_t maxDepth, bool preserve, bool partial) {
     const auto width = inputs.size();
     auto rows = llvm::map_to_vector(llvm::seq(2 * width), [&](size_t i) {
       return PauliRow(width, i / 2, i % 2 == 0);
@@ -501,7 +545,12 @@ struct CliffordBlock {
         }
         const auto p =
             graph.empty() ? order[(order.size() - 1) / 2] : parent[child];
-        const auto cost = (bits[p] ? 1U : 2U) * (rotation ? 2U : 1U);
+        auto cost = (bits[p] ? 1U : 2U) * (rotation ? 2U : 1U);
+        // The surrounding circuit constrains placement. Reserve one CX
+        // per new pair before paying for a second routing search.
+        if (partial && distinct.insert(std::minmax(child, p)).second) {
+          ++cost;
+        }
         if (cost >= budget) {
           return false;
         }
@@ -604,36 +653,34 @@ struct ResynthesizeCliffordPass final
     : impl::ResynthesizeCliffordBase<ResynthesizeCliffordPass> {
   using Base::Base;
 
-protected:
-  void runOnOperation() override {
-    auto moduleOp = getOperation();
+  static FailureOr<bool> resynthesize(ModuleOp moduleOp,
+                                      const TargetEnvironment* environment,
+                                      OwningOpRef<ModuleOp>* alternative) {
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
-    if (useTarget) {
-      const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!analysis) {
-        moduleOp.emitError() << analysis.error();
-        return signalPassFailure();
-      }
-      const auto& env = analysis.environment();
-      const auto& target = env.target();
+    if (environment != nullptr) {
+      const auto& target = environment->target();
       auto bases = target.synthesisEntanglers();
       using enum CompilerTarget::NativeOperations::Kind;
       if ((entry && !entry.getOps<StaticOp>().empty()) ||
           (target.hasDeviceConstraints() && target.placeableSiteSubset()) ||
           (bases.empty() && target.nativeOperationsKind() != Unrestricted)) {
-        return markAllAnalysesPreserved();
+        return false;
       }
-      preservePhase = !env.dropsGlobalPhases();
+      preservePhase = !environment->dropsGlobalPhases();
       if (target.hasDeviceConstraints()) {
         permutationTarget = &target;
       }
       // The unprojected device owns MOVE and calibration data.
-      auto device =
-          moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name)
-              .getCompilationTarget();
+      const auto attr =
+          moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
+      if (!attr) {
+        moduleOp.emitError("expected a prepared target environment");
+        return failure();
+      }
+      auto device = attr.getCompilationTarget();
       using enum CompilerTarget::GateKind;
       using Connectivity = CompilerTarget::Connectivity::Kind;
       if (target.connectivityKind() == Connectivity::Explicit &&
@@ -652,25 +699,36 @@ protected:
         topology = &target;
       }
     }
+    OwningOpRef<ModuleOp> original;
     bool changed = false;
-    const bool direct = entry && entry.getBody().hasOneBlock() &&
-                        moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
+    const bool single = entry && entry.getBody().hasOneBlock() &&
                         llvm::hasSingleElement(*moduleOp.getBody());
+    const bool prepared =
+        single && moduleOp->hasAttr(mqt::kSourceQubitCountAttr);
+    const bool direct = prepared && topology != nullptr;
     auto result = moduleOp.walk([&](Block* block) {
       if (!llvm::hasNItemsOrMore(*block, 4) ||
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::advance();
       }
       const bool top = entry && block->getParentOp() == entry;
-      const auto count = direct && top && topology ? placementSize(*block) : 0;
-      auto* last = direct && top && permutationTarget
+      const bool routed = alternative != nullptr && single && top;
+      const auto count = top && (direct || routed) ? placementSize(*block) : 0;
+      // Barriers and mid-circuit readout prevent direct placement, but a
+      // straight-line entry block can still be compared after routing.
+      const bool compare =
+          routed && (count != 0 || llvm::none_of(*block, [](Operation& op) {
+                       return op.getNumRegions() != 0 &&
+                              !isa<UnitaryOpInterface>(op);
+                     }));
+      auto* last = top && prepared && permutationTarget != nullptr
                        ? getTerminalInteraction(*block, *permutationTarget)
                        : nullptr;
       CliffordBlock region;
       for (Operation& op : llvm::make_early_inc_range(*block)) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
           // Leave trailing local gates to single-qubit synthesis.
-          if ((count != 0 && region.entanglers == count) ||
+          if ((direct && count != 0 && region.entanglers == count) ||
               region.collect(gate)) {
             // Later rotations are local. Their axes follow the permutation
             // through the same conjugation as in ordinary resynthesis.
@@ -691,12 +749,23 @@ protected:
         if (region.ops.empty()) {
           continue;
         }
-        const auto* graph = count == region.entanglers ? topology : nullptr;
-        if (region.plan(graph, !top || preservePhase)) {
+        const auto* graph =
+            direct && count == region.entanglers ? topology : nullptr;
+        const bool partial = compare && count > region.entanglers;
+        // The path uses more logical gates. Only consider it when the
+        // original will be compared with the routed result.
+        if ((compare && permutationTarget &&
+             region.planFan(*permutationTarget)) ||
+            region.plan(graph, !top || preservePhase, partial)) {
           DenseMap<Value, Value> origins;
           if ((!changed || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
             return WalkResult::interrupt();
+          }
+          // A shorter logical circuit may need more SWAPs. Save the input
+          // only once, and only if the mapper still has to choose sites.
+          if (compare && !changed && region.sites.empty()) {
+            original = moduleOp.clone();
           }
           region.replace();
           changed = true;
@@ -723,12 +792,51 @@ protected:
       return WalkResult::advance();
     });
     if (result.wasInterrupted()) {
+      return failure();
+    }
+    if (original) {
+      // Terminal SWAPs can change the output layout. Keep each circuit's
+      // attributes with its body and the original program as the incumbent.
+      const auto rewrittenAttrs = moduleOp->getAttrDictionary();
+      moduleOp->setAttrs((*original)->getAttrDictionary());
+      (*original)->setAttrs(rewrittenAttrs);
+      Region rewritten;
+      rewritten.takeBody(moduleOp.getBodyRegion());
+      moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
+      original->getBodyRegion().takeBody(rewritten);
+      *alternative = std::move(original);
+    }
+    return changed;
+  }
+
+protected:
+  void runOnOperation() override {
+    const TargetEnvironment* environment = nullptr;
+    if (useTarget) {
+      const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+      if (!analysis) {
+        getOperation().emitError() << analysis.error();
+        return signalPassFailure();
+      }
+      environment = &analysis.environment();
+    }
+    auto changed = resynthesize(getOperation(), environment, nullptr);
+    if (failed(changed)) {
       return signalPassFailure();
     }
-    if (!changed) {
+    if (!*changed) {
       markAllAnalysesPreserved();
     }
   }
 };
 } // namespace
+
+LogicalResult
+resynthesizeCliffordForRouting(ModuleOp moduleOp,
+                               const TargetEnvironment& environment,
+                               OwningOpRef<ModuleOp>& alternative) {
+  alternative = {};
+  return ResynthesizeCliffordPass::resynthesize(moduleOp, &environment,
+                                                &alternative);
+}
 } // namespace mlir::qco
