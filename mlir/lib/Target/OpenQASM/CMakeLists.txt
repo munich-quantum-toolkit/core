@@ -56,7 +56,6 @@ add_mlir_library(
   MLIRArithValueBoundsOpInterfaceImpl
   MLIRCBitDialect
   MLIRFuncDialect
-  MLIRLLVMDialect
   MLIROpenQASMFrontend
   MLIRControlFlowDialect
   MLIRMathDialect
@@ -73,6 +72,7 @@ add_mlir_library(
   MLIRQCProgramBuilder
   MLIRValueBoundsOpInterface
   MLIRQCTranslationSupport
+  MLIRSupportMQT
   DEPENDS
   MLIROpenQASMTransformsIncGen)
 

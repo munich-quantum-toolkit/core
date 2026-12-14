@@ -30,7 +30,6 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -558,11 +557,9 @@ private:
       return {};
     }
     const auto emitRotation = [&](Value shift) -> Value {
-      context.getOrLoadDialect<LLVM::LLVMDialect>();
-      if (expression.kind == frontend::BitVectorExpressionKind::RotateLeft) {
-        return LLVM::FshlOp::create(builder, operand, operand, shift);
-      }
-      return LLVM::FshrOp::create(builder, operand, operand, shift);
+      return mqt::buildRotation(
+          builder, builder.getLoc(), operand, shift,
+          expression.kind == frontend::BitVectorExpressionKind::RotateLeft);
     };
 
     const auto& distanceExpression =
