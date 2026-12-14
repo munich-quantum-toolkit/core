@@ -2049,18 +2049,54 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
   return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
 }
 
+/// Reduce CZ(a,b) SX(b) CZ(a,b) to S(a) CX(a,b) SX(b).
+///
+/// In the RZ/SX basis the signed quarter turns below include the phase of
+/// S(a). Keep the second CZ in place, including its operand order.
+static void foldCZAcrossSX(IRRewriter& rewriter, CtrlOp first, CtrlOp last,
+                           unsigned wire) {
+  rewriter.replaceOp(first, first.getInputQubits());
+  auto sx = last.getInputQubit(wire).getDefiningOp<SXOp>();
+  const auto loc = last.getLoc();
+  constexpr auto halfPi = std::numbers::pi / 2.;
+  rewriter.setInsertionPoint(sx);
+  Value angle = arith::ConstantOp::create(rewriter, loc,
+                                          rewriter.getF64FloatAttr(halfPi));
+  auto before = RZOp::create(rewriter, loc, sx.getQubitIn(), angle);
+  rewriter.modifyOpInPlace(sx, [&] { sx->setOperand(0, before); });
+  rewriter.setInsertionPoint(last);
+  auto middle = RZOp::create(rewriter, loc, sx.getQubitOut(), -halfPi);
+  rewriter.modifyOpInPlace(last, [&] { last->setOperand(wire, middle); });
+  rewriter.setInsertionPointAfter(last);
+  auto pulse = SXOp::create(rewriter, loc, last.getOutputQubit(wire));
+  auto after = RZOp::create(rewriter, loc, pulse.getQubitOut(), angle);
+  rewriter.replaceAllUsesExcept(last.getOutputQubit(wire), after, pulse);
+  auto qubitIn = last.getOutputQubit(1 - wire);
+  auto phase = RZOp::create(rewriter, loc, qubitIn, angle);
+  rewriter.replaceAllUsesExcept(qubitIn, phase, phase);
+}
+
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
 /// Two controlled Paulis on the same segments cancel exactly.
-bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
-                          const CompilerTarget* target) {
+static bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                                 const CompilerTarget* target, bool foldSX) {
   using enum mqt::PauliAxis;
   struct Segment {
     size_t id;
     mqt::PauliAxis axis;
+    bool endsWithSX;
   };
+  using Key = SmallVector<size_t, 3>;
+  struct Fold {
+    Key before;
+    Key after;
+    CtrlOp last;
+    unsigned wire;
+  };
+  SmallVector<Fold> folds;
   // Operand addresses stay valid when we replace their incoming SSA values.
   DenseMap<OpOperand*, Segment> active;
-  DenseMap<SmallVector<size_t, 3>, CtrlOp> pending;
+  DenseMap<Key, CtrlOp> pending;
   // Preserve fanout for placement. Removing a pair across another edge
   // on a control can break a cheaper joint decomposition.
   const bool routing =
@@ -2078,15 +2114,23 @@ bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
         (multi ? gate.getNumControls() >= 2 : gate.getNumControls() == 1) &&
         isa_and_present<XOp, YOp, ZOp>(body) &&
         (target == nullptr || !target->supports(gate));
-    SmallVector<size_t, 3> key;
+    Key key;
+    size_t beforeSX = 0;
+    unsigned sxWire = 0;
     bool continues = true;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
       const auto axis = control ? Z : targetAxis;
       auto it = active.find(&input);
-      const auto id =
-          it != active.end() && it->second.axis == axis ? it->second.id : 0;
+      size_t id = 0;
       if (it != active.end()) {
+        if (it->second.endsWithSX) {
+          // Start a new segment. The other wire must keep its old Z segment.
+          beforeSX = it->second.id;
+          sxWire = static_cast<unsigned>(i);
+        } else if (it->second.axis == axis) {
+          id = it->second.id;
+        }
         active.erase(it);
       }
       if (!candidate && (id == 0 || (routing && control))) {
@@ -2104,9 +2148,16 @@ bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
         wire = cast<UnitaryOpInterface>(user).getOutputForInput(wire);
         user = *wire.user_begin();
       }
+      const bool endsWithSX = foldSX && candidate && targetAxis == Z &&
+                              user->getBlock() == &block && isa<SXOp>(user);
+      if (endsWithSX) {
+        wire = cast<SXOp>(user).getQubitOut();
+        user = *wire.user_begin();
+      }
       if (user->getBlock() == &block && isa<CtrlOp>(user)) {
-        active.try_emplace(&*wire.use_begin(),
-                           Segment{.id = segment, .axis = axis});
+        active.try_emplace(
+            &*wire.use_begin(),
+            Segment{.id = segment, .axis = axis, .endsWithSX = endsWithSX});
       } else {
         continues = false;
       }
@@ -2114,8 +2165,18 @@ bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
     if (!candidate) {
       continue;
     }
+    // Keep the other segment before sorting the symmetric CZ operands.
+    const auto other = beforeSX != 0 ? key[1 - sxWire] : 0;
     // Controls are symmetric. A controlled Z is symmetric in all wires.
     llvm::sort(key.begin(), targetAxis == Z ? key.end() : key.end() - 1);
+    if (beforeSX != 0 && targetAxis == Z) {
+      Key before{beforeSX, other};
+      llvm::sort(before);
+      if (pending.contains(before)) {
+        folds.push_back({std::move(before), key, gate, sxWire});
+        continues = true;
+      }
+    }
     if (auto it = pending.find(key); it != pending.end()) {
       auto first = it->second;
       pending.erase(it);
@@ -2126,10 +2187,25 @@ bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
       pending.try_emplace(key, gate);
     }
   }
+  // Prefer outright cancellation. A CZ may participate in only one fold.
+  for (auto& [before, after, last, wire] : folds) {
+    if (auto first = pending.lookup(before);
+        first && pending.lookup(after) == last) {
+      foldCZAcrossSX(rewriter, first, last, wire);
+      pending.erase(before);
+      pending.erase(after);
+      changed = true;
+    }
+  }
   return changed;
 }
 
-bool cancelCommutingPairs(ModuleOp moduleOp) {
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target) {
+  return cancelCommutingPairs(block, rewriter, multi, target, /*foldSX=*/false);
+}
+
+bool cancelCommutingPairs(ModuleOp moduleOp, const CompilerTarget* target) {
   // Removing a virtual CZ can force extra MOVEs after QCO lowering.
   auto env =
       moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
@@ -2141,6 +2217,13 @@ bool cancelCommutingPairs(ModuleOp moduleOp) {
       })) {
     return false;
   }
+  const auto* basis = target != nullptr && target->synthesisBasis()
+                          ? &*target->synthesisBasis()
+                          : nullptr;
+  const bool foldSX =
+      basis != nullptr &&
+      basis->singleQubit == CompilerTarget::SingleQubitBasis::ZSXX &&
+      !basis->phaseRotation && !basis->quarterTurnGates && !basis->useSXdg;
   bool changed = false;
   IRRewriter rewriter(moduleOp.getContext());
   for (auto function : moduleOp.getOps<func::FuncOp>()) {
@@ -2149,8 +2232,8 @@ bool cancelCommutingPairs(ModuleOp moduleOp) {
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::skip();
       }
-      changed |= cancelCommutingPairs(*block, rewriter,
-                                      /*multi=*/false, nullptr);
+      changed |= cancelCommutingPairs(*block, rewriter, /*multi=*/false,
+                                      nullptr, foldSX);
       return WalkResult::advance();
     });
   }

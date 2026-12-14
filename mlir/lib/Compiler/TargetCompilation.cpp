@@ -567,7 +567,8 @@ protected:
       signalPassFailure();
       return;
     }
-    qco::cancelCommutingPairs(moduleOp);
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    qco::cancelCommutingPairs(moduleOp, &analysis.environment().target());
     if (environment && environment.getRoutingTarget()) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name,
                         environment.withRoutingTarget({}));
@@ -872,12 +873,13 @@ protected:
     if (candidate) {
       qco::selectCNOTPhaseCandidate(moduleOp, *candidate);
     }
-    // Preserve the depth comparison above. Early cancellation must beat
-    // the circuit we would have returned, including its final cleanup.
-    qco::cancelCommutingPairs(moduleOp);
     if (cancelled) {
+      // Compare after both circuits have cancelled commuting pairs.
+      qco::cancelCommutingPairs(moduleOp);
       qco::selectCNOTPhaseCandidate(moduleOp, *cancelled);
     }
+    // Trade a CZ for local gates only after selecting the native circuit.
+    qco::cancelCommutingPairs(moduleOp, &target);
   }
 
 private:

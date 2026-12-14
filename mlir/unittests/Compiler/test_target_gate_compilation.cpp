@@ -565,6 +565,55 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   }
 }
 
+TEST_F(CompilerPipelineTest, CancelCommutingCZsAfterNativeSynthesis) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("rz", 1, 1)),
+          llvm::cantFail(Capability::create("sx", 1, 0)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const auto& [turnA, turnB, bound] : {
+           std::tuple{false, false, 1U},
+           {true, false, 2U},
+           {false, true, 2U},
+           {true, true, 3U},
+       }) {
+    SCOPED_TRACE(::testing::Message() << turnA << ", " << turnB);
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [turnA, turnB](QCOProgramBuilder& builder) {
+          auto [a, b] =
+              builder.cz(builder.staticQubit(0), builder.staticQubit(1));
+          b = builder.cz(b, builder.staticQubit(2)).first;
+          a = builder.rz(0.37, a);
+          builder.cz(turnB ? builder.sx(b) : b, turnA ? builder.sx(a) : a);
+          return SmallVector<Value>{};
+        });
+    if (turnA || turnB) {
+      // Speculative cancellation must not introduce new local gates.
+      EXPECT_FALSE(qco::cancelCommutingPairs(*moduleOp));
+    }
+    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+    ASSERT_TRUE(succeeded(program));
+    for (const bool synthesisOnly : {false, true}) {
+      SCOPED_TRACE(synthesisOnly);
+      auto compiled = program->copy();
+      ASSERT_TRUE(succeeded(synthesisOnly
+                                ? compiled.synthesizeForTarget(environment)
+                                : compiled.compileForTarget(environment)));
+      ASSERT_TRUE(succeeded(verify(compiled.module())));
+      ASSERT_TRUE(succeeded(qco::verifyLinearity(compiled.module())));
+      expectFullUnitaryEqual(program->module(), compiled.module(), 3);
+      // Both CZs cancel on diagonal wires. One SX needs one CZ.
+      EXPECT_LE(compiled.numTwoQubitGates(), bound);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
   using Capability = CompilerTarget::OperationCapability;
   for (const auto& native : {

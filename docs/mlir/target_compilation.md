@@ -400,6 +400,10 @@ two CX gates can cancel across an RZ on their control and an RX on their target.
 An RZ on the target blocks that cancellation. Only CZ allows the two gates to
 use their operands in opposite order.
 
+When the compiler selects RZ and SX for single-qubit synthesis, it can replace a
+CZ pair separated by one SX with a single CZ and additional single-qubit gates.
+This rewrite runs after circuit selection and preserves the global phase.
+
 This cleanup preserves the selected layout and stays within each block.
 Barriers, measurements and resets stop the search on the affected wires. MQT
 Core skips this step when routing on a subset of a target with MOVE operations.
