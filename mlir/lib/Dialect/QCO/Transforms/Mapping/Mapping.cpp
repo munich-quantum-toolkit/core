@@ -580,64 +580,18 @@ private:
   using Window = SmallVector<QubitIndexPair>;
   using Score = std::pair<size_t, size_t>;
 
-  enum class RoutingMode : bool { Cold, Hot };
+  enum class RoutingMode : uint8_t { Cold, Hot, Lookahead };
 
-  /// Record the order of interactions once for straight-line routing trials.
-  ///
-  /// Each entry names the partner on the other wire. A wire names itself for
-  /// a single-qubit step. Keep these steps because they determine the arrival
-  /// order of gates in the lookahead window.
-  struct Lookahead {
-    static constexpr QubitIndex END = std::numeric_limits<QubitIndex>::max();
-    struct Step {
-      WireIterator wire;
-      // END marks a stream boundary or a barrier on multiple wires.
-      QubitIndex other = END;
-      bool first = false;
-    };
-
-    SmallVector<SmallVector<Step>> streams;
-
-    explicit Lookahead(size_t width) : streams(width) {
-      for (auto& stream : streams) {
-        stream.emplace_back();
-      }
-    }
-
-    bool record(Operation* op, ArrayRef<size_t> indices,
-                ArrayRef<WireIterator> wires) {
-      if (indices.size() == 1 &&
-          isa<UnitaryOpInterface, MeasureOp, ResetOp, DelayOp, AllocOp,
-              StaticOp, qtensor::ExtractOp, SinkOp, qtensor::InsertOp>(op)) {
-        const auto wire = static_cast<QubitIndex>(indices.front());
-        streams[wire].push_back({wires[wire], wire});
-        return true;
-      }
-      if (isa<BarrierOp>(op)) {
-        for (const auto q : indices) {
-          streams[q].push_back({wires[q], END});
-        }
-        return true;
-      }
-      if (indices.size() != 2 || !isa<UnitaryOpInterface>(op)) {
-        return false;
-      }
-      const auto a = static_cast<QubitIndex>(indices[0]);
-      const auto b = static_cast<QubitIndex>(indices[1]);
-      const bool first =
-          wires[a].qubit() == cast<UnitaryOpInterface>(op).getOutputQubit(0);
-      streams[a].push_back({wires[a], b, first});
-      streams[b].push_back({wires[b], a, !first});
-      return true;
-    }
-
-    /// Reuse storage across SWAP searches in one traversal.
-    struct Replay {
-      SmallVector<QubitIndex> pending;
-      SmallVector<QubitIndex> active;
-      SmallVector<QubitIndex> next;
-    };
+  /// Program wires keep their order across all trial layouts and SWAPs.
+  struct Step {
+    Operation* op = nullptr;
+    // Singles name their own wire. A multi-wire barrier has no partner.
+    static constexpr QubitIndex NO_PARTNER =
+        std::numeric_limits<QubitIndex>::max();
+    QubitIndex other = NO_PARTNER;
+    bool first = false;
   };
+  using Streams = SmallVector<std::vector<Step>>;
 
   /// Invocation data is prepared before trials, then borrowed read-only.
   struct Environment {
@@ -647,7 +601,7 @@ private:
     std::unique_ptr<const NativeCostTable> nativeCosts;
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
-    std::optional<Lookahead> lookahead;
+    Streams streams;
 
     [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
@@ -725,14 +679,12 @@ private:
     static RoutingState fromLayout(ArrayRef<WireIterator> roots,
                                    const Layout<QubitIndex>& layout,
                                    const Environment& env) {
+      if (!env.streams.empty()) {
+        return {{}, layout, env};
+      }
       RoutingState state(Wires(layout.nHardwareQubits()), layout, env);
       for (auto [program, wire] : enumerate(roots)) {
         state.wires[layout.getHardwareIndex(program)] = wire;
-      }
-      if (env.lookahead) {
-        for (const auto& stream : env.lookahead->streams) {
-          state.positions.push_back(&stream[1]);
-        }
       }
       return state;
     }
@@ -753,9 +705,6 @@ private:
     }
 
     Wires wires;
-    // Only cold straight-line trials use the recorded steps. Index by
-    // program qubit so that a SWAP never invalidates a cursor.
-    SmallVector<const Lookahead::Step*> positions;
     Layout<QubitIndex> layout;
     std::optional<NativeCostTracker> costs;
   };
@@ -1211,14 +1160,11 @@ private:
   /// delimit regions where qubit routing must account for control flow.
   template <WireDirection Direction> struct Boundary {
     /// Initialize the routing boundary.
-    explicit Boundary(Block* block) {
-      if (block == nullptr) {
-        return;
-      }
+    explicit Boundary(Block& block) {
       if constexpr (Direction == WireDirection::Forward) {
-        boundary_ = findNextBoundary(&block->front());
+        boundary_ = findNextBoundary(&block.front());
       } else {
-        boundary_ = findNextBoundary(&block->back());
+        boundary_ = findNextBoundary(&block.back());
       }
     }
 
@@ -1251,7 +1197,7 @@ private:
                                                  : op->getPrevNode();
     }
 
-    Operation* boundary_ = nullptr;
+    Operation* boundary_;
   };
 
 public:
@@ -1325,7 +1271,6 @@ protected:
     };
     const auto [layout, adjacent, expectedScore] =
         generateLayout(computation->wires, func, env);
-    env.lookahead.reset();
 
     IRRewriter rewriter(&getContext());
     auto wires = applyPlacement(func.getFunctionBody(), target, layout,
@@ -1339,7 +1284,7 @@ protected:
     RoutingState state(std::move(*wires), layout, env);
     // Even a SWAP-free route threads physical wires through regions.
     if (!adjacent ||
-        Boundary<WireDirection::Forward>(&block).operation() != nullptr) {
+        Boundary<WireDirection::Forward>(block).operation() != nullptr) {
       Arena arena(target.numSites(), searchMemoryLimit);
       const auto stats = route<WireDirection::Forward, RoutingMode::Hot>(
           block, state, arena, env, &rewriter);
@@ -1531,19 +1476,18 @@ private:
   ///
   /// Track whether each two-qubit run contains just one gate whose cost
   /// cannot improve with routing. Loop boundaries end runs.
-  static bool collectInteractionWeights(
-      Wires wires, DenseMap<QubitIndexPair, size_t>& weights,
-      size_t repetitions, size_t maximumWeight, bool& canSkipRanking,
-      std::optional<Lookahead>& lookahead) {
+  static bool
+  collectInteractionWeights(Wires wires,
+                            DenseMap<QubitIndexPair, size_t>& weights,
+                            size_t repetitions, size_t maximumWeight,
+                            bool& canSkipRanking, Streams& streams) {
     bool supported = true;
     walkProgramGraph<WireDirection::Forward>(
         MutableArrayRef(wires.data(), wires.size()),
         [&](const Frontier& frontier, SmallVectorImpl<Operation*>& released) {
           for (const auto& [op, indices] : frontier) {
-            if (lookahead && !lookahead->record(op, indices, wires)) {
-              lookahead.reset();
-            }
             if (auto loop = dyn_cast<scf::ForOp>(op)) {
+              streams.clear();
               const auto tripCount = loop.getStaticTripCount();
               if (!tripCount || tripCount->isZero()) {
                 supported = false;
@@ -1563,7 +1507,7 @@ private:
                                         : repetitions * iterations;
               if (!collectInteractionWeights(std::move(children), weights,
                                              weight, maximumWeight,
-                                             canSkipRanking, lookahead)) {
+                                             canSkipRanking, streams)) {
                 supported = false;
                 return WalkResult::interrupt();
               }
@@ -1574,7 +1518,14 @@ private:
             }
             if (auto gate = dyn_cast<UnitaryOpInterface>(op);
                 gate && indices.size() == 2 && !isa<BarrierOp>(op)) {
-              auto& weight = weights[std::minmax(indices[0], indices[1])];
+              const auto a = static_cast<QubitIndex>(indices[0]);
+              const auto b = static_cast<QubitIndex>(indices[1]);
+              if (!streams.empty()) {
+                const bool first = wires[a].qubit() == gate.getOutputQubit(0);
+                streams[a].push_back({op, b, first});
+                streams[b].push_back({op, a, !first});
+              }
+              auto& weight = weights[std::minmax(a, b)];
               // Routing SWAPs within a run preserve the unordered program
               // pair. A SWAP involving a third site ends the run.
               canSkipRanking = canSkipRanking &&
@@ -1582,17 +1533,30 @@ private:
                                 isa<ECROp, RXXOp, RYYOp, RZZOp, RZXOp>(op)) &&
                                (weight == 0 || !feedsFromSameTwoQubitRun(gate));
               weight += std::min(repetitions, maximumWeight - weight);
+            } else if (!streams.empty() &&
+                       !isa<AllocOp, qtensor::ExtractOp, SinkOp,
+                            qtensor::InsertOp>(op)) {
+              if (indices.size() == 1 &&
+                  (gate || isa<MeasureOp, DelayOp, ResetOp>(op))) {
+                const auto q = static_cast<QubitIndex>(indices.front());
+                streams[q].push_back({op, q});
+              } else if (isa<BarrierOp>(op)) {
+                for (auto q : indices) {
+                  streams[q].push_back({op});
+                }
+              } else {
+                streams.clear();
+              }
             }
             released.emplace_back(op);
           }
           return WalkResult::advance();
         });
-    // Only replay complete wire streams. The graph walk can also stop at a
-    // pending operation whose other operands are outside the traversal.
-    if (lookahead && llvm::any_of(wires, [](const WireIterator& wire) {
-          return wire != std::default_sentinel;
+    // An incomplete frontier cannot provide a full recording.
+    if (!streams.empty() && !llvm::all_of(wires, [](const WireIterator& wire) {
+          return wire == std::default_sentinel;
         })) {
-      lookahead.reset();
+      streams.clear();
     }
     return supported;
   }
@@ -1673,18 +1637,17 @@ private:
         llvm::none_of(env.target.synthesisEntanglers(), [](auto entangler) {
           return entangler.gate == CompilerTarget::GateKind::ISWAP;
         });
-    if (ntrials > 1 || niterations != 0) {
-      env.lookahead.emplace(wires.size());
-    }
+    // Null steps bound each wire in both traversal directions. Placement
+    // replaces the allocation and sink operations at these boundaries.
+    auto& streams = env.streams;
+    streams.resize(wires.size(), std::vector<Step>(1));
     if (!collectInteractionWeights(wires, weights, 1, maximumWeight,
-                                   canSkipRanking, env.lookahead)) {
-      env.lookahead.reset();
+                                   canSkipRanking, streams)) {
+      streams.clear();
       return {};
     }
-    if (env.lookahead) {
-      for (auto& stream : env.lookahead->streams) {
-        stream.emplace_back();
-      }
+    for (auto& stream : streams) {
+      stream.emplace_back();
     }
     const bool rankAdjacent = scoreNative && !canSkipRanking;
 
@@ -2201,15 +2164,33 @@ private:
     return curr;
   }
 
+  /// Consecutive layers of the same pair contribute one interaction.
+  struct Lookahead {
+    Window window;
+    Window previous;
+    Window current;
+
+    bool add(QubitIndex a, QubitIndex b, size_t limit) {
+      const auto& pair = current.emplace_back(std::minmax(a, b));
+      if (is_contained(previous, pair)) {
+        return false;
+      }
+      window.push_back(pair);
+      return window.size() - 1 == limit;
+    }
+
+    void nextLayer() {
+      previous.swap(current);
+      current.clear();
+    }
+  };
+
   /// Collect a routing lookahead window of up to `1 + nlookahead` ready
   /// two-qubit gates, while skipping qubit-pair blocks.
   template <WireDirection Direction>
   Window getWindow(Wires wires, const Layout<QubitIndex>& layout,
                    const Boundary<Direction>& boundary) {
-    Window window;
-
-    SmallVector<QubitIndexPair> prev;
-    SmallVector<QubitIndexPair> next;
+    Lookahead lookahead;
 
     walkProgramGraph<Direction>(
         MutableArrayRef(wires.data(), wires.size()),
@@ -2228,36 +2209,25 @@ private:
                   !precedes<Direction>(op, boundary.operation())) {
                 continue;
               }
-              if (!isa<BarrierOp>(op) && isa<UnitaryOpInterface>(op)) {
-                const auto i0 = indices[0];
-                const auto i1 = indices[1];
-                const auto prog0 = layout.getProgramIndex(i0);
-                const auto prog1 = layout.getProgramIndex(i1);
-                const QubitIndexPair gate = std::minmax(prog0, prog1);
-
-                if (!is_contained(prev, gate)) {
-                  window.emplace_back(gate);
-                  if (window.size() - 1 == nlookahead) {
-                    return WalkResult::interrupt();
-                  }
-                }
-                next.emplace_back(gate);
+              if (!isa<BarrierOp>(op) && isa<UnitaryOpInterface>(op) &&
+                  lookahead.add(layout.getProgramIndex(indices[0]),
+                                layout.getProgramIndex(indices[1]),
+                                nlookahead)) {
+                return WalkResult::interrupt();
               }
-
               released.emplace_back(op);
             }
 
-            prev.swap(next);
-            next.clear();
+            lookahead.nextLayer();
           }
 
           return WalkResult::advance();
         });
 
-    return window;
+    return std::move(lookahead.window);
   }
 
-  /// Both modes leave cursors at the next operation on each physical wire.
+  /// Update the layout and any physical wire cursors together.
   template <RoutingMode Mode>
   static void insertSWAPs(ArrayRef<QubitIndexPair> swaps, RoutingState& state,
                           Statistics& stats, IRRewriter* rewriter) {
@@ -2275,7 +2245,7 @@ private:
         rewriter->replaceAllUsesExcept(in1, swap.getQubit0Out(), swap);
         state.wires[a] = std::next(WireIterator(swap.getQubit0Out()));
         state.wires[b] = std::next(WireIterator(swap.getQubit1Out()));
-      } else {
+      } else if (!state.wires.empty()) {
         std::swap(state.wires[a], state.wires[b]);
       }
 
@@ -2328,90 +2298,6 @@ private:
       }
     });
     return measurements;
-  }
-
-  /// Replay straight-line trials in the same rounds as walkProgramGraph.
-  template <WireDirection Direction>
-  static void advanceRecorded(RoutingState& state, const Environment& env,
-                              Lookahead::Replay& frontier) {
-    constexpr auto stride = WireTraversalTraits<Direction>::stride();
-    auto& positions = state.positions;
-    auto& pending = frontier.pending;
-    pending.assign(positions.size(), Lookahead::END);
-    DenseMap<Operation*, SmallVector<size_t>> barriers;
-    auto* active = &frontier.active;
-    active->clear();
-    auto* next = &frontier.next;
-    for (const auto site : llvm::seq(state.wires.size())) {
-      const auto q = state.layout.getProgramIndex(site);
-      if (q < positions.size()) {
-        assert(positions[q]->wire == state.wires[site]);
-        active->push_back(q);
-      }
-    }
-
-    while (!active->empty()) {
-      next->clear();
-      for (const auto q : *active) {
-        const auto& step = *positions[q];
-        const auto other = step.other;
-        const size_t site = state.layout.getHardwareIndex(q);
-        state.wires[site] = step.wire;
-        auto* op = step.wire.operation();
-        if (other == Lookahead::END) {
-          // The last arrival releases all barrier wires in arrival order.
-          auto& sites = barriers[op];
-          sites.push_back(site);
-          if (sites.size() == op->getNumOperands()) {
-            if (state.costs) {
-              state.costs->append(op, sites);
-            }
-            for (const auto vertex : sites) {
-              const auto wire = state.layout.getProgramIndex(vertex);
-              positions[wire] += stride;
-              next->push_back(wire);
-            }
-            barriers.erase(op);
-          }
-          continue;
-        }
-        if (q == other) {
-          if constexpr (Direction == WireDirection::Forward) {
-            if (isa<SinkOp, qtensor::InsertOp>(op) ||
-                (isa<MeasureOp>(op) && !env.routingMeasurements.contains(op))) {
-              continue;
-            }
-          } else if (isa<AllocOp, StaticOp, qtensor::ExtractOp>(op)) {
-            continue;
-          }
-          if (state.costs) {
-            state.costs->append(op, {site});
-          }
-        } else {
-          if (pending[other] != q) {
-            pending[q] = other;
-            continue;
-          }
-          assert(positions[other]->wire.operation() == op);
-          pending[other] = Lookahead::END;
-          const size_t partner = state.layout.getHardwareIndex(other);
-          if (!env.target.areAdjacent(partner, site)) {
-            continue;
-          }
-          // Score in operand order, but advance the wires in arrival order.
-          if (state.costs) {
-            const std::array vertices = step.first ? std::array{site, partner}
-                                                   : std::array{partner, site};
-            state.costs->append(op, vertices);
-          }
-          positions[other] += stride;
-          next->push_back(other);
-        }
-        positions[q] += stride;
-        next->push_back(q);
-      }
-      std::swap(active, next);
-    }
   }
 
   /// Advance past executable gates and return the first ready composite.
@@ -2747,6 +2633,162 @@ private:
     return totalStats;
   }
 
+  /// Traverse recorded wires for routing and lookahead.
+  ///
+  /// Arrival order matters only to lookahead. Real routing can advance
+  /// independent gates in any order before the next SWAP search.
+  struct Traversal {
+    SmallVector<const Step*> positions;
+    // pending[q] names the partner that q is waiting for.
+    SmallVector<QubitIndex> pending;
+    SmallVector<QubitIndex> active;
+    SmallVector<QubitIndex> next;
+    SmallVector<QubitIndex> deferred;
+    DenseMap<Operation*, SmallVector<QubitIndex>> barriers;
+    Lookahead lookahead;
+
+    template <WireDirection Direction, RoutingMode Mode>
+    void walk(RoutingState& state, const Environment& env, size_t limit) {
+      constexpr auto stride = WireTraversalTraits<Direction>::stride();
+      const auto& layout = state.layout;
+      pending.assign(positions.size(), Step::NO_PARTNER);
+      barriers.clear();
+      active.clear();
+      deferred.clear();
+      lookahead.window.clear();
+      lookahead.previous.clear();
+      lookahead.current.clear();
+      for (size_t site = 0; site < layout.nHardwareQubits(); ++site) {
+        const auto q = layout.getProgramIndex(site);
+        if (q < positions.size() && positions[q]->op) {
+          active.push_back(q);
+        }
+      }
+
+      const auto release = [&](QubitIndex q) {
+        if constexpr (Mode == RoutingMode::Hot) {
+          ++state.wires[layout.getHardwareIndex(q)];
+        }
+        positions[q] += stride;
+        if (positions[q]->op) {
+          next.push_back(q);
+        }
+      };
+      while (!active.empty()) {
+        next.clear();
+        for (const auto q : active) {
+          const auto& [op, other, first] = *positions[q];
+          const size_t site = layout.getHardwareIndex(q);
+          if (other == q) {
+            if constexpr (Mode != RoutingMode::Lookahead) {
+              if (Direction == WireDirection::Forward && isa<MeasureOp>(op) &&
+                  !env.routingMeasurements.contains(op)) {
+                continue;
+              }
+              if (state.costs) {
+                state.costs->append(op, {site});
+              }
+            }
+            release(q);
+          } else if (other == Step::NO_PARTNER) {
+            auto& wires = barriers[op];
+            wires.push_back(q);
+            if (wires.size() == op->getNumOperands()) {
+              if constexpr (Mode == RoutingMode::Lookahead) {
+                llvm::append_range(deferred, wires);
+              } else {
+                if (state.costs) {
+                  state.costs->append(
+                      op, llvm::map_to_vector(wires, [&](auto wire) -> size_t {
+                        return layout.getHardwareIndex(wire);
+                      }));
+                }
+                for (const auto wire : wires) {
+                  release(wire);
+                }
+              }
+              barriers.erase(op);
+            }
+          } else if (pending[other] != q) {
+            pending[q] = other;
+          } else {
+            if constexpr (Mode == RoutingMode::Lookahead) {
+              if (lookahead.add(q, other, limit)) {
+                return;
+              }
+              deferred.push_back(other);
+              deferred.push_back(q);
+            } else {
+              const size_t partner = layout.getHardwareIndex(other);
+              if (!env.target.areAdjacent(site, partner)) {
+                continue;
+              }
+              if (state.costs) {
+                state.costs->append(op, first ? std::array{site, partner}
+                                              : std::array{partner, site});
+              }
+              release(other);
+              release(q);
+            }
+            pending[other] = Step::NO_PARTNER;
+          }
+        }
+        if constexpr (Mode == RoutingMode::Lookahead) {
+          // Release a layer only after draining all single-qubit gates.
+          if (next.empty()) {
+            for (const auto q : deferred) {
+              release(q);
+            }
+            deferred.clear();
+            lookahead.nextLayer();
+          }
+        }
+        active.swap(next);
+      }
+    }
+  };
+
+  template <WireDirection Direction, RoutingMode Mode>
+  Statistics routeStreams(RoutingState& state, Arena& arena,
+                          const Environment& env, IRRewriter* rewriter) {
+    Statistics stats;
+    Traversal live;
+    Traversal ahead;
+    for (const auto& stream : env.streams) {
+      live.positions.push_back(Direction == WireDirection::Forward
+                                   ? &stream[1]
+                                   : &stream[stream.size() - 2]);
+    }
+    if constexpr (Mode == RoutingMode::Hot) {
+      for (auto& wire : state.wires) {
+        ++wire;
+      }
+    }
+    while (true) {
+      live.walk<Direction, Mode>(state, env, nlookahead);
+      ahead.positions = live.positions;
+      ahead.walk<Direction, RoutingMode::Lookahead>(state, env, nlookahead);
+      if (ahead.lookahead.window.empty()) {
+        break;
+      }
+      const auto swaps = search(ahead.lookahead.window, state, arena, env);
+      insertSWAPs<Mode>(swaps, state, stats, rewriter);
+    }
+    if constexpr (Direction == WireDirection::Forward) {
+      if (state.costs) {
+        for (auto [q, step] : enumerate(live.positions)) {
+          const size_t site = state.layout.getHardwareIndex(q);
+          while (step->op) {
+            assert(isa<MeasureOp>(step->op));
+            state.costs->append(step->op, {site});
+            ++step;
+          }
+        }
+      }
+    }
+    return stats;
+  }
+
   /// Advance executable operations, route ready regions, or search for SWAPs
   /// that release the next interaction.
   ///
@@ -2759,18 +2801,14 @@ private:
       state.costs->reset(Direction);
     }
 
+    if (!env.streams.empty()) {
+      return routeStreams<Direction, Mode>(state, arena, env, rewriter);
+    }
     Statistics stats;
-    // Recorded streams contain no control-flow boundaries.
-    Boundary<Direction> boundary(state.positions.empty() ? &block : nullptr);
-    Lookahead::Replay frontier;
+    Boundary<Direction> boundary(block);
 
     while (true) {
-      std::optional<CompositeUnitary> composite;
-      if (state.positions.empty()) {
-        composite = advance<Direction>(state, boundary, env);
-      } else {
-        advanceRecorded<Direction>(state, env, frontier);
-      }
+      auto composite = advance<Direction>(state, boundary, env);
       if (composite) {
         assert(composite->op == boundary.operation());
         boundary.advance();
@@ -2809,14 +2847,7 @@ private:
             const std::array vertex{site};
             state.costs->append(wire.operation(), vertex);
           }
-          // A backward trial starts after all terminal measurements.
-          if (state.positions.empty()) {
-            ++wire;
-          } else {
-            auto& position =
-                state.positions[state.layout.getProgramIndex(site)];
-            wire = (++position)->wire;
-          }
+          ++wire;
         }
       }
     }
