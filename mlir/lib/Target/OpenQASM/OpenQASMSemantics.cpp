@@ -438,7 +438,6 @@ public:
                    const llvm::SourceMgr& sourceManager, GatePolicy policy)
       : syntax(syntaxProgram), sources(sourceManager), gatePolicy(policy),
         constantExpressionStatus(syntax.expressions.size(), 0),
-        constantValues(syntax.expressions.size()),
         constantTypes(syntax.expressions.size()) {
     // Typed programs mirror the syntax closely; avoid regrowing them.
     program.expressions.reserve(syntax.expressions.size());
@@ -534,7 +533,10 @@ private:
   std::vector<ProgramOutput> implicitOutputs;
   std::vector<ProgramOutput> explicitOutputs;
   mutable std::vector<int8_t> constantExpressionStatus;
-  mutable std::vector<std::optional<Constant>> constantValues;
+  // Values of constant expressions that have operands. Literals and names
+  // evaluate in constant time and most programs hold little else, so a slot
+  // per syntax expression would mostly stay unused.
+  mutable llvm::DenseMap<SyntaxExpressionId, Constant> constantValues;
   mutable std::vector<std::optional<ScalarType>> constantTypes;
   // Reuse the nodes created while deciding whether sizeof is constant.
   llvm::DenseMap<SyntaxExpressionId, ExpressionId> sizeOfExpressions_;
@@ -1330,7 +1332,8 @@ private:
   angleIntegerLiteral(const SyntaxExpressionId id,
                       const uint32_t bitWidth) const {
     const auto& expression = syntax.expressions[id];
-    if (expression.kind != Expr::Kind::Int || !expression.wideInteger.empty() ||
+    if (expression.kind != Expr::Kind::Int ||
+        !expression.wideInteger().empty() ||
         expression.integer > angleMask(bitWidth)) {
       return fail(expression.location,
                   "angle multiplication and division require a nonnegative "
@@ -1463,14 +1466,18 @@ private:
 
   [[nodiscard]] FailureOr<Constant>
   evaluateConstant(const SyntaxExpressionId id) {
-    if (constantValues[id]) {
-      return *constantValues[id];
+    const auto& expression = syntax.expressions[id];
+    const bool hasOperands =
+        expression.lhs || expression.rhs || !expression.operands.empty();
+    if (hasOperands) {
+      if (const auto it = constantValues.find(id); it != constantValues.end()) {
+        return it->second;
+      }
     }
     const auto result = [&]() -> FailureOr<Constant> {
-      const auto& expression = syntax.expressions[id];
       switch (expression.kind) {
       case Expr::Kind::Int:
-        if (!expression.wideInteger.empty()) {
+        if (!expression.wideInteger().empty()) {
           return fail(expression.location,
                       "integer literal exceeds 64-bit constant evaluation");
         }
@@ -1488,7 +1495,10 @@ private:
             .value = expression.floatingPoint,
         };
       case Expr::Kind::Bool:
-        return Constant{.type = ScalarType::Bool, .value = expression.boolean};
+        return Constant{
+            .type = ScalarType::Bool,
+            .value = expression.integer != 0,
+        };
       case Expr::Kind::SizeOf: {
         MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
         const auto& value = program.expressions[size];
@@ -1852,7 +1862,9 @@ private:
     if (failed(result)) {
       return failure();
     }
-    constantValues[id] = *result;
+    if (hasOperands) {
+      constantValues.try_emplace(id, *result);
+    }
     return *result;
   }
 
@@ -1865,7 +1877,7 @@ private:
       const auto& expression = syntax.expressions[id];
       switch (expression.kind) {
       case Expr::Kind::Int:
-        if (!expression.wideInteger.empty()) {
+        if (!expression.wideInteger().empty()) {
           return fail(expression.location,
                       "integer literal exceeds 64-bit constant evaluation");
         }
@@ -2631,8 +2643,8 @@ private:
         expression.kind != Expr::Kind::ShiftRight) {
       llvm::APInt value(static_cast<unsigned>(*expectedWidth), 0);
       if (expression.kind == Expr::Kind::Int &&
-          !expression.wideInteger.empty()) {
-        const auto parsed = parseWideInteger(expression.wideInteger);
+          !expression.wideInteger().empty()) {
+        const auto parsed = parseWideInteger(expression.wideInteger());
         if (parsed.getActiveBits() > *expectedWidth) {
           return fail(expression.location,
                       "bit-vector constant does not fit the operand width");
@@ -6019,8 +6031,8 @@ private:
         }
         llvm::APInt expectedBits;
         if (constantSyntax->kind == Expr::Kind::Int &&
-            !constantSyntax->wideInteger.empty()) {
-          expectedBits = parseWideInteger(constantSyntax->wideInteger);
+            !constantSyntax->wideInteger().empty()) {
+          expectedBits = parseWideInteger(constantSyntax->wideInteger());
         } else {
           MQT_OQ3_TRY_ASSIGN(expected, evaluateConstant(constantSyntaxId));
           if (!isInteger(expected.type) ||

@@ -1767,7 +1767,7 @@ private:
     case TokenKind::True:
     case TokenKind::False:
       expr.kind = Expr::Kind::Bool;
-      expr.boolean = current().kind == TokenKind::True;
+      expr.integer = current().kind == TokenKind::True ? 1 : 0;
       advance();
       return sink.addExpression(std::move(expr));
     case TokenKind::FloatLiteral:
@@ -1779,15 +1779,15 @@ private:
       expr.kind = Expr::Kind::Int;
       expr.integer = current().intValue;
       if (current().wideInteger) {
-        expr.wideInteger = current().stringValue;
+        expr.identifier = current().stringValue;
       }
       advance();
       if (realGateParameters) {
         const auto integer = sink.addExpression(expr);
         return sink.addExpression({
-            .kind = Expr::Kind::FloatCast,
             .location = expr.location,
             .rhs = integer,
+            .kind = Expr::Kind::FloatCast,
         });
       }
       return sink.addExpression(std::move(expr));

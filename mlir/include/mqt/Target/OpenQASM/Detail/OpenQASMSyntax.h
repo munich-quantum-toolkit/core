@@ -170,19 +170,28 @@ using SyntaxStatementId = uint32_t;
 using SyntaxIncludeContextId = uint32_t;
 
 struct SyntaxExpression {
-  Expr::Kind kind = Expr::Kind::Int;
   SMLoc location;
+  /// The value of an `Int` literal, or 0 or 1 for a `Bool` literal.
   uint64_t integer = 0;
   double floatingPoint = 0.0;
-  bool boolean = false;
+  /// The name or literal text of the expression.
+  ///
+  /// An `Int` literal that does not fit into 64 bits keeps its spelling here;
+  /// read it through `wideInteger`.
   StringRef identifier;
-  StringRef wideInteger;
   std::optional<SyntaxExpressionId> lhs;
   std::optional<SyntaxExpressionId> rhs;
   std::optional<Slice> slice;
   std::optional<SyntaxExpressionId> step;
+  // Declared after the 4-byte-aligned members to fill their tail padding.
+  Expr::Kind kind = Expr::Kind::Int;
   /// Call arguments or the indices following the first subscript.
   std::vector<SyntaxExpressionId> operands;
+
+  /// The spelling of an `Int` literal that does not fit into 64 bits, or empty.
+  [[nodiscard]] StringRef wideInteger() const {
+    return kind == Expr::Kind::Int ? identifier : StringRef();
+  }
 };
 
 struct SyntaxGateCall {
