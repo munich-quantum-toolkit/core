@@ -117,11 +117,11 @@ entries. Other compute caches keep their initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
-memory. C++ callers can set initial capacities with `dd::DDPackageConfig`. An
-initial matrix-vector capacity at or above the growth ceiling stays fixed.
-Collection and reset retain grown table capacities. Node pools retain their
-slabs until reset or destruction and zero fresh entries on acquisition, so
-unused reserved slots need not occupy resident memory.
+memory. C++ callers can set the initial unique-table and node-storage sizes with
+`dd::DDPackageConfig`; compute-table sizes are fixed. Collection and reset
+retain grown table capacities. Node pools retain their slabs until reset or
+destruction and zero fresh entries on acquisition, so unused reserved slots need
+not occupy resident memory.
 
 ## How do Quantum Decision Diagrams Work?
 

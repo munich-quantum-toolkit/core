@@ -24,6 +24,7 @@
 #include "dd/UniqueTable.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gmock/gmock-matchers.h"
@@ -548,7 +549,7 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
   // recurse further but immediately returns the current CachedEdge<Node>.
   constexpr std::size_t numQubits = 8;
   auto dd = value(Package::create(numQubits));
-  auto const& uniqueTable = dd->getUniqueTable<mNode>();
+  auto const& uniqueTable = PackageInternals::mUniqueTable(*dd);
   const auto hGate = getDD(TestGate(0, Fixture::H), *dd);
   auto hKron = hGate;
   for (std::size_t i = 0; i < numQubits - 1; ++i) {
@@ -573,7 +574,8 @@ TEST(DDPackageTest, KeepBottomQubitsPartialTraceComplexity) {
 
 TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
   constexpr size_t width = 9;
-  auto dd = value(Package::create(width, {.ctMatTraceNumBucket = 1}));
+  auto dd = value(Package::create(width));
+  value(PackageInternals::matrixTrace(*dd).resize(1));
   auto a = value(makeGate(*dd, Z_MAT, {0}));
   auto b = value(makeGate(*dd, GateMatrix{1., 0., 0., 0.5}, {0}));
   fp traceA = 0.;
@@ -592,7 +594,7 @@ TEST(DDPackageTest, TraceReusesSharedBlocksDespiteCacheCollisions) {
     traceA = next;
   }
   EXPECT_EQ(value(dd->trace(a, width)), ComplexValue(traceA));
-  EXPECT_LE(dd->matrixTrace.getStats().lookups, 4 * width);
+  EXPECT_LE(PackageInternals::matrixTrace(*dd).getStats().lookups, 4 * width);
 }
 
 TEST(DDPackageTest, TraceSharesSubdiagrams) {
@@ -604,16 +606,19 @@ TEST(DDPackageTest, TraceSharesSubdiagrams) {
     product = value(dd->kronecker(product, gate, 1));
   }
   EXPECT_EQ(value(dd->trace(product, width)), ComplexValue(1.));
-  EXPECT_GT(dd->matrixTrace.getStats().hits, 0U);
-  EXPECT_LE(dd->matrixTrace.getStats().lookups, 2 * width);
+  EXPECT_GT(PackageInternals::matrixTrace(*dd).getStats().hits, 0U);
+  EXPECT_LE(PackageInternals::matrixTrace(*dd).getStats().lookups, 2 * width);
 
   // Tracing the low factor leaves the same product on one fewer qubit.
   // Count rebuilds at the bottom of the retained DD, where paths converge.
   std::vector<bool> mask(width);
   mask[0] = true;
-  const auto before = value(dd->mUniqueTable.getStats(0)).lookups;
+  const auto before =
+      value(PackageInternals::mUniqueTable(*dd).getStats(0)).lookups;
   const auto reduced = value(dd->partialTrace(product, mask));
-  EXPECT_LE(value(dd->mUniqueTable.getStats(0)).lookups - before, width);
+  EXPECT_LE(value(PackageInternals::mUniqueTable(*dd).getStats(0)).lookups -
+                before,
+            width);
   EXPECT_EQ(value(dd::getValueByIndex(reduced, width - 1, 0, 1)), 0.5);
 }
 
@@ -953,37 +958,32 @@ TEST(DDPackageTest, RejectsConflictingControlPolarities) {
 TEST(DDPackageTest, ResetClearsRoots) {
   auto dd = value(Package::create(2));
 
-  const auto& vRoots = dd->getRootSet<vNode>();
-  const auto& mRoots = dd->getRootSet<mNode>();
-
   const auto vec = value(dd::makeZeroState(2, *dd));
   const auto mat = getDD(TestGate(0, Fixture::X), *dd);
 
   dd->incRef(vec);
   dd->incRef(mat);
 
-  EXPECT_EQ(vRoots.size(), 1U);
-  EXPECT_EQ(mRoots.size(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<vNode>(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<mNode>(), 1U);
 
   (*dd).reset();
 
-  EXPECT_TRUE(vRoots.empty());
-  EXPECT_TRUE(mRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
+  EXPECT_TRUE(dd->numReferencedDDs<mNode>() == 0U);
 }
 
 TEST(DDPackageTest, DuplicatetrackDoesNotLeaveStaleRoot) {
   auto dd = value(Package::create(1));
 
-  auto& vRoots = dd->getRootSet<vNode>();
-
   auto const vec = value(dd::makeZeroState(1, *dd));
-  EXPECT_EQ(vRoots.size(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<vNode>(), 1U);
   dd->incRef(vec);
-  EXPECT_EQ(vRoots.at(vec), 2U);
+  EXPECT_EQ(dd->referenceCount(vec), 2U);
   dd->decRef(vec);
-  EXPECT_EQ(vRoots.at(vec), 1U);
+  EXPECT_EQ(dd->referenceCount(vec), 1U);
   dd->decRef(vec);
-  EXPECT_TRUE(vRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(DDPackageTest, Inverse) {
@@ -993,46 +993,44 @@ TEST(DDPackageTest, Inverse) {
   EXPECT_EQ(x, xdag);
   dd->garbageCollect();
   // Mark-and-sweep does not run if no unique table exceeded its threshold
-  EXPECT_EQ(dd->mUniqueTable.getNumEntries(), 1);
+  EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 1);
   dd->incRef(x);
   dd->garbageCollect(true);
   // For mark-and-sweep the node is still part of the root set and therefore
   // remains reachable
-  EXPECT_EQ(dd->mUniqueTable.getNumEntries(), 1);
+  EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 1);
   dd->decRef(x);
   dd->garbageCollect(true);
   // After removing the node from the root set it is reclaimed
-  EXPECT_EQ(dd->mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(DDPackageTest, trackTwiceThenuntrackTwice) {
   auto dd = value(Package::create(1));
-
-  auto& mRoots = dd->getRootSet<mNode>();
 
   auto const x = getDD(TestGate(0, Fixture::X), *dd);
 
   // add the same edge twice
   dd->incRef(x);
   dd->incRef(x);
-  EXPECT_EQ(mRoots.size(), 1U);
-  EXPECT_EQ(mRoots.at(x), 2U);
+  EXPECT_EQ(dd->numReferencedDDs<mNode>(), 1U);
+  EXPECT_EQ(dd->referenceCount(x), 2U);
 
   dd->garbageCollect(true);
 
   // node should survive collection since it is still in the root set
-  EXPECT_EQ(dd->mUniqueTable.getNumEntries(), 1);
+  EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 1);
 
   // remove the edge twice
   dd->decRef(x);
-  EXPECT_EQ(mRoots.at(x), 1U);
+  EXPECT_EQ(dd->referenceCount(x), 1U);
   dd->decRef(x);
-  EXPECT_TRUE(mRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<mNode>() == 0U);
 
   dd->garbageCollect(true);
 
   // node should now be reclaimed
-  EXPECT_EQ(dd->mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
@@ -1047,13 +1045,16 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
     const auto& s = value(table.getStats(0));
     return std::array{s.numBuckets, s.numEntries, s.lookups};
   };
-  const auto vectorStats = counters(package.vUniqueTable);
-  const auto matrixStats = counters(package.mUniqueTable);
+  const auto vectorStats = counters(PackageInternals::vUniqueTable(package));
+  const auto matrixStats = counters(PackageInternals::mUniqueTable(package));
   for (const size_t width : {1, 4, 4}) {
     value(package.resize(width));
-    EXPECT_EQ(counters(package.vUniqueTable), vectorStats);
-    EXPECT_EQ(counters(package.mUniqueTable), matrixStats);
-    for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+    EXPECT_EQ(counters(PackageInternals::vUniqueTable(package)), vectorStats);
+    EXPECT_EQ(counters(PackageInternals::mUniqueTable(package)), matrixStats);
+    for (const auto* table : {
+             &PackageInternals::vUniqueTable(package),
+             &PackageInternals::mUniqueTable(package),
+         }) {
       for (size_t q = 1; q < width; ++q) {
         const auto& stats = value(table->getStats(q));
         EXPECT_EQ(stats.numEntries, 0);
@@ -1075,16 +1076,16 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
   package.decRef(largerState);
   package.decRef(largerGate);
   package.garbageCollect(true);
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 1);
-  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 1);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 1);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 1);
   EXPECT_EQ(package.makeDDNode(0, std::array{vEdge::one(), vEdge::zero()}),
             state);
   EXPECT_EQ(value(makeGate(package, x, {0})), gate);
   package.decRef(state);
   package.decRef(gate);
   package.garbageCollect(true);
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
-  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 0);
   const auto fresh = value(makeZeroState(1, package));
   EXPECT_EQ(value(dd::getVector(fresh)), (CVec{1., 0.}));
   package.decRef(fresh);
@@ -1152,7 +1153,7 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
     EXPECT_FALSE(os.str().empty());
   }
 
-  EXPECT_EQ(dd->vUniqueTable.lookup(one.p), one.p);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).lookup(one.p), one.p);
 
   auto const zero = vEdge::zero();
   EXPECT_TRUE(value(dd->kronecker(zero, one, 0)).isZeroTerminal());
@@ -1570,56 +1571,56 @@ TEST(DDPackageTest, NearZeroNormalize) {
   auto dd = value(Package::create(2));
   const fp nearZero = RealNumber::eps / 10;
   vEdge ve{};
-  ve.p = dd->vMemoryManager.get<vNode>();
+  ve.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
   ve.p->v = 1;
   ve.w = Complex::one();
   std::array<vCachedEdge, RADIX> edges{};
   for (auto& edge : edges) {
-    edge.p = dd->vMemoryManager.get<vNode>();
+    edge.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
     edge.p->v = 0;
     edge.w = nearZero;
     edge.p->e = {vEdge::one(), vEdge::one()};
   }
   auto const veNormalizedCached =
-      dd::normalize(ve.p, edges, dd->vMemoryManager, dd->cn);
+      dd::normalize(ve.p, edges, PackageInternals::vMemoryManager(*dd), dd->cn);
   EXPECT_EQ(veNormalizedCached, vCachedEdge::zero());
 
   std::array<vEdge, RADIX> edges2{};
   for (auto& edge : edges2) {
-    edge.p = dd->vMemoryManager.get<vNode>();
+    edge.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
     edge.p->v = 0;
     edge.w = dd->cn.lookup(nearZero);
     edge.p->e = {vEdge::one(), vEdge::one()};
   }
-  auto const veNormalized =
-      dd::normalize(ve.p, edges2, dd->vMemoryManager, dd->cn);
+  auto const veNormalized = dd::normalize(
+      ve.p, edges2, PackageInternals::vMemoryManager(*dd), dd->cn);
   EXPECT_TRUE(veNormalized.isZeroTerminal());
 
   mEdge me{};
-  me.p = dd->mMemoryManager.get<mNode>();
+  me.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
   me.p->v = 1;
   me.w = Complex::one();
   std::array<mCachedEdge, NEDGE> edges3{};
   for (auto& edge : edges3) {
-    edge.p = dd->mMemoryManager.get<mNode>();
+    edge.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
     edge.p->v = 0;
     edge.w = nearZero;
     edge.p->e = {mEdge::one(), mEdge::one(), mEdge::one(), mEdge::one()};
   }
-  auto const meNormalizedCached =
-      dd::normalize(me.p, edges3, dd->mMemoryManager, dd->cn);
+  auto const meNormalizedCached = dd::normalize(
+      me.p, edges3, PackageInternals::mMemoryManager(*dd), dd->cn);
   EXPECT_EQ(meNormalizedCached, mCachedEdge::zero());
 
-  me.p = dd->mMemoryManager.get<mNode>();
+  me.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
   std::array<mEdge, 4> edges4{};
   for (auto& edge : edges4) {
-    edge.p = dd->mMemoryManager.get<mNode>();
+    edge.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
     edge.p->v = 0;
     edge.w = dd->cn.lookup(nearZero, 0.);
     edge.p->e = {mEdge::one(), mEdge::one(), mEdge::one(), mEdge::one()};
   }
-  auto const meNormalized =
-      dd::normalize(me.p, edges4, dd->mMemoryManager, dd->cn);
+  auto const meNormalized = dd::normalize(
+      me.p, edges4, PackageInternals::mMemoryManager(*dd), dd->cn);
   EXPECT_TRUE(meNormalized.isZeroTerminal());
 }
 
@@ -1662,7 +1663,7 @@ TEST(DDPackageTest, MeasurementProbabilitiesMatchDenseState) {
         expected[(i >> qubit) & 1U] += std::norm(amplitudes[i]);
       }
       const auto [zero, one] =
-          Package::determineMeasurementProbabilities(state, qubit);
+          value(Package::measurementProbabilities(state, qubit, 1.5));
       EXPECT_NEAR(zero, expected[0], 1e-12);
       EXPECT_NEAR(one, expected[1], 1e-12);
     }
@@ -1704,31 +1705,58 @@ TEST(DDPackageTest, CollapsingMeasurementPreservesComplexAmplitudes) {
     }
     const auto original = value(makeStateFromVector(amplitudes, package));
     for (Qubit qubit = 0; qubit < 3; ++qubit) {
-      for (const bool measureZero : {true, false}) {
-        fp probability = 0.;
-        for (size_t i = 0; i < amplitudes.size(); ++i) {
-          if (((i >> qubit) & 1U) == (measureZero ? 0U : 1U)) {
-            probability += std::norm(amplitudes[i]);
+      const auto bit = size_t{1} << qubit;
+      for (const bool one : {false, true}) {
+        for (const bool reset : {false, true}) {
+          SCOPED_TRACE(::testing::Message() << "qubit " << qubit << ", one "
+                                            << one << ", reset " << reset);
+          fp probability = 0.;
+          for (size_t i = 0; i < amplitudes.size(); ++i) {
+            if (((i & bit) != 0) == one) {
+              probability += std::norm(amplitudes[i]);
+            }
           }
+          auto state = original;
+          package.incRef(state);
+          package.collapse(state, qubit, one, probability, reset);
+          const auto actual = value(dd::getVector(state));
+          for (size_t i = 0; i < amplitudes.size(); ++i) {
+            // A reset moves the kept amplitudes to the qubit's |0>.
+            const auto source = reset && one ? i | bit : i;
+            const bool kept = reset ? (i & bit) == 0 : ((i & bit) != 0) == one;
+            const auto expected =
+                kept ? amplitudes[source] / std::sqrt(probability)
+                     : std::complex<fp>{};
+            EXPECT_NEAR(std::abs(actual[i] - expected), 0., 1e-12);
+          }
+          package.decRef(state);
         }
-        auto state = original;
-        package.incRef(state);
-        package.performCollapsingMeasurement(state, qubit, probability,
-                                             measureZero);
-        const auto actual = value(dd::getVector(state));
-        for (size_t i = 0; i < amplitudes.size(); ++i) {
-          const auto expected = ((i >> qubit) & 1U) == (measureZero ? 0U : 1U)
-                                    ? amplitudes[i] / std::sqrt(probability)
-                                    : std::complex<fp>{};
-          EXPECT_NEAR(std::abs(actual[i] - expected), 0., 1e-12);
-        }
-        package.decRef(state);
       }
     }
     package.decRef(original);
     package.garbageCollect(true);
-    EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+    EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
   }
+}
+
+TEST(DDPackageTest, ResetLeavesQubitInZero) {
+  auto packageOwner = value(Package::create(2));
+  auto& package = *packageOwner;
+  const CVec amplitudes{0.5, {0., 0.5}, -0.5, 0.5};
+  std::mt19937_64 rng(3);
+  for (size_t trial = 0; trial < 8; ++trial) {
+    auto state = value(makeStateFromVector(amplitudes, package));
+    MQT_ASSERT_SUCCESS(package.resetQubit(state, 0, rng));
+    const auto actual = value(dd::getVector(state));
+    EXPECT_EQ(actual[1], 0.);
+    EXPECT_EQ(actual[3], 0.);
+    EXPECT_NEAR(std::norm(actual[0]) + std::norm(actual[2]), 1., 1e-12);
+    package.decRef(state);
+  }
+  auto state = value(makeZeroState(1, package));
+  EXPECT_EQ(errorCode([&] { return package.resetQubit(state, 1, rng); }),
+            std::errc::invalid_argument);
+  package.decRef(state);
 }
 
 TEST(DDPackageTest, FullMeasurementPreservesBitOrder) {
@@ -2252,12 +2280,12 @@ TEST(DDPackageTest, CTPerformanceRegressionTest) {
   for (auto i = 0U; i < repetitions; ++i) {
     dd->multiply(dd1, dd2);
   }
-  const auto& ct = dd->matrixMatrixMultiplication;
+  const auto& ct = PackageInternals::matrixMatrixMultiplication(*dd);
   EXPECT_EQ(ct.getStats().lookups, repetitions);
   EXPECT_EQ(ct.getStats().hits, repetitions - 1U);
 
   dd->garbageCollect(true);
-  EXPECT_EQ(dd->mMemoryManager.getStats().numUsed, 0U);
+  EXPECT_EQ(PackageInternals::mMemoryManager(*dd).getStats().numUsed, 0U);
 }
 
 TEST(DDPackageTest, DataStructureSizes) {
@@ -2282,18 +2310,19 @@ TEST(DDPackageTest, AddCacheKeyRetainsCommonScale) {
       0, {vCachedEdge::zero(), vCachedEdge::one()});
   ASSERT_NE(zero.p, one.p);
 
-  const auto first =
-      package.add2(vCachedEdge{zero.p, ComplexValue{0., -0.375}},
-                   vCachedEdge{one.p, ComplexValue{0.75, 0.}}, 0);
-  const auto lookups = package.vectorAdd.getStats().lookups;
-  const auto hits = package.vectorAdd.getStats().hits;
+  const auto first = PackageInternals::add2(
+      package, vCachedEdge{zero.p, ComplexValue{0., -0.375}},
+      vCachedEdge{one.p, ComplexValue{0.75, 0.}}, 0);
+  const auto lookups = PackageInternals::vectorAdd(package).getStats().lookups;
+  const auto hits = PackageInternals::vectorAdd(package).getStats().hits;
 
-  const auto second =
-      package.add2(vCachedEdge{zero.p, ComplexValue{0., -0.75}},
-                   vCachedEdge{one.p, ComplexValue{1.5, 0.}}, 0);
+  const auto second = PackageInternals::add2(
+      package, vCachedEdge{zero.p, ComplexValue{0., -0.75}},
+      vCachedEdge{one.p, ComplexValue{1.5, 0.}}, 0);
   EXPECT_EQ(first.p, second.p);
-  EXPECT_EQ(package.vectorAdd.getStats().lookups, lookups + 1);
-  EXPECT_EQ(package.vectorAdd.getStats().hits, hits + 1);
+  EXPECT_EQ(PackageInternals::vectorAdd(package).getStats().lookups,
+            lookups + 1);
+  EXPECT_EQ(PackageInternals::vectorAdd(package).getStats().hits, hits + 1);
 }
 
 TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
@@ -2327,7 +2356,7 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
       layer(X_MAT);
       layer(H_MAT);
     }
-    const auto& stats = package.matrixAdd.getStats();
+    const auto& stats = PackageInternals::matrixAdd(package).getStats();
     EXPECT_GT(stats.lookups, 8192U);
     EXPECT_GT(4 * stats.hits, stats.lookups);
   }
@@ -2368,7 +2397,8 @@ TEST(DDPackageTest, AdditionCacheAdaptsToRepeatedOperands) {
   }
   // Every sum visits one node pair per node of a full binary tree.
   const auto additions = repetitions * (dimension - 1);
-  EXPECT_LT(2 * package.vectorAdd.getStats().lookups, additions);
+  EXPECT_LT(2 * PackageInternals::vectorAdd(package).getStats().lookups,
+            additions);
 }
 
 TEST(DDPackageTest, WideCoherentAdditionRetainsNormalizationAndPhase) {
@@ -2384,10 +2414,10 @@ TEST(DDPackageTest, WideCoherentAdditionRetainsNormalizationAndPhase) {
           width, std::vector(width, BasisStates::minus), *package));
       for (const fp scale : {1e-200, 0.5, 0.7, 1., 2., 1e200}) {
         SCOPED_TRACE(scale);
-        auto sum =
-            package->add2(vCachedEdge{plus.p, SQRT2_2 * scale},
-                          vCachedEdge{minus.p, phase * (SQRT2_2 * scale)},
-                          static_cast<Qubit>(width - 1));
+        auto sum = PackageInternals::add2(
+            *package, vCachedEdge{plus.p, SQRT2_2 * scale},
+            vCachedEdge{minus.p, phase * (SQRT2_2 * scale)},
+            static_cast<Qubit>(width - 1));
         // Compare the normalized result without losing a tiny vector root.
         sum.w = sum.w / scale;
         auto state = package->cn.lookup(sum);
@@ -2523,18 +2553,18 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   const auto second = mEdge::terminal(package->cn.lookupRoot(secondValue));
   package->incRef(first);
   package->incRef(second);
-  EXPECT_EQ(package->getRootSet<mNode>().size(), 2U);
+  EXPECT_EQ(package->numReferencedDDs<mNode>(), 2U);
   package->garbageCollect(true);
-  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 2U);
+  EXPECT_EQ(PackageInternals::cUniqueTable(*package).getStats().numEntries, 2U);
   EXPECT_EQ(RealNumber::val(first.w.r), 1e-100);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(first);
   package->garbageCollect(true);
-  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 1U);
+  EXPECT_EQ(PackageInternals::cUniqueTable(*package).getStats().numEntries, 1U);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(second);
   package->garbageCollect(true);
-  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 0U);
+  EXPECT_EQ(PackageInternals::cUniqueTable(*package).getStats().numEntries, 0U);
   package->reset();
   EXPECT_EQ(RealNumber::val(package->cn.lookupRoot(1e-100).r), 1e-100);
 
@@ -2630,10 +2660,9 @@ TEST(DDPackageTest, RejectsInvalidConfigurationBeforeAllocation) {
             }),
             std::errc::invalid_argument);
   DDPackageConfig config;
-  config.ctVecAddNumBucket = 3;
+  config.utMatNumBucket = 3;
   EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
             std::errc::invalid_argument);
-  config.ctVecAddNumBucket = 1;
   config.utMatNumBucket = 0;
   EXPECT_EQ(errorCode([&] { return Package::create(1, config); }),
             std::errc::invalid_argument);

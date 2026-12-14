@@ -2018,14 +2018,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
             return resetOp.emitError()
                    << "qubit SSA value is not mapped for QCO DD construction";
           }
-          auto bit = walk.dd->measureOneCollapsing(state, *q, *walk.rng);
-          if (!bit) {
-            return op.emitError(llvm::toString(bit.takeError()));
-          }
-          if (*bit == '1') {
-            const auto matrix = llvm::cantFail(
-                makeGateDD(*walk.dd, XOp::getUnitaryMatrix(), {*q}));
-            state = walk.dd->applyOperation(matrix, state);
+          if (auto error = walk.dd->resetQubit(state, *q, *walk.rng)) {
+            return op.emitError(llvm::toString(std::move(error)));
           }
           walk.qubits->bind(resetOp.getQubitOut(), *q);
           return success();
@@ -2994,13 +2988,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
         return op.emitError()
                << "qubit SSA value is not mapped for QCO DD construction";
       }
-      const auto [pzero, pone] =
-          dd::Package::determineMeasurementProbabilities(group.state, *q);
-      const auto sum = pzero + pone;
-      if (std::abs(sum - 1) > 0.001) {
-        return op.emitError() << "numerical instability during measurement";
+      auto probabilities =
+          dd::Package::measurementProbabilities(group.state, *q);
+      if (!probabilities) {
+        return op.emitError(llvm::toString(probabilities.takeError()));
       }
-      const auto probabilityZero = pzero / sum;
+      const auto [pzero, pone] = *probabilities;
+      const auto probabilityZero = pzero / (pzero + pone);
       size_t zeroCount = 0;
       // Small groups retain the individual RNG path through the DD.
       if (group.count < 256) {
@@ -3015,18 +3009,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       const auto oneCount = group.count - zeroCount;
       auto advance = std::next(current);
       const auto collapse = [&](Group& branch, bool measuredZero) {
-        dd.performCollapsingMeasurement(
-            branch.state, *q, measuredZero ? pzero : pone, measuredZero);
+        dd.collapse(branch.state, *q, !measuredZero,
+                    measuredZero ? pzero : pone, /*resetToZero=*/!measure);
         if (measure) {
           branch.classical.values[measure.getResult()] =
               BoolAttr::get(measure.getContext(), !measuredZero);
           branch.qubits.bind(measure.getQubitOut(), *q);
         } else {
-          if (!measuredZero) {
-            const auto matrix =
-                llvm::cantFail(makeGateDD(dd, XOp::getUnitaryMatrix(), {*q}));
-            branch.state = dd.applyOperation(matrix, branch.state);
-          }
           branch.qubits.bind(reset.getQubitOut(), *q);
         }
       };
