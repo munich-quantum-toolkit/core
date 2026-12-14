@@ -189,7 +189,7 @@ qubit, pass `output=OutputFormat.QIR_ADAPTIVE`. `mqt-core simulate` and
 
 Use `inspect()` on a {py:class}`~mqt.core.mlir.QCProgram` or
 {py:class}`~mqt.core.mlir.QCOProgram` to obtain a snapshot of resource
-information and static operation counts:
+information, circuit depth, and static operation counts:
 
 ```{code-cell} ipython3
 info = compiled.inspect()
@@ -197,6 +197,7 @@ print("Qubits:", info.num_qubits)
 print("Control flow:", info.has_control_flow)
 print("Static device sites:", info.static_qubits)
 print("Gates:", info.num_gates)
+print("Depth:", info.depth)
 print("Single-qubit gates:", info.num_single_qubit_gates)
 print("Two-qubit gates:", info.num_two_qubit_gates)
 print("Gates by operation:", info.gate_counts)

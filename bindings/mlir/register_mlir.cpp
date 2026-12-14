@@ -258,8 +258,8 @@ static void registerInspection(nb::class_<T, mlir::Program>& binding) {
       },
       R"pb(Inspect quantum resources and static IR statistics.
 
-Returns a :class:`QuantumProgramInfo` snapshot with gate, control-flow, and
-full operation counts.)pb");
+Returns a :class:`QuantumProgramInfo` snapshot with circuit depth and gate,
+control-flow, and operation counts.)pb");
 }
 
 template <class ProgramType>
@@ -2096,6 +2096,17 @@ resets.)pb")
               R"pb(Gates acting on exactly two qubits.
 
 Uses the counting rules of :attr:`num_gates`.)pb")
+      .def_ro("depth", &mlir::QuantumProgramInfo::depth,
+              R"pb(Depth of the straight-line entry-point circuit in layers.
+
+Independent operations can share a layer. Gates, measurements, resets, and
+delays each take one layer. A modifier counts once across all its qubits.
+Barriers synchronize their qubits without adding a layer. Global phase and
+classical computations add no layers. Operations wait for their classical
+inputs and measurements wait for their target bits.
+
+Returns ``None`` for control flow, calls, unresolved qubits or classical bits,
+and accesses to classical arrays in memory.)pb")
       .def_ro("gate_counts", &mlir::QuantumProgramInfo::gateCounts,
               R"pb(Entry-point gate histogram by name.
 
