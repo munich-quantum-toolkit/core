@@ -3695,8 +3695,15 @@ private:
             ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
             : std::nullopt;
     auto parameters = body.getParameters();
-    const auto parameterAt = [&](size_t i) {
-      return constantGateParameter(parameters[i]);
+    // Read the parameters of the matched gate: a `u2` that is promoted to `u`
+    // has `pi / 2` before its own parameters.
+    bool promoteU2 = false;
+    const auto parameterAt = [&](size_t i) -> std::optional<double> {
+      if (!promoteU2) {
+        return constantGateParameter(parameters[i]);
+      }
+      return i == 0 ? std::numbers::pi / 2.
+                    : constantGateParameter(parameters[i - 1]);
     };
     const auto symbol = body.getBaseSymbol();
     const auto compatibleSpelling = [this, symbol,
@@ -3716,14 +3723,11 @@ private:
     auto selected = nativeTarget_->findOperation(
         symbol, qubits.size(), parameters.size(), parameterAt, knownSites,
         controlCount, compatibleSpelling);
-    const bool promoteU2 = selected.capability == nullptr && symbol == "u2";
+    promoteU2 = selected.capability == nullptr && symbol == "u2";
     if (promoteU2) {
-      selected = nativeTarget_->findOperation(
-          "u", qubits.size(), 3,
-          [&](size_t i) {
-            return i == 0 ? std::numbers::pi / 2. : parameterAt(i - 1);
-          },
-          knownSites, controlCount, compatibleSpelling);
+      selected = nativeTarget_->findOperation("u", qubits.size(), 3,
+                                              parameterAt, knownSites,
+                                              controlCount, compatibleSpelling);
     }
     const auto [capability, genericControls] = selected;
     if (capability == nullptr) {
