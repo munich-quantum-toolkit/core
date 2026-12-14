@@ -724,6 +724,10 @@ private:
                                         range[1]);
     }
     case frontend::ExpressionKind::Cast: {
+      // Semantic analysis folds constants but wraps them in casts.
+      if (auto constant = constantAttribute(id)) {
+        return arith::ConstantOp::create(opBuilder, loc, constant);
+      }
       auto operand = emitExpression(opBuilder, expression.lhs, gateParameters);
       if (!operand) {
         return {};

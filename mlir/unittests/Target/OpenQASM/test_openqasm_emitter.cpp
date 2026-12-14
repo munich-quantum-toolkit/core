@@ -42,6 +42,8 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -2990,6 +2992,30 @@ TEST(OpenQASMTargetTest, StopsEmissionAtEveryOperationBudgetBoundary) {
     }
     EXPECT_TRUE(succeededOnce);
   }
+}
+
+TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; output uint[8] wrapped; output float rounded; "
+      "wrapped = 300; rounded = 9007199254740993;",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager canonicalizer(&context);
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  func::ReturnOp result;
+  moduleOp->walk([&](func::ReturnOp operation) { result = operation; });
+  ASSERT_TRUE(result);
+  ASSERT_EQ(result.getNumOperands(), 2);
+  APInt wrapped;
+  ASSERT_TRUE(matchPattern(result.getOperand(0), m_ConstantInt(&wrapped)));
+  EXPECT_EQ(wrapped, APInt(8, 44));
+  APFloat rounded(0.0);
+  ASSERT_TRUE(matchPattern(result.getOperand(1), m_ConstantFloat(&rounded)));
+  // The literal lies halfway between two doubles and rounds to even.
+  EXPECT_EQ(rounded.convertToDouble(), 9007199254740992.0);
 }
 
 TEST(OpenQASMTargetTest, DynamicStoresDoNotChargeForEveryRegisterBit) {
