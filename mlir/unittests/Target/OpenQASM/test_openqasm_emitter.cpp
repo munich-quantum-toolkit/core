@@ -2994,6 +2994,16 @@ TEST(OpenQASMTargetTest, StopsEmissionAtEveryOperationBudgetBoundary) {
   }
 }
 
+TEST(OpenQASMTargetTest, ImportsHardwareQubitFirstUsedInWhileBody) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.0; include \"stdgates.inc\"; bit c; "
+      "while (c) { x $0; c = measure $0; }",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
 TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(
