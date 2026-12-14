@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -41,58 +43,36 @@ using ConditionId = uint32_t;
 using StatementId = uint32_t;
 using SubroutineCallId = uint32_t;
 
+struct SourceFile;
+
 struct SourceLocation {
-  std::string filename = "<input>";
+  /// The source buffer, shared by all locations in one expansion of it, or
+  /// null when the location has no buffer.
+  std::shared_ptr<const SourceFile> file;
   uint32_t line = 1;
   uint32_t column = 1;
-  struct IncludeFrame {
-    std::string filename;
-    uint32_t line = 1;
-    uint32_t column = 1;
-  };
-  /// Include sites from the immediate parent through the main source.
-  std::vector<IncludeFrame> includeStack;
+
+  /// The buffer name, or `<input>` when the location has no buffer.
+  [[nodiscard]] llvm::StringRef filename() const;
 };
+
+/// One source buffer and the include site it was expanded at.
+///
+/// Walking `includedFrom` yields the include sites from the immediate parent
+/// through the main source.
+struct SourceFile {
+  std::string name;
+  /// The include site, or nothing for the main source.
+  std::optional<SourceLocation> includedFrom;
+};
+
+inline llvm::StringRef SourceLocation::filename() const {
+  return file ? llvm::StringRef(file->name) : "<input>";
+}
 
 struct Diagnostic {
   SourceLocation location;
   std::string message;
-};
-
-enum class GatePolicy : uint8_t {
-  Strict,
-  MQTCompatibility,
-};
-
-struct AnalysisResult;
-struct ParseResult;
-
-class ParsedProgram {
-public:
-  ParsedProgram(ParsedProgram&&) noexcept;
-  ParsedProgram& operator=(ParsedProgram&&) noexcept;
-  ~ParsedProgram();
-
-  ParsedProgram(const ParsedProgram&) = delete;
-  ParsedProgram& operator=(const ParsedProgram&) = delete;
-
-private:
-  struct Impl;
-  std::unique_ptr<Impl> impl;
-
-  explicit ParsedProgram(std::unique_ptr<Impl> implementation);
-
-  friend ParseResult parseOpenQASM(llvm::StringRef source);
-  friend ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr);
-  friend AnalysisResult analyzeOpenQASM(const ParsedProgram& program,
-                                        GatePolicy gatePolicy);
-};
-
-struct ParseResult {
-  std::unique_ptr<ParsedProgram> program;
-  std::vector<Diagnostic> diagnostics;
-
-  [[nodiscard]] explicit operator bool() const { return program != nullptr; }
 };
 
 enum class ScalarType : uint8_t {
@@ -208,7 +188,6 @@ struct ArrayDeclaration {
   std::vector<int64_t> shape;
   std::string name;
   SourceLocation location;
-  bool borrowed = false;
   bool readonly = false;
 };
 
@@ -255,7 +234,6 @@ enum class ConditionKind : uint8_t {
   Literal,
   Scalar,
   Bit,
-  Measurement,
   Not,
   And,
   Or,
@@ -265,11 +243,9 @@ enum class ConditionKind : uint8_t {
 
 struct ConditionExpression {
   ConditionKind kind = ConditionKind::Literal;
-  SourceLocation location;
   bool literal = false;
   ScalarId scalar = 0;
   BitReference bit;
-  QubitReference measurement;
   ConditionId lhs = 0;
   ConditionId rhs = 0;
   BitVectorExpressionId bitVectorComparisonLhs = 0;
@@ -519,8 +495,6 @@ struct ProgramOutput {
 
 struct TypedProgram {
   bool openQASM2 = false;
-  bool stdGatesIncluded = false;
-  bool qelib1Included = false;
   std::vector<ScalarExpression> expressions;
   std::vector<BitVectorExpression> bitVectorExpressions;
   std::vector<ConditionExpression> conditions;
@@ -543,14 +517,6 @@ struct AnalysisResult {
 
   [[nodiscard]] explicit operator bool() const { return program != nullptr; }
 };
-
-[[nodiscard]] ParseResult parseOpenQASM(llvm::SourceMgr& sourceMgr);
-
-[[nodiscard]] ParseResult parseOpenQASM(llvm::StringRef source);
-
-[[nodiscard]] AnalysisResult
-analyzeOpenQASM(const ParsedProgram& program,
-                GatePolicy gatePolicy = GatePolicy::MQTCompatibility);
 
 [[nodiscard]] AnalysisResult
 analyzeOpenQASM(llvm::SourceMgr& sourceMgr,
