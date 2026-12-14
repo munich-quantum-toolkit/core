@@ -298,7 +298,7 @@ static SmallVector<Value> getQubitValues(ValueRange values,
 static SmallVector<SiteId, 2> getOperationSites(OperandRange wires,
                                                 const SiteMap* sites) {
   SmallVector<SiteId, 2> result;
-  if (sites != nullptr) {
+  if (sites != nullptr && !sites->empty()) {
     for (Value wire : wires) {
       auto found = sites->find(wire);
       if (found == sites->end()) {
@@ -1803,7 +1803,19 @@ protected:
     const bool checkTopology =
         !indexed && target.connectivityKind() ==
                         CompilerTarget::Connectivity::Kind::Explicit;
+    const bool uniform = target.hasUniformOperationSupport();
+    bool needsSites = !uniform;
     const auto topology = [&](Operation* op, ArrayRef<SiteId> placement) {
+      // Uniform capabilities cover legal placements only. Keep the exact
+      // queries for malformed input to standalone synthesis.
+      if (placement.empty()) {
+        if (auto wire = dyn_cast<StaticOp>(op)) {
+          const auto site = static_cast<SiteId>(wire.getIndex());
+          needsSites = needsSites || !target.vertexForSite(site);
+        }
+      } else if (placement.size() == 2 && placement[0] == placement[1]) {
+        needsSites = true;
+      }
       return checkTopology ? verifyTopology(op, placement, target) : success();
     };
     auto sites = target.hasDeviceConstraints()
@@ -1814,13 +1826,19 @@ protected:
       return;
     }
 
+    // Fusion and lowering act on the same wires. After checking topology
+    // and regional joins, uniform targets need no further site tracking.
+    if (!needsSites) {
+      *sites = SiteMap{};
+    }
     SynthesisListener listener(*sites, !cleanup_);
-    IRRewriter rewriter(&getContext(), &listener);
+    auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
+    IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
     if (targetBasis) {
       RewritePatternSet patterns(&getContext());
       decomposition::populateRotationCompositionPatterns(patterns);
-      if (!target.hasUniformOperationSupport()) {
+      if (!uniform) {
         mqt::populateTwoQubitRotationPatterns(patterns, &target, &*sites);
       }
       if (targetBasis->entangler) {
@@ -1829,12 +1847,13 @@ protected:
       }
       auto config = compositionConfig;
       if (failed(applyPatternsGreedily(moduleOp, std::move(patterns),
-                                       config.setListener(&listener)))) {
+                                       config.setListener(fusionListener)))) {
         signalPassFailure();
         return;
       }
       decomposition::SingleQubitRunFusion fusion(
-          *targetBasis, &target, GreedyRewriteConfig{}.setListener(&listener));
+          *targetBasis, &target,
+          GreedyRewriteConfig{}.setListener(fusionListener));
       if (failed(fuseGateRuns(rewriter, moduleOp, *emissionBasis, analysis,
                               &target, &*sites, false,
                               equatorial ? nullptr : &fusion))) {
@@ -1877,7 +1896,7 @@ protected:
       return;
     }
     // Uniform capabilities cover both directions of every legal coupling.
-    if (needsOrientation && !target.hasUniformOperationSupport() &&
+    if (needsOrientation && !uniform &&
         llvm::any_of(target.operations(), [](const auto& operation) {
           return llvm::any_of(operation.siteTuples(), [](const auto& tuple) {
             return tuple.sites().size() == 2;
