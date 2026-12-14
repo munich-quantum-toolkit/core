@@ -90,7 +90,7 @@ namespace mqt::test::compiler::gate_compilation {
 using namespace mlir;
 using namespace mlir::qco;
 
-TEST_F(CompilerPipelineTest, TargetPipelinesCompileControlledComposites) {
+TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, CompilerTarget::Connectivity::allToAll(),
@@ -102,20 +102,8 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileControlledComposites) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  for (const auto [modifier, entangler] : {
-           std::pair{"", "cx c, a;"},
-           {"inv @ ", "cx c, a;"},
-           {"pow(2) @ ", ""},
-           {"pow(-2) @ ", ""},
-       }) {
-    SCOPED_TRACE(modifier);
-    const auto source = std::string(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate composite a, b, c { gphase(0.17); rx(0.37) c;
-)") + entangler + R"(
-ry(0.61) b; rz(-0.29) a; }
-qubit[4] q;
-ctrl @ )" + modifier + "composite q[0], q[1], q[2], q[3];";
+  const auto check = [&](const std::string& source) {
+    SCOPED_TRACE(source);
     auto qc = QCProgram::fromOpenQASMString(source);
     MQT_ASSERT_SUCCESS(qc);
     auto input = std::move(*qc).intoQCO();
@@ -133,6 +121,28 @@ ctrl @ )" + modifier + "composite q[0], q[1], q[2], q[3];";
       EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
       expectFullUnitaryEqual(reference.module(), program.module(), 4);
     }
+  };
+  check(R"(OPENQASM 3.0;
+include "stdgates.inc";
+gate rotated(t) a { gphase(t); h a; rz(t) a; }
+qubit[4] q;
+pow(2) @ rotated(0.13) q;
+)");
+  for (const auto [modifier, entangler] : {
+           std::pair{"", "cx c, a;"},
+           {"inv @ ", "cx c, a;"},
+           {"pow(2) @ ", ""},
+           {"pow(-2) @ ", ""},
+       }) {
+    check(std::string(R"(OPENQASM 3.0;
+include "stdgates.inc";
+gate composite a, b, c { gphase(0.17); rx(0.37) c;
+)") + entangler +
+          R"(
+ry(0.61) b; rz(-0.29) a; }
+qubit[4] q;
+ctrl @ )" +
+          modifier + "composite q[0], q[1], q[2], q[3];");
   }
 }
 
@@ -526,22 +536,84 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      4, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("rz", 1, 1)),
+          llvm::cantFail(Capability::create("sx", 1, 0)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  enum class Case : uint8_t { Share, Interrupt, Uncompute };
+  for (const auto scenario : {Case::Share, Case::Interrupt, Case::Uncompute}) {
+    SCOPED_TRACE(testing::PrintToString(scenario));
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [scenario](QCOProgramBuilder& builder) {
+          auto a = builder.staticQubit(0);
+          auto b = builder.staticQubit(1);
+          auto c = builder.staticQubit(2);
+          auto d = builder.staticQubit(3);
+          // Alternate XYZX and YXZY. Operations on the two branches
+          // can appear in either order around the RZ.
+          const auto rotate = [&](double theta, bool alternate) {
+            a = alternate ? builder.sx(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sx(b);
+            d = alternate ? builder.sx(d) : builder.h(d);
+            std::tie(a, b) = builder.cx(a, b);
+            std::tie(c, d) = builder.cx(c, d);
+            std::tie(b, d) = builder.cx(b, d);
+            d = builder.rz(theta, d);
+            std::tie(b, d) = builder.cx(b, d);
+            std::tie(a, b) = builder.cx(a, b);
+            std::tie(c, d) = builder.cx(c, d);
+            a = alternate ? builder.sxdg(a) : builder.h(a);
+            b = alternate ? builder.h(b) : builder.sxdg(b);
+            d = alternate ? builder.sxdg(d) : builder.h(d);
+          };
+          rotate(0.37, false);
+          rotate(-0.61, true);
+          if (scenario == Case::Interrupt) {
+            a = builder.ry(0.28, a);
+          }
+          if (scenario == Case::Uncompute) {
+            // A third word, XYXX, changes which pairs can share a CNOT.
+            for (const auto theta : {0.19, -0.19}) {
+              c = builder.h(c);
+              rotate(theta, false);
+              c = builder.h(c);
+            }
+            rotate(0.61, true);
+            rotate(-0.37, false);
+          } else {
+            rotate(0.19, false);
+          }
+          return SmallVector<Value>{};
+        });
+    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program->module(), 4);
+    if (scenario == Case::Share) {
+      // Two shared CNOTs and their inverses, plus one pair per rotation.
+      EXPECT_LE(program->numTwoQubitGates(), 10U);
+    } else if (scenario == Case::Uncompute) {
+      EXPECT_EQ(program->numTwoQubitGates(), 0U);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(4, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  // Both wires change SSA values. Only CZ can reverse their roles.
-  for (const auto& [gates, expected] : {
-           std::pair{"cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2U},
-           {"cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2U},
-           {"cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2U},
-           {"cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4U},
-           {"cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4U},
-           {"cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4U},
-           // RZ(pi) squares to -I, a relative phase under control.
-           {"crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4U},
-       }) {
+  const auto check = [](const TargetEnvironment& env, const char* gates,
+                        size_t expected) {
     SCOPED_TRACE(gates);
     auto qc = QCProgram::fromOpenQASMString(std::string(R"(
       OPENQASM 3.0;
@@ -556,13 +628,58 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
     for (const bool synthesisOnly : {false, true}) {
       SCOPED_TRACE(synthesisOnly);
       auto program = input->copy();
-      ASSERT_TRUE(succeeded(synthesisOnly
-                                ? program.synthesizeForTarget(environment)
-                                : program.compileForTarget(environment)));
+      ASSERT_TRUE(succeeded(synthesisOnly ? program.synthesizeForTarget(env)
+                                          : program.compileForTarget(env)));
       expectFullUnitaryEqual(input->module(), program.module(), 4);
       EXPECT_EQ(program.numTwoQubitGates(), expected);
     }
-  }
+  };
+  // Both wires change SSA values. Only CZ can reverse their roles.
+  check(environment, "cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2);
+  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2);
+  check(environment, "cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2);
+  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4);
+  check(environment, "cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4);
+  check(environment, "cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4);
+  // RZ(pi) squares to -I, a relative phase under control.
+  check(environment,
+        "crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4);
+
+  using Capability = CompilerTarget::OperationCapability;
+  const auto native = [](std::initializer_list<Capability> gates) {
+    return TargetEnvironment(
+        llvm::cantFail(CompilerTarget::create(
+            4, CompilerTarget::Connectivity::allToAll(),
+            CompilerTarget::NativeOperations::fromOperations(gates))),
+        makePayloadSpecification());
+  };
+  const auto measure = llvm::cantFail(Capability::create("measure", 1, 0));
+  const auto phase = llvm::cantFail(Capability::create("gphase", 0, 1));
+  const auto cz = llvm::cantFail(Capability::create("cz", 2, 0));
+  const auto pulses = native({
+      measure,
+      phase,
+      cz,
+      llvm::cantFail(Capability::create("sx", 1, 0)),
+      llvm::cantFail(Capability::create("rz", 1, 1)),
+  });
+  check(pulses, "cz a,b; cz b,c; rz(0.37) a; sx a; cz b,a;", 2);
+  check(pulses, "cz a,b; cz b,c; sx b; cz b,a;", 2);
+  check(pulses, "cz a,b; cz b,c; sx a; sx b; cz b,a;", 3);
+  check(pulses, "cx a,b; cx c,b; sx a; cx a,b;", 2);
+  const auto rotations = native({
+      measure,
+      phase,
+      cz,
+      llvm::cantFail(Capability::create("u", 1, 3)),
+      llvm::cantFail(Capability::create("cx", 2, 0)),
+      llvm::cantFail(Capability::create("cy", 2, 0)),
+  });
+  check(rotations, "cz a,b; cz b,c; rz(0.37) a; cz b,a;", 1);
+  check(rotations, "cz a,b; cz b,c; ry(pi) a; cz b,a;", 1);
+  check(rotations, "cx a,b; cx a,c; rz(pi/2) b; cx a,b;", 2);
+  check(rotations, "cy a,b; cy c,b; h a; cy a,b;", 2);
+  check(rotations, "cz a,b; cz b,c; ry(0.37) a; cz b,a;", 3);
 }
 
 TEST_F(CompilerPipelineTest, TargetPipelinesRequireSynthesisBasis) {
@@ -887,32 +1004,43 @@ TEST_F(CompilerPipelineTest,
         1);
 }
 
-TEST_F(CompilerPipelineTest, CancelSharedTargetBeforeNativeSynthesis) {
+TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
+  const auto check = [](const char* gates, size_t width, size_t maxCZs) {
+    auto source = QCProgram::fromOpenQASMString(
+        std::string(R"(OPENQASM 3.0; include "stdgates.inc";)") + gates);
+    MQT_ASSERT_SUCCESS(source);
+    auto program = std::move(*source).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto reference = program->copy();
+    using Capability = CompilerTarget::OperationCapability;
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        width, CompilerTarget::Connectivity::allToAll(),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("u", 1, 3)),
+            llvm::cantFail(Capability::create("cz", 2, 0)),
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    ASSERT_TRUE(succeeded(program->compileForTarget(
+        TargetEnvironment(target, makePayloadSpecification()))));
+    EXPECT_LE(program->numTwoQubitGates(), maxCZs);
+    expectFullUnitaryEqual(reference.module(), program->module(), width);
+  };
+
   // The outer CXs commute with the middle one. Resynthesizing the whole
   // phase network hides the pair and costs an extra CZ.
-  auto source = QCProgram::fromOpenQASMString(R"(
-    OPENQASM 3.0; include "stdgates.inc";
-    qubit[3] q;
+  check(R"(qubit[3] q;
     cx q[0],q[1]; cx q[2],q[1]; cx q[0],q[1];
     rz(0.375) q[2]; cx q[1],q[2];
     rz(0.29) q[1]; rz(0.375) q[2]; cx q[2],q[0];
-  )");
-  MQT_ASSERT_SUCCESS(source);
-  auto program = std::move(*source).intoQCO();
-  ASSERT_TRUE(succeeded(program));
-  auto reference = program->copy();
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      3, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  ASSERT_TRUE(succeeded(program->compileForTarget(
-      TargetEnvironment(target, makePayloadSpecification()))));
-  EXPECT_LE(program->numTwoQubitGates(), 3U);
-  expectFullUnitaryEqual(reference.module(), program->module(), 3);
+  )",
+        3, 3);
+
+  // The shorter network saves a CZ even though it needs four CZ
+  // layers instead of three and seven total layers instead of six.
+  check(R"(qubit[4] q;
+    cx q[0],q[1]; cx q[2],q[3]; cx q[0],q[3]; cx q[2],q[0]; cx q[3],q[1];
+  )",
+        4, 4);
 }
 
 TEST_F(CompilerPipelineTest, SimplifySeparatedRotations) {
@@ -1083,6 +1211,38 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesReusableFunctions) {
   program->module().walk([&](qco::CallOp) { ++calls; });
   EXPECT_EQ(calls, 0U);
   EXPECT_TRUE(verify(program->module()).succeeded());
+}
+
+TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
+  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
+    include "stdgates.inc";
+    gate pair a, b { gphase(0.17); h a; cx a, b; rz(0.3) b; }
+    qubit[2] q;
+    pair q[0], q[1];
+    pair q[1], q[0];
+  )");
+  MQT_ASSERT_SUCCESS(qc);
+  auto input = std::move(*qc).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(input));
+  auto reference = input->copy();
+  ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const bool synthesisOnly : {false, true}) {
+    SCOPED_TRACE(synthesisOnly);
+    auto program = input->copy();
+    ASSERT_TRUE(succeeded(synthesisOnly
+                              ? program.synthesizeForTarget(environment)
+                              : program.compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program.module(), 2);
+  }
 }
 
 TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {

@@ -851,6 +851,21 @@ TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
   expectEquivalent(expected, compiled);
 }
 
+TEST_F(TargetSynthesisTest, NativeFusionPreservesControlledGateParameters) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto [a, b] =
+        builder.cp(.37, builder.staticQubit(0), builder.staticQubit(1));
+    std::tie(b, a) = builder.cu(.61, -.25, .48, b, a);
+    builder.cp(-.73, a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> compiled = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*compiled, mlir::qco::createFuseTwoQubitGates())));
+  EXPECT_LT(countOps<CtrlOp>(*compiled), 3U);
+  expectEquivalent(expected, compiled);
+}
+
 TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
   auto expected = build([](QCOProgramBuilder& builder) {
     auto control = builder.staticQubit(0);
@@ -2163,6 +2178,8 @@ TEST_F(TargetSynthesisTest,
 
 TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   auto moduleOp = build([](QCOProgramBuilder& builder) {
+    // Routing can leave an unused site alongside the measured wires.
+    builder.sink(builder.staticQubit(4));
     std::array qubits{
         builder.staticQubit(0),
         builder.staticQubit(1),
@@ -2190,7 +2207,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
     return bits;
   });
   const auto target = valid(
-      Target::create(4, Connectivity::allToAll(),
+      Target::create(5, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
                          valid(OperationCapability::create("r", 1, 2)),
                          valid(OperationCapability::create("cz", 2, 0)),
@@ -2200,6 +2217,7 @@ TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   mlir::PassManager manager(context.get());
   mlir::qco::populateTargetNativeSynthesisPipeline(manager);
   ASSERT_TRUE(mlir::succeeded(manager.run(*moduleOp)));
+  EXPECT_EQ(countOps<mlir::qco::StaticOp>(*moduleOp), 4U);
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }

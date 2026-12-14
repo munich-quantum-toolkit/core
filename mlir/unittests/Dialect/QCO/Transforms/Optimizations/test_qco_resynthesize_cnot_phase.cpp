@@ -316,6 +316,29 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
+  // The four CNOTs commute. The two-layer ordering saves two CNOT
+  // layers even with a pair of cancelling Z gates on the first wire.
+  const auto network = [&](bool parallel) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 4);
+    cx(circuit, q, 0, 2);
+    cx(circuit, q, parallel ? 1 : 0, 3);
+    cx(circuit, q, parallel ? 0 : 1, 3);
+    cx(circuit, q, 1, 2);
+    if (parallel) {
+      q[0] = circuit.z(circuit.z(q[0]));
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
+  EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,

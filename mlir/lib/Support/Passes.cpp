@@ -417,9 +417,7 @@ void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
   pm.addPass(mlir::mqt::createSimplifyClassicalControl());
   pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
-  pm.addPass(createCanonicalizerPass(
-      CanonicalizerPassOptions{.cseBetweenIterations = true}));
-  pm.addPass(mqt::createRemoveUnusedQubits());
+  pm.addPass(mqt::createRemoveUnusedQubits({.canonicalize = true}));
   if (shrinkQubitTensors) {
     pm.addPass(qtensor::createShrinkQTensorToFitPass());
   }
