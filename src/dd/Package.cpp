@@ -28,6 +28,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -290,47 +291,14 @@ Error ensureGateQubitsInRange(const std::size_t nqubits,
   return Error::success();
 }
 
-template <std::size_t Dim>
-void fillTerminalMatrix(
-    std::array<std::array<mCachedEdge, Dim>, Dim>& em,
-    const std::array<std::array<std::complex<fp>, Dim>, Dim>& mat) {
-  for (std::size_t row = 0; row < Dim; ++row) {
-    for (std::size_t col = 0; col < Dim; ++col) {
-      em[row][col] = mCachedEdge::terminal(mat[row][col]);
-    }
-  }
-}
-
-template <std::size_t Dim>
-void fillTerminalMatrix(
-    std::array<std::array<mCachedEdge, Dim>, Dim>& em,
-    const std::span<const std::complex<fp>, Dim * Dim> mat) {
-  for (std::size_t row = 0; row < Dim; ++row) {
-    for (std::size_t col = 0; col < Dim; ++col) {
-      em[row][col] = mCachedEdge::terminal(mat[(row * Dim) + col]);
-    }
-  }
-}
-
-void fillTerminalVector(std::array<mCachedEdge, NEDGE>& em,
-                        const GateMatrix& mat) {
-  for (std::size_t i = 0; i < NEDGE; ++i) {
-    em[i] = mCachedEdge::terminal(mat[i]);
-  }
-}
-
-void fillTerminalVector(std::array<mCachedEdge, NEDGE>& em,
-                        const std::span<const std::complex<fp>, NEDGE> mat) {
-  for (std::size_t i = 0; i < NEDGE; ++i) {
-    em[i] = mCachedEdge::terminal(mat[i]);
-  }
-}
-
 [[nodiscard]] mCachedEdge makeControlledNode(Package& dd,
                                              const Qubit controlQubit,
                                              const Control::Type type,
                                              const mCachedEdge& gate,
                                              const bool identity) {
+  if (!identity && gate.w.exactlyZero()) {
+    return mCachedEdge::zero();
+  }
   std::array<mCachedEdge, NEDGE> edges{
       mCachedEdge::zero(),
       mCachedEdge::zero(),
@@ -348,196 +316,73 @@ void fillTerminalVector(std::array<mCachedEdge, NEDGE>& em,
   return dd.makeDDNode(controlQubit, edges);
 }
 
-/// Diagonal entries of a flattened 2×2 edge block (indices 0 and 3).
-[[nodiscard]] constexpr bool isTwoByTwoDiagonal(const std::size_t i) {
-  return i == 0U || i == 3U;
-}
-
-template <std::size_t Dim>
-void wrapControlsUntil(Package& dd, Controls::const_iterator& it,
-                       const Controls::const_iterator end, const Qubit bound,
-                       std::array<std::array<mCachedEdge, Dim>, Dim>& em) {
-  for (; it != end && it->qubit < bound; ++it) {
-    for (std::size_t row = 0; row < Dim; ++row) {
-      for (std::size_t col = 0; col < Dim; ++col) {
-        em[row][col] = makeControlledNode(dd, it->qubit, it->type, em[row][col],
-                                          row == col);
-      }
-    }
-  }
-}
-
-void wrapControlsUntil(Package& dd, Controls::const_iterator& it,
-                       const Controls::const_iterator end, const Qubit bound,
-                       std::array<mCachedEdge, NEDGE>& em) {
-  for (; it != end && it->qubit < bound; ++it) {
-    for (std::size_t i = 0; i < NEDGE; ++i) {
-      em[i] = makeControlledNode(dd, it->qubit, it->type, em[i],
-                                 isTwoByTwoDiagonal(i));
-    }
-  }
-}
-
-void wrapControlsAbove(Package& dd, Controls::const_iterator& it,
-                       const Controls::const_iterator end, mCachedEdge& e) {
-  for (; it != end; ++it) {
-    e = makeControlledNode(dd, it->qubit, it->type, e, true);
-  }
-}
-
-[[nodiscard]] mEdge toMatrixDD(Package& dd, const mCachedEdge& e) {
-  return dd.cn.lookup(e);
-}
-
-template <typename Matrix>
+/// Embed a row-major matrix on targets in most-significant-bit order.
+///
+/// DD levels follow ascending qubit indices, so the builder visits targets and
+/// controls from the highest qubit down and selects matrix bits by mask.
 [[nodiscard]] Expected<mEdge>
-buildSingleQubitGateDD(Package& dd, const Matrix& mat, const Controls& controls,
-                       const Qubit target) {
-  const std::array targets{target};
+buildGateDD(Package& dd, const std::span<const std::complex<fp>> matrix,
+            const std::span<const Qubit> targets, const Controls& controls) {
   if (auto error = ensureGateQubitsInRange(dd.qubits(), controls, targets)) {
     return error;
   }
-
-  std::array<mCachedEdge, NEDGE> em{};
-  fillTerminalVector(em, mat);
-
-  if (controls.empty()) {
-    return toMatrixDD(dd, dd.makeDDNode(target, em));
-  }
-
-  auto it = controls.begin();
-  const auto endIt = controls.end();
-  wrapControlsUntil(dd, it, endIt, target, em);
-
-  auto e = dd.makeDDNode(target, em);
-  wrapControlsAbove(dd, it, endIt, e);
-  return toMatrixDD(dd, e);
-}
-
-template <typename Matrix>
-[[nodiscard]] Expected<mEdge>
-buildTwoQubitGateDD(Package& dd, const Matrix& mat, const Controls& controls,
-                    const Qubit target0, const Qubit target1) {
-  const std::array targets{target0, target1};
-  if (auto error = ensureGateQubitsInRange(dd.qubits(), controls, targets)) {
-    return error;
-  }
-
-  std::array<std::array<mCachedEdge, NEDGE>, NEDGE> em{};
-  fillTerminalMatrix(em, mat);
-
-  auto it = controls.begin();
-  const auto endIt = controls.end();
-  const auto smallerTarget = std::min(target0, target1);
-  wrapControlsUntil(dd, it, endIt, smallerTarget, em);
-
-  std::array<mCachedEdge, NEDGE> em0{};
-  for (std::size_t row = 0; row < RADIX; ++row) {
-    for (std::size_t col = 0; col < RADIX; ++col) {
-      std::array<mCachedEdge, NEDGE> local{};
-      if (target0 > target1) {
-        for (std::size_t i = 0; i < RADIX; ++i) {
-          for (std::size_t j = 0; j < RADIX; ++j) {
-            local.at((i * RADIX) + j) =
-                em.at((row * RADIX) + i).at((col * RADIX) + j);
-          }
-        }
-      } else {
-        for (std::size_t i = 0; i < RADIX; ++i) {
-          for (std::size_t j = 0; j < RADIX; ++j) {
-            local.at((i * RADIX) + j) =
-                em.at((i * RADIX) + row).at((j * RADIX) + col);
-          }
-        }
-      }
-      em0.at((row * RADIX) + col) = dd.makeDDNode(smallerTarget, local);
-    }
-  }
-
-  const auto largerTarget = std::max(target0, target1);
-  wrapControlsUntil(dd, it, endIt, largerTarget, em0);
-
-  auto e = dd.makeDDNode(largerTarget, em0);
-  wrapControlsAbove(dd, it, endIt, e);
-  return toMatrixDD(dd, e);
-}
-
-template <typename Matrix>
-[[nodiscard]] Expected<mEdge>
-buildThreeQubitGateDD(Package& dd, const Matrix& mat, const Controls& controls,
-                      const Qubit target0, const Qubit target1,
-                      const Qubit target2) {
-  // Reduce 8x8 terminals to 4x4, then four edges, then the root, inserting
-  // controls between target levels. Matrix bits are MSB-first; DD levels
-  // follow ascending qubit indices.
-  const std::array targets{target0, target1, target2};
-  if (auto error = ensureGateQubitsInRange(dd.qubits(), controls, targets)) {
-    return error;
-  }
-
-  std::array<std::array<mCachedEdge, THREE_QUBIT_GATE_DIM>,
-             THREE_QUBIT_GATE_DIM>
-      em{};
-  fillTerminalMatrix(em, mat);
-
-  std::array<std::pair<Qubit, uint32_t>, 3> ordered{
-      {{target0, 2U}, {target1, 1U}, {target2, 0U}},
+  struct Level {
+    Qubit qubit;
+    /// Matrix index bit of a target; zero for a control.
+    size_t mask;
+    Control::Type type;
   };
-  std::ranges::sort(ordered, {}, &std::pair<Qubit, uint32_t>::first);
-  const auto qLow = ordered[0].first;
-  const auto qMid = ordered[1].first;
-  const auto qHigh = ordered[2].first;
-  const auto bLow = ordered[0].second;
-  const auto bMid = ordered[1].second;
-  const auto bHigh = ordered[2].second;
-
-  auto it = controls.begin();
-  const auto endIt = controls.end();
-  wrapControlsUntil(dd, it, endIt, qLow, em);
-
-  // Remaining-bit index: bit(mid) + 2 * bit(high).
-  std::array<std::array<mCachedEdge, NEDGE>, NEDGE> emMid{};
-  for (std::size_t rMH = 0; rMH < NEDGE; ++rMH) {
-    for (std::size_t cMH = 0; cMH < NEDGE; ++cMH) {
-      const auto rMidBit = rMH & 1U;
-      const auto rHighBit = rMH >> 1U;
-      const auto cMidBit = cMH & 1U;
-      const auto cHighBit = cMH >> 1U;
-      std::array<mCachedEdge, NEDGE> local{};
-      for (std::size_t i = 0; i < RADIX; ++i) {
-        for (std::size_t j = 0; j < RADIX; ++j) {
-          const auto rowIdx =
-              (i << bLow) | (rMidBit << bMid) | (rHighBit << bHigh);
-          const auto colIdx =
-              (j << bLow) | (cMidBit << bMid) | (cHighBit << bHigh);
-          local.at((i * RADIX) + j) = em.at(rowIdx).at(colIdx);
-        }
-      }
-      emMid.at(rMH).at(cMH) = dd.makeDDNode(qLow, local);
-    }
+  // Controls are stored in ascending order. Insert each target at its place
+  // among them to obtain all levels from the highest qubit down.
+  llvm::SmallVector<Level, 8> levels;
+  levels.reserve(targets.size() + controls.size());
+  for (const auto& control : llvm::reverse(controls)) {
+    levels.push_back({.qubit = control.qubit, .mask = 0, .type = control.type});
+  }
+  for (size_t i = 0; i < targets.size(); ++i) {
+    auto* position = llvm::find_if(
+        levels, [&](const Level& level) { return level.qubit < targets[i]; });
+    levels.insert(position, Level{
+                                .qubit = targets[i],
+                                .mask = size_t{1} << (targets.size() - 1 - i),
+                                .type = Control::Type::Pos,
+                            });
   }
 
-  wrapControlsUntil(dd, it, endIt, qMid, emMid);
+  const auto dimension = size_t{1} << targets.size();
+  const auto build = [&](const auto& self, const size_t depth, const size_t row,
+                         const size_t col) -> mCachedEdge {
+    if (depth == levels.size()) {
+      return mCachedEdge::terminal(matrix[(row * dimension) + col]);
+    }
+    const auto& [qubit, mask, type] = levels[depth];
+    if (mask == 0) {
+      // Off the diagonal of the targets above, an inactive control gives zero.
+      return makeControlledNode(dd, qubit, type,
+                                self(self, depth + 1, row, col), row == col);
+    }
+    return dd.makeDDNode(qubit,
+                         std::array{
+                             self(self, depth + 1, row, col),
+                             self(self, depth + 1, row, col | mask),
+                             self(self, depth + 1, row | mask, col),
+                             self(self, depth + 1, row | mask, col | mask),
+                         });
+  };
+  return dd.cn.lookup(build(build, 0, 0, 0));
+}
 
-  std::array<mCachedEdge, NEDGE> emHigh{};
-  for (std::size_t row = 0; row < RADIX; ++row) {
-    for (std::size_t col = 0; col < RADIX; ++col) {
-      std::array<mCachedEdge, NEDGE> local{};
-      for (std::size_t i = 0; i < RADIX; ++i) {
-        for (std::size_t j = 0; j < RADIX; ++j) {
-          local.at((i * RADIX) + j) =
-              emMid.at(i + (row * RADIX)).at(j + (col * RADIX));
-        }
-      }
-      emHigh.at((row * RADIX) + col) = dd.makeDDNode(qMid, local);
+/// Copy a nested gate matrix into row-major order.
+template <size_t Dim>
+[[nodiscard]] std::array<std::complex<fp>, Dim * Dim>
+flatten(const std::array<std::array<std::complex<fp>, Dim>, Dim>& matrix) {
+  std::array<std::complex<fp>, Dim * Dim> flat{};
+  for (size_t row = 0; row < Dim; ++row) {
+    for (size_t col = 0; col < Dim; ++col) {
+      flat[(row * Dim) + col] = matrix[row][col];
     }
   }
-
-  wrapControlsUntil(dd, it, endIt, qHigh, emHigh);
-
-  auto e = dd.makeDDNode(qHigh, emHigh);
-  wrapControlsAbove(dd, it, endIt, e);
-  return toMatrixDD(dd, e);
+  return flat;
 }
 
 } // namespace
@@ -553,12 +398,12 @@ Expected<mEdge> Package::makeGateDD(const GateMatrix& mat,
 Expected<mEdge> Package::makeGateDD(const GateMatrix& mat,
                                     const Controls& controls,
                                     const Qubit target) {
-  return buildSingleQubitGateDD(*this, mat, controls, target);
+  return buildGateDD(*this, mat, std::array{target}, controls);
 }
 Expected<mEdge>
 Package::makeGateDD(const std::span<const std::complex<fp>, NEDGE> mat,
                     const Controls& controls, const Qubit target) {
-  return buildSingleQubitGateDD(*this, mat, controls, target);
+  return buildGateDD(*this, mat, std::array{target}, controls);
 }
 Expected<mEdge> Package::makeTwoQubitGateDD(const TwoQubitGateMatrix& mat,
                                             const Qubit target0,
@@ -575,14 +420,15 @@ Expected<mEdge> Package::makeTwoQubitGateDD(const TwoQubitGateMatrix& mat,
                                             const Controls& controls,
                                             const Qubit target0,
                                             const Qubit target1) {
-  return buildTwoQubitGateDD(*this, mat, controls, target0, target1);
+  return buildGateDD(*this, flatten(mat), std::array{target0, target1},
+                     controls);
 }
 Expected<mEdge> Package::makeTwoQubitGateDD(
     const std::span<const std::complex<fp>,
                     static_cast<std::size_t>(NEDGE) * NEDGE>
         mat,
     const Controls& controls, const Qubit target0, const Qubit target1) {
-  return buildTwoQubitGateDD(*this, mat, controls, target0, target1);
+  return buildGateDD(*this, mat, std::array{target0, target1}, controls);
 }
 Expected<mEdge> Package::makeThreeQubitGateDD(const ThreeQubitGateMatrix& mat,
                                               const Qubit target0,
@@ -603,7 +449,8 @@ Expected<mEdge> Package::makeThreeQubitGateDD(const ThreeQubitGateMatrix& mat,
                                               const Qubit target0,
                                               const Qubit target1,
                                               const Qubit target2) {
-  return buildThreeQubitGateDD(*this, mat, controls, target0, target1, target2);
+  return buildGateDD(*this, flatten(mat), std::array{target0, target1, target2},
+                     controls);
 }
 Expected<mEdge> Package::makeThreeQubitGateDD(
     const std::span<const std::complex<fp>,
@@ -612,7 +459,8 @@ Expected<mEdge> Package::makeThreeQubitGateDD(
         mat,
     const Controls& controls, const Qubit target0, const Qubit target1,
     const Qubit target2) {
-  return buildThreeQubitGateDD(*this, mat, controls, target0, target1, target2);
+  return buildGateDD(*this, mat, std::array{target0, target1, target2},
+                     controls);
 }
 
 Expected<mEdge>
@@ -624,20 +472,7 @@ Package::makeGateDD(const std::span<const std::complex<fp>> matrix,
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Matrix size does not match its target count.");
   }
-  switch (targets.size()) {
-  case 1:
-    return makeGateDD(matrix.first<NEDGE>(), controls, targets[0]);
-  case 2:
-    return makeTwoQubitGateDD(matrix.first<NEDGE * NEDGE>(), controls,
-                              targets[0], targets[1]);
-  case 3:
-    return makeThreeQubitGateDD(
-        matrix.first<THREE_QUBIT_GATE_DIM * THREE_QUBIT_GATE_DIM>(), controls,
-        targets[0], targets[1], targets[2]);
-  default:
-    break;
-  }
-  if (!controls.empty()) {
+  if (!controls.empty() && (targets.empty() || targets.size() > 3)) {
     return createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "Sparse controls require one to three target qubits.");
@@ -645,29 +480,7 @@ Package::makeGateDD(const std::span<const std::complex<fp>> matrix,
   if (targets.empty()) {
     return cn.lookup(mCachedEdge::terminal(matrix[0]));
   }
-  // The matrix-size check bounds the number of operands by the size_t width.
-  std::array<std::pair<Qubit, size_t>, std::numeric_limits<size_t>::digits / 2>
-      storage{};
-  const auto operands = std::span{storage}.first(targets.size());
-  for (size_t i = 0; i < targets.size(); ++i) {
-    if (targets[i] >= qubits()) {
-      return gateQubitOutOfRange(qubits());
-    }
-    operands[i] = {targets[i], size_t{1} << (targets.size() - 1 - i)};
-  }
-  std::ranges::sort(operands, {}, &std::pair<Qubit, size_t>::first);
-  if (std::ranges::adjacent_find(
-          operands, {}, &std::pair<Qubit, size_t>::first) != operands.end()) {
-    return gateQubitsNotDistinct();
-  }
-  const auto dimension = size_t{1} << targets.size();
-  const auto root = buildMatrixDD(
-      [matrix, dimension](const size_t row, const size_t col) {
-        return matrix[(row * dimension) + col];
-      },
-      [&operands](const size_t level) { return operands[level]; },
-      targets.size() - 1, 0, 0);
-  return toMatrixDD(*this, root);
+  return buildGateDD(*this, matrix, targets, controls);
 }
 
 Expected<mEdge> Package::makeDDFromMatrix(const CMat& matrix) {

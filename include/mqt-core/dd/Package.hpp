@@ -484,11 +484,7 @@ public:
     if (levels == 0) {
       return cn.lookup(mCachedEdge::terminal(entry(0, 0)));
     }
-    const auto operand = [](const size_t level) {
-      return std::pair{static_cast<Qubit>(level), size_t{1} << level};
-    };
-    const auto root = buildMatrixDD(entry, operand, levels - 1, 0, 0);
-    return cn.lookup(root);
+    return cn.lookup(buildMatrixDD(entry, levels - 1, 0, 0));
   }
 
   /// Embed a row-major local matrix on targets in most-significant-bit order.
@@ -506,29 +502,23 @@ public:
              std::span<const Qubit> targets, const Controls& controls = {});
 
 private:
-  /// Read matrix bits in DD level order, which may differ from operand order.
-  template <class MatrixEntry, class Operand>
-  mCachedEdge buildMatrixDD(const MatrixEntry& entry, const Operand& operand,
-                            const size_t level, const size_t row,
-                            const size_t col) {
-    const auto [wire, mask] = operand(level);
-    if (level == 0) {
-      return makeDDNode<mNode, CachedEdge>(
-          wire, {
-                    mCachedEdge::terminal(entry(row, col)),
-                    mCachedEdge::terminal(entry(row, col | mask)),
-                    mCachedEdge::terminal(entry(row | mask, col)),
-                    mCachedEdge::terminal(entry(row | mask, col | mask)),
-                });
-    }
-    return makeDDNode<mNode, CachedEdge>(
-        wire,
-        {
-            buildMatrixDD(entry, operand, level - 1, row, col),
-            buildMatrixDD(entry, operand, level - 1, row, col | mask),
-            buildMatrixDD(entry, operand, level - 1, row | mask, col),
-            buildMatrixDD(entry, operand, level - 1, row | mask, col | mask),
-        });
+  /// Build the node at @p level from the entries below the given row and
+  /// column prefix.
+  template <class MatrixEntry>
+  mCachedEdge buildMatrixDD(const MatrixEntry& entry, const size_t level,
+                            const size_t row, const size_t col) {
+    const auto mask = size_t{1} << level;
+    const auto child = [&](const size_t r, const size_t c) {
+      return level == 0 ? mCachedEdge::terminal(entry(r, c))
+                        : buildMatrixDD(entry, level - 1, r, c);
+    };
+    return makeDDNode<mNode, CachedEdge>(static_cast<Qubit>(level),
+                                         {
+                                             child(row, col),
+                                             child(row, col | mask),
+                                             child(row | mask, col),
+                                             child(row | mask, col | mask),
+                                         });
   }
 
 public:
