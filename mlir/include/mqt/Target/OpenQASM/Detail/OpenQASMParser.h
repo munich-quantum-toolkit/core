@@ -1567,231 +1567,100 @@ private:
 
   /// Parse an expression using OpenQASM's precedence hierarchy.
   [[nodiscard]] FailureOr<SyntaxExpressionId> parseExpression() {
-    auto lhs = parseLogicalOr();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::DoublePlus) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseLogicalOr();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::Concat, result, *rhs, loc);
-    }
-    return result;
+    return parseBinary(/*minPrecedence=*/0);
   }
 
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseLogicalOr() {
-    auto lhs = parseLogicalAnd();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::PipePipe) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseLogicalAnd();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::Or, result, *rhs, loc);
-    }
-    return result;
-  }
+  struct BinaryOperator {
+    Expr::Kind kind;
+    /// Operators with a higher precedence bind tighter.
+    unsigned precedence;
+    /// Whether `a op b op c` is rejected instead of grouping to the left.
+    bool nonAssociative = false;
+  };
 
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseLogicalAnd() {
-    auto lhs = parseBitwiseOr();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::AmpAmp) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseBitwiseOr();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::And, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseBitwiseOr() {
-    auto lhs = parseBitwiseXor();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::Pipe) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseBitwiseXor();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::BitOr, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseBitwiseXor() {
-    auto lhs = parseBitwiseAnd();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (!sink.isOpenQASM2() && current().kind == TokenKind::Caret) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseBitwiseAnd();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::BitXor, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseBitwiseAnd() {
-    auto lhs = parseEquality();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::Amp) {
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseEquality();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(Expr::Kind::BitAnd, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseEquality() {
-    auto lhs = parseRelational();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::EqualsEquals ||
-           current().kind == TokenKind::NotEquals) {
-      const auto kind = current().kind == TokenKind::EqualsEquals
-                            ? Expr::Kind::Equal
-                            : Expr::Kind::NotEqual;
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseRelational();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(kind, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseRelational() {
-    auto lhs = parseShift();
-    if (failed(lhs)) {
-      return failure();
-    }
-    const auto kind = [&]() -> std::optional<Expr::Kind> {
-      switch (current().kind) {
-      case TokenKind::Less:
-        return Expr::Kind::Less;
-      case TokenKind::LessEquals:
-        return Expr::Kind::LessEqual;
-      case TokenKind::Greater:
-        return Expr::Kind::Greater;
-      case TokenKind::GreaterEquals:
-        return Expr::Kind::GreaterEqual;
-      default:
+  /// The binary operator at the current token, if any.
+  ///
+  /// Exponentiation is not listed: it binds tighter than the unary operators
+  /// and is parsed by `parsePower`.
+  [[nodiscard]] std::optional<BinaryOperator> binaryOperator() const {
+    switch (current().kind) {
+    case TokenKind::DoublePlus:
+      return BinaryOperator{.kind = Expr::Kind::Concat, .precedence = 0};
+    case TokenKind::PipePipe:
+      return BinaryOperator{.kind = Expr::Kind::Or, .precedence = 1};
+    case TokenKind::AmpAmp:
+      return BinaryOperator{.kind = Expr::Kind::And, .precedence = 2};
+    case TokenKind::Pipe:
+      return BinaryOperator{.kind = Expr::Kind::BitOr, .precedence = 3};
+    case TokenKind::Caret:
+      // OpenQASM 2 spells exponentiation `^`.
+      if (sink.isOpenQASM2()) {
         return std::nullopt;
       }
-    }();
-    if (!kind) {
-      return lhs;
+      return BinaryOperator{.kind = Expr::Kind::BitXor, .precedence = 4};
+    case TokenKind::Amp:
+      return BinaryOperator{.kind = Expr::Kind::BitAnd, .precedence = 5};
+    case TokenKind::EqualsEquals:
+      return BinaryOperator{.kind = Expr::Kind::Equal, .precedence = 6};
+    case TokenKind::NotEquals:
+      return BinaryOperator{.kind = Expr::Kind::NotEqual, .precedence = 6};
+    case TokenKind::Less:
+      return BinaryOperator{
+          .kind = Expr::Kind::Less, .precedence = 7, .nonAssociative = true};
+    case TokenKind::LessEquals:
+      return BinaryOperator{.kind = Expr::Kind::LessEqual,
+                            .precedence = 7,
+                            .nonAssociative = true};
+    case TokenKind::Greater:
+      return BinaryOperator{
+          .kind = Expr::Kind::Greater, .precedence = 7, .nonAssociative = true};
+    case TokenKind::GreaterEquals:
+      return BinaryOperator{.kind = Expr::Kind::GreaterEqual,
+                            .precedence = 7,
+                            .nonAssociative = true};
+    case TokenKind::ShiftLeft:
+      return BinaryOperator{.kind = Expr::Kind::ShiftLeft, .precedence = 8};
+    case TokenKind::ShiftRight:
+      return BinaryOperator{.kind = Expr::Kind::ShiftRight, .precedence = 8};
+    case TokenKind::Plus:
+      return BinaryOperator{.kind = Expr::Kind::Add, .precedence = 9};
+    case TokenKind::Minus:
+      return BinaryOperator{.kind = Expr::Kind::Sub, .precedence = 9};
+    case TokenKind::Asterisk:
+      return BinaryOperator{.kind = Expr::Kind::Mul, .precedence = 10};
+    case TokenKind::Slash:
+      return BinaryOperator{.kind = Expr::Kind::Div, .precedence = 10};
+    case TokenKind::Percent:
+      return BinaryOperator{.kind = Expr::Kind::Mod, .precedence = 10};
+    default:
+      return std::nullopt;
     }
-    const auto loc = current().loc;
-    advance();
-    auto rhs = parseShift();
-    if (failed(rhs)) {
-      return failure();
-    }
-    return makeBinary(*kind, *lhs, *rhs, loc);
   }
 
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseShift() {
-    auto lhs = parseAdditive();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::ShiftLeft ||
-           current().kind == TokenKind::ShiftRight) {
-      const auto kind = current().kind == TokenKind::ShiftLeft
-                            ? Expr::Kind::ShiftLeft
-                            : Expr::Kind::ShiftRight;
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseAdditive();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(kind, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseAdditive() {
-    auto lhs = parseTerm();
-    if (failed(lhs)) {
-      return failure();
-    }
-    SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::Plus ||
-           current().kind == TokenKind::Minus) {
-      const auto kind =
-          current().kind == TokenKind::Plus ? Expr::Kind::Add : Expr::Kind::Sub;
-      const auto loc = current().loc;
-      advance();
-      auto rhs = parseTerm();
-      if (failed(rhs)) {
-        return failure();
-      }
-      result = makeBinary(kind, result, *rhs, loc);
-    }
-    return result;
-  }
-
-  [[nodiscard]] FailureOr<SyntaxExpressionId> parseTerm() {
+  /// Parse unary expressions joined by binary operators of at least
+  /// @p minPrecedence, grouping equal precedences to the left.
+  [[nodiscard]] FailureOr<SyntaxExpressionId>
+  parseBinary(unsigned minPrecedence) {
     auto lhs = parseUnary();
     if (failed(lhs)) {
       return failure();
     }
     SyntaxExpressionId result = *lhs;
-    while (current().kind == TokenKind::Asterisk ||
-           current().kind == TokenKind::Slash ||
-           current().kind == TokenKind::Percent) {
-      auto kind = Expr::Kind::Mul;
-      if (current().kind == TokenKind::Slash) {
-        kind = Expr::Kind::Div;
-      } else if (current().kind == TokenKind::Percent) {
-        kind = Expr::Kind::Mod;
+    // A tighter operator would already belong to the right operand, unless
+    // that operand stopped at a second non-associative operator.
+    auto maxPrecedence = std::numeric_limits<unsigned>::max();
+    while (const auto op = binaryOperator()) {
+      if (op->precedence < minPrecedence || op->precedence > maxPrecedence) {
+        break;
       }
       const auto loc = current().loc;
       advance();
-      auto rhs = parseUnary();
+      auto rhs = parseBinary(op->precedence + 1);
       if (failed(rhs)) {
         return failure();
       }
-      result = makeBinary(kind, result, *rhs, loc);
+      result = makeBinary(op->kind, result, *rhs, loc);
+      maxPrecedence = op->precedence - (op->nonAssociative ? 1 : 0);
     }
     return result;
   }
