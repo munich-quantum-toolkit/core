@@ -362,12 +362,14 @@ its target. An intervening operation on either wire stops sharing for that pair.
 The compiler cancels matching rotations with opposite constant angles and keeps
 the order and angles of the remaining rotations.
 
-On all-to-all targets, the compiler shares parities before inlining. On an
-explicit coupling graph, sharing can introduce interactions that require
-additional SWAPs. When the compiler can compare native circuits, it tries
-sharing on a copy and computes the remaining parity along a chain. It routes
-both circuits and compares their native gate costs. The selected circuit keeps
-its layout.
+On all-to-all targets, the compiler shares parities before inlining so repeated
+calls copy the smaller circuit. On an explicit coupling graph, the compiler
+inlines first so rotations in separate calls can share a parity. The new
+interactions can require extra SWAPs. When the compiler can compare native
+circuits, it keeps the original circuit and tries sharing on a second circuit.
+It computes the remaining parity along a chain to limit the number of partners
+per qubit. Both circuits use the same mapping settings and the native cost
+comparison described below.
 
 ### Clifford resynthesis
 
@@ -427,10 +429,11 @@ layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
 Barriers synchronize wires without adding a layer. Global phases use no wires
 and contribute to neither count nor depth.
 
-Lowerings can run concurrently in the MLIR thread pool. This costs extra work
-and peak memory. The comparison requires straight-line code, allocated qubits
-and a synthesis basis with an entangler. Fixed sites, site-dependent multi-qubit
-decomposition and targets with MOVE operations keep the ordinary path.
+Up to four lowerings can run concurrently in the MLIR thread pool. This costs
+extra work and peak memory. The comparison requires straight-line code,
+allocated qubits and a synthesis basis with an entangler. Fixed sites,
+site-dependent multi-qubit decomposition and targets with MOVE operations keep
+the ordinary path.
 
 ### Cancellation of controlled gates
 

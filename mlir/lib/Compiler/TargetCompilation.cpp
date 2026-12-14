@@ -420,21 +420,21 @@ static LogicalResult verifyInputLayout(ModuleOp moduleOp) {
 
 namespace {
 
-enum class TargetSource : uint8_t { Explicit, Attached };
+// Explicit pipelines supply their own mapping and finalization passes.
+// An attached target can also compare alternatives after native synthesis.
+enum class TargetMode : uint8_t { Explicit, Attached, Compare };
 enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
 
-class PrepareTargetCompilationPass
-    : public PassWrapper<PrepareTargetCompilationPass,
-                         OperationPass<ModuleOp>> {
+class TargetCompilationPass final
+    : public PassWrapper<TargetCompilationPass, OperationPass<ModuleOp>> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareTargetCompilationPass)
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TargetCompilationPass)
 
-  PrepareTargetCompilationPass(TargetEnvironment environment,
-                               TargetPipeline pipeline,
-                               const MappingOptions& mapping,
-                               TargetSource source = TargetSource::Explicit)
+  TargetCompilationPass(TargetEnvironment environment, TargetPipeline pipeline,
+                        const MappingOptions& mapping,
+                        TargetMode mode = TargetMode::Explicit)
       : environment_(std::move(environment)), mapping_(mapping),
-        pipeline_(pipeline), source_(source) {}
+        pipeline_(pipeline), mode_(mode) {}
 
   void getDependentDialects(DialectRegistry& registry) const override {
     OpPassManager pm(ModuleOp::getOperationName());
@@ -523,7 +523,7 @@ protected:
           "compilation for routing");
       return signalPassFailure();
     }
-    if (source_ == TargetSource::Explicit) {
+    if (mode_ == TargetMode::Explicit) {
       getAnalysis<TargetEnvironmentAnalysis>().initialize(environment_);
     }
     if (!gateSet) {
@@ -549,13 +549,14 @@ protected:
 
 private:
   void prepareCircuit(bool hasCalls);
+  void lowerCandidates(OwningOpRef<ModuleOp> pauli, bool simple);
   void populateOptimizations(OpPassManager& pm, ModuleOp input = {},
                              bool simple = false) const;
 
   TargetEnvironment environment_;
   MappingOptions mapping_;
   TargetPipeline pipeline_;
-  TargetSource source_;
+  TargetMode mode_;
 };
 
 class PrepareStagedTargetCompilationPass final
@@ -596,9 +597,9 @@ protected:
       return signalPassFailure();
     }
     OpPassManager pm(ModuleOp::getOperationName());
-    pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+    pm.addPass(std::make_unique<TargetCompilationPass>(
         *working, TargetPipeline::PrepareOnly, MappingOptions{},
-        TargetSource::Attached));
+        TargetMode::Attached));
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
       signalPassFailure();
@@ -715,7 +716,7 @@ bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
          isFlatCircuit(moduleOp, /*allowReadout=*/false);
 }
 
-void PrepareTargetCompilationPass::prepareCircuit(bool hasCalls) {
+void TargetCompilationPass::prepareCircuit(bool hasCalls) {
   auto moduleOp = getOperation();
   // Inspect the body after inlining exposes gates and their phases.
   if (hasCalls) {
@@ -739,16 +740,27 @@ void PrepareTargetCompilationPass::prepareCircuit(bool hasCalls) {
       return;
     }
   }
+  // Inlining exposes rotations in separate calls. Quantum simplification
+  // can break up their CNOT trees.
+  OwningOpRef<ModuleOp> pauli;
+  if (mode_ == TargetMode::Compare &&
+      environment_.target().connectivityKind() ==
+          CompilerTarget::Connectivity::Kind::Explicit) {
+    pauli = qco::createPauliRotationCandidate(moduleOp);
+  }
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, moduleOp, simple);
   if (failed(runPipeline(pm, moduleOp))) {
-    signalPassFailure();
+    return signalPassFailure();
+  }
+  if (mode_ != TargetMode::Explicit) {
+    lowerCandidates(std::move(pauli), simple);
   }
 }
 
-void PrepareTargetCompilationPass::populateOptimizations(OpPassManager& pm,
-                                                         ModuleOp input,
-                                                         bool simple) const {
+void TargetCompilationPass::populateOptimizations(OpPassManager& pm,
+                                                  ModuleOp input,
+                                                  bool simple) const {
   const auto& target = environment_.target();
   if (simple && mayContain<qco::GPhaseOp>(input)) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
@@ -824,10 +836,56 @@ static void populateTargetMapping(OpPassManager& pm,
   }
 }
 
+void TargetCompilationPass::lowerCandidates(OwningOpRef<ModuleOp> pauli,
+                                            bool simple) {
+  auto moduleOp = getOperation();
+  SmallVector<OwningOpRef<ModuleOp>> candidates;
+  if (mode_ == TargetMode::Compare) {
+    candidates = qco::createCNOTPhaseCandidates(moduleOp);
+  }
+  auto shared = pauli.get();
+  if (pauli) {
+    candidates.push_back(std::move(pauli));
+  }
+  const auto lower = [&](OpPassManager& pm, ModuleOp circuit) {
+    if (circuit == shared) {
+      populateOptimizations(pm, circuit, simple);
+    }
+    populateTargetMapping(pm, environment_.target(), mapping_, pipeline_);
+    qco::populateTargetNativeSynthesisPipeline(pm);
+  };
+  auto ordinary = failure();
+  auto* context = moduleOp.getContext();
+  parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
+    if (i == 0) {
+      OpPassManager pm(ModuleOp::getOperationName());
+      lower(pm, moduleOp);
+      ordinary = runPipeline(pm, moduleOp);
+      return;
+    }
+    // Discard only diagnostics from the speculative lowering.
+    const auto worker = std::this_thread::get_id();
+    ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
+      return success(std::this_thread::get_id() == worker);
+    });
+    auto& alternative = candidates[i - 1];
+    const auto status = runWithPassManager(
+        *alternative, [&](OpPassManager& pm) { lower(pm, *alternative); },
+        "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
+    if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
+      alternative = {};
+    }
+  });
+  if (failed(ordinary)) {
+    return signalPassFailure();
+  }
+  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+}
+
 void populateTargetCompilationPipeline(OpPassManager& pm,
                                        const TargetEnvironment& environment,
                                        const MappingOptions& mapping) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+  pm.addPass(std::make_unique<TargetCompilationPass>(
       environment, TargetPipeline::Compile, mapping));
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Compile);
@@ -837,7 +895,7 @@ void populateTargetCompilationPipeline(OpPassManager& pm,
 void populateTargetSynthesisPipeline(OpPassManager& pm,
                                      const TargetEnvironment& environment,
                                      const MappingOptions& mapping) {
-  pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+  pm.addPass(std::make_unique<TargetCompilationPass>(
       environment, TargetPipeline::Synthesize, mapping));
   populateTargetMapping(pm, environment.target(), mapping,
                         TargetPipeline::Synthesize);
@@ -915,65 +973,13 @@ protected:
                               : TargetPipeline::Synthesize;
     const bool compare =
         canCompareNativeCircuits(target, analysis.environment().target());
-    // New interactions can cost more to route than a logical rewrite saves.
-    // Keep the original program until the native costs are known.
-    const bool routed =
-        compare && target.connectivityKind() ==
-                       CompilerTarget::Connectivity::Kind::Explicit;
-    auto pauli = routed ? qco::createPauliRotationCandidate(moduleOp)
-                        : OwningOpRef<ModuleOp>{};
-    OpPassManager preparation(ModuleOp::getOperationName());
-    preparation.addPass(std::make_unique<PrepareTargetCompilationPass>(
-        *working, pipeline, mapping, TargetSource::Attached));
-    if (failed(runPipeline(preparation, moduleOp))) {
+    OpPassManager pm(ModuleOp::getOperationName());
+    pm.addPass(std::make_unique<TargetCompilationPass>(
+        *working, pipeline, mapping,
+        compare ? TargetMode::Compare : TargetMode::Attached));
+    if (failed(runPipeline(pm, moduleOp))) {
       return signalPassFailure();
     }
-    SmallVector<OwningOpRef<ModuleOp>> candidates;
-    if (compare) {
-      candidates = qco::createCNOTPhaseCandidates(moduleOp);
-    }
-    const auto pauliIndex = candidates.size();
-    if (pauli) {
-      candidates.push_back(std::move(pauli));
-    }
-    const auto lower = [&](OpPassManager& pm) {
-      populateTargetMapping(pm, target, mapping, pipeline);
-      qco::populateTargetNativeSynthesisPipeline(pm);
-    };
-    auto ordinary = failure();
-    auto* context = moduleOp.getContext();
-    parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
-      if (i == 0) {
-        OpPassManager pm(ModuleOp::getOperationName());
-        lower(pm);
-        ordinary = runPipeline(pm, moduleOp);
-        return;
-      }
-      // Discard only diagnostics from the speculative lowering.
-      const auto worker = std::this_thread::get_id();
-      ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
-        return success(std::this_thread::get_id() == worker);
-      });
-      auto& choice = candidates[i - 1];
-      auto circuit = *choice;
-      const auto status = runWithPassManager(
-          circuit,
-          [&](OpPassManager& pm) {
-            if (i - 1 == pauliIndex) {
-              pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
-                  *working, pipeline, mapping, TargetSource::Attached));
-            }
-            lower(pm);
-          },
-          "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
-      if (failed(status) || failed(qco::verifyLinearity(circuit))) {
-        choice = {};
-      }
-    });
-    if (failed(ordinary)) {
-      return signalPassFailure();
-    }
-    qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
   }
 
 private:

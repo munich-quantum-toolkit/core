@@ -53,7 +53,9 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
-/// Clone a routable module only if its Pauli rotations can share a parity.
+/// Build an alternative for routing after inlining, before simplification.
+///
+/// Keep the original circuit for comparison. Clone only on the first rewrite.
 [[nodiscard]] OwningOpRef<ModuleOp>
 createPauliRotationCandidate(ModuleOp moduleOp);
 

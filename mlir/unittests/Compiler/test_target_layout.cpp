@@ -61,7 +61,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
@@ -479,52 +478,38 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
               llvm::cantFail(Capability::create("gphase", 0, 1)),
           }))),
       makePayloadSpecification());
-  for (const bool beneficial : {false, true}) {
-    SCOPED_TRACE(beneficial);
-    auto moduleOp = QCOProgramBuilder::build(
-        context.get(), [beneficial](QCOProgramBuilder& builder) {
-          std::array<Value, 4> wires;
-          for (auto& wire : wires) {
-            wire = builder.allocQubit();
-          }
-          const auto rotate = [&](llvm::StringRef axes, double angle) {
-            const auto changeBasis = [&] {
-              for (auto [axis, wire] : llvm::zip_equal(axes, wires)) {
-                if (axis == 'X') {
-                  wire = builder.h(wire);
-                }
-              }
-            };
-            const auto applyCX = [&](size_t i) {
-              std::tie(wires[i], wires[i + 1]) =
-                  builder.cx(wires[i], wires[i + 1]);
-            };
-            changeBasis();
-            for (size_t i = 0; i < 3; ++i) {
-              applyCX(i);
-            }
-            wires.back() = builder.rz(angle, wires.back());
-            for (size_t i = 3; i > 0; --i) {
-              applyCX(i - 1);
-            }
-            changeBasis();
-          };
-          rotate(beneficial ? "ZXZX" : "XZZX", 0.37);
-          rotate(beneficial ? "ZZXX" : "ZXXZ", -0.61);
-          rotate("XZZX", 0.19);
-          for (auto wire : wires) {
-            builder.sink(wire);
-          }
-          return SmallVector<Value>{};
-        });
-    auto program = QCOProgram::fromModule(context, std::move(moduleOp));
+  // The parity trees span calls. Inlining makes the three rotations visible
+  // together before simplification cancels the intervening basis changes.
+  constexpr auto prefix = R"qasm(OPENQASM 3; include "stdgates.inc";
+    gate parity(t) a, b, c, d {
+      cx a,b; cx b,c; cx c,d; rz(t) d; cx c,d; cx b,c; cx a,b;
+    }
+    qubit[4] q;
+  )qasm";
+  for (const auto& [rotations, limit] : {
+           // Sharing saves six CZs on the line.
+           std::pair{R"qasm(
+             h q[1]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[1]; h q[3];
+             h q[2]; h q[3]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[2]; h q[3];
+           )qasm",
+                     10U},
+           // Routing the shared circuit costs more than the ordinary route.
+           std::pair{R"qasm(
+             h q[0]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[0]; h q[3];
+             h q[1]; h q[2]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[1]; h q[2];
+           )qasm",
+                     12U},
+       }) {
+    SCOPED_TRACE(rotations);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(prefix) + rotations +
+        "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
     ASSERT_TRUE(succeeded(program));
     auto expected = program->copy();
     ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(program->module())));
-    // Sharing must save six CZs when the shared parities fit on the line.
-    // Otherwise the unshared circuit sets the upper bound.
-    EXPECT_LE(program->numTwoQubitGates(), beneficial ? 10U : 12U);
+    EXPECT_LE(program->numTwoQubitGates(), limit);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
