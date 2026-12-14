@@ -1041,6 +1041,13 @@ public:
   [[nodiscard]] Instruction
   instruction(const size_t index, const bool opaque = false) const override {
     const auto kind = instructionKind(index);
+#if QISKIT_VERSION_MINOR >= 6
+    if (kind == OperationKind::Delay) {
+      if (auto native = nativeDelay(index)) {
+        return std::move(*native);
+      }
+    }
+#endif
     if (kind == OperationKind::Delay) {
       const auto operation = pythonOperation(index);
       auto unit = nb::cast<std::string>(operation.attr("unit"));
@@ -1355,6 +1362,67 @@ private:
     definitionEntries_.emplace(index, &entry);
     return entry;
   }
+
+#if QISKIT_VERSION_MINOR >= 6
+  /// Decode a delay with a literal duration. Other durations, and values the
+  /// Python path must diagnose, return nothing.
+  [[nodiscard]] std::optional<Instruction> nativeDelay(size_t index) const {
+    std::optional<mlir::mqt::DelayUnit> unit;
+    switch (qk_circuit_delay_unit(circuit_, index)) {
+    case QkDelayUnit_S:
+      unit = mlir::mqt::DelayUnit::s;
+      break;
+    case QkDelayUnit_MS:
+      unit = mlir::mqt::DelayUnit::ms;
+      break;
+    case QkDelayUnit_US:
+      unit = mlir::mqt::DelayUnit::us;
+      break;
+    case QkDelayUnit_NS:
+      unit = mlir::mqt::DelayUnit::ns;
+      break;
+    case QkDelayUnit_PS:
+      unit = mlir::mqt::DelayUnit::ps;
+      break;
+    case QkDelayUnit_DT:
+      unit = mlir::mqt::DelayUnit::dt;
+      break;
+    default:
+      return std::nullopt;
+    }
+    QkCircuitInstructionView view{};
+    qk_circuit_view_instruction(circuit_, index, &view);
+    if (view.num_params != 1U || view.num_qubits != 1U) {
+      return std::nullopt;
+    }
+    DelayDuration duration{.unit = *unit};
+    int64_t ticks = 0;
+    const auto kind = qk_param_kind(view.params);
+    if (kind == QkParamKind_Int && qk_param_as_int(view.params, &ticks) &&
+        ticks >= 0) {
+      if (*unit == mlir::mqt::DelayUnit::dt) {
+        duration.value = static_cast<uint64_t>(ticks);
+      } else {
+        duration.value = static_cast<double>(ticks);
+      }
+    } else if (kind == QkParamKind_Real && *unit != mlir::mqt::DelayUnit::dt) {
+      const auto amount = qk_param_as_real(view.params);
+      if (!std::isfinite(amount) || amount < 0) {
+        return std::nullopt;
+      }
+      duration.value = amount;
+    } else {
+      return std::nullopt;
+    }
+    Instruction result{
+        .kind = OperationKind::Delay,
+        .name = "delay",
+        .delay = std::make_unique<DelayDuration>(duration),
+    };
+    result.qubits.assign(view.qubits, view.qubits + view.num_qubits);
+    return result;
+  }
+#endif
 
   [[nodiscard]] std::vector<uint32_t>
   pythonInstructionBits(size_t index, const char* operandKind) const {
