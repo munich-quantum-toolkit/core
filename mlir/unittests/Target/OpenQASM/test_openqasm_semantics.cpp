@@ -1703,7 +1703,7 @@ TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
   auto located = openqasm::frontend::analyzeOpenQASM(sourceManager);
   ASSERT_FALSE(located);
   ASSERT_FALSE(located.diagnostics.empty());
-  EXPECT_EQ(located.diagnostics.front().location.filename,
+  EXPECT_EQ(located.diagnostics.front().location.filename(),
             "bool-measurement.qasm");
   EXPECT_EQ(located.diagnostics.front().location.line, 4);
   EXPECT_EQ(located.diagnostics.front().location.column, 1);
@@ -1772,7 +1772,7 @@ TEST(OpenQASMFrontendTest, BoundsRegisterWidthsByTheirRepresentation) {
   ASSERT_FALSE(analyzedQubits.diagnostics.empty());
   EXPECT_NE(analyzedQubits.diagnostics.front().message.find("limit"),
             std::string::npos);
-  EXPECT_EQ(analyzedQubits.diagnostics.front().location.filename, "<input>");
+  EXPECT_EQ(analyzedQubits.diagnostics.front().location.filename(), "<input>");
   EXPECT_EQ(analyzedQubits.diagnostics.front().location.line, 1);
 }
 

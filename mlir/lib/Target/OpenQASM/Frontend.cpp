@@ -106,9 +106,10 @@ parseBuffer(std::unique_ptr<llvm::MemoryBuffer> buffer,
       return {.sources = std::move(sources), .syntax = builder.takeProgram()};
     }
     ParseArtifacts result;
+    detail::SourceLocationResolver locations(*sources);
     for (const auto& diagnostic : builder.getDiagnostics()) {
       result.diagnostics.push_back({
-          .location = detail::sourceLocation(*sources, diagnostic.location),
+          .location = locations.resolve(diagnostic.location),
           .message = diagnostic.message,
       });
     }

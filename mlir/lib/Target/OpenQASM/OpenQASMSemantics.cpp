@@ -80,9 +80,6 @@ bool areDisjoint(StaticArraySlice lhs, StaticArraySlice rhs) {
          (lhs.offset - rhs.offset) % std::gcd(lhs.stride, rhs.stride) != 0;
 }
 
-static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
-                                     llvm::SMLoc location);
-
 namespace {
 
 // Classical arrays lower to stack storage; registers do not share this budget.
@@ -436,7 +433,9 @@ class SemanticAnalyzer {
 public:
   SemanticAnalyzer(const SyntaxProgram& syntaxProgram,
                    const llvm::SourceMgr& sourceManager, GatePolicy policy)
-      : syntax(syntaxProgram), sources(sourceManager), gatePolicy(policy),
+      : syntax(syntaxProgram),
+        sourceLocations_(sourceManager, syntax.includeContexts),
+        gatePolicy(policy),
         constantExpressionStatus(syntax.expressions.size(), 0) {
     // Typed programs mirror the syntax closely; avoid regrowing them.
     program.expressions.reserve(syntax.expressions.size());
@@ -558,7 +557,7 @@ private:
 
   // The analyzed syntax and source manager are mandatory and outlive this run.
   const SyntaxProgram& syntax;
-  const llvm::SourceMgr& sources;
+  mutable SourceLocationResolver sourceLocations_;
   GatePolicy gatePolicy;
   TypedProgram program;
   struct Scope {
@@ -648,22 +647,7 @@ private:
   }
 
   [[nodiscard]] SourceLocation getSourceLocation(const SMLoc location) const {
-    if (!currentIncludeContext) {
-      return sourceLocation(sources, location);
-    }
-    auto result = sourcePosition(sources, location);
-    auto context = currentIncludeContext;
-    while (context) {
-      const auto& include = syntax.includeContexts.at(*context);
-      const auto includeLocation = sourcePosition(sources, include.location);
-      result.includeStack.push_back({
-          .filename = includeLocation.filename,
-          .line = includeLocation.line,
-          .column = includeLocation.column,
-      });
-      context = include.parent;
-    }
-    return result;
+    return sourceLocations_.resolve(location, currentIncludeContext);
   }
 
   [[nodiscard]] LogicalResult fail(SourceLocation location,
@@ -6499,54 +6483,47 @@ private:
 
 } // namespace
 
-static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
-                                     llvm::SMLoc location, unsigned bufferId) {
-  const auto [line, column] = sources.getLineAndColumn(location, bufferId);
-  return {
-      .filename =
-          sources.getMemoryBuffer(bufferId)->getBufferIdentifier().str(),
-      .line = line,
-      .column = column,
-      .includeStack = {},
-  };
-}
-
-static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
-                                     llvm::SMLoc location) {
-  if (!location.isValid()) {
+SourceLocation
+SourceLocationResolver::resolve(llvm::SMLoc location,
+                                std::optional<SyntaxIncludeContextId> context) {
+  const auto bufferId =
+      location.isValid() ? sources_.FindBufferContainingLoc(location) : 0;
+  if (bufferId == 0 && !context) {
     return {};
   }
-  const auto bufferId = sources.FindBufferContainingLoc(location);
-  if (bufferId == 0) {
-    return {};
-  }
-  return sourcePosition(sources, location, bufferId);
-}
-
-SourceLocation sourceLocation(const llvm::SourceMgr& sources,
-                              const llvm::SMLoc location) {
-  if (!location.isValid()) {
-    return {};
-  }
-  auto bufferId = sources.FindBufferContainingLoc(location);
-  if (bufferId == 0) {
-    return {};
-  }
-  auto result = sourcePosition(sources, location, bufferId);
-  for (auto parent = sources.getParentIncludeLoc(bufferId); parent.isValid();
-       parent = sources.getParentIncludeLoc(bufferId)) {
-    bufferId = sources.FindBufferContainingLoc(parent);
-    if (bufferId == 0) {
-      break;
-    }
-    auto frame = sourcePosition(sources, parent, bufferId);
-    result.includeStack.push_back({
-        .filename = std::move(frame.filename),
-        .line = frame.line,
-        .column = frame.column,
-    });
+  SourceLocation result{.file = getFile(bufferId, context)};
+  if (bufferId != 0) {
+    std::tie(result.line, result.column) =
+        sources_.getLineAndColumn(location, bufferId);
   }
   return result;
+}
+
+std::shared_ptr<const SourceFile>
+SourceLocationResolver::getFile(unsigned bufferId,
+                                std::optional<SyntaxIncludeContextId> context) {
+  const auto key = std::pair(
+      context.value_or(std::numeric_limits<SyntaxIncludeContextId>::max()),
+      bufferId);
+  if (const auto it = files_.find(key); it != files_.end()) {
+    return it->second;
+  }
+  auto file = std::make_shared<SourceFile>();
+  file->name =
+      bufferId == 0
+          ? "<input>"
+          : sources_.getMemoryBuffer(bufferId)->getBufferIdentifier().str();
+  if (context) {
+    // A textual include expands a shared buffer once per include site.
+    const auto& include = includeContexts_[*context];
+    file->includedFrom = resolve(include.location, include.parent);
+  } else if (bufferId != 0) {
+    if (auto site = resolve(sources_.getParentIncludeLoc(bufferId));
+        site.file) {
+      file->includedFrom = std::move(site);
+    }
+  }
+  return files_[key] = std::move(file);
 }
 
 AnalysisResult analyzeSyntaxProgram(const SyntaxProgram& syntax,

@@ -73,10 +73,13 @@ static Location
 withIncludeStack(Location location,
                  const openqasm::frontend::SourceLocation& source,
                  MLIRContext& context) {
-  for (const auto& frame : source.includeStack) {
-    location = CallSiteLoc::get(location,
-                                FileLineColLoc::get(&context, frame.filename,
-                                                    frame.line, frame.column));
+  for (const auto* file = source.file.get();
+       file != nullptr && file->includedFrom;
+       file = file->includedFrom->file.get()) {
+    const auto& site = *file->includedFrom;
+    location = CallSiteLoc::get(
+        location,
+        FileLineColLoc::get(&context, site.filename(), site.line, site.column));
   }
   return location;
 }
@@ -242,6 +245,7 @@ private:
   const openqasm::frontend::TypedProgram& program;
   MLIRContext& context;
   StringAttr filename;
+  const frontend::SourceFile* filenameSource = nullptr;
   Block* mainEntry = nullptr;
   DenseMap<uint64_t, Value> registerIndices;
   EmissionBudget emissionBudget;
@@ -281,15 +285,14 @@ private:
   }
 
   [[nodiscard]] Location getLocation(const frontend::SourceLocation& source) {
-    // Statements of one file share its name; skip re-uniquing it per statement.
-    if (!filename || filename.getValue() != source.filename) {
-      filename = StringAttr::get(&context, source.filename);
+    // Statements of one file share its record; skip re-uniquing its name.
+    if (!filename || filenameSource != source.file.get()) {
+      filename = StringAttr::get(&context, source.filename());
+      filenameSource = source.file.get();
     }
-    Location location =
-        FileLineColLoc::get(filename, source.line, source.column);
-    return source.includeStack.empty()
-               ? location
-               : withIncludeStack(location, source, context);
+    return withIncludeStack(
+        FileLineColLoc::get(filename, source.line, source.column), source,
+        context);
   }
 
   /// Return a numeric constant as an f64, or nothing if that loses precision.
@@ -2873,7 +2876,7 @@ private:
 
 Location getOpenQASMLocation(const frontend::SourceLocation& source,
                              MLIRContext& context) {
-  return withIncludeStack(FileLineColLoc::get(&context, source.filename,
+  return withIncludeStack(FileLineColLoc::get(&context, source.filename(),
                                               source.line, source.column),
                           source, context);
 }

@@ -41,18 +41,32 @@ using ConditionId = uint32_t;
 using StatementId = uint32_t;
 using SubroutineCallId = uint32_t;
 
+struct SourceFile;
+
 struct SourceLocation {
-  std::string filename = "<input>";
+  /// The source buffer, shared by all locations in one expansion of it, or
+  /// null when the location has no buffer.
+  std::shared_ptr<const SourceFile> file;
   uint32_t line = 1;
   uint32_t column = 1;
-  struct IncludeFrame {
-    std::string filename;
-    uint32_t line = 1;
-    uint32_t column = 1;
-  };
-  /// Include sites from the immediate parent through the main source.
-  std::vector<IncludeFrame> includeStack;
+
+  /// The buffer name, or `<input>` when the location has no buffer.
+  [[nodiscard]] llvm::StringRef filename() const;
 };
+
+/// One source buffer and the include site it was expanded at.
+///
+/// Walking `includedFrom` yields the include sites from the immediate parent
+/// through the main source.
+struct SourceFile {
+  std::string name;
+  /// The include site, or nothing for the main source.
+  std::optional<SourceLocation> includedFrom;
+};
+
+inline llvm::StringRef SourceLocation::filename() const {
+  return file ? llvm::StringRef(file->name) : "<input>";
+}
 
 struct Diagnostic {
   SourceLocation location;

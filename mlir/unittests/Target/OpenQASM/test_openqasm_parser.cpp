@@ -13,6 +13,7 @@
 #include "gtest/gtest.h"
 
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SourceMgr.h"
@@ -24,6 +25,18 @@
 #include <variant>
 
 using namespace mlir;
+
+/// Include sites from the immediate parent through the main source.
+static llvm::SmallVector<openqasm::frontend::SourceLocation>
+includeSites(const openqasm::frontend::SourceLocation& location) {
+  llvm::SmallVector<openqasm::frontend::SourceLocation> sites;
+  for (const auto* file = location.file.get();
+       file != nullptr && file->includedFrom;
+       file = file->includedFrom->file.get()) {
+    sites.push_back(*file->includedFrom);
+  }
+  return sites;
+}
 
 namespace {
 
@@ -79,7 +92,7 @@ TEST(OpenQASMFrontendTest, PreservesSourceNamesInSemanticDiagnostics) {
   auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_EQ(analyzed.diagnostics.front().location.filename, "fixture.qasm");
+  EXPECT_EQ(analyzed.diagnostics.front().location.filename(), "fixture.qasm");
   EXPECT_EQ(analyzed.diagnostics.front().location.line, 3);
 }
 
@@ -92,7 +105,7 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
   auto version = openqasm::frontend::analyzeOpenQASM(versionSources);
   ASSERT_FALSE(version);
   ASSERT_FALSE(version.diagnostics.empty());
-  EXPECT_EQ(version.diagnostics.front().location.filename,
+  EXPECT_EQ(version.diagnostics.front().location.filename(),
             "unsupported-version.qasm");
   EXPECT_EQ(version.diagnostics.front().location.line, 1);
 
@@ -106,7 +119,7 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
       outputSources, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(output);
   ASSERT_FALSE(output.diagnostics.empty());
-  EXPECT_EQ(output.diagnostics.front().location.filename,
+  EXPECT_EQ(output.diagnostics.front().location.filename(),
             "incomplete-output.qasm");
   EXPECT_EQ(output.diagnostics.front().location.line, 3);
 }
@@ -168,7 +181,7 @@ gate custom q { x q; }
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->gates.size(), 1);
   EXPECT_EQ(analyzed.program->gates.front().name, "custom");
-  EXPECT_EQ(analyzed.program->gates.front().location.filename, "custom.inc");
+  EXPECT_EQ(analyzed.program->gates.front().location.filename(), "custom.inc");
 }
 
 TEST(OpenQASMFrontendTest, ExpandsNestedIncludesAtTheirSourceLocations) {
@@ -222,13 +235,14 @@ TEST(OpenQASMFrontendTest, PreservesNestedIncludeStacksInDiagnostics) {
   ASSERT_FALSE(analyzed);
   ASSERT_EQ(analyzed.diagnostics.size(), 1);
   const auto& location = analyzed.diagnostics.front().location;
-  EXPECT_EQ(location.filename, "nested.inc");
+  EXPECT_EQ(location.filename(), "nested.inc");
   EXPECT_EQ(location.line, 1);
-  ASSERT_EQ(location.includeStack.size(), 2);
-  EXPECT_EQ(location.includeStack[0].filename, "outer.inc");
-  EXPECT_EQ(location.includeStack[0].line, 1);
-  EXPECT_EQ(location.includeStack[1].filename, "main.qasm");
-  EXPECT_EQ(location.includeStack[1].line, 2);
+  const auto sites = includeSites(location);
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].filename(), "outer.inc");
+  EXPECT_EQ(sites[0].line, 1);
+  EXPECT_EQ(sites[1].filename(), "main.qasm");
+  EXPECT_EQ(sites[1].line, 2);
 }
 
 TEST(OpenQASMFrontendTest, PreservesDistinctProvenanceForRepeatedIncludes) {
@@ -252,12 +266,13 @@ TEST(OpenQASMFrontendTest, PreservesDistinctProvenanceForRepeatedIncludes) {
   ASSERT_FALSE(analyzed);
   ASSERT_EQ(analyzed.diagnostics.size(), 1);
   const auto& location = analyzed.diagnostics.front().location;
-  EXPECT_EQ(location.filename, "shared.inc");
-  ASSERT_EQ(location.includeStack.size(), 2);
-  EXPECT_EQ(location.includeStack[0].filename, "b.inc");
-  EXPECT_EQ(location.includeStack[0].line, 1);
-  EXPECT_EQ(location.includeStack[1].filename, "main.qasm");
-  EXPECT_EQ(location.includeStack[1].line, 3);
+  EXPECT_EQ(location.filename(), "shared.inc");
+  const auto sites = includeSites(location);
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].filename(), "b.inc");
+  EXPECT_EQ(sites[0].line, 1);
+  EXPECT_EQ(sites[1].filename(), "main.qasm");
+  EXPECT_EQ(sites[1].line, 3);
 }
 
 TEST(OpenQASMFrontendTest, CachesSearchPathIncludesAndKeepsEveryOccurrence) {
@@ -284,10 +299,11 @@ TEST(OpenQASMFrontendTest, CachesSearchPathIncludesAndKeepsEveryOccurrence) {
   for (const auto& statement : analyzed.program->statements) {
     if (std::holds_alternative<openqasm::frontend::ScalarAssignmentStatement>(
             statement.data)) {
-      EXPECT_EQ(statement.location.filename, "/includes/body.inc");
-      ASSERT_EQ(statement.location.includeStack.size(), 1);
-      EXPECT_EQ(statement.location.includeStack.front().filename, "main.qasm");
-      EXPECT_EQ(statement.location.includeStack.front().line, assignments + 3);
+      EXPECT_EQ(statement.location.filename(), "/includes/body.inc");
+      const auto sites = includeSites(statement.location);
+      ASSERT_EQ(sites.size(), 1);
+      EXPECT_EQ(sites.front().filename(), "main.qasm");
+      EXPECT_EQ(sites.front().line, assignments + 3);
       ++assignments;
     }
   }
@@ -456,8 +472,9 @@ include "body.inc";
       continue;
     }
     const auto& location = statement.location;
-    ASSERT_EQ(location.includeStack.size(), 1);
-    EXPECT_EQ(location.includeStack.front().line, 5 + 2 * expansions);
+    const auto sites = includeSites(location);
+    ASSERT_EQ(sites.size(), 1);
+    EXPECT_EQ(sites.front().line, 5 + 2 * expansions);
     ++expansions;
   }
   EXPECT_EQ(expansions, 2);
@@ -528,7 +545,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidIncludeStringsAtTheOffendingByte) {
     auto analyzed = openqasm::frontend::analyzeOpenQASM(sources);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
-    EXPECT_EQ(analyzed.diagnostics.front().location.filename,
+    EXPECT_EQ(analyzed.diagnostics.front().location.filename(),
               "invalid-include.qasm");
     EXPECT_EQ(analyzed.diagnostics.front().location.line, include.line);
     EXPECT_EQ(analyzed.diagnostics.front().location.column, include.column);
@@ -763,7 +780,7 @@ TEST(OpenQASMFrontendTest, SourceManagerOverloadPreservesParseFailures) {
   auto analyzed = openqasm::frontend::analyzeOpenQASM(sources);
   ASSERT_FALSE(analyzed);
   ASSERT_FALSE(analyzed.diagnostics.empty());
-  EXPECT_EQ(analyzed.diagnostics.front().location.filename, "broken.qasm");
+  EXPECT_EQ(analyzed.diagnostics.front().location.filename(), "broken.qasm");
 }
 
 TEST(OpenQASMFrontendTest, SupportsRequiredLiteralFormsAndOperatorPrecedence) {
