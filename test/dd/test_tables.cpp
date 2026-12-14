@@ -20,6 +20,7 @@
 #include "dd/StateGeneration.hpp"
 #include "dd/UniqueTable.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -128,7 +129,10 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
     package.incRef(gates.back());
   }
   value(package.resize(3));
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
     EXPECT_EQ(value(table->getStats(2)).numBuckets, 2);
     EXPECT_EQ(value(table->getStats(0)).numBuckets, 16);
     EXPECT_EQ(value(table->getStats(0)).numEntries, 40);
@@ -159,11 +163,17 @@ TEST(DDTableTest, RehashPreservesCanonicalNodesAndOwnedRoots) {
     package.decRef(gates[i - 1]);
   }
   package.garbageCollect(true);
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
     EXPECT_EQ(table->getNumEntries(), 0);
   }
   package.reset();
-  for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
+  for (const auto* table : {
+           &PackageInternals::vUniqueTable(package),
+           &PackageInternals::mUniqueTable(package),
+       }) {
     EXPECT_EQ(value(table->getStats(0)).numBuckets, 16);
     EXPECT_EQ(value(table->getStats(0)).numEntries, 0);
   }
@@ -225,18 +235,26 @@ TEST(DDTableTest, FixedCapacityUsesMatchingInitialAndMaximum) {
 TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
   auto packageOwner = value(Package::create(2));
   auto& package = *packageOwner;
-  EXPECT_EQ(value(package.vUniqueTable.getStats(0)).numBuckets, 64);
+  EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
+      64);
   for (size_t i = 1; i <= 65; ++i) {
     const auto angle = static_cast<double>(i) / 4096.;
     const auto state = value(
         makeStateFromVector(CVec{std::cos(angle), std::sin(angle)}, package));
     package.decRef(state);
   }
-  EXPECT_GT(value(package.vUniqueTable.getStats(0)).numBuckets, 64);
-  EXPECT_EQ(value(package.vUniqueTable.getStats(1)).numBuckets, 64);
-  EXPECT_EQ(value(package.mUniqueTable.getStats(0)).numBuckets, 64);
+  EXPECT_GT(
+      value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
+      64);
+  EXPECT_EQ(
+      value(PackageInternals::vUniqueTable(package).getStats(1)).numBuckets,
+      64);
+  EXPECT_EQ(
+      value(PackageInternals::mUniqueTable(package).getStats(0)).numBuckets,
+      64);
   package.garbageCollect(true);
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
 }
 
 TEST(DDTableTest, UnaryCacheDistributesAlignedPointers) {
@@ -270,13 +288,15 @@ TEST(DDTableTest, AdaptiveMultiplicationCachePreservesStateAcrossCollection) {
   for (const size_t initialBuckets : {4U, 64U}) {
     auto packageOwner = value(Package::create(3));
     auto& package = *packageOwner;
-    value(package.matrixVectorMultiplication.resize(initialBuckets));
+    value(PackageInternals::matrixVectorMultiplication(package).resize(
+        initialBuckets));
     const auto state = value(makeStateFromVector(input, package));
     const auto gate = value(
         package.makeGateDD(GateMatrix{SQRT2_2, SQRT2_2, SQRT2_2, -SQRT2_2},
                            std::array<Qubit, 1>{0}));
     package.incRef(gate);
-    const auto& stats = package.matrixVectorMultiplication.getStats();
+    const auto& stats =
+        PackageInternals::matrixVectorMultiplication(package).getStats();
     static_cast<void>(package.multiply(gate, state));
     ASSERT_TRUE(package.garbageCollect(true));
     EXPECT_EQ(stats.numBuckets, initialBuckets);

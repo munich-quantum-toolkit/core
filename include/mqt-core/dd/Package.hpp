@@ -75,6 +75,8 @@ using SamplingOutput = std::variant<Qubit, bool>;
 /// tables, compute tables, and memory managers, which are used to manage the
 /// nodes of the decision diagrams.
 class Package {
+  /// Gives tests access to tables and storage.
+  friend struct PackageInternals;
 
   ///
   /// Construction, destruction, information, and reset
@@ -115,7 +117,6 @@ private:
   std::size_t nqubits;
   DDPackageConfig config_;
 
-public:
   /// The memory manager for vector nodes
   MemoryManager vMemoryManager{
       MemoryManager::create<vNode>(config_.utVecInitialAllocationSize),
@@ -169,8 +170,12 @@ public:
   /// but is used to manages all complex numbers throughout the package.
   /// @see RealNumberUniqueTable
   RealNumberUniqueTable cUniqueTable{cMemoryManager};
+
+public:
+  /// Interns the complex weights of this package's DDs.
   ComplexNumbers cn{cUniqueTable};
 
+private:
   /// Get the unique table for a given type
   ///
   /// @tparam T The type to get the unique table for
@@ -185,6 +190,7 @@ public:
     }
   }
 
+public:
   /// Acquire a reference that keeps a DD alive during garbage collection.
   ///
   /// @tparam Node The node type of the edge.
@@ -520,6 +526,7 @@ public:
   static constexpr size_t MULTIPLY_BUCKETS = 16384U;
   static constexpr size_t SMALL_BUCKETS = 4096U;
 
+private:
   ///
   /// Addition
   ///
@@ -539,6 +546,7 @@ public:
     }
   }
 
+public:
   /// Add two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -579,7 +587,6 @@ private:
     return result;
   }
 
-public:
   /// Internal function to add two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -638,7 +645,6 @@ public:
     return r;
   }
 
-private:
   /// Chooses the DD levels at which an addition consults its compute table.
   ///
   /// An addition repeats only when its operands share structure. Without
@@ -681,17 +687,19 @@ private:
   AdditionCachePolicy vectorAddPolicy_;
   AdditionCachePolicy matrixAddPolicy_;
 
-public:
   ///
   /// Vector conjugation
   ///
   ComputeTable<vCachedEdge(vNode*)> conjugateVector{SMALL_BUCKETS};
 
+public:
   /// Conjugates a given decision diagram edge.
   ///
   /// @param a The decision diagram edge to conjugate.
   /// @return The conjugated decision diagram edge.
   vEdge conjugate(const vEdge& a);
+
+private:
   /// Recursively conjugates a given decision diagram edge.
   ///
   /// @param a The decision diagram edge to conjugate.
@@ -703,11 +711,14 @@ public:
   ///
   ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{SMALL_BUCKETS};
 
+public:
   /// Computes the conjugate transpose of a given matrix edge.
   ///
   /// @param a The matrix edge to conjugate transpose.
   /// @return The conjugated transposed matrix edge.
   mEdge conjugateTranspose(const mEdge& a);
+
+private:
   /// Recursively computes the conjugate transpose of a given matrix edge.
   ///
   /// @param a The matrix edge to conjugate transpose.
@@ -736,6 +747,7 @@ public:
     }
   }
 
+public:
   /// Applies a matrix operation to a vector.
   ///
   /// The reference count of the input vector is decreased,
@@ -792,9 +804,9 @@ private:
   ///
   /// Inner product, fidelity, expectation value
   ///
-public:
   ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{SMALL_BUCKETS};
 
+public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
   /// @param x A vector DD representing a quantum state.
@@ -855,6 +867,7 @@ public:
   /// Kronecker/tensor product
   ///
 
+private:
   ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{SMALL_BUCKETS};
   ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{SMALL_BUCKETS};
 
@@ -871,6 +884,7 @@ public:
     }
   }
 
+public:
   /// Computes the Kronecker product of two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -975,9 +989,9 @@ private:
   ///
   /// (Partial) trace
   ///
-public:
   ComputeTable<mCachedEdge(mNode*)> matrixTrace{SMALL_BUCKETS};
 
+public:
   /// Computes the partial trace of a matrix decision diagram.
   ///
   /// @param a The matrix decision diagram.

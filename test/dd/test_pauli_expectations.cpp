@@ -14,6 +14,7 @@
 #include "dd/Pauli.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -65,7 +66,7 @@ TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
   // A tiny memo also exercises contraction without caching every node pair.
   auto packageOwner = mqt::test::value(Package::create(3));
   auto& package = *packageOwner;
-  mqt::test::value(package.vectorInnerProduct.resize(1));
+  mqt::test::value(PackageInternals::vectorInnerProduct(package).resize(1));
   CVec amplitudes{
       {.1, .2},  {.3, -.4}, {-.2, .3}, {.4, .1},
       {.2, -.1}, {-.3, .2}, {.1, -.3}, {.4, -.2},

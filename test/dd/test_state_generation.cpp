@@ -14,6 +14,7 @@
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -65,7 +66,7 @@ TEST(StateGenerationTest, MakeZero) {
   dd->decRef(zero);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeBasis) {
@@ -90,7 +91,7 @@ TEST(StateGenerationTest, MakeBasis) {
   dd->decRef(basis);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeBasisDifficult) {
@@ -122,7 +123,7 @@ TEST(StateGenerationTest, MakeBasisDifficult) {
   dd->decRef(basis);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeGHZ) {
@@ -146,7 +147,7 @@ TEST(StateGenerationTest, MakeGHZ) {
   dd->decRef(ghz);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeGHZZeroQubits) {
@@ -189,7 +190,7 @@ TEST(StateGenerationTest, MakeW) {
   dd->decRef(w);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeWZeroQubits) {
@@ -238,7 +239,7 @@ TEST(StateGenerationTest, FromVector) {
   dd->decRef(psi);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeZeroInvalidArguments) {

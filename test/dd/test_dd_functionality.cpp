@@ -16,6 +16,7 @@
 #include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -147,9 +148,9 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   EXPECT_EQ(value(dd::getVector(state)), vector);
   package.decRef(state);
   package.garbageCollect(true);
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
-  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
-  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::cUniqueTable(package).getStats().numEntries, 0);
 }
 
 TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
@@ -178,9 +179,9 @@ TEST(DDGateConstruction, VectorKroneckerWithTerminal) {
   package.decRef(zeroState);
   package.garbageCollect(true);
 
-  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
-  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
-  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::cUniqueTable(package).getStats().numEntries, 0);
 }
 
 } // namespace dd
