@@ -12,12 +12,32 @@
 
 #include "mqt/Compiler/Programs.h"
 
+#include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mqt::bench {
+
+/// A routing problem and a placement that achieves the requested depth.
+struct RoutingBenchmark {
+  mlir::QCProgram program;
+  /// Target site ID for each program qubit in register order.
+  std::vector<int64_t> initialLayout;
+};
+
+/// Generate a native circuit with a known optimal layout.
+///
+/// The target must provide sites and a supported two-qubit gate. Each layer
+/// uses a common qubit, so preserving the gates and their order requires at
+/// least `depth` layers. The returned layout attains that depth without swaps.
+[[nodiscard]] llvm::Expected<RoutingBenchmark>
+generateRoutingBenchmark(const mlir::CompilerTarget& target, int64_t depth,
+                         uint64_t seed = 10);
+
 /// A generated program and the normalized semantic instance that produced it.
 struct GeneratedBenchmark {
   std::string benchmarkId;

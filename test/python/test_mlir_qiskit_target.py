@@ -51,6 +51,7 @@ from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
 from typing_extensions import override
 
+from mqt.core.bench import generate_routing_benchmark
 from mqt.core.mlir import (
     CompilationOptions,
     CompiledProgram,
@@ -199,6 +200,24 @@ def test_layout_options_require_qiskit_input_or_output() -> None:
 
     with pytest.raises(ValueError, match="include_output_layout=False"):
         compile_program(circuit, output=OutputFormat.QC, include_output_layout=False)
+
+
+def test_routing_benchmark_layout() -> None:
+    """The returned layout realizes the requested depth on a directed target."""
+    source = Target(num_qubits=3)
+    source.add_instruction(CXGate(), {(2, 0): None, (2, 1): None})
+    source.add_instruction(RXGate(pi / 2), {(0,): None, (1,): None}, name="rx_90")
+    target = CompilerTarget.from_qiskit(source)
+    program, layout = generate_routing_benchmark(target, 4, seed=2)
+    gates = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.from_qiskit(source))
+    circuit = program.to_qiskit(target=gates)
+    assert circuit.depth() == 4
+    assert set(circuit.count_ops()) == {"cx", "rx_90"}
+    for inst in circuit:
+        sites = tuple(layout[circuit.find_bit(q).index] for q in inst.qubits)
+        assert source.instruction_supported(inst.name, sites, parameters=inst.operation.params)
+    with pytest.raises(ValueError, match="depth"):
+        generate_routing_benchmark(target, 0)
 
 
 def test_compile_program_target_without_measurement() -> None:

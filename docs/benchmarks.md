@@ -9,10 +9,12 @@ mystnb:
 # Quantum benchmarks
 
 Use MQT Core's benchmarks to generate quantum programs and evaluate their
-results against a known reference. Each benchmark family describes an algorithm
-or circuit, such as quantum phase estimation or a QFT adder. Choosing its
-parameters creates an instance that you can compile, execute, and compare across
-backends.
+results against a known reference. To evaluate a router, use a
+[circuit with a known optimal layout](#benchmark-qubit-routing).
+
+Each benchmark family in the catalog describes an algorithm or circuit, such as
+quantum phase estimation or a QFT adder. Choosing its parameters creates an
+instance that you can compile, execute, and compare across backends.
 
 An instance provides both the program and a benchmark manifest: a JSON record of
 the parameters, expected output, and reference used to evaluate results. Its
@@ -314,6 +316,45 @@ does not depend on a path or output format. Parsing a manifest checks its
 resolved parameters, logical output, reference, definition version, and case ID.
 JSON APIs use the C numeric locale (`LC_NUMERIC=C`). Normalize backend results
 to the manifest's big-endian `result` order before evaluation.
+
+## Benchmark qubit routing
+
+Use {py:func}`~mqt.core.bench.generate_routing_benchmark` to test how well a
+router maps a circuit to a device. Give the router the unmeasured program and
+keep the returned layout for comparison. The program numbers qubits from zero.
+Entry `layout[i]` gives the physical site ID for program qubit `i`. The site IDs
+can have gaps.
+
+```{code-cell} ipython3
+from mqt.core.bench import generate_routing_benchmark
+from mqt.core.mlir import CompilerTarget
+
+target = CompilerTarget(
+    3,
+    connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
+    native_operations=CompilerTarget.NativeOperations([
+        CompilerTarget.OperationCapability("rx", 1, 1),
+        CompilerTarget.OperationCapability("cx", 2, 0, site_tuples=[(1, 0), (1, 2)]),
+    ]),
+)
+program, layout = generate_routing_benchmark(target, depth=10, seed=42)
+print(layout, program.gate_counts())
+```
+
+MQT Core adapts [QUEKO, Algorithm 1](https://arxiv.org/pdf/2002.09783#page=9).
+The generator samples legal combinations of a gate and its ordered sites. It
+places a gate on the same qubit in every layer and greedily fills the remaining
+sites with disjoint gates. A random permutation hides the layout. In this
+example, the ten gates on the shared qubit require at least ten layers if
+routing preserves the gates and their order. The returned layout achieves that
+depth without inserting swaps.
+
+Use a target with explicit gate capabilities and at least one supported
+two-qubit gate. The generator preserves fixed angles, binds free angles to
+$\pi/4$ and skips gates that disallow this value. It expands native aliases to
+standard operations in the program. For example, a fixed `rx_90` gate becomes an
+RX rotation by $\pi/2$. Reuse the same target, depth and seed with the same MQT
+Core version to reproduce the circuit and layout.
 
 ## Benchmark families
 
