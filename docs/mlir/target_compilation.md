@@ -375,15 +375,22 @@ routing.
 ### CNOT-phase resynthesis
 
 After early decomposition, GraySynth looks for shared parities that save CNOTs.
-If it finds a shorter network, the compiler lowers both versions with the same
-mapping settings. It selects the alternative and its layout only if the verified
-circuit has fewer native two-qubit gates, no more gates in total and no greater
-depth. Depth counts one layer per gate on its participating wires.
+When it finds a shorter network, the compiler compares that network with the
+original. If commuting controlled gates cancel in the original, the compiler
+also tries removing those pairs before routing. This gives the mapper a chance
+to avoid routing interactions that would disappear after native synthesis.
 
-Both lowerings can run concurrently in the MLIR thread pool, increasing peak
-memory use. The comparison requires straight-line code, allocated qubits and a
-synthesis basis with an entangler. Fixed sites, site-dependent multi-qubit
-decomposition and targets with MOVE operations keep the ordinary path.
+All alternatives use the same mapping settings. The compiler selects a circuit
+and its layout only if it has fewer native two-qubit gates, no more gates in
+total and no greater depth. Depth counts one layer per gate on its participating
+wires. The circuit with early cancellation must beat the better of the first two
+circuits after final cleanup.
+
+Up to three lowerings can run concurrently in the MLIR thread pool. This costs
+extra work and peak memory. The comparison requires straight-line code,
+allocated qubits and a synthesis basis with an entangler. Fixed sites,
+site-dependent multi-qubit decomposition and targets with MOVE operations keep
+the ordinary path.
 
 ### Cancellation of controlled gates
 

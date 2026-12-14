@@ -33,6 +33,27 @@
 
 namespace mlir::qco {
 
+/// Return the exact named inverse of a fixed QCO gate on the same wires.
+[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
+
+/// Return the only gate of a one-target control with no supporting operations.
+[[nodiscard]] inline Operation* getSingleTargetGate(CtrlOp op) {
+  if (!op) {
+    return nullptr;
+  }
+  auto& body = *op.getBody();
+  return body.getNumArguments() == 1 &&
+                 body.front().getNextNode() == &body.back()
+             ? &body.front()
+             : nullptr;
+}
+
+/// Match a single controlled X, excluding multi-gate control bodies.
+[[nodiscard]] inline bool isCX(CtrlOp op) {
+  return isa_and_present<XOp>(getSingleTargetGate(op)) &&
+         op->getNumOperands() == 2;
+}
+
 /// Match a single-qubit gate diagonal in the computational basis.
 [[nodiscard]] inline bool isDiagonalSingleQubitGate(Operation* op) {
   return isa_and_present<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
@@ -40,18 +61,9 @@ namespace mlir::qco {
 
 /// Match a controlled X with one or more controls and no other body operations.
 [[nodiscard]] inline bool isControlledX(CtrlOp op) {
-  return op && op.getNumControls() != 0 && op.getNumTargets() == 1 &&
-         llvm::hasSingleElement(op.getBody()->without_terminator()) &&
-         isa<XOp>(op.getBody()->front());
+  return isa_and_present<XOp>(getSingleTargetGate(op)) &&
+         op->getNumOperands() > 1;
 }
-
-/// Match a single controlled X, excluding multi-gate control bodies.
-[[nodiscard]] inline bool isCX(CtrlOp op) {
-  return isControlledX(op) && op.getNumControls() == 1;
-}
-
-/// Return the exact named inverse of a fixed QCO gate on the same wires.
-[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
 
 /// Eliminate a rotation within the explicit optimization tolerance.
 template <typename Op>
