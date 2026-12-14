@@ -10,7 +10,6 @@
 
 #include "mqt/Compiler/TargetCompilation.h"
 
-#include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
@@ -242,6 +241,31 @@ placementTarget(const CompilerTarget& target,
   return projectPlacementTarget(target, candidates, calibrated);
 }
 
+// Use the same live slots as register shrinking without rewriting the input
+// before decomposition can borrow idle qubits.
+static bool fitsPlacement(Block& block, size_t capacity, bool compact) {
+  for (Operation& op : block) {
+    if (auto alloc = dyn_cast<qco::AllocOp>(op)) {
+      if (compact && alloc.getResult().hasOneUse() &&
+          isa<qco::SinkOp>(*alloc.getResult().getUsers().begin())) {
+        continue;
+      }
+      if (capacity == 0) {
+        return false;
+      }
+      --capacity;
+    } else if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
+      const auto size = compact ? qtensor::compactedSize(tensor)
+                                : getConstantIntValue(tensor.getSize());
+      if (!size || *size < 0 || std::cmp_greater(*size, capacity)) {
+        return false;
+      }
+      capacity -= static_cast<size_t>(*size);
+    }
+  }
+  return true;
+}
+
 static llvm::Expected<std::optional<CompilerTarget>>
 createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
   if (!physical.hasDeviceConstraints()) {
@@ -255,8 +279,12 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
                      !physical.synthesisEntanglers().empty()))) {
     return std::nullopt;
   }
-  const QuantumProgramAnalysis program(moduleOp);
-  if (program.info().numQubits == 0) {
+  // Placement requires qubit roots in the entry block.
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || entry.isExternal() ||
+      llvm::none_of(entry.front(), [](Operation& op) {
+        return isa<qco::AllocOp, qtensor::AllocOp, qco::StaticOp>(op);
+      })) {
     return std::nullopt;
   }
   const auto candidates =
@@ -269,12 +297,16 @@ createRoutingTarget(ModuleOp moduleOp, const CompilerTarget& physical) {
       routing->couplings() == physical.couplings()) {
     return std::nullopt;
   }
-  // Native gates and independent readout may still use sites outside the
-  // connected component. Keep the physical target if the program needs them.
-  if (onlyLinks && program.info().numQubits > routing->numSites()) {
+  // Check accesses only on overflow. A layout needs all declared inputs.
+  const auto capacity = routing->numSites();
+  if (onlyLinks && capacity < physical.numSites() &&
+      !fitsPlacement(entry.front(), capacity, /*compact=*/false) &&
+      (moduleOp->hasAttr(mqt::kLayoutAttr) ||
+       !fitsPlacement(entry.front(), capacity, /*compact=*/true))) {
     return std::nullopt;
   }
-  for (const auto index : program.info().staticQubits) {
+  for (auto op : entry.front().getOps<qco::StaticOp>()) {
+    const auto index = op.getIndex();
     const auto site = static_cast<CompilerTarget::SiteId>(index);
     if (physical.vertexForSite(site) && !routing->vertexForSite(site)) {
       if (onlyLinks) {

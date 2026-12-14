@@ -279,10 +279,14 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
   const mlir::TargetEnvironment environment(
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_QIRBASESTRING)));
-  // The calibrated pair suffices for synthesis. A native circuit can also
+  // Idle inputs do not need a calibrated link. A native circuit can still
   // read out the isolated site without routing through it.
   for (const auto* circuit : {
            "qubit[2] q; cx q[0], q[1]; bit[2] c = measure q;",
+           "qubit[3] q; cx q[0], q[2]; bit[2] c; "
+           "c[0] = measure q[0]; c[1] = measure q[2];",
+           "qubit a; qubit idle; qubit b; cx a, b; bit[2] c; "
+           "c[0] = measure a; c[1] = measure b;",
            "qubit[3] q; cz q[0], q[1]; bit[3] c = measure q;",
        }) {
     auto output = mlir::CompiledProgram::compile(

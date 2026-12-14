@@ -29,23 +29,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 namespace mlir::qtensor {
 
 #define GEN_PASS_DEF_SHRINKQTENSORTOFITPASS
 #include "mqt/Dialect/QTensor/Transforms/Passes.h.inc"
-
-/// Mark a single live index.
-[[nodiscard]] static LogicalResult
-markLiveIndex(int64_t index, int64_t tensorSize,
-              llvm::SmallDenseSet<int64_t>& liveIndices) {
-  if (index < 0 || index >= tensorSize) {
-    return failure();
-  }
-  liveIndices.insert(index);
-  return success();
-}
 
 namespace {
 
@@ -57,40 +47,50 @@ struct TensorAccess {
 } // namespace
 
 /// Walk alloc → dealloc and plan all accesses without changing the IR.
-[[nodiscard]] static LogicalResult collectTensorChain(
-    AllocOp allocOp, int64_t tensorSize, llvm::SmallDenseSet<int64_t>& live,
-    SmallVectorImpl<TensorAccess>& accesses, DeallocOp& deallocOp) {
+[[nodiscard]] static DeallocOp
+collectTensorChain(AllocOp allocOp, int64_t tensorSize,
+                   llvm::SmallDenseSet<int64_t>& live,
+                   SmallVectorImpl<TensorAccess>* accesses = nullptr) {
   auto tensor = allocOp.getResult();
-  while (true) {
+  while (tensor.hasOneUse()) {
     auto* user = *tensor.getUsers().begin();
 
     if (auto currentDealloc = dyn_cast<DeallocOp>(user)) {
-      deallocOp = currentDealloc;
-      return success();
+      return currentDealloc;
     }
 
-    if (auto extractOp = dyn_cast<ExtractOp>(user)) {
-      auto index = getConstantIntValue(extractOp.getIndex());
-      if (!index || failed(markLiveIndex(*index, tensorSize, live))) {
-        return failure();
-      }
-      accesses.push_back({.operation = extractOp, .index = *index});
-      tensor = extractOp.getOutTensor();
-      continue;
+    Value index;
+    if (auto extract = dyn_cast<ExtractOp>(user)) {
+      index = extract.getIndex();
+      tensor = extract.getOutTensor();
+    } else if (auto insert = dyn_cast<InsertOp>(user)) {
+      index = insert.getIndex();
+      tensor = insert.getResult();
+    } else {
+      return {};
     }
-
-    if (auto insertOp = dyn_cast<InsertOp>(user)) {
-      auto index = getConstantIntValue(insertOp.getIndex());
-      if (!index || failed(markLiveIndex(*index, tensorSize, live))) {
-        return failure();
-      }
-      accesses.push_back({.operation = insertOp, .index = *index});
-      tensor = insertOp.getResult();
-      continue;
+    const auto slot = getConstantIntValue(index);
+    if (!slot || *slot < 0 || *slot >= tensorSize) {
+      return {};
     }
-
-    return failure();
+    live.insert(*slot);
+    if (accesses != nullptr) {
+      accesses->push_back({.operation = user, .index = *slot});
+    }
   }
+  return {};
+}
+
+std::optional<int64_t> compactedSize(AllocOp alloc) {
+  auto size = getConstantIntValue(alloc.getSize());
+  if (!size || *size < 0) {
+    return std::nullopt;
+  }
+  llvm::SmallDenseSet<int64_t> live;
+  if (!collectTensorChain(alloc, *size, live)) {
+    return size;
+  }
+  return static_cast<int64_t>(live.size());
 }
 
 namespace {
@@ -116,10 +116,9 @@ struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
 
     llvm::SmallDenseSet<int64_t> live;
     SmallVector<TensorAccess> accesses;
-    DeallocOp oldDeallocOp{};
-    if (failed(collectTensorChain(allocOp, *oldSize, live, accesses,
-                                  oldDeallocOp)) ||
-        live.empty() || std::cmp_equal(live.size(), *oldSize)) {
+    auto oldDeallocOp = collectTensorChain(allocOp, *oldSize, live, &accesses);
+    if (!oldDeallocOp || live.empty() ||
+        std::cmp_equal(live.size(), *oldSize)) {
       return failure();
     }
 

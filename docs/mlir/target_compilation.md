@@ -307,10 +307,11 @@ operations list their placements, routing uses the union of those pairs. Either
 operand order connects a pair. Native instructions still respect the reported
 order. Preparation keeps the largest connected component, including any
 [virtual resonator connections](#resonator-mediated-compilation). If only links
-are missing and this component cannot accommodate the declared qubits or fixed
-sites, the compiler keeps the physical graph. This allows native gates on a
-connected pair alongside independent readout on an isolated site. The compiler
-still needs a common entangler for two-qubit synthesis.
+are missing, idle qubits and unused register slots can be left out of placement.
+An attached layout still requires space for every input. When the remaining
+qubits or fixed sites do not fit, the compiler keeps the physical graph. This
+allows native gates on a connected pair alongside independent readout on an
+isolated site. Two-qubit synthesis still needs a common entangler.
 
 With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
 `rzx` and `rzz` at integer multiples of π by local gates and a global phase. For
