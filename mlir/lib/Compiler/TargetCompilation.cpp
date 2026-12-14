@@ -915,6 +915,13 @@ protected:
                               : TargetPipeline::Synthesize;
     const bool compare =
         canCompareNativeCircuits(target, analysis.environment().target());
+    // New interactions can cost more to route than a logical rewrite saves.
+    // Keep the original program until the native costs are known.
+    const bool routed =
+        compare && target.connectivityKind() ==
+                       CompilerTarget::Connectivity::Kind::Explicit;
+    auto pauli = routed ? qco::createPauliRotationCandidate(moduleOp)
+                        : OwningOpRef<ModuleOp>{};
     OpPassManager preparation(ModuleOp::getOperationName());
     preparation.addPass(std::make_unique<PrepareTargetCompilationPass>(
         *working, pipeline, mapping, TargetSource::Attached));
@@ -924,6 +931,10 @@ protected:
     SmallVector<OwningOpRef<ModuleOp>> candidates;
     if (compare) {
       candidates = qco::createCNOTPhaseCandidates(moduleOp);
+    }
+    const auto pauliIndex = candidates.size();
+    if (pauli) {
+      candidates.push_back(std::move(pauli));
     }
     const auto lower = [&](OpPassManager& pm) {
       populateTargetMapping(pm, target, mapping, pipeline);
@@ -943,12 +954,20 @@ protected:
       ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
         return success(std::this_thread::get_id() == worker);
       });
-      auto& alternative = candidates[i - 1];
-      if (failed(runWithPassManager(*alternative, lower,
-                                    "failed to lower CNOT-phase alternative",
-                                    {}, /*preservesLayout=*/true)) ||
-          failed(qco::verifyLinearity(*alternative))) {
-        alternative = {};
+      auto& choice = candidates[i - 1];
+      auto circuit = *choice;
+      const auto status = runWithPassManager(
+          circuit,
+          [&](OpPassManager& pm) {
+            if (i - 1 == pauliIndex) {
+              pm.addPass(std::make_unique<PrepareTargetCompilationPass>(
+                  *working, pipeline, mapping, TargetSource::Attached));
+            }
+            lower(pm);
+          },
+          "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
+      if (failed(status) || failed(qco::verifyLinearity(circuit))) {
+        choice = {};
       }
     });
     if (failed(ordinary)) {

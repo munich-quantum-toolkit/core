@@ -351,17 +351,23 @@ ownership can require physical SWAPs.
 
 ### Shared Pauli rotations
 
-On all-to-all targets with a common entangler, the compiler recognizes an RZ
-between a tree of CNOTs and its inverse. The tree can be a chain, a star or a
-branching computation. The compiler follows the qubit wires, so gates on other
-qubits can appear between the CNOTs.
+On targets with a common entangler, the compiler recognizes an RZ between a tree
+of CNOTs and its inverse. The tree can be a chain, a star or a branching
+computation. The compiler follows the qubit wires, so gates on other qubits can
+appear between the CNOTs.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
 its target. An intervening operation on either wire stops sharing for that pair.
 The compiler cancels matching rotations with opposite constant angles and keeps
-the order and angles of the remaining rotations. Sharing may introduce new
-interactions, so the compiler skips it on explicit coupling graphs.
+the order and angles of the remaining rotations.
+
+On all-to-all targets, the compiler shares parities before inlining. On an
+explicit coupling graph, sharing can introduce interactions that require
+additional SWAPs. When the compiler can compare native circuits, it tries
+sharing on a copy and computes the remaining parity along a chain. It routes
+both circuits and compares their native gate costs. The selected circuit keeps
+its layout.
 
 ### Clifford resynthesis
 
@@ -421,11 +427,10 @@ layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
 Barriers synchronize wires without adding a layer. Global phases use no wires
 and contribute to neither count nor depth.
 
-Up to three lowerings can run concurrently in the MLIR thread pool. This costs
-extra work and peak memory. The comparison requires straight-line code,
-allocated qubits and a synthesis basis with an entangler. Fixed sites,
-site-dependent multi-qubit decomposition and targets with MOVE operations keep
-the ordinary path.
+Lowerings can run concurrently in the MLIR thread pool. This costs extra work
+and peak memory. The comparison requires straight-line code, allocated qubits
+and a synthesis basis with an entangler. Fixed sites, site-dependent multi-qubit
+decomposition and targets with MOVE operations keep the ordinary path.
 
 ### Cancellation of controlled gates
 

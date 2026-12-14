@@ -53,6 +53,10 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
+/// Clone a routable module only if its Pauli rotations can share a parity.
+[[nodiscard]] OwningOpRef<ModuleOp>
+createPauliRotationCandidate(ModuleOp moduleOp);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);

@@ -8,10 +8,12 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -20,8 +22,12 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -32,6 +38,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 namespace mlir::qco {
@@ -39,6 +46,8 @@ namespace {
 
 using Axis = mqt::PauliAxis;
 struct Rotation;
+
+enum class Sharing : uint8_t { Probe, AllToAll, Routed };
 
 // A nonidentity Pauli and the boundaries of its wire in one rotation.
 // The next factor follows the sole user until a shared frame closes.
@@ -75,6 +84,9 @@ struct Rotation {
     while (i < factors.size()) {
       auto& f = factors[i];
       auto* a = f.input->get().getDefiningOp();
+      if (!f.output.hasOneUse()) {
+        return false;
+      }
       auto* b = *f.output.user_begin();
       if (a == nullptr || a->getBlock() != angle->getBlock() ||
           b->getBlock() != a->getBlock() || claimed.contains(a)) {
@@ -219,7 +231,7 @@ struct Run {
 
 // Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
 // Keep the original RZ, including its SSA angle, and close frames inside out.
-static void emitRotation(Rotation& row) {
+static void emitRotation(Rotation& row, bool routed) {
   auto loc = row.angle.getLoc();
   OpBuilder builder(row.angle);
   const auto cx = [&](Value& a, Value& b) {
@@ -273,16 +285,22 @@ static void emitRotation(Rotation& row) {
     }
   };
   basis(false);
-  // A common target lets the basis changes of consecutive CZs cancel.
-  auto& pivot = live.begin()->wire;
-  for (auto& f : llvm::reverse(llvm::drop_begin(live))) {
-    cx(f.wire, pivot);
+  // A common target allows basis changes to cancel. A ladder limits
+  // the degree of the residual parity network when it needs routing.
+  const auto wires =
+      llvm::map_to_vector(live, [](Factor& f) { return &f.wire; });
+  const auto step = [&](size_t i) {
+    cx(*wires[i], *wires[routed ? i - 1 : 0]);
+  };
+  for (size_t i = wires.size() - 1; i > 0; --i) {
+    step(i);
   }
+  auto& pivot = *wires.front();
   row.angle.getQubitInMutable().set(pivot);
   pivot = row.angle.getQubitOut();
   builder.setInsertionPointAfter(row.angle);
-  for (auto& f : llvm::drop_begin(live)) {
-    cx(f.wire, pivot);
+  for (size_t i = 1; i < wires.size(); ++i) {
+    step(i);
   }
   basis(true);
   for (const auto& frame : llvm::reverse(row.stop)) {
@@ -324,7 +342,9 @@ static void plan(Rotation& row) {
   }
 }
 
-static void share(Block& block) {
+// A probe stops at the first opportunity without changing the block.
+static bool share(Block& block, Sharing mode) {
+  bool changed = false;
   SmallVector<Rotation, 0> rows;
   DenseSet<Operation*> claimed;
   for (auto angle : llvm::make_early_inc_range(block.getOps<RZOp>())) {
@@ -336,13 +356,17 @@ static void share(Block& block) {
     if (!row.read(claimed)) {
       rows.pop_back();
     } else if (rows.size() > 1 && row.cancels(rows[rows.size() - 2])) {
+      if (mode == Sharing::Probe) {
+        return true;
+      }
+      changed = true;
       row.replace(/*cancel=*/true);
       rows[rows.size() - 2].replace(/*cancel=*/true);
       rows.pop_back_n(2);
     }
   }
   if (rows.size() < 2) {
-    return;
+    return changed;
   }
   // Link consecutive uses only after the rows have stable addresses.
   DenseMap<Value, Factor*> following;
@@ -368,16 +392,46 @@ static void share(Block& block) {
     }
     if (llvm::any_of(row.factors,
                      [](const Factor& f) { return f.axis == Axis::I; })) {
-      emitRotation(row);
+      if (mode == Sharing::Probe) {
+        return true;
+      }
+      changed = true;
+      emitRotation(row, mode == Sharing::Routed);
     }
   }
+  return changed;
+}
+
+static bool share(ModuleOp moduleOp, Sharing mode) {
+  bool changed = false;
+  for (auto func : moduleOp.getOps<func::FuncOp>()) {
+    if (func.getBody().hasOneBlock() && share(func.front(), mode)) {
+      if (mode == Sharing::Probe) {
+        return true;
+      }
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 void sharePauliRotations(ModuleOp moduleOp) {
-  for (auto func : moduleOp.getOps<func::FuncOp>()) {
-    if (func.getBody().hasOneBlock()) {
-      share(func.front());
-    }
+  share(moduleOp, Sharing::AllToAll);
+}
+
+OwningOpRef<ModuleOp> createPauliRotationCandidate(ModuleOp moduleOp) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      !share(moduleOp, Sharing::Probe) || failed(verifyLinearity(moduleOp))) {
+    return {};
   }
+  // An immutable site cannot be rerouted for a new interaction.
+  if (moduleOp.walk([](StaticOp) { return WalkResult::interrupt(); })
+          .wasInterrupted()) {
+    return {};
+  }
+  OwningOpRef<ModuleOp> candidate = moduleOp.clone();
+  share(*candidate, Sharing::Routed);
+  return candidate;
 }
 } // namespace mlir::qco
