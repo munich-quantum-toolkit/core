@@ -413,8 +413,9 @@ the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
 For repeated layout trials on a straight-line circuit, the mapper can record the
-operations on each wire once. It reuses these steps in both directions. For
-control flow or incomplete wire traversals, it follows the program graph on each
+operations on each wire once. It reuses these steps in both directions. A
+barrier releases its wires together when the last one arrives. For control flow
+or incomplete wire traversals, the mapper follows the program graph on each
 trial.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate

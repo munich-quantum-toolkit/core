@@ -591,13 +591,12 @@ private:
     static constexpr QubitIndex END = std::numeric_limits<QubitIndex>::max();
     struct Step {
       WireIterator wire;
-      // A boundary or readout barrier ends the interaction window.
+      // END marks a stream boundary or a barrier on multiple wires.
       QubitIndex other = END;
       bool first = false;
     };
 
     SmallVector<SmallVector<Step>> streams;
-    bool sawBarrier = false;
 
     explicit Lookahead(size_t width) : streams(width) {
       for (auto& stream : streams) {
@@ -614,16 +613,13 @@ private:
         streams[wire].push_back({wires[wire], wire});
         return true;
       }
-      // A barrier before final readout cannot change the interaction order.
-      // Fall back if a later interaction depends on crossing a barrier.
       if (isa<BarrierOp>(op)) {
-        sawBarrier = true;
         for (const auto q : indices) {
           streams[q].push_back({wires[q], END});
         }
         return true;
       }
-      if (sawBarrier || indices.size() != 2 || !isa<UnitaryOpInterface>(op)) {
+      if (indices.size() != 2 || !isa<UnitaryOpInterface>(op)) {
         return false;
       }
       const auto a = static_cast<QubitIndex>(indices[0]);
@@ -2363,8 +2359,7 @@ private:
         state.wires[site] = step.wire;
         auto* op = step.wire.operation();
         if (other == Lookahead::END) {
-          // Reaching a readout barrier on the last wire releases all
-          // participants in their arrival order.
+          // The last arrival releases all barrier wires in arrival order.
           auto& sites = barriers[op];
           sites.push_back(site);
           if (sites.size() == op->getNumOperands()) {
@@ -2376,6 +2371,7 @@ private:
               positions[wire] += stride;
               next->push_back(wire);
             }
+            barriers.erase(op);
           }
           continue;
         }
