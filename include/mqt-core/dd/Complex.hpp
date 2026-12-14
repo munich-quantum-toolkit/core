@@ -98,12 +98,6 @@ struct Complex {
     RealNumber::mark(i);
   }
 
-  /// Unmark the complex number.
-  void unmark() const noexcept {
-    RealNumber::unmark(r);
-    RealNumber::unmark(i);
-  }
-
   /// Convert the complex number to a string.
   ///
   /// @param formatted Whether to apply special formatting to the numbers.

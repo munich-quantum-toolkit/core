@@ -13,15 +13,10 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 
-#include "statistics/StatisticsJson.hpp"
-
 #include "llvm/Support/Error.h"
-#include "llvm/Support/JSON.h"
 
-#include <algorithm>
 #include <bit>
 #include <cstddef>
-#include <string>
 #include <system_error>
 
 using llvm::createStringError;
@@ -143,61 +138,6 @@ UniqueTable::getStats(const std::size_t idx) const {
   return stats[idx];
 }
 
-void writeJson(llvm::json::OStream& json, const UniqueTable& table,
-               const bool includeIndividualTables, const size_t activeEntries) {
-  const auto& stats = table.getStats();
-  if (std::ranges::all_of(stats, [](const UniqueTableStatistics& stat) {
-        return stat.peakNumEntries == 0U;
-      })) {
-    json.value("unused");
-    return;
-  }
-
-  UniqueTableStatistics totalStats;
-  for (const auto& stat : stats) {
-    totalStats.entrySize = std::max(totalStats.entrySize, stat.entrySize);
-    totalStats.numBuckets += stat.numBuckets;
-    totalStats.numEntries += stat.numEntries;
-    totalStats.peakNumEntries += stat.peakNumEntries;
-    totalStats.collisions += stat.collisions;
-    totalStats.hits += stat.hits;
-    totalStats.lookups += stat.lookups;
-    totalStats.inserts += stat.inserts;
-    totalStats.gcRuns = std::max(totalStats.gcRuns, stat.gcRuns);
-  }
-
-  json.object([&] {
-    json.attributeBegin("total");
-    writeJson(json, totalStats, activeEntries);
-    json.attributeEnd();
-    if (includeIndividualTables) {
-      size_t v = 0U;
-      for (const auto& stat : stats) {
-        json.attributeBegin(std::to_string(v));
-        writeJson(json, stat);
-        json.attributeEnd();
-        ++v;
-      }
-    }
-  });
-}
-
 std::size_t UniqueTable::getNumEntries() const noexcept { return entryCount_; }
-
-std::size_t UniqueTable::countMarkedEntries() const noexcept {
-  std::size_t count = 0U;
-  for (const auto& table : tables) {
-    for (const auto* bucket : table) {
-      const auto* p = bucket;
-      while (p != nullptr) {
-        if (p->isMarked()) {
-          ++count;
-        }
-        p = p->next();
-      }
-    }
-  }
-  return count;
-}
 
 } // namespace dd

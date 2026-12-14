@@ -147,10 +147,9 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   EXPECT_EQ(value(dd::getVector(state)), vector);
   package.decRef(state);
   package.garbageCollect(true);
-  const auto [vectors, matrices, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vectors, 0);
-  EXPECT_EQ(matrices, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
 }
 
 TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
@@ -179,10 +178,9 @@ TEST(DDGateConstruction, VectorKroneckerWithTerminal) {
   package.decRef(zeroState);
   package.garbageCollect(true);
 
-  const auto [vector, matrix, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vector, 0);
-  EXPECT_EQ(matrix, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
 }
 
 } // namespace dd

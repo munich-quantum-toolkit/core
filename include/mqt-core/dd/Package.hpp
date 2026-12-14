@@ -243,12 +243,6 @@ private:
       RootSetManager::mark(mRoots);
     }
 
-    /// Unmark edges contained in all root sets.
-    void unmark() noexcept {
-      RootSetManager::unmark(vRoots);
-      RootSetManager::unmark(mRoots);
-    }
-
     /// Clear all root sets.
     void reset() {
       vRoots.clear();
@@ -260,13 +254,6 @@ private:
     template <class Node> static void mark(const RootSet<Node>& roots) {
       for (auto& edge : roots | std::views::keys) {
         edge.mark();
-      }
-    }
-
-    /// Unmark edges contained in @p roots.
-    template <class Node> static void unmark(const RootSet<Node>& roots) {
-      for (auto& edge : roots | std::views::keys) {
-        edge.unmark();
       }
     }
 
@@ -308,16 +295,6 @@ public:
   /// @returns Whether at least one vector, matrix, or any complex number was
   /// reclaimed.
   bool garbageCollect(bool force = false);
-
-  struct ActiveCounts {
-    std::size_t vector = 0U;
-    std::size_t matrix = 0U;
-    std::size_t reals = 0U;
-  };
-  /// Compute the active number of nodes and numbers
-  ///
-  /// @note This traverses every currently tracked DD twice.
-  [[nodiscard]] ActiveCounts computeActiveCounts();
 
   //
   // Matrix nodes, edges and quantum gates

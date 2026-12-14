@@ -133,9 +133,6 @@ template <class Node> struct Edge {
 
   /// Mark the edge as used.
   void mark() const noexcept;
-
-  /// Unmark the edge.
-  void unmark() const noexcept;
 };
 
 /// Get a normalized vector DD from a fresh node and a list of edges

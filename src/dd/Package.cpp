@@ -216,17 +216,6 @@ bool Package::garbageCollect(const bool force) {
   return invC || invV || invM;
 }
 
-Package::ActiveCounts Package::computeActiveCounts() {
-  roots.mark();
-  const ActiveCounts counts{
-      .vector = vUniqueTable.countMarkedEntries(),
-      .matrix = mUniqueTable.countMarkedEntries(),
-      .reals = cUniqueTable.countMarkedEntries(),
-  };
-  roots.unmark();
-  return counts;
-}
-
 namespace {
 
 [[nodiscard]] Error gateQubitOutOfRange(const std::size_t nqubits) {

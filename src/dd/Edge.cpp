@@ -196,17 +196,6 @@ template <class Node> void Edge<Node>::mark() const noexcept {
   }
 }
 
-template <class Node> void Edge<Node>::unmark() const noexcept {
-  w.unmark();
-  if (isTerminal() || !p->isMarked()) {
-    return;
-  }
-  p->unmark();
-  for (const Edge<Node>& e : p->e) {
-    e.unmark();
-  }
-}
-
 //-----------------------------------------------------------------------------
 //                      \n Methods for vector DDs \n
 //-----------------------------------------------------------------------------

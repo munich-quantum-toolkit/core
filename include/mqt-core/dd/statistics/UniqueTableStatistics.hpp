@@ -18,7 +18,6 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
-#include <string>
 
 namespace dd {
 /// A class for storing statistics of a unique table
@@ -26,15 +25,12 @@ struct UniqueTableStatistics : TableStatistics {
   /// The number of garbage collection runs
   std::size_t gcRuns = 0U;
 
-  /// Reset all statistics (except for the peak values)
-  void reset() noexcept;
-
-  /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const;
-  /// Write the JSON representation to an output stream.
+  /// Write the main counters to an output stream.
   friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
                                        const UniqueTableStatistics& stats) {
-    return os << stats.toString();
+    return os << "entries: " << stats.numEntries
+              << ", lookups: " << stats.lookups << ", hits: " << stats.hits
+              << ", gc runs: " << stats.gcRuns << "\n";
   }
 };
 

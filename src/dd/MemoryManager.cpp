@@ -33,7 +33,7 @@ namespace dd {
 
 MemoryManager::MemoryManager(size_t entrySize,
                              const std::size_t initialAllocationSize)
-    : entrySize_(entrySize), chunks(1), stats(entrySize) {
+    : entrySize_(entrySize), chunks(1) {
   assert(initialAllocationSize > 0 &&
          "Initial DD allocation size must be positive");
   if (initialAllocationSize > std::numeric_limits<size_t>::max() / entrySize) {

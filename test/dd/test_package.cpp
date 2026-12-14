@@ -23,7 +23,6 @@
 #include "dd/StateGeneration.hpp"
 #include "dd/UniqueTable.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
-#include "dd/statistics/PackageStatistics.hpp"
 
 #include "support/TestSupport.hpp"
 
@@ -31,7 +30,6 @@
 #include "gtest/gtest.h"
 
 #include "llvm/Support/Error.h"
-#include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
@@ -1055,12 +1053,19 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
   const GateMatrix x{0., 1., 1., 0.};
   const auto gate = value(makeGate(package, x, {0}));
   package.incRef(gate);
-  const auto vectorStats = value(package.vUniqueTable.getStats(0)).toString();
-  const auto matrixStats = value(package.mUniqueTable.getStats(0)).toString();
+  const auto counters = [](const UniqueTable& table) {
+    const auto& s = value(table.getStats(0));
+    return std::array{
+        s.entrySize, s.numBuckets, s.numEntries, s.peakNumEntries, s.collisions,
+        s.hits,      s.lookups,    s.inserts,    s.gcRuns,
+    };
+  };
+  const auto vectorStats = counters(package.vUniqueTable);
+  const auto matrixStats = counters(package.mUniqueTable);
   for (const size_t width : {1, 4, 4}) {
     value(package.resize(width));
-    EXPECT_EQ(value(package.vUniqueTable.getStats(0)).toString(), vectorStats);
-    EXPECT_EQ(value(package.mUniqueTable.getStats(0)).toString(), matrixStats);
+    EXPECT_EQ(counters(package.vUniqueTable), vectorStats);
+    EXPECT_EQ(counters(package.mUniqueTable), matrixStats);
     for (const auto* table : {&package.vUniqueTable, &package.mUniqueTable}) {
       for (size_t q = 1; q < width; ++q) {
         const auto& stats = value(table->getStats(q));
@@ -2269,58 +2274,17 @@ TEST(DDPackageTest, CTPerformanceRegressionTest) {
   EXPECT_EQ(dd->mMemoryManager.getStats().numUsed, 0U);
 }
 
-TEST(DDPackageTest, DataStructureStatistics) {
-  constexpr auto nqubits = 1U;
-  const auto dd = value(Package::create(nqubits));
-  auto stats =
-      llvm::cantFail(llvm::json::parse(getDataStructureStatisticsString()));
-
-  EXPECT_EQ((*stats.getAsObject()->getObject("vNode"))["size_B"], 64U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("vNode"))["alignment_B"], 8U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("mNode"))["size_B"], 112U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("mNode"))["alignment_B"], 8U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("vEdge"))["size_B"], 24U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("vEdge"))["alignment_B"], 8U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("mEdge"))["size_B"], 24U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("mEdge"))["alignment_B"], 8U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("RealNumber"))["size_B"], 16U);
-  EXPECT_EQ((*stats.getAsObject()->getObject("RealNumber"))["alignment_B"], 8U);
-}
-
-TEST(DDPackageTest, DDStatistics) {
-  constexpr auto nqubits = 2U;
-  const auto dd = value(Package::create(nqubits));
-  const auto dummyGate = getDD(TestGate(0U, Fixture::X), *dd);
-  EXPECT_NE(dummyGate.p, nullptr);
-  EXPECT_EQ(dd->computeActiveCounts().matrix, 0U);
-  dd->incRef(dummyGate);
-  const auto statsString = getStatisticsString(*dd, true);
-  auto stats = llvm::cantFail(llvm::json::parse(statsString));
-
-  EXPECT_TRUE(stats.getAsObject()->get("vector"));
-  ASSERT_TRUE(stats.getAsObject()->get("matrix"));
-  EXPECT_TRUE(stats.getAsObject()->get("real_numbers"));
-  EXPECT_TRUE(stats.getAsObject()->get("compute_tables"));
-  EXPECT_EQ(stats.getAsObject()->getNumber("active_memory_mib"),
-            static_cast<double>(sizeof(mNode)) / (1ULL << 20U));
-  auto& matrixStats = (*stats.getAsObject())["matrix"];
-  ASSERT_TRUE(matrixStats.getAsObject()->get("unique_table"));
-  auto& uniqueTableStats = (*matrixStats.getAsObject())["unique_table"];
-  EXPECT_TRUE(uniqueTableStats.getAsObject()->get("0"));
-  EXPECT_TRUE(uniqueTableStats.getAsObject()->get("1"));
-  EXPECT_TRUE(uniqueTableStats.getAsObject()->get("total"));
-  ASSERT_TRUE(
-      uniqueTableStats.getAsObject()->getObject("0")->get("num_buckets"));
-  EXPECT_GT((*uniqueTableStats.getAsObject()->getObject("0"))["num_buckets"]
-                .getAsInteger()
-                .value(),
-            0);
-  ASSERT_TRUE(
-      uniqueTableStats.getAsObject()->getObject("total")->get("num_buckets"));
-  EXPECT_GT((*uniqueTableStats.getAsObject()->getObject("total"))["num_buckets"]
-                .getAsInteger()
-                .value(),
-            0);
+TEST(DDPackageTest, DataStructureSizes) {
+  EXPECT_EQ(sizeof(vNode), 64U);
+  EXPECT_EQ(alignof(vNode), 8U);
+  EXPECT_EQ(sizeof(mNode), 112U);
+  EXPECT_EQ(alignof(mNode), 8U);
+  EXPECT_EQ(sizeof(vEdge), 24U);
+  EXPECT_EQ(alignof(vEdge), 8U);
+  EXPECT_EQ(sizeof(mEdge), 24U);
+  EXPECT_EQ(alignof(mEdge), 8U);
+  EXPECT_EQ(sizeof(RealNumber), 16U);
+  EXPECT_EQ(alignof(RealNumber), 8U);
 }
 
 TEST(DDPackageTest, AddCacheKeyRetainsCommonScale) {
@@ -2499,13 +2463,13 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   package->incRef(first);
   package->incRef(second);
   EXPECT_EQ(package->getRootSet<mNode>().size(), 2U);
-  EXPECT_EQ(package->computeActiveCounts().reals, 2U);
   package->garbageCollect(true);
+  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 2U);
   EXPECT_EQ(RealNumber::val(first.w.r), 1e-100);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(first);
-  EXPECT_EQ(package->computeActiveCounts().reals, 1U);
   package->garbageCollect(true);
+  EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 1U);
   EXPECT_EQ(RealNumber::val(second.w.r), secondValue);
   package->decRef(second);
   package->garbageCollect(true);
@@ -2585,14 +2549,14 @@ TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
 }
 } // namespace dd
 
-TEST(DDStatistics, ResetMemoryUsageIsFinite) {
-  dd::MemoryManagerStatistics statistics(sizeof(dd::vNode));
+TEST(DDStatistics, ResetKeepsPeakMemoryUsage) {
+  dd::MemoryManagerStatistics statistics;
   statistics.numAllocated = 4;
   statistics.trackUsedEntries();
   statistics.reset();
-  const auto value = llvm::cantFail(llvm::json::parse(statistics.toString()));
-  EXPECT_EQ(value.getAsObject()->getNumber("usage_ratio"), 0.);
-  EXPECT_EQ(value.getAsObject()->getInteger("num_used_peak"), 1);
+  EXPECT_EQ(statistics.numAllocated, 0U);
+  EXPECT_EQ(statistics.numUsed, 0U);
+  EXPECT_EQ(statistics.peakNumUsed, 1U);
 }
 namespace dd {
 TEST(DDPackageTest, ErrorsOwnTheirDiagnostics) {

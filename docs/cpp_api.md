@@ -170,10 +170,10 @@ part of the installed public-header reference above. See
 
 ## DD input and output
 
-DD serializers, DOT exporters, statistics and number printers write to
-`llvm::raw_ostream`. The caller owns the stream and checks any sink errors;
-file-writing overloads report failures with `llvm::Error`. Use
-`llvm::raw_string_ostream` to collect output in a `std::string`.
+DD serializers, DOT exporters, and number printers write to `llvm::raw_ostream`.
+The caller owns the stream and checks any sink errors; file-writing overloads
+report failures with `llvm::Error`. Use `llvm::raw_string_ostream` to collect
+output in a `std::string`.
 
 `dd::serialize` writes one binary format, and `Package::deserialize` reads it
 from borrowed `llvm::StringRef` bytes. Use `Package::deserializeFile` for a

@@ -13,11 +13,8 @@
 
 #pragma once
 
-#include "llvm/Support/raw_ostream.h"
-
 #include <algorithm>
 #include <cstddef>
-#include <string>
 
 namespace dd {
 
@@ -49,42 +46,7 @@ struct TableStatistics {
   }
 
   /// Reset all statistics (except for peak values)
-  void reset() noexcept;
-
-  /// Get the hit ratio of the table.
-  ///
-  /// The hit ratio is the ratio of lookups that were successful.
-  /// @returns The hit ratio of the table.
-  [[nodiscard]] double hitRatio() const noexcept;
-
-  /// Get the collision ratio of the table.
-  ///
-  /// A collision occurs when the hash function maps two different
-  /// entries to the same bucket. The collision ratio is the ratio of lookups
-  /// that resulted in a collision.
-  /// @returns The collision ratio of the table.
-  [[nodiscard]] double colRatio() const noexcept;
-
-  /// Get the load factor of the table.
-  ///
-  /// The load factor is the ratio of entries to buckets.
-  /// @return The load factor of the table.
-  [[nodiscard]] double loadFactor() const noexcept;
-
-  /// Convert the entry size to MiB
-  [[nodiscard]] double getEntrySizeMiB() const noexcept;
-
-  /// Estimate memory for the configured bucket capacity in MiB. Lazy compute
-  /// tables may not have allocated their buckets yet.
-  [[nodiscard]] double getMemoryMiB() const noexcept;
-
-  /// Get a JSON-formatted string representation of the statistics
-  [[nodiscard]] std::string toString() const;
-  /// Write the JSON representation to an output stream.
-  friend llvm::raw_ostream& operator<<(llvm::raw_ostream& os,
-                                       const TableStatistics& stats) {
-    return os << stats.toString();
-  }
+  void reset() noexcept { numEntries = 0U; }
 };
 
 } // namespace dd

@@ -159,9 +159,6 @@ public:
   /// Get the total number of entries
   [[nodiscard]] std::size_t getNumEntries() const noexcept;
 
-  /// Count the number of marked entries
-  [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
-
   /// Determine whether the table possibly requires garbage collection.
   [[nodiscard]] bool possiblyNeedsCollection() const;
 
