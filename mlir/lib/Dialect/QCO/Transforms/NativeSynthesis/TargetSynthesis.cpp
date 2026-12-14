@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Pauli.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Weyl.h"
@@ -153,14 +154,13 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
 /// Share one matrix per fixed controlled gate across routing trials.
 static std::optional<Matrix4x4> gateMatrix4x4(UnitaryOpInterface unitary) {
   auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
-  if (!ctrl || ctrl.getNumControls() != 1 ||
-      !llvm::hasSingleElement(ctrl.getBody()->without_terminator())) {
+  auto* body = getSingleTargetGate(ctrl);
+  if (body == nullptr || ctrl.getNumControls() != 1) {
     return unitary.getUnitaryMatrix<Matrix4x4>();
   }
   // Each specialization stores only the numeric result of composing the
   // control body. Parameterized gates still depend on the individual IR.
-  return TypeSwitch<Operation*, std::optional<Matrix4x4>>(
-             &ctrl.getBody()->front())
+  return TypeSwitch<Operation*, std::optional<Matrix4x4>>(body)
       .Case<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
           [&](auto) {
             static const auto MATRIX = unitary.getUnitaryMatrix<Matrix4x4>();
@@ -2033,7 +2033,7 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
 
 /// Give each stretch of wire preserving the same Pauli a distinct ID.
 /// Two controlled Paulis on the same segments cancel exactly.
-void cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target) {
   using enum mqt::PauliAxis;
   struct Segment {
@@ -2049,16 +2049,12 @@ void cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
       target != nullptr && target->connectivityKind() !=
                                CompilerTarget::Connectivity::Kind::AllToAll;
   size_t next = 0;
+  bool changed = false;
   for (auto gate : llvm::make_early_inc_range(block.getOps<CtrlOp>())) {
     if (multi && active.empty() && gate.getNumControls() < 2) {
       continue;
     }
-    // Never erase a modifier containing additional classical computations.
-    auto* body =
-        gate.getNumTargets() == 1 &&
-                llvm::hasSingleElement(gate.getBody()->without_terminator())
-            ? &gate.getBody()->front()
-            : nullptr;
+    auto* body = getSingleTargetGate(gate);
     const auto targetAxis = body != nullptr ? commutingAxis(body) : I;
     const bool candidate =
         (multi ? gate.getNumControls() >= 2 : gate.getNumControls() == 1) &&
@@ -2107,13 +2103,15 @@ void cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
       pending.erase(it);
       rewriter.replaceOp(first, first.getInputQubits());
       rewriter.replaceOp(gate, gate.getInputQubits());
+      changed = true;
     } else if (continues) {
       pending.try_emplace(key, gate);
     }
   }
+  return changed;
 }
 
-void cancelCommutingPairs(ModuleOp moduleOp) {
+bool cancelCommutingPairs(ModuleOp moduleOp) {
   // Removing a virtual CZ can force extra MOVEs after QCO lowering.
   auto env =
       moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
@@ -2123,8 +2121,9 @@ void cancelCommutingPairs(ModuleOp moduleOp) {
             op.getCanonicalName() ? op.getCanonicalName() : op.getName();
         return name.getValue().trim().equals_insensitive("move");
       })) {
-    return;
+    return false;
   }
+  bool changed = false;
   IRRewriter rewriter(moduleOp.getContext());
   for (auto function : moduleOp.getOps<func::FuncOp>()) {
     function.walk<WalkOrder::PreOrder>([&](Block* block) {
@@ -2132,10 +2131,12 @@ void cancelCommutingPairs(ModuleOp moduleOp) {
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::skip();
       }
-      cancelCommutingPairs(*block, rewriter, /*multi=*/false, nullptr);
+      changed |= cancelCommutingPairs(*block, rewriter,
+                                      /*multi=*/false, nullptr);
       return WalkResult::advance();
     });
   }
+  return changed;
 }
 
 std::unique_ptr<Pass> createFuseTwoQubitGates(const CompilerTarget& target) {
