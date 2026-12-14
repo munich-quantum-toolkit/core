@@ -380,11 +380,16 @@ original. If commuting controlled gates cancel in the original, the compiler
 also tries removing those pairs before routing. This gives the mapper a chance
 to avoid routing interactions that would disappear after native synthesis.
 
-All alternatives use the same mapping settings. The compiler selects a circuit
-and its layout only if it has fewer native two-qubit gates, no more gates in
-total and no greater depth. Depth counts one layer per gate on its participating
-wires. The circuit with early cancellation must beat the better of the first two
-circuits after final cleanup.
+The compiler uses the same mapping settings for each circuit. After native
+synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
+even if this increases depth or requires more single-qubit gates. It breaks ties
+by two-qubit depth, then total gate count, then total wire depth. An exact tie
+keeps the earlier circuit. The selected circuit keeps its layout.
+
+Depth counts layers along qubit wires. Each gate adds one layer after the latest
+layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
+Barriers synchronize wires without adding a layer. Global phases use no wires
+and contribute to neither count nor depth.
 
 Up to three lowerings can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,
@@ -394,11 +399,22 @@ the ordinary path.
 
 ### Cancellation of controlled gates
 
-After selecting a native circuit, MQT Core removes pairs of CX, CY and CZ gates
-when the intervening operations commute with them on both wires. For example,
-two CX gates can cancel across an RZ on their control and an RX on their target.
-An RZ on the target blocks that cancellation. Only CZ allows the two gates to
-use their operands in opposite order.
+During native synthesis, MQT Core cancels pairs of CX, CY and CZ gates when the
+intervening operations commute with them on both wires. For example, two CX
+gates can cancel across an RZ on their control and an RX on their target. Only
+CZ allows the two gates to use their operands in opposite order.
+
+If one wire changes, the compiler checks the combined effect of consecutive
+single-qubit gates with known matrices. In the eigenbasis of the corresponding
+Pauli, a bit flip removes both controlled gates and adds a phase correction on
+the other wire. A rotation that maps the Pauli axis to a perpendicular axis
+needs one controlled gate. For example, two CZ gates separated by an SX on one
+wire need only one CZ, even if the other wire interacts with a third qubit
+through another CZ.
+
+The compiler combines the local corrections with neighboring gates and preserves
+the global phase. It compares the resulting native circuits after this cleanup.
+A reduction in two-qubit gates can increase the total gate count.
 
 This cleanup preserves the selected layout and stays within each block.
 Barriers, measurements and resets stop the search on the affected wires. MQT
@@ -412,16 +428,12 @@ qubits on adjacent sites. A complete placement can avoid routing trials. If only
 the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
-For repeated layout trials on a straight-line circuit, the mapper can record the
-operations on each wire once. It reuses these steps in both directions. A
-barrier releases its wires together when the last one arrives. For control flow
-or incomplete wire traversals, the mapper follows the program graph on each
-trial.
-
-After a SWAP, the mapper updates the recorded interactions that depend on the
-moved qubits. It also checks wires waiting at a barrier. If lookahead reaches a
-barrier that can hide further interactions, the mapper follows the program graph
-for that window. Each trial keeps its own position on each wire.
+For a straight-line circuit, the mapper records the operations on each wire
+once. Layout trials and final SWAP insertion use the same records. A barrier
+releases its wires together when the last one arrives. After each search the
+mapper retries blocked interactions and keeps track of wires waiting for their
+partners. For control flow or incomplete wire traversals, it follows the program
+graph.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
