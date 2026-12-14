@@ -53,17 +53,9 @@ protected:
       markAllAnalysesPreserved();
       return;
     }
-    // Tensor cleanup can start at an insert followed by an extract,
-    // or when an extracted qubit goes straight back into its tensor.
     const auto work = getOperation().walk([](Operation* op) {
-      if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
-        if (extract.getTensor().getDefiningOp<qtensor::InsertOp>()) {
-          return WalkResult::interrupt();
-        }
-      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-        if (auto source =
-                insert.getScalar().getDefiningOp<qtensor::ExtractOp>();
-            source && source.getOutTensor() == insert.getDest()) {
+      if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        if (insert.maySimplifyAccess()) {
           return WalkResult::interrupt();
         }
       } else if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op)) {

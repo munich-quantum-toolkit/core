@@ -26,7 +26,6 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Support/WalkResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -360,12 +359,6 @@ protected:
       }
       target = &environment.environment().target();
     }
-    if (!getOperation()
-             .walk([](CtrlOp) { return WalkResult::interrupt(); })
-             .wasInterrupted()) {
-      markAllAnalysesPreserved();
-      return;
-    }
     // Keep CCX if even one triple supports it before placement.
     const bool nativeToffoli =
         target != nullptr && (target->supportsOperation("ccx", 3, 0) ||
@@ -382,10 +375,13 @@ protected:
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
     IRRewriter rewriter(&getContext());
+    bool hasControls = false;
     getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
-      if (mayBeGraphRegion(*block->getParent())) {
+      if (mayBeGraphRegion(*block->getParent()) ||
+          block->getOps<CtrlOp>().empty()) {
         return;
       }
+      hasControls = true;
       if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
         if (!block->getOps<ResetOp>().empty()) {
           simplifyResetControls(*block, rewriter, target);
@@ -399,6 +395,9 @@ protected:
         combine(op, rewriter, target, nativeToffoli);
       }
     });
+    if (!hasControls) {
+      markAllAnalysesPreserved();
+    }
   }
 
 private:

@@ -175,6 +175,10 @@ def InsertOp
         $scalar `into` $dest `[` $index `]` attr-dict `:` type($dest)
     }];
 
+  let extraClassDeclaration = [{
+    /// Return whether this insert may fold or commute with an extract.
+    [[nodiscard]] bool maySimplifyAccess();
+  }];
   let hasCanonicalizer = 1;
   let hasVerifier = 1;
 }
