@@ -2646,27 +2646,34 @@ private:
     SmallVector<QubitIndex> pending;
     SmallVector<QubitIndex> active;
     SmallVector<QubitIndex> next;
+    // Routing waits for a SWAP. Lookahead waits for a complete layer.
     SmallVector<QubitIndex> deferred;
     DenseMap<Operation*, SmallVector<QubitIndex>> barriers;
     Lookahead lookahead;
+
+    /// Resume at the blocked pairs in physical site order.
+    void preview(const Traversal& live, const Layout<QubitIndex>& layout) {
+      positions = live.positions;
+      pending = live.pending;
+      active = live.deferred;
+      const auto site = [&](QubitIndex q) {
+        return layout.getHardwareIndex(q);
+      };
+      std::ranges::sort(active, {}, site);
+      barriers = live.barriers;
+      for (auto& [op, wires] : barriers) {
+        std::ranges::sort(wires, {}, site);
+      }
+      deferred.clear();
+      lookahead.window.clear();
+      lookahead.previous.clear();
+      lookahead.current.clear();
+    }
 
     template <WireDirection Direction, RoutingMode Mode>
     void walk(RoutingState& state, const Environment& env, size_t limit) {
       constexpr auto stride = WireTraversalTraits<Direction>::stride();
       const auto& layout = state.layout;
-      pending.assign(positions.size(), Step::NO_PARTNER);
-      barriers.clear();
-      active.clear();
-      deferred.clear();
-      lookahead.window.clear();
-      lookahead.previous.clear();
-      lookahead.current.clear();
-      for (size_t site = 0; site < layout.nHardwareQubits(); ++site) {
-        const auto q = layout.getProgramIndex(site);
-        if (q < positions.size() && positions[q]->op) {
-          active.push_back(q);
-        }
-      }
 
       const auto release = [&](QubitIndex q) {
         if constexpr (Mode == RoutingMode::Hot) {
@@ -2724,6 +2731,12 @@ private:
             } else {
               const size_t partner = layout.getHardwareIndex(other);
               if (!env.target.areAdjacent(site, partner)) {
+                // A fresh lookahead encounters the later site second.
+                const auto a = site < partner ? q : other;
+                const auto b = site < partner ? other : q;
+                pending[a] = b;
+                pending[b] = Step::NO_PARTNER;
+                deferred.push_back(b);
                 continue;
               }
               if (state.costs) {
@@ -2757,10 +2770,15 @@ private:
     Statistics stats;
     Traversal live;
     Traversal ahead;
-    for (const auto& stream : env.streams) {
-      live.positions.push_back(Direction == WireDirection::Forward
-                                   ? &stream[1]
-                                   : &stream[stream.size() - 2]);
+    live.pending.assign(env.streams.size(), Step::NO_PARTNER);
+    for (auto [q, stream] : enumerate(env.streams)) {
+      const auto* step = Direction == WireDirection::Forward
+                             ? &stream[1]
+                             : &stream[stream.size() - 2];
+      live.positions.push_back(step);
+      if (step->op) {
+        live.active.push_back(q);
+      }
     }
     if constexpr (Mode == RoutingMode::Hot) {
       for (auto& wire : state.wires) {
@@ -2769,12 +2787,13 @@ private:
     }
     while (true) {
       live.walk<Direction, Mode>(state, env, nlookahead);
-      ahead.positions = live.positions;
-      ahead.walk<Direction, RoutingMode::Lookahead>(state, env, nlookahead);
-      if (ahead.lookahead.window.empty()) {
+      if (live.deferred.empty()) {
         break;
       }
+      ahead.preview(live, state.layout);
+      ahead.walk<Direction, RoutingMode::Lookahead>(state, env, nlookahead);
       const auto swaps = search(ahead.lookahead.window, state, arena, env);
+      live.active.swap(live.deferred);
       insertSWAPs<Mode>(swaps, state, stats, rewriter);
     }
     if constexpr (Direction == WireDirection::Forward) {

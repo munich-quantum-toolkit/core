@@ -460,8 +460,10 @@ starting layout and route the remaining gates.
 
 For a straight-line circuit, the mapper records the operations on each wire
 once. Layout trials and final SWAP insertion use the same records. A barrier
-releases its wires together when the last one arrives. For control flow or
-incomplete wire traversals, the mapper follows the program graph.
+releases its wires together when the last one arrives. After each search the
+mapper retries blocked interactions and keeps track of wires waiting for their
+partners. For control flow or incomplete wire traversals, it follows the program
+graph.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the

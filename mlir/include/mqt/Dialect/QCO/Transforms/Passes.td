@@ -445,8 +445,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
 
     For straight-line circuits the mapper records each program wire once.
     Layout trials and final SWAP insertion advance through the same records.
-    A barrier waits for all its wires. Lookahead visits the recorded
-    operations in physical site order.
+    A barrier waits for all its wires. After each search the mapper retries
+    the blocked pairs and retains unmatched arrivals. Lookahead uses a copy
+    of this frontier in physical site order.
     For control flow or incomplete wire traversals the mapper follows the
     program graph. Virtual SWAPs then exchange the cursors at their two
     physical sites. Both traversal directions stop at region
