@@ -299,6 +299,22 @@ TEST(Cleanup, SharesIndexExpressionsExposedByFolding) {
   EXPECT_TRUE(mlir::succeeded(std::move(*program).intoQC()));
 }
 
+TEST(Cleanup, KeepsEmptyTensorLifetimesDistinct) {
+  auto program = mlir::QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %a = qtensor.from_elements : tensor<0x!qco.qubit>
+        %b = qtensor.from_elements : tensor<0x!qco.qubit>
+        qtensor.dealloc %a : tensor<0x!qco.qubit>
+        qtensor.dealloc %b : tensor<0x!qco.qubit>
+        return
+      }
+    })");
+  ASSERT_TRUE(static_cast<bool>(program))
+      << llvm::toString(program.takeError());
+  EXPECT_TRUE(mlir::succeeded(program->runPassPipeline("cse")));
+}
+
 TEST(Cleanup, FoldsCommonExpressionsAndPreservesSymbolicPhase) {
   auto program = mlir::QCOProgram::fromMLIRString(R"(
     module {
