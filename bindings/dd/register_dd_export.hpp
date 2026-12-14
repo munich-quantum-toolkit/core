@@ -34,45 +34,42 @@ void registerDDExport(nanobind::class_<dd::Edge<Node>>& edgeClass) {
   using namespace nb::literals;
   edgeClass.def(
       "to_bytes",
-      [](const dd::Edge<Node>& e, const bool binary = true) {
+      [](const dd::Edge<Node>& e) {
         std::string data;
         llvm::raw_string_ostream os(data);
-        dd::serialize(e, os, binary);
+        dd::serialize(e, os);
         return nb::bytes(data.data(), data.size());
       },
-      "binary"_a = true, R"pb(Serialize the DD to bytes.
-
-Args:
-    binary: Whether to use the binary serialization format. Defaults to True.
-        If False, the textual serialization format is used.
+      R"pb(Serialize the DD to bytes.
 
 Returns:
     The serialized DD.
 
 Notes:
-    The binary format is not portable across different architectures or platforms.)pb");
+    The format is not portable across different architectures or platforms.)pb");
 
   edgeClass.def_static(
       "from_bytes",
-      [](dd::Package& p, const nb::bytes& data, const bool binary = true) {
-        return bindings::unwrap(p.deserialize<Node>(
-            llvm::StringRef(data.c_str(), data.size()), binary));
+      [](dd::Package& p, const nb::bytes& data) {
+        return bindings::unwrap(
+            p.deserialize<Node>(llvm::StringRef(data.c_str(), data.size())));
       },
-      "dd_package"_a, "data"_a, "binary"_a = true,
+      "dd_package"_a, "data"_a,
       // keep the DD package alive while the returned DD is alive.
       nb::keep_alive<0, 1>(), R"pb(Deserialize a DD from bytes.
 
 Args:
     dd_package: The DD package that owns the deserialized DD.
     data: The serialized DD.
-    binary: Whether the data uses the binary serialization format. Defaults to True.
-        If False, the textual serialization format is expected.
 
 Returns:
     The deserialized DD.
 
+Raises:
+    RuntimeError: If the data is malformed or truncated.
+
 Notes:
-    The binary format is not portable across different architectures or platforms.)pb");
+    The format is not portable across different architectures or platforms.)pb");
 
   edgeClass.def(
       "to_dot",

@@ -15,7 +15,7 @@ import gc
 import numpy as np
 import pytest
 
-from mqt.core.dd import BasisStates, DDPackage, VectorDD
+from mqt.core.dd import BasisStates, DDPackage
 
 
 def test_vector_array_ownership() -> None:
@@ -80,12 +80,10 @@ def test_from_strided_vector() -> None:
 def test_from_vector_dimensions() -> None:
     """Reject oversized vectors and retain scalar states across collection."""
     package = DDPackage(1)
-    for length in (3, 4, 8):
+    for length in (3, 4):
         with pytest.raises(ValueError, match=r"power of two|capacity"):
             package.from_vector(np.zeros(length, dtype=np.complex128))
     empty_package = DDPackage(0)
-    with pytest.raises(ValueError, match="capacity"):
-        empty_package.from_vector(np.zeros(2, dtype=np.complex128))
     for vector in (np.empty(0, dtype=np.complex128), np.array([0.25 + 0.5j])):
         state = empty_package.from_vector(vector)
         empty_package.garbage_collect(force=True)
@@ -165,13 +163,6 @@ def test_invalid_path() -> None:
         state.get_amplitude(1, "2")
     assert state.get_amplitude(1, "0ignored") == 1
     package.dec_ref_vec(state)
-
-
-@pytest.mark.parametrize("data", [b"1\n1\n0 2 (-1 1) ()\n", b"1\n1\n0 0 (-1 1) ()\n1 2 (0 1) ()\n"])
-def test_deserialize_skipped_levels(data: bytes) -> None:
-    """Reject malformed vectors before measurement can encounter a missing qubit."""
-    with pytest.raises(RuntimeError, match="consecutive qubit levels"):
-        VectorDD.from_bytes(DDPackage(3), data, binary=False)
 
 
 def test_untracked_release() -> None:

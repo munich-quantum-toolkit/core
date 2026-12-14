@@ -1704,27 +1704,13 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
   }
 
   const size_t first = walk.qubits->numQubits;
-  dd::VectorDD extended;
-  if (count == 1 && !state.w.approximatelyZero()) {
-    // Append a normalized zero wire and preserve the existing root weight.
-    const auto node = walk.dd->makeDDNode(
-        static_cast<dd::Qubit>(first),
-        std::array{
-            dd::vCachedEdge{state.p, dd::ComplexValue{1., 0.}},
-            dd::vCachedEdge::zero(),
-        });
-    extended = {.p = node.p, .w = state.w};
-    walk.dd->incRef(extended);
-  } else {
-    auto zeros = dd::makeZeroState(count, *walk.dd, first);
-    if (!zeros) {
-      return op->emitError(llvm::toString(zeros.takeError()));
-    }
-    extended = llvm::cantFail(
-        walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false));
-    walk.dd->incRef(extended);
-    walk.dd->decRef(*zeros);
+  // Each new zero wire becomes the root and takes over the incoming weight.
+  auto extended = state;
+  for (size_t q = first; q < first + count; ++q) {
+    extended = walk.dd->makeDDNode(static_cast<dd::Qubit>(q),
+                                   std::array{extended, dd::vEdge::zero()});
   }
+  walk.dd->incRef(extended);
   walk.dd->decRef(state);
   state = extended;
 

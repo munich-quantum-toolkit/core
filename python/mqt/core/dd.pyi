@@ -91,35 +91,32 @@ class VectorDD:
             MemoryError: If the memory allocation fails.
         """
 
-    def to_bytes(self, binary: bool = True) -> bytes:
+    def to_bytes(self) -> bytes:
         """Serialize the DD to bytes.
-
-        Args:
-            binary: Whether to use the binary serialization format. Defaults to True.
-                If False, the textual serialization format is used.
 
         Returns:
             The serialized DD.
 
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     @staticmethod
-    def from_bytes(dd_package: DDPackage, data: bytes, binary: bool = True) -> VectorDD:
+    def from_bytes(dd_package: DDPackage, data: bytes) -> VectorDD:
         """Deserialize a DD from bytes.
 
         Args:
             dd_package: The DD package that owns the deserialized DD.
             data: The serialized DD.
-            binary: Whether the data uses the binary serialization format. Defaults to True.
-                If False, the textual serialization format is expected.
 
         Returns:
             The deserialized DD.
 
+        Raises:
+            RuntimeError: If the data is malformed or truncated.
+
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     def to_dot(
@@ -219,35 +216,32 @@ class MatrixDD:
             MemoryError: If the memory allocation fails.
         """
 
-    def to_bytes(self, binary: bool = True) -> bytes:
+    def to_bytes(self) -> bytes:
         """Serialize the DD to bytes.
-
-        Args:
-            binary: Whether to use the binary serialization format. Defaults to True.
-                If False, the textual serialization format is used.
 
         Returns:
             The serialized DD.
 
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     @staticmethod
-    def from_bytes(dd_package: DDPackage, data: bytes, binary: bool = True) -> MatrixDD:
+    def from_bytes(dd_package: DDPackage, data: bytes) -> MatrixDD:
         """Deserialize a DD from bytes.
 
         Args:
             dd_package: The DD package that owns the deserialized DD.
             data: The serialized DD.
-            binary: Whether the data uses the binary serialization format. Defaults to True.
-                If False, the textual serialization format is expected.
 
         Returns:
             The deserialized DD.
 
+        Raises:
+            RuntimeError: If the data is malformed or truncated.
+
         Notes:
-            The binary format is not portable across different architectures or platforms.
+            The format is not portable across different architectures or platforms.
         """
 
     def to_dot(

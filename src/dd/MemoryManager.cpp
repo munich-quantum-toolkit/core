@@ -33,7 +33,7 @@ namespace dd {
 
 MemoryManager::MemoryManager(size_t entrySize,
                              const std::size_t initialAllocationSize)
-    : entrySize_(entrySize), chunks(1), stats(entrySize) {
+    : entrySize_(entrySize), chunks(1) {
   assert(initialAllocationSize > 0 &&
          "Initial DD allocation size must be positive");
   if (initialAllocationSize > std::numeric_limits<size_t>::max() / entrySize) {
@@ -65,7 +65,8 @@ LLBase* MemoryManager::get() {
 void MemoryManager::returnEntry(LLBase& entry) noexcept {
   entry.setNext(available);
   available = &entry;
-  stats.trackReturnedEntry();
+  ++stats.numAvailableForReuse;
+  --stats.numUsed;
 }
 
 void MemoryManager::reset() {
@@ -77,7 +78,7 @@ void MemoryManager::reset() {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
   chunkEndIt = chunks[0].first.get() + chunks[0].second;
 
-  stats.reset();
+  stats = {};
   stats.numAllocations = numAllocations;
   stats.numAllocated = chunks[0].second / entrySize_;
 }
@@ -100,7 +101,8 @@ LLBase* MemoryManager::getEntryFromAvailableList() noexcept {
     _mm_prefetch(reinterpret_cast<char*>(available), _MM_HINT_T0);
 #endif
   }
-  stats.trackReusedEntries();
+  ++stats.numUsed;
+  --stats.numAvailableForReuse;
   return entry;
 }
 
@@ -131,7 +133,7 @@ LLBase* MemoryManager::getEntryFromChunk() noexcept {
   chunkIt += entrySize_;
   // Fresh vector nodes must start with cleared collection flags.
   std::memset(entry, 0, entrySize_);
-  stats.trackUsedEntries();
+  ++stats.numUsed;
   return reinterpret_cast<LLBase*>(entry);
 }
 

@@ -18,6 +18,8 @@
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <cassert>
+#include <cstdint>
 #include <limits>
 
 namespace dd {
@@ -160,12 +162,6 @@ struct RealNumber final : LLBase {
   /// @param e The number to unmark.
   static void unmark(RealNumber* e) noexcept;
 
-  /// Immortalize @p e.
-  ///
-  /// Sets the 3rd least significant bit of the next_ pointer.
-  /// @param e The number to immortalize.
-  static void immortalize(RealNumber* e) noexcept;
-
   /// Check whether the number is flagged as negative.
   ///
   /// @param e The number to check.
@@ -177,12 +173,6 @@ struct RealNumber final : LLBase {
   /// @param e The number to check.
   /// @returns Whether the number is marked.
   [[nodiscard]] static bool isMarked(const RealNumber* e) noexcept;
-
-  /// Check whether the number is flagged as immortal.
-  ///
-  /// @param e The number to check.
-  /// @returns Whether the number is immortal.
-  [[nodiscard]] static bool isImmortal(const RealNumber* e) noexcept;
 
   /// The value of the number.
   ///
@@ -196,6 +186,12 @@ struct RealNumber final : LLBase {
   /// Absolute tolerance for canonical weights and intermediate comparisons.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
   static inline fp eps = std::numeric_limits<fp>::epsilon() * 1024;
+
+private:
+  /// Pointer tag for a negative value.
+  static constexpr uintptr_t NEG_FLAG = 0b01U;
+  /// Tag in next_ for an entry that garbage collection must keep.
+  static constexpr uintptr_t MARK_FLAG = 0b10U;
 };
 
 static_assert(sizeof(RealNumber) == 16);
@@ -232,4 +228,73 @@ constexpr bool RealNumber::exactlyOne(const RealNumber* e) noexcept {
 constexpr bool RealNumber::exactlySqrt2over2(const RealNumber* e) noexcept {
   return e == &constants::sqrt2over2;
 }
+
+// Table, node, and cache lookups call these accessors for every edge weight.
+// They are inline so that builds without IPO do not pay a call for each.
+
+inline RealNumber* RealNumber::next() const noexcept {
+  return getAlignedPointer(reinterpret_cast<RealNumber*>(next_));
+}
+
+inline void RealNumber::setNext(LLBase* next) noexcept {
+  const auto flags = reinterpret_cast<uintptr_t>(next_) & MARK_FLAG;
+  next_ = reinterpret_cast<LLBase*>(reinterpret_cast<uintptr_t>(next) | flags);
+}
+
+inline RealNumber* RealNumber::getAlignedPointer(const RealNumber* e) noexcept {
+  return reinterpret_cast<RealNumber*>(reinterpret_cast<uintptr_t>(e) &
+                                       ~(NEG_FLAG | MARK_FLAG));
+}
+
+inline RealNumber*
+RealNumber::getNegativePointer(const RealNumber* e) noexcept {
+  return reinterpret_cast<RealNumber*>(reinterpret_cast<uintptr_t>(e) |
+                                       NEG_FLAG);
+}
+
+inline RealNumber* RealNumber::flipPointerSign(const RealNumber* e) noexcept {
+  if (exactlyZero(e)) {
+    return &constants::zero;
+  }
+  return reinterpret_cast<RealNumber*>(reinterpret_cast<uintptr_t>(e) ^
+                                       NEG_FLAG);
+}
+
+// Only package-owned entries participate in collection. Independent packages
+// share the static numbers, including their sign-tagged aliases.
+inline void RealNumber::mark(RealNumber* e) noexcept {
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
+  p->next_ = reinterpret_cast<LLBase*>(reinterpret_cast<uintptr_t>(p->next_) |
+                                       MARK_FLAG);
+}
+
+inline void RealNumber::unmark(RealNumber* e) noexcept {
+  auto* p = getAlignedPointer(e);
+  if (constants::isStaticNumber(p)) {
+    return;
+  }
+  p->next_ = reinterpret_cast<LLBase*>(reinterpret_cast<uintptr_t>(p->next_) &
+                                       ~MARK_FLAG);
+}
+
+inline bool RealNumber::isNegativePointer(const RealNumber* e) noexcept {
+  return (reinterpret_cast<uintptr_t>(e) & NEG_FLAG) != 0U;
+}
+
+inline bool RealNumber::isMarked(const RealNumber* e) noexcept {
+  const RealNumber* p = getAlignedPointer(e);
+  return (reinterpret_cast<uintptr_t>(p->next_) & MARK_FLAG) != 0U;
+}
+
+inline fp RealNumber::val(const RealNumber* e) noexcept {
+  assert(e != nullptr);
+  if (isNegativePointer(e)) {
+    return -getAlignedPointer(e)->value;
+  }
+  return e->value;
+}
+
 } // namespace dd

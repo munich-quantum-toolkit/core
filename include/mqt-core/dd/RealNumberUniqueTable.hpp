@@ -15,9 +15,7 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/MemoryManager.hpp"
-#include "dd/statistics/UniqueTableStatistics.hpp"
-
-#include "llvm/Support/raw_ostream.h"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include <cstddef>
 #include <unordered_map>
@@ -100,8 +98,9 @@ public:
   /// This function performs garbage collection. It first checks whether
   /// garbage collection is necessary. If not, it does nothing. Otherwise, it
   /// iterates over all entries in the table and removes all numbers whose
-  /// pointers are unmarked. If the force flag is set, garbage collection is
-  /// performed even if it is not strictly necessary.
+  /// pointers are unmarked. It clears the marks of the numbers it keeps. If
+  /// the force flag is set, garbage collection is performed even if it is not
+  /// strictly necessary.
   /// Based on how many entries are returned to the available list, the garbage
   /// collection limit is dynamically adjusted.
   /// @param force Whether to force garbage collection.
@@ -113,19 +112,6 @@ public:
   /// Discards bucket heads and resets counters and the collection limit.
   /// Entry storage remains owned by the memory manager.
   void clear() noexcept;
-
-  /// Print the table.
-  void print() const;
-
-  /// Print the bucket distribution of the table.
-  ///
-  /// @param os The output stream to print to.
-  /// @returns The output stream.
-  llvm::raw_ostream&
-  printBucketDistribution(llvm::raw_ostream& os = llvm::outs());
-
-  /// Count the marked entries in the table
-  [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
 
 private:
   /// Typedef for a bucket in the table.
@@ -153,7 +139,7 @@ private:
   MemoryManager* memoryManager{};
 
   /// A collection of statistics
-  UniqueTableStatistics stats{};
+  TableStatistics stats{};
 
   /// The initial garbage collection limit
   std::size_t initialGCLimit;

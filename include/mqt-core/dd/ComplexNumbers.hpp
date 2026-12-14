@@ -51,13 +51,17 @@ public:
   ///
   /// @param a The complex number.
   /// @returns The squared magnitude.
-  [[nodiscard]] static fp mag2(const Complex& a) noexcept;
+  [[nodiscard]] static fp mag2(const Complex& a) noexcept {
+    return static_cast<ComplexValue>(a).mag2();
+  }
 
   /// Compute the magnitude of a complex number.
   ///
   /// @param a The complex number.
   /// @returns The magnitude.
-  [[nodiscard]] static fp mag(const Complex& a) noexcept;
+  [[nodiscard]] static fp mag(const Complex& a) noexcept {
+    return static_cast<ComplexValue>(a).mag();
+  }
 
   /// Compute the argument of a complex number.
   ///
@@ -71,34 +75,39 @@ public:
   /// @returns The complex conjugate.
   /// @note Conjugation is efficiently handled by just flipping the sign of the
   /// imaginary pointer.
-  [[nodiscard]] static Complex conj(const Complex& a) noexcept;
-
-  /// Compute the negation of a complex number.
-  ///
-  /// @param a The complex number.
-  /// @returns The negation.
-  /// @note Negation is efficiently handled by just flipping the sign of both
-  /// pointers.
-  [[nodiscard]] static Complex neg(const Complex& a) noexcept;
+  [[nodiscard]] static Complex conj(const Complex& a) noexcept {
+    return {.r = a.r, .i = RealNumber::flipPointerSign(a.i)};
+  }
 
   /// Lookup a complex value in the complex table; if not found add it.
   ///
   /// @param c The complex number.
   /// @return The found or added complex number.
-  [[nodiscard]] Complex lookup(const Complex& c);
+  [[nodiscard]] Complex lookup(const Complex& c) {
+    if (isStaticComplex(c)) {
+      return c;
+    }
+    return lookup(RealNumber::val(c.r), RealNumber::val(c.i));
+  }
 
   /// @see lookup(fp r, fp i)
-  [[nodiscard]] Complex lookup(const std::complex<fp>& c);
+  [[nodiscard]] Complex lookup(const std::complex<fp>& c) {
+    return lookup(c.real(), c.imag());
+  }
 
   /// @see lookup(fp r, fp i)
-  [[nodiscard]] Complex lookup(const ComplexValue& c);
+  [[nodiscard]] Complex lookup(const ComplexValue& c) {
+    return lookup(c.r, c.i);
+  }
 
   /// Lookup a real value in the complex table; if not found add it.
   ///
   /// @param r The real number.
   /// @return The found or added complex number with real part r and imaginary
   /// part zero.
-  [[nodiscard]] Complex lookup(fp r);
+  [[nodiscard]] Complex lookup(const fp r) {
+    return {.r = uniqueTable->lookup(r), .i = &constants::zero};
+  }
 
   /// Lookup a complex value in the complex table; if not found add it.
   ///
@@ -106,7 +115,9 @@ public:
   /// @param i The imaginary part.
   /// @return The found or added complex number.
   /// @see RealNumberUniqueTable::lookup
-  [[nodiscard]] Complex lookup(fp r, fp i);
+  [[nodiscard]] Complex lookup(const fp r, const fp i) {
+    return {.r = uniqueTable->lookup(r), .i = uniqueTable->lookup(i)};
+  }
 
   /// Preserve matrix root components, including nonzero values below tolerance.
   ///
@@ -149,11 +160,6 @@ public:
   [[nodiscard]] static constexpr bool isStaticComplex(const Complex& c) {
     return c.exactlyZero() || c.exactlyOne();
   }
-
-  /// Get the number of stored real numbers.
-  ///
-  /// @return The number of stored real numbers.
-  [[nodiscard]] std::size_t realCount() const noexcept;
 
 private:
   /// A pointer to the unique table to use for calculations

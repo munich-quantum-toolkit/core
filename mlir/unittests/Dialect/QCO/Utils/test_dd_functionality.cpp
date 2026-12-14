@@ -268,41 +268,8 @@ TEST(DDAdapterTest, MatchesRawSingleQubitConstructor) {
 
   EXPECT_EQ(llvm::cantFail(
                 makeGateDD(package, toDynamicMatrix(literal), {2}, controls)),
-            llvm::cantFail(package.makeGateDD(raw, controls, 2)));
-}
-
-TEST(DDAdapterTest, PreservesTwoQubitOperandOrder) {
-  constexpr std::array<size_t, 4> rowForColumn{2, 0, 3, 1};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 5;
-  const dd::Controls controls{{4, dd::Control::Type::Neg}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 2> targets :
-       {std::array<dd::Qubit, 2>{3, 1}, {1, 3}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeTwoQubitGateDD(
-                  literal, controls, targets[0], targets[1])));
-  }
-}
-
-TEST(DDAdapterTest, PreservesThreeQubitOperandOrder) {
-  constexpr std::array<size_t, 8> rowForColumn{3, 6, 1, 4, 7, 0, 5, 2};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 6;
-  const dd::Controls controls{{5}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 3> targets :
-       {std::array<dd::Qubit, 3>{4, 1, 3}, {1, 3, 4}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeThreeQubitGateDD(
-                  literal, controls, targets[0], targets[1], targets[2])));
-  }
+            llvm::cantFail(package.makeGateDD(raw, std::array<dd::Qubit, 1>{2},
+                                              controls)));
 }
 
 TEST(DDAdapterTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {

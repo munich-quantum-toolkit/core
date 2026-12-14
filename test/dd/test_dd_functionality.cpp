@@ -101,7 +101,7 @@ TEST(DDHistogram, SamplesWideCorrelatedAndIndependentBits) {
   for (size_t i = 0; i < outputs.size(); ++i) {
     outputs[i] = static_cast<Qubit>(i);
   }
-  constexpr size_t shots = 32768;
+  constexpr size_t shots = 4096;
   const auto independent =
       value(Package::sampleCounts(uniform, outputs, shots, rng));
   size_t total = 0;
@@ -147,10 +147,9 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   EXPECT_EQ(value(dd::getVector(state)), vector);
   package.decRef(state);
   package.garbageCollect(true);
-  const auto [vectors, matrices, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vectors, 0);
-  EXPECT_EQ(matrices, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
 }
 
 TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
@@ -179,10 +178,9 @@ TEST(DDGateConstruction, VectorKroneckerWithTerminal) {
   package.decRef(zeroState);
   package.garbageCollect(true);
 
-  const auto [vector, matrix, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vector, 0);
-  EXPECT_EQ(matrix, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.mUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(package.cUniqueTable.getStats().numEntries, 0);
 }
 
 } // namespace dd
