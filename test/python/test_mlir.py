@@ -2359,7 +2359,7 @@ def test_program_inspection_matches_qiskit(frontend: str) -> None:
         assert not info.has_control_flow
         assert info.static_qubits == []
         assert info.depth == representation.depth() == circuit.depth()
-        
+
 
 def test_program_inspection_static_and_unknown_widths() -> None:
     """Convert site IDs and unknown widths to Python lists and None."""

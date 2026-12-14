@@ -181,7 +181,8 @@ static std::optional<DepthKey> qubitSlot(Value buffer, ValueRange indices) {
 }
 
 /// Give the classical `value` its own key that is ready at `depth`. A later
-/// write to the source bit that `value` was read from has no effect on the users of `value`.
+/// write to the source bit that `value` was read from has no effect on the
+/// users of `value`.
 static void snapshotKey(Value value, size_t depth,
                         llvm::DenseMap<DepthKey, size_t>& depthOf,
                         llvm::DenseMap<Value, DepthKey>& keyOf) {
@@ -449,7 +450,8 @@ static std::optional<size_t> computeDepth(ModuleOp moduleOp) {
         return WalkResult::interrupt();
       }
     }
-    // Gate modifiers are unsupported if they contain a loop, call, or control flow.
+    // Gate modifiers are unsupported if they contain a loop, call, or control
+    // flow.
     if (isGateModifier(op) && containsUnsupportedDepthOp(op)) {
       return WalkResult::interrupt();
     }
