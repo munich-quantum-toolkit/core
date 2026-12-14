@@ -10,6 +10,7 @@
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 
+#include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 #include "mqt/Target/OpenQASM/Frontend.h"
 #include "mqt/Target/OpenQASM/GateCatalog.h"
@@ -377,12 +378,7 @@ static void promoteIntegerConstant(Constant& value) {
 // The lexer has already checked digits and separators; scalar widths remain
 // restricted to 64 bits, but bit-register literals may be wider.
 [[nodiscard]] static llvm::APInt parseWideInteger(StringRef spelling) {
-  llvm::SmallString<64> digits;
-  for (const char digit : spelling) {
-    if (digit != '_') {
-      digits.push_back(digit);
-    }
-  }
+  const auto digits = withoutDigitSeparators(spelling);
   StringRef normalized(digits);
   const uint8_t radix = normalized.consume_front_insensitive("0x")   ? 16
                         : normalized.consume_front_insensitive("0o") ? 8
@@ -2523,12 +2519,7 @@ private:
       });
     }
     if (expression.kind == Expr::Kind::BitString) {
-      llvm::SmallString<64> digits;
-      for (char digit : expression.identifier) {
-        if (digit != '_') {
-          digits.push_back(digit);
-        }
-      }
+      const auto digits = withoutDigitSeparators(expression.identifier);
       if (digits.size() > IntegerType::kMaxWidth ||
           (expectedWidth && *expectedWidth != digits.size())) {
         return fail(expression.location,

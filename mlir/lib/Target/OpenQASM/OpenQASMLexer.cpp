@@ -165,9 +165,7 @@ std::optional<uint64_t> Token::exactUnsignedValue() const {
   }
   // Binary128 represents every uint64_t exactly, including integer-valued
   // decimal or scientific literals that lose precision in binary64.
-  llvm::SmallString<32> digits;
-  llvm::copy_if(spelling, std::back_inserter(digits),
-                [](char ch) { return ch != '_'; });
+  const auto digits = withoutDigitSeparators(spelling);
   APFloat number(APFloat::IEEEquad());
   const auto status = llvm::expectedToOptional(
       number.convertFromString(digits, APFloat::rmNearestTiesToEven));
@@ -294,7 +292,7 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
 
 /// Convert decimal floating-point digits without separators, correctly
 /// rounded. Return false if `digits` is not a complete decimal literal.
-static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+static bool parseDecimalFloat(llvm::SmallString<64>& digits, double& value) {
 // libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
 // in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
 #if (defined(_LIBCPP_VERSION) &&                                               \
@@ -362,14 +360,12 @@ Token Lexer::lexNumber(const char* start) {
   token.loc = SMLoc::getFromPointer(start);
   token.spelling = StringRef(start, static_cast<size_t>(cur - start));
   const StringRef digitText(digits, static_cast<size_t>(cur - digits));
-  llvm::SmallString<32> normalized;
-  bool invalidDigits = digitText.empty();
-  for (const char value : digitText) {
-    if (!isSeparator(value)) {
-      normalized.push_back(value);
-      invalidDigits |= !isFloat && !isDigitForRadix(value, radix);
-    }
-  }
+  auto normalized = withoutDigitSeparators(digitText);
+  const bool invalidDigits =
+      digitText.empty() ||
+      (!isFloat && !llvm::all_of(normalized, [radix](const char value) {
+        return isDigitForRadix(value, radix);
+      }));
   const bool invalidSeparators =
       !hasValidSeparators(digitText, [radix](const char value) {
         return isDigitForRadix(value, radix);

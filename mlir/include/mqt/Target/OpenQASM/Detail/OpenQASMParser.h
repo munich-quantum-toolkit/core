@@ -107,6 +107,24 @@ private:
                                          "' is not supported");
   }
 
+  /// The scalar type that a type keyword names, if any.
+  [[nodiscard]] static std::optional<ScalarKind> scalarKind(TokenKind kind) {
+    switch (kind) {
+    case TokenKind::Bool:
+      return ScalarKind::Bool;
+    case TokenKind::Int:
+      return ScalarKind::Int;
+    case TokenKind::Uint:
+      return ScalarKind::Uint;
+    case TokenKind::Float:
+      return ScalarKind::Float;
+    case TokenKind::Angle:
+      return ScalarKind::Angle;
+    default:
+      return std::nullopt;
+    }
+  }
+
   [[nodiscard]] LogicalResult expectedIdentifier(const StringRef message) {
     if (current().kind == TokenKind::UnsupportedKeyword) {
       return unsupportedKeyword();
@@ -133,13 +151,13 @@ private:
     case TokenKind::Duration:
       return parseScalarDeclaration(IOQualifier::None);
     case TokenKind::Qubit:
-      return parseQuantumDecl();
+      return parseQuantumDecl(/*legacy=*/false);
     case TokenKind::Qreg:
-      return parseQregDecl();
+      return parseQuantumDecl(/*legacy=*/true);
     case TokenKind::Bit:
       return parseClassicalDecl(/*isOutput=*/false);
     case TokenKind::CReg:
-      return parseCregDecl();
+      return parseClassicalDecl(/*isOutput=*/false, /*legacy=*/true);
     case TokenKind::Output:
       return parseOutputDecl();
     case TokenKind::Input:
@@ -411,25 +429,11 @@ private:
     }
     SyntaxArrayDeclaration declaration;
     declaration.output = output;
-    switch (current().kind) {
-    case TokenKind::Bool:
-      declaration.kind = ScalarKind::Bool;
-      break;
-    case TokenKind::Int:
-      declaration.kind = ScalarKind::Int;
-      break;
-    case TokenKind::Uint:
-      declaration.kind = ScalarKind::Uint;
-      break;
-    case TokenKind::Float:
-      declaration.kind = ScalarKind::Float;
-      break;
-    case TokenKind::Angle:
-      declaration.kind = ScalarKind::Angle;
-      break;
-    default:
+    const auto elementKind = scalarKind(current().kind);
+    if (!elementKind) {
       return sink.error(current().loc, "unsupported array element type");
     }
+    declaration.kind = *elementKind;
     advance();
     if (current().kind == TokenKind::LBracket) {
       auto width = parseDesignator();
@@ -592,93 +596,95 @@ private:
                                  "' requires an initializer");
     }
 
-    std::optional<SyntaxExpressionId> initializer;
-    std::optional<Operand> measureSource;
+    Initializer initializer;
     if (hasInitializer) {
-      if (current().kind == TokenKind::Measure) {
-        advance();
-        auto operand = parseGateOperand();
-        if (failed(operand)) {
-          return failure();
-        }
-        measureSource = *operand;
-      } else {
-        auto value = parseExpression();
-        if (failed(value)) {
-          return failure();
-        }
-        initializer = *value;
+      auto parsed = parseInitializer();
+      if (failed(parsed)) {
+        return failure();
       }
+      initializer = *parsed;
     }
-    if (failed(expect(TokenKind::Semicolon))) {
+    if (failed(expect(TokenKind::Semicolon)) ||
+        failed(sink.scalarDecl(loc, *scalarKind(kind), id, size,
+                               initializer.value, isConst, io))) {
       return failure();
     }
-    auto scalarKind = ScalarKind::Float;
-    if (kind == TokenKind::Bool) {
-      scalarKind = ScalarKind::Bool;
-    } else if (kind == TokenKind::Int) {
-      scalarKind = ScalarKind::Int;
-    } else if (kind == TokenKind::Uint) {
-      scalarKind = ScalarKind::Uint;
-    } else if (kind == TokenKind::Angle) {
-      scalarKind = ScalarKind::Angle;
-    }
-    if (failed(sink.scalarDecl(loc, scalarKind, id, size, initializer, isConst,
-                               io))) {
-      return failure();
-    }
-    if (measureSource) {
-      const BitReference target{
-          .location = loc,
-          .identifier = id,
-          .index = std::nullopt,
-      };
-      return sink.measure(loc, &target, *measureSource);
-    }
-    return success();
+    return measureInto(loc, id, initializer.measureSource);
   }
 
-  /// Parse `qubit[<n>] <id>;`.
-  [[nodiscard]] LogicalResult parseQuantumDecl() {
-    const auto loc = current().loc;
-    advance(); // qubit
-    std::optional<SyntaxExpressionId> size;
-    if (current().kind == TokenKind::LBracket) {
+  struct Initializer {
+    std::optional<SyntaxExpressionId> value;
+    std::optional<Operand> measureSource;
+  };
+
+  /// Parse the value after `=`: an expression or `measure <operand>`.
+  [[nodiscard]] FailureOr<Initializer> parseInitializer() {
+    Initializer initializer;
+    if (current().kind == TokenKind::Measure) {
+      advance();
+      auto operand = parseGateOperand();
+      if (failed(operand)) {
+        return failure();
+      }
+      initializer.measureSource = *operand;
+    } else {
+      auto value = parseExpression();
+      if (failed(value)) {
+        return failure();
+      }
+      initializer.value = *value;
+    }
+    return initializer;
+  }
+
+  /// Emit the measurement that initializes the declared `id`, if any.
+  [[nodiscard]] LogicalResult
+  measureInto(SMLoc loc, StringRef id, const std::optional<Operand>& source) {
+    if (!source) {
+      return success();
+    }
+    const BitReference target{
+        .location = loc,
+        .identifier = id,
+        .index = std::nullopt,
+    };
+    return sink.measure(loc, &target, *source);
+  }
+
+  /// Parse `[<n>] <id>`, or `<id>[<n>]` after the OpenQASM 2 keywords.
+  [[nodiscard]] LogicalResult
+  parseRegisterName(bool legacy, StringRef& id,
+                    std::optional<SyntaxExpressionId>& size) {
+    const auto parseSize = [&]() -> LogicalResult {
+      if (current().kind != TokenKind::LBracket) {
+        return success();
+      }
       auto designator = parseDesignator();
       if (failed(designator)) {
         return failure();
       }
       size = *designator;
-    }
-    if (current().kind != TokenKind::Identifier) {
-      return expectedIdentifier("expected identifier");
-    }
-    const auto id = current().identifier;
-    advance();
-    if (failed(expect(TokenKind::Semicolon))) {
+      return success();
+    };
+    if (!legacy && failed(parseSize())) {
       return failure();
     }
-    return sink.qubitRegister(loc, id, size);
-  }
-
-  /// Parse `qreg <id>[<n>];`.
-  [[nodiscard]] LogicalResult parseQregDecl() {
-    const auto loc = current().loc;
-    advance(); // qreg
     if (current().kind != TokenKind::Identifier) {
       return expectedIdentifier("expected identifier");
     }
-    const auto id = current().identifier;
+    id = current().identifier;
     advance();
+    return legacy ? parseSize() : success();
+  }
+
+  /// Parse `qubit[<n>] <id>;` or the legacy `qreg <id>[<n>];`.
+  [[nodiscard]] LogicalResult parseQuantumDecl(bool legacy) {
+    const auto loc = current().loc;
+    advance(); // qubit or qreg
+    StringRef id;
     std::optional<SyntaxExpressionId> size;
-    if (current().kind == TokenKind::LBracket) {
-      auto designator = parseDesignator();
-      if (failed(designator)) {
-        return failure();
-      }
-      size = *designator;
-    }
-    if (failed(expect(TokenKind::Semicolon))) {
+    if (failed(parseRegisterName(legacy, id, size)) ||
+        failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
     return sink.qubitRegister(loc, id, size);
@@ -719,89 +725,38 @@ private:
     return sink.error(current().loc, "expected a classical output type");
   }
 
-  /// Parse `bit[<n>] <id> (= <measurement>);`.
-  [[nodiscard]] LogicalResult parseClassicalDecl(bool isOutput) {
+  /// Parse `bit[<n>] <id> (= <measurement>);` or the legacy `creg <id>[<n>];`.
+  [[nodiscard]] LogicalResult parseClassicalDecl(bool isOutput,
+                                                 bool legacy = false) {
     const auto loc = current().loc;
-    advance(); // bit
+    advance(); // bit or creg
+    StringRef id;
     std::optional<SyntaxExpressionId> size;
-    if (current().kind == TokenKind::LBracket) {
-      auto designator = parseDesignator();
-      if (failed(designator)) {
-        return failure();
-      }
-      size = *designator;
+    if (failed(parseRegisterName(legacy, id, size))) {
+      return failure();
     }
-    if (current().kind != TokenKind::Identifier) {
-      return expectedIdentifier("expected identifier");
-    }
-    const auto id = current().identifier;
-    advance();
 
-    std::optional<SyntaxExpressionId> initializer;
-    std::optional<Operand> measureSource;
     if (isOutput && current().kind == TokenKind::Equals) {
       return sink.error(
           current().loc,
           "output declarations cannot have an initializer; assign the output "
           "in a separate statement");
     }
-    if (current().kind == TokenKind::Equals) {
+    Initializer initializer;
+    if (!legacy && current().kind == TokenKind::Equals) {
       advance();
-      if (current().kind == TokenKind::Measure) {
-        advance();
-        auto operand = parseGateOperand();
-        if (failed(operand)) {
-          return failure();
-        }
-        measureSource = *operand;
-      } else {
-        auto expression = parseExpression();
-        if (failed(expression)) {
-          return failure();
-        }
-        initializer = *expression;
-      }
-    }
-    if (failed(expect(TokenKind::Semicolon))) {
-      return failure();
-    }
-
-    if (failed(sink.classicalRegister(loc, id, size, initializer, isOutput))) {
-      return failure();
-    }
-    if (measureSource) {
-      const BitReference target{
-          .location = loc,
-          .identifier = id,
-          .index = std::nullopt,
-      };
-      return sink.measure(loc, &target, *measureSource);
-    }
-    return success();
-  }
-
-  /// Parse `creg <id>[<n>];`.
-  [[nodiscard]] LogicalResult parseCregDecl() {
-    const auto loc = current().loc;
-    advance(); // creg
-    if (current().kind != TokenKind::Identifier) {
-      return expectedIdentifier("expected identifier");
-    }
-    const auto id = current().identifier;
-    advance();
-    std::optional<SyntaxExpressionId> size;
-    if (current().kind == TokenKind::LBracket) {
-      auto designator = parseDesignator();
-      if (failed(designator)) {
+      auto parsed = parseInitializer();
+      if (failed(parsed)) {
         return failure();
       }
-      size = *designator;
+      initializer = *parsed;
     }
-    if (failed(expect(TokenKind::Semicolon))) {
+    if (failed(expect(TokenKind::Semicolon)) ||
+        failed(sink.classicalRegister(loc, id, size, initializer.value,
+                                      isOutput))) {
       return failure();
     }
-    return sink.classicalRegister(loc, id, size, /*initializer=*/std::nullopt,
-                                  /*output=*/false);
+    return measureInto(loc, id, initializer.measureSource);
   }
 
   //===--- Assignment ---------------------------------------------------===//
@@ -949,9 +904,7 @@ private:
       }
       literal.value = *ticks;
     } else if (amount.wideInteger) {
-      llvm::SmallString<32> digits;
-      llvm::copy_if(amount.spelling, std::back_inserter(digits),
-                    [](char ch) { return ch != '_'; });
+      const auto digits = withoutDigitSeparators(amount.spelling);
       double value = 0;
       if (StringRef(digits).getAsDouble(value) || !std::isfinite(value)) {
         return sink.error(amount.loc, "duration is too large");
@@ -1107,30 +1060,15 @@ private:
         return failure();
       }
     }
-    switch (current().kind) {
-    case TokenKind::Bit:
+    if (current().kind == TokenKind::Bit) {
       type.bitVector = true;
-      break;
-    case TokenKind::Bool:
-      type.scalar = ScalarKind::Bool;
-      break;
-    case TokenKind::Int:
-      type.scalar = ScalarKind::Int;
-      break;
-    case TokenKind::Uint:
-      type.scalar = ScalarKind::Uint;
-      break;
-    case TokenKind::Float:
-      type.scalar = ScalarKind::Float;
-      break;
-    case TokenKind::Angle:
-      if (!type.readonly) {
+    } else if (const auto scalar = scalarKind(current().kind)) {
+      if (*scalar == ScalarKind::Angle && !type.readonly) {
         return sink.error(current().loc,
                           "runtime angle subroutine types are not supported");
       }
-      type.scalar = ScalarKind::Angle;
-      break;
-    default:
+      type.scalar = *scalar;
+    } else {
       return sink.error(
           current().loc,
           "expected a scalar type or readonly/mutable array reference");
@@ -1534,25 +1472,11 @@ private:
       return unsupportedKeyword();
     }
     SyntaxFor loop;
-    switch (current().kind) {
-    case TokenKind::Int:
-      loop.type = ScalarKind::Int;
-      break;
-    case TokenKind::Uint:
-      loop.type = ScalarKind::Uint;
-      break;
-    case TokenKind::Float:
-      loop.type = ScalarKind::Float;
-      break;
-    case TokenKind::Bool:
-      loop.type = ScalarKind::Bool;
-      break;
-    case TokenKind::Angle:
-      loop.type = ScalarKind::Angle;
-      break;
-    default:
+    const auto type = scalarKind(current().kind);
+    if (!type) {
       return sink.error(current().loc, "expected a scalar type after 'for'");
     }
+    loop.type = *type;
     advance(); // type
     if (loop.type != ScalarKind::Bool &&
         current().kind == TokenKind::LBracket) {
