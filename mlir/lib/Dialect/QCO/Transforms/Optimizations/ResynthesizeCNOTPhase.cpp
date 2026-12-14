@@ -436,10 +436,10 @@ protected:
 } // namespace
 
 SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp) {
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
   const ResynthesizeCNOTPhaseOptions limits;
   return createCandidates(moduleOp, limits.maxQubits, limits.maxGates,
-                          /*earlyCancellation=*/true);
+                          earlyCancellation);
 }
 
 bool selectCircuit(ModuleOp moduleOp,

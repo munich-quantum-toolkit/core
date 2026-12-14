@@ -79,7 +79,7 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 
 /// Build shorter CNOT-phase networks and early cancellations before mapping.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp);
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

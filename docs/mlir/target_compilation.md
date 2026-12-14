@@ -334,14 +334,19 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
-Explicit coupling graphs and targets with site-specific operations keep SWAPs
-before later interactions or resets. The compiler can absorb a final permutation
-into the output layout even when single-qubit gates and barriers precede
-readout. Barriers stay on the corresponding logical wires. On nonuniform
-targets, the compiler checks that it can synthesize or directly apply the
-trailing gates at any site and that readout can follow the permutation. Uniform
-all-to-all targets also elide nonterminal permutations through supported tensor
-accesses and structured control flow.
+On an explicit coupling graph, a SWAP can bring the next pair of qubits
+together. The mapper can use that move directly. For straight-line circuits
+without delays on a graph with uniform gate support, the compiler can also try
+tracking the SWAP in the layout. It compares the routes using the same native
+costs as for the other circuit rewrites. Targets with site-specific operations
+keep SWAPs before later interactions or resets.
+
+The compiler can absorb a final permutation into the output layout even when
+single-qubit gates and barriers precede readout. Barriers stay on the
+corresponding logical wires. On nonuniform targets, the compiler checks that it
+can synthesize or directly apply the trailing gates at any site and that readout
+can follow the permutation. Uniform all-to-all targets also elide nonterminal
+permutations through supported tensor accesses and structured control flow.
 
 The compiler recognizes three alternating CX gates as a SWAP, including a middle
 CX reversed by Hadamards on both wires. Recovery requires a straight-line entry
@@ -422,16 +427,17 @@ synthesis once, after the Clifford rewrite.
 
 After early decomposition, GraySynth looks for shared parities that save CNOTs.
 When it finds a shorter network, the compiler compares that network with the
-original. If commuting controlled gates cancel in the original, the compiler
-also tries removing those pairs before routing. This gives the mapper a chance
-to avoid routing interactions that would disappear after native synthesis.
+original. When there is no separate Clifford rewrite, the compiler also tries
+canceling commuting controlled gates before routing. This can save SWAPs for
+interactions that would disappear after native synthesis.
 
 The compiler uses the same mapping settings for each circuit. On an explicit
-graph it can discard a rewrite before native synthesis if another route uses
-fewer SWAPs and has both a lower estimated native two-qubit count and lower
-estimated two-qubit depth. It always keeps the original and routes without
-estimates. This saves the cost of expanding losing circuits. Cleanup can change
-the ranking, so this heuristic can miss a better rewrite.
+graph it can discard a rewrite before native synthesis if another route has both
+a lower estimated native two-qubit count and lower estimated two-qubit depth. A
+SWAP can fuse with a neighboring gate, so the estimate already accounts for its
+native cost. It always keeps the original and routes without estimates. This
+saves the cost of expanding losing circuits. Cleanup can change the ranking, so
+this heuristic can miss a better rewrite.
 
 After native synthesis and cleanup, the compiler selects the circuit with the
 fewest two-qubit gates, even if this increases depth or requires more
@@ -490,8 +496,10 @@ graph.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
-remaining layouts by the number of inserted SWAPs. Final synthesis can change
-the gate count.
+remaining layouts by the number of inserted SWAPs. Routing and synthesis use the
+same rules to choose a native gate or its decomposition. Routing counts
+entanglers without emitting local gates. Later rewrites, including cancellation
+across commuting gates, can change the final count.
 
 Trials can share numeric gate matrices even when native support varies by site.
 On targets with uniform support, they can also reuse the native cost of each

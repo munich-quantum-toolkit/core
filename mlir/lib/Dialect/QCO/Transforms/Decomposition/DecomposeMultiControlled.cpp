@@ -2055,43 +2055,15 @@ protected:
       target = &environment.environment().target();
     }
 
-    SmallVector<Operation*> worklist;
-    bool fixedPoint = false;
     bool planControls = false;
     bool seenControl = false;
-    const auto collect = [&](Operation* op) {
-      if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-        // A single control on a primitive gate needs no modifier lowering.
-        auto* gate = getSingleTargetGate(ctrl);
-        if (ctrl->getNumOperands() == 2 && gate != nullptr &&
-            gate->getNumRegions() == 0 &&
-            *ctrl.getBody()->getArgument(0).user_begin() == gate &&
-            !isa<IdOp, BarrierOp>(gate)) {
-          return WalkResult::skip();
-        }
-        // Three-qubit gates can only benefit from planning in pairs.
-        if (selection.includes(ctrl)) {
-          planControls |= seenControl || ctrl.getNumQubits() > 3;
-          seenControl = true;
-        }
-        worklist.push_back(ctrl);
-      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-        fixedPoint |= insert.maySimplifyAccess();
-      } else if (isa<RCCXOp, InvOp, PowOp>(op) ||
-                 (op->getNumResults() != 0 && !isa<arith::ConstantOp>(op) &&
-                  !isLinearQubitType(op->getResult(0).getType()))) {
-        fixedPoint |= isa<RCCXOp>(op) && op->getParentOfType<CtrlOp>();
-        worklist.push_back(op);
-      }
-      return WalkResult::advance();
-    };
     bool hasStatic = false;
     // Keep unused slots removable when allocations exceed device capacity.
     const bool constrained =
         target != nullptr && target->hasDeviceConstraints();
     size_t available = constrained ? target->numSites() : 0;
     bool fits = true;
-    getOperation().walk<WalkOrder::PreOrder>([&](Operation* op) {
+    getOperation().walk([&](Operation* op) {
       hasStatic |= isa<StaticOp>(op);
       if (constrained && fits && isa<AllocOp, qtensor::AllocOp>(op)) {
         auto tensor = dyn_cast<qtensor::AllocOp>(op);
@@ -2101,12 +2073,12 @@ protected:
           available -= static_cast<size_t>(*size);
         }
       }
-      return collect(op);
+      // Three-qubit gates can only benefit from planning in pairs.
+      if (auto ctrl = dyn_cast<CtrlOp>(op); ctrl && selection.includes(ctrl)) {
+        planControls |= seenControl || ctrl.getNumQubits() > 3;
+        seenControl = true;
+      }
     });
-    if (worklist.empty() && !fixedPoint) {
-      markAllAnalysesPreserved();
-      return;
-    }
     const bool routed =
         target != nullptr && target->connectivityKind() !=
                                  CompilerTarget::Connectivity::Kind::AllToAll;
@@ -2158,9 +2130,6 @@ protected:
         std::ignore =
             synthesizeWithAncillas(op, inner, rewriter, restoredZeros, search);
       }
-      // Pairing and borrowing can replace gates and introduce tensor accesses.
-      worklist.clear();
-      getOperation().walk<WalkOrder::PreOrder>(collect);
     }
     RewritePatternSet patterns(&getContext());
     patterns
@@ -2179,15 +2148,11 @@ protected:
     qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
 
     GreedyRewriteConfig config;
-    config.setScope(&getOperation().getBodyRegion()).setListener(sites);
-    // Process outer controls first. Folding indices can expose earlier
-    // inserts, and distributing a control can clone a nested RCCX into
-    // a new region outside the initial worklist.
-    std::ranges::reverse(worklist);
-    if (failed(fixedPoint ? applyPatternsGreedily(getOperation(),
-                                                  std::move(patterns), config)
-                          : applyOpPatternsGreedily(
-                                worklist, std::move(patterns), config))) {
+    config.setListener(sites);
+    // A rewrite can clone entire modifier bodies. Revisit the live regions
+    // until the new gates and any tensor accesses have been simplified.
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                     config))) {
       signalPassFailure();
     }
   }

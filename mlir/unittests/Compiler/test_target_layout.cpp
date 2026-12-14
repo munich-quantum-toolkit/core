@@ -558,6 +558,13 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
       ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(gates, 4, counts[i]));
     }
     EXPECT_EQ(counts[0], counts[1]);
+    // Relabeling the middle SWAP leaves a path on three wires. Keeping it
+    // would require a third interaction even on a line.
+    size_t pathGates = 0;
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(
+        "cx q[0],q[2]; swap q[0],q[1]; rz(0.3) q[0]; cx q[0],q[2];", 3,
+        pathGates));
+    EXPECT_EQ(pathGates, 2U);
     // A terminal SWAP only relabels outputs on every topology.
     std::array<size_t, 2> qftGates{};
     ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(qft.str(), 3, qftGates[0]));
