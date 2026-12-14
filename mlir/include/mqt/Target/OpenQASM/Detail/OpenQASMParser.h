@@ -180,7 +180,8 @@ private:
       if (failed(expect(TokenKind::Semicolon))) {
         return failure();
       }
-      return sink.returnStmt(location, value);
+      sink.addStatement(location, SyntaxReturn{value});
+      return success();
     }
     case TokenKind::Opaque:
       return parseGateStatement(/*opaque=*/true);
@@ -206,7 +207,12 @@ private:
       if (failed(expect(TokenKind::Semicolon))) {
         return failure();
       }
-      return continuing ? sink.continueStmt(loc) : sink.breakStmt(loc);
+      if (continuing) {
+        sink.addStatement(loc, SyntaxContinue{});
+      } else {
+        sink.addStatement(loc, SyntaxBreak{});
+      }
+      return success();
     }
     case TokenKind::Switch:
       return parseSwitch();
@@ -485,7 +491,8 @@ private:
     if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.arrayDecl(loc, std::move(declaration));
+    sink.addStatement(loc, std::move(declaration));
+    return success();
   }
 
   [[nodiscard]] FailureOr<SyntaxArrayInitializer>
@@ -585,11 +592,12 @@ private:
       if (failed(duration)) {
         return failure();
       }
-      return sink.durationDecl(loc, {
-                                        .identifier = id,
-                                        .initializer = *duration,
-                                        .isConst = isConst,
-                                    });
+      sink.addStatement(loc, SyntaxDurationDeclaration{
+                                 .identifier = id,
+                                 .initializer = *duration,
+                                 .isConst = isConst,
+                             });
+      return success();
     }
     if (isConst && !hasInitializer) {
       return sink.error(loc, Twine("'const' declaration of '") + id +
@@ -604,11 +612,17 @@ private:
       }
       initializer = *parsed;
     }
-    if (failed(expect(TokenKind::Semicolon)) ||
-        failed(sink.scalarDecl(loc, *scalarKind(kind), id, size,
-                               initializer.value, isConst, io))) {
+    if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
+    sink.addStatement(loc, SyntaxScalarDeclaration{
+                               .kind = *scalarKind(kind),
+                               .identifier = id,
+                               .size = size,
+                               .initializer = initializer.value,
+                               .isConst = isConst,
+                               .io = io,
+                           });
     return measureInto(loc, id, initializer.measureSource);
   }
 
@@ -643,12 +657,16 @@ private:
     if (!source) {
       return success();
     }
-    const BitReference target{
+    BitReference target{
         .location = loc,
         .identifier = id,
         .index = std::nullopt,
     };
-    return sink.measure(loc, &target, *source);
+    sink.addStatement(loc, SyntaxMeasurement{
+                               .target = std::move(target),
+                               .source = *source,
+                           });
+    return success();
   }
 
   /// Parse `[<n>] <id>`, or `<id>[<n>]` after the OpenQASM 2 keywords.
@@ -687,7 +705,9 @@ private:
         failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.qubitRegister(loc, id, size);
+    sink.addStatement(loc,
+                      SyntaxQubitDeclaration{.identifier = id, .size = size});
+    return success();
   }
 
   /// Parse `input float <id>;`.
@@ -751,11 +771,15 @@ private:
       }
       initializer = *parsed;
     }
-    if (failed(expect(TokenKind::Semicolon)) ||
-        failed(sink.classicalRegister(loc, id, size, initializer.value,
-                                      isOutput))) {
+    if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
+    sink.addStatement(loc, SyntaxBitDeclaration{
+                               .identifier = id,
+                               .size = size,
+                               .initializer = initializer.value,
+                               .output = isOutput,
+                           });
     return measureInto(loc, id, initializer.measureSource);
   }
 
@@ -791,7 +815,11 @@ private:
       if (failed(expect(TokenKind::Semicolon))) {
         return failure();
       }
-      return sink.measure(loc, &*target, *operand);
+      sink.addStatement(loc, SyntaxMeasurement{
+                                 .target = std::move(*target),
+                                 .source = *operand,
+                             });
+      return success();
     }
 
     auto value = parseExpression();
@@ -833,7 +861,12 @@ private:
     if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.assignment(loc, *target, assignedValue, compoundLhs);
+    sink.addStatement(loc, SyntaxAssignment{
+                               .target = std::move(*target),
+                               .value = assignedValue,
+                               .compoundLhs = compoundLhs,
+                           });
+    return success();
   }
 
   //===--- Measure ------------------------------------------------------===//
@@ -847,7 +880,9 @@ private:
     }
     if (current().kind == TokenKind::Semicolon) {
       advance();
-      return sink.measure(loc, /*target=*/nullptr, *operand);
+      sink.addStatement(
+          loc, SyntaxMeasurement{.target = std::nullopt, .source = *operand});
+      return success();
     }
     if (failed(expect(TokenKind::Arrow))) {
       return failure();
@@ -859,7 +894,11 @@ private:
     if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.measure(loc, &*target, *operand);
+    sink.addStatement(loc, SyntaxMeasurement{
+                               .target = std::move(*target),
+                               .source = *operand,
+                           });
+    return success();
   }
 
   //===--- Reset --------------------------------------------------------===//
@@ -874,7 +913,8 @@ private:
     if (failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.reset(loc, *operand);
+    sink.addStatement(loc, SyntaxReset{.operand = *operand});
+    return success();
   }
 
   [[nodiscard]] FailureOr<DurationLiteral> parseDurationLiteral() {
@@ -958,7 +998,9 @@ private:
     if (failed(operand) || failed(expect(TokenKind::Semicolon))) {
       return failure();
     }
-    return sink.delay(loc, {.operand = *operand, .duration = *duration});
+    sink.addStatement(loc,
+                      SyntaxDelay{.operand = *operand, .duration = *duration});
+    return success();
   }
 
   //===--- Barrier ------------------------------------------------------===//
@@ -966,20 +1008,21 @@ private:
   [[nodiscard]] LogicalResult parseBarrier() {
     const auto loc = current().loc;
     advance(); // barrier
-    SmallVector<Operand> operands;
+    SyntaxBarrier barrier;
     while (current().kind != TokenKind::Semicolon) {
       auto operand = parseGateOperand();
       if (failed(operand)) {
         return failure();
       }
-      operands.push_back(*operand);
+      barrier.operands.push_back(*operand);
       if (current().kind != TokenKind::Semicolon &&
           failed(expect(TokenKind::Comma))) {
         return failure();
       }
     }
     advance(); // ;
-    return sink.barrier(loc, operands);
+    sink.addStatement(loc, std::move(barrier));
+    return success();
   }
 
   //===--- Gate definitions and calls -----------------------------------===//
@@ -1026,27 +1069,25 @@ private:
   }
 
   [[nodiscard]] LogicalResult parseGateCallStatement() {
-    // The scratch buffers must outlive the sink call, so they live here rather
-    // than inside `parseGateCall`.
-    SmallVector<Modifier> modifiers;
-    SmallVector<SyntaxExpressionId> parameters;
-    SmallVector<Operand> operands;
     const bool mayBeSubroutine = current().kind == TokenKind::Identifier &&
                                  peek().kind == TokenKind::LParen;
-    auto call = parseGateCall(modifiers, parameters, operands);
+    auto call = parseGateCall();
     if (failed(call)) {
       return failure();
     }
-    if (mayBeSubroutine && modifiers.empty() && operands.empty()) {
+    const auto loc = call->location;
+    if (mayBeSubroutine && call->modifiers.empty() && call->operands.empty()) {
       SyntaxExpression expression;
       expression.kind = Expr::Kind::Call;
-      expression.location = call->loc;
+      expression.location = loc;
       expression.identifier = call->identifier;
-      expression.operands.assign(parameters.begin(), parameters.end());
-      return sink.subroutineCall(call->loc,
-                                 sink.addExpression(std::move(expression)));
+      expression.operands = std::move(call->parameters);
+      const auto id = sink.addExpression(std::move(expression));
+      sink.addStatement(loc, SyntaxSubroutineCallStatement{id});
+      return success();
     }
-    return sink.gateCall(*call);
+    sink.addStatement(loc, std::move(*call));
+    return success();
   }
 
   [[nodiscard]] FailureOr<SyntaxSubroutineType> parseSubroutineType() {
@@ -1188,18 +1229,15 @@ private:
     return success();
   }
 
-  [[nodiscard]] FailureOr<GateCall>
-  parseGateCall(SmallVectorImpl<Modifier>& modifiers,
-                SmallVectorImpl<SyntaxExpressionId>& parameters,
-                SmallVectorImpl<Operand>& operands) {
-    GateCall call;
-    call.loc = current().loc;
+  [[nodiscard]] FailureOr<SyntaxGateCall> parseGateCall() {
+    SyntaxGateCall call;
+    call.location = current().loc;
 
     while (current().kind == TokenKind::Inv ||
            current().kind == TokenKind::Pow ||
            current().kind == TokenKind::Ctrl ||
            current().kind == TokenKind::NegCtrl) {
-      if (modifiers.size() >= MODIFIER_DEPTH_LIMIT) {
+      if (call.modifiers.size() >= MODIFIER_DEPTH_LIMIT) {
         return sink.error(
             current().loc,
             Twine("gate modifier depth exceeds the limit of ") +
@@ -1209,7 +1247,7 @@ private:
       if (failed(modifier)) {
         return failure();
       }
-      modifiers.push_back(*modifier);
+      call.modifiers.push_back(*modifier);
       if (failed(expect(TokenKind::At))) {
         return failure();
       }
@@ -1238,7 +1276,7 @@ private:
       // OpenQASM 2 gate parameters use real arithmetic for integer literals.
       llvm::SaveAndRestore parameterGuard(realGateParameters,
                                           sink.isOpenQASM2());
-      if (failed(parseCallArguments(parameters))) {
+      if (failed(parseCallArguments(call.parameters))) {
         return failure();
       }
     }
@@ -1255,17 +1293,13 @@ private:
       if (failed(operand)) {
         return failure();
       }
-      operands.push_back(*operand);
+      call.operands.push_back(*operand);
       if (current().kind != TokenKind::Semicolon &&
           failed(expect(TokenKind::Comma))) {
         return failure();
       }
     }
     advance(); // ;
-
-    call.modifiers = modifiers;
-    call.parameters = parameters;
-    call.operands = operands;
     return call;
   }
 
