@@ -133,10 +133,11 @@ public:
 
   /// Native two-qubit count.
   ///
+  /// Supply the operation matrix when it is already available in operand order.
   /// Unavailable lowering is never a zero-cost gate.
   std::optional<size_t> operationCost(UnitaryOpInterface operation,
-                                      const CompilerTarget& target,
-                                      Sites sites);
+                                      const CompilerTarget& target, Sites sites,
+                                      const Matrix4x4* knownMatrix = nullptr);
   std::optional<size_t> matrixCost(const Matrix4x4& matrix,
                                    const CompilerTarget& target, Sites sites);
   std::optional<size_t> swapCost(const CompilerTarget& target,
