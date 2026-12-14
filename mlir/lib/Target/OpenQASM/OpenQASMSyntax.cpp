@@ -10,14 +10,14 @@
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
 
-#include "mqt/Target/OpenQASM/Detail/OpenQASMParser.h"
-
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
+#include "llvm/Support/SMLoc.h"
 
 #include <optional>
 #include <tuple>

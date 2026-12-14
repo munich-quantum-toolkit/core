@@ -114,8 +114,6 @@ private:
     return sink.error(current().loc, message);
   }
 
-  //===--- Allocation helpers -------------------------------------------===//
-
   //===--- Program and statements ---------------------------------------===//
 
   [[nodiscard]] LogicalResult parseStatement() {

@@ -18,12 +18,12 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Error.h"
 
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -333,8 +333,7 @@ Token Lexer::lexNumber(const char* start) {
                                              : 16;
     cur += 2;
     digits = cur;
-    while (!atEnd() && ((std::isalnum(static_cast<unsigned char>(*cur)) != 0) ||
-                        isSeparator(*cur))) {
+    while (!atEnd() && (llvm::isAlnum(*cur) || isSeparator(*cur))) {
       ++cur;
     }
   } else {
@@ -467,7 +466,6 @@ Token Lexer::next() {
     return lexIdentifierOrKeyword(start);
   }
   const auto remaining = static_cast<size_t>(end - cur);
-  size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
     cur += 4;
@@ -477,12 +475,9 @@ Token Lexer::next() {
   }
   if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
       (remaining == 7 || !canContinueIdentifier(cur[7]))) {
-    unsupportedHashKeywordWidth = 7;
-  }
-  if (unsupportedHashKeywordWidth != 0) {
-    cur += unsupportedHashKeywordWidth;
+    cur += 7;
     token.kind = TokenKind::UnsupportedKeyword;
-    token.spelling = StringRef(start, unsupportedHashKeywordWidth);
+    token.spelling = StringRef(start, 7);
     return token;
   }
   if (static_cast<unsigned char>(c) >= 0x80) {
