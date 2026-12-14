@@ -47,8 +47,13 @@ def CombineControlledGates
     The pass follows up to 128 operations on the affected wires, tracks
     XORs through CX gates and cancels opposite phases on equal parities.
     A wire whose values agree can leave the network while the proof
-    continues on the remaining wires. Other targets can stay controlled,
-    as in a controlled swap.
+    continues on the remaining wires. When the proof still needs the bit,
+    it can follow a change of basis around a gate disabled by the shared
+    control. H, SX, SXdg, RX and RY can restore the bit if the intervening
+    phases align their rotation axes. Other targets can stay controlled,
+    as in a controlled swap. When separate reductions of explicit Toffolis
+    produce CX(a,b) CX(b,c) CX(a,b) across their boundary, the pass
+    adds a and b directly to c with two CX gates.
     The pass recognizes explicit Toffolis and the six-CX decomposition
     with H, T and Tdg gates. Target compilation preserves native Toffolis
     even when only specific triples of sites support them. Before routing,
