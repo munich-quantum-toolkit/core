@@ -480,7 +480,11 @@ the gate count.
 
 Trials can share numeric gate matrices even when native support varies by site.
 On targets with uniform support, they can also reuse the native cost of each
-recorded two-qubit gate. The mapper evaluates gate fusion in each layout.
+recorded two-qubit gate. The mapper evaluates gate fusion in each layout. On
+recorded wires, two trials that reach the same layout would take the same route
+backwards. If the earlier trial reached that layout on its first forward route,
+the later trial can skip the remaining rounds. The earlier trial has at least as
+many rounds left and wins ties.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
