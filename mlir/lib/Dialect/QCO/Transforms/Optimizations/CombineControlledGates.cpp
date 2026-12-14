@@ -375,10 +375,13 @@ protected:
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
     IRRewriter rewriter(&getContext());
+    bool hasControls = false;
     getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
-      if (mayBeGraphRegion(*block->getParent())) {
+      if (mayBeGraphRegion(*block->getParent()) ||
+          block->getOps<CtrlOp>().empty()) {
         return;
       }
+      hasControls = true;
       if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
         if (!block->getOps<ResetOp>().empty()) {
           simplifyResetControls(*block, rewriter, target);
@@ -392,6 +395,9 @@ protected:
         combine(op, rewriter, target, nativeToffoli);
       }
     });
+    if (!hasControls) {
+      markAllAnalysesPreserved();
+    }
   }
 
 private:

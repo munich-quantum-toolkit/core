@@ -1094,29 +1094,6 @@ static CircuitPlan planWithDirtyPhaseAncillas(OpBuilder& builder, Location loc,
   return plan;
 }
 
-/// Keep unused slots removable when their declared capacity exceeds the target.
-static bool allocationsFitTarget(Operation* root, size_t capacity) {
-  size_t allocated = 0;
-  return !root->walk([&](Operation* op) {
-                uint64_t size = 0;
-                if (isa<AllocOp>(op)) {
-                  size = 1;
-                } else if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
-                  auto extent = getConstantIntValue(tensor.getSize());
-                  if (!extent || *extent < 0) {
-                    return WalkResult::interrupt();
-                  }
-                  size = static_cast<uint64_t>(*extent);
-                }
-                if (size > capacity - allocated) {
-                  return WalkResult::interrupt();
-                }
-                allocated += size;
-                return WalkResult::advance();
-              })
-              .wasInterrupted();
-}
-
 /// Follow earlier SSA definitions without recursing through tensor bookkeeping.
 /// nullopt means unknown occupancy; false means occupied but not known zero.
 static std::optional<bool> ancillaState(Value value,
@@ -2077,34 +2054,75 @@ protected:
       }
       target = &environment.environment().target();
     }
-    bool hasStatic = false;
-    getOperation().walk([&](StaticOp) { hasStatic = true; });
-    const CompilerTarget* nativeTarget =
-        target != nullptr &&
-                (target->connectivityKind() ==
-                     CompilerTarget::Connectivity::Kind::AllToAll ||
-                 hasStatic)
-            ? target
-            : nullptr;
 
+    SmallVector<Operation*> worklist;
+    bool tensorCleanup = false;
+    bool planControls = false;
+    bool seenControl = false;
+    const auto collect = [&](Operation* op) {
+      if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+        // A single control on a primitive gate needs no modifier lowering.
+        auto* gate = getSingleTargetGate(ctrl);
+        if (ctrl->getNumOperands() == 2 && gate != nullptr &&
+            gate->getNumRegions() == 0 &&
+            *ctrl.getBody()->getArgument(0).user_begin() == gate &&
+            !isa<IdOp, BarrierOp>(gate)) {
+          return WalkResult::skip();
+        }
+        // Three-qubit gates can only benefit from planning in pairs.
+        if (selection.includes(ctrl)) {
+          planControls |= seenControl || ctrl.getNumQubits() > 3;
+          seenControl = true;
+        }
+        worklist.push_back(ctrl);
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        tensorCleanup |= insert.maySimplifyAccess();
+      } else if (isa<RCCXOp, InvOp, PowOp>(op) ||
+                 (op->getNumResults() != 0 && !isa<arith::ConstantOp>(op) &&
+                  !isLinearQubitType(op->getResult(0).getType()))) {
+        worklist.push_back(op);
+      }
+      return WalkResult::advance();
+    };
+    bool hasStatic = false;
+    // Keep unused slots removable when allocations exceed device capacity.
+    const bool constrained =
+        target != nullptr && target->hasDeviceConstraints();
+    size_t available = constrained ? target->numSites() : 0;
+    bool fits = true;
+    getOperation().walk<WalkOrder::PreOrder>([&](Operation* op) {
+      hasStatic |= isa<StaticOp>(op);
+      if (constrained && fits && isa<AllocOp, qtensor::AllocOp>(op)) {
+        auto tensor = dyn_cast<qtensor::AllocOp>(op);
+        const auto size = tensor ? getConstantIntValue(tensor.getSize()) : 1;
+        fits = size && *size >= 0 && std::cmp_less_equal(*size, available);
+        if (fits) {
+          available -= static_cast<size_t>(*size);
+        }
+      }
+      return collect(op);
+    });
+    if (worklist.empty() && !tensorCleanup) {
+      markAllAnalysesPreserved();
+      return;
+    }
+    const bool routed =
+        target != nullptr && target->connectivityKind() !=
+                                 CompilerTarget::Connectivity::Kind::AllToAll;
+    const auto* nativeTarget = routed && !hasStatic ? nullptr : target;
+
+    StaticSites staticSites;
     const bool traceStaticSites =
         hasStatic && nativeTarget != nullptr &&
         llvm::any_of(nativeTarget->operations(), [&](const auto& capability) {
           return !capability.siteTuples().empty() &&
                  capability.arity().value() >= minQubits;
         });
-    // Fixed sites are not routed. Borrowing could add unsupported edges.
-    const bool canBorrow = target == nullptr || !hasStatic ||
-                           target->connectivityKind() ==
-                               CompilerTarget::Connectivity::Kind::AllToAll;
-    // Choose ancillas once using the cost of each complete original gate.
-    if (canBorrow &&
-        (target == nullptr || !target->hasDeviceConstraints() ||
-         allocationsFitTarget(getOperation(), target->numSites()))) {
-      StaticSites candidateSites;
+    auto* sites = traceStaticSites ? &staticSites : nullptr;
+    // Borrowing on fixed sites could add edges that cannot be routed.
+    if (planControls && fits && !(routed && hasStatic)) {
       SmallVector<CtrlOp> candidates;
       ToffoliPairs pairs;
-      auto* sites = traceStaticSites ? &candidateSites : nullptr;
       getOperation().walk([&](CtrlOp op) {
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
@@ -2113,8 +2131,7 @@ protected:
           return;
         }
         if (!selection.includes(op) ||
-            (target != nullptr && target->hasDeviceConstraints() &&
-             op.getNumQubits() >= target->numSites())) {
+            (constrained && op.getNumQubits() >= target->numSites())) {
           return;
         }
         auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
@@ -2128,6 +2145,7 @@ protected:
         }
       });
       PatternRewriter rewriter(&getContext());
+      rewriter.setListener(sites);
       pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
@@ -2139,10 +2157,11 @@ protected:
         std::ignore =
             synthesizeWithAncillas(op, inner, rewriter, restoredZeros, search);
       }
+      // Pairing and borrowing can replace gates and introduce tensor accesses.
+      worklist.clear();
+      getOperation().walk<WalkOrder::PreOrder>(collect);
     }
-    StaticSites staticSites;
     RewritePatternSet patterns(&getContext());
-    auto* sites = traceStaticSites ? &staticSites : nullptr;
     patterns
         .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
              UnrollControlledModifier<PowOp>>(&getContext(), selection,
@@ -2158,10 +2177,15 @@ protected:
     qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
     qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
 
-    if (failed(applyPatternsGreedily(
-            getOperation(), std::move(patterns),
-            GreedyRewriteConfig{}.setListener(traceStaticSites ? &staticSites
-                                                               : nullptr)))) {
+    GreedyRewriteConfig config;
+    config.setScope(&getOperation().getBodyRegion()).setListener(sites);
+    // Process outer controls first. Tensor chains need a fixed point when
+    // folding an index enables a rewrite on an earlier insert.
+    std::ranges::reverse(worklist);
+    if (failed(tensorCleanup ? applyPatternsGreedily(
+                                   getOperation(), std::move(patterns), config)
+                             : applyOpPatternsGreedily(
+                                   worklist, std::move(patterns), config))) {
       signalPassFailure();
     }
   }

@@ -37,18 +37,10 @@ namespace mlir::mqt {
 #define GEN_PASS_DEF_REMOVEUNUSEDQUBITS
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
 
-// Tensor cleanup can start at an insert followed by an extract,
-// or when an extracted qubit goes straight back into its tensor.
 static WalkResult findUnusedQubits(Operation* op) {
-  if (auto extract = dyn_cast<qtensor::ExtractOp>(op);
-      extract && extract.getTensor().getDefiningOp<qtensor::InsertOp>()) {
+  if (auto insert = dyn_cast<qtensor::InsertOp>(op);
+      insert && insert.maySimplifyAccess()) {
     return WalkResult::interrupt();
-  }
-  if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-    auto source = insert.getScalar().getDefiningOp<qtensor::ExtractOp>();
-    if (source && source.getOutTensor() == insert.getDest()) {
-      return WalkResult::interrupt();
-    }
   }
   if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op)) {
     auto value = op->getOperand(0);

@@ -1606,6 +1606,23 @@ TEST_F(MultiControlledDecompositionTest, CoherentStatesMatchForLargerSp22Mcp) {
 // Pass behavior
 //===----------------------------------------------------------------------===//
 
+TEST_F(MultiControlledDecompositionTest, FlattensAccessAfterFoldingIndex) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    auto [rest, a] = b.qtensorExtract(b.qtensorAlloc(2), 0);
+    auto tensor = b.qtensorInsert(b.h(a), rest, 0);
+    auto one = arith::ConstantIndexOp::create(b, 1);
+    auto two = arith::ConstantIndexOp::create(b, 2);
+    auto index = arith::SubIOp::create(b, two, one).getResult();
+    auto [tail, c] = b.qtensorExtract(tensor, index);
+    b.qtensorInsert(b.x(c), tail, index);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  moduleOp->walk([](qtensor::ExtractOp op) {
+    EXPECT_FALSE(op.getTensor().getDefiningOp<qtensor::InsertOp>());
+  });
+}
+
 TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   auto moduleOp =
       QCOProgramBuilder::build(context(), [](QCOProgramBuilder& builder) {
