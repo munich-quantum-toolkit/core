@@ -69,7 +69,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/xxhash.h"
 
@@ -153,24 +152,6 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
   return unitary.getUnitaryMatrix<Matrix2x2>();
 }
 
-/// Share one matrix per fixed controlled gate across routing trials.
-static std::optional<Matrix4x4> gateMatrix4x4(UnitaryOpInterface unitary) {
-  auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation());
-  auto* body = getSingleTargetGate(ctrl);
-  if (body == nullptr || ctrl.getNumControls() != 1) {
-    return unitary.getUnitaryMatrix<Matrix4x4>();
-  }
-  // Each specialization stores only the numeric result of composing the
-  // control body. Parameterized gates still depend on the individual IR.
-  return TypeSwitch<Operation*, std::optional<Matrix4x4>>(body)
-      .Case<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
-          [&](auto) {
-            static const auto MATRIX = unitary.getUnitaryMatrix<Matrix4x4>();
-            return MATRIX;
-          })
-      .Default([&](auto) { return unitary.getUnitaryMatrix<Matrix4x4>(); });
-}
-
 /// Return the constant matrix when `unitary` is a two-qubit run member.
 static std::optional<Matrix4x4>
 twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
@@ -178,7 +159,7 @@ twoQubitRunMemberMatrix(UnitaryOpInterface unitary) {
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
   }
-  return gateMatrix4x4(unitary);
+  return unitary.getUnitaryMatrix<Matrix4x4>();
 }
 
 // --- Wire navigation ------------------------------------------------------ //
@@ -884,7 +865,8 @@ static U2Op nativeControlledU2(Operation* operation,
 
 std::optional<size_t>
 NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
-                                  const CompilerTarget& target, Sites sites) {
+                                  const CompilerTarget& target, Sites sites,
+                                  const Matrix4x4* knownMatrix) {
   if (!operation.isSingleQubit() && !operation.isTwoQubit()) {
     return std::nullopt;
   }
@@ -914,7 +896,10 @@ NativeCostAnalysis::operationCost(UnitaryOpInterface operation,
       return choice->count;
     }
   }
-  const auto matrix = gateMatrix4x4(operation);
+  if (knownMatrix != nullptr) {
+    return matrixCost(*knownMatrix, target, sites);
+  }
+  const auto matrix = operation.getUnitaryMatrix<Matrix4x4>();
   return matrix ? matrixCost(*matrix, target, sites) : std::nullopt;
 }
 
@@ -1129,7 +1114,8 @@ void NativeCostTracker::append(Operation* operation,
       }
     }
   }
-  const auto cost = analysis_.operationCost(unitary, target_, sites());
+  const auto cost = analysis_.operationCost(
+      unitary, target_, sites(), twoQubitMatrix ? &*twoQubitMatrix : nullptr);
   if (!cost) {
     available_ = false;
     return;
@@ -1394,7 +1380,7 @@ static LogicalResult synthesizeTargetOperation(
       return success();
     }
   }
-  const auto matrix = gateMatrix4x4(op);
+  const auto matrix = op.getUnitaryMatrix<Matrix4x4>();
   if (!matrix) {
     return unsupported("its unitary matrix is not available at compile time");
   }
