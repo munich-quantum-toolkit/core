@@ -2679,6 +2679,7 @@ TEST(OpenQASMFrontendTest, ConstantEvaluationShortCircuitsLogicalOperands) {
 OPENQASM 3.1;
 bool andValue = false && (1 / 0 == 0);
 bool orValue = true || (1 / 0 == 0);
+const bool castValue = false && bool(1 / 0);
 )qasm");
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->scalars.size(), 2);
@@ -2698,6 +2699,16 @@ bool orValue = true || (1 / 0 == 0);
                 "logical operators require bool operands"),
             std::string::npos);
   EXPECT_EQ(invalid.diagnostics.front().message.find("division by zero"),
+            std::string::npos);
+
+  // Skipped operands follow the same type rules as evaluated operands.
+  auto illTyped = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; const angle a = pi; const bool value = false && (a < 1);");
+  ASSERT_FALSE(illTyped);
+  ASSERT_FALSE(illTyped.diagnostics.empty());
+  EXPECT_NE(illTyped.diagnostics.front().message.find(
+                "angles can only be compared with angles or finite float "
+                "constants"),
             std::string::npos);
 }
 

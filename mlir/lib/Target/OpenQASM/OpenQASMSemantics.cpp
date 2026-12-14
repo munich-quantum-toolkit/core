@@ -437,8 +437,7 @@ public:
   SemanticAnalyzer(const SyntaxProgram& syntaxProgram,
                    const llvm::SourceMgr& sourceManager, GatePolicy policy)
       : syntax(syntaxProgram), sources(sourceManager), gatePolicy(policy),
-        constantExpressionStatus(syntax.expressions.size(), 0),
-        constantTypes(syntax.expressions.size()) {
+        constantExpressionStatus(syntax.expressions.size(), 0) {
     // Typed programs mirror the syntax closely; avoid regrowing them.
     program.expressions.reserve(syntax.expressions.size());
     program.statements.reserve(syntax.statements.size());
@@ -593,7 +592,9 @@ private:
   // evaluate in constant time and most programs hold little else, so a slot
   // per syntax expression would mostly stay unused.
   mutable llvm::DenseMap<SyntaxExpressionId, Constant> constantValues;
-  mutable std::vector<std::optional<ScalarType>> constantTypes;
+  // Set while evaluating an operand that `&&` or `||` skips. Such operands
+  // are only type-checked; see valueFailure.
+  bool typeCheckOnly_ = false;
   // Reuse the nodes created while deciding whether sizeof is constant.
   llvm::DenseMap<SyntaxExpressionId, ExpressionId> sizeOfExpressions_;
   std::optional<std::pair<SyntaxExpressionId, ExpressionId>> assignmentLhs_;
@@ -676,6 +677,51 @@ private:
   [[nodiscard]] LogicalResult fail(const SMLoc location,
                                    const Twine& message) const {
     return fail(getSourceLocation(location), message);
+  }
+
+  /// Fail for an operand value, such as a zero divisor or an overflow.
+  ///
+  /// Operands that `&&` or `||` skip only need a type, so they get a zero of
+  /// the result type instead of a diagnostic.
+  [[nodiscard]] FailureOr<Constant>
+  valueFailure(const SMLoc location, const Twine& message,
+               const ScalarType type, const unsigned width = 0) const {
+    if (!typeCheckOnly_) {
+      return fail(location, message);
+    }
+    switch (type) {
+    case ScalarType::Int:
+      return Constant{.type = type, .value = int64_t{0}};
+    case ScalarType::Uint:
+      return Constant{
+          .type = type,
+          .integerWidth = width,
+          .value = uint64_t{0},
+      };
+    case ScalarType::Float:
+      return Constant{.type = type, .value = 0.0};
+    case ScalarType::Angle:
+      return Constant{
+          .type = type,
+          .value = FixedAngle{.bits = 0, .bitWidth = width},
+      };
+    case ScalarType::Bool:
+      break;
+    }
+    llvm_unreachable("value failures produce numeric constants");
+  }
+
+  /// Replace an integer bitwise operand that coerceUnsignedConstant rejects.
+  ///
+  /// The rejection depends on the value, so operands that are only
+  /// type-checked become zero instead.
+  [[nodiscard]] bool zeroSkippedInteger(Constant& operand,
+                                        const unsigned width) const {
+    if (!typeCheckOnly_ || !isInteger(operand.type)) {
+      return false;
+    }
+    operand = {.type = ScalarType::Uint, .integerWidth = width, .value = 0ULL};
+    return true;
   }
 
   [[nodiscard]] static llvm::DynamicAPInt
@@ -1324,6 +1370,8 @@ private:
     if (!size) {
       return DEFAULT_ANGLE_WIDTH;
     }
+    // The width is part of the operand type, so it is always evaluated.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
     if (!isConstant) {
       return fail(location,
@@ -1356,7 +1404,9 @@ private:
     }
     const auto bits = quantizeAngle(std::get<double>(source.value), bitWidth);
     if (!bits) {
-      return fail(location, "angle conversion requires a finite float value");
+      return valueFailure(location,
+                          "angle conversion requires a finite float value",
+                          ScalarType::Angle, bitWidth);
     }
     return Constant{
         .type = ScalarType::Angle,
@@ -1384,6 +1434,8 @@ private:
     if (!size) {
       return 64;
     }
+    // The width is part of the operand type, so it is always evaluated.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
     if (!isConstant) {
       return fail(location,
@@ -1649,8 +1701,9 @@ private:
           const auto value = std::get<uint64_t>(operand.value);
           if (syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
             if (value > (1ULL << 63U)) {
-              return fail(expression.location,
-                          "integer negation overflows i64");
+              return valueFailure(expression.location,
+                                  "integer negation overflows i64",
+                                  ScalarType::Int);
             }
             return Constant{
                 .type = ScalarType::Int,
@@ -1661,7 +1714,9 @@ private:
         }
         const auto value = std::get<int64_t>(operand.value);
         if (value == std::numeric_limits<int64_t>::min()) {
-          return fail(expression.location, "integer negation overflows i64");
+          return valueFailure(expression.location,
+                              "integer negation overflows i64",
+                              ScalarType::Int);
         }
         return Constant{.type = ScalarType::Int, .value = -value};
       }
@@ -1688,24 +1743,16 @@ private:
         const auto left = std::get<bool>(lhs.value);
         const auto shortCircuits =
             expression.kind == Expr::Kind::And ? !left : left;
-        if (shortCircuits) {
-          MQT_OQ3_TRY_ASSIGN(rhsType, constantExpressionType(*expression.rhs));
-          if (rhsType != ScalarType::Bool) {
-            return fail(expression.location,
-                        "logical operators require bool operands");
-          }
-          return Constant{.type = ScalarType::Bool, .value = left};
-        }
+        const llvm::SaveAndRestore skipped(typeCheckOnly_,
+                                           typeCheckOnly_ || shortCircuits);
         MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
         if (rhs.type != ScalarType::Bool) {
           return fail(expression.location,
                       "logical operators require bool operands");
         }
-        const auto right = std::get<bool>(rhs.value);
         return Constant{
             .type = ScalarType::Bool,
-            .value = expression.kind == Expr::Kind::And ? left && right
-                                                        : left || right,
+            .value = shortCircuits ? left : std::get<bool>(rhs.value),
         };
       }
       case Expr::Kind::Equal:
@@ -1860,8 +1907,10 @@ private:
           llvm_unreachable("not a unary math expression");
         }
         if (!std::isfinite(result)) {
-          return fail(expression.location,
-                      "constant math expression has a non-finite result");
+          return valueFailure(
+              expression.location,
+              "constant math expression has a non-finite result",
+              ScalarType::Float);
         }
         return Constant{.type = ScalarType::Float, .value = result};
       }
@@ -1898,229 +1947,10 @@ private:
     if (failed(result)) {
       return failure();
     }
-    if (hasOperands) {
+    // Skipped operands may hold zeros in place of failed values.
+    if (hasOperands && !typeCheckOnly_) {
       constantValues.try_emplace(id, *result);
     }
-    return *result;
-  }
-
-  [[nodiscard]] FailureOr<ScalarType>
-  constantExpressionType(const SyntaxExpressionId id) {
-    if (constantTypes[id]) {
-      return *constantTypes[id];
-    }
-    const auto result = [&]() -> FailureOr<ScalarType> {
-      const auto& expression = syntax.expressions[id];
-      switch (expression.kind) {
-      case Expr::Kind::Int:
-        if (!expression.wideInteger().empty()) {
-          return fail(expression.location,
-                      "integer literal exceeds 64-bit constant evaluation");
-        }
-        return expression.integer <= static_cast<uint64_t>(
-                                         std::numeric_limits<int64_t>::max())
-                   ? ScalarType::Int
-                   : ScalarType::Uint;
-      case Expr::Kind::Float:
-        return ScalarType::Float;
-      case Expr::Kind::Bool:
-        return ScalarType::Bool;
-      case Expr::Kind::Identifier: {
-        if (const auto builtin = builtinConstant(expression.identifier)) {
-          return builtin->type;
-        }
-        const auto* symbol = lookup(expression.identifier);
-        if (symbol == nullptr || symbol->kind != SymbolKind::Constant ||
-            !symbol->constant) {
-          return fail(expression.location,
-                      "expression is not a compile-time constant");
-        }
-        return symbol->constant->type;
-      }
-      case Expr::Kind::FloatCast:
-      case Expr::Kind::BoolCast:
-      case Expr::Kind::BitString:
-      case Expr::Kind::BitCast:
-      case Expr::Kind::SizeOf:
-      case Expr::Kind::AngleCast: {
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(id));
-        return constant.type;
-      }
-      case Expr::Kind::IntCast:
-        return ScalarType::Int;
-      case Expr::Kind::UintCast:
-        return ScalarType::Uint;
-      case Expr::Kind::Neg: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "numeric negation requires a numeric operand");
-        }
-        return type;
-      }
-      case Expr::Kind::Not: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical negation requires a bool operand");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::And:
-      case Expr::Kind::Or: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        if (lhs != ScalarType::Bool || rhs != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::Equal:
-      case Expr::Kind::NotEqual:
-      case Expr::Kind::Less:
-      case Expr::Kind::LessEqual:
-      case Expr::Kind::Greater:
-      case Expr::Kind::GreaterEqual: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        const bool hasBoolOperand =
-            lhs == ScalarType::Bool || rhs == ScalarType::Bool;
-        const bool isBoolEquality = lhs == ScalarType::Bool &&
-                                    rhs == ScalarType::Bool &&
-                                    (expression.kind == Expr::Kind::Equal ||
-                                     expression.kind == Expr::Kind::NotEqual);
-        if (hasBoolOperand && !isBoolEquality) {
-          return fail(
-              expression.location,
-              "bool values only support equality comparisons with bool values");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::ArcCos:
-      case Expr::Kind::ArcSin:
-      case Expr::Kind::ArcTan: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Angle) {
-          return fail(
-              expression.location,
-              "inverse trigonometric functions require a float operand");
-        }
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Ceiling:
-      case Expr::Kind::Exp:
-      case Expr::Kind::Floor:
-      case Expr::Kind::Log:
-      case Expr::Kind::Sqrt: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        if (type == ScalarType::Angle) {
-          return fail(expression.location,
-                      "this math function does not accept an angle operand");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Cos:
-      case Expr::Kind::Sin:
-      case Expr::Kind::Tan: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Add:
-      case Expr::Kind::Sub:
-      case Expr::Kind::Mul:
-      case Expr::Kind::Div:
-      case Expr::Kind::Mod:
-      case Expr::Kind::BuiltinMod:
-      case Expr::Kind::BuiltinPow:
-      case Expr::Kind::Pow: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        if (lhs == ScalarType::Bool || rhs == ScalarType::Bool) {
-          return fail(expression.location,
-                      "arithmetic operators require numeric operands");
-        }
-        if (expression.kind == Expr::Kind::Mod &&
-            (lhs == ScalarType::Float || rhs == ScalarType::Float)) {
-          return fail(expression.location,
-                      "the '%' operator requires integer operands; use mod() "
-                      "for floating-point remainder");
-        }
-        if (lhs == ScalarType::Angle || rhs == ScalarType::Angle) {
-          if (expression.kind == Expr::Kind::Add ||
-              expression.kind == Expr::Kind::Sub ||
-              (expression.kind == Expr::Kind::Mul &&
-               lhs != ScalarType::Angle) ||
-              (expression.kind == Expr::Kind::Mul &&
-               rhs != ScalarType::Angle) ||
-              (expression.kind == Expr::Kind::Div && lhs == ScalarType::Angle &&
-               rhs != ScalarType::Angle)) {
-            return ScalarType::Angle;
-          }
-          if (expression.kind == Expr::Kind::Div && lhs == ScalarType::Angle &&
-              rhs == ScalarType::Angle) {
-            return ScalarType::Float;
-          }
-          return fail(expression.location,
-                      "unsupported arithmetic operation on angle operands");
-        }
-        if (lhs == ScalarType::Float || rhs == ScalarType::Float) {
-          return ScalarType::Float;
-        }
-        if (expression.kind == Expr::Kind::BuiltinPow &&
-            lhs == ScalarType::Int) {
-          MQT_OQ3_TRY_ASSIGN(rhsConstant, evaluateConstant(*expression.rhs));
-          if (rhs == ScalarType::Int &&
-              std::get<int64_t>(rhsConstant.value) < 0) {
-            return ScalarType::Float;
-          }
-          return ScalarType::Int;
-        }
-        return lhs == ScalarType::Uint || rhs == ScalarType::Uint
-                   ? ScalarType::Uint
-                   : ScalarType::Int;
-      }
-      case Expr::Kind::BitNot:
-      case Expr::Kind::BitAnd:
-      case Expr::Kind::BitOr:
-      case Expr::Kind::BitXor:
-      case Expr::Kind::ShiftLeft:
-      case Expr::Kind::ShiftRight: {
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstantBitwise(expression));
-        return constant.type;
-      }
-      case Expr::Kind::Index:
-      case Expr::Kind::Slice:
-      case Expr::Kind::Range:
-      case Expr::Kind::Concat:
-      case Expr::Kind::Call:
-        return fail(expression.location,
-                    "expression is not a compile-time constant");
-      case Expr::Kind::PopCount:
-        return ScalarType::Uint;
-      case Expr::Kind::RotateLeft:
-      case Expr::Kind::RotateRight:
-        return fail(expression.location,
-                    "bit-register rotations are not scalar expressions");
-      }
-      llvm_unreachable("unknown syntax expression kind");
-    }();
-    if (failed(result)) {
-      return failure();
-    }
-    constantTypes[id].emplace(*result);
     return *result;
   }
 
@@ -2128,7 +1958,8 @@ private:
   evaluateConstantBitwise(const SyntaxExpression& expression) {
     MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
     const auto width = lhs.integerWidth != 0 ? lhs.integerWidth : 64;
-    if (!coerceUnsignedConstant(lhs, width)) {
+    if (!coerceUnsignedConstant(lhs, width) &&
+        !zeroSkippedInteger(lhs, width)) {
       return fail(expression.location,
                   "bitwise operands require explicitly sized uint");
     }
@@ -2146,8 +1977,9 @@ private:
         }
         auto distance = asSigned(rhs);
         if (rhs.type == ScalarType::Int && (!distance || *distance < 0)) {
-          return fail(expression.location,
-                      "shift distance must be a nonnegative integer");
+          return valueFailure(expression.location,
+                              "shift distance must be a nonnegative integer",
+                              ScalarType::Uint, lhs.integerWidth);
         }
         const auto count = rhs.type == ScalarType::Uint
                                ? std::get<uint64_t>(rhs.value)
@@ -2157,7 +1989,8 @@ private:
                      ? result.shl(count)
                      : result.lshr(count);
       } else {
-        if (!coerceUnsignedConstant(rhs, lhs.integerWidth)) {
+        if (!coerceUnsignedConstant(rhs, lhs.integerWidth) &&
+            !zeroSkippedInteger(rhs, lhs.integerWidth)) {
           return fail(
               expression.location,
               "bitwise operands require matching explicitly sized uint");
@@ -2234,7 +2067,8 @@ private:
         MQT_OQ3_TRY_ASSIGN(
             divisor, angleIntegerLiteral(*expression.rhs, angle.bitWidth));
         if (divisor == 0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Angle, angle.bitWidth);
         }
         return Constant{
             .type = ScalarType::Angle,
@@ -2270,13 +2104,15 @@ private:
         break;
       case Expr::Kind::Div:
         if (right == 0.0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Float);
         }
         result = left / right;
         break;
       case Expr::Kind::BuiltinMod:
         if (right == 0.0) {
-          return fail(expression.location, "modulo by zero");
+          return valueFailure(expression.location, "modulo by zero",
+                              ScalarType::Float);
         }
         result = std::fmod(left, right);
         break;
@@ -2288,8 +2124,9 @@ private:
         llvm_unreachable("not a binary expression");
       }
       if (!std::isfinite(result)) {
-        return fail(expression.location,
-                    "constant arithmetic has a non-finite result");
+        return valueFailure(expression.location,
+                            "constant arithmetic has a non-finite result",
+                            ScalarType::Float);
       }
       return Constant{.type = ScalarType::Float, .value = result};
     }
@@ -2310,8 +2147,9 @@ private:
         }
       }
       if (overflow) {
-        return fail(expression.location,
-                    "constant integer arithmetic overflows i64");
+        return valueFailure(expression.location,
+                            "constant integer arithmetic overflows i64",
+                            ScalarType::Int);
       }
       return Constant{.type = ScalarType::Int, .value = result};
     }
@@ -2337,14 +2175,16 @@ private:
         break;
       case Expr::Kind::Div:
         if (right == 0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Uint);
         }
         result = left / right;
         break;
       case Expr::Kind::Mod:
       case Expr::Kind::BuiltinMod:
         if (right == 0) {
-          return fail(expression.location, "modulo by zero");
+          return valueFailure(expression.location, "modulo by zero",
+                              ScalarType::Uint);
         }
         result = left % right;
         break;
@@ -2380,7 +2220,8 @@ private:
       break;
     case Expr::Kind::Div:
       if (right == 0) {
-        return fail(expression.location, "division by zero");
+        return valueFailure(expression.location, "division by zero",
+                            ScalarType::Int);
       }
       if (left == std::numeric_limits<int64_t>::min() && right == -1) {
         overflow = true;
@@ -2391,7 +2232,8 @@ private:
     case Expr::Kind::Mod:
     case Expr::Kind::BuiltinMod:
       if (right == 0) {
-        return fail(expression.location, "modulo by zero");
+        return valueFailure(expression.location, "modulo by zero",
+                            ScalarType::Int);
       }
       if (left == std::numeric_limits<int64_t>::min() && right == -1) {
         overflow = true;
@@ -2404,8 +2246,9 @@ private:
       if (right < 0) {
         assert(expression.kind == Expr::Kind::Pow &&
                "negative built-in powers use the floating overload");
-        return fail(expression.location,
-                    "integer power requires a nonnegative exponent");
+        return valueFailure(expression.location,
+                            "integer power requires a nonnegative exponent",
+                            ScalarType::Int);
       }
       result = 1;
       auto base = left;
@@ -2425,8 +2268,9 @@ private:
       llvm_unreachable("not a binary expression");
     }
     if (overflow) {
-      return fail(expression.location,
-                  "constant integer arithmetic overflows i64");
+      return valueFailure(expression.location,
+                          "constant integer arithmetic overflows i64",
+                          ScalarType::Int);
     }
     return Constant{.type = ScalarType::Int, .value = result};
   }
@@ -4165,6 +4009,8 @@ private:
         found != sizeOfExpressions_.end()) {
       return found->second;
     }
+    // The analyzed operands are kept for reuse, so they need real values.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     const auto& expression = syntax.expressions[id];
     MQT_OQ3_TRY_ASSIGN(
         source, analyzeArraySource(
