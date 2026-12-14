@@ -3533,19 +3533,28 @@ TEST_F(MappingPassFixture, MapCircuitWithQubitPairBlock) {
   std::tie(qubits[3], qubits[4]) = builder.cx(qubits[3], qubits[4]);
   std::tie(qubits[1], qubits[2]) = builder.cx(qubits[1], qubits[2]);
   std::tie(qubits[0], qubits[4]) = builder.cx(qubits[0], qubits[4]);
+  qubits[2] = builder.h(qubits[2]);
   std::tie(qubits[1], qubits[2]) = builder.cx(qubits[1], qubits[2]);
   std::tie(qubits[0], qubits[1]) = builder.cx(qubits[0], qubits[1]);
+  // The triangle cannot embed in the square grid without routing.
+  std::tie(qubits[2], qubits[0]) = builder.cx(qubits[2], qubits[0]);
+  qubits = builder.barrier(qubits);
 
+  // Backward refinement must cross both readouts before releasing the
+  // barrier, even though the other four wires end directly at their sinks.
+  std::tie(qubits[0], std::ignore) = builder.measure(qubits[0]);
+  std::tie(qubits[0], std::ignore) = builder.measure(qubits[0]);
   for (size_t i = 0; i < 5; ++i) {
     builder.sink(qubits[i]);
   }
 
   auto moduleOp = builder.finalize();
-  ASSERT_TRUE(runMapping(moduleOp.get(), target,
-                         MappingPassOptions{.nlookahead = 15, .ntrials = 1})
-                  .succeeded());
+  ASSERT_TRUE(succeeded(runMapping(
+      *moduleOp, target,
+      MappingPassOptions{.nlookahead = 15, .ntrials = 4, .seed = 42})));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+  EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
 }
 
 TEST_F(MappingPassFixture, MapClassicalResultCapturedByNestedRegion) {

@@ -412,6 +412,11 @@ qubits on adjacent sites. A complete placement can avoid routing trials. If only
 the most frequent interactions fit, the mapper can use that placement as a
 starting layout and route the remaining gates.
 
+For repeated layout trials on a straight-line circuit, the mapper can record the
+operations on each wire once. It reuses these steps in both directions. For
+control flow or incomplete wire traversals, it follows the program graph on each
+trial.
+
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Final synthesis can change
