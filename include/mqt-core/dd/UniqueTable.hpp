@@ -16,7 +16,7 @@
 #include "dd/Edge.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/statistics/UniqueTableStatistics.hpp"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -134,7 +134,7 @@ public:
     }
     p->setNext(tables[v][key]);
     tables[v][key] = p;
-    stats[v].trackInsert();
+    ++stats[v].numEntries;
     ++entryCount_;
 
     return p;
@@ -153,7 +153,7 @@ public:
   ///
   /// @param idx The level index.
   /// Returns an error if idx does not name an allocated level.
-  [[nodiscard]] llvm::Expected<const UniqueTableStatistics&>
+  [[nodiscard]] llvm::Expected<const TableStatistics&>
   getStats(std::size_t idx) const;
 
   /// Get the total number of entries
@@ -200,7 +200,7 @@ private:
   std::vector<Table> tables;
 
   /// A collection of statistics
-  std::vector<UniqueTableStatistics> stats;
+  std::vector<TableStatistics> stats;
 
   /// Total entries across all levels, used by per-operation collection checks.
   std::size_t entryCount_ = 0U;
@@ -242,10 +242,8 @@ private:
           // put node pointed to by p on available chain
           memoryManager->returnEntry(p);
         }
-        ++stats[v].hits;
         return bucket;
       }
-      ++stats[v].collisions;
       bucket = bucket->next();
     }
 

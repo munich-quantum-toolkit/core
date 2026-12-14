@@ -60,7 +60,6 @@ Error UniqueTable::resize(const std::size_t nVars) {
   stats.resize(nVars);
   for (auto i = oldSize; i < nVars; ++i) {
     tables[i].resize(cfg.nBuckets);
-    stats[i].entrySize = sizeof(Bucket);
     stats[i].numBuckets = cfg.nBuckets;
   }
   cfg.nVars = nVars;
@@ -80,7 +79,6 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
   std::size_t v = 0U;
   for (auto& table : tables) {
     auto& stat = stats[v];
-    ++stat.gcRuns;
     for (auto& bucket : table) {
       NodeBase* p = bucket;
       NodeBase* lastp = nullptr;
@@ -124,11 +122,11 @@ void UniqueTable::clear() {
   gcLimit = cfg.initialGCLimit;
   entryCount_ = 0U;
   for (auto& stat : stats) {
-    stat.reset();
+    stat.numEntries = 0U;
   }
 };
 
-Expected<const UniqueTableStatistics&>
+Expected<const TableStatistics&>
 UniqueTable::getStats(const std::size_t idx) const {
   if (idx >= stats.size()) {
     return createStringError(

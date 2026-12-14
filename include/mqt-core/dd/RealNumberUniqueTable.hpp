@@ -15,7 +15,7 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "dd/MemoryManager.hpp"
-#include "dd/statistics/UniqueTableStatistics.hpp"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include <cstddef>
 #include <unordered_map>
@@ -113,12 +113,6 @@ public:
   /// Entry storage remains owned by the memory manager.
   void clear() noexcept;
 
-  /// Print the table.
-  void print() const;
-
-  /// Count the marked entries in the table
-  [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
-
 private:
   /// Typedef for a bucket in the table.
   using Bucket = RealNumber*;
@@ -145,7 +139,7 @@ private:
   MemoryManager* memoryManager{};
 
   /// A collection of statistics
-  UniqueTableStatistics stats{};
+  TableStatistics stats{};
 
   /// The initial garbage collection limit
   std::size_t initialGCLimit;

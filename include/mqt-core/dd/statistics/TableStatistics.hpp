@@ -13,40 +13,24 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 
 namespace dd {
 
-/// A utility class for storing statistics of a table
+/// Counters of a DD table.
+///
+/// Tables update these on every operation, so the set is limited to what the
+/// package acts on and what tests need to bound the work of an operation.
 struct TableStatistics {
-  /// The size of a single entry
-  std::size_t entrySize = 0U;
   /// The number of buckets in the table
-  std::size_t numBuckets = 0U;
+  size_t numBuckets = 0U;
   /// The number of entries in the table
-  std::size_t numEntries = 0U;
-  /// The peak number of entries in the table
-  std::size_t peakNumEntries = 0U;
-
-  /// The number of collisions
-  std::size_t collisions = 0U;
-  /// The number of successful lookups
-  std::size_t hits = 0U;
-  /// The number of lookups
-  std::size_t lookups = 0U;
-  /// The number of inserts
-  std::size_t inserts = 0U;
-
-  /// Track a new insert
-  void trackInsert() noexcept {
-    ++inserts;
-    ++numEntries;
-    peakNumEntries = std::max(peakNumEntries, numEntries);
-  }
-
-  /// Reset all statistics (except for peak values)
-  void reset() noexcept { numEntries = 0U; }
+  size_t numEntries = 0U;
+  /// The number of lookups since construction. The real-number table does not
+  /// count them.
+  size_t lookups = 0U;
+  /// The number of compute-table lookups that found their entry
+  size_t hits = 0U;
 };
 
 } // namespace dd

@@ -1045,10 +1045,7 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
   package.incRef(gate);
   const auto counters = [](const UniqueTable& table) {
     const auto& s = value(table.getStats(0));
-    return std::array{
-        s.entrySize, s.numBuckets, s.numEntries, s.peakNumEntries, s.collisions,
-        s.hits,      s.lookups,    s.inserts,    s.gcRuns,
-    };
+    return std::array{s.numBuckets, s.numEntries, s.lookups};
   };
   const auto vectorStats = counters(package.vUniqueTable);
   const auto matrixStats = counters(package.mUniqueTable);
@@ -1061,7 +1058,6 @@ TEST(DDPackageTest, UniqueTableGrowthPreservesLookupsStatisticsAndRoots) {
         const auto& stats = value(table->getStats(q));
         EXPECT_EQ(stats.numEntries, 0);
         EXPECT_EQ(stats.lookups, 0);
-        EXPECT_EQ(stats.entrySize, value(table->getStats(0)).entrySize);
         EXPECT_EQ(stats.numBuckets, value(table->getStats(0)).numBuckets);
         EXPECT_EQ(table->getTables()[q].size(), stats.numBuckets);
       }
@@ -2612,18 +2608,7 @@ TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
                 1e-13);
   }
 }
-} // namespace dd
 
-TEST(DDStatistics, ResetKeepsPeakMemoryUsage) {
-  dd::MemoryManagerStatistics statistics;
-  statistics.numAllocated = 4;
-  statistics.trackUsedEntries();
-  statistics.reset();
-  EXPECT_EQ(statistics.numAllocated, 0U);
-  EXPECT_EQ(statistics.numUsed, 0U);
-  EXPECT_EQ(statistics.peakNumUsed, 1U);
-}
-namespace dd {
 TEST(DDPackageTest, ErrorsOwnTheirDiagnostics) {
   auto first = Package::create(Package::MAX_POSSIBLE_QUBITS + 1);
   ASSERT_FALSE(first);

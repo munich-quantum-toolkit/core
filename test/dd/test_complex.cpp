@@ -103,8 +103,6 @@ TEST_F(CNTest, ComplexNumberCreation) {
   llvm::outs() << ComplexValue{1., 1.} << "\n";
   llvm::outs() << ComplexValue{1., -1.} << "\n";
   llvm::outs() << ComplexValue{1., -0.5} << "\n";
-  ut.print();
-  llvm::outs() << ut.getStats();
 }
 
 TEST_F(CNTest, NearZeroLookup) {

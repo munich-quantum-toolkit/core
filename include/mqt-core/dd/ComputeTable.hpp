@@ -111,10 +111,8 @@ public:
   void insertAt(const size_t key, const Operands&... operands,
                 const Result& result) {
     allocate();
-    if (valid[key]) {
-      ++stats.collisions;
-    } else {
-      stats.trackInsert();
+    if (!valid[key]) {
+      ++stats.numEntries;
       valid[key] = true;
     }
     table[key] = {.operands = {operands...}, .result = result};
@@ -123,7 +121,7 @@ public:
   /// Mark all entries invalid.
   void clear() {
     valid.assign(valid.size(), false);
-    stats.reset();
+    stats.numEntries = 0U;
   }
 
   /// Replace the bucket storage and discard cached results.
@@ -138,14 +136,13 @@ public:
     table.swap(replacement->table);
     valid.swap(replacement->valid);
     stats.numBuckets = numBuckets;
-    stats.reset();
+    stats.numEntries = 0U;
     return llvm::Error::success();
   }
 
 private:
   friend class Package;
   explicit ComputeTable(const size_t numBuckets) {
-    stats.entrySize = sizeof(Entry);
     stats.numBuckets = numBuckets;
   }
 
