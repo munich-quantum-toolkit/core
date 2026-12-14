@@ -78,7 +78,7 @@ foreach(format IN ITEMS qc jeff qir-base qir-adaptive)
   foreach(extension IN LISTS extensions)
     set(program "${OUTPUT_DIR}/${format}.${extension}")
     run_ok(compile "${source}" "--emit=${format}" -o "${program}")
-    run_ok(run "${program}" --qdmi-device=mqt.ddsim.default --shots=16)
+    run_ok(run "${program}" --qdmi-device=mqt.ddsim.default --shots=16 --seed=0)
     string(JSON width LENGTH "${result}" counts)
     if(NOT width EQUAL 1)
       message(FATAL_ERROR "Expected deterministic counts: ${result}")
@@ -91,10 +91,27 @@ foreach(format IN ITEMS qc jeff qir-base qir-adaptive)
   endforeach()
 endforeach()
 
-run_bad("requires --qdmi-device" run "${source}")
-run_bad("require DDSIM" simulate "${source}" --qdmi-device=other)
-run_bad("require DDSIM" run "${source}" --qdmi-device=other --seed=1)
+# Numeric QIR records do not contribute bits to a histogram.
+set(array_source "OPENQASM 3; output array[int, 2] a; a[0] = 4; a[1] = 7;")
+set(array_qir "${OUTPUT_DIR}/array.ll")
+file(WRITE "${source}" "${array_source}")
+run_ok(compile "${source}" --emit=qir-adaptive -o "${array_qir}")
+run_bad("Counts require a nonempty classical bit output" simulate "${array_qir}" --shots=2)
+file(WRITE "${source}" "${array_source} output array[bool, 1] b; b[0] = true;")
+run_ok(compile "${source}" --emit=qir-adaptive -o "${array_qir}")
+run_ok(simulate "${array_qir}" --shots=2)
+string(JSON count GET "${result}" counts 1)
+if(NOT count EQUAL 2)
+  message(FATAL_ERROR "Expected only the Boolean array element in counts: ${result}")
+endif()
+
+run_bad("run requires --qdmi-device" run "${source}")
+run_bad(
+  "simulate requires --qdmi-device=mqt.ddsim.default" simulate "${source}" --qdmi-device=other)
+run_bad("value invalid" simulate "${source}" --seed=-1)
 run_bad("must be positive" simulate "${source}" --shots=0)
+file(WRITE "${source}" "OPENQASM 3; qubit[4] q; x q[2];")
+run_bad("Counts require a nonempty classical bit output" simulate "${source}")
 run_bad("[Nn]o such file|cannot find|not find" simulate "${OUTPUT_DIR}/missing.ll")
 file(WRITE "${OUTPUT_DIR}/invalid.qasm" "not OpenQASM")
 run_bad("." simulate "${OUTPUT_DIR}/invalid.qasm")
@@ -102,14 +119,15 @@ foreach(extension IN ITEMS json qpy)
   file(WRITE "${OUTPUT_DIR}/unsupported.${extension}" "{}")
   run_bad("." simulate "${OUTPUT_DIR}/unsupported.${extension}")
 endforeach()
-foreach(
-  ir
-  IN
-  ITEMS
-  "not LLVM IR"
-  "define void @main() { ret void }"
-  "define void @main() \"entry_point\" { ret void }"
-  "define void @main() \"entry_point\" \"qir_profiles\"=\"invalid\" { ret void }")
+file(WRITE "${OUTPUT_DIR}/failed.ll"
+     "define i64 @main() \"entry_point\" \"qir_profiles\"=\"adaptive_profile\" { ret i64 7 }")
+run_bad("QDMI job did not complete successfully" simulate "${OUTPUT_DIR}/failed.ll")
+file(WRITE "${OUTPUT_DIR}/invalid.ll" "not LLVM IR")
+run_bad("error" simulate "${OUTPUT_DIR}/invalid.ll")
+file(WRITE "${OUTPUT_DIR}/invalid.ll" "define void @main() { ret void }")
+run_bad("QIR requires exactly one entry point" simulate "${OUTPUT_DIR}/invalid.ll")
+foreach(ir IN ITEMS "define void @main() \"entry_point\" { ret void }"
+        "define void @main() \"entry_point\" \"qir_profiles\"=\"invalid\" { ret void }")
   file(WRITE "${OUTPUT_DIR}/invalid.ll" "${ir}")
-  run_bad("." simulate "${OUTPUT_DIR}/invalid.ll")
+  run_bad("requires a Base or Adaptive profile" simulate "${OUTPUT_DIR}/invalid.ll")
 endforeach()

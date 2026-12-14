@@ -71,6 +71,7 @@ x q;
 
 TEST(OpenQASMFrontendTest, PreservesSourceNamesInSemanticDiagnostics) {
   llvm::SourceMgr sourceMgr;
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(sourceMgr));
   sourceMgr.AddNewSourceBuffer(
       llvm::MemoryBuffer::getMemBufferCopy(
           "OPENQASM 3.0;\nqubit q;\nunknown q;\n", "fixture.qasm"),
@@ -101,7 +102,8 @@ TEST(OpenQASMFrontendTest, LocatesVersionAndOutputDiagnosticsPrecisely) {
           "OPENQASM 3.1;\nqubit q;\noutput bit result;\n",
           "incomplete-output.qasm"),
       llvm::SMLoc());
-  auto output = openqasm::frontend::analyzeOpenQASM(outputSources);
+  auto output = openqasm::frontend::analyzeOpenQASM(
+      outputSources, openqasm::frontend::GatePolicy::Strict);
   ASSERT_FALSE(output);
   ASSERT_FALSE(output.diagnostics.empty());
   EXPECT_EQ(output.diagnostics.front().location.filename,
@@ -185,15 +187,18 @@ int result = outer + nested;
       llvm::MemoryBuffer::getMemBufferCopy(R"qasm(
 int outer = 1;
 include "nested.inc";
+qubit q; h q;
 int after = nested;
 )qasm",
                                            "outer.inc"),
       llvm::SMLoc());
   sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBufferCopy("int nested = 2;\n", "nested.inc"),
+      llvm::MemoryBuffer::getMemBufferCopy(
+          "include \"stdgates.inc\"; int nested = 2;\n", "nested.inc"),
       llvm::SMLoc());
 
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(sourceMgr);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      sourceMgr, openqasm::frontend::GatePolicy::Strict);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->scalars.size(), 4);
   EXPECT_EQ(analyzed.program->scalars[0].name, "outer");
@@ -561,8 +566,8 @@ TEST(OpenQASMFrontendTest, DiagnosesMalformedLexicalAndGrammarFamilies) {
           .source = "OPENQASM 3.1; float value = 1e99999;",
       },
       {
-          .name = "unsupported-duration",
-          .source = "OPENQASM 3.1; duration delay;",
+          .name = "missing-duration-initializer",
+          .source = "OPENQASM 3.1; duration wait_time;",
       },
       {
           .name = "opaque-with-body",
@@ -633,10 +638,20 @@ if (int[2](value) == -1) {}
 
 TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
   constexpr auto reservedWords = std::to_array<llvm::StringLiteral>({
-      "defcalgrammar", "def",     "cal",     "defcal",  "extern",
-      "box",           "let",     "end",     "return",  "pragma",
-      "readonly",      "mutable", "complex", "void",    "stretch",
-      "durationof",    "im",      "#dim",    "#pragma",
+      "defcalgrammar",
+      "cal",
+      "defcal",
+      "extern",
+      "box",
+      "let",
+      "end",
+      "pragma",
+      "complex",
+      "void",
+      "stretch",
+      "durationof",
+      "im",
+      "#pragma",
   });
   for (const auto keyword : reservedWords) {
     SCOPED_TRACE(keyword.str());
@@ -648,7 +663,16 @@ TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
               std::string::npos);
   }
 
-  for (const auto* keyword : {"input", "array", "delay"}) {
+  for (const auto* keyword : {
+           "input",
+           "array",
+           "delay",
+           "def",
+           "return",
+           "readonly",
+           "mutable",
+           "#dim",
+       }) {
     SCOPED_TRACE(keyword);
     auto parsed = openqasm::frontend::parseOpenQASM(
         std::string("OPENQASM 3.1; int ") + keyword + " = 0;");

@@ -55,7 +55,7 @@ base_llvm = base.to_llvm_ir(copy=True)
 print(base_llvm)
 ```
 
-For synchronous simulation, the program provides `sample(shots=1024, seed=0)`
+For synchronous simulation, the program provides `sample(shots=1024, seed=None)`
 and `simulate()` without consuming it. These use the bundled DDSIM worker;
 `simulate()` returns an uncollapsed NumPy statevector in QIR runtime qubit
 order, which can differ from source-circuit order after compilation. It rejects
@@ -72,15 +72,15 @@ Its {py:meth}`~mqt.core.mlir.QIRProgram.to_llvm_ir` method consumes it and
 returns LLVM assembly. Here, `copy=True` keeps the program for bitcode export
 below. The entry-point attributes identify `base_profile`, the output schema,
 and the required static qubit and result capacities. The module flags identify
-the minimum required QIR version and whether dynamic resource management is
-used. By default, Base Profile programs use QIR 2.0. Adaptive programs use 2.1
-when they require dynamic qubit or result allocation, or runtime arrays; other
-Adaptive programs use 2.0. Output labels and ordinary output-array records do
-not require 2.1. A target environment can constrain accepted versions, for
-example `>=2,<3`. Compilation selects the lowest known version that satisfies
-the program and target; a range of `>=2.1,<3` therefore emits 2.1 even for a
-program with only static resources. A bare numeric target version remains a
-same-major upper bound.
+the selected QIR version and whether the program allocates resources
+dynamically. The compiler selects the lowest supported version that meets both
+the program's requirements and the target's version range. Static programs can
+use QIR 2.0. Dynamic qubit or result allocation and runtime arrays require 2.1.
+Output labels and `array_record_output` work with either version. Recording an
+entire Result array with `result_array_record_output` requires 2.1.
+
+A target range of `>=2.1,<3` selects 2.1 even for a static program. A bare
+version such as `2.1` sets an upper bound within the same major version.
 
 For a custom pipeline, a {py:class}`~mqt.core.mlir.QCProgram` also provides
 `to_qir(QIRProfile.BASE)` and `to_qir(QIRProfile.ADAPTIVE)`. These conversions
@@ -97,11 +97,11 @@ programs unless `copy=True` is set.
 
 For a synchronous result, pass LLVM text as `str` or bitcode as `bytes` to
 `sample` or `simulate`. MQT Core reads the entry point's Base or Adaptive
-profile and the QIR version from module metadata. QIR supports seed `0` for
-randomness and positive signed 32-bit seeds. Reproducibility requires the same
-program, build, execution path, and worker configuration. A profile declaration
-is not LLVM conformance validation. Use the QDMI job API below for asynchronous
-execution and additional result types.
+profile and the QIR version from module metadata. Omit `seed` for fresh
+randomness or pass an unsigned 32-bit integer for reproducible sampling.
+Reproducibility requires the same program, build, execution path, and worker
+configuration. A profile declaration is not LLVM conformance validation. Use the
+QDMI job API below for asynchronous execution and additional result types.
 
 ```{code-cell} ipython3
 from mqt.core.mlir import sample, simulate
@@ -126,21 +126,20 @@ from mqt.core.qdmi import ProgramFormat
 from mqt.core.qdmi import open_device
 
 device = open_device("mqt.ddsim.default")
-job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, custom1=7)
+job = device.submit_job(base_llvm, ProgramFormat.QIR_BASE_STRING, num_shots=256, seed=7)
 assert job.wait()
 counts = job.get_counts()
 assert set(counts) <= {"00", "11"} and sum(counts.values()) == 256
 counts
 ```
 
-`custom1` is DDSIM's positive integer sampling seed. Use
-{py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same program to
-LLVM bitcode, then submit those bytes without an intermediate file:
+Use {py:meth}`~mqt.core.mlir.QIRProgram.to_bitcode` to serialize the same
+program to LLVM bitcode, then submit those bytes without an intermediate file:
 
 ```{code-cell} ipython3
 bitcode = base.to_bitcode()
 assert isinstance(bitcode, bytes)
-binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, custom1=7)
+binary_job = device.submit_job(bitcode, ProgramFormat.QIR_BASE_MODULE, num_shots=256, seed=7)
 assert binary_job.wait()
 assert binary_job.get_program(bytes) == bitcode
 assert binary_job.get_counts() == counts
@@ -199,8 +198,8 @@ records the result array, and `dynamic_qubit_management` and
 `dynamic_result_management` describe resource allocation. LLVM prints the
 conditional-loop bit pattern as `i2 -2` (binary `10`). Other programs can also
 carry `int_computations`, `float_computations`, `ir_functions`,
-`multiple_target_branching`, and `multiple_return_points` flags when their
-lowered instructions require those capabilities.
+`multiple_target_branching`, `multiple_return_points`, and `writable_results`
+flags when their lowered instructions require those capabilities.
 
 A profile name alone does not describe every device's capabilities. When
 compiling for a device, use the
@@ -214,7 +213,7 @@ for payload, program_format in (
     (adaptive_llvm, ProgramFormat.QIR_ADAPTIVE_STRING),
     (adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE),
 ):
-    adaptive_job = device.submit_job(payload, program_format, num_shots=32, custom1=7)
+    adaptive_job = device.submit_job(payload, program_format, num_shots=32, seed=7)
     assert adaptive_job.wait()
     assert adaptive_job.get_counts() == {"0": 32}
     print(program_format.name, adaptive_job.get_counts())
@@ -252,7 +251,7 @@ When execution is the goal, let the compiler select a device-compatible format:
 from mqt.core.mlir import submit_program
 
 compiled = compile_program(circuit, target=device)
-qiskit_job = submit_program(compiled, target=device, num_shots=256, custom1=7)
+qiskit_job = submit_program(compiled, target=device, num_shots=256, seed=7)
 assert qiskit_job.wait()
 assert set(qiskit_job.get_counts()) <= {"00", "11"}
 print(compiled.program_format.name)
@@ -266,23 +265,32 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records computed Boolean results directly. For classical
-registers, it preserves both result order and the values at the time they were
-read. Registers containing only measurements can use QIR result arrays when
-stores can be combined safely; computed values and runtime-indexed stores use
-Boolean storage.
+Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
+prints each integer as a signed decimal value, including array elements. For
+example, an OpenQASM `uint[64]` with all bits set prints as `-1`.
 
-Enable capture with DDSIM's boolean `custom2` parameter, then request the stream
-from `CustomProperty.CUSTOM1`:
+For classical registers, the compiler preserves result order and the values at
+the time they were read. Registers containing only measurements can use QIR
+result arrays when stores can be combined safely. Computed values and
+runtime-indexed stores use Boolean storage by default. If the target supports
+QIR 2.1 arrays and writable Results, the compiler can also use a Result array
+for a register that contains computed bits.
+
+Enable capture with `capture_qir_output=True` and retrieve the stream with
+`ddsim.QIR_OUTPUT`.
 
 ```{code-cell} ipython3
-from mqt.core.qdmi import CustomProperty
+from mqt.core import ddsim
 
 recorded_job = device.submit_job(
-    adaptive_bitcode, ProgramFormat.QIR_ADAPTIVE_MODULE, num_shots=2, custom1=7, custom2=True
+    adaptive_bitcode,
+    ProgramFormat.QIR_ADAPTIVE_MODULE,
+    num_shots=2,
+    seed=7,
+    custom_parameters=ddsim.job_parameters(capture_qir_output=True),
 )
 assert recorded_job.wait()
-output = recorded_job.get_custom_result(CustomProperty.CUSTOM1, str)
+output = recorded_job.get_custom_result(ddsim.QIR_OUTPUT, str)
 assert isinstance(output, str)
 assert output.count("START\n") == 2 and output.count("END\t0\n") == 2
 print(output, end="")
@@ -290,9 +298,8 @@ print("Counts:", recorded_job.get_counts())
 assert recorded_job.get_counts() == {"0": 2}
 ```
 
-The parameter and result slots are separate: **job parameter CUSTOM1** is the
-seed; **job result CUSTOM1** contains the captured text. The same capture API
-works for Base and Adaptive profiles, with text or bitcode input.
+**Job result CUSTOM1** contains the captured text. The same capture API works
+for Base and Adaptive profiles, with text or bitcode input.
 
 Capture is off by default. The stream uses QIR record order; QDMI shots and
 counts place the highest-index bit first. Capture jobs provide both results, and
@@ -328,17 +335,37 @@ declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records computed Boolean (`i1`) results
-directly, without output-register storage. Other entry results are unsupported,
-including a constant-zero `i64`: explicit QC and QCO returns are program data,
-never exit codes. Programs without results use a void QC or QCO entry function.
-These requirements apply with and without a target. Keep other classical
-temporaries local, or use OpenQASM or jeff interchange for wider scalar program
-outputs.
+execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
+scalars. Integer output requires integer computation support. MQT Core declares
+the widths used for computation. For example, extending an `i32` to `i64` only
+to record it requires just `i32` arithmetic. If there are no integer
+computations, MQT Core declares `i64` for the recorder.
 
-Base Profile requires every recorded bit to come from a measurement. Static
-Result storage has no specified initial value; use Adaptive Profile for outputs
-that retain their classical zero initialization.
+Explicit QC and QCO returns are program data. Programs without results use a
+void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
+output types.
+
+Adaptive Profile can record owned array snapshots with one to seven static
+dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
+dimension produces an array record, with Boolean, integer, or double values in
+row-major order. Angles are doubles in radians. An empty array record cannot
+convey its element type or trailing dimensions, so conversion rejects empty
+arrays. Base Profile rejects all array snapshots.
+
+[Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
+to read the shape and numeric values. Binary counts include only measurement and
+Boolean results. The `mqt-core simulate` and `mqt-core run` commands print
+counts and require at least one output bit. For QIR with only numeric outputs,
+use the captured stream instead.
+
+Base Profile requires every recorded bit to come from a measurement. Static QIR
+Results have no specified initial value. When a read or output can observe an
+initial zero, Adaptive compilation initializes the register in Boolean storage
+or writes zero to the Result slots. The compiler uses the optional
+[writable results extension](https://github.com/qir-alliance/qir-spec/blob/main/specification/profiles/Adaptive_Profile.md#user-content-bullet-12-writable-measurement-results)
+only when the target accepts QIR 2.1 and explicitly supports both
+`qir.writable-results` and `qir.arrays`. The latter capability allows the
+compiler to record the returned register as a Result array.
 
 Measurements and CBit allocations must be in the entry function. A returned
 scalar measurement can share Result storage with a register only when constant
@@ -362,11 +389,11 @@ runtime calls still fail. Authored programs without version flags are accepted;
 their runtime declarations still undergo the same type checks.
 
 Classical array copies require ranked memrefs. Fixed contiguous copies use
-[LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#supported-llvm-array-operations);
+[LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#user-content-supported-llvm-array-operations);
 other layouts use loops and require the corresponding backwards-branching
 capability. Math operations such as `sqrt` lower to LLVM intrinsics. DDSIM
 executes these intrinsics, but they are outside the
-[floating-point instructions required by QIR](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/profiles/Adaptive_Profile.md#classical-instructions).
+[floating-point instructions required by QIR](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/profiles/Adaptive_Profile.md#user-content-classical-instructions).
 Check the backend's extensions when using these operations.
 
 MQT Core provides dedicated QIS functions for variants with one or two control
@@ -388,28 +415,21 @@ QIR-Runner Pauli-axis operation named `r` is not part of MQT's QIS.
 
 ### Program data and result access
 
-The QDMI Device accepts jobs in the following program formats: QASM2, QASM3, QIR
-Base/Adaptive Profile Module (LLVM bitcode), and QIR Base/Adaptive Profile
-String (LLVM assembly).
+The {doc}`DDSIM device <../qdmi/ddsim_device>` accepts OpenQASM 2 and 3 and both
+QIR profiles as LLVM assembly or bitcode. For other QDMI devices, use
+`Device::supportsJob` to check the format, program count, and job parameters
+without submitting a job.
 
-QDMI C++ applications pass a `std::string` to `Device::submitJob` for a text
-program, or a `std::span<const std::byte>` for a binary module. The same method
-accepts a span of text or binary programs for a multi-program job.
-`Device::supportsJob` checks whether the device accepts a format, program count,
-and set of job parameters without sending programs or submitting a job. Text
-includes the required terminator once; binary programs preserve their exact
-bytes, including embedded nulls. `Job::getProgramBytes()` retrieves those bytes
-without interpreting their contents or removing terminal null bytes.
-`Job::getProgram()` retrieves null-terminated text. It rejects known binary and
-non-text formats based on their QDMI format identifier, even if their data
-happens to end in a null byte.
+Pass LLVM assembly as a `std::string` to `Device::submitJob` or a Python `str`
+to `Device.submit_job`. For bitcode, use `std::span<const std::byte>` or Python
+`bytes`. Both APIs accept sequences of programs. The Python `num_shots` argument
+is optional for device-defined formats that encode the repetition count in the
+program.
 
-The Python API follows the same distinction: pass `str` or `bytes` to
-`Device.submit_job` for one program, or a sequence of either type for multiple
-programs. `Job.get_program(bytes)` returns the exact program bytes. By default,
-`Job.get_program()` decodes a null-terminated text program and rejects known
-binary or non-text formats. The `num_shots` argument is optional for
-device-defined formats that encode their repetition count in the program.
+Use `Job::getProgramBytes()` or `Job.get_program(bytes)` to read the exact
+bytes, including embedded or trailing nulls. Text includes its terminator.
+`Job::getProgram()` and `Job.get_program()` read null-terminated text and reject
+known binary formats even if the data ends in a null byte.
 
 Direct host functions called by the JIT must obey their declared ABI and must
 not throw. Host function pointers cannot be sent to a DDSIM worker because they
@@ -422,17 +442,10 @@ terminate; see [runtime failures](#runtime-failures). Textual output uses a
 borrowed `llvm::raw_ostream` that must outlive the session; passing null
 disables it.
 
-Every DDSIM QIR job owns its JIT session, runtime, simulator state,
-random-number generator, and output settings. QIR jobs can therefore execute
-concurrently without sharing measurements or output records. DDSIM records
-result bits directly and formats textual records only when capture is enabled.
-
-The JIT checks for terminal sampling before native code generation. When the
-first check fails, it simplifies the sampling program with LLVM's O1 module
-pipeline and checks again. Inlining a helper can expose a terminal circuit.
-Automatic loop unrolling is disabled. State extraction skips this O1 pipeline.
-Exported QIR uses profile-preserving cleanup, including promotion of local
-classical storage to SSA values.
+Each QIR program in a DDSIM job runs independently. Parallel workers can share
+compiled code. Each worker has its own runtime, simulator state, and
+random-number generator. With capture enabled, each worker records its own
+textual output.
 
 ### Sampling and state extraction
 
@@ -440,25 +453,31 @@ Sampling supports Base and Adaptive formats. For either profile with an acyclic,
 unconditional entry path, constant gate arguments, terminal Z measurements and
 scalar result records, DDSIM prepares the DD once and samples it for all shots.
 The runtime preserves repeated or reordered results, constant numeric records,
-and tuple or array headers. Classical memory accesses, helper calls, or
-conditional branches that survive simplification exclude this terminal
-optimization. Resets, dynamic resources, global destructors, Boolean output
-records, and generic controlled argument arrays also exclude it.
+and tuple or array headers. The JIT can recognize a terminal circuit after
+inlining a helper. Classical memory accesses, helper calls, or conditional
+branches that remain after simplification exclude this optimization. So do
+resets, dynamic resources, global destructors, Boolean output records, and
+generic controlled argument arrays.
 
 With capture disabled, `JitSession::sampleCounts` can group shots by measurement
-outcomes and replay deterministic prefixes for sibling paths. After
-simplification, eligible programs use only local stack memory, defined constant
-globals, direct supported QIR calls, and deterministic scalar LLVM intrinsics.
-Remaining helper calls, heap-allocated classical arrays, lifecycle hooks, native
-effects, and pointer-address observations exclude grouping. If such a program
-also has no result reads or explicit resets, a trial defers measurements and
-collects the output projection, including dynamically allocated result arrays.
-Gates on measured wires or reuse of released qubits reject the trial. Successful
-trials sample a histogram directly from the retained DD; rejected trials use
-ordinary grouped sampling. Other supported programs execute once per shot.
+outcome and replay their common execution path. Eligible programs can use stack
+memory, defined constant globals, deterministic scalar LLVM intrinsics, and
+direct QIR calls. A controlled gate can consume temporary arrays or tuples
+created and released in its basic block. General heap use, remaining helper
+calls, lifecycle hooks, native effects and pointer-address observations require
+per-shot execution.
 
-A fixed seed reproduces outcomes for the same execution path; sequences need not
-match across different sampling algorithms or software versions.
+For counts alone, the JIT can also try to defer measurements and sample a
+histogram from one retained state. This works with dynamic result arrays. A
+classical write replaces the corresponding measurement in the output. Reads and
+resets rule out this shortcut. For temporary controlled-gate arguments, the JIT
+checks that gates and qubit allocations finish before the first measurement or
+release on every path. If a gate uses a measured wire or an allocation reuses a
+released wire, the runtime discards the trial and falls back to grouped or
+per-shot execution.
+
+A fixed seed reproduces outcomes on the same execution path. Sequences can
+differ across sampling algorithms and software versions.
 
 When provided for static resources, `required_num_qubits` and
 `required_num_results` specify capacities, and out-of-range IDs are rejected.

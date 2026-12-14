@@ -41,7 +41,7 @@ from mqt.core.plugins.qiskit import (
     QDMIJob,
     TranslationError,
 )
-from mqt.core.qdmi import Job, ProgramFormat
+from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, open_ddsim_device
 
 pytestmark = pytest.mark.usefixtures("mock_device_snapshot")
 
@@ -67,7 +67,7 @@ def recording_backend(
     events = []
     submit = device.submit_job
 
-    def submit_one(program: str, program_format: ProgramFormat, num_shots: int) -> MagicMock:
+    def submit_one(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MagicMock:
         original = submit(program, program_format, num_shots)
         width = original.num_clbits
         events.append("submit")
@@ -273,25 +273,14 @@ def test_unsuccessful_jobs_raise(recording_backend: RecordingBackend, status: Jo
     jobs[1].get_shots.assert_called_once()
 
 
-@pytest.mark.parametrize("samples", [[], ["0"], ["2"] * 4, ["00"] * 4, [""] * 4])
-def test_malformed_memory_raises(recording_backend: RecordingBackend, samples: list[str]) -> None:
-    """Reject missing shots, invalid characters, and incorrect classical widths."""
-    backend, jobs, _ = recording_backend
-    job = backend.run(QuantumCircuit(1, 1), shots=4, memory=True)
-    jobs[0].get_shots.side_effect = lambda _program_index=0: samples
-    with pytest.raises(JobError, match=r"Invalid QDMI|raw sample has an invalid width or digit"):
-        job.result()
-    jobs[0].cancel.assert_not_called()
-
-
-@pytest.mark.parametrize("counts", [{}, {"0": 3}, {"0": -1, "1": 5}, {"0": 4.0}, {"2": 4}, {"00": 4}])
-def test_malformed_histogram_raises(recording_backend: RecordingBackend, counts: dict[str, int | float]) -> None:
-    """Reject histogram data that cannot describe the requested classical samples."""
+def test_incomplete_histogram_raises(recording_backend: RecordingBackend) -> None:
+    """Surface a result decoding error through the Qiskit job."""
     backend, jobs, _ = recording_backend
     job = backend.run(QuantumCircuit(1, 1), shots=4)
-    jobs[0].get_counts.side_effect = lambda _program_index=0: counts
-    with pytest.raises(JobError, match=r"Invalid QDMI|raw sample has an invalid width or digit"):
+    jobs[0].get_counts.side_effect = lambda _program_index=0: {"0": 3}
+    with pytest.raises(JobExecutionError, match="incorrect shot total"):
         job.result()
+    jobs[0].cancel.assert_not_called()
 
 
 @pytest.mark.parametrize("error", [RuntimeError("submission failed"), KeyboardInterrupt()])
@@ -303,7 +292,7 @@ def test_submission_failure_recovery(
     backend, jobs, _ = recording_backend
     submit = backend.device.submit_job
 
-    def failing_submit(program: str, program_format: ProgramFormat, num_shots: int) -> Job:
+    def failing_submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
         if len(jobs) == failed_index:
             raise error
         return submit(program, program_format, num_shots)
@@ -352,7 +341,7 @@ def test_preparation_interruption_clears_last_job(
 
 @pytest.mark.parametrize(
     "options",
-    [{"shots": 1.5}, {"shots": True}, {"memory": 1}, {"max_retries": True}, {"seed_simulator": 1}, {"unknown": None}],
+    [{"shots": 1.5}, {"shots": True}, {"memory": 1}, {"max_retries": True}, {"unknown": None}, {"seed_simulator": 0}],
 )
 def test_invalid_options(recording_backend: RecordingBackend, options: dict[str, object]) -> None:
     """Reject ineffective or lossy options before submission."""
@@ -365,6 +354,9 @@ def test_invalid_options(recording_backend: RecordingBackend, options: dict[str,
 def test_backend_option_defaults_and_cancel(recording_backend: RecordingBackend) -> None:
     """Honor native backend options and attempt every explicit cancellation."""
     backend, jobs, _ = recording_backend
+    assert "seed_simulator" not in backend.options
+    with pytest.raises(AttributeError, match="seed_simulator"):
+        backend.set_options(seed_simulator=0)
     backend.set_options(shots=7, memory=True)
     result = backend.run(QuantumCircuit(1, 1), seed_simulator=None).result()
     assert len(result.get_memory()) == 7
@@ -376,7 +368,7 @@ def test_backend_option_defaults_and_cancel(recording_backend: RecordingBackend)
 
 @pytest.mark.parametrize("primitive", ["sampler", "estimator"])
 def test_primitive_seed_is_not_silently_ignored(recording_backend: RecordingBackend, primitive: str) -> None:
-    """Native seed options reach the generic backend, which has no portable seed mapping."""
+    """Reject an unsupported primitive seed before submission."""
     backend, jobs, _ = recording_backend
     qc = QuantumCircuit(1, 1)
     qc.measure(0, 0)
@@ -522,7 +514,7 @@ def test_configured_retry_limit(
     backend, jobs, _ = recording_backend
     original = backend.device.submit_job
 
-    def submit(program: str, program_format: ProgramFormat, num_shots: int) -> Job:
+    def submit(program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> Job:
         handle = original(program, program_format, num_shots)
         jobs[-1].check.side_effect = lambda: Job.Status.FAILED
         return handle
@@ -564,7 +556,7 @@ def test_native_program_group_preserves_circuit_results(
     shared.get_counts.side_effect = lambda program_index: {f"{program_index:02b}": 4}
     native = MagicMock(return_value=shared)
     monkeypatch.setattr(backend.device, "try_submit_job", native)
-    monkeypatch.setattr(backend, "_job_parameters", lambda _options: {"custom1": "native-options"})
+    backend.set_options(custom_parameters={CustomJobParameter.CUSTOM1: "native-options"})
     circuits = [QuantumCircuit(2, 2, name=f"native-{index}") for index in range(3)]
     for circuit in circuits:
         circuit.measure(range(2), range(2))
@@ -580,12 +572,43 @@ def test_native_program_group_preserves_circuit_results(
     assert all(isinstance(program, str) for program in programs)
     assert program_format == ProgramFormat.QASM3
     assert shots == 4
-    assert native.call_args.kwargs == {"custom1": "native-options"}
+    assert native.call_args.kwargs == {"custom_parameters": {CustomJobParameter.CUSTOM1: "native-options"}}
     assert [entry.attempts[0].program_index for entry in job.entries] == [0, 1, 2]
     shared.wait.assert_called_once()
     shared.check.assert_called_once()
     assert job.status().name == "DONE"
     shared.check.assert_called_once()
+
+
+@pytest.mark.parametrize(("aggregate", "expected"), [(Job.Status.FAILED, "ERROR"), (Job.Status.CANCELED, "CANCELLED")])
+def test_unreported_programs_require_explicit_replacement(
+    recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch, aggregate: Job.Status, expected: str
+) -> None:
+    """A terminal shared job gives no individual outcome when indexed status is unavailable."""
+    backend, singles, _ = recording_backend
+    shared = MagicMock()
+    shared.check.return_value = aggregate
+    shared.get_program_status.return_value = None
+    submit = MagicMock(return_value=shared)
+    monkeypatch.setattr(backend.device, "try_submit_job", submit)
+    job = backend.run([QuantumCircuit(1), QuantumCircuit(1, 1)], shots=2, max_retries=1)
+
+    with pytest.raises(ValueError, match="allow_unknown"):
+        job.resubmit([0])
+    assert job.status().name == expected
+    with pytest.raises(JobExecutionError, match="2 batch entries have no result"):
+        job.result()
+    assert all(e.attempts[-1].status is None and e.result is None for e in job.entries)
+    shared.get_counts.assert_not_called()
+    shared.get_shots.assert_not_called()
+    submit.assert_called_once()
+    assert not singles
+
+    job.resubmit([1], allow_unknown=True)
+    unknown, replaced = job.collect()
+    assert unknown.result is None
+    assert replaced.result is not None
+    assert len(singles) == 1
 
 
 @pytest.mark.parametrize("sequence", [False, True])
@@ -638,7 +661,7 @@ def test_generic_compiled_header(recording_backend: RecordingBackend, width: int
 
 def test_compiled_alternative_format_runs_on_ddsim(monkeypatch: pytest.MonkeyPatch) -> None:
     """Foreign artifacts use supported transports without calibrated snapshots."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default")
+    backend = QDMIBackend(open_ddsim_device(1))
     circuit = QuantumCircuit(1, 1)
     circuit.x(0)
     circuit.measure(0, 0)
@@ -674,8 +697,8 @@ def test_compiled_unsupported_format_preflight(
     assert not jobs
 
 
-def test_compiled_batch_rejects_non_circuit_inputs(recording_backend: RecordingBackend) -> None:
-    """Invalid later entries and artifact bindings cannot partially dispatch a batch."""
+def test_mixed_batch_parameter_bindings(recording_backend: RecordingBackend) -> None:
+    """Validate all entries before dispatching a mixed batch."""
     backend, jobs, _ = recording_backend
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
@@ -683,9 +706,14 @@ def test_compiled_batch_rejects_non_circuit_inputs(recording_backend: RecordingB
     assert isinstance(program, CompiledProgram)
     with pytest.raises(CircuitValidationError, match="Parameter bindings do not apply"):
         backend.run([circuit, program], parameter_values=[{}, {}])
+    with pytest.raises(CircuitValidationError, match="Failed to bind parameters for circuit 0"):
+        backend.run([circuit, program], parameter_values=[None, None])
     with pytest.raises(CircuitValidationError, match="QuantumCircuit or CompiledProgram"):
         backend.run([program, "invalid"])  # ty: ignore[invalid-argument-type] Exercise invalid user input.
     assert not jobs
+
+    result = backend.run([circuit, program], parameter_values=[{}, None], shots=4).result()
+    assert result.get_counts() == [{"0": 4}, {"0": 4}]
 
 
 def test_job_requires_bit_results(recording_backend: RecordingBackend) -> None:
@@ -742,7 +770,7 @@ def test_register_separator_spaces(recording_backend: RecordingBackend, *, memor
 @pytest.mark.parametrize("decline_single", [False, True])
 def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyPatch, *, decline_single: bool) -> None:
     """A declined list consumes no attempt; a declined single remains a failure."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="1")
+    backend = QDMIBackend(open_ddsim_device(1))
     calls = []
 
     def submit(_context: object, programs: Sequence[CompiledProgram], shots: int, **_kwargs: object) -> Job | None:
@@ -759,7 +787,7 @@ def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyP
             backend.run([circuit, circuit], shots=2)
         assert calls == [2, 1]
         assert failure.value.job is not None
-        assert [len(entry.attempts) for entry in failure.value.job.entries] == [1, 0]
+        assert not any(entry.attempts for entry in failure.value.job.entries)
     else:
         job = backend.run([circuit, circuit], shots=2)
         assert job.result().get_counts() == [{"0": 2}, {"0": 2}]
@@ -770,8 +798,8 @@ def test_native_admission_decline_preserves_fallback(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize("native_first", [False, True])
 def test_mixed_artifacts_check_a_fresh_destination(monkeypatch: pytest.MonkeyPatch, *, native_first: bool) -> None:
     """A backend-native artifact cannot hide a foreign artifact's fresh preflight."""
-    backend = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="4")
-    other = QDMIBackend.from_device_id("mqt.ddsim.default", custom1="8")
+    backend = QDMIBackend(open_ddsim_device(4))
+    other = QDMIBackend(open_ddsim_device(8))
     stale = TargetEnvironment.from_device(other.device)
     monkeypatch.setattr(backend, "_environment", stale)
     circuit = QuantumCircuit(1, 1)

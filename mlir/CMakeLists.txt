@@ -18,7 +18,7 @@ if(NOT MQT_CORE_INSTALL)
   set(LLVM_INSTALL_TOOLCHAIN_ONLY ON)
 endif()
 
-function(mqt_mlir_apply_target_options target_name)
+function(mqt_mlir_target_use_project_options target_name)
   target_link_libraries(${target_name} PRIVATE MQT::ProjectOptions)
   llvm_update_compile_flags(${target_name})
   mqt_llvm_target_disable_rtti(${target_name})
@@ -28,20 +28,6 @@ function(mqt_mlir_apply_target_options target_name)
 
   if(COMPILER_SUPPORTS_WNO_CAST_QUAL)
     target_compile_options(${target_name} PRIVATE -Wno-cast-qual)
-  endif()
-endfunction()
-
-function(mqt_mlir_target_use_project_options target_name)
-  if(NOT TARGET MQT::ProjectOptions)
-    message(FATAL_ERROR "MQT::ProjectOptions must be defined before using mlir targets.")
-  endif()
-
-  if(TARGET ${target_name})
-    mqt_mlir_apply_target_options(${target_name})
-  endif()
-
-  if(TARGET obj.${target_name})
-    mqt_mlir_apply_target_options(obj.${target_name})
   endif()
 endfunction()
 
@@ -62,15 +48,23 @@ add_dependencies(
   QCOToJeffIncGen
   QCOToQCIncGen
   QCToQCOIncGen
-  QCToQIRAdaptiveIncGen
-  QCToQIRBaseIncGen
+  QCToQIRIncGen
   MLIRMQTTransformsIncGen
   MLIRQCTransformsIncGen
   MLIRQCOTransformsIncGen
   MLIRQIRTransformsIncGen
-  MLIRQTensorTransformsIncGen)
+  MLIRQTensorTransformsIncGen
+  MLIROpenQASMTransformsIncGen)
 add_subdirectory(lib)
 add_subdirectory(tools)
+# CUDA-Q ships for Linux x86_64/aarch64 and Apple Silicon.
+if(
+  (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|aarch64)$") OR
+  (CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+       AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"
+            OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"))))
+  add_subdirectory(lib/Runtime/CUDAQ)
+endif()
 
 # add test code
 if(BUILD_MQT_CORE_TESTS)

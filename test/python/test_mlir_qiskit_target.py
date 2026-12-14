@@ -23,6 +23,9 @@ from qiskit.circuit.controlflow import IfElseOp, WhileLoopOp
 from qiskit.circuit.library import (
     CCXGate,
     CPhaseGate,
+    CRZGate,
+    CU1Gate,
+    CU3Gate,
     CUGate,
     CXGate,
     CYGate,
@@ -46,6 +49,7 @@ from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.quantum_info import Operator, Statevector
 from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
+from typing_extensions import override
 
 from mqt.core.mlir import (
     CompilationOptions,
@@ -68,7 +72,7 @@ from mqt.core.mlir import (
     serialize_program,
     submit_program,
 )
-from mqt.core.qdmi import ProgramFormat, open_device
+from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -99,12 +103,20 @@ def test_compile_program_qiskit_output(target_kind: str | None) -> None:
         backend = GenericBackendV2(
             5, basis_gates=["sx", "x", "rz", "cx"], coupling_map=[[0, 1], [1, 2], [2, 3], [3, 4]], seed=1
         )
-        target: GenericBackendV2 | Target | CompilerTarget | TargetEnvironment = {
-            "backend": backend,
-            "qiskit": backend.target,
-            "compiler": CompilerTarget.from_qiskit(backend),
-            "environment": TargetEnvironment.from_qiskit(backend, strict=True),
-        }[target_kind]
+        target: GenericBackendV2 | Target | CompilerTarget | TargetEnvironment
+        match target_kind:
+            case "backend":
+                target = backend
+            case "qiskit":
+                qiskit_target = backend.target
+                assert isinstance(qiskit_target, Target)
+                target = qiskit_target
+            case "compiler":
+                target = CompilerTarget.from_qiskit(backend)
+            case "environment":
+                target = TargetEnvironment.from_qiskit(backend, strict=True)
+            case _:
+                pytest.fail(f"Unknown target kind {target_kind}")
         compiled = compile_program(circuit, target=target, options=CompilationOptions(seed=7))
         assert isinstance(compiled, QuantumCircuit)
         assert compiled.num_qubits == backend.num_qubits
@@ -216,24 +228,24 @@ def test_compile_program_target_without_measurement() -> None:
         ("backend", OutputFormat.OPENQASM3, OpenQASMProgram),
         ("qiskit", OutputFormat.QIR_BASE, QIRProgram),
         ("compiler", OutputFormat.QIR_ADAPTIVE, QIRProgram),
-        ("device", OutputFormat.OPENQASM3, OpenQASMProgram),
-        ("device_id", OutputFormat.QISKIT, QuantumCircuit),
+        ("device_id", OutputFormat.OPENQASM3, OpenQASMProgram),
+        ("device", OutputFormat.QISKIT, QuantumCircuit),
     ],
 )
 def test_compile_program_explicit_output(target_kind: str, output: OutputFormat, result_type: type) -> None:
     """Execute selected representations independently of the target's native output."""
-    backend = GenericBackendV2(2, basis_gates=["u", "cx"], seed=1)
     if target_kind == "device":
-        target = open_device("mqt.ddsim.default")
+        target = open_ddsim_device(3)
     elif target_kind == "device_id":
         target = "mqt.ddsim.default"
     else:
-        target = {
-            "backend": backend,
-            "qiskit": backend.target,
-            "compiler": CompilerTarget.from_qiskit(backend),
-            "environment": TargetEnvironment.from_qiskit(backend, strict=True),
-        }[target_kind]
+        backend = GenericBackendV2(2, basis_gates=["u", "cx"], seed=1)
+        if target_kind == "compiler":
+            target = CompilerTarget.from_qiskit(backend)
+        elif target_kind == "environment":
+            target = TargetEnvironment.from_qiskit(backend, strict=True)
+        else:
+            target = backend.target if target_kind == "qiskit" else backend
     circuit = QuantumCircuit(2, 2)
     circuit.x(0)
     circuit.cx(0, 1)
@@ -243,17 +255,13 @@ def test_compile_program_explicit_output(target_kind: str, output: OutputFormat,
     compiled = compile_program(circuit, target=target, output=output)
     assert isinstance(compiled, result_type)
     if isinstance(compiled, QuantumCircuit):
-        assert compiled.num_qubits == open_device("mqt.ddsim.default").qubits_num()
+        assert compiled.num_qubits == 3
         assert compiled.layout is not None
-        # The simulator advertises 65,535 sites; execute only occupied wires.
-        compiled = QuantumCircuit.from_instructions(
-            compiled.data, clbits=compiled.clbits, global_phase=compiled.global_phase
-        )
     if isinstance(compiled, QIRProgram):
         program_format = (
             ProgramFormat.QIR_BASE_MODULE if compiled.profile == QIRProfile.BASE else ProgramFormat.QIR_ADAPTIVE_MODULE
         )
-        job = open_device("mqt.ddsim.default").submit_job(compiled.to_bitcode(), program_format, num_shots=4)
+        job = open_ddsim_device(2).submit_job(compiled.to_bitcode(), program_format, num_shots=4)
         job.wait()
         assert job.get_counts() == {"01": 4}
     else:
@@ -337,7 +345,7 @@ def test_compile_program_qiskit_control_flow(unsupported: str | None, output: Ou
     circuit.measure(0, 0)
     source = QCProgram.from_qiskit(circuit)
 
-    if unsupported or output == OutputFormat.QIR_BASE:
+    if bool(unsupported) or output == OutputFormat.QIR_BASE:
         copy = output != OutputFormat.QIR_BASE
         diagnostic = {"if_else": "forward-branching", "store": "classical-assignment"}.get(
             unsupported or "", "scf.while"
@@ -883,7 +891,7 @@ def test_backend_bases_compile(basis: list[str]) -> None:
 
 
 @pytest.mark.parametrize("gate", [CPhaseGate(Parameter("a")), CCXGate(), CUGate(*[Parameter("a")] * 4)])
-def test_unsupported_controlled_gate_does_not_add_routing_edges(gate: Gate) -> None:
+def test_default_controlled_gate_discovery_preserves_routing(gate: Gate) -> None:
     """Circuit import support must not create unusable native routing edges."""
     source = Target(num_qubits=3)
     source.add_instruction(Measure())
@@ -895,8 +903,13 @@ def test_unsupported_controlled_gate_does_not_add_routing_edges(gate: Gate) -> N
         target = CompilerTarget.from_qiskit(source)
     assert target.couplings == [(0, 1), (1, 2)]
     assert gate.name not in {operation.name for operation in target.operations}
-    with pytest.raises(ValueError, match=f"unsupported operation for '{gate.name}'"):
-        CompilerTarget.from_qiskit(source, operation_names=[gate.name])
+    if isinstance(gate, (CPhaseGate, CUGate)):
+        selected = CompilerTarget.from_qiskit(source, operation_names=list(source.operation_names))
+        assert selected.supports_operation(gate.name, 2, len(gate.params), [0, 2])
+        assert gate.name in {op.name for op in CompilerTarget.NativeOperations.from_qiskit(source).operations}
+    else:
+        with pytest.raises(ValueError, match=f"unsupported operation for '{gate.name}'"):
+            CompilerTarget.from_qiskit(source, operation_names=[gate.name])
     program = QCProgram.from_openqasm_str('OPENQASM 3.0; include "stdgates.inc"; qubit[3] q; cz q[0], q[1];').to_qco()
     program.compile_for_target(TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0"))))
     assert program.to_qiskit(target=target).count_ops()["cx"] == 1
@@ -1047,31 +1060,46 @@ def test_native_r_export_rejects_incompatible_target(angle: float | Parameter) -
     circuit.r(angle, 0.2, 0)
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.compile_for_target(TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0"))))
-    with pytest.raises(RuntimeError, match="fixed-angle R definition"):
+    with pytest.raises(RuntimeError, match="requires its fixed parameters"):
         program.to_qiskit(target=target)
 
 
-@pytest.mark.parametrize("name", ["cy", "controlled_y"])
-def test_native_cy_preserves_capability_without_synthesis_entangler(name: str) -> None:
-    """Native CY remains available without claiming a general two-qubit basis."""
+@pytest.mark.parametrize(
+    ("gate", "name"),
+    [
+        (CYGate(), "controlled_y"),
+        (CRZGate(Parameter("a")), "native_crz"),
+        (CU1Gate(Parameter("a")), "cu1"),
+        (CU3Gate(*map(Parameter, ("a", "b", "c"))), "native_cu3"),
+    ],
+)
+def test_native_controlled_gate_preserves_name_and_phase(gate: Gate, name: str) -> None:
+    """Keep a supported two-qubit capability on its ordered sites."""
     source = Target(num_qubits=2)
     source.add_instruction(Measure())
     source.add_instruction(UGate(*map(Parameter, ("theta", "phi", "lambda"))))
-    source.add_instruction(CYGate(), {(0, 1): None}, name=name)
-    target = CompilerTarget.from_qiskit(source, operation_names=["u", name, "measure"])
-    assert target.supports_operation("cy", 2, 0, [0, 1])
-    assert not target.supports_operation("cy", 2, 0, [1, 0])
-    assert target.synthesis_basis is not None
-    assert target.synthesis_basis.entangler is None
+    source.add_instruction(gate, {(0, 1): None}, name=name)
+    target = CompilerTarget.from_qiskit(source, operation_names=list(source.operation_names))
+    basis = target.synthesis_basis
+    assert basis is not None
+    if isinstance(gate, CU1Gate):
+        assert basis.entangler is not None
+        assert basis.entangler.gate == CompilerTarget.GateKind.CP
+        operands = [1, 0]
+    else:
+        assert basis.entangler is None
+        operands = [0, 1]
     circuit = QuantumCircuit(2)
-    circuit.cy(0, 1)
-    program = QCProgram.from_qiskit(circuit).to_qco()
-    program.compile_for_target(TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0"))))
-    exported = program.to_qiskit(target=target)
+    circuit.append(gate, operands)
+    exported = compile_program(circuit, target=target)
     assert [item.operation.name for item in exported.data] == [name]
-    restored = QCProgram.from_qiskit(exported).to_qiskit()
-    assert np.allclose(Operator(exported).data, Operator(circuit).data)
-    assert np.allclose(Operator(restored).data, Operator(circuit).data)
+    assert [exported.find_bit(bit).index for bit in exported.data[0].qubits] == [0, 1]
+    values = [0.37, -0.21, 0.63][: len(circuit.parameters)]
+    bound = exported.assign_parameters(values)
+    expected = circuit.assign_parameters(values)
+    restored = QCProgram.from_qiskit(bound).to_qiskit()
+    assert np.allclose(Operator(bound).data, Operator(expected).data)
+    assert np.allclose(Operator(restored).data, Operator(expected).data)
 
 
 @pytest.mark.parametrize(
@@ -1096,30 +1124,34 @@ def test_fractional_pauli_synthesis(entangler: type[RXXGate | RYYGate | RZXGate 
     assert target.synthesis_basis.entangler.angles == CompilerTarget.AngleSupport.ZERO_TO_HALF_PI
     environment = TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
     theta = Parameter("theta")
-    for angle in [-100.0, -2 * pi, -pi, -pi / 2, -0.37, 0.0, 0.37, pi / 2, 2.4, pi, 100.0, theta]:
-        # RZZ covers folding boundaries; other frames and controlled phase
-        # each need one nontrivial numeric and one symbolic angle.
-        gates = ("rzz", "rxx", "cp") if angle is theta or np.isclose(angle, -0.37) else ("rzz",)
-        for gate in gates:
-            circuit = QuantumCircuit(2)
-            getattr(circuit, gate)(angle, 0, 1)
-            program = QCProgram.from_qiskit(circuit).to_qco()
-            program.synthesize_for_target(environment)
-            exported = program.to_qiskit(target=target)
-            assert all(
-                source.instruction_supported(item.operation.name, parameters=item.operation.params)
-                for item in exported.data
-            )
-            if angle is theta:
-                for value in (-8.2, 0.0, 0.37, 100.0):
-                    assert np.allclose(
-                        Operator(exported.assign_parameters({theta: value})).data,
-                        Operator(circuit.assign_parameters({theta: value})).data,
-                    )
-            else:
-                assert np.allclose(Operator(exported).data, Operator(circuit).data)
-                if gate in {"rzz", "rxx"} and np.isclose(angle, -0.37):
-                    assert exported.count_ops().get(operation.name) == 1
+    # Exercise Qiskit's interval endpoints once. Each target must accept
+    # a folded rotation and a symbolic circuit with phase-sensitive gates.
+    rotations = [("rzz", -0.37), ("rxx", -0.37), ("rzz", theta)]
+    if entangler is RZZGate and not with_cz:
+        rotations.extend(("rzz", angle) for angle in [0.0, pi / 2, pi, -pi / 2, 100.0])
+    for gate, angle in rotations:
+        circuit = QuantumCircuit(2)
+        getattr(circuit, gate)(angle, 0, 1)
+        if angle is theta:
+            circuit.rxx(theta / 3, 0, 1)
+            circuit.cp(theta / 2, 0, 1)
+        program = QCProgram.from_qiskit(circuit).to_qco()
+        program.synthesize_for_target(environment)
+        exported = program.to_qiskit(target=target)
+        assert all(
+            source.instruction_supported(item.operation.name, parameters=item.operation.params)
+            for item in exported.data
+        )
+        if angle is theta:
+            for value in (-8.2, 0.37):
+                assert np.allclose(
+                    Operator(exported.assign_parameters({theta: value})).data,
+                    Operator(circuit.assign_parameters({theta: value})).data,
+                )
+        else:
+            if np.isclose(angle, -0.37):
+                assert exported.count_ops().get(operation.name) == 1
+            assert np.allclose(Operator(exported).data, Operator(circuit).data)
 
 
 def test_parameter_bound_contract() -> None:
@@ -1231,7 +1263,9 @@ def test_native_import_preserves_bounds_without_placement(width: int | None) -> 
     source = Target(num_qubits=width)
     source.add_instruction(RXGate(Parameter("rx")))
     source.add_instruction(RZGate(Parameter("rz")))
-    source.add_instruction(RZZGate(Parameter("rzz")), {(0, 1): None} if width else None, angle_bounds=[(0, pi / 2)])
+    source.add_instruction(
+        RZZGate(Parameter("rzz")), {(0, 1): None} if bool(width) else None, angle_bounds=[(0, pi / 2)]
+    )
     target = CompilerTarget(
         2,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
@@ -1413,7 +1447,8 @@ def test_sdk_u_preserves_exact_phase(program_format: ProgramFormat, *, controlle
         circuit.append(gate, [0])
     expected = Statevector.from_instruction(circuit).data.tolist()
     circuit.measure_all()
-    job = submit_program(circuit, target="mqt.ddsim.default", program_format=program_format, num_shots=0)
+    device = open_ddsim_device(circuit.num_qubits)
+    job = submit_program(circuit, target=device, program_format=program_format, num_shots=0)
     assert job.wait()
     assert job.get_dense_statevector() == pytest.approx(expected, rel=0, abs=1e-12)
 
@@ -1430,11 +1465,15 @@ def test_device_executes_controlled_qir_with_exact_phase() -> None:
     circuit.append(library.SwapGate().control(annotated=False), [0, 3, 4])
     circuit.append(library.RCCXGate().control(annotated=False), [0, 1, 2, 3])
     circuit.mcx([0, 1], 4)
+    circuit.mcx([0, 1, 4], 2)
     circuit.mcp(0.41, [0, 1], 4)
     expected = Statevector.from_instruction(circuit).data
 
     job = submit_program(
-        circuit, target="mqt.ddsim.default", program_format=ProgramFormat.QIR_ADAPTIVE_STRING, num_shots=0
+        circuit,
+        target=open_ddsim_device(5),
+        program_format=ProgramFormat.QIR_ADAPTIVE_STRING,
+        num_shots=0,
     )
     job.wait()
 
@@ -1458,10 +1497,13 @@ def test_compile_program_sequence_qiskit_target_snapshot() -> None:
         target_reads = 0
 
         @property
+        @override
         def target(self) -> Target:
             self.target_reads += 1
             pending.clear()
-            return super().target
+            target = super().target
+            assert isinstance(target, Target)
+            return target
 
     backend = Backend(2, basis_gates=["u", "cx"], seed=1)
     backend.target_reads = 0
@@ -1500,6 +1542,7 @@ def test_gate_set_synthesis_preserves_program_qubits(*, with_environment: bool) 
     compiler_target = CompilerTarget.for_gate_set(gates)
     assert not compiler_target.has_device_constraints
     assert compiler_target.num_sites == 0
+    assert compiler_target.max_site_id is None
     selected_target = (
         TargetEnvironment(compiler_target, PayloadSpecification(PayloadFormat("openqasm", "3.0")))
         if with_environment

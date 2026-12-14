@@ -29,12 +29,14 @@
 #include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
 #include "qdmi/client.h"
 
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 
-#include <array>
+#include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -47,8 +49,9 @@
 namespace mqt {
 using bindings::bindResult;
 using bindings::invoke;
-using bindings::PythonCustomJobParameter;
-using bindings::toCustomJobParameter;
+using bindings::JobParameterMap;
+using bindings::SessionParameterMap;
+using bindings::toJobParameters;
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -87,10 +90,8 @@ qdmi::SessionConfig makeDriverSessionConfig(
     std::optional<std::filesystem::path> authFile,
     std::optional<std::string> authUrl, std::optional<std::string> username,
     std::optional<std::string> password, std::optional<std::string> projectId,
-    std::optional<std::string> custom1, std::optional<std::string> custom2,
-    std::optional<std::string> custom3, std::optional<std::string> custom4,
-    std::optional<std::string> custom5) {
-  return {
+    const std::optional<SessionParameterMap>& customParameters) {
+  qdmi::SessionConfig config{
       .driverPath = std::move(driverPath),
       .token = std::move(token),
       .authFile = std::move(authFile),
@@ -98,28 +99,30 @@ qdmi::SessionConfig makeDriverSessionConfig(
       .username = std::move(username),
       .password = std::move(password),
       .projectId = std::move(projectId),
-      .custom1 = std::move(custom1),
-      .custom2 = std::move(custom2),
-      .custom3 = std::move(custom3),
-      .custom4 = std::move(custom4),
-      .custom5 = std::move(custom5),
   };
+  if (customParameters) {
+    for (const auto& [slot, value] : *customParameters) {
+      config.custom.at(slot - QDMI_SESSION_PARAMETER_CUSTOM1) = value;
+    }
+  }
+  return config;
 }
 
-[[nodiscard]] auto makeDeviceSessionJson(
-    const std::optional<std::string>& baseUrl,
-    const std::optional<std::string>& token,
-    const std::optional<std::filesystem::path>& authFile,
-    const std::optional<std::string>& authUrl,
-    const std::optional<std::string>& username,
-    const std::optional<std::string>& password,
-    const std::optional<std::string>& deviceConfig,
-    const std::optional<std::filesystem::path>& deviceConfigFile,
-    const std::optional<std::string>& custom1,
-    const std::optional<std::string>& custom2,
-    const std::optional<std::string>& custom3,
-    const std::optional<std::string>& custom4,
-    const std::optional<std::string>& custom5) -> std::string {
+[[nodiscard]] auto
+openBuiltinDevice(const std::string& deviceId,
+                  const std::optional<std::filesystem::path>& driverPath,
+                  const std::optional<std::string>& baseUrl,
+                  const std::optional<std::string>& token,
+                  const std::optional<std::filesystem::path>& authFile,
+                  const std::optional<std::string>& authUrl,
+                  const std::optional<std::string>& username,
+                  const std::optional<std::string>& password,
+                  const std::optional<std::string>& projectId,
+                  const std::optional<std::string>& backend,
+                  const std::optional<std::string>& deviceConfig,
+                  const std::optional<std::filesystem::path>& deviceConfigFile,
+                  std::optional<uint64_t> requestTimeoutMs,
+                  const std::optional<SessionParameterMap>& customParameters) {
   if (deviceConfig && deviceConfigFile) {
     throw nb::value_error(
         "device_config and device_config_file are mutually exclusive");
@@ -134,6 +137,9 @@ qdmi::SessionConfig makeDriverSessionConfig(
       session[key] = *value;
     }
   };
+  if (requestTimeoutMs) {
+    session["request-timeout-ms"] = *requestTimeoutMs;
+  }
   setString("base-url", baseUrl);
   setString("token", token);
   if (authFile) {
@@ -146,11 +152,13 @@ qdmi::SessionConfig makeDriverSessionConfig(
   setString("auth-url", authUrl);
   setString("username", username);
   setString("password", password);
-  setString("custom1", custom1);
-  setString("custom2", custom2);
-  setString("custom3", custom3);
-  setString("custom4", custom4);
-  setString("custom5", custom5);
+  setString("project-id", projectId);
+  setString("backend", backend);
+  if (customParameters) {
+    for (const auto& [slot, value] : *customParameters) {
+      session[llvm::StringRef(qdmi::toString(slot)).lower()] = value;
+    }
+  }
   if (deviceConfig) {
     auto parsed = llvm::json::parse(*deviceConfig);
     if (!parsed) {
@@ -168,10 +176,14 @@ qdmi::SessionConfig makeDriverSessionConfig(
     }
     session["device-config"] = llvm::json::Object{{"file", *path}};
   }
-  return session.empty()
-             ? std::string{}
-             : llvm::formatv("{0}", llvm::json::Value(std::move(session)))
-                   .str();
+  const auto config =
+      session.empty()
+          ? std::string{}
+          : llvm::formatv("{0}", llvm::json::Value(std::move(session))).str();
+  const nb::gil_scoped_release release;
+  return invoke([&] {
+    return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
+  });
 }
 
 template <typename Query>
@@ -202,11 +214,46 @@ template <typename Query>
       "value_type must be exactly str, bool, int, float, or bytes");
 }
 
+/// Read a job result or program into a new, uninitialized bytes object.
+///
+/// Both device calls run without the GIL.
+template <class Size, class Read>
+[[nodiscard]] nb::bytes readBytes(const Size& size, const Read& read) {
+  const auto count = [&] {
+    const nb::gil_scoped_release release;
+    return bindings::unwrap(size());
+  }();
+  // A bytes object created from null is uninitialized.
+  nb::bytes bytes(nullptr, count);
+  // The object is not shared yet, so its buffer may still be written.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+  auto* const data = static_cast<std::byte*>(const_cast<void*>(bytes.data()));
+  {
+    const nb::gil_scoped_release release;
+    bindings::unwrap(read(std::span(data, count)));
+  }
+  return bytes;
+}
+
 } // namespace
 
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerQDMI(nb::module_& qdmiModule) {
   qdmiModule.doc() = "QDMI sessions, devices, and jobs.";
+  nb::enum_<QDMI_Session_Parameter>(qdmiModule, "CustomSessionParameter",
+                                    "Provider-defined session parameter slots.")
+      .value("CUSTOM1", QDMI_SESSION_PARAMETER_CUSTOM1)
+      .value("CUSTOM2", QDMI_SESSION_PARAMETER_CUSTOM2)
+      .value("CUSTOM3", QDMI_SESSION_PARAMETER_CUSTOM3)
+      .value("CUSTOM4", QDMI_SESSION_PARAMETER_CUSTOM4)
+      .value("CUSTOM5", QDMI_SESSION_PARAMETER_CUSTOM5);
+  nb::enum_<QDMI_Job_Parameter>(qdmiModule, "CustomJobParameter",
+                                "Provider-defined job parameter slots.")
+      .value("CUSTOM1", QDMI_JOB_PARAMETER_CUSTOM1)
+      .value("CUSTOM2", QDMI_JOB_PARAMETER_CUSTOM2)
+      .value("CUSTOM3", QDMI_JOB_PARAMETER_CUSTOM3)
+      .value("CUSTOM4", QDMI_JOB_PARAMETER_CUSTOM4)
+      .value("CUSTOM5", QDMI_JOB_PARAMETER_CUSTOM5);
   auto builtinDriver = qdmiModule.def_submodule(
       "builtin_driver", "Configure the MQT Core QDMI driver.");
 
@@ -222,27 +269,20 @@ void registerQDMI(nb::module_& qdmiModule) {
              std::optional<std::string> username,
              std::optional<std::string> password,
              std::optional<std::string> projectId,
-             std::optional<std::string> custom1,
-             std::optional<std::string> custom2,
-             std::optional<std::string> custom3,
-             std::optional<std::string> custom4,
-             std::optional<std::string> custom5) {
+             const std::optional<SessionParameterMap>& customParameters) {
+            const auto config = makeDriverSessionConfig(
+                std::move(driverPath), std::move(token), std::move(authFile),
+                std::move(authUrl), std::move(username), std::move(password),
+                std::move(projectId), customParameters);
             const nb::gil_scoped_release release;
-            new (self) qdmi::Session(invoke([&] {
-              return qdmi::Session::create(makeDriverSessionConfig(
-                  std::move(driverPath), std::move(token), std::move(authFile),
-                  std::move(authUrl), std::move(username), std::move(password),
-                  std::move(projectId), std::move(custom1), std::move(custom2),
-                  std::move(custom3), std::move(custom4), std::move(custom5)));
-            }));
+            new (self) qdmi::Session(
+                invoke([&] { return qdmi::Session::create(config); }));
           },
           nb::kw_only(), "driver_path"_a = std::nullopt,
           "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
           "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
           "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-          "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-          "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-          "custom5"_a = std::nullopt)
+          "custom_parameters"_a.noconvert() = nb::none())
       .def_prop_ro("devices", bindResult(&qdmi::Session::getDevices),
                    nb::call_guard<nb::gil_scoped_release>(),
                    "The devices visible to this authenticated session.")
@@ -263,28 +303,33 @@ void registerQDMI(nb::module_& qdmiModule) {
          std::optional<std::string> username,
          std::optional<std::string> password,
          std::optional<std::string> projectId,
-         std::optional<std::string> custom1, std::optional<std::string> custom2,
-         std::optional<std::string> custom3, std::optional<std::string> custom4,
-         std::optional<std::string> custom5) {
+         const std::optional<SessionParameterMap>& customParameters) {
+        const auto config = makeDriverSessionConfig(
+            std::move(driverPath), std::move(token), std::move(authFile),
+            std::move(authUrl), std::move(username), std::move(password),
+            std::move(projectId), customParameters);
         const nb::gil_scoped_release release;
-        return invoke([&] {
-          return qdmi::Session::openDevice(
-              deviceId,
-              makeDriverSessionConfig(
-                  std::move(driverPath), std::move(token), std::move(authFile),
-                  std::move(authUrl), std::move(username), std::move(password),
-                  std::move(projectId), std::move(custom1), std::move(custom2),
-                  std::move(custom3), std::move(custom4), std::move(custom5)));
-        });
+        return invoke(
+            [&] { return qdmi::Session::openDevice(deviceId, config); });
       },
       "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
       "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
       "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
       "password"_a = std::nullopt, "project_id"_a = std::nullopt,
-      "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-      "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-      "custom5"_a = std::nullopt,
+      "custom_parameters"_a.noconvert() = nb::none(),
       "Open a client-visible device by stable ID in a fresh session.");
+
+  qdmiModule.def(
+      "open_ddsim_device", bindResult(&qdmi::openDDSIMDevice),
+      "num_qubits"_a = std::nullopt, nb::call_guard<nb::gil_scoped_release>(),
+      R"pb(Open an independent DDSIM session through the builtin QDMI driver.
+
+Args:
+    num_qubits: Maximum number of qubits, from 1 to 65,535. None uses the
+        configured device width.
+
+Returns:
+    The opened DDSIM device.)pb");
 
   qdmiModule.def(
       "device_ids",
@@ -333,12 +378,8 @@ Returns:
   job.def(
       "get_dense_statevector",
       [](const qdmi::Job& self, size_t programIndex) {
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          return bindings::invoke(&qdmi::Job::getDenseStateVector, self,
-                                  programIndex);
-        }();
-        return bindings::ownedArray(std::move(values));
+        return bindings::readResultArray<std::complex<double>>(
+            self, QDMI_JOB_RESULT_STATEVECTOR_DENSE, programIndex);
       },
       "program_index"_a = 0,
       "Return a one-dimensional complex128 NumPy array owning the retrieved "
@@ -347,12 +388,8 @@ Returns:
   job.def(
       "get_dense_probabilities",
       [](const qdmi::Job& self, size_t programIndex) {
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          return bindings::invoke(&qdmi::Job::getDenseProbabilities, self,
-                                  programIndex);
-        }();
-        return bindings::ownedArray(std::move(values));
+        return bindings::readResultArray<double>(
+            self, QDMI_JOB_RESULT_PROBABILITIES_DENSE, programIndex);
       },
       "program_index"_a = 0,
       "Return a one-dimensional float64 NumPy array owning the retrieved "
@@ -436,12 +473,10 @@ when the custom slot is unsupported.)pb");
         if (!valueType.is(nb::builtins()["bytes"])) {
           throw nb::type_error("value_type must be bytes");
         }
-        const auto program = [&] {
-          const nb::gil_scoped_release release;
-          return invoke([&] { return self.getProgramBytes(programIndex); });
-        }();
-        return nb::bytes(reinterpret_cast<const char*>(program.data()),
-                         program.size());
+        return readBytes([&] { return self.getProgramSize(programIndex); },
+                         [&](const std::span<std::byte> buffer) {
+                           return self.readProgram(buffer, programIndex);
+                         });
       },
       "value_type"_a, "program_index"_a = 0,
       nb::sig("def get_program(self, value_type: type[bytes], "
@@ -457,17 +492,18 @@ when the custom slot is unsupported.)pb");
   job.def(
       "get_results",
       [](const qdmi::Job& self, const int result, const size_t programIndex) {
-        const auto value = [&] {
-          const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.getResults(static_cast<QDMI_Job_Result>(result),
-                                   programIndex);
-          });
-        }();
-        return nb::bytes(value.data(), value.size());
+        const auto kind = static_cast<QDMI_Job_Result>(result);
+        return readBytes([&] { return self.getResultSize(kind, programIndex); },
+                         [&](const std::span<std::byte> buffer) {
+                           return self.readResult(kind, buffer, programIndex);
+                         });
       },
       "result"_a, "program_index"_a = 0,
       "Returns an indexed result as exact bytes.");
+
+  job.def_prop_ro("seed", bindResult(&qdmi::Job::getSeed),
+                  nb::call_guard<nb::gil_scoped_release>(),
+                  "The explicit base seed of the job.");
 
   job.def_prop_ro("num_shots", bindResult(&qdmi::Job::getNumShots),
                   nb::call_guard<nb::gil_scoped_release>(),
@@ -505,6 +541,7 @@ when the custom slot is unsupported.)pb");
       .value("QIR_ADAPTIVE_MODULE", QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE)
       .value("QPY", QDMI_PROGRAM_FORMAT_QPY)
       .value("IQM_JSON", QDMI_PROGRAM_FORMAT_IQMJSON)
+      .value("QUIL", QDMI_PROGRAM_FORMAT_QUIL)
       .value("CUSTOM1", QDMI_PROGRAM_FORMAT_CUSTOM1)
       .value("CUSTOM2", QDMI_PROGRAM_FORMAT_CUSTOM2)
       .value("CUSTOM3", QDMI_PROGRAM_FORMAT_CUSTOM3)
@@ -592,6 +629,11 @@ Returns:
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of operations supported by the device.");
 
+  device.def("is_fully_connected", bindResult(&qdmi::Device::isFullyConnected),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Returns whether every ordered pair of distinct regular sites is "
+             "coupled, or None if unavailable.");
+
   device.def("coupling_map", bindResult(&qdmi::Device::getCouplingMap),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the coupling map of the device as a list of site pairs.");
@@ -626,6 +668,10 @@ Returns:
              bindResult(&qdmi::Device::getSupportedProgramFormats),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of program formats supported by the device.");
+
+  device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Check whether jobs in this session accept a simulator seed.");
 
   device.def("child_devices", bindResult(&qdmi::Device::getChildDevices),
              nb::call_guard<nb::gil_scoped_release>(),
@@ -667,61 +713,38 @@ when the custom slot is unsupported.)pb");
       "submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
-         const std::optional<PythonCustomJobParameter>& custom1,
-         const std::optional<PythonCustomJobParameter>& custom2,
-         const std::optional<PythonCustomJobParameter>& custom3,
-         const std::optional<PythonCustomJobParameter>& custom4,
-         const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto params = std::array{
-            toCustomJobParameter(custom1), toCustomJobParameter(custom2),
-            toCustomJobParameter(custom3), toCustomJobParameter(custom4),
-            toCustomJobParameter(custom5),
-        };
+         std::optional<uint32_t> seed,
+         const std::optional<JobParameterMap>& customParameters) {
+        const auto parameters =
+            toJobParameters(numShots, seed, customParameters);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.submitJob(payload, format, numShots, params[0],
-                                  params[1], params[2], params[3], params[4]);
-          });
+          return invoke(
+              [&] { return self.submitJob(payload, format, parameters); });
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
-      "custom2"_a.noconvert() = nb::none(),
-      "custom3"_a.noconvert() = nb::none(),
-      "custom4"_a.noconvert() = nb::none(),
-      "custom5"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom_parameters"_a.noconvert() = nb::none(),
       "Submit one program or an ordered list with common parameters.");
 
   device.def(
       "try_submit_job",
       [](const qdmi::Device& self, const PythonProgram& program,
          QDMI_Program_Format format, std::optional<size_t> numShots,
-         const std::optional<PythonCustomJobParameter>& custom1,
-         const std::optional<PythonCustomJobParameter>& custom2,
-         const std::optional<PythonCustomJobParameter>& custom3,
-         const std::optional<PythonCustomJobParameter>& custom4,
-         const std::optional<PythonCustomJobParameter>& custom5) {
-        const auto params = std::array{
-            toCustomJobParameter(custom1), toCustomJobParameter(custom2),
-            toCustomJobParameter(custom3), toCustomJobParameter(custom4),
-            toCustomJobParameter(custom5),
-        };
+         std::optional<uint32_t> seed,
+         const std::optional<JobParameterMap>& customParameters) {
+        const auto parameters =
+            toJobParameters(numShots, seed, customParameters);
         return withProgramPayload(program, [&](const auto& payload) {
           const nb::gil_scoped_release release;
-          return invoke([&] {
-            return self.trySubmitJob(payload, format, numShots, params[0],
-                                     params[1], params[2], params[3],
-                                     params[4]);
-          });
+          return invoke(
+              [&] { return self.trySubmitJob(payload, format, parameters); });
         });
       },
       "program"_a, "program_format"_a, "num_shots"_a = nb::none(),
-      nb::kw_only(), "custom1"_a.noconvert() = nb::none(),
-      "custom2"_a.noconvert() = nb::none(),
-      "custom3"_a.noconvert() = nb::none(),
-      "custom4"_a.noconvert() = nb::none(),
-      "custom5"_a.noconvert() = nb::none(),
+      nb::kw_only(), "seed"_a = nb::none(),
+      "custom_parameters"_a.noconvert() = nb::none(),
       "Return no job only when the device rejects the program before "
       "submission.");
 
@@ -855,6 +878,12 @@ when the custom slot is unsupported.)pb");
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the number of parameters the operation has.");
 
+  operation.def("parameter_domain",
+                bindResult(&qdmi::Operation::getParameterDomain),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Return the operation's parameter domain. An empty list means "
+                "its numeric parameters are unrestricted.");
+
   operation.def("duration", bindResult(&qdmi::Operation::getDuration),
                 nb::call_guard<nb::gil_scoped_release>(),
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
@@ -887,6 +916,18 @@ when the custom slot is unsupported.)pb");
                 "sites"_a.sig("...") = std::vector<qdmi::Site>{},
                 "params"_a.sig("...") = std::vector<double>{},
                 "Returns the idling fidelity of the operation.");
+
+  operation.def("is_applicable_everywhere",
+                bindResult(&qdmi::Operation::isApplicableEverywhere),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Returns whether the operation supports every ordered "
+                "placement at each supported arity, or None if unavailable.");
+
+  operation.def("supports_arbitrary_controls",
+                bindResult(&qdmi::Operation::supportsArbitraryControls),
+                nb::call_guard<nb::gil_scoped_release>(),
+                "Returns whether the gate accepts any number of additional "
+                "positive controls, or None if unavailable.");
 
   operation.def("is_zoned", bindResult(&qdmi::Operation::isZoned),
                 nb::call_guard<nb::gil_scoped_release>(),
@@ -964,38 +1005,15 @@ when the custom slot is unsupported.)pb");
 The first call fixes the MQT Core QDMI driver configuration.)pb");
 
   builtinDriver.def(
-      "open_device",
-      [](const std::string& deviceId,
-         const std::optional<std::filesystem::path>& driverPath,
-         const std::optional<std::string>& baseUrl,
-         const std::optional<std::string>& token,
-         const std::optional<std::filesystem::path>& authFile,
-         const std::optional<std::string>& authUrl,
-         const std::optional<std::string>& username,
-         const std::optional<std::string>& password,
-         const std::optional<std::string>& deviceConfig,
-         const std::optional<std::filesystem::path>& deviceConfigFile,
-         const std::optional<std::string>& custom1,
-         const std::optional<std::string>& custom2,
-         const std::optional<std::string>& custom3,
-         const std::optional<std::string>& custom4,
-         const std::optional<std::string>& custom5) {
-        const auto config = makeDeviceSessionJson(
-            baseUrl, token, authFile, authUrl, username, password, deviceConfig,
-            deviceConfigFile, custom1, custom2, custom3, custom4, custom5);
-        const nb::gil_scoped_release release;
-        return invoke([&] {
-          return qdmi::builtin_driver::openDevice(deviceId, config, driverPath);
-        });
-      },
-      "device_id"_a, nb::kw_only(), "driver_path"_a = std::nullopt,
-      "base_url"_a = std::nullopt, "token"_a = std::nullopt,
-      "auth_file"_a = std::nullopt, "auth_url"_a = std::nullopt,
-      "username"_a = std::nullopt, "password"_a = std::nullopt,
-      "device_config"_a = std::nullopt, "device_config_file"_a = std::nullopt,
-      "custom1"_a = std::nullopt, "custom2"_a = std::nullopt,
-      "custom3"_a = std::nullopt, "custom4"_a = std::nullopt,
-      "custom5"_a = std::nullopt,
+      "open_device", &openBuiltinDevice, "device_id"_a, nb::kw_only(),
+      "driver_path"_a = std::nullopt, "base_url"_a = std::nullopt,
+      "token"_a = std::nullopt, "auth_file"_a = std::nullopt,
+      "auth_url"_a = std::nullopt, "username"_a = std::nullopt,
+      "password"_a = std::nullopt, "project_id"_a = std::nullopt,
+      "backend"_a = std::nullopt, "device_config"_a = std::nullopt,
+      "device_config_file"_a = std::nullopt,
+      "request_timeout_ms"_a.noconvert() = nb::none(),
+      "custom_parameters"_a.noconvert() = nb::none(),
       "Open an independent device session with the MQT Core QDMI driver.");
 }
 

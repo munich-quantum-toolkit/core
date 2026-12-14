@@ -10,8 +10,13 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCDialect.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/MemRef/IR/MemRefMemorySlot.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Operation.h"
@@ -23,6 +28,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/STLExtras.h"
+
 #include <utility>
 
 namespace mlir::mqt {
@@ -30,40 +37,70 @@ namespace mlir::mqt {
 #define GEN_PASS_DEF_PROMOTECLASSICALMEMORY
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
 
+// Standalone export still relies on normalization outside straight-line
+// circuits with literal parameters. Even a resultless operation can fold.
+static bool isSimpleCircuitOp(Operation* op) {
+  if (isa_and_nonnull<qc::QCDialect>(op->getDialect())) {
+    // A modifier ending in a gate cannot have an empty body.
+    return !isa<qc::YieldOp>(op) ||
+           isa_and_nonnull<qc::UnitaryOpInterface>(op->getPrevNode());
+  }
+  if (isa<arith::ConstantOp>(op)) {
+    return true;
+  }
+  if (auto function = dyn_cast<func::FuncOp>(op)) {
+    return function.getBody().hasOneBlock();
+  }
+  if (isa<memref::AllocOp, memref::LoadOp>(op)) {
+    return llvm::any_of(op->getUsers(), [](Operation* user) {
+      return !isa<memref::DeallocOp>(user);
+    });
+  }
+  return isa<ModuleOp, func::CallOp, func::ReturnOp, memref::DeallocOp,
+             cbit::StoreOp, cbit::WriteOp>(op);
+}
+
 namespace {
 struct PromoteClassicalMemory final
     : impl::PromoteClassicalMemoryBase<PromoteClassicalMemory> {
   using PromoteClassicalMemoryBase::PromoteClassicalMemoryBase;
-  OpPassManager normalization_{ModuleOp::getOperationName()};
-  OpPassManager pipeline_{ModuleOp::getOperationName()};
-
-  PromoteClassicalMemory() {
-    // Control-flow cleanup can expose static indices required by promotion.
-    normalization_.addPass(createCanonicalizerPass());
-    pipeline_.addPass(createSROA());
-    pipeline_.addPass(createMem2Reg());
-  }
 
   void getDependentDialects(DialectRegistry& registry) const override {
     registry.insert<arith::ArithDialect, cbit::CBitDialect>();
-    normalization_.getDependentDialects(registry);
-    pipeline_.getDependentDialects(registry);
+    memref::registerMemorySlotExternalModels(registry);
   }
 
 protected:
   void runOnOperation() override {
-    const auto allocation = getOperation().walk([](Operation* op) {
+    bool hasReturnedRegister = false;
+    bool simple = true;
+    const auto local = getOperation().walk([&](Operation* op) {
+      // A register returned in its defining block must retain its storage.
+      if (isa<cbit::AllocOp>(op) &&
+          llvm::any_of(op->getUsers(), [op](Operation* user) {
+            return user->getBlock() == op->getBlock() &&
+                   isa<func::ReturnOp>(user);
+          })) {
+        hasReturnedRegister = true;
+        return WalkResult::advance();
+      }
+      simple = simple && (deferOutputFolding || isSimpleCircuitOp(op));
       return isa<PromotableAllocationOpInterface,
                  DestructurableAllocationOpInterface>(op)
                  ? WalkResult::interrupt()
                  : WalkResult::advance();
     });
-    if (!allocation.wasInterrupted()) {
+    if (!local.wasInterrupted() && (!hasReturnedRegister || simple)) {
       markAllAnalysesPreserved();
       return;
     }
-    if (failed(runPipeline(normalization_, getOperation()))) {
-      signalPassFailure();
+    // Control-flow cleanup can expose static indices required by promotion.
+    OpPassManager normalization(ModuleOp::getOperationName());
+    normalization.addPass(createCanonicalizerPass());
+    if (failed(runPipeline(normalization, getOperation()))) {
+      return signalPassFailure();
+    }
+    if (!local.wasInterrupted()) {
       return;
     }
     // Only wide snapshots need comparison lowering before promotion.
@@ -77,11 +114,13 @@ protected:
                                                /*forPromotion=*/true);
       if (failed(
               applyPatternsGreedily(getOperation(), std::move(comparisons)))) {
-        signalPassFailure();
-        return;
+        return signalPassFailure();
       }
     }
-    if (failed(runPipeline(pipeline_, getOperation()))) {
+    OpPassManager promotion(ModuleOp::getOperationName());
+    promotion.addPass(createSROA());
+    promotion.addPass(createMem2Reg());
+    if (failed(runPipeline(promotion, getOperation()))) {
       signalPassFailure();
     }
   }

@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
 
@@ -43,6 +44,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstddef>
+#include <tuple>
 #include <utility>
 
 using namespace mlir;
@@ -79,14 +81,336 @@ protected:
 };
 } // namespace
 
+TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
+  for (const bool input : {false, true}) {
+    SCOPED_TRACE(input);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto zero = b.reset(b.x(b.staticQubit(0)));
+          auto data = b.staticQubit(1);
+          if (input) {
+            data = b.x(data);
+          }
+          auto [controls, target] = b.ctrl({data, zero}, b.staticQubit(2),
+                                           [&](Value q) { return b.h(q); });
+          auto one = b.t(b.y(controls[1]));
+          auto [forwarded, flipped] =
+              b.ctrl(one, target, [&](Value q) { return b.h(b.z(b.h(q))); });
+          auto result = b.mcx({forwarded, controls[0]}, flipped).second;
+          return SmallVector<Value>{b.measure(result).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), 1U);
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, input ? "0" : "1");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, StopsAtSuperpositionAndBarrier) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto superposed = b.h(b.reset(b.staticQubit(0)));
+    auto fenced = b.barrier({b.reset(b.staticQubit(1))})[0];
+    b.mcx({superposed, fenced}, b.staticQubit(2));
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+  EXPECT_EQ(countControls(*moduleOp), 1U);
+  moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 2U); });
+}
+
+TEST_F(CombineControlledGatesTest, CancelsOnlyAcrossCommutingTargetFlips) {
+  for (const StringRef middle : {
+           "flips",
+           "phase",
+           "target as control",
+           "changed control",
+           "barrier",
+       }) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, target] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto control = controls[0];
+          target = b.mcx({b.staticQubit(3), b.staticQubit(4)}, target).second;
+          target = b.rx(0.37, b.x(target));
+          auto other = b.staticQubit(5);
+          target = middle == "target as control" ? b.cx(target, other).first
+                                                 : b.cx(other, target).second;
+          if (middle == "phase") {
+            target = b.z(target);
+          } else if (middle == "changed control") {
+            control = b.h(control);
+          } else if (middle == "barrier") {
+            target = b.barrier({target})[0];
+          }
+          b.mcx({controls[1], b.s(control)}, target);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), middle == "flips" ? 2U : 4U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 6);
+  }
+}
+
+TEST_F(CombineControlledGatesTest, RemovesOnlyRedundantToffoliControls) {
+  for (const StringRef middle : {
+           "commuting pair",
+           "controlled phase",
+           "controlled RZ on shared",
+           "balanced phases",
+           "residual phase",
+           "changed control",
+           "controlled swap",
+           "overlapping pair",
+       }) {
+    SCOPED_TRACE(middle.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, target] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto shared = controls[0];
+          auto other = controls[1];
+          if (middle == "commuting pair") {
+            // Cancel both Toffolis before either becomes a CX.
+            auto [a, c] = b.cz(shared, other);
+            b.mcx({c, a}, target);
+          } else if (middle == "controlled swap" ||
+                     middle == "overlapping pair") {
+            auto [next, flipped] = b.mcx({target, shared}, other);
+            auto [last, out] = b.mcx({flipped, next[1]}, next[0]);
+            if (middle == "overlapping pair") {
+              // Cancelling the last pair saves more than reducing the swap.
+              b.mcx(last, out);
+            }
+          } else {
+            if (middle == "balanced phases" || middle == "residual phase") {
+              target = b.t(target);
+            }
+            // RZ also phases |0>. With a control this is a relative phase.
+            std::tie(target, shared) = middle == "controlled RZ on shared"
+                                           ? b.crz(0.37, target, shared)
+                                           : b.cp(0.37, target, shared);
+            if (middle == "balanced phases") {
+              target = b.tdg(target);
+            } else if (middle == "changed control") {
+              shared = b.h(shared);
+            }
+            b.mcx({other, shared}, target);
+          }
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+    if (middle == "commuting pair") {
+      EXPECT_EQ(countControls(*moduleOp), 1U);
+    } else if (middle == "overlapping pair") {
+      EXPECT_LE(countControls(*moduleOp), 2U);
+    } else if (middle == "controlled phase" || middle == "balanced phases" ||
+               middle == "controlled swap") {
+      size_t toffolis = 0;
+      moduleOp->walk([&](CtrlOp op) { toffolis += op.getNumControls() == 2; });
+      EXPECT_LE(toffolis, middle == "controlled swap" ? 1U : 0U);
+      EXPECT_LE(countControls(*moduleOp), 3U);
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
+  for (const bool action : {false, true}) {
+    SCOPED_TRACE(action);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [controls, t] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto shared = controls[0];
+          auto aux = b.h(b.staticQubit(3));
+          if (action) {
+            std::tie(shared, t) = b.cp(0.37, shared, t);
+          }
+          // The CX also copies the extra parity into aux. Both flips must
+          // be undone, even though the original CX remains in the circuit.
+          std::tie(t, aux) = b.cx(t, aux);
+          auto next = b.mcx({controls[1], shared}, t).first;
+          b.mcx(next, aux);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    if (!action) {
+      EXPECT_EQ(countControls(*moduleOp), 1U);
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, ReleasesRestoredWires) {
+  for (const bool restored : {false, true}) {
+    SCOPED_TRACE(restored);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [first, x] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto [second, y] = b.mcx({first[0], b.staticQubit(3)}, b.t(x));
+          auto [shared, z] = b.cp(0.37, second[0], y);
+          auto [third, target] = b.mcx({second[1], shared}, z);
+          // The inner pair restores the target parity seen by T. Only
+          // the inner control can leave before the outer pair closes.
+          if (restored) {
+            b.h(third[0]);
+          } else {
+            target = b.h(target);
+          }
+          b.mcx({first[1], third[1]}, b.tdg(target));
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    if (restored) {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
+  for (const bool wrongPhase : {false, true}) {
+    SCOPED_TRACE(wrongPhase);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto shared = b.staticQubit(0);
+          auto other = b.staticQubit(1);
+          auto target = b.staticQubit(2);
+          const auto toffoli = [&](bool changePhase) {
+            target = b.h(target);
+            std::tie(other, target) = b.cx(other, target);
+            target = b.tdg(target);
+            std::tie(shared, target) = b.cx(shared, target);
+            target = b.t(target);
+            std::tie(other, target) = b.cx(other, target);
+            target = b.tdg(target);
+            std::tie(shared, target) = b.cx(shared, target);
+            other = b.t(other);
+            target = b.t(target);
+            // The final H can follow a CX on the two controls.
+            std::tie(shared, other) = b.cx(shared, other);
+            target = b.h(target);
+            shared = b.t(shared);
+            other = changePhase ? b.t(other) : b.tdg(other);
+            std::tie(shared, other) = b.cx(shared, other);
+          };
+          // The second pair consumes the first pair's rewritten outputs.
+          for (const bool changePhase : {false, wrongPhase}) {
+            toffoli(false);
+            std::tie(shared, target) = b.cp(0.37, shared, target);
+            toffoli(changePhase);
+          }
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+    if (!wrongPhase) {
+      EXPECT_LE(countControls(*moduleOp), 6U);
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
+TEST_F(CombineControlledGatesTest, PreservesControlFanoutBeforeRouting) {
+  using Connectivity = CompilerTarget::Connectivity;
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      5, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
+      })));
+  for (const bool chained : {false, true}) {
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto a = b.staticQubit(0);
+          auto c = b.staticQubit(1);
+          if (chained) {
+            auto [controls, t] = b.mcx({a, b.staticQubit(4)}, c);
+            a = controls[0];
+            c = t;
+          }
+          auto [controls, t] = b.mcx({c, a}, b.staticQubit(2));
+          auto shared = b.cx(controls[0], b.staticQubit(3)).first;
+          b.mcx({controls[1], shared}, t);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    PassManager pm(&context);
+    pm.addPass(createCombineControlledGates(target));
+    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, chained ? 5 : 4);
+    // Keep the chain available for joint decomposition on the line.
+    size_t toffolis = 0;
+    moduleOp->walk([&](CtrlOp op) { toffolis += op.getNumControls() == 2; });
+    EXPECT_EQ(toffolis, chained ? 3U : 0U);
+  }
+}
+
+TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
+  context.loadDialect<mlir::mqt::MQTDialect>();
+  using Capability = CompilerTarget::OperationCapability;
+  // A synthesis basis exists, but only one triple supports CCX.
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create(
+              "ccx", 3, 0,
+              {llvm::cantFail(CompilerTarget::SiteTuple::create({0, 1, 2}))})),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("u", 1, 3)),
+      })));
+  const TargetEnvironment environment(
+      target, llvm::cantFail(PayloadSpecification::create(
+                  PayloadFormat{.id = "mqt.test.payload"})));
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto [controls, targetWire] =
+        b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+    auto [shared, phased] = b.cz(controls[0], targetWire);
+    b.mcx({shared, controls[1]}, phased);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original(moduleOp->clone());
+  attachTargetEnvironment(*moduleOp, environment);
+  PassManager pm(&context);
+  pm.addPass(createCombineControlledGates(target));
+  pm.addPass(createVerifyTargetConformance());
+  ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+}
+
 TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
   context.loadDialect<mlir::mqt::MQTDialect>();
   using OperationCapability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
-      2, CompilerTarget::Connectivity::allToAll(),
+      3, CompilerTarget::Connectivity::allToAll(),
       CompilerTarget::NativeOperations::fromOperations({
           llvm::cantFail(OperationCapability::create(
               "rz", OperationCapability::Arity::variadic(2), 1)),
+          llvm::cantFail(OperationCapability::create(
+              "x", OperationCapability::Arity::variadic(3), 0)),
       })));
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::create(
@@ -96,8 +420,11 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
         auto [control, qubit] =
             builder.ctrl(builder.staticQubit(0), builder.staticQubit(1),
                          [&](Value q) { return builder.rz(0.2, q); });
-        builder.ctrl(control, qubit,
-                     [&](Value q) { return builder.rz(0.3, q); });
+        auto [c, t] = builder.ctrl(control, qubit,
+                                   [&](Value q) { return builder.rz(0.3, q); });
+        auto [next, flipped] =
+            builder.mcx({c, builder.staticQubit(2)}, builder.x(t));
+        builder.mcx(next, builder.x(flipped));
         return SmallVector<Value>{};
       });
   ASSERT_TRUE(original);
@@ -114,8 +441,8 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 2U);
-    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
+    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 4U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
   }
 }
 

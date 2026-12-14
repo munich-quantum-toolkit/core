@@ -360,10 +360,10 @@ assert benchmark.generate().is_valid
 The `grover-weak-measurement` family implements the weakly measured Grover
 search from [Andrés-Martínez and Heunen](https://arxiv.org/html/2009.08832v4).
 It prepares the uniform state and applies one Grover iteration before each
-$\kappa$-measurement. The measurement computes the marked-state predicate with
-$O_\chi$, applies controlled $R_\kappa$ to a probe, uncomputes $O_\chi$, and
-measures the probe. The loop continues on $0$ and exits on $1$; at exit, the
-search register is the marked state.
+$\kappa$-measurement. The search register controls a probe rotation
+$R_y(2\arcsin(\sqrt{\kappa}))$ on the marked basis state. The probe starts in
+$|0\rangle$. A measurement of $0$ leaves it ready for the next iteration. A
+measurement of $1$ ends the loop with the search register in the marked state.
 
 For $n$ search qubits, the default measurement strength is
 
@@ -479,6 +479,62 @@ These scores check the arithmetic relation in the measured basis. They cannot
 detect arbitrary relative-phase errors or certify the circuit's action on every
 possible input.
 
+### Quantum amplitude estimation
+
+The `qae` family has three methods for estimating the probability of measuring a
+good state. Give `qae.Problem` the distinct good bitstrings and their total
+probability. Each bitstring has the same width, from 1 through 1023 bits. At
+least one state must remain outside the good set. Preparation is uniform within
+each group. In a JSON instance specification, set exactly one of `precision` for
+canonical QAE, `round_index` for maximum-likelihood QAE, or `iterations` for an
+iterative circuit.
+
+[Canonical QAE](https://arxiv.org/abs/quant-ph/0005055) uses one extra qubit per
+phase bit. Its evaluation combines counts for opposite phases and returns the
+probability estimate alongside the distribution scores.
+
+```{code-cell} ipython3
+from mqt.core.bench import qae
+from mqt.core.mlir import sample
+
+problem = qae.Problem(good_states=["01", "10"], amplitude=0.6)
+benchmark = qae.QAE(qae.Options(problem=problem, method=qae.Canonical(precision=4)))
+counts = sample(benchmark.generate(), shots=512, seed=17)
+print(benchmark.evaluate(counts).estimate)
+```
+
+[Maximum-likelihood QAE](https://arxiv.org/abs/1904.10246) uses independent
+rounds. Round zero measures the prepared state directly. Round one applies a
+single Grover iteration, and each subsequent round doubles that power. You can
+submit these circuits in parallel. To fit the probability, pair each round with
+its counts and include every round from zero through the chosen depth. The pairs
+can appear in any order. The deepest circuit and the classical search both grow
+exponentially with the number of rounds.
+
+```{code-cell} ipython3
+rounds = [qae.QAE(qae.Options(problem=problem, method=qae.MaximumLikelihood(i))) for i in range(3)]
+batches = [(r, sample(r.generate(), shots=512, seed=17 + i)) for i, r in enumerate(rounds)]
+print(qae.QAE.estimate_maximum_likelihood(batches))
+```
+
+[Iterative QAE](https://arxiv.org/abs/1912.05559) starts with zero Grover
+iterations and chooses each subsequent power from the measurements. Give it a
+fresh, independent batch of the same size at every round. On success, the
+confidence interval is at most `2 * epsilon` wide. Estimation ends with an error
+if the observed intervals are disjoint or `max_batches` is exhausted. Each round
+is a regular benchmark with its own manifest, so you can save or submit it like
+any other circuit.
+
+```{code-cell} ipython3
+from itertools import count
+
+estimation = qae.IterativeEstimation(problem, epsilon=0.03, confidence=0.95)
+seeds = count(17)
+while (experiment := estimation.next_round) is not None:
+    estimation.observe(sample(experiment.generate(), shots=512, seed=next(seeds)))
+print(estimation.interval)
+```
+
 ### QAOA
 
 The `qaoa` family implements the
@@ -588,13 +644,13 @@ from fractions import Fraction
 
 from mqt.core.bench import qpe
 from mqt.core.mlir import compile_program, submit_program
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import open_ddsim_device
 
-device = open_device("mqt.ddsim.default")
+device = open_ddsim_device(9)
 for method in (qpe.Method.STANDARD, qpe.Method.ITERATIVE):
     phase_estimation = qpe.QPE(qpe.Options(precision=8, phase=Fraction(3, 8), method=method))
     compiled = compile_program(phase_estimation.generate(), target=device)
-    job = submit_program(compiled, target=device, num_shots=64, custom1=17)
+    job = submit_program(compiled, target=device, num_shots=64, seed=17)
     job.wait()
     assert job.get_counts() == {"01100000": 64}
     assert phase_estimation.evaluate(job.get_counts()).total_variation_distance < 1e-12
@@ -607,7 +663,7 @@ analytic reference; finite samples generally have nonzero distance.
 ```{code-cell} ipython3
 approximate = qpe.QPE(qpe.Options(precision=8, phase=Fraction(1, 3), method=qpe.Method.ITERATIVE))
 compiled = compile_program(approximate.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, custom1=17)
+job = submit_program(compiled, target=device, num_shots=4096, seed=17)
 job.wait()
 evaluation = approximate.evaluate(job.get_counts())
 assert evaluation.total_variation_distance < 0.08
@@ -651,14 +707,14 @@ for the basic compile-and-submit workflow and {doc}`installation` for setup.
 ```{code-cell} ipython3
 from mqt.core.bench import repeat_until_success
 from mqt.core.mlir import compile_program, submit_program
-from mqt.core.qdmi import open_device
+from mqt.core.qdmi import open_ddsim_device
 
 rus = repeat_until_success.RepeatUntilSuccess(
     repeat_until_success.Options(data_qubits=4)
 )
-device = open_device("mqt.ddsim.default")
+device = open_ddsim_device(5)
 compiled = compile_program(rus.generate(), target=device)
-job = submit_program(compiled, target=device, num_shots=4096, custom1=17)
+job = submit_program(compiled, target=device, num_shots=4096, seed=17)
 job.wait()
 counts = job.get_counts()
 print(f"Counts: {counts}")
@@ -712,7 +768,8 @@ $1 < \mathtt{base} < \mathtt{number}$ (default 2) define an instance. Prime
 moduli are valid. For an $n$-bit modulus, the circuit uses $2n+3$ qubits and
 returns $2n$ phase bits. One query qubit is measured, reset, and reused across
 those bits; the remaining qubits hold the modular-arithmetic registers and
-workspace.
+workspace. A round whose modular multiplier is one still measures and resets the
+query qubit. It can skip the modular arithmetic for that round.
 
 ```{code-cell} ipython3
 from mqt.core.bench import shor

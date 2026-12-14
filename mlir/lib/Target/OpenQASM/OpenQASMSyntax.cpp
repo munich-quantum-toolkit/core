@@ -15,9 +15,14 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringRef.h"
+
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mlir::openqasm::frontend::detail {
@@ -39,22 +44,19 @@ LogicalResult SyntaxBuilder::version(SMLoc location, const Version value) {
 }
 
 LogicalResult SyntaxBuilder::include(SMLoc location, StringRef filename) {
-  program.includes.push_back({
-      .location = location,
-      .filename = filename,
-      .bodyOffset = program.body.size(),
-  });
-  sawConstruct = true;
+  if (filename == "stdgates.inc" || filename == "qelib1.inc") {
+    const auto kind = filename == "stdgates.inc" ? StandardLibraryKind::StdGates
+                                                 : StandardLibraryKind::QELib1;
+    std::ignore = addStatement(location, SyntaxStandardLibraryInclude{kind});
+  } else {
+    program.includes.push_back({
+        .location = location,
+        .filename = filename,
+        .bodyOffset = program.body.size(),
+    });
+    sawConstruct = true;
+  }
   return success();
-}
-
-SyntaxStatementId
-SyntaxBuilder::standardLibraryInclude(SMLoc location,
-                                      const StandardLibraryKind kind) {
-  const auto id = static_cast<SyntaxStatementId>(program.statements.size());
-  program.statements.push_back(
-      {.location = location, .data = SyntaxStandardLibraryInclude{kind}});
-  return id;
 }
 
 void SyntaxBuilder::replaceBody(
@@ -75,10 +77,18 @@ SyntaxStatementId SyntaxBuilder::addStatement(SMLoc location,
   return id;
 }
 
-SyntaxExpressionId
-SyntaxBuilder::addExpression(const SyntaxExpression& expression) {
+void SyntaxBuilder::reserveFor(const StringRef source) {
+  // Simple statements end in a semicolon. Gate-heavy sources hold about one
+  // expression per eight bytes; untouched reserved pages are not committed.
+  const auto statements = static_cast<size_t>(llvm::count(source, ';'));
+  program.statements.reserve(statements);
+  program.body.reserve(statements);
+  program.expressions.reserve(source.size() / 8);
+}
+
+SyntaxExpressionId SyntaxBuilder::addExpression(SyntaxExpression expression) {
   const auto id = static_cast<SyntaxExpressionId>(program.expressions.size());
-  program.expressions.push_back(expression);
+  program.expressions.push_back(std::move(expression));
   return id;
 }
 
@@ -110,12 +120,14 @@ SyntaxBuilder::scalarDecl(SMLoc location, const ScalarKind kind,
   return success();
 }
 
-LogicalResult SyntaxBuilder::assignment(SMLoc location,
-                                        const BitReference& target,
-                                        SyntaxExpressionId value) {
+LogicalResult
+SyntaxBuilder::assignment(SMLoc location, const BitReference& target,
+                          SyntaxExpressionId value,
+                          std::optional<SyntaxExpressionId> compoundLhs) {
   std::ignore = addStatement(location, SyntaxAssignment{
                                            .target = target,
                                            .value = value,
+                                           .compoundLhs = compoundLhs,
                                        });
   return success();
 }
@@ -170,6 +182,13 @@ LogicalResult SyntaxBuilder::reset(SMLoc location, const Operand& operand) {
   return success();
 }
 
+LogicalResult
+SyntaxBuilder::durationDecl(SMLoc location,
+                            SyntaxDurationDeclaration declaration) {
+  std::ignore = addStatement(location, declaration);
+  return success();
+}
+
 LogicalResult SyntaxBuilder::delay(SMLoc location, SyntaxDelay delay) {
   std::ignore = addStatement(location, delay);
   return success();
@@ -184,6 +203,61 @@ LogicalResult SyntaxBuilder::barrier(SMLoc location,
 
 LogicalResult SyntaxBuilder::gateCall(const GateCall& call) {
   std::ignore = addStatement(call.loc, copyGateCall(call));
+  return success();
+}
+
+LogicalResult SyntaxBuilder::subroutineCall(SMLoc location,
+                                            SyntaxExpressionId call) {
+  std::ignore = addStatement(location, SyntaxSubroutineCallStatement{call});
+  return success();
+}
+
+LogicalResult
+SyntaxBuilder::returnStmt(SMLoc location,
+                          std::optional<SyntaxExpressionId> value) {
+  std::ignore = addStatement(location, SyntaxReturn{value});
+  return success();
+}
+
+LogicalResult SyntaxBuilder::subroutineDefinition(
+    SMLoc location, SyntaxSubroutineDefinition definition,
+    function_ref<LogicalResult()> continuation) {
+  const auto first = program.statements.size();
+  auto body = parseNestedBody(continuation);
+  if (failed(body)) {
+    return failure();
+  }
+  // The parser appends every nested statement to the same arena. Check even
+  // unreachable statements here, before control-flow analysis skips them.
+  for (const auto& statement : ArrayRef(program.statements).drop_front(first)) {
+    const auto& data = statement.data;
+    if (std::holds_alternative<SyntaxReturn>(data) &&
+        &statement != &program.statements[body->back()]) {
+      return error(statement.location,
+                   "only a final top-level subroutine return is supported");
+    }
+    if (std::holds_alternative<SyntaxGateCall>(data) ||
+        std::holds_alternative<SyntaxMeasurement>(data) ||
+        std::holds_alternative<SyntaxReset>(data) ||
+        std::holds_alternative<SyntaxDelay>(data) ||
+        std::holds_alternative<SyntaxBarrier>(data) ||
+        std::holds_alternative<SyntaxQubitDeclaration>(data)) {
+      return error(
+          statement.location,
+          "quantum statements are not supported in classical subroutines");
+    }
+    if (std::holds_alternative<SyntaxArrayDeclaration>(data)) {
+      return error(statement.location,
+                   "local arrays are not supported in classical subroutines");
+    }
+    if (std::holds_alternative<SyntaxSubroutineDefinition>(data) ||
+        std::holds_alternative<SyntaxGateDefinition>(data)) {
+      return error(statement.location,
+                   "function definitions are only allowed at global scope");
+    }
+  }
+  definition.body = std::move(*body);
+  std::ignore = addStatement(location, std::move(definition));
   return success();
 }
 

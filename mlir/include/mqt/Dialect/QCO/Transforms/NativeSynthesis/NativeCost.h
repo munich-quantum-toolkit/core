@@ -35,6 +35,10 @@ namespace decomposition {
 struct PauliRotationCounts;
 } // namespace decomposition
 
+/// Check whether both inputs of a two-qubit gate follow the same constant
+/// two-qubit gate through zero or more constant single-qubit gates.
+[[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
+
 /// Immutable Weyl coordinates prepared once before routing trials.
 ///
 /// Construction requires linear QCO IR. No IR handles survive construction;
@@ -147,7 +151,8 @@ private:
       const Matrix4x4& matrix,
       std::optional<decomposition::TwoQubitWeylDecomposition>* computed =
           nullptr);
-  SmallVector<Selection, 9> candidates(
+  using Candidates = SmallVector<Selection, 10>;
+  Candidates candidates(
       const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
       MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
           computed = {});
@@ -181,8 +186,10 @@ private:
 /// without classical scheduling.
 class NativeCostTracker {
 public:
+  /// The optional SWAP cost must hold on every coupling of the target.
   NativeCostTracker(const CompilerTarget& target, uint64_t seed,
-                    const NativeCostTable* shared = nullptr);
+                    const NativeCostTable* shared = nullptr,
+                    std::optional<size_t> uniformSwapCost = std::nullopt);
 
   /// Start a traversal with empty accounting state, retaining numerical caches.
   void reset(WireDirection direction);
@@ -210,10 +217,12 @@ public:
                              size_t standaloneCost);
 
 private:
+  // Only another two-qubit gate can change a fixed entangler cost.
+  enum class Fusion : uint8_t { Fixed, Single, Composed };
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
-    bool canFuse = false;
+    Fusion fusion = Fusion::Single;
   };
 
   /// Include the single-qubit suffix encountered first in backward traversal.
@@ -222,11 +231,13 @@ private:
   Matrix4x4 withTrailingGates(Matrix4x4 matrix, size_t a, size_t b) const;
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
-  void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b);
+  void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
+                  bool fixedCost);
   void charge(size_t cost, size_t a, size_t b);
 
   const CompilerTarget& target_;
   NativeCostAnalysis analysis_;
+  std::optional<size_t> uniformSwapCost_;
   // Keep per-site matrix buffers on the heap to limit each tracker's size.
   SmallVector<Run, 0> runs_;
   SmallVector<size_t> partners_;

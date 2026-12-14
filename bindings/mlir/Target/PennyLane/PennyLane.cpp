@@ -15,33 +15,30 @@
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
 
-#include "Array.hpp"
 #include "CircuitRecorder.h"
+#include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/ndarray.h"
+#include "nanobind/stl/map.h"
 #include "nanobind/stl/optional.h"
-#include "nanobind/stl/pair.h"
 #include "nanobind/stl/shared_ptr.h"
 #include "nanobind/stl/string.h"
 #include "nanobind/stl/variant.h"
 #include "nanobind/stl/vector.h"
-
-#include "mlir/QDMIRuntime.h"
+#include "qdmi/client.h"
 
 #include "llvm/ADT/SmallVector.h"
 
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace mqt::bindings::pennylane {
@@ -151,102 +148,36 @@ void registerBindings(nb::module_& m) {
       pennylane, "Context", nb::sig("class Context(_ExecutionContext)"),
       "Retain a QDMI device, target snapshot, and job parameters.")
       .def(nb::new_([](const qdmi::Device& device,
-                       const std::optional<PythonCustomJobParameter>& custom1,
-                       const std::optional<PythonCustomJobParameter>& custom2,
-                       const std::optional<PythonCustomJobParameter>& custom3,
-                       const std::optional<PythonCustomJobParameter>& custom4,
-                       const std::optional<PythonCustomJobParameter>& custom5,
+                       const std::optional<JobParameterMap>& customParameters,
                        std::optional<QDMI_Program_Format> programFormat,
-                       std::optional<mlir::CompilationOptions> options) {
-             runtime::JobParameters parameters{
-                 ownJobParameter(custom1), ownJobParameter(custom2),
-                 ownJobParameter(custom3), ownJobParameter(custom4),
-                 ownJobParameter(custom5),
-             };
+                       const std::optional<mlir::CompilationOptions>& options,
+                       std::optional<uint32_t> seed) {
+             auto parameters = toCustomJobParameters(customParameters);
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
                  device, std::move(parameters), programFormat,
-                 options.value_or(mlir::CompilationOptions{}));
+                 options.value_or(mlir::CompilationOptions{}), seed);
            }),
-           "device"_a, nb::kw_only(), "custom1"_a = nb::none(),
-           "custom2"_a = nb::none(), "custom3"_a = nb::none(),
-           "custom4"_a = nb::none(), "custom5"_a = nb::none(),
+           "device"_a, nb::kw_only(),
+           "custom_parameters"_a.noconvert() = nb::none(),
            "program_format"_a = nb::none(), "options"_a = nb::none(),
+           "seed"_a = nb::none(),
            R"doc(Create a context for native compilation and submission.
 
 Args:
     device: Open QDMI device retained for the context lifetime.
-    custom1: First provider-specific job parameter.
-    custom2: Second provider-specific job parameter.
-    custom3: Third provider-specific job parameter.
-    custom4: Fourth provider-specific job parameter.
-    custom5: Fifth provider-specific job parameter.
+    custom_parameters: Provider-specific parameters keyed by slot.
     program_format: Preferred program format, or automatic selection.
     options: Compiler controls for each recorded program, or the defaults.
+    seed: Optional base seed for the device stream.
 
 Byte parameters are copied so later submissions do not borrow Python storage.
 )doc")
+      .def("reserve_seeds", &catalyst::Context::reserveSeeds, "count"_a,
+           "Reserve seeds for a batch of prepared programs.")
       .def_prop_ro(
           "id", &catalyst::Context::id,
           "Identifier used by Catalyst to retrieve this retained context.");
-
-  pennylane.def(
-      "aggregate",
-      [](const qdmi::Job& job, size_t width, size_t shots,
-         const std::vector<std::pair<std::vector<size_t>, bool>>& measurements,
-         size_t programIndex, const std::optional<mlir::ResultLayout>& layout) {
-        using Marginal =
-            std::variant<std::vector<double>, std::map<std::string, size_t>>;
-        auto values = [&] {
-          const nb::gil_scoped_release release;
-          const auto result =
-              runtime::readout(job, width, shots, programIndex, layout, false);
-          llvm::SmallVector<Marginal> marginals;
-          marginals.reserve(measurements.size());
-          for (const auto& [wires, counts] : measurements) {
-            if (counts) {
-              marginals.emplace_back(runtime::marginalCounts(result, wires));
-            } else {
-              marginals.emplace_back(
-                  runtime::marginalProbabilities(result, wires, shots));
-            }
-          }
-          return marginals;
-        }();
-        nb::typed<nb::list, nb::object> result;
-        for (auto& value : values) {
-          if (auto* probabilities = std::get_if<std::vector<double>>(&value)) {
-            result.append(ownedArray(std::move(*probabilities)));
-          } else {
-            nb::typed<nb::dict, nb::str, size_t> counts;
-            for (const auto& [bits, count] :
-                 std::get<std::map<std::string, size_t>>(value)) {
-              counts[nb::str(bits.data(), bits.size())] = nb::int_(count);
-            }
-            result.append(counts);
-          }
-        }
-        return result;
-      },
-      "job"_a, "num_wires"_a, "shots"_a, "measurements"_a,
-      "program_index"_a = 0, "result_layout"_a = nb::none(),
-      R"doc(Compute measurement marginals from validated provider readout.
-
-Args:
-    job: Completed provider job whose results are read.
-    num_wires: Logical output width after layout projection.
-    shots: Positive expected shot count.
-    measurements: Pairs of program wire indices and a counts flag. True
-        selects a binary-key count dictionary; false selects a one-dimensional
-        NumPy probability array. The first selected wire is most significant.
-    program_index: Program within a multi-program job.
-    result_layout: Projection from provider output to program wires.
-
-Returns:
-    One marginal per measurement, in the requested order. Counts are preferred;
-    unavailable or empty histograms fall back to shots. Malformed results fail
-    validation without fallback. Observable eigenvalues are applied by Python.
-)doc");
 
   pennylane.def(
       "samples",

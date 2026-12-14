@@ -8,20 +8,15 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/PatternMatch.h"
-#include "mlir/Support/LLVM.h"
 
 #include <cmath>
 #include <complex>
-#include <optional>
 #include <variant>
 
 using namespace mlir;
@@ -37,12 +32,6 @@ void XXMinusYYOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand, betaOperand);
 }
 
-void XXMinusYYOp::getOptimizationPatterns(RewritePatternSet& results,
-                                          MLIRContext* /*context*/) {
-  results.add(removeZeroRotation<XXMinusYYOp>);
-  results.add(&mergeXXPlusMinusYY<XXMinusYYOp>);
-}
-
 Matrix4x4 XXMinusYYOp::unitaryMatrix(const double theta, const double beta) {
   using namespace std::complex_literals;
   const auto mc = std::cos(theta / 2);
@@ -53,13 +42,4 @@ Matrix4x4 XXMinusYYOp::unitaryMatrix(const double theta, const double beta) {
                                  0, 1, 0, 0,     // row 1
                                  0, 0, 1, 0,     // row 2
                                  msp, 0, 0, mc); // row 3
-}
-
-std::optional<Matrix4x4> XXMinusYYOp::getUnitaryMatrix() {
-  const auto theta = valueToDouble(getTheta());
-  const auto beta = valueToDouble(getBeta());
-  if (!theta || !beta) {
-    return std::nullopt;
-  }
-  return unitaryMatrix(*theta, *beta);
 }

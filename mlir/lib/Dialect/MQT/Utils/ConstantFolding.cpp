@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -28,6 +29,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <cassert>
 #include <optional>
 #include <utility>
 
@@ -47,12 +49,16 @@ std::optional<double> attributeToDouble(Attribute attr) {
   return std::nullopt;
 }
 
-std::optional<double> valueToDouble(Value value) {
-  Attribute attr;
-  if (!matchPattern(value, m_Constant(&attr))) {
-    return std::nullopt;
+static Attribute getLiteral(Value value) {
+  if (auto literal = value.getDefiningOp<arith::ConstantOp>()) {
+    return literal.getValue();
   }
-  return attributeToDouble(attr);
+  Attribute attr;
+  return matchPattern(value, m_Constant(&attr)) ? attr : Attribute{};
+}
+
+std::optional<double> valueToDouble(Value value) {
+  return attributeToDouble(getLiteral(value));
 }
 
 static Value constantOperand(OpBuilder& builder, Operation* op, Value operand,
@@ -98,56 +104,42 @@ static Attribute foldWithAttributes(Operation* op,
   return {};
 }
 
-static Attribute foldConstantOperation(Operation* op,
-                                       DenseMap<Value, Attribute>& cache,
-                                       bool allowInPlace) {
-  if (allowInPlace) {
-    const auto attributes =
-        llvm::map_to_vector(op->getOperands(), [&](Value operand) {
-          return cache.lookup(operand);
-        });
-    if (auto attr = foldWithAttributes(op, attributes)) {
-      return attr;
-    }
-  }
-
+/// Fold a private copy of @p op whose operands are cached constants.
+///
+/// A dialect may fold in place or inspect the operations that define its
+/// operands, so the copy receives literal operands and the source IR stays
+/// unchanged.
+static Attribute
+foldConstantOperation(Operation* op, const DenseMap<Value, Attribute>& cache) {
   Block scratch;
   OpBuilder builder(op->getContext());
   builder.setInsertionPointToEnd(&scratch);
   IRMapping mapping;
   SmallVector<Attribute> attributes;
   for (Value operand : op->getOperands()) {
-    // An in-place fold can introduce operands outside the cached expression.
-    auto attr = valueToConstantAttr(operand, cache);
-    if (!attr) {
-      return {};
-    }
+    auto attr = cache.lookup(operand);
+    assert(attr && "operands are evaluated before their user");
     attributes.push_back(attr);
     if (!mapping.contains(operand)) {
       mapping.map(operand, constantOperand(builder, op, operand, attr));
     }
   }
-
-  // A dialect may fold in place. The clone has no uses of source values.
-  Operation* copy = builder.clone(*op, mapping);
-  return foldWithAttributes(copy, attributes);
+  return foldWithAttributes(builder.clone(*op, mapping), attributes);
 }
 
-static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache,
-                          bool allowInPlace) {
-  if (const auto found = cache.find(value); found != cache.end()) {
-    return found->second;
+Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
+  // Reserve each value when scheduling it. If a dependency fails, all pending
+  // ancestors already have a null attribute in the cache.
+  if (auto [entry, inserted] = cache.try_emplace(value); !inserted) {
+    return entry->second;
   }
   SmallVector<std::pair<Value, unsigned>> stack{{value, 0}};
   while (!stack.empty()) {
     auto [current, nextOperand] = stack.back();
     Operation* operation = current.getDefiningOp();
     if (nextOperand == 0) {
-      // A failed dependency leaves every pending ancestor cached as failed.
-      auto entry = cache.try_emplace(current).first;
-      Attribute attr;
-      if (matchPattern(current, m_Constant(&attr))) {
-        entry->second = attr;
+      if (auto attr = getLiteral(current)) {
+        cache[current] = attr;
         stack.pop_back();
         continue;
       }
@@ -160,16 +152,16 @@ static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache,
     }
     if (nextOperand < operation->getNumOperands()) {
       Value operand = operation->getOperand(stack.back().second++);
-      const auto found = cache.find(operand);
-      if (found == cache.end()) {
+      auto [entry, inserted] = cache.try_emplace(operand);
+      if (inserted) {
         stack.emplace_back(operand, 0);
-      } else if (!found->second) {
+      } else if (!entry->second) {
         return {};
       }
       continue;
     }
 
-    Attribute folded = foldConstantOperation(operation, cache, allowInPlace);
+    Attribute folded = foldConstantOperation(operation, cache);
     if (!folded) {
       return {};
     }
@@ -179,20 +171,11 @@ static Attribute evaluate(Value value, DenseMap<Value, Attribute>& cache,
   return cache.lookup(value);
 }
 
-Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
-  return evaluate(value, cache, /*allowInPlace=*/false);
-}
-
-Attribute foldToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
-  return evaluate(value, cache, /*allowInPlace=*/true);
-}
-
 Attribute valueToConstantAttr(Value value) {
   if (isa<BlockArgument>(value)) {
     return {};
   }
-  Attribute literal;
-  if (matchPattern(value, m_Constant(&literal))) {
+  if (auto literal = getLiteral(value)) {
     return literal;
   }
   // Start small for unary and binary expressions.

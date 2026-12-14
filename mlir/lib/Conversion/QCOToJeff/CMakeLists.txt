@@ -10,15 +10,18 @@ file(GLOB CONVERSION_SOURCES *.cpp)
 
 add_mlir_conversion_library(
   MLIRQCOToJeff
+  EXCLUDE_FROM_LIBMLIR
   ${CONVERSION_SOURCES}
   DEPENDS
   QCOToJeffIncGen
   LINK_LIBS
+  MLIRAnalysis
   MLIRDialect
   MLIRBufferizationDialect
   MLIRAffineToStandard
   MLIRLinalgTransforms
   MLIRMemRefTransforms
+  MLIRFuncInlinerExtension
   MLIRFuncTransforms
   MLIRLLVMDialect
   MLIRSupportMQT
@@ -30,12 +33,9 @@ add_mlir_conversion_library(
   MLIRMQTTransforms
   MLIRMQTUtils
   MLIRQCODialect
+  MLIRQCOTransforms
   MLIRTransforms)
 
-if(TARGET MLIRQCOToJeff)
-  target_compile_definitions(MLIRQCOToJeff PRIVATE MQT_CORE_VERSION="${MQT_CORE_VERSION}")
-endif()
+mqt_mlir_target_use_project_options(MLIRQCOToJeff)
 
-if(TARGET obj.MLIRQCOToJeff)
-  target_compile_definitions(obj.MLIRQCOToJeff PRIVATE MQT_CORE_VERSION="${MQT_CORE_VERSION}")
-endif()
+target_compile_definitions(MLIRQCOToJeff PRIVATE MQT_CORE_VERSION="${PROJECT_VERSION_FULL}")

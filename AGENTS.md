@@ -54,6 +54,10 @@ history. Explain tasks and concepts first, integrate additions into existing
 explanations, and preserve useful examples, ownership, failures, and deliberate
 limits.
 
+Start multiline API documentation with a one-line summary. Leave a blank line
+before details or parameter descriptions, including in nanobind docstrings. Use
+a blank `///` line in Doxygen comments.
+
 Use natural prose in guides and detailed API explanations. Apply STE principles
 only to concise comments and reference fields; do not claim formal compliance.
 Check unfamiliar terms against primary sources and `docs/glossary.md`; flag
@@ -63,8 +67,10 @@ circuit qubits; distinguish placement, allocation, and fault-tolerant encoding.
 Keep conversation and iteration history out of docs, comments, and PR bodies.
 Follow the
 [release documentation policy](docs/development.md#release-documentation):
-describe user-facing changes and released-API migrations in PR descriptions.
-Edit `CHANGELOG.md` or `UPGRADING.md` only for release preparation or on
+describe user-facing changes and released-API migrations in PR descriptions. For
+each noteworthy change, propose a stand-alone changelog bullet with a gitmoji or
+link the PR whose entry should include it. Remove the section when no entry is
+needed. Edit `CHANGELOG.md` or `UPGRADING.md` only for release preparation or on
 request; changelog entries credit the PR and all contributing authors.
 
 ## Testing
@@ -88,7 +94,7 @@ production tools or enable an optional tool solely for a subprocess test.
 
 ## C++ and MLIR
 
-Use C++20 and CMake 3.28 or newer. The development policy owns detailed include,
+Use C++20 and CMake 3.29 or newer. The development policy owns detailed include,
 comment, data-structure, diagnostic, and debugging guidance.
 
 - Use `#pragma once`, direct includes, and standard-library facilities before
@@ -165,9 +171,10 @@ overrides may select another supported preset.
 | Repository lint before handoff                  | `uvx nox -s lint`                                                  |
 
 Use `debug` for debug builds. Run component binaries directly with GoogleTest
-filters when useful, such as
-`build/release/mlir/unittests/Compiler/mqt-core-mlir-unittests-compiler`. Python
-3.14 test sessions are `tests-3.14` and `minimums-3.14`.
+filters when useful. Each MLIR test area builds one binary, such as
+`build/release/mlir/unittests/Dialect/mqt-core-mlir-unittests-dialect`;
+`Conversion`, `Target`, and `Compiler/runtime` follow the same pattern. Python
+3.15 test sessions are `tests-3.15` and `minimums-3.15`.
 
 Choose build configurations that exercise the change, including affected
 libraries and bindings. Before removing a build setting, check its history and
@@ -184,15 +191,6 @@ checks actually exercised changed files and paths. Rerun affected checks after
 edits, and distinguish final-code passes from skipped, blocked, pending, or
 older-revision results. Stop repeating validation once required gates pass
 unless a concrete risk remains; this does not replace the design review.
-
-## Plans and audits
-
-Keep an [ExecPlan](.agent/PLANS.md) in `.agent/plans/` when design or
-coordination needs a durable record, or on request. Small tasks need no plan
-file.
-
-Use [audit guidance](.agent/AUDITS.md) for contract reviews. Save findings in
-`.agent/audits/` only when a durable record is useful or requested.
 
 ## Performance evidence
 
@@ -212,6 +210,8 @@ nor rejection of an independently useful design improvement.
   constraints.
 - Preserve human authorship trailers. Record AI assistance with `Assisted-by`,
   never an AI `Co-authored-by` trailer.
+- Use the repository's PR template and follow the
+  [PR description policy](docs/development.md#pull-request-descriptions).
 - Act only within the human's delegated scope. Do not push, open or merge PRs,
   post GitHub text, or otherwise change remote state without authorization.
   Request fresh authorization for external actions outside that scope.

@@ -11,22 +11,15 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/ResultLayout.h"
-#include "mqt/Dialect/QIR/QIRDefinitions.h"
 #include "qdmi/QDMI.hpp"
 
 #include "NativeCommands.h"
 
-#include "llvm/BinaryFormat/Magic.h"
-#include "llvm/IR/Function.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
-#include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
@@ -36,9 +29,16 @@
 #include <string>
 #include <utility>
 
+static llvm::Error missingBitOutput() {
+  return llvm::createStringError(
+      "Counts require a nonempty classical bit output. "
+      "Return measured bits or Booleans for counts, or capture the QIR output "
+      "stream for numeric results.");
+}
+
 static llvm::Expected<qdmi::Job>
-submit(const qdmi::Device& device, const std::string& path, int64_t shots,
-       const std::optional<qdmi::CustomJobParameter>& seed,
+submit(const qdmi::Device& device, const std::string& path,
+       const qdmi::JobParameters& parameters,
        std::optional<mlir::ResultLayout>& layout,
        std::optional<size_t>& width) {
   const auto submitSource = [&](auto program) -> llvm::Expected<qdmi::Job> {
@@ -49,77 +49,40 @@ submit(const qdmi::Device& device, const std::string& path, int64_t shots,
     if (!compiled) {
       return compiled.takeError();
     }
-    layout = compiled->resultLayout();
     width = compiled->resultWidth();
-    return mlir::submitProgram(device, *compiled, shots, seed);
+    if (width.value_or(0) == 0) {
+      return missingBitOutput();
+    }
+    layout = compiled->resultLayout();
+    // The program was just compiled for this device snapshot.
+    return mlir::submitProgram(device, *compiled, parameters,
+                               &compiled->environment());
   };
+  if (const auto format = mlir::inputFormatForPath(path)) {
+    return submitSource(mlir::loadCompilerInput(path, format));
+  }
   const auto extension = llvm::sys::path::extension(path);
-  if (extension == ".qasm") {
-    return submitSource(mlir::QCProgram::fromOpenQASMFile(path));
-  }
-  if (extension == ".jeff") {
-    return submitSource(mlir::JeffProgram::fromFile(path));
-  }
-  if (extension == ".mlir") {
-    return submitSource(mlir::QCProgram::fromMLIRFile(path));
-  }
   auto buffer = llvm::MemoryBuffer::getFileOrSTDIN(path);
   if (!buffer) {
     return llvm::errorCodeToError(buffer.getError());
   }
   const auto bytes = (*buffer)->getBuffer();
+  const auto binary = std::as_bytes(std::span(bytes.data(), bytes.size()));
   if (extension == ".json") {
     return device.submitJob(bytes.str(), QDMI_PROGRAM_FORMAT_IQMJSON,
-                            static_cast<size_t>(shots));
+                            parameters);
   }
   if (extension == ".qpy") {
-    return device.submitJob(
-        std::as_bytes(std::span(bytes.data(), bytes.size())),
-        QDMI_PROGRAM_FORMAT_QPY, static_cast<size_t>(shots));
+    return device.submitJob(binary, QDMI_PROGRAM_FORMAT_QPY, parameters);
   }
-  llvm::LLVMContext context;
-  llvm::SMDiagnostic diagnostic;
-  auto module =
-      llvm::parseIR((*buffer)->getMemBufferRef(), diagnostic, context);
-  if (!module) {
-    std::string message;
-    llvm::raw_string_ostream stream(message);
-    diagnostic.print("mqt-core", stream);
-    return llvm::createStringError(message);
+  auto format = mlir::detectQIRFormat(bytes);
+  if (!format) {
+    return format.takeError();
   }
-  std::optional<bool> adaptive;
-  for (const auto& function : *module) {
-    if (function.isDeclaration() ||
-        !function.hasFnAttribute(::qir::ENTRY_POINT_ATTR)) {
-      continue;
-    }
-    if (!function.hasFnAttribute(::qir::QIR_PROFILES_ATTR)) {
-      return llvm::createStringError("QIR entry point is missing qir_profiles");
-    }
-    const auto profile =
-        function.getFnAttribute(::qir::QIR_PROFILES_ATTR).getValueAsString();
-    if (adaptive || (profile != llvm::StringRef(::qir::BASE_PROFILE) &&
-                     profile != llvm::StringRef(::qir::ADAPTIVE_PROFILE))) {
-      return llvm::createStringError(
-          "Expected one Base or Adaptive QIR entry point");
-    }
-    adaptive = profile == llvm::StringRef(::qir::ADAPTIVE_PROFILE);
+  if (qdmi::isBinaryProgramFormat(**format)) {
+    return device.submitJob(binary, **format, parameters);
   }
-  if (!adaptive) {
-    return llvm::createStringError("No QIR entry point found");
-  }
-  const bool binary = llvm::identify_magic(bytes) == llvm::file_magic::bitcode;
-  const auto format = *adaptive
-                          ? (binary ? QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE
-                                    : QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING)
-                          : (binary ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
-                                    : QDMI_PROGRAM_FORMAT_QIRBASESTRING);
-  if (!binary) {
-    return device.submitJob(bytes.str(), format, static_cast<size_t>(shots),
-                            seed);
-  }
-  return device.submitJob(std::as_bytes(std::span(bytes.data(), bytes.size())),
-                          format, static_cast<size_t>(shots), seed);
+  return device.submitJob(bytes.str(), **format, parameters);
 }
 
 int mqtCoreRunProgram(int argc, char** argv) {
@@ -131,14 +94,14 @@ int mqtCoreRunProgram(int argc, char** argv) {
       llvm::cl::cat(category));
   llvm::cl::opt<std::string> input(
       llvm::cl::Positional, llvm::cl::Required,
-      llvm::cl::desc(
-          "<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|file.mlir>"),
+      llvm::cl::desc("<file.qasm|file.ll|file.bc|file.json|file.jeff|file.qpy|"
+                     "file.mlir|file.qke>"),
       llvm::cl::cat(category));
   llvm::cl::opt<int64_t> shots("shots", llvm::cl::init(1024),
                                llvm::cl::desc("Number of shots"),
                                llvm::cl::cat(category));
-  llvm::cl::opt<int> seed("seed", llvm::cl::desc("Random seed (DDSIM only)"),
-                          llvm::cl::cat(category));
+  llvm::cl::opt<uint32_t> seed("seed", llvm::cl::desc("Simulator seed"),
+                               llvm::cl::cat(category));
   llvm::cl::HideUnrelatedOptions(category);
   if (!llvm::cl::ParseCommandLineOptions(
           argc, argv,
@@ -147,10 +110,13 @@ int mqtCoreRunProgram(int argc, char** argv) {
     return 1;
   }
   llvm::ExitOnError exitOnError("mqt-core: ");
-  if (deviceId.empty() || (simulate && deviceId != "mqt.ddsim.default") ||
-      (seed.getNumOccurrences() != 0 && deviceId != "mqt.ddsim.default")) {
+  if (!simulate && deviceId.empty()) {
+    llvm::errs() << "mqt-core: run requires --qdmi-device\n";
+    return 1;
+  }
+  if (simulate && deviceId != "mqt.ddsim.default") {
     llvm::errs()
-        << "run requires --qdmi-device; simulate and --seed require DDSIM\n";
+        << "mqt-core: simulate requires --qdmi-device=mqt.ddsim.default\n";
     return 1;
   }
   if (shots <= 0) {
@@ -159,18 +125,28 @@ int mqtCoreRunProgram(int argc, char** argv) {
   }
   const auto device =
       exitOnError(qdmi::builtin_driver::openDevice(deviceId.getValue()));
-  const std::optional<qdmi::CustomJobParameter> randomSeed =
-      seed.getNumOccurrences() != 0
-          ? std::optional<qdmi::CustomJobParameter>(seed.getValue())
-          : std::nullopt;
+  qdmi::JobParameters parameters{.shots = static_cast<size_t>(shots)};
+  if (seed.getNumOccurrences() != 0) {
+    parameters.seed = seed.getValue();
+  }
   std::optional<mlir::ResultLayout> layout;
   std::optional<size_t> width;
   const auto job =
-      exitOnError(submit(device, input, shots, randomSeed, layout, width));
-  exitOnError(job.wait());
+      exitOnError(submit(device, input, parameters, layout, width));
+  if (!exitOnError(job.wait()) ||
+      exitOnError(job.check()) != QDMI_JOB_STATUS_DONE) {
+    llvm::errs() << "mqt-core: QDMI job did not complete successfully\n";
+    return 1;
+  }
+  auto histogram = exitOnError(job.getCounts());
+  // Raw payloads bypass the compiler's width check. QDMI returns an empty
+  // histogram when a QIR program records only numeric values.
+  if (!width && histogram.empty()) {
+    exitOnError(missingBitOutput());
+  }
   llvm::json::Object counts;
   const auto decoded = exitOnError(mlir::decodeCounts(
-      exitOnError(job.getCounts()), width, static_cast<size_t>(shots), layout));
+      std::move(histogram), width, static_cast<size_t>(shots), layout));
   for (const auto& [bits, count] : decoded) {
     counts[bits] = static_cast<int64_t>(count);
   }

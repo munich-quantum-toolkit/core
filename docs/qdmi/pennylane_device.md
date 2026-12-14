@@ -59,30 +59,28 @@ The device gives every program its own random stream. Program `i` uses seed
 instance. Each shot-vector copy of a preprocessed tape counts as one program.
 Thus, one execution of five programs gives the same samples as several smaller
 executions of the same programs in the same order, and repeated executions do
-not restart the same random stream. Seeds range from 1 to 2,147,483,647. A batch
-whose program seeds would exceed this limit fails before submission. The `seed`
-argument replaces DDSIM's job parameter `custom1`, which applies one fixed seed
-to every submission; do not combine them. Catalyst-compiled QNodes do not use
-`seed`.
+not restart the same random stream. Seeds wrap modulo $2^{32}$. Omit the seed or
+pass `None` for fresh randomness. A generic QDMI device accepts the same option
+when the provider supports seeded execution. Use `job_parameters` for a mapping
+of `CustomJobParameter` members to provider-specific values.
 
-DDSIM scopes the session to the number of declared wires. An explicit
-`session_parameters={"custom1": "12"}` sets the session width instead. With
-`wires=None`, the default session exposes all 65,535 sites. See
-[session width](ddsim_device.md#session-width) for the parameter requirements.
+DDSIM uses the number of declared wires as its session width. To expose two
+wires on a simulator with spare capacity, pass `wires=2, num_qubits=12`. Omit
+both to use the configured width. Set `max_workers=1` for serial sampling. See
+[session width](ddsim_device.md#session-width).
 
 ## Run a QNode
 
-Define a Bell-state circuit and set the number of shots when calling it:
+Prepare a Bell state and count the outcomes of 1,000 shots:
 
 ```{code-cell} ipython3
-@qp.qnode(device)
+@qp.qnode(device, shots=1000)
 def bell_state():
     qp.Hadamard(0)
     qp.CNOT(wires=[0, 1])
     return qp.counts(wires=[0, 1])
 
 
-bell_state = qp.set_shots(bell_state, shots=1000)
 bell_counts = bell_state()
 print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 ```
@@ -90,14 +88,11 @@ print({str(key): int(value) for key, value in sorted(bell_counts.items())})
 Only the computational-basis states $00$ and $11$ have nonzero probability, up
 to finite-shot fluctuations in their relative frequencies.
 
-Add `qp.qjit` to compile a QNode with Catalyst:
+Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
 
 ```python
-compiled_device = qp.device("mqt.ddsim.default", wires=2)
-
-
 @qp.qjit
-@qp.qnode(compiled_device, shots=1000, diff_method="parameter-shift")
+@qp.qnode(device, shots=1000)
 def compiled_expectation(angle):
     qp.RY(angle, 0)
     qp.CNOT(wires=[0, 1])
@@ -222,6 +217,7 @@ class directly:
 import pennylane as qp
 
 from mqt.core.plugins.pennylane import QDMIDevice
+from mqt.core.qdmi import CustomJobParameter
 
 device_id = "stable ID reported by the QDMI driver"
 device = QDMIDevice(
@@ -232,7 +228,7 @@ device = QDMIDevice(
         "base_url": "https://device.example",
     },
     job_parameters={
-        "custom1": "device-specific job value",
+        CustomJobParameter.CUSTOM1: "device-specific job value",
     },
 )
 ```
@@ -332,7 +328,7 @@ import catalyst
 @qp.qjit(capture=True, skip_preprocess=True)
 @catalyst.passes.diagonalize_measurements
 @qp.transform(pass_name="split-non-commuting")
-@qp.qnode(compiled_device, shots=1000)
+@qp.qnode(device, shots=1000)
 def captured_expectation(angle):
     qp.Hadamard(0)
     qp.S(0)
@@ -361,9 +357,10 @@ support samples only; capture does not support shot vectors or QNode
 differentiation. Native device gradients and variance gradients are unsupported.
 Parameter broadcasting requires an explicit supported transform. Compiled counts
 and probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples
-for large registers. Catalyst-level random seeds are unsupported; use
-provider-specific job parameters where available, such as DDSIM's job parameter
-`custom1`. See
+for large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random
+stream and leaves the device's seed sequence available for other executions.
+Without a Catalyst seed, compiled QNodes draw from the device's seed sequence.
+See
 [Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/sharp_bits.html).
 
 ## Recovering results after a failure

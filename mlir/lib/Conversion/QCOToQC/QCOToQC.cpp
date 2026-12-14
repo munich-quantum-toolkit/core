@@ -10,10 +10,9 @@
 
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
 
-#include "mqt/Conversion/ConversionUtils.h"
-#include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -29,25 +28,33 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/TypeRange.h"
 #include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/IR/Visitors.h"
-#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Support/LLVM.h"
-#include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/WalkResult.h"
 
-#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
 
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <tuple>
@@ -55,209 +62,27 @@
 
 namespace mlir {
 
-using namespace qco;
-using namespace qc;
+#define GEN_PASS_DEF_QCOTOQC
+#include "mqt/Conversion/QCOToQC/QCOToQC.h.inc"
 
 namespace {
 
-/// Qubit allocation mode
-enum class AllocationMode : std::uint8_t {
+/// Lifetime of qubits owned by the module.
+enum class AllocationMode : uint8_t {
   Unset,   ///< No allocation mode has been established yet.
   Static,  ///< The module uses static qubit allocation.
   Dynamic, ///< The module uses dynamic qubit allocation.
   Program, ///< Gate-set synthesis keeps individually owned program qubits.
 };
 
-/// Track function argument positions and the module's allocation mode.
-///
-/// Dynamic qubits require deallocation at sinks; static qubits do not. Mixed
-/// allocation modes are rejected before conversion.
-struct LoweringState {
-  /// Function symbols remain in place while their signatures are converted.
-  SymbolTableCollection symbolTables;
-  /// Original qubit argument positions, retained while signatures are
-  /// rewritten.
-  DenseMap<Operation*, SmallVector<unsigned>> qubitArguments;
-  /// Module-wide mode determined before rewriting any function.
-  const AllocationMode allocationMode;
-
-  explicit LoweringState(AllocationMode mode) : allocationMode(mode) {}
-};
-
-/// Share register and allocation state across conversion patterns.
-template <typename OpType>
-class StatefulOpConversionPattern : public OpConversionPattern<OpType> {
-
-public:
-  StatefulOpConversionPattern(TypeConverter& typeConverter,
-                              MLIRContext* context, LoweringState* state)
-      : OpConversionPattern<OpType>(typeConverter, context), state_(state) {}
-
-  [[nodiscard]] LoweringState& getState() const { return *state_; }
-
-private:
-  LoweringState* state_;
-};
 } // namespace
 
-/// Determine whether the module's qubit references own their allocations.
-[[nodiscard]] static FailureOr<AllocationMode>
-getAllocationMode(ModuleOp moduleOp) {
-  auto mode = AllocationMode::Unset;
-  auto result = moduleOp.walk([&](Operation* op) {
-    const auto requested = isa<qco::StaticOp>(op) ? AllocationMode::Static
-                           : isa<qco::AllocOp, qtensor::AllocOp>(op)
-                               ? AllocationMode::Dynamic
-                               : AllocationMode::Unset;
-    if (requested == AllocationMode::Unset) {
-      return WalkResult::advance();
-    }
-    if (mode != AllocationMode::Unset && mode != requested) {
-      op->emitOpError("cannot mix static and dynamic qubit allocation modes "
-                      "in QCO program");
-      return WalkResult::interrupt();
-    }
-    mode = requested;
-    return WalkResult::advance();
-  });
-  if (result.wasInterrupted()) {
-    return failure();
-  }
-  if (mode != AllocationMode::Static && mqt::preservesProgramQubits(moduleOp)) {
-    return AllocationMode::Program;
-  }
-  return mode;
+/// Scalar qubits and ranked qubit tensors use the reference calling convention.
+[[nodiscard]] static bool needsReference(Type type) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  return isa<qco::QubitType>(type) ||
+         (tensor && isa<qco::QubitType>(tensor.getElementType()));
 }
-
-/// Move a region, replace its block arguments with @p replacementValues,
-/// and erase the unused arguments.
-static void inlineRegion(Region& sourceRegion, Region& targetRegion,
-                         ValueRange replacementValues,
-                         ConversionPatternRewriter& rewriter) {
-  rewriter.inlineRegionBefore(sourceRegion, targetRegion, targetRegion.end());
-  auto& block = targetRegion.front();
-  assert(block.getNumArguments() == replacementValues.size() &&
-         "Number of replacement values must match number of block arguments");
-  TypeConverter::SignatureConversion signature(block.getNumArguments());
-  for (auto [arg, replacementVal] :
-       llvm::zip_equal(block.getArguments(), replacementValues)) {
-    signature.remapInput(arg.getArgNumber(), replacementVal);
-  }
-  rewriter.applySignatureConversion(&block, signature);
-}
-
-[[nodiscard]] static bool isQuantumStateType(const Type type) {
-  if (isa<qco::QubitType, qc::QubitType>(type)) {
-    return true;
-  }
-  if (const auto tensor = dyn_cast<RankedTensorType>(type)) {
-    return isa<qco::QubitType>(tensor.getElementType());
-  }
-  const auto memref = dyn_cast<MemRefType>(type);
-  return memref && isa<qc::QubitType>(memref.getElementType());
-}
-
-[[nodiscard]] static SmallVector<Value>
-selectConvertedState(ValueRange originalValues, ValueRange convertedValues,
-                     const bool selectQuantum) {
-  assert(originalValues.size() == convertedValues.size());
-  SmallVector<Value> selected;
-  for (auto [original, converted] :
-       llvm::zip_equal(originalValues, convertedValues)) {
-    if (isQuantumStateType(original.getType()) == selectQuantum) {
-      selected.push_back(converted);
-    }
-  }
-  return selected;
-}
-
-static void inlineSCFRegion(Region& sourceRegion, Region& targetRegion,
-                            const unsigned int offset, ValueRange originalState,
-                            ValueRange quantumReplacements,
-                            ConversionPatternRewriter& rewriter) {
-  rewriter.inlineRegionBefore(sourceRegion, targetRegion, targetRegion.end());
-  auto& block = targetRegion.front();
-  assert(block.getNumArguments() == offset + originalState.size() &&
-         "region arguments must match the original loop state");
-
-  TypeConverter::SignatureConversion signature(block.getNumArguments());
-  for (auto arg : block.getArguments().take_front(offset)) {
-    signature.addInputs(arg.getArgNumber(), arg.getType());
-  }
-  size_t quantumIndex = 0;
-  for (const auto [index, original] : llvm::enumerate(originalState)) {
-    if (!isQuantumStateType(original.getType())) {
-      signature.addInputs(offset + index, original.getType());
-      continue;
-    }
-    assert(quantumIndex < quantumReplacements.size() &&
-           "missing replacement for quantum loop state");
-    signature.remapInput(offset + index, quantumReplacements[quantumIndex++]);
-  }
-  assert(quantumIndex == quantumReplacements.size() &&
-         "unused replacement for quantum loop state");
-  rewriter.applySignatureConversion(&block, signature);
-}
-
-[[nodiscard]] static SmallVector<Value>
-combineConvertedResults(TypeRange originalTypes, ValueRange classicalResults,
-                        ValueRange quantumReplacements) {
-  SmallVector<Value> replacements;
-  replacements.reserve(originalTypes.size());
-  size_t classicalIndex = 0;
-  size_t quantumIndex = 0;
-  for (const auto type : originalTypes) {
-    if (isQuantumStateType(type)) {
-      assert(quantumIndex < quantumReplacements.size());
-      replacements.push_back(quantumReplacements[quantumIndex++]);
-    } else {
-      assert(classicalIndex < classicalResults.size());
-      replacements.push_back(classicalResults[classicalIndex++]);
-    }
-  }
-  assert(classicalIndex == classicalResults.size());
-  assert(quantumIndex == quantumReplacements.size());
-  return replacements;
-}
-
-#define GEN_PASS_DEF_QCOTOQC
-#include "mqt/Conversion/QCOToQC/QCOToQC.h.inc"
-
-namespace {
-
-/// Type converter for QCO-to-QC conversion
-///
-/// Handles type conversion between the QCO and QC dialects.
-/// The primary conversion is from !qco.qubit to !qc.qubit, which
-/// represents the semantic shift from value types to reference types.
-///
-/// Qubit tensor types preserve their shape during conversion: a statically
-/// shaped `tensor<Nx!qco.qubit>` becomes `memref<Nx!qc.qubit>`, while a
-/// dynamically shaped `tensor<?x!qco.qubit>` becomes `memref<?x!qc.qubit>`.
-///
-/// Other types (integers, booleans, etc.) pass through unchanged via
-/// the identity conversion.
-class QCOToQCTypeConverter final : public TypeConverter {
-public:
-  explicit QCOToQCTypeConverter(MLIRContext* ctx) {
-    // Identity conversion for all types by default
-    addConversion([](Type type) { return type; });
-
-    // Convert QCO qubit values to QC qubit references
-    addConversion([ctx](qco::QubitType /*type*/) -> Type {
-      return qc::QubitType::get(ctx);
-    });
-
-    addConversion([ctx](RankedTensorType type) -> Type {
-      if (isa<qco::QubitType>(type.getElementType())) {
-        return MemRefType::get(type.getShape(), qc::QubitType::get(ctx));
-      }
-      return type;
-    });
-  }
-};
-
-} // namespace
 
 /// Prove slot identity before lowering tensors to references.
 [[nodiscard]] static LogicalResult
@@ -285,802 +110,543 @@ verifyTensorSlot(qtensor::InsertOp insert,
 }
 
 [[nodiscard]] static LogicalResult
-collectFunctionQubitArguments(ModuleOp moduleOp, LoweringState& state,
-                              TensorLifetimeAnalysis& lifetimes) {
-  for (auto function : moduleOp.getOps<func::FuncOp>()) {
-    auto& qubitArguments = state.qubitArguments[function];
-    qubitArguments =
-        qco::getQuantumArgumentIndices(function.getArgumentTypes());
-    for (auto argument : qubitArguments) {
-      const auto type = function.getArgumentTypes()[argument];
-      if (auto tensor = dyn_cast<RankedTensorType>(type)) {
-        if (!function.isPrivate() || tensor.getRank() != 1 ||
-            !tensor.hasStaticShape() || tensor.getEncoding()) {
-          return function.emitOpError(
-              "borrowed registers require private functions and fixed-size "
-              "rank-one tensors without encoding");
-        }
-        if (!function.isDeclaration() &&
-            !lifetimes.isComplete(function.getArgument(argument))) {
-          return function.emitOpError(
-              "borrowed registers must restore all extracted slots");
-        }
-      }
-    }
-    if (llvm::any_of(function.getResultTypes().drop_back(qubitArguments.size()),
-                     [](Type type) {
-                       return isa<RankedTensorType>(type) &&
-                              isQuantumStateType(type);
-                     })) {
+checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
+  for (auto& block : function.getBody()) {
+    if (!block.isEntryBlock() &&
+        llvm::any_of(block.getArgumentTypes(), needsReference)) {
       return function.emitOpError(
-          "cannot transfer ownership of quantum registers");
+          "unsupported quantum block arguments outside the entry block");
     }
-    if (qubitArguments.empty()) {
-      continue;
-    }
-    const auto firstQubitResult =
-        function.getNumResults() - qubitArguments.size();
-    for (unsigned index = firstQubitResult; index < function.getNumResults();
-         ++index) {
-      if (auto attrs = function.getResultAttrDict(index);
-          attrs && !attrs.empty()) {
+  }
+  const auto qubitArguments =
+      qco::getQuantumArgumentIndices(function.getArgumentTypes());
+  for (auto argument : qubitArguments) {
+    const auto type = function.getArgumentTypes()[argument];
+    if (auto tensor = dyn_cast<RankedTensorType>(type)) {
+      if (!function.isPrivate() || tensor.getRank() != 1 ||
+          !tensor.hasStaticShape() || tensor.getEncoding()) {
         return function.emitOpError(
-            "cannot preserve attributes on pass-through qubit results in QC");
+            "borrowed registers require private functions and fixed-size "
+            "rank-one tensors without encoding");
+      }
+      if (!function.isDeclaration() &&
+          !lifetimes.isComplete(function.getArgument(argument))) {
+        return function.emitOpError(
+            "borrowed registers must restore all extracted slots");
       }
     }
   }
-  auto calls = moduleOp.walk([&](func::CallOp call) {
-    auto attrs = call.getResAttrsAttr();
-    if (!attrs) {
-      return WalkResult::advance();
-    }
-    const auto count =
-        qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
-    if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
-          return !cast<DictionaryAttr>(attr).empty();
-        })) {
-      call.emitOpError(
+  if (llvm::any_of(function.getResultTypes().drop_back(qubitArguments.size()),
+                   [](Type type) {
+                     return isa<RankedTensorType>(type) && needsReference(type);
+                   })) {
+    return function.emitOpError(
+        "cannot transfer ownership of quantum registers");
+  }
+
+  const auto firstQubitResult =
+      function.getNumResults() - qubitArguments.size();
+  for (unsigned index = firstQubitResult; index < function.getNumResults();
+       ++index) {
+    if (auto attrs = function.getResultAttrDict(index);
+        attrs && !attrs.empty()) {
+      return function.emitOpError(
           "cannot preserve attributes on pass-through qubit results in QC");
-      return WalkResult::interrupt();
     }
-    return WalkResult::advance();
-  });
-  return success(!calls.wasInterrupted());
+  }
+  return success();
 }
 
-[[nodiscard]] static LogicalResult verifyConversionInput(ModuleOp moduleOp,
-                                                         LoweringState& state) {
+/// Operations outside the conversion must remain well typed after forwarding.
+static LogicalResult checkUnconvertedOp(Operation* op) {
+  if (auto address = dyn_cast<func::ConstantOp>(op)) {
+    auto type = cast<FunctionType>(address.getType());
+    if (llvm::any_of(type.getInputs(), needsReference) ||
+        llvm::any_of(type.getResults(), needsReference)) {
+      return op->emitOpError(
+          "cannot take the address of a function with a quantum signature");
+    }
+  }
+  if (llvm::any_of(op->getOperandTypes(), needsReference) ||
+      llvm::any_of(op->getResultTypes(), needsReference)) {
+    return op->emitOpError("unsupported operation on linear quantum values");
+  }
+  for (auto& region : op->getRegions()) {
+    for (auto& block : region) {
+      if (llvm::any_of(block.getArgumentTypes(), needsReference)) {
+        return op->emitOpError("unsupported quantum block arguments");
+      }
+    }
+  }
+  return success();
+}
+
+/// Check ownership and positional wire correspondence before changing any
+/// types.
+static LogicalResult verifyConversionInput(ModuleOp moduleOp,
+                                           AllocationMode& mode) {
   DenseMap<Value, Value> origins;
-  TensorLifetimeAnalysis lifetimes;
-  if (failed(verifyLinearity(moduleOp, origins)) ||
-      failed(collectFunctionQubitArguments(moduleOp, state, lifetimes))) {
+  if (failed(qco::verifyLinearity(moduleOp, origins))) {
     return failure();
   }
-  auto result = moduleOp.walk([&](Operation* op) {
-    if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-      return failed(verifyTensorSlot(insert, origins)) ? WalkResult::interrupt()
-                                                       : WalkResult::advance();
+
+  qco::TensorLifetimeAnalysis lifetimes;
+  SmallVector<qtensor::FromElementsOp> buffers;
+  const auto checkRegister = [&](Value tensor) -> LogicalResult {
+    if (!lifetimes.isComplete(tensor)) {
+      return tensor.getDefiningOp()->emitOpError(
+          "QCO-to-QC requires all dynamic tensor slots to be restored before "
+          "region exit or deallocation");
     }
-    if (isa<qtensor::FromElementsOp>(op)) {
-      if (state.allocationMode == AllocationMode::Static) {
-        return WalkResult::advance();
+    return success();
+  };
+  auto result = moduleOp.walk([&](Operation* op) -> WalkResult {
+    if (isa<qco::StaticOp, qco::AllocOp, qtensor::AllocOp>(op)) {
+      const auto requested = isa<qco::StaticOp>(op) ? AllocationMode::Static
+                                                    : AllocationMode::Dynamic;
+      if (mode != AllocationMode::Unset && mode != requested) {
+        return op->emitOpError(
+            "cannot mix static and dynamic qubit allocation modes "
+            "in QCO program");
       }
-      if (state.allocationMode != AllocationMode::Program) {
-        op->emitOpError("QCO-to-QC requires placed qubits or owned program "
-                        "qubits in tensors of existing qubits");
-        return WalkResult::interrupt();
+      mode = requested;
+    }
+    if (isa_and_nonnull<qco::QCODialect>(op->getDialect())) {
+      if (auto call = dyn_cast<qco::CallOp>(op)) {
+        if (auto attrs = call.getResAttrsAttr();
+            attrs && llvm::any_of(attrs, [](Attribute attr) {
+              return !cast<DictionaryAttr>(attr).empty();
+            })) {
+          return call.emitOpError(
+              "cannot preserve unitary call result attributes in QC");
+        }
       }
-    } else if (!isa<qtensor::AllocOp>(op)) {
       return WalkResult::advance();
     }
-    if (!lifetimes.isComplete(op->getResult(0))) {
-      op->emitOpError("QCO-to-QC requires all dynamic tensor slots to be "
-                      "restored before region exit or deallocation");
-      return WalkResult::interrupt();
+    if (auto function = dyn_cast<func::FuncOp>(op)) {
+      return checkFunction(function, lifetimes);
+    }
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+      if (auto attrs = call.getResAttrsAttr()) {
+        const auto count =
+            qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
+        if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
+              return !cast<DictionaryAttr>(attr).empty();
+            })) {
+          return call.emitOpError(
+              "cannot preserve attributes on pass-through qubit results in QC");
+        }
+      }
+      return WalkResult::advance();
+    }
+    if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+      return verifyTensorSlot(insert, origins);
+    }
+    if (auto buffer = dyn_cast<qtensor::FromElementsOp>(op)) {
+      buffers.push_back(buffer);
+    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      return checkRegister(alloc.getResult());
+    } else if (!isa<qtensor::ExtractOp, qtensor::DeallocOp, func::ReturnOp,
+                    scf::ForOp, scf::WhileOp, scf::ConditionOp, scf::YieldOp>(
+                   op)) {
+      return checkUnconvertedOp(op);
     }
     return WalkResult::advance();
   });
-  return success(!result.wasInterrupted());
+  if (result.wasInterrupted()) {
+    return failure();
+  }
+  if (mode == AllocationMode::Static) {
+    return success();
+  }
+  if (mqt::preservesProgramQubits(moduleOp)) {
+    mode = AllocationMode::Program;
+  }
+  for (auto buffer : buffers) {
+    if (mode != AllocationMode::Program) {
+      return buffer.emitOpError("QCO-to-QC requires placed qubits or owned "
+                                "program qubits in tensors of existing qubits");
+    }
+    if (failed(checkRegister(buffer.getResult()))) {
+      return failure();
+    }
+  }
+  return success();
+}
+
+static Type referenceType(Type type) {
+  if (!needsReference(type)) {
+    return type;
+  }
+  auto qubit = qc::QubitType::get(type.getContext());
+  if (auto tensor = dyn_cast<RankedTensorType>(type)) {
+    return MemRefType::get(tensor.getShape(), qubit);
+  }
+  return qubit;
+}
+
+static void lowerFunction(func::FuncOp op) {
+  const auto numWires =
+      qco::getQuantumArgumentIndices(op.getArgumentTypes()).size();
+  auto args = llvm::map_to_vector(op.getArgumentTypes(), referenceType);
+  auto results = llvm::map_to_vector(op.getResultTypes().drop_back(numWires),
+                                     referenceType);
+  op.setType(FunctionType::get(op.getContext(), args, results));
+  if (!op.isDeclaration()) {
+    if (numWires != 0) {
+      auto* terminator = op.getBody().front().getTerminator();
+      terminator->eraseOperands(terminator->getNumOperands() - numWires,
+                                numWires);
+    }
+    for (auto [arg, type] : llvm::zip_equal(op.getArguments(), args)) {
+      arg.setType(type);
+    }
+  }
+}
+
+static LogicalResult lowerCall(func::CallOp op, SymbolTableCollection& symbols,
+                               IRRewriter& rewriter) {
+  if (!llvm::any_of(op.getResultTypes(), needsReference)) {
+    return success();
+  }
+  auto callee =
+      symbols.lookupNearestSymbolFrom<func::FuncOp>(op, op.getCalleeAttr());
+  if (!callee) {
+    return op.emitOpError("callee is not defined");
+  }
+  const auto indices =
+      qco::getQuantumArgumentIndices(callee.getArgumentTypes());
+  const auto count = op.getNumResults() - indices.size();
+  auto types = llvm::map_to_vector(
+      TypeRange(op.getResultTypes()).take_front(count), referenceType);
+  auto call = func::CallOp::create(rewriter, op.getLoc(), op.getCallee(), types,
+                                   op.getOperands());
+  call->setAttrs(op->getAttrs());
+  if (auto attrs = op.getResAttrsAttr()) {
+    call.setResAttrsAttr(
+        rewriter.getArrayAttr(attrs.getValue().take_front(count)));
+  }
+  SmallVector<Value> results(call.getResults());
+  for (auto i : indices) {
+    results.emplace_back(op.getOperand(i));
+  }
+  rewriter.replaceOp(op, results);
+  return success();
+}
+
+/// Keep register names and discard placement-only source indices.
+static void copyStorageAttrs(Operation* source, Operation* storage) {
+  storage->setDiscardableAttrs(source->getDiscardableAttrDictionary());
+  storage->removeAttr(mqt::kSourceQubitIndicesAttr);
+}
+
+/// Store individually owned program qubits or placed sites in a fixed buffer.
+static LogicalResult lowerBuffer(Operation* op, ValueRange qubits,
+                                 AllocationMode mode, IRRewriter& rewriter) {
+  auto function = op->getParentOfType<func::FuncOp>();
+  if (!function) {
+    return op->emitOpError(
+        "requires an enclosing function for a qubit reference buffer");
+  }
+  auto type = MemRefType::get({static_cast<int64_t>(qubits.size())},
+                              qc::QubitType::get(op->getContext()));
+  memref::AllocaOp storage;
+  {
+    OpBuilder::InsertionGuard guard(rewriter);
+    if (mode == AllocationMode::Static) {
+      rewriter.setInsertionPointToStart(&function.getBody().front());
+    }
+    storage = memref::AllocaOp::create(rewriter, op->getLoc(), type);
+  }
+  copyStorageAttrs(op, storage);
+  for (auto [index, qubit] : llvm::enumerate(qubits)) {
+    auto offset = arith::ConstantIndexOp::create(rewriter, op->getLoc(),
+                                                 static_cast<int64_t>(index));
+    memref::StoreOp::create(rewriter, op->getLoc(), qubit, storage,
+                            ValueRange{offset});
+  }
+  rewriter.replaceOp(op, storage.getResult());
+  return success();
+}
+
+static LogicalResult lowerTensorAlloc(qtensor::AllocOp op, AllocationMode mode,
+                                      IRRewriter& rewriter) {
+  // Gate-set synthesis keeps program qubits individually owned. Scratch
+  // registers retain their original allocation and release scope.
+  if (mode == AllocationMode::Program && mqt::isEntryPoint(op->getParentOp()) &&
+      op->getBlock()->isEntryBlock()) {
+    const auto width = getConstantIntValue(op.getSize());
+    if (!width || *width <= 0) {
+      return op.emitError("program qubit storage requires a fixed extent");
+    }
+    SmallVector<Value> qubits;
+    for (int64_t index = 0; index < *width; ++index) {
+      qubits.push_back(qc::AllocOp::create(rewriter, op.getLoc()));
+    }
+    return lowerBuffer(op, qubits, mode, rewriter);
+  }
+  auto type = cast<MemRefType>(referenceType(op.getResult().getType()));
+  auto alloc = memref::AllocOp::create(
+      rewriter, op.getLoc(), type,
+      type.hasStaticShape() ? ValueRange{} : ValueRange{op.getSize()});
+  copyStorageAttrs(op, alloc);
+  rewriter.replaceOp(op, alloc.getResult());
+  return success();
+}
+
+/// Resolve ownership after all producers have been rewritten.
+///
+/// A dominating allocation may follow its release in the textual block order.
+static LogicalResult lowerTensorRelease(qtensor::DeallocOp op,
+                                        AllocationMode mode,
+                                        IRRewriter& rewriter) {
+  rewriter.setInsertionPoint(op);
+  Value storage = op->getOperand(0);
+  if (mode == AllocationMode::Dynamic ||
+      storage.getDefiningOp<memref::AllocOp>()) {
+    rewriter.replaceOpWithNewOp<memref::DeallocOp>(op, storage);
+    return success();
+  }
+  if (mode == AllocationMode::Program) {
+    auto type = cast<MemRefType>(storage.getType());
+    if (!type.hasStaticShape()) {
+      return op.emitError("program qubit storage requires a fixed extent");
+    }
+    for (int64_t index = 0; index < type.getDimSize(0); ++index) {
+      auto offset =
+          arith::ConstantIndexOp::create(rewriter, op.getLoc(), index);
+      auto qubit = memref::LoadOp::create(rewriter, op.getLoc(), storage,
+                                          ValueRange{offset});
+      qc::DeallocOp::create(rewriter, op.getLoc(), qubit);
+    }
+  }
+  rewriter.eraseOp(op);
+  return success();
+}
+
+/// Replace linear region arguments with references captured from outside.
+static void captureReferences(Block& block, ValueRange refs) {
+  size_t i = 0;
+  for (auto arg : block.getArguments()) {
+    if (needsReference(arg.getType())) {
+      arg.replaceAllUsesWith(refs[i++]);
+    }
+  }
+  block.eraseArguments(
+      [](BlockArgument arg) { return needsReference(arg.getType()); });
+}
+
+/// Remove the linear state identified by the original loop signature.
+///
+/// Existing QC references can change across iterations. The block arguments
+/// and results still distinguish them from converted QCO values.
+static void lowerLoop(Operation* op, IRRewriter& rewriter) {
+  const bool isFor = isa<scf::ForOp>(op);
+  auto& before = op->getRegion(0).front();
+  auto inputs = TypeRange(before.getArgumentTypes()).drop_front(isFor ? 1 : 0);
+  auto outputs = op->getResultTypes();
+  const auto inputWires = qco::getQuantumArgumentIndices(inputs);
+  if (inputWires.empty()) {
+    return;
+  }
+  const auto outputWires = qco::getQuantumArgumentIndices(outputs);
+  const auto positions = [](unsigned count, ArrayRef<unsigned> wires,
+                            unsigned offset = 0) {
+    BitVector mask(count);
+    for (auto i : wires) {
+      mask.set(offset + i);
+    }
+    return mask;
+  };
+  auto inits = op->getOperands().take_back(inputs.size());
+  SmallVector<Value> refs;
+  for (auto [input, output] : llvm::zip_equal(inputWires, outputWires)) {
+    refs.push_back(inits[input]);
+    op->getResult(output).replaceAllUsesWith(inits[input]);
+  }
+  // Skip the bounds and step of scf.for and the predicate of scf.condition.
+  op->eraseOperands(positions(op->getNumOperands(), inputWires, isFor ? 3 : 0));
+  auto* yield = op->getRegions().back().front().getTerminator();
+  yield->eraseOperands(positions(yield->getNumOperands(), inputWires));
+  if (!isFor) {
+    auto* condition = before.getTerminator();
+    condition->eraseOperands(
+        positions(condition->getNumOperands(), outputWires, 1));
+  }
+  for (auto& region : op->getRegions()) {
+    captureReferences(region.front(), refs);
+  }
+  std::ignore =
+      rewriter.eraseOpResults(op, positions(op->getNumResults(), outputWires));
+}
+
+static void lowerBranch(Operation* op, IRRewriter& rewriter) {
+  auto refs = op->getOperands().drop_front();
+  auto types = TypeRange(op->getResultTypes()).drop_back(refs.size());
+  Operation* out;
+  if (auto branch = dyn_cast<qco::IfOp>(op)) {
+    out =
+        scf::IfOp::create(rewriter, op->getLoc(), types, branch.getCondition());
+  } else {
+    auto sw = cast<qco::IndexSwitchOp>(op);
+    out = scf::IndexSwitchOp::create(rewriter, op->getLoc(), types, sw.getArg(),
+                                     sw.getCases(), sw.getNumCases());
+  }
+  for (auto [source, dest] :
+       llvm::zip_equal(op->getRegions(), out->getRegions())) {
+    if (isa<qco::IfOp>(op) && source.getRegionNumber() == 1 && types.empty() &&
+        llvm::hasSingleElement(source.front())) {
+      continue;
+    }
+    dest.takeBody(source);
+    captureReferences(dest.front(), refs);
+  }
+  SmallVector<Value> results(out->getResults());
+  llvm::append_range(results, refs);
+  rewriter.replaceOp(op, results);
 }
 
 namespace {
 
-struct ConvertFuncOp final : StatefulOpConversionPattern<func::FuncOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
+/// Lower the contents of each region before replacing its owner.
+///
+/// Use operand ranges for wires, since a producer may already yield QC
+/// references while enclosing block arguments retain their QCO type.
+struct Lowering {
+  AllocationMode mode;
+  SymbolTableCollection symbols;
+  SmallVector<func::FuncOp> functions;
+  IRRewriter rewriter;
+  DenseMap<OperationName, OperationName> gates;
+  qc::QubitType qubitType;
+  DictionaryAttr emptyAttributes;
+  SmallVector<qtensor::DeallocOp> releases;
 
-  LogicalResult
-  matchAndRewrite(func::FuncOp op, OpAdaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    TypeConverter::SignatureConversion signature(op.getNumArguments());
-    if (failed(getTypeConverter()->convertSignatureArgs(op.getArgumentTypes(),
-                                                        signature))) {
-      return failure();
-    }
-    SmallVector<Type> inputs;
-    if (failed(
-            getTypeConverter()->convertTypes(op.getArgumentTypes(), inputs))) {
-      return failure();
-    }
-
-    const auto& qubitArguments = getState().qubitArguments[op];
-    const auto firstQubitResult = op.getNumResults() - qubitArguments.size();
-    SmallVector<Type> results;
-    if (failed(getTypeConverter()->convertTypes(
-            op.getResultTypes().take_front(firstQubitResult), results))) {
-      return failure();
-    }
-    SmallVector<DictionaryAttr> resultAttrs;
-    for (unsigned index = 0; index < firstQubitResult; ++index) {
-      resultAttrs.emplace_back(op.getResultAttrDict(index));
-    }
-
-    rewriter.modifyOpInPlace(op, [&] {
-      op.setType(rewriter.getFunctionType(inputs, results));
-      function_interface_impl::setAllResultAttrDicts(op, resultAttrs);
-    });
-    if (!op.isExternal() &&
-        failed(rewriter.convertRegionTypes(&op.getBody(), *getTypeConverter(),
-                                           &signature))) {
-      return failure();
-    }
-    return success();
+  Lowering(MLIRContext* context, AllocationMode allocationMode)
+      : mode(allocationMode), rewriter(context),
+        qubitType(qc::QubitType::get(context)),
+        emptyAttributes(DictionaryAttr::get(context)) {
+    auto add = [&](StringRef source, StringRef target) {
+      gates.try_emplace(OperationName(source, context), target, context);
+    };
+    add(qco::GPhaseOp::getOperationName(), qc::GPhaseOp::getOperationName());
+    add(qco::ResetOp::getOperationName(), qc::ResetOp::getOperationName());
+#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+  add(qco::KEY##Op::getOperationName(), qc::KEY##Op::getOperationName());
+#include "mqt/Conversion/GateTable.def"
   }
-};
 
-struct ConvertFuncReturnOp final : StatefulOpConversionPattern<func::ReturnOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(func::ReturnOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto function = op->getParentOfType<func::FuncOp>();
-    const auto numQubitArguments = getState().qubitArguments[function].size();
-    rewriter.replaceOpWithNewOp<func::ReturnOp>(
-        op, adaptor.getOperands().drop_back(numQubitArguments));
-    return success();
-  }
-};
-
-struct ConvertFuncCallOp final : StatefulOpConversionPattern<func::CallOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(func::CallOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto callee = getState().symbolTables.lookupNearestSymbolFrom<func::FuncOp>(
-        op, op.getCalleeAttr());
-    if (!callee) {
-      return rewriter.notifyMatchFailure(op, "callee is not defined");
+  LogicalResult lower(Operation* op) {
+    if (!isa_and_nonnull<qco::QCODialect, qtensor::QTensorDialect,
+                         func::FuncDialect, scf::SCFDialect>(
+            op->getDialect())) {
+      return success();
     }
-    const auto& qubitArguments = getState().qubitArguments[callee];
-    const auto firstQubitResult = op.getNumResults() - qubitArguments.size();
-    auto resultAttrs = op.getResAttrsAttr();
-    SmallVector<Type> keptResultTypes(op.getResultTypes());
-    keptResultTypes.resize(firstQubitResult);
-    SmallVector<Type> resultTypes;
-    if (failed(
-            getTypeConverter()->convertTypes(keptResultTypes, resultTypes))) {
-      return failure();
-    }
-    auto call = func::CallOp::create(rewriter, op.getLoc(), op.getCallee(),
-                                     resultTypes, adaptor.getOperands());
-    call->setAttrs(op->getAttrs());
-    if (resultAttrs) {
-      call.setResAttrsAttr(rewriter.getArrayAttr(
-          resultAttrs.getValue().take_front(firstQubitResult)));
-    }
-
-    SmallVector<Value> replacements;
-    llvm::append_range(replacements, call.getResults());
-    for (const auto argument : qubitArguments) {
-      auto value = adaptor.getOperands()[argument];
-      replacements.emplace_back(value);
-    }
-    rewriter.replaceOp(op, replacements);
-    return success();
-  }
-};
-
-struct ConvertQCOCallOp final : OpConversionPattern<qco::CallOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::CallOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (auto attrs = op.getResAttrsAttr();
-        attrs && llvm::any_of(attrs, [](Attribute attr) {
-          return !cast<DictionaryAttr>(attr).empty();
+    rewriter.setInsertionPoint(op);
+    auto operands = op->getOperands();
+    auto loc = op->getLoc();
+    // Graph regions can contain cycles. Forwarding a cycle eventually
+    // makes an operation its own producer, which cannot be replaced.
+    if (llvm::any_of(operands, [op](Value value) {
+          return value.getDefiningOp() == op && needsReference(value.getType());
         })) {
-      return op.emitOpError(
-          "cannot preserve unitary call result attributes in QC");
+      return op->emitOpError("cannot lower cyclic quantum values");
     }
-    auto call = qc::CallOp::create(rewriter, op.getLoc(), op.getCalleeAttr(),
-                                   adaptor.getOperands());
-    call->setAttrs(op->getAttrs());
-    call.removeResAttrsAttr();
-    rewriter.replaceOp(op, adaptor.getOperands().take_back(op.getNumResults()));
-    return success();
-  }
-};
-
-/// Gate-set synthesis retains each program qubit as a separate QC allocation.
-struct ConvertQTensorAllocOp final
-    : StatefulOpConversionPattern<qtensor::AllocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qubitType = qc::QubitType::get(op.getContext());
-    auto tensorType = op.getResult().getType();
-    auto memrefType = MemRefType::get(tensorType.getShape(), qubitType);
-
-    if (getState().allocationMode == AllocationMode::Program) {
-      const auto width = getConstantIntValue(op.getSize());
-      if (!width || *width <= 0) {
-        return op.emitError("program qubit storage requires a fixed extent");
-      }
-      SmallVector<Value> qubits;
-      for (int64_t index = 0; index < *width; ++index) {
-        qubits.push_back(qc::AllocOp::create(rewriter, op.getLoc()));
-      }
-      auto storage = memref::AllocaOp::create(
-          rewriter, op.getLoc(), MemRefType::get({*width}, qubitType));
-      storage->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-      for (auto [index, qubit] : llvm::enumerate(qubits)) {
-        auto offset = arith::ConstantIndexOp::create(
-            rewriter, op.getLoc(), static_cast<int64_t>(index));
-        memref::StoreOp::create(rewriter, op.getLoc(), qubit, storage,
-                                ValueRange{offset});
-      }
-      Value result = storage;
-      if (storage.getType() != memrefType) {
-        result =
-            memref::CastOp::create(rewriter, op.getLoc(), memrefType, storage);
-      }
-      rewriter.replaceOp(op, result);
+    // Standard gate operands start with the target wires.
+    if (auto it = gates.find(op->getName()); it != gates.end()) {
+      rewriter.insert(Operation::create(loc, it->second, {}, operands,
+                                        emptyAttributes, {}, {}, 0));
+      op->replaceAllUsesWith(operands.take_front(op->getNumResults()));
+      op->erase();
       return success();
     }
-    memref::AllocOp alloc;
-    if (tensorType.hasStaticShape()) {
-      // Static size: no dynamic size operand needed
-      alloc = memref::AllocOp::create(rewriter, op.getLoc(), memrefType);
-    } else {
-      // Dynamic size: forward the runtime size operand
-      alloc = memref::AllocOp::create(rewriter, op.getLoc(), memrefType,
-                                      op.getSize());
-    }
-    alloc->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-    rewriter.replaceOp(op, alloc.getResult());
-    return success();
-  }
-};
-
-struct ConvertQTensorExtractOp final : OpConversionPattern<qtensor::ExtractOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::ExtractOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto load = memref::LoadOp::create(rewriter, op.getLoc(),
-                                       adaptor.getTensor(), adaptor.getIndex());
-    rewriter.replaceOp(op, {adaptor.getTensor(), load.getResult()});
-    return success();
-  }
-};
-
-/// Store references to existing qubits in a fixed-size local buffer.
-struct ConvertQTensorFromElementsOp final
-    : StatefulOpConversionPattern<qtensor::FromElementsOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::FromElementsOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto type = MemRefType::get(
-        cast<RankedTensorType>(op.getResult().getType()).getShape(),
-        qc::QubitType::get(op.getContext()));
-    memref::AllocaOp storage;
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
-      auto function = op->getParentOfType<func::FuncOp>();
-      if (!function) {
-        return op.emitOpError("requires an enclosing function for a qubit "
-                              "reference buffer");
+    if (auto site = dyn_cast<qco::StaticOp>(op)) {
+      rewriter.replaceOpWithNewOp<qc::StaticOp>(op, site.getIndex());
+    } else if (isa<qco::AllocOp>(op)) {
+      rewriter.replaceOpWithNewOp<qc::AllocOp>(op);
+    } else if (isa<qco::SinkOp>(op)) {
+      if (mode == AllocationMode::Unset) {
+        return op->emitOpError(
+            "cannot exist without an established qubit allocation mode");
       }
-      if (getState().allocationMode != AllocationMode::Program) {
-        rewriter.setInsertionPointToStart(&function.getBody().front());
-      }
-      storage = memref::AllocaOp::create(rewriter, op.getLoc(), type);
-    }
-    storage->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-    for (auto [index, qubit] : llvm::enumerate(adaptor.getElements())) {
-      auto offset = arith::ConstantIndexOp::create(rewriter, op.getLoc(),
-                                                   static_cast<int64_t>(index));
-      memref::StoreOp::create(rewriter, op.getLoc(), qubit, storage,
-                              ValueRange{offset});
-    }
-    rewriter.replaceOp(op, storage.getResult());
-    return success();
-  }
-};
-
-/// QC gates update the same qubit in place; reinsertion preserves slot
-/// identity.
-struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::InsertOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOp(op, adaptor.getDest());
-    return success();
-  }
-};
-
-struct ConvertQTensorDeallocOp final
-    : StatefulOpConversionPattern<qtensor::DeallocOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::DeallocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (getState().allocationMode == AllocationMode::Program) {
-      Value storage = adaptor.getTensor();
-      while (auto cast = storage.getDefiningOp<memref::CastOp>()) {
-        storage = cast.getSource();
-      }
-      const auto type = cast<MemRefType>(storage.getType());
-      if (!type.hasStaticShape()) {
-        return op.emitError("program qubit storage requires a fixed extent");
-      }
-      for (int64_t index = 0; index < type.getDimSize(0); ++index) {
-        auto offset =
-            arith::ConstantIndexOp::create(rewriter, op.getLoc(), index);
-        auto qubit = memref::LoadOp::create(rewriter, op.getLoc(), storage,
-                                            ValueRange{offset});
-        qc::DeallocOp::create(rewriter, op.getLoc(), qubit);
+      if (mode != AllocationMode::Static) {
+        qc::DeallocOp::create(rewriter, loc, operands.front());
       }
       rewriter.eraseOp(op);
-    } else if (getState().allocationMode != AllocationMode::Dynamic) {
-      rewriter.eraseOp(op);
-    } else {
-      rewriter.replaceOpWithNewOp<memref::DeallocOp>(op, adaptor.getTensor());
-    }
-    return success();
-  }
-};
-
-template <typename QCOOpType, typename QCOpType, std::size_t NumTargets,
-          std::size_t NumParams>
-struct ConvertQCOGateToQC final : OpConversionPattern<QCOOpType> {
-  using OpConversionPattern<QCOOpType>::OpConversionPattern;
-
-  /// Forward the adapted operands in QCO's declared order: NumTargets qubits,
-  /// then NumParams parameters.
-  ///
-  /// Dialect conversion preserves this order.
-  template <std::size_t... TargetIndices, std::size_t... ParamIndices>
-  static void createGate(ConversionPatternRewriter& rewriter, Location loc,
-                         ValueRange qcOperands,
-                         std::index_sequence<TargetIndices...> /*tgt*/,
-                         std::index_sequence<ParamIndices...> /*par*/) {
-    QCOpType::create(rewriter, loc, qcOperands[TargetIndices]...,
-                     qcOperands[NumTargets + ParamIndices]...);
-  }
-
-  LogicalResult
-  matchAndRewrite(QCOOpType op, QCOOpType::Adaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qcOperands = adaptor.getOperands();
-    assert(qcOperands.size() == (NumTargets + NumParams) &&
-           "Unexpected number of operands for QCO->QC gate conversion");
-    auto qcTargets = qcOperands.take_front(NumTargets);
-
-    createGate(rewriter, op.getLoc(), qcOperands,
-               std::make_index_sequence<NumTargets>{},
-               std::make_index_sequence<NumParams>{});
-    rewriter.replaceOp(op, qcTargets);
-    return success();
-  }
-};
-
-/// Converts a variadic dense qco.unitary to its reference-semantics form.
-struct ConvertQCOUnitaryOp final : OpConversionPattern<qco::UnitaryOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::UnitaryOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qcQubits = adaptor.getQubitsIn();
-    qc::UnitaryOp::create(rewriter, op.getLoc(), op.getMatrix(), qcQubits);
-    rewriter.replaceOp(op, qcQubits);
-    return success();
-  }
-};
-
-} // namespace
-
-namespace {
-
-struct ConvertQCOAllocOp final : OpConversionPattern<qco::AllocOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::AllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-
-    // Create qc.alloc
-    rewriter.replaceOpWithNewOp<qc::AllocOp>(op);
-
-    return success();
-  }
-};
-
-/// Only dynamically allocated qubits need an explicit release in QC.
-struct ConvertQCOSinkOp final : StatefulOpConversionPattern<SinkOp> {
-  using StatefulOpConversionPattern::StatefulOpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(SinkOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    const auto allocationMode = getState().allocationMode;
-    if (allocationMode == AllocationMode::Unset) {
-      return op.emitOpError(
-          "cannot exist without an established qubit allocation mode");
-    }
-
-    if (allocationMode == AllocationMode::Static) {
-      rewriter.eraseOp(op);
-      return success();
-    }
-    rewriter.replaceOpWithNewOp<DeallocOp>(op, adaptor.getQubit());
-    return success();
-  }
-};
-
-struct ConvertQCOStaticOp final : OpConversionPattern<qco::StaticOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::StaticOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-
-    // Create qc.static with the same index
-    rewriter.replaceOpWithNewOp<qc::StaticOp>(op, op.getIndex());
-    return success();
-  }
-};
-
-struct ConvertQCOMeasureOp final : OpConversionPattern<qco::MeasureOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::MeasureOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    // OpAdaptor provides the already type-converted input qubit
-    auto qcQubit = adaptor.getQubitIn();
-
-    // Create qc.measure (in-place operation, returns only bit)
-    auto qcOp = qc::MeasureOp::create(rewriter, op.getLoc(), qcQubit);
-
-    auto measureBit = qcOp.getResult();
-
-    // Replace both results: qubit output → same qc reference, bit → new bit
-    rewriter.replaceOp(op, {qcQubit, measureBit});
-
-    return success();
-  }
-};
-
-struct ConvertQCODelayOp final : OpConversionPattern<qco::DelayOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::DelayOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qubit = adaptor.getQubitIn();
-    qc::DelayOp::create(rewriter, op.getLoc(), qubit, op.getDuration(),
-                        op.getUnitAttr());
-    rewriter.replaceOp(op, qubit);
-    return success();
-  }
-};
-
-struct ConvertQCOResetOp final : OpConversionPattern<qco::ResetOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::ResetOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    // OpAdaptor provides the already type-converted input qubit
-    auto qcQubit = adaptor.getQubitIn();
-
-    // Create qc.reset (in-place operation, no result)
-    qc::ResetOp::create(rewriter, op.getLoc(), qcQubit);
-
-    // Replace the output qubit with the same qc reference
-    rewriter.replaceOp(op, qcQubit);
-
-    return success();
-  }
-};
-
-struct ConvertQCOBarrierOp final : OpConversionPattern<qco::BarrierOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::BarrierOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    // OpAdaptor provides the already type-converted qubits
-    auto qcQubits = adaptor.getQubitsIn();
-
-    // Create qc.barrier operation
-    qc::BarrierOp::create(rewriter, op.getLoc(), qcQubits, op.getLabelAttr());
-
-    // Replace the output qubits with the same qc references
-    rewriter.replaceOp(op, qcQubits);
-
-    return success();
-  }
-};
-
-struct ConvertQCOCtrlOp final : OpConversionPattern<qco::CtrlOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::CtrlOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qcOp = qc::CtrlOp::create(
-        rewriter, op.getLoc(), adaptor.getControlsIn(), adaptor.getTargetsIn());
-
-    if (failed(moveRegion(op.getRegion(), qcOp.getRegion(), rewriter,
-                          getTypeConverter()))) {
-      return failure();
-    }
-
-    // Replace the output qubits with the same QC references
-    rewriter.replaceOp(op, adaptor.getOperands());
-
-    return success();
-  }
-};
-
-struct ConvertQCOInvOp final : OpConversionPattern<qco::InvOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::InvOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qcOp = qc::InvOp::create(rewriter, op.getLoc(), adaptor.getQubitsIn());
-
-    if (failed(moveRegion(op.getRegion(), qcOp.getRegion(), rewriter,
-                          getTypeConverter()))) {
-      return failure();
-    }
-
-    // Replace the output qubits with the same QC references
-    rewriter.replaceOp(op, adaptor.getOperands());
-
-    return success();
-  }
-};
-
-struct ConvertQCOPowOp final : OpConversionPattern<qco::PowOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::PowOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qcOp = qc::PowOp::create(rewriter, op.getLoc(), adaptor.getExponent(),
-                                  adaptor.getQubitsIn());
-
-    if (failed(moveRegion(op.getRegion(), qcOp.getRegion(), rewriter,
-                          getTypeConverter()))) {
-      return failure();
-    }
-
-    // Replace the output qubits with the same QC references
-    rewriter.replaceOp(op, adaptor.getQubitsIn());
-
-    return success();
-  }
-};
-
-/// Modifier regions use qc.yield. Classical branch results use scf.yield.
-struct ConvertQCOYieldOp final : OpConversionPattern<qco::YieldOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qco::YieldOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (auto ifOp = dyn_cast<scf::IfOp>(op->getParentOp())) {
-      rewriter.replaceOpWithNewOp<scf::YieldOp>(
-          op, adaptor.getTargets().take_front(ifOp.getNumResults()));
-    } else if (auto switchOp =
-                   dyn_cast<scf::IndexSwitchOp>(op->getParentOp())) {
-      rewriter.replaceOpWithNewOp<scf::YieldOp>(
-          op, adaptor.getTargets().take_front(switchOp.getNumResults()));
-    } else {
-      rewriter.replaceOpWithNewOp<qc::YieldOp>(op);
-    }
-
-    return success();
-  }
-};
-
-/// QC references carry quantum state in place. Keep the classical iter_args.
-struct ConvertQCOSCFForOp final : OpConversionPattern<scf::ForOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(scf::ForOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    const auto classicalInits =
-        selectConvertedState(op.getInitArgs(), adaptor.getInitArgs(), false);
-    const auto quantumInits =
-        selectConvertedState(op.getInitArgs(), adaptor.getInitArgs(), true);
-    auto newFor = scf::ForOp::create(
-        rewriter, op.getLoc(), adaptor.getLowerBound(), adaptor.getUpperBound(),
-        adaptor.getStep(), classicalInits, nullptr, op.getUnsignedCmp());
-    newFor->setDiscardableAttrs(op->getDiscardableAttrDictionary());
-    // Erase default block
-    rewriter.eraseBlock(&newFor.getRegion().front());
-
-    // Inline the region, retaining classical state as block arguments and
-    // replacing quantum state with the reference-semantic QC values.
-    inlineSCFRegion(op.getRegion(), newFor.getRegion(), 1, op.getInitArgs(),
-                    quantumInits, rewriter);
-
-    rewriter.replaceOp(op, combineConvertedResults(op.getResultTypes(),
-                                                   newFor.getResults(),
-                                                   quantumInits));
-
-    return success();
-  }
-};
-
-struct ConvertQCOSCFWhileOp final : OpConversionPattern<scf::WhileOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(scf::WhileOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    const auto classicalInits =
-        selectConvertedState(op.getInits(), adaptor.getInits(), false);
-    const auto quantumInits =
-        selectConvertedState(op.getInits(), adaptor.getInits(), true);
-    SmallVector<Type> classicalResultTypes;
-    for (const auto type : op.getResultTypes()) {
-      if (!isQuantumStateType(type)) {
-        classicalResultTypes.push_back(type);
+    } else if (isa<qco::MeasureOp>(op)) {
+      auto bit = qc::MeasureOp::create(rewriter, loc, operands.front());
+      rewriter.replaceOp(op, {operands.front(), bit.getResult()});
+    } else if (auto delay = dyn_cast<qco::DelayOp>(op)) {
+      qc::DelayOp::create(rewriter, loc, operands.front(), delay.getDuration(),
+                          delay.getUnitAttr());
+      rewriter.replaceOp(op, operands);
+    } else if (auto barrier = dyn_cast<qco::BarrierOp>(op)) {
+      qc::BarrierOp::create(rewriter, loc, operands, barrier.getLabelAttr());
+      rewriter.replaceOp(op, operands);
+    } else if (auto unitary = dyn_cast<qco::UnitaryOp>(op)) {
+      qc::UnitaryOp::create(rewriter, loc, unitary.getMatrix(), operands);
+      rewriter.replaceOp(op, operands);
+    } else if (isa<qco::CtrlOp, qco::InvOp, qco::PowOp>(op)) {
+      Operation* out;
+      if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
+        out = qc::CtrlOp::create(rewriter, loc, ctrl.getControlsIn(),
+                                 ctrl.getTargetsIn());
+      } else if (isa<qco::InvOp>(op)) {
+        out = qc::InvOp::create(rewriter, loc, operands);
+      } else {
+        out = qc::PowOp::create(rewriter, loc, operands.front(),
+                                operands.drop_front());
       }
+      auto& region = out->getRegion(0);
+      region.takeBody(op->getRegion(0));
+      for (auto arg : region.front().getArguments()) {
+        arg.setType(qubitType);
+      }
+      rewriter.replaceOp(op, operands.take_back(op->getNumResults()));
+    } else if (isa<qco::YieldOp>(op)) {
+      if (isa<qco::IfOp, qco::IndexSwitchOp>(op->getParentOp())) {
+        rewriter.replaceOpWithNewOp<scf::YieldOp>(
+            op, operands.drop_back(op->getParentOp()->getNumOperands() - 1));
+      } else {
+        rewriter.replaceOpWithNewOp<qc::YieldOp>(op);
+      }
+    } else if (isa<qco::IfOp, qco::IndexSwitchOp>(op)) {
+      lowerBranch(op, rewriter);
+    } else if (auto call = dyn_cast<qco::CallOp>(op)) {
+      auto out =
+          qc::CallOp::create(rewriter, loc, call.getCalleeAttr(), operands);
+      out->setAttrs(op->getAttrs());
+      out.removeResAttrsAttr();
+      rewriter.replaceOp(op, operands.take_back(op->getNumResults()));
+    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      return lowerTensorAlloc(alloc, mode, rewriter);
+    } else if (auto buf = dyn_cast<qtensor::FromElementsOp>(op)) {
+      return lowerBuffer(buf, operands, mode, rewriter);
+    } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
+      releases.push_back(release);
+    } else if (isa<qtensor::ExtractOp>(op)) {
+      auto load = memref::LoadOp::create(
+          rewriter, loc, qubitType, operands.front(), operands.drop_front());
+      rewriter.replaceOp(op, {operands.front(), load.getResult()});
+    } else if (isa<qtensor::InsertOp>(op)) {
+      rewriter.replaceOp(op, operands[1]);
+    } else if (auto function = dyn_cast<func::FuncOp>(op)) {
+      if (llvm::any_of(function.getResultTypes(), needsReference)) {
+        functions.push_back(function);
+      }
+    } else if (auto call = dyn_cast<func::CallOp>(op)) {
+      return lowerCall(call, symbols, rewriter);
+    } else if (isa<scf::ForOp, scf::WhileOp>(op)) {
+      lowerLoop(op, rewriter);
+    } else if (isa_and_nonnull<qco::QCODialect, qtensor::QTensorDialect>(
+                   op->getDialect())) {
+      return op->emitOpError("unsupported quantum operation");
     }
-    auto newWhileOp = scf::WhileOp::create(
-        rewriter, op->getLoc(), classicalResultTypes, classicalInits);
-
-    // The before region receives initial-state types, while the after region
-    // receives result-state types. Quantum state in both regions maps back to
-    // the same reference-semantic QC values.
-    inlineSCFRegion(op.getBefore(), newWhileOp.getBefore(), 0, op.getInits(),
-                    quantumInits, rewriter);
-    inlineSCFRegion(op.getAfter(), newWhileOp.getAfter(), 0, op.getResults(),
-                    quantumInits, rewriter);
-
-    rewriter.replaceOp(op, combineConvertedResults(op.getResultTypes(),
-                                                   newWhileOp.getResults(),
-                                                   quantumInits));
-
-    return success();
-  }
-};
-
-struct ConvertQCOIfOp final : OpConversionPattern<IfOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(IfOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    SmallVector<Type> classicalResultTypes;
-    if (failed(getTypeConverter()->convertTypes(
-            op.getClassicalResults().getTypes(), classicalResultTypes))) {
-      return failure();
-    }
-    const bool keepElseRegion =
-        !classicalResultTypes.empty() ||
-        op.getElseRegion().front().getOperations().size() > 1;
-
-    auto newIf = scf::IfOp::create(rewriter, op.getLoc(), classicalResultTypes,
-                                   adaptor.getCondition(), keepElseRegion);
-    auto& newThenRegion = newIf.getThenRegion();
-    auto& oldElseRegion = op.getElseRegion();
-    // Erase the default empty then block
-    rewriter.eraseBlock(&newThenRegion.front());
-
-    // Inline the region and replace the block arguments
-    inlineRegion(op.getThenRegion(), newThenRegion, adaptor.getQubits(),
-                 rewriter);
-
-    // Inline the else block when it has observable operations or must produce
-    // classical results.
-    if (keepElseRegion) {
-      rewriter.eraseBlock(&newIf.getElseRegion().front());
-      inlineRegion(oldElseRegion, newIf.getElseRegion(), adaptor.getQubits(),
-                   rewriter);
-    }
-
-    SmallVector<Value> replacements(newIf.getResults());
-    llvm::append_range(replacements, adaptor.getQubits());
-    rewriter.replaceOp(op, replacements);
-
-    return success();
-  }
-};
-
-struct ConvertQCOIndexSwitchOp final : OpConversionPattern<IndexSwitchOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(IndexSwitchOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    SmallVector<Type> classicalResultTypes;
-    if (failed(getTypeConverter()->convertTypes(
-            op.getClassicalResults().getTypes(), classicalResultTypes))) {
-      return failure();
-    }
-    auto newOp = scf::IndexSwitchOp::create(
-        rewriter, op.getLoc(), classicalResultTypes, adaptor.getArg(),
-        adaptor.getCases(), op.getNumCases());
-
-    const auto oldRegions = op.getCaseRegions();
-    const auto newCaseRegions = newOp.getCaseRegions();
-    for (size_t i = 0; i < op.getNumCases(); ++i) {
-      inlineRegion(oldRegions[i], newCaseRegions[i], adaptor.getTargets(),
-                   rewriter);
-    }
-
-    inlineRegion(op.getDefaultRegion(), newOp.getDefaultRegion(),
-                 adaptor.getTargets(), rewriter);
-
-    SmallVector<Value> replacements(newOp.getResults());
-    llvm::append_range(replacements, adaptor.getTargets());
-    rewriter.replaceOp(op, replacements);
-
-    return success();
-  }
-};
-
-struct ConvertQCOSCFYieldOp final : OpConversionPattern<scf::YieldOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(scf::YieldOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<scf::YieldOp>(
-        op, selectConvertedState(op.getResults(), adaptor.getResults(), false));
-    return success();
-  }
-};
-
-struct ConvertQCOSCFConditionOp final : OpConversionPattern<scf::ConditionOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(scf::ConditionOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<scf::ConditionOp>(
-        op, adaptor.getCondition(),
-        selectConvertedState(op.getArgs(), adaptor.getArgs(), false));
-
     return success();
   }
 };
 
 /// Convert QCO's linear SSA chains to QC qubit references.
-///
-/// Check allocation mode, wire correspondence, and tensor lifetimes before
-/// rewriting. Adapted operands carry the converted references into gate and
-/// control-flow patterns.
 struct QCOToQC final : impl::QCOToQCBase<QCOToQC> {
   using QCOToQCBase::QCOToQCBase;
 
@@ -1091,109 +657,26 @@ struct QCOToQC final : impl::QCOToQCBase<QCOToQC> {
 
 protected:
   void runOnOperation() override {
-    MLIRContext* context = &getContext();
     auto moduleOp = getOperation();
-
-    const auto mode = getAllocationMode(moduleOp);
-    if (failed(mode)) {
-      signalPassFailure();
-      return;
-    }
-    LoweringState state(*mode);
-    if (failed(verifyConversionInput(moduleOp, state))) {
-      signalPassFailure();
-      return;
+    auto mode = AllocationMode::Unset;
+    if (failed(verifyConversionInput(moduleOp, mode))) {
+      return signalPassFailure();
     }
 
-    SmallVector<func::FuncOp> unitaryFunctions;
-    for (auto function : moduleOp.getOps<func::FuncOp>()) {
-      if (mqt::isUnitaryFunction(function)) {
-        unitaryFunctions.emplace_back(function);
-        function->removeAttr(mqt::MQTDialect::UnitaryAttrHelper::getNameStr());
+    Lowering lowering(&getContext(), mode);
+    auto result = moduleOp.walk(
+        [&](Operation* op) -> WalkResult { return lowering.lower(op); });
+    if (result.wasInterrupted()) {
+      return signalPassFailure();
+    }
+    // Calls use the original callee signature regardless of definition order.
+    for (auto function : lowering.functions) {
+      lowerFunction(function);
+    }
+    for (auto release : lowering.releases) {
+      if (failed(lowerTensorRelease(release, mode, lowering.rewriter))) {
+        return signalPassFailure();
       }
-    }
-    llvm::scope_exit unitaryGuard([&] {
-      for (auto function : unitaryFunctions) {
-        mqt::setUnitaryFunction(function);
-      }
-    });
-
-    ConversionTarget target(*context);
-    RewritePatternSet patterns(context);
-    QCOToQCTypeConverter typeConverter(context);
-
-    target.markUnknownOpDynamicallyLegal(
-        [&](Operation* op) { return typeConverter.isLegal(op); });
-    target.addIllegalDialect<QCODialect, qtensor::QTensorDialect>();
-    target.addLegalDialect<cbit::CBitDialect, QCDialect, memref::MemRefDialect,
-                           arith::ArithDialect>();
-
-    target.addDynamicallyLegalDialect<scf::SCFDialect>([](Operation* op) {
-      return !llvm::any_of(op->getOperandTypes(), isQuantumStateType) &&
-             !llvm::any_of(op->getResultTypes(), isQuantumStateType);
-    });
-
-    // Register operation conversion patterns that do not need state tracking
-    patterns.add<ConvertQCOMeasureOp, ConvertQCOResetOp, ConvertQCODelayOp,
-                 ConvertQCOUnitaryOp, ConvertQTensorExtractOp,
-                 ConvertQTensorInsertOp, ConvertQCOAllocOp, ConvertQCOStaticOp,
-                 ConvertQCOGateToQC<qco::GPhaseOp, qc::GPhaseOp, 0, 1>>(
-        typeConverter, context);
-
-#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  patterns.add<                                                                \
-      ConvertQCOGateToQC<qco::KEY##Op, qc::KEY##Op, (TARGETS), (PARAMS)>>(     \
-      typeConverter, context);
-#include "mqt/Conversion/GateTable.def"
-
-    patterns.add<ConvertQCOBarrierOp, ConvertQCOCtrlOp, ConvertQCOInvOp,
-                 ConvertQCOPowOp, ConvertQCOYieldOp, ConvertQCOIfOp,
-                 ConvertQCOIndexSwitchOp, ConvertQCOSCFWhileOp,
-                 ConvertQCOSCFConditionOp, ConvertQCOSCFYieldOp,
-                 ConvertQCOSCFForOp>(typeConverter, context);
-
-    // Register operation conversion patterns that need state tracking
-    patterns.add<ConvertQTensorAllocOp, ConvertQTensorFromElementsOp,
-                 ConvertQTensorDeallocOp, ConvertQCOSinkOp>(typeConverter,
-                                                            context, &state);
-
-    // QCO qubit arguments are returned positionally and become in-place QC
-    // references again.
-    patterns.add<ConvertFuncOp>(typeConverter, context, &state);
-    target.addDynamicallyLegalOp<func::FuncOp>([&](func::FuncOp op) {
-      return typeConverter.isSignatureLegal(op.getFunctionType()) &&
-             typeConverter.isLegal(&op.getBody());
-    });
-
-    patterns.add<ConvertFuncReturnOp>(typeConverter, context, &state);
-    target.addDynamicallyLegalOp<func::ReturnOp>(
-        [&](func::ReturnOp op) { return typeConverter.isLegal(op); });
-
-    patterns.add<ConvertFuncCallOp>(typeConverter, context, &state);
-    target.addDynamicallyLegalOp<func::CallOp>(
-        [&](func::CallOp op) { return typeConverter.isLegal(op); });
-
-    patterns.add<ConvertQCOCallOp>(typeConverter, context);
-
-    // Avoid retaining replaced operations and SSA uses until conversion ends.
-    ConversionConfig config;
-    config.allowPatternRollback = false;
-    if (failed(applyPartialConversion(moduleOp, target, std::move(patterns),
-                                      config))) {
-      signalPassFailure();
-      return;
-    }
-    if (state.allocationMode == AllocationMode::Program) {
-      // Keep fixed reference buffers directly visible to later conversions.
-      moduleOp.walk([](memref::LoadOp load) {
-        std::ignore = memref::foldMemRefCast(load);
-      });
-      moduleOp.walk([](memref::CastOp cast) {
-        if (cast->use_empty() &&
-            isa<qc::QubitType>(cast.getType().getElementType())) {
-          cast.erase();
-        }
-      });
     }
   }
 };

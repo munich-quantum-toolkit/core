@@ -8,20 +8,15 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/PatternMatch.h"
-#include "mlir/Support/LLVM.h"
 
 #include <cmath>
 #include <complex>
-#include <optional>
 #include <variant>
 
 using namespace mlir;
@@ -35,14 +30,6 @@ void RZZOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand);
 }
 
-void RZZOp::getOptimizationPatterns(RewritePatternSet& results,
-                                    MLIRContext* /*context*/) {
-  results.add(removeZeroRotation<RZZOp>);
-  results.add(+[](RZZOp op, PatternRewriter& rewriter) {
-    return mergeTwoTargetOneParameter(op, rewriter, true);
-  });
-}
-
 Matrix4x4 RZZOp::unitaryMatrix(const double theta) {
   const auto mp = std::polar(1.0, theta / 2);
   const auto mm = std::polar(1.0, -theta / 2);
@@ -50,11 +37,4 @@ Matrix4x4 RZZOp::unitaryMatrix(const double theta) {
                                  0, mp, 0, 0,  // row 1
                                  0, 0, mp, 0,  // row 2
                                  0, 0, 0, mm); // row 3
-}
-
-std::optional<Matrix4x4> RZZOp::getUnitaryMatrix() {
-  if (const auto theta = valueToDouble(getTheta())) {
-    return unitaryMatrix(*theta);
-  }
-  return std::nullopt;
 }

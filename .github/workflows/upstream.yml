@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/upstream.yml"
+      - "noxfile.py"
       - "scripts/catalyst_abi_check.py"
       - "test/python/test_catalyst_abi_check.py"
       - "vendor/catalyst/**"
@@ -27,13 +28,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
 
+  cudaq-upstream-tests:
+    if: github.event_name != 'pull_request'
+    uses: $/.github/workflows/upstream-cudaq.yml
+    permissions:
+      contents: read
+
   catalyst-upstream-tests:
     name: 🐍⚛️ Catalyst development
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-python-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ubuntu-26.04
       sessions: '["catalyst-dev"]'
@@ -47,10 +54,9 @@ jobs:
       fail-fast: false
       matrix:
         runs-on: [ubuntu-26.04, macos-15, windows-2025]
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-qiskit-upstream-tests.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       runs-on: ${{ matrix.runs-on }}
-      setup-z3: true
     permissions:
       contents: read
 
@@ -58,7 +64,7 @@ jobs:
     name: Report Qiskit failure
     needs: qiskit-upstream-tests
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ needs.qiskit-upstream-tests.result }}
       name: Qiskit
@@ -66,11 +72,23 @@ jobs:
     permissions:
       issues: write # Needed to create/update issues
 
+  report-cudaq-failure:
+    name: Report CUDA-Q failure
+    needs: cudaq-upstream-tests
+    if: failure()
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
+    with:
+      tests-result: ${{ needs.cudaq-upstream-tests.result }}
+      name: CUDA-Q
+      upstream-repository: NVIDIA/cuda-quantum
+    permissions:
+      issues: write # Needed to create/update issues
+
   report-catalyst-failure:
     name: Report Catalyst failure
     needs: [catalyst-upstream-tests, catalyst-abi-check]
     if: ${{ always() }}
-    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@4e380c0bb1774aa8b9dd53194f4a7f6575cc3d42 # v2.5.10
+    uses: munich-quantum-toolkit/workflows/.github/workflows/reusable-upstream-issue.yml@ffe0f2765a034310f50e3e17715e744daf9789b1 # v3.0.0
     with:
       tests-result: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || 'success' }}
       name: Catalyst

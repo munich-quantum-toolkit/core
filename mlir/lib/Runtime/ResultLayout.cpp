@@ -39,7 +39,7 @@ bool ResultLayout::isIdentity() const noexcept {
 }
 
 llvm::Expected<std::string>
-ResultLayout::decodeBits(llvm::StringRef raw) const {
+ResultLayout::decodeBits(llvm::StringRef raw, Endianness endianness) const {
   if (raw.size() != rawWidth ||
       raw.find_first_not_of("01") != llvm::StringRef::npos) {
     return llvm::createStringError(std::errc::invalid_argument,
@@ -53,29 +53,42 @@ ResultLayout::decodeBits(llvm::StringRef raw) const {
             std::errc::invalid_argument,
             "result layout selects an invalid raw bit");
       }
-      result[bits.size() - index - 1] = raw[rawWidth - *slot - 1];
+      const auto position =
+          endianness == Endianness::LSB ? index : bits.size() - index - 1;
+      result[position] = raw[rawWidth - *slot - 1];
     }
   }
   return result;
 }
 
+static llvm::Error validateSample(llvm::StringRef bits,
+                                  std::optional<size_t>& width) {
+  if (!width) {
+    width = bits.size();
+  }
+  if (bits.size() != *width ||
+      bits.find_first_not_of("01") != llvm::StringRef::npos) {
+    return llvm::createStringError("Invalid QDMI sample width or binary digit");
+  }
+  return llvm::Error::success();
+}
+
 static llvm::Expected<std::string>
 decodeSample(std::string raw, std::optional<size_t>& width,
-             const std::optional<ResultLayout>& layout) {
+             const std::optional<ResultLayout>& layout, Endianness endianness) {
   std::erase(raw, ' ');
   if (layout) {
-    auto decoded = layout->decodeBits(raw);
-    if (!decoded) {
-      return decoded.takeError();
+    if (width && *width != layout->bits.size()) {
+      return llvm::createStringError(
+          "Invalid QDMI sample width or binary digit");
     }
-    raw = std::move(*decoded);
+    return layout->decodeBits(raw, endianness);
   }
-  if (!width) {
-    width = raw.size();
+  if (auto error = validateSample(raw, width)) {
+    return error;
   }
-  if (raw.size() != *width ||
-      raw.find_first_not_of("01") != std::string::npos) {
-    return llvm::createStringError("Invalid QDMI sample width or binary digit");
+  if (endianness == Endianness::LSB) {
+    std::ranges::reverse(raw);
   }
   return raw;
 }
@@ -83,19 +96,34 @@ decodeSample(std::string raw, std::optional<size_t>& width,
 llvm::Expected<std::map<std::string, size_t>>
 decodeCounts(std::map<std::string, size_t> counts, std::optional<size_t> width,
              size_t shots, const std::optional<ResultLayout>& layout) {
+  // Keep the provider's ordered nodes when every key is already logical.
+  const bool rekey = layout || llvm::any_of(counts, [](const auto& entry) {
+                       return entry.first.find(' ') != std::string::npos;
+                     });
   std::map<std::string, size_t> result;
   size_t total = 0;
-  while (!counts.empty()) {
-    auto entry = counts.extract(counts.begin());
-    auto decoded = decodeSample(std::move(entry.key()), width, layout);
-    if (!decoded) {
-      return decoded.takeError();
-    }
-    const auto count = entry.mapped();
+  for (auto it = counts.begin(); it != counts.end();) {
+    const auto current = it++;
+    const auto count = current->second;
     if (count > shots - total) {
       return llvm::createStringError("Invalid QDMI histogram: too many shots");
     }
     total += count;
+    if (!rekey) {
+      if (auto error = validateSample(current->first, width)) {
+        return error;
+      }
+      if (count == 0) {
+        counts.erase(current);
+      }
+      continue;
+    }
+    auto entry = counts.extract(current);
+    auto decoded =
+        decodeSample(std::move(entry.key()), width, layout, Endianness::MSB);
+    if (!decoded) {
+      return decoded.takeError();
+    }
     if (count != 0) {
       entry.key() = std::move(*decoded);
       auto inserted = result.insert(result.end(), std::move(entry));
@@ -109,7 +137,7 @@ decodeCounts(std::map<std::string, size_t> counts, std::optional<size_t> width,
     return llvm::createStringError(
         "Invalid QDMI histogram: incorrect shot total");
   }
-  return result;
+  return rekey ? std::move(result) : std::move(counts);
 }
 
 llvm::Expected<std::vector<std::string>>
@@ -123,7 +151,7 @@ decodeShots(std::vector<std::string> samples, std::optional<size_t> width,
   for (auto& bits : samples) {
     auto found = cache.find(bits);
     if (found == cache.end()) {
-      auto decoded = decodeSample(bits, width, layout);
+      auto decoded = decodeSample(bits, width, layout, Endianness::MSB);
       if (!decoded) {
         return decoded.takeError();
       }
@@ -139,21 +167,24 @@ decodeShots(std::vector<std::string> samples, std::optional<size_t> width,
 namespace mqt::runtime {
 
 llvm::Expected<Readout>
-decodeOrderedShots(const llvm::iterator_range<llvm::SplittingIterator>& rows,
-                   size_t rowCount, std::optional<size_t> width, size_t shots,
-                   const std::optional<mlir::ResultLayout>& layout) {
+decodePackedReadout(const llvm::iterator_range<llvm::SplittingIterator>& rows,
+                    size_t rowCount, std::optional<size_t> width, size_t shots,
+                    const std::optional<mlir::ResultLayout>& layout,
+                    mlir::Endianness endianness, bool retainOrder) {
   if (rowCount != shots) {
     return llvm::createStringError(
         "Invalid QDMI SHOTS result: incorrect shot total");
   }
   Readout result;
-  result.order.reserve(shots);
+  if (retainOrder) {
+    result.order.reserve(shots);
+  }
   llvm::DenseMap<llvm::StringRef, size_t> rawIndices;
   llvm::StringMap<size_t> logicalIndices;
   for (const auto bits : rows) {
     auto [raw, inserted] = rawIndices.try_emplace(bits, 0);
     if (inserted) {
-      auto decoded = mlir::decodeSample(bits.str(), width, layout);
+      auto decoded = mlir::decodeSample(bits.str(), width, layout, endianness);
       if (!decoded) {
         return decoded.takeError();
       }
@@ -165,7 +196,9 @@ decodeOrderedShots(const llvm::iterator_range<llvm::SplittingIterator>& rows,
       }
     }
     ++result.outcomes[raw->second].second;
-    result.order.push_back(raw->second);
+    if (retainOrder) {
+      result.order.push_back(raw->second);
+    }
   }
   return result;
 }

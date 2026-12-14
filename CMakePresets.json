@@ -28,6 +28,20 @@
       }
     },
     {
+      "name": "windows-clang",
+      "inherits": "release",
+      "displayName": "Windows Release with Clang",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "environment": {
+        "CC": "$penv{VSINSTALLDIR}/VC/Tools/Llvm/$penv{VSCMD_ARG_TGT_ARCH}/bin/clang-cl.exe",
+        "CXX": "$env{CC}"
+      }
+    },
+    {
       "name": "coverage",
       "inherits": "base",
       "displayName": "Coverage config",
@@ -59,6 +73,10 @@
       "configurePreset": "release"
     },
     {
+      "name": "windows-clang",
+      "configurePreset": "windows-clang"
+    },
+    {
       "name": "coverage",
       "configurePreset": "coverage"
     },
@@ -83,6 +101,11 @@
       "name": "release",
       "inherits": "base",
       "configurePreset": "release"
+    },
+    {
+      "name": "windows-clang",
+      "inherits": "base",
+      "configurePreset": "windows-clang"
     },
     {
       "name": "coverage",

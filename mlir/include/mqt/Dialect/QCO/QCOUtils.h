@@ -12,14 +12,18 @@
 
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Block.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Support/TypeID.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -30,6 +34,46 @@
 #include <optional>
 
 namespace mlir::qco {
+
+/// Return the exact named inverse of a fixed QCO gate on the same wires.
+[[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
+
+/// Return the only gate of a one-target control with no supporting operations.
+[[nodiscard]] inline Operation* getSingleTargetGate(CtrlOp op) {
+  if (!op) {
+    return nullptr;
+  }
+  auto& body = *op.getBody();
+  return body.getNumArguments() == 1 &&
+                 body.front().getNextNode() == &body.back()
+             ? &body.front()
+             : nullptr;
+}
+
+/// Match a single controlled X, excluding multi-gate control bodies.
+[[nodiscard]] inline bool isCX(CtrlOp op) {
+  return isa_and_present<XOp>(getSingleTargetGate(op)) &&
+         op->getNumOperands() == 2;
+}
+
+/// Match a single-qubit gate diagonal in the computational basis.
+[[nodiscard]] inline bool isDiagonalSingleQubitGate(Operation* op) {
+  return isa_and_present<ZOp, SOp, SdgOp, TOp, TdgOp, POp, RZOp, IdOp>(op);
+}
+
+/// Look through single-operation controls and inverses of diagonal gates.
+[[nodiscard]] inline bool isDiagonalGate(Operation* op) {
+  while (isa_and_present<CtrlOp, InvOp>(op)) {
+    op = mqt::getSoleBodyUnitary<UnitaryOpInterface>(op->getRegion(0).front());
+  }
+  return isDiagonalSingleQubitGate(op);
+}
+
+/// Match a controlled X with one or more controls and no other body operations.
+[[nodiscard]] inline bool isControlledX(CtrlOp op) {
+  return isa_and_present<XOp>(getSingleTargetGate(op)) &&
+         op->getNumOperands() > 1;
+}
 
 /// Eliminate a rotation within the explicit optimization tolerance.
 template <typename Op>
@@ -269,93 +313,6 @@ LogicalResult mergeOneTargetOneParameter(OpType op, PatternRewriter& rewriter) {
   // Replace the second operation with the result of the first operation
   rewriter.replaceOp(nextOp, op.getResult());
   return success();
-}
-
-/// Shared implementation for merging two-target, one-parameter
-/// operations.
-///
-/// @tparam OpType The type of the operation to be merged.
-/// @param op The first operation instance.
-/// @param nextOp The successor operation instance.
-/// @param rewriter The pattern rewriter.
-/// @param symmetric Whether the two-target gate is symmetric (order of the
-/// qubits does not matter)
-/// @return LogicalResult Success or failure of the merge.
-template <typename OpType>
-static LogicalResult mergeTwoTargetOneParameterImpl(OpType op, OpType nextOp,
-                                                    PatternRewriter& rewriter,
-                                                    bool symmetric = false) {
-  if (op->getBlock() != nextOp->getBlock()) {
-    return failure();
-  }
-
-  // Both qubits have to point to the same successor
-  auto nextOp2 = *op.getOutputQubit(1).user_begin();
-  if (nextOp2 != nextOp) {
-    return failure();
-  }
-
-  auto output0 = op.getOutputQubit(0);
-  if (symmetric || output0 == nextOp.getInputQubit(0)) {
-    const auto lhs = mqt::valueToDouble(op.getOperand(2));
-    const auto rhs = mqt::valueToDouble(nextOp.getOperand(2));
-    const auto sum =
-        lhs && rhs ? mqt::addConstantAngles(*lhs, *rhs) : std::nullopt;
-    if (!sum) {
-      return failure();
-    }
-
-    rewriter.setInsertionPoint(op);
-    auto newParameter = mqt::constantFromScalar(rewriter, op.getLoc(), *sum);
-    rewriter.modifyOpInPlace(op, [&] { op->setOperand(2, newParameter); });
-    rewriter.replaceOp(nextOp, nextOp.getInputQubits());
-    return success();
-  }
-  return failure();
-}
-
-/// Merge two compatible two-target, one-parameter operations.
-///
-/// @tparam OpType The type of the operation to be merged.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @param symmetric Whether the two-target gate is symmetric (order of the
-/// qubits does not matter)
-/// @return LogicalResult Success or failure of the merge.
-template <typename OpType>
-LogicalResult mergeTwoTargetOneParameter(OpType op, PatternRewriter& rewriter,
-                                         bool symmetric = false) {
-  // Check if the successor is the same operation
-  auto nextOp = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
-  if (!nextOp) {
-    return failure();
-  }
-  return mergeTwoTargetOneParameterImpl(op, nextOp, rewriter, symmetric);
-}
-
-/// Merge consecutive XXPlusYY or XXMinusYY operations.
-///
-/// Sums `theta` when `beta` matches within tolerance.
-///
-/// @tparam OpType The type of the operation to be merged.
-/// @param op The operation instance.
-/// @param rewriter The pattern rewriter.
-/// @return LogicalResult Success or failure of the merge.
-template <typename OpType>
-LogicalResult mergeXXPlusMinusYY(OpType op, PatternRewriter& rewriter) {
-  // Check if the successor is the same operation
-  auto nextOp = dyn_cast<OpType>(*op.getOutputQubit(0).user_begin());
-  if (!nextOp) {
-    return failure();
-  }
-
-  // Confirm matching beta before summing theta
-  if (!valuesMatchWithinTolerance(op.getBeta(), nextOp.getBeta())) {
-    return failure();
-  }
-  // Reversing XXPlusYY targets negates beta; XXMinusYY is symmetric.
-  return mergeTwoTargetOneParameterImpl(op, nextOp, rewriter,
-                                        isa<XXMinusYYOp>(op));
 }
 
 /// Search for and remove gates when their outputs are no longer used

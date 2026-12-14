@@ -150,6 +150,15 @@ static Value legacyTripleControlledSx(qc::QCProgramBuilder& b) {
   return measureToRegister(b, q.qubits);
 }
 
+static Value nativeAliases(qc::QCProgramBuilder& b) {
+  auto q = b.allocQubitRegister(2);
+  b.gphase(std::numbers::pi / 2.);
+  b.r(std::numbers::pi, 0.3, q[0]);
+  b.r(std::numbers::pi / 2., 0.4, q[1]);
+  b.xx_plus_yy(-std::numbers::pi / 2., 0., q[0], q[1]);
+  return measureToRegister(b, {q[0], q[1]});
+}
+
 [[nodiscard]] static qco::Matrix2x2
 openQASM3UMatrix(const double theta, const double phi, const double lambda) {
   using namespace std::complex_literals;
@@ -267,8 +276,8 @@ TEST(OpenQASMTranslationMatrixTest, PreservesOpenQASMGatePhaseConventions) {
   }
 
   const auto controlledQASM3 = controlledMatrix(qasm3U);
-  const auto controlledQASM2 = controlledMatrix(qasm2U);
-  const auto phasedQASM3 = qasm3U * std::exp(std::complex<double>{0.0, gamma});
+  const auto phasedNative =
+      nativeU * std::exp(std::complex<double>{0.0, gamma});
   struct TwoQubitCase {
     llvm::StringRef source;
     qco::Matrix4x4 expected;
@@ -297,12 +306,23 @@ TEST(OpenQASMTranslationMatrixTest, PreservesOpenQASMGatePhaseConventions) {
       {
           .source = "OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "
                     "cu(0.37, -0.29, 0.83, -0.41) q[0], q[1];",
-          .expected = controlledMatrix(phasedQASM3),
+          .expected = controlledMatrix(phasedNative),
+      },
+      {
+          .source = "OPENQASM 3.1; include \"stdgates.inc\"; qubit[2] q; "
+                    "cu3(0.37, -0.29, 0.83) q[0], q[1];",
+          .expected = controlledMatrix(nativeU),
       },
       {
           .source = "OPENQASM 3.1; include \"qelib1.inc\"; qubit[2] q; "
                     "cu3(0.37, -0.29, 0.83) q[0], q[1];",
-          .expected = controlledQASM2,
+          .expected = controlledMatrix(nativeU),
+      },
+      {
+          // A relative phase on the control would turn this into X on q[0].
+          .source = "OPENQASM 2.0; include \"qelib1.inc\"; qreg q[2]; "
+                    "h q[0]; cu3(0, pi, pi) q[0], q[1]; h q[0];",
+          .expected = qco::Matrix4x4::identity(),
       },
   });
   for (const auto& test : twoQubitCases) {
@@ -1091,6 +1111,11 @@ INSTANTIATE_TEST_SUITE_P(
             MQT_NAMED_BUILDER(legacyTripleControlledSx)},
         OpenQASMTranslationTestCase{"SXdg", qasm::sxdg,
                                     MQT_NAMED_BUILDER(qc::sxdg)},
+        OpenQASMTranslationTestCase{
+            "NativeAliases",
+            "OPENQASM 3.0; qubit[2] q; gpi(0.3) q[0]; gpi2(0.4) q[1]; "
+            "sqrt_iswap q[0], q[1]; bit[2] c = measure q;",
+            MQT_NAMED_BUILDER(nativeAliases)},
         OpenQASMTranslationTestCase{
             "SingleControlledSXdg", qasm::singleControlledSxdg,
             MQT_NAMED_BUILDER(qc::singleControlledSxdg)},

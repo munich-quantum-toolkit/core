@@ -9,10 +9,11 @@
 """Configure the MQT Core QDMI driver."""
 
 import os
+from collections.abc import Mapping
 
 import mqt.core.qdmi
 
-def add_manifest(manifest_path: str | os.PathLike) -> None:
+def add_manifest(manifest_path: str | bytes | os.PathLike[str | bytes]) -> None:
     """Register an installed device manifest before listing or opening devices."""
 
 def registered_device_ids() -> list[str]:
@@ -24,19 +25,18 @@ def registered_device_ids() -> list[str]:
 def open_device(
     device_id: str,
     *,
-    driver_path: str | os.PathLike | None = None,
+    driver_path: str | bytes | os.PathLike[str | bytes] | None = None,
     base_url: str | None = None,
     token: str | None = None,
-    auth_file: str | os.PathLike | None = None,
+    auth_file: str | bytes | os.PathLike[str | bytes] | None = None,
     auth_url: str | None = None,
     username: str | None = None,
     password: str | None = None,
+    project_id: str | None = None,
+    backend: str | None = None,
     device_config: str | None = None,
-    device_config_file: str | os.PathLike | None = None,
-    custom1: str | None = None,
-    custom2: str | None = None,
-    custom3: str | None = None,
-    custom4: str | None = None,
-    custom5: str | None = None,
+    device_config_file: str | bytes | os.PathLike[str | bytes] | None = None,
+    request_timeout_ms: int | None = None,
+    custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
 ) -> mqt.core.qdmi.Device:
     """Open an independent device session with the MQT Core QDMI driver."""

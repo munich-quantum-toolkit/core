@@ -10,6 +10,15 @@ If this PR does not fix an issue, please remove the line.
 -->
 Fixes #(issue)
 
+## Proposed changelog entries
+
+<!---
+Write one stand-alone bullet per noteworthy change.
+Start each bullet with a dash, a gitmoji, and an imperative verb.
+Use "Associate with <PR link>" to include a change in another PR's entry.
+Remove this section if no entry is needed.
+-->
+
 ## Checklist
 
 <!---

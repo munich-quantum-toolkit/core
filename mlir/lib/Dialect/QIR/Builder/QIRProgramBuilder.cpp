@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 #include <variant>
@@ -135,16 +136,6 @@ void QIRProgramBuilder::initialize(Type returnType) {
   setInsertionPointToStart(bodyBlock);
 }
 
-void QIRProgramBuilder::retype(Type returnType) {
-  checkFinalized();
-  auto mainFn = dyn_cast<LLVM::LLVMFuncOp>(mainFunc);
-  if (!mainFn) {
-    llvm::reportFatalUsageError("Main function not found for retyping");
-  }
-  auto funcType = LLVM::LLVMFunctionType::get(returnType, {});
-  mainFn.setType(funcType);
-}
-
 Value QIRProgramBuilder::intConstant(const int64_t value) {
   checkFinalized();
   return LLVM::ConstantOp::create(*this, getI64IntegerAttr(value)).getResult();
@@ -238,7 +229,7 @@ Value QIRProgramBuilder::getResult(int64_t index, bool record,
       auto zero = LLVM::ZeroOp::create(*this, ptrType);
       result = LLVM::CallOp::create(*this, declaration, zero.getResult())
                    .getResult();
-      resultPtrs.push_back(result);
+      dynamicResultIndices.push_back(index);
     } else {
       result = createPointerFromIndex(*this, getLoc(), index);
     }
@@ -248,7 +239,7 @@ Value QIRProgramBuilder::getResult(int64_t index, bool record,
 
   // Update result count
   if (std::cmp_greater_equal(index, numResults)) {
-    numResults = static_cast<size_t>(index) + 1;
+    numResults = static_cast<uint64_t>(index) + 1;
   }
 
   return result;
@@ -331,6 +322,11 @@ QIRProgramBuilder::allocClassicalBitRegister(const int64_t size,
     llvm::reportFatalUsageError("Size must be positive");
   }
 
+  if (std::cmp_greater(numResults,
+                       std::numeric_limits<int64_t>::max() - (size - 1))) {
+    llvm::reportFatalUsageError(
+        "Classical register exceeds the result slot range");
+  }
   ClassicalRegister reg;
   reg.label = "c" + std::to_string(cregs.size());
   reg.size = size;
@@ -348,11 +344,15 @@ QIRProgramBuilder::allocClassicalBitRegister(const int64_t size,
           staticResult(static_cast<int64_t>(numResults), false));
     }
   } else {
+    reg.resultOffset = static_cast<int64_t>(numResults);
+    numResults += static_cast<uint64_t>(size);
     auto sizeValue = intConstant(size);
     reg.array = LLVM::AllocaOp::create(*this, ptrType, ptrType, sizeValue);
     if (staticResults) {
+      ensureResultAllocationMode(AllocationMode::Static);
       for (int64_t i = 0; i < size; ++i) {
-        auto result = staticResult(static_cast<int64_t>(numResults), false);
+        auto result =
+            createPointerFromIndex(*this, getLoc(), reg.resultOffset + i);
         auto element = LLVM::GEPOp::create(*this, ptrType, ptrType, reg.array,
                                            intConstant(i));
         auto store = LLVM::StoreOp::create(*this, result, element);
@@ -367,7 +367,6 @@ QIRProgramBuilder::allocClassicalBitRegister(const int64_t size,
       auto zero = LLVM::ZeroOp::create(*this, ptrType);
       LLVM::CallOp::create(*this, allocate,
                            ValueRange{sizeValue, reg.array, zero});
-      resultArrays.push_back(reg.array);
     }
   }
   auto storage = registerStorage(reg);
@@ -393,7 +392,20 @@ Value QIRProgramBuilder::measure(Value qubit, const int64_t index,
                                  bool record) {
   checkFinalized();
 
-  // Get or create result pointer
+  if (profile == Profile::Adaptive && std::cmp_less(index, numResults)) {
+    // Registers reserve increasing, disjoint ranges in allocation order.
+    const auto* const next =
+        llvm::upper_bound(cregs, index, [](int64_t slot, const auto& entry) {
+          return slot < entry.second.resultOffset;
+        });
+    if (next != cregs.begin()) {
+      const auto& reg = std::prev(next)->second;
+      if (index - reg.resultOffset < std::get<int64_t>(reg.size)) {
+        llvm::reportFatalUsageError("Scalar result slot belongs to a classical "
+                                    "register; use measure(qubit, reg, index)");
+      }
+    }
+  }
   auto result = getResult(index, record,
                           profile == Profile::Adaptive && !staticResults
                               ? AllocationMode::Dynamic
@@ -949,9 +961,7 @@ void QIRProgramBuilder::ensureResultAllocationMode(
   resultAllocationMode = requestedMode;
 }
 
-void QIRProgramBuilder::generateOutputRecording() {
-  InsertionGuard guard(*this);
-  setInsertionPoint(outputBlock->getTerminator());
+LogicalResult QIRProgramBuilder::generateOutputRecording() {
   SmallVector<OutputRecord> outputs;
   for (const auto& [storage, reg] : cregs) {
     if (reg.record) {
@@ -971,7 +981,7 @@ void QIRProgramBuilder::generateOutputRecording() {
         .value = scalarResults.at(index).pointer,
     });
   }
-  emitOutputRecording(*this, *moduleOp_, outputs);
+  return emitOutputRecording(*this, *moduleOp_, outputs);
 }
 
 OwningOpRef<ModuleOp> QIRProgramBuilder::finalize() {
@@ -1013,30 +1023,46 @@ OwningOpRef<ModuleOp> QIRProgramBuilder::finalize(Value returnValue) {
     }
   }
 
+  auto beforeOutput = saveInsertionPoint();
   setInsertionPointToEnd(outputBlock);
   LLVM::ReturnOp::create(*this, returnValue);
   setInsertionPoint(outputBlock->getTerminator());
 
-  // Generate output recording in output block
-  generateOutputRecording();
+  if (failed(generateOutputRecording())) {
+    clearInsertionPoint();
+    moduleOp_ = {};
+    return {};
+  }
 
-  if (isAdaptive) {
-    if (!resultPtrs.empty()) {
+  if (resultAllocationMode == AllocationMode::Dynamic) {
+    // Output calls read their handles. All other results can be released
+    // before entering the output block.
+    const auto setReleasePoint = [&](bool recorded) {
+      if (recorded) {
+        setInsertionPoint(outputBlock->getTerminator());
+      } else {
+        restoreInsertionPoint(beforeOutput);
+      }
+    };
+    if (!dynamicResultIndices.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {ptrType});
       auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
                                                 QIR_RESULT_RELEASE, sig);
-      for (auto result : resultPtrs) {
-        LLVM::CallOp::create(*this, dec, result);
+      for (auto index : dynamicResultIndices) {
+        const auto& result = scalarResults.at(index);
+        setReleasePoint(result.record);
+        LLVM::CallOp::create(*this, dec, result.pointer);
       }
     }
 
-    if (!resultArrays.empty()) {
+    if (!cregs.empty()) {
       auto sig = LLVM::LLVMFunctionType::get(voidType, {getI64Type(), ptrType});
       auto dec = getOrCreateFunctionDeclaration(*this, *moduleOp_,
                                                 QIR_RESULT_ARRAY_RELEASE, sig);
-      for (auto array : resultArrays) {
-        auto size = array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
-        LLVM::CallOp::create(*this, dec, ValueRange{size, array});
+      for (const auto& [storage, reg] : cregs) {
+        auto size = reg.array.getDefiningOp<LLVM::AllocaOp>().getArraySize();
+        setReleasePoint(reg.record);
+        LLVM::CallOp::create(*this, dec, ValueRange{size, reg.array});
       }
     }
   }
@@ -1045,14 +1071,13 @@ OwningOpRef<ModuleOp> QIRProgramBuilder::finalize(Value returnValue) {
   auto moduleOp = std::move(moduleOp_);
   clearInsertionPoint();
   if (!isAdaptive &&
-      (failed(moveTerminalMeasurements(*bodyBlock, *measurementsBlock)) ||
-       failed(verifyBaseInstructions(cast<LLVM::LLVMFuncOp>(mainFunc))))) {
+      failed(moveTerminalMeasurements(*bodyBlock, *measurementsBlock))) {
     return {};
   }
   if (failed(runWithPassManager(
           *moduleOp,
           [&](OpPassManager& pm) {
-            pm.addPass(qir::createQIRSetAttributesAndMetadata({isAdaptive}));
+            pm.addPass(qir::createQIRSetAttributesAndMetadata({profile}));
           },
           "Failed to attach attributes"))) {
     return {};

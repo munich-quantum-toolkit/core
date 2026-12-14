@@ -18,6 +18,8 @@
 #include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
@@ -34,7 +36,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <utility>
 
 using llvm::createStringError;
@@ -43,15 +44,6 @@ using llvm::Expected;
 
 namespace dd {
 namespace {
-
-Error checkMatrixWidth(const mEdge& edge, const size_t width) {
-  if (!edge.isTerminal() && width <= static_cast<size_t>(edge.p->v)) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Matrix width is smaller than the DD dimension.");
-  }
-  return Error::success();
-}
 
 void traverseVectorImpl(
     const vEdge& edge, const std::complex<fp>& amp, const size_t i,
@@ -83,13 +75,17 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
                         const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
-  if (threshold > 0. && std::abs(c) < threshold) {
+  if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
     return;
   }
 
-  if (level == 0) {
-    assert(edge.isTerminal());
-    f(i, j, c);
+  // A terminal represents a scaled identity on all remaining levels.
+  // At the index-width limit, split once before computing the dimension.
+  if (edge.isTerminal() && level < std::numeric_limits<size_t>::digits) {
+    const auto dim = size_t{1} << level;
+    for (size_t k = 0; k < dim; ++k) {
+      f(i | k, j | k, c);
+    }
     return;
   }
 
@@ -117,14 +113,20 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
 //                      \n General purpose methods \n
 //-----------------------------------------------------------------------------
 
+template <class Node> Error Edge<Node>::checkWidth(const size_t width) const {
+  if (width < minWidth()) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Width does not cover the DD.");
+  }
+  return Error::success();
+}
+
 template <class Node>
 Expected<std::complex<fp>>
 Edge<Node>::getValueByPath(const std::size_t numQubits,
                            const std::string& decisions) const {
-  if (!isTerminal() && numQubits <= static_cast<size_t>(p->v)) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Decision path does not cover the DD dimension.");
+  if (auto error = checkWidth(numQubits)) {
+    return error;
   }
   if (decisions.size() < numQubits) {
     return createStringError(
@@ -170,27 +172,20 @@ template <class Node> std::size_t Edge<Node>::size() const {
   if (isTerminal()) {
     return 1U;
   }
-  static constexpr std::size_t NODECOUNT_BUCKETS = 200000U;
-  static thread_local std::unordered_set<const Node*> visited{
-      NODECOUNT_BUCKETS,
-  };
-  visited.max_load_factor(10);
-  visited.clear();
-  return size(visited);
-}
-
-template <class Node>
-std::size_t Edge<Node>::size(std::unordered_set<const Node*>& visited) const {
-  visited.emplace(p);
-  std::size_t sum = 1U;
-  if (!isTerminal()) {
-    for (const auto& e : p->e) {
-      if (!visited.contains(e.p)) {
-        sum += e.size(visited);
+  llvm::SmallPtrSet<const Node*, 32> visited;
+  llvm::SmallVector<const Node*> pending{p};
+  while (!pending.empty()) {
+    const auto* node = pending.pop_back_val();
+    if (!visited.insert(node).second) {
+      continue;
+    }
+    for (const auto& edge : node->e) {
+      if (!edge.isTerminal()) {
+        pending.push_back(edge.p);
       }
     }
   }
-  return sum;
+  return visited.size() + 1; // Include the shared terminal.
 }
 
 template <class Node> void Edge<Node>::mark() const noexcept {
@@ -495,7 +490,7 @@ Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
                                            const size_t numQubits,
                                            const size_t i, const size_t j) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits < std::numeric_limits<size_t>::digits &&
@@ -530,7 +525,7 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
 
 Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
                          const fp threshold) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits >= std::numeric_limits<size_t>::digits) {
@@ -557,7 +552,7 @@ Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
 
 Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
                                      const fp threshold) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits == 0U) {
@@ -578,7 +573,7 @@ Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
 }
 
 Error printMatrix(const mEdge& edge, const size_t numQubits) {
-  if (auto error = checkMatrixWidth(edge, numQubits)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
   if (numQubits >= std::numeric_limits<size_t>::digits) {
@@ -620,7 +615,7 @@ Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix basis indices do not fit in size_t.");
   }
-  if (auto error = checkMatrixWidth(edge, level)) {
+  if (auto error = edge.checkWidth(level)) {
     return error;
   }
   traverseMatrixImpl(edge, amp, i, j, f, level, threshold);

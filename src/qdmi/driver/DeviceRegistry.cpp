@@ -14,25 +14,27 @@
 #include "qdmi/common/DeviceConfiguration.hpp"
 
 #include "Driver.hpp"
-#include "SessionConfig.hpp"
 
 #include "qdmi/constants.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/Program.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
-#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -45,7 +47,47 @@
 using llvm::Error;
 using llvm::Expected;
 
-namespace qdmi::detail {
+namespace qdmi {
+namespace {
+struct SessionStringField {
+  std::string_view key;
+  std::optional<std::string> DeviceSessionConfig::* member;
+};
+
+constexpr auto SESSION_STRING_FIELDS = std::to_array<SessionStringField>({
+    {"base-url", &DeviceSessionConfig::baseUrl},
+    {"token", &DeviceSessionConfig::token},
+    {"auth-url", &DeviceSessionConfig::authUrl},
+    {"username", &DeviceSessionConfig::username},
+    {"password", &DeviceSessionConfig::password},
+    {"project-id", &DeviceSessionConfig::projectId},
+    {"backend", &DeviceSessionConfig::backend},
+    {"custom1", &DeviceSessionConfig::custom1},
+    {"custom2", &DeviceSessionConfig::custom2},
+    {"custom3", &DeviceSessionConfig::custom3},
+    {"custom4", &DeviceSessionConfig::custom4},
+    {"custom5", &DeviceSessionConfig::custom5},
+});
+
+template <class T>
+void applyOverride(std::optional<T>& value,
+                   const std::optional<T>& overrideValue) {
+  if (overrideValue) {
+    value = overrideValue;
+  }
+}
+} // namespace
+
+void DeviceSessionConfig::applyOverrides(const DeviceSessionConfig& overrides) {
+  applyOverride(requestTimeoutMs, overrides.requestTimeoutMs);
+  applyOverride(authFile, overrides.authFile);
+  applyOverride(deviceConfiguration, overrides.deviceConfiguration);
+  for (const auto& field : SESSION_STRING_FIELDS) {
+    applyOverride(this->*field.member, overrides.*field.member);
+  }
+}
+
+namespace detail {
 Error validateDeviceId(const std::string_view id) {
   if (id.empty()) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
@@ -97,24 +139,26 @@ Error requireObject(const Json& value, const std::string_view source,
 }
 
 Error rejectUnknownKeys(const Json& value,
-                        const std::initializer_list<std::string_view> allowed,
+                        const llvm::ArrayRef<std::string_view> allowed,
                         const std::string_view source,
-                        const std::string_view path) {
-  for (const auto& [key, unused] : *value.getAsObject()) {
-    static_cast<void>(unused);
-    if (std::ranges::find(allowed, llvm::StringRef(key).str()) ==
-        allowed.end()) {
+                        const std::string_view path,
+                        llvm::ArrayRef<SessionStringField> strings = {}) {
+  for (const auto& entry : *value.getAsObject()) {
+    const std::string_view key = llvm::StringRef(entry.first);
+    if (std::ranges::find(allowed, key) == allowed.end() &&
+        std::ranges::find(strings, key, &SessionStringField::key) ==
+            strings.end()) {
       return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
                              sourceLabel(source, path) +
-                                 " contains unknown key '" +
-                                 llvm::StringRef(key).str() + "'");
+                                 " contains unknown key '" + std::string(key) +
+                                 "'");
     }
   }
   return Error::success();
 }
 
 [[nodiscard]] Expected<std::optional<std::string>>
-optionalString(const Json& value, const std::string& key,
+optionalString(const Json& value, const std::string_view key,
                const std::string_view source, const std::string& path) {
   const auto* const it = value.getAsObject()->get(key);
   if (it == nullptr) {
@@ -122,7 +166,7 @@ optionalString(const Json& value, const std::string& key,
   }
   if (!it->getAsString()) {
     return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           sourceLabel(source, path + "." + key) +
+                           sourceLabel(source, path + "." + std::string(key)) +
                                " must be a string");
   }
   return std::optional<std::string>{it->getAsString()->str()};
@@ -142,46 +186,26 @@ parseSessionPatch(const Json& value, const std::string_view source,
   if (auto error = requireObject(value, source, path)) {
     return error;
   }
-  if (auto error = rejectUnknownKeys(value,
-                                     {
-                                         "base-url",
-                                         "token",
-                                         "auth-file",
-                                         "auth-url",
-                                         "username",
-                                         "password",
-                                         "custom1",
-                                         "custom2",
-                                         "custom3",
-                                         "custom4",
-                                         "custom5",
-                                         "device-config",
-                                     },
-                                     source, path)) {
+  if (auto error = rejectUnknownKeys(
+          value, {"request-timeout-ms", "auth-file", "device-config"}, source,
+          path, SESSION_STRING_FIELDS)) {
     return error;
   }
   DeviceSessionConfig patch;
-  const std::array<std::pair<const char*, std::optional<std::string>*>, 10>
-      fields = {
-          {
-              {"base-url", &patch.baseUrl},
-              {"token", &patch.token},
-              {"auth-url", &patch.authUrl},
-              {"username", &patch.username},
-              {"password", &patch.password},
-              {"custom1", &patch.custom1},
-              {"custom2", &patch.custom2},
-              {"custom3", &patch.custom3},
-              {"custom4", &patch.custom4},
-              {"custom5", &patch.custom5},
-          },
-  };
-  for (const auto& [key, destination] : fields) {
+  if (const auto* timeout = value.getAsObject()->get("request-timeout-ms")) {
+    patch.requestTimeoutMs = timeout->getAsUINT64();
+    if (!patch.requestTimeoutMs) {
+      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                             sourceLabel(source, path + ".request-timeout-ms") +
+                                 " must be a positive integer");
+    }
+  }
+  for (const auto& [key, member] : SESSION_STRING_FIELDS) {
     auto result = optionalString(value, key, source, path);
     if (!result) {
       return result.takeError();
     }
-    *destination = std::move(*result);
+    patch.*member = std::move(*result);
   }
   if (const auto* const config = value.getAsObject()->get("device-config");
       config != nullptr) {
@@ -243,11 +267,8 @@ parseSessionPatch(const Json& value, const std::string_view source,
     }
     patch.authFile = resolvePath(std::move(*filePath), base);
   }
-  if (patch.deviceConfiguration && (patch.custom1 || patch.custom2)) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        sourceLabel(source, path) +
-            " must not combine device-config with custom1 or custom2");
+  if (auto error = patch.validate(llvm::Twine(source) + ":" + path)) {
+    return error;
   }
   return patch;
 }
@@ -411,7 +432,7 @@ void mergePatch(DefinitionPatch& target, const DefinitionPatch& source) {
   applyOverride(target.library, source.library);
   applyOverride(target.prefix, source.prefix);
   applyOverride(target.enabled, source.enabled);
-  target.session = mergeSessionConfig(target.session, source.session);
+  target.session.applyOverrides(source.session);
   target.source = source.source;
 }
 
@@ -515,6 +536,22 @@ discoverFiles(const std::filesystem::path& cwd) {
        }) {
     if (auto error = appendFragments(files, directory)) {
       return error;
+    }
+  }
+
+  if (auto value = llvm::sys::Process::GetEnv("MQT_CORE_QDMI_MANIFEST_DIRS")) {
+    llvm::SmallVector<llvm::StringRef> directories;
+    llvm::StringRef(*value).split(directories, llvm::sys::EnvPathSeparator,
+                                  /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    for (const auto directory : directories) {
+      auto path = pathFromString(directory);
+      if (!path) {
+        return path.takeError();
+      }
+      if (auto error =
+              appendFragments(files, resolvePath(std::move(*path), cwd))) {
+        return error;
+      }
     }
   }
 
@@ -800,4 +837,5 @@ Expected<DeviceRegistry> DeviceRegistry::discover() {
   return registry;
 }
 
-} // namespace qdmi::detail
+} // namespace detail
+} // namespace qdmi

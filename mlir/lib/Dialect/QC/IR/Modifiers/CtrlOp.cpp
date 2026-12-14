@@ -108,7 +108,6 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
       return success();
     }
 
-    // The remaining code explicitly handles GPhaseOp and nothing else
     auto gPhaseOp = dyn_cast<GPhaseOp>(innerOp);
     if (!gPhaseOp) {
       return failure();
@@ -116,34 +115,9 @@ struct ReduceCtrl final : OpRewritePattern<CtrlOp> {
 
     mqt::hoistSupportingOpsBefore(*op.getBody(), gPhaseOp, op, rewriter);
 
-    // Special case for single control: replace with a single POp
-    if (op.getNumControls() == 1) {
-      rewriter.replaceOpWithNewOp<POp>(op, op.getControl(0),
-                                       gPhaseOp.getTheta());
-      return success();
-    }
-
-    // The phase acts on the last control. The original targets are unused.
-    rewriter.replaceOpWithNewOp<CtrlOp>(
-        op, op.getControls().drop_back(), op.getControls().back(),
-        [&](Value target) {
-          POp::create(rewriter, gPhaseOp.getLoc(), target, gPhaseOp.getTheta());
-        });
-
-    return success();
-  }
-};
-
-/// Erase control modifiers without unitary operations in the body.
-struct EraseEmptyCtrl final : OpRewritePattern<CtrlOp> {
-  using OpRewritePattern::OpRewritePattern;
-  LogicalResult matchAndRewrite(CtrlOp op,
-                                PatternRewriter& rewriter) const override {
-    if (!op.getBody()->getOps<UnitaryOpInterface>().empty()) {
-      return failure();
-    }
-
-    rewriter.eraseOp(op);
+    auto* relative = mqt::createControlledPhase<CtrlOp, POp>(
+        rewriter, op.getLoc(), op.getControls(), gPhaseOp.getTheta());
+    rewriter.replaceOp(op, relative);
     return success();
   }
 };
@@ -229,5 +203,6 @@ void CtrlOp::getLoweringPatterns(RewritePatternSet& results,
 
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                          MLIRContext* context) {
-  results.add<EraseEmptyCtrl, DropUnusedTargets>(context);
+  results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, CtrlOp>);
+  results.add<DropUnusedTargets>(context);
 }

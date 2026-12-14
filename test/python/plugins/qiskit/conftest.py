@@ -11,21 +11,35 @@
 from __future__ import annotations
 
 from collections import Counter
-from numbers import Integral
-from typing import TYPE_CHECKING, Any, Unpack, cast
+from copy import copy
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from mqt.core.mlir import CompilerTarget, PayloadSpecification, TargetEnvironment, decode_counts, decode_shots
+from mqt.core.plugins.qiskit import QDMIBackend
 from mqt.core.plugins.qiskit import backend as backend_module
 from mqt.core.plugins.qiskit import job as job_module
-from mqt.core.qdmi import Device, Job, ProgramFormat
+from mqt.core.qdmi import CustomSessionParameter, Device, Job, ProgramFormat
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from unittest.mock import MagicMock
+
+    from test_mock_backend import MockQDMIDevice
 
     from mqt.core.mlir import CompiledProgram, ResultLayout
     from mqt.core.typing import QDMIJobParameters
+
+
+@pytest.fixture
+def ddsim_backend() -> QDMIBackend:
+    """Open a DDSIM backend for circuits of up to six qubits.
+
+    Returns:
+        A QDMIBackend instance wrapping the DDSIM device.
+    """
+    return QDMIBackend.from_device_id("mqt.ddsim.default", custom_parameters={CustomSessionParameter.CUSTOM1: "6"})
 
 
 @pytest.fixture
@@ -82,47 +96,59 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(TargetEnvironment, "from_device", environment)
 
-    def prepare(
-        device: Device, programs: tuple[CompiledProgram, ...], retained: TargetEnvironment
-    ) -> dict[ProgramFormat, TargetEnvironment]:
-        destinations = {}
-        for program in programs:
-            if getattr(program, "_environment", None) is not retained and program.program_format not in destinations:
-                destinations[program.program_format] = TargetEnvironment.from_device(
-                    device, program_format=program.program_format
-                )
-        for program in programs:
-            destination = destinations.setdefault(program.program_format, retained)
-            program._validate_environment(destination)  # ruff:ignore[private-member-access] Exercise the native compatibility check for device doubles.
-        return destinations
-
     def submit_programs(
         device: Device,
         programs: Sequence[CompiledProgram],
         num_shots: int,
         *,
         destination: TargetEnvironment | None = None,
-        **parameters: Unpack[QDMIJobParameters],
+        custom_parameters: QDMIJobParameters | None = None,
     ) -> Job | None:
         if destination is not None:
             for program in programs:
                 program._validate_environment(destination)  # ruff:ignore[private-member-access] Match native submission preflight for device doubles.
         if len(programs) == 1:
-            return device.submit_job(programs[0].payload, programs[0].program_format, num_shots, **parameters)
+            return device.submit_job(
+                programs[0].payload, programs[0].program_format, num_shots, custom_parameters=custom_parameters
+            )
         return device.try_submit_job(
             cast("Sequence[str] | Sequence[bytes]", [program.payload for program in programs]),
             programs[0].program_format,
             num_shots,
-            **parameters,
+            custom_parameters=custom_parameters,
         )
 
     class FakeContext:
         def __init__(self, device: Device) -> None:
             self.device = device
             self.environment = TargetEnvironment.from_device(device)
+            self.parameters: QDMIJobParameters | None = None
+
+        def with_parameters(self, custom_parameters: QDMIJobParameters) -> FakeContext:
+            context = copy(self)
+            context.parameters = dict(custom_parameters)
+            return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:
-            return prepare(self.device, programs, self.environment)
+            destinations: dict[ProgramFormat, TargetEnvironment] = {}
+            for program in programs:
+                program_format = program.program_format
+                if program_format not in destinations:
+                    # Doubles compile for their own snapshot, so only other formats need a fresh one.
+                    own, requested = (
+                        (payload.format_id, payload.version, payload.profile, payload.encoding)
+                        for payload in (
+                            self.environment.payload_specification.format,
+                            PayloadSpecification.from_program_format(program_format).format,
+                        )
+                    )
+                    destinations[program_format] = (
+                        self.environment
+                        if own == requested
+                        else TargetEnvironment.from_device(self.device, program_format=program_format)
+                    )
+                program._validate_environment(destinations[program_format])  # ruff:ignore[private-member-access] Exercise the native compatibility check for device doubles.
+            return destinations
 
         def try_submit(
             self,
@@ -130,9 +156,12 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             num_shots: int,
             *,
             destination: TargetEnvironment | None = None,
-            **parameters: Unpack[QDMIJobParameters],
+            seed: int | None = None,
         ) -> Job | None:
-            return submit_programs(self.device, programs, num_shots, destination=destination, **parameters)
+            assert seed is None
+            return submit_programs(
+                self.device, programs, num_shots, destination=destination, custom_parameters=self.parameters
+            )
 
         @staticmethod
         def supports(_program_format: ProgramFormat, count: int, _num_shots: int, **_parameters: object) -> bool:
@@ -147,23 +176,31 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     native_readout = job_module.readout
 
     def readout(
-        job: Job, width: int, shots: int, program_index: int, layout: ResultLayout | None, *, memory: bool
+        job: Job | MockQDMIDevice.MockJob | MagicMock,
+        width: int,
+        shots: int,
+        program_index: int,
+        layout: ResultLayout | None,
+        *,
+        memory: bool,
     ) -> dict[str, Any]:
         if isinstance(job, Job):
             return native_readout(job, width, shots, program_index, layout, memory=memory)
-        if not memory and not width:
-            return {"counts": {}}
-        values = job.get_shots(program_index) if memory else job.get_counts(program_index)
-        if not memory and any(not isinstance(count, Integral) or count < 0 for count in values.values()):
-            msg = "Invalid QDMI histogram: counts must be nonnegative integers."
-            raise job_module.ResultDecodingError(msg)
+        if not width:
+            return {"counts": {}, "memory": []} if memory else {"counts": {}}
+        if memory:
+            samples = job.get_shots(program_index)
+            try:
+                decoded_shots = decode_shots(samples, width, shots, layout)
+            except (ValueError, RuntimeError) as exc:
+                raise job_module.ResultDecodingError(str(exc)) from exc
+            encoded = [hex(int(bits, 2)) for bits in decoded_shots]
+            return {"memory": encoded, "counts": dict(Counter(encoded))}
+        counts = job.get_counts(program_index)
         try:
-            decoded = (decode_shots if memory else decode_counts)(values, width, shots, layout)
+            decoded_counts = decode_counts(counts, width, shots, layout)
         except (ValueError, RuntimeError) as exc:
             raise job_module.ResultDecodingError(str(exc)) from exc
-        if memory:
-            encoded = [hex(int(bits, 2)) if bits else "0x0" for bits in decoded]
-            return {"memory": encoded, "counts": dict(Counter(encoded))}
-        return {"counts": {hex(int(bits, 2)): count for bits, count in decoded.items()}}
+        return {"counts": {hex(int(bits, 2)): count for bits, count in decoded_counts.items()}}
 
     monkeypatch.setattr(job_module, "readout", readout)

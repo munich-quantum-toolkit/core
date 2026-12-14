@@ -8,6 +8,9 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
+#include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -28,6 +31,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -86,29 +90,12 @@ static bool isTerminalBookkeeping(Operation* op) {
            !llvm::any_of(op->getResultTypes(), isLinearQubitType)));
 }
 
-static Operation* firstTerminalSwap(func::FuncOp entry) {
-  Operation* first = nullptr;
-  if (!entry || !entry.getBody().hasOneBlock()) {
-    return first;
-  }
-  bool hasLaterGate = false;
-  for (auto& op : llvm::reverse(entry.getBody().front().without_terminator())) {
-    if (isa<SWAPOp>(op)) {
-      first = &op;
-      hasLaterGate = true;
-      continue;
-    }
-    if (auto gate = dyn_cast<UnitaryOpInterface>(op);
-        gate && gate.getNumQubits() == 1 && op.getNumRegions() == 0) {
-      hasLaterGate = true;
-      continue;
-    }
-    if ((hasLaterGate && isa<MeasureOp, SinkOp, qtensor::DeallocOp>(op)) ||
-        !isTerminalBookkeeping(&op)) {
-      break;
-    }
-  }
-  return first;
+// A terminal disposal can pass bookkeeping, but an opaque effect may
+// allocate or observe quantum resources.
+static bool canDeferDisposalPast(Operation& op) {
+  return isa<MeasureOp, SinkOp>(op) ||
+         isa_and_present<cbit::CBitDialect>(op.getDialect()) ||
+         isMemoryEffectFree(&op);
 }
 
 namespace {
@@ -125,6 +112,10 @@ class PermutationTracker {
     std::optional<Port> port;
     std::optional<int64_t> source;
     bool fixed = false;
+  };
+  struct TensorLifetime {
+    std::optional<size_t> releaseSegment;
+    size_t lastAccessSegment = 0;
   };
   struct Tensor {
     Value value;
@@ -147,6 +138,7 @@ class PermutationTracker {
   // Entries may be stale. Draining queues avoids linear SetVector removals.
   llvm::SmallSetVector<Resource, 8> dirty_;
   SmallVector<Operation*> erased_;
+  SmallVector<qtensor::DeallocOp> deferredDeallocs_;
   SmallVector<Value> arguments_;
   Operation* terminalStart_ = nullptr;
   bool terminal_ = false;
@@ -445,15 +437,84 @@ class PermutationTracker {
     }
   }
 
+  SmallVector<TensorLifetime> terminalLifetimes() {
+    SmallVector<TensorLifetime> lifetimes(tensors_.size());
+    DenseMap<Value, size_t> continuations;
+    const auto ownerOf = [&](Value tensor) {
+      auto found = continuations.find(tensor);
+      if (found == continuations.end()) {
+        return owners_.lookup(tensor);
+      }
+      const auto owner = found->second;
+      continuations.erase(found);
+      return owner;
+    };
+    size_t segment = 0;
+    const auto access = [&](Value input, Value output) {
+      const auto owner = ownerOf(input);
+      continuations[output] = owner;
+      lifetimes[owner].lastAccessSegment = segment;
+    };
+    for (auto& op : llvm::make_range(terminalStart_->getIterator(),
+                                     block_.getTerminator()->getIterator())) {
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+        access(extract.getTensor(), extract.getOutTensor());
+      } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+        access(insert.getDest(), insert.getResult());
+      } else if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
+        lifetimes[ownerOf(dealloc.getTensor())].releaseSegment = segment;
+      } else if (!canDeferDisposalPast(op)) {
+        ++segment;
+      }
+    }
+    return lifetimes;
+  }
+
+  void releaseTensors() {
+    for (auto dealloc : deferredDeallocs_) {
+      auto tensor = current(dealloc.getTensor());
+      dealloc.getTensorMutable().assign(tensor);
+      if (auto* definition = tensor.getDefiningOp();
+          definition != nullptr && dealloc->isBeforeInBlock(definition)) {
+        rewriter_.moveOpAfter(dealloc, definition);
+      }
+    }
+  }
+
   void enterTerminal() {
     terminal_ = true;
-    // Retain only static cycles whose final packing/disposal cannot require a
-    // missing partner. Cross-owner cycles are reconciled before measurements.
-    for (const auto id : llvm::to_vector(dirty_)) {
-      const auto other = layout_.getHardwareIndex(id);
-      if (!wires_[id].source || !wires_[other].source ||
-          wires_[id].tensor != wires_[other].tensor) {
+    // The output layout can carry only permutations of source sites.
+    // Insertions can redirect packed tensor slots to any tensor owner, but
+    // cannot redirect them to independent scalar allocations.
+    SmallVector<TensorLifetime> lifetimes;
+    const auto compatibleOwners = [&](const Wire& logical,
+                                      const Wire& physical) {
+      if (logical.tensor == physical.tensor) {
+        return true;
+      }
+      if (!logical.tensor || !physical.tensor) {
+        return false;
+      }
+      if (lifetimes.empty()) {
+        lifetimes = terminalLifetimes();
+      }
+      // A redirected access can delay its physical owner's release within
+      // the same effect segment.
+      const auto release = lifetimes[*physical.tensor].releaseSegment;
+      return !release ||
+             lifetimes[*logical.tensor].lastAccessSegment <= *release;
+    };
+    for (auto id : llvm::to_vector(dirty_)) {
+      for (auto other = layout_.getHardwareIndex(id); other != id;
+           other = layout_.getHardwareIndex(id)) {
+        if (wires_[id].source && wires_[other].source &&
+            compatibleOwners(wires_[id], wires_[other])) {
+          break;
+        }
+        // Restoring this site also changes its predecessor in the cycle.
+        const auto predecessor = layout_.getProgramIndex(id);
         restore(id);
+        id = predecessor;
       }
     }
   }
@@ -654,6 +715,18 @@ class PermutationTracker {
     if (handled) {
       return;
     }
+    if (terminal_) {
+      if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
+        const auto owner = owners_.lookup(dealloc.getTensor());
+        if (llvm::any_of(tensors_[owner].dirty, [&](Resource id) {
+              return wires_[layout_.getHardwareIndex(id)].tensor != owner;
+            })) {
+          // Another logical register may still observe a qubit held here.
+          deferredDeallocs_.push_back(dealloc);
+          return;
+        }
+      }
+    }
     // Other regions, including modifier bodies, keep their wiring.
     if (op->getNumRegions() != 0) {
       fenceCaptures(op);
@@ -753,6 +826,7 @@ public:
       }
       visit(&op);
     }
+    releaseTensors();
   }
 
   void finishFunction(SmallVectorImpl<int64_t>* output) {
@@ -792,18 +866,140 @@ static LogicalResult recordOutputPermutation(ModuleOp moduleOp,
         permutation[layout->routing ? (*layout->routing)[wire] : wire];
   }
   layout->routing = std::move(routing);
-  moduleOp->setAttr("mqt.layout", layout->toAttr(moduleOp.getContext()));
+  moduleOp->setAttr(mqt::kLayoutAttr, layout->toAttr(moduleOp.getContext()));
   return success();
 }
 
-/// Elide SWAPs, or only terminal SWAPs of prepared programs.
-static LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly) {
+// Observations may follow the gates but cannot separate them.
+static Operation* skipLocalGates(Operation* op, bool seenGate) {
+  for (; op != nullptr; op = op->getPrevNode()) {
+    if (auto gate = dyn_cast<UnitaryOpInterface>(op);
+        gate && gate.isSingleQubit() && op->getNumRegions() == 0) {
+      seenGate = true;
+      continue;
+    }
+    if ((seenGate && isa<MeasureOp, SinkOp, qtensor::DeallocOp>(op)) ||
+        !isTerminalBookkeeping(op)) {
+      break;
+    }
+  }
+  return op;
+}
+
+static bool canRecoverSwaps(Block& block, const CompilerTarget& target) {
+  if (!target.hasUniformOperationSupport()) {
+    return false;
+  }
+  // Crossing between a scalar allocation and a tensor slot can require
+  // physical SWAPs to restore ownership. Keep the original route on a graph.
+  const bool explicitGraph =
+      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
+  bool scalar = false;
+  bool tensor = false;
+  return llvm::none_of(block, [&](Operation& op) {
+    scalar |= isa<AllocOp>(op);
+    tensor |= isa<qtensor::ExtractOp>(op);
+    return (explicitGraph && scalar && tensor) || isa<StaticOp, DelayOp>(op) ||
+           (op.getNumRegions() != 0 && !isa<CtrlOp>(op));
+  });
+}
+
+Operation* getTerminalInteraction(Block& block, const CompilerTarget& target) {
+  if (!canRecoverSwaps(block, target)) {
+    return nullptr;
+  }
+  return skipLocalGates(block.getTerminator()->getPrevNode(), false);
+}
+
+/// Recover decomposed SWAPs before tracking wire permutations.
+static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
+                               const CompilerTarget* target) {
+  IRRewriter rewriter(entry.getContext());
+  std::optional<bool> canRecover;
+  // Recover CX(a,b) CX(b,a) CX(a,b) even with independent gates in between.
+  // Conjugating the middle CX by H on both wires reverses its direction.
+  const auto recover = [&](CtrlOp last) -> SWAPOp {
+    if (!target || !isCX(last)) {
+      return {};
+    }
+    Value a = last.getInputControl(0);
+    Value b = last.getInputTarget(0);
+    const bool conjugated = isa_and_present<HOp>(a.getDefiningOp());
+    SmallVector<Operation*, 6> absorbed;
+    for (unsigned step = 0; step < 2; ++step) {
+      if (conjugated) {
+        auto hA = a.getDefiningOp<HOp>();
+        auto hB = b.getDefiningOp<HOp>();
+        if (!hA || !hB) {
+          return {};
+        }
+        a = hA.getQubitIn();
+        b = hB.getQubitIn();
+        absorbed.push_back(hA);
+        absorbed.push_back(hB);
+      } else {
+        std::swap(a, b);
+      }
+      auto cx = a.getDefiningOp<CtrlOp>();
+      if (!isCX(cx) || cx.getOutputControl(0) != a ||
+          cx.getOutputTarget(0) != b) {
+        return {};
+      }
+      a = cx.getInputControl(0);
+      b = cx.getInputTarget(0);
+      absorbed.push_back(cx);
+    }
+    // Scan the block only on the first match. Keep timed helpers and
+    // site-specific operations on their original wires.
+    if (!canRecover) {
+      canRecover = llvm::hasSingleElement(*entry->getBlock()) &&
+                   canRecoverSwaps(entry.front(), *target);
+    }
+    if (!*canRecover) {
+      return {};
+    }
+    rewriter.setInsertionPoint(last);
+    auto swap = rewriter.replaceOpWithNewOp<SWAPOp>(last, a, b);
+    for (auto* gate : absorbed) {
+      rewriter.eraseOp(gate);
+    }
+    return swap;
+  };
+  if (!terminalOnly) {
+    for (auto ctrl :
+         llvm::make_early_inc_range(entry.front().getOps<CtrlOp>())) {
+      recover(ctrl);
+    }
+    return nullptr;
+  }
+
+  // Scan the terminal permutation backwards. Keep earlier SWAPs that may
+  // already route an interaction on this target.
+  Operation* first = nullptr;
+  auto* end = entry.front().getTerminator();
+  for (auto* op = skipLocalGates(end->getPrevNode(), false); op != nullptr;
+       op = skipLocalGates(first->getPrevNode(), true)) {
+    if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+      // Recovery can erase predecessors. Continue from the replacement.
+      op = recover(ctrl);
+    }
+    if (!isa_and_present<SWAPOp>(op)) {
+      break;
+    }
+    first = op;
+  }
+  return first;
+}
+
+LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                                const CompilerTarget* target) {
   auto entry = mqt::getEntryPoint(moduleOp);
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   Operation* firstEligibleSwap = nullptr;
+  if (count && entry && entry.getBody().hasOneBlock()) {
+    firstEligibleSwap = recoverSwaps(entry, terminalOnly, target);
+  }
   if (terminalOnly) {
-    // Only a recorded output permutation can absorb terminal SWAPs.
-    firstEligibleSwap = count ? firstTerminalSwap(entry) : nullptr;
     if (firstEligibleSwap == nullptr) {
       return success();
     }
@@ -877,19 +1073,14 @@ namespace {
 
 struct ElidePermutations final
     : impl::ElidePermutationsBase<ElidePermutations> {
-protected:
-  void runOnOperation() override {
-    if (failed(elidePermutations(getOperation(), /*terminalOnly=*/false))) {
-      signalPassFailure();
-    }
-  }
-};
+  using ElidePermutationsBase::ElidePermutationsBase;
 
-struct ElideTerminalSwapsPass final
-    : impl::ElideTerminalSwapsPassBase<ElideTerminalSwapsPass> {
 protected:
   void runOnOperation() override {
-    if (failed(elidePermutations(getOperation(), /*terminalOnly=*/true))) {
+    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    if (failed(elidePermutations(getOperation(), terminalOnly,
+                                 analysis ? &analysis.environment().target()
+                                          : nullptr))) {
       signalPassFailure();
     }
   }

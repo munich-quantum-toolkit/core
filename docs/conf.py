@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -22,6 +23,7 @@ from pybtex.style.template import field, href
 if TYPE_CHECKING:
     from pybtex.database import Entry
     from pybtex.richtext import HRef
+    from sphinx.application import Sphinx
 
 sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
@@ -47,6 +49,7 @@ templates_path = ["_templates"]
 extensions = [
     "autoapi.extension",
     "cpp_api",
+    "html_links",
     "myst_nb",
     "sphinx_copybutton",
     "sphinx_design",
@@ -96,11 +99,11 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
-    "mqt": ("https://mqt.readthedocs.io/en/stable", None),
-    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/en/stable", None),
-    "qmap": ("https://mqt.readthedocs.io/projects/qmap/en/stable", None),
-    "qcec": ("https://mqt.readthedocs.io/projects/qcec/en/stable", None),
-    "syrec": ("https://mqt.readthedocs.io/projects/syrec/en/stable", None),
+    "mqt": ("https://mqt.readthedocs.io/stable", None),
+    "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
+    "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
+    "qcec": ("https://mqt.readthedocs.io/projects/qcec/stable", None),
+    "syrec": ("https://mqt.readthedocs.io/projects/syrec/stable", None),
 }
 
 myst_enable_extensions = [
@@ -154,7 +157,6 @@ autoapi_python_use_implicit_namespaces = True
 autoapi_root = "api"
 autoapi_add_toctree_entry = False
 autoapi_ignore = [
-    "*/**/_version.py",
     "*/mqt/core/bench.py",
     "*/mqt/core/dd.py",
     "*/mqt/core/mlir.py",
@@ -181,6 +183,7 @@ nitpick_ignore_regex = [
     ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
     ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
+    ("py:class", r"cudaq\._experimental\.CustomTarget"),
     (
         "py:class",
         r"Annotated\[numpy\.typing\.NDArray\[numpy\.(?:complex128|float64)\], \{.*\}\]",
@@ -188,9 +191,8 @@ nitpick_ignore_regex = [
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
     ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.transforms\.core\.CompilePipeline"),
     ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
-    ("py:class", r"qiskit\.primitives\.containers\.(Estimator|Sampler)PubLike"),
+    ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),
     ("py:attr", r"capabilities"),
@@ -204,12 +206,6 @@ linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/Qiskit/qiskit/blob/cd8701690723d3d9602fac63fe0bd7ea618799be/CONTRIBUTING\.md"
 ]
 
-
-cpp_api_tagfile = ("_build/doxygen/mqt-core.tag", "cpp/")
-qdmi_api_tagfile = (
-    "_build/qdmi.tag",
-    "https://munich-quantum-software-stack.github.io/QDMI/v1.4.0/",
-)
 
 # -- Options for HTML output -------------------------------------------------
 
@@ -244,3 +240,16 @@ html_theme_options = {
         },
     ],
 }
+
+
+def setup(app: Sphinx) -> None:
+    """Prepare executable notebooks."""
+    # Execute notebooks with the packaged devices, independently of host registry settings.
+    os.environ["MQT_CORE_QDMI_CONFIG_FILE"] = str(app.srcdir / "qdmi" / "empty-config.json")
+    os.environ.pop("MQT_CORE_QDMI_CONFIG_JSON", None)
+    os.environ.pop("MQT_CORE_QDMI_MANIFEST_DIRS", None)
+
+    _, example = (app.srcdir.parent / "README.md").read_text(encoding="utf-8").split("```python\n")
+    example_file = app.srcdir / "_build" / "readme_example.py"
+    example_file.parent.mkdir(parents=True, exist_ok=True)
+    example_file.write_text(example.split("\n```", maxsplit=1)[0] + "\n", encoding="utf-8")

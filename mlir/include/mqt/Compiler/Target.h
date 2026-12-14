@@ -10,9 +10,11 @@
 
 #pragma once
 
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -30,19 +32,6 @@ namespace mlir {
 
 class MLIRContext;
 class Operation;
-
-/// A native pulse alias for a fixed-angle R gate, including its global phase.
-struct NativeRAlias {
-  double angle;
-  double globalPhase;
-};
-
-/// Return the fixed-angle R definition of a recognized native pulse name.
-[[nodiscard]] std::optional<NativeRAlias> nativeRAlias(llvm::StringRef name);
-
-/// Return whether XX+YY(theta, beta) is the fixed square root of iSWAP.
-[[nodiscard]] bool isSqrtISwap(std::optional<double> theta,
-                               std::optional<double> beta);
 
 /// Immutable description of the operations and topology available to
 /// compilation.
@@ -101,6 +90,9 @@ public:
     /// Return the target's duration unit.
     [[nodiscard]] llvm::StringRef unit() const noexcept;
 
+    /// Return the length of one device tick in seconds for physical time units.
+    [[nodiscard]] std::optional<double> seconds() const noexcept;
+
     /// Return the positive finite multiplier for raw timing values.
     [[nodiscard]] double scaleFactor() const noexcept;
 
@@ -132,6 +124,9 @@ public:
     /// Return the raw T2 coherence time, if available.
     [[nodiscard]] std::optional<uint64_t> t2() const noexcept;
 
+    /// Return whether the site reports a T1 or T2 coherence time.
+    [[nodiscard]] bool hasCoherenceTimes() const noexcept { return t1_ || t2_; }
+
   private:
     Site(SiteId id, std::optional<std::string> name, std::optional<uint64_t> t1,
          std::optional<uint64_t> t2);
@@ -147,7 +142,7 @@ public:
   public:
     /// Create a validated site tuple with optional calibration overrides.
     [[nodiscard]] static llvm::Expected<SiteTuple>
-    create(std::vector<SiteId> sites,
+    create(llvm::ArrayRef<SiteId> sites,
            std::optional<uint64_t> duration = std::nullopt,
            std::optional<double> fidelity = std::nullopt);
 
@@ -161,10 +156,10 @@ public:
     [[nodiscard]] std::optional<double> fidelity() const noexcept;
 
   private:
-    SiteTuple(std::vector<SiteId> sites, std::optional<uint64_t> duration,
+    SiteTuple(llvm::ArrayRef<SiteId> sites, std::optional<uint64_t> duration,
               std::optional<double> fidelity);
 
-    std::vector<SiteId> sites_;
+    llvm::SmallVector<SiteId, 2> sites_;
     std::optional<uint64_t> duration_;
     std::optional<double> fidelity_;
   };
@@ -173,10 +168,14 @@ public:
   ///
   /// The reported name is retained verbatim while @ref canonicalName identifies
   /// its compiler operation. By default it is derived from the reported name;
-  /// an explicit override describes named instances such as rx_90. Operations
-  /// with no site tuples accept any valid placement. A two-site placement must
-  /// be a coupling. A nonempty list restricts operand order and placement.
-  /// Missing tuple calibration values inherit the operation defaults.
+  /// an explicit override describes named instances such as rx_90. A native
+  /// alias such as gpi must be the reported name so its call signature
+  /// survives target serialization.
+  ///
+  /// Operations without site tuples accept any valid placement. A two-site
+  /// placement must be a coupling. A nonempty list restricts operand order and
+  /// placement. Missing tuple calibration values inherit the operation
+  /// defaults.
   class OperationCapability {
   public:
     using ParameterBounds = std::pair<double, double>;
@@ -189,8 +188,6 @@ public:
       [[nodiscard]] static Arity fixed(size_t value) noexcept;
 
       /// Create an operation arity with the given inclusive minimum.
-      ///
-      /// Capability construction requires a positive minimum.
       [[nodiscard]] static Arity variadic(size_t minimum) noexcept;
 
       /// Return the arity kind.
@@ -236,6 +233,11 @@ public:
 
     /// Return the compiler operation name, independently of its reported name.
     [[nodiscard]] llvm::StringRef canonicalName() const noexcept;
+
+    /// Return the native alias that the reported name spells, if any.
+    ///
+    /// Emitters pass only the alias's open parameters to such an operation.
+    [[nodiscard]] std::optional<NativeGateAlias> nativeAlias() const;
 
     /// Return the accepted operation arity.
     [[nodiscard]] Arity arity() const noexcept;
@@ -337,6 +339,7 @@ public:
     CX,
     ECR,
     SQRTISWAP,
+    CP, ///< Controlled phase at π for CZ synthesis.
   };
 
   /// Recognized globally usable single-qubit synthesis basis.
@@ -386,6 +389,10 @@ public:
     bool hasHalfTurn = true;
     /// Emit Z rotations as phase gates with their compensating global phase.
     bool phaseRotation = false;
+    /// Realize the X rotation in ZXZ as H RZ H.
+    bool xRotationViaHadamard = false;
+    /// Use the inverse square root of X for the ZSXX quarter turns.
+    bool useSXdg = false;
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;
@@ -441,6 +448,9 @@ public:
   /// Return the number of compiler vertices and hardware sites.
   [[nodiscard]] size_t numSites() const noexcept;
 
+  /// Return the largest physical site ID, or nullopt for a gate-set target.
+  [[nodiscard]] std::optional<SiteId> maxSiteId() const noexcept;
+
   /// Return detailed sites in dense compiler-vertex order.
   [[nodiscard]] llvm::ArrayRef<Site> sites() const noexcept;
 
@@ -448,6 +458,10 @@ public:
   ///
   /// If the target supports measurement, require readout on these sites too.
   [[nodiscard]] std::vector<SiteId> placeableSites() const;
+
+  /// Return the placeable sites if placement does not admit every site.
+  [[nodiscard]] std::optional<llvm::SmallVector<SiteId>>
+  placeableSiteSubset() const;
 
   /// Return candidate sites that support a complete single-qubit basis.
   [[nodiscard]] std::vector<SiteId>
@@ -496,6 +510,9 @@ public:
   [[nodiscard]] llvm::SmallVector<size_t>
   shortestPathBetween(size_t source, size_t target) const;
 
+  /// Borrow the sorted neighbors of a dense vertex on an explicit topology.
+  [[nodiscard]] llvm::ArrayRef<size_t> explicitNeighbours(size_t vertex) const;
+
   /// Invoke @p callback for every neighbour of a valid dense vertex.
   void forEachNeighbour(size_t vertex,
                         llvm::function_ref<void(size_t)> callback) const;
@@ -534,11 +551,14 @@ public:
     bool genericControls = false;
   };
 
-  /// Select an executable spelling accepted by the optional format filter.
+  /// Select a capability for a compiler operation and its operands.
   ///
-  /// Prefer named controlled operations, then variadic base operations. Unknown
-  /// sites require support at every legal ordered placement. The capability is
-  /// null for unsupported operations and unrestricted native-operation sets.
+  /// Prefer named controlled operations, then variadic base operations.
+  /// Reported names with the same compiler name and signature, such as `cp` and
+  /// `cu1`, are aliases; the first reported one that supports the sites is
+  /// selected. Unknown sites require support at every legal ordered placement.
+  /// The capability is null for unsupported operations and unrestricted
+  /// native-operation sets.
   [[nodiscard]] OperationMatch
   findOperation(llvm::StringRef name, size_t arity,
                 llvm::ArrayRef<std::optional<double>> parameters,
@@ -554,6 +574,16 @@ public:
                 std::optional<llvm::ArrayRef<SiteId>> sites, size_t numControls,
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
+
+  /// Resolve a receiver-defined call by its exact reported name when present.
+  /// A native alias requires its reported name and just the parameters
+  /// left open by its definition. Other gates allow compiler name matching.
+  [[nodiscard]] const OperationCapability*
+  findNativeCall(llvm::StringRef name, size_t arity,
+                 llvm::ArrayRef<std::optional<double>> parameters,
+                 std::optional<llvm::ArrayRef<SiteId>> sites,
+                 llvm::function_ref<bool(const OperationCapability&)> filter =
+                     nullptr) const;
 
   /// Return whether a QCO operation is supported without knowing its sites.
   [[nodiscard]] bool supports(::mlir::Operation* operation) const;
@@ -588,6 +618,9 @@ public:
   [[nodiscard]] const std::optional<SynthesisBasis>&
   synthesisBasis() const noexcept;
 
+  /// Whether each native capability covers every legal ordered placement.
+  [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
+
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;
 
@@ -601,6 +634,15 @@ public:
   /// Materialize the source target facts as a typed MLIR attribute.
   [[nodiscard]] mqt::CompilationTargetAttr
   materialize(MLIRContext& context) const;
+
+  /// Return whether both handles share one immutable snapshot.
+  ///
+  /// Copies share their snapshot. Separately built targets never do, even if
+  /// their facts are equal.
+  [[nodiscard]] bool
+  sharesSnapshot(const CompilerTarget& other) const noexcept {
+    return storage_ == other.storage_;
+  }
 
 private:
   struct Storage;

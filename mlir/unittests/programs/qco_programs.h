@@ -330,7 +330,7 @@ Value powHalfZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(1.5) wrapping a Z gate.
 ///
-/// Exercises normalizeAngle `theta -= twoPi` (1.5π normalises to -π/2 → sdg).
+/// Exercises normalizeAngle past π (1.5π normalises to -π/2 → sdg).
 Value powThreeHalvesZ(QCOProgramBuilder& b);
 
 /// Creates a circuit with pow(1/3) wrapping a Z gate (falls through to P gate).
@@ -1392,8 +1392,8 @@ Value invPowReordered(QCOProgramBuilder& b);
 /// qubits.
 Value invPowReorderedRef(QCOProgramBuilder& b);
 
-/// Creates a nested pow with an integral outer exponent whose inner pow aliases
-/// the outer pow's qubits in swapped order.
+/// Square a nested power that uses two qubits in reverse order and leaves
+/// the third qubit idle.
 Value mergeNestedPowReordered(QCOProgramBuilder& b);
 
 /// Creates the reference for mergeNestedPowReordered: pow(1.0) over the swapped
@@ -1427,19 +1427,15 @@ Value ctrlPowSx(QCOProgramBuilder& b);
 
 /// Creates a circuit with a simple if operation with one qubit.
 SmallVector<Value> simpleIf(QCOProgramBuilder& b);
-SmallVector<Value> simpleIfCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation with an else branch.
 SmallVector<Value> ifElse(QCOProgramBuilder& b);
-SmallVector<Value> ifElseCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation with two qubits.
 SmallVector<Value> ifTwoQubits(QCOProgramBuilder& b);
-SmallVector<Value> ifTwoQubitsCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit that measures a qubit inside an if operation.
 SmallVector<Value> ifWithMeasurement(QCOProgramBuilder& b);
-SmallVector<Value> ifWithMeasurementCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an if operation conditioned on a bit loaded from a
 /// classical bit register.
@@ -1475,11 +1471,9 @@ Value nestedIfOpForLoop(QCOProgramBuilder& b);
 
 /// Creates a circuit with an index switch operation with one qubit.
 SmallVector<Value> simpleIndexSwitch(QCOProgramBuilder& b);
-SmallVector<Value> simpleIndexSwitchCompleteTensorState(QCOProgramBuilder& b);
 
 /// Creates a circuit with an index switch operation with multiple cases.
 Value indexSwitchMultiCase(QCOProgramBuilder& b);
-Value indexSwitchMultiCaseCompleteTensorState(QCOProgramBuilder& b);
 
 // --- WhileOp -------------------------------------------------------------- //
 

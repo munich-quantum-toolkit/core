@@ -14,9 +14,9 @@ include "mlir/Pass/PassBase.td"
 def RemoveUnusedQubits : Pass<"remove-unused-qubits", "mlir::ModuleOp"> {
   let summary = "Remove unused quantum allocation and release pairs";
   let description = [{
-    Removes unused QC and QCO qubits and QTensor registers. Gate-set targets
-    retain their program qubits. Run after canonicalization and before device
-    placement to avoid counting idle allocations against device capacity.
+    Folds QTensor extracts and inserts and removes unused QC and QCO qubits
+    and QTensor registers. Gate-set targets retain their program qubits.
+    Run before placement to avoid counting idle slots against device capacity.
     Register shrinking is handled by the corresponding QC and QTensor passes.
   }];
 }
@@ -28,8 +28,11 @@ def LowerQuantumModifiers : Pass<"lower-quantum-modifiers"> {
   let summary = "Lower quantum modifiers to supported gate forms";
   let description = [{
     Lowers nested controls, inverses and supported powers, preserving controlled
-    relative phase and folding generated arithmetic. Fixed single-qubit QCO
-    gates support runtime powers; other powers require constant parameters.
+    relative phase and folding generated arithmetic. Fixed single-qubit gates
+    in QC and QCO support runtime powers. For fractional powers of constant
+    rotations, the pass reduces the angle modulo 4π (2π for `p` and `gphase`)
+    before scaling it. An angle at half the period stays on the branch cut
+    and is left unchanged.
     Unsupported powers remain for the consuming conversion to diagnose.
 
     Run after inlining and modifier unrolling to prepare gates for conversion.
@@ -44,9 +47,19 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
   let summary = "Simplify quantum gates and modifiers";
   let description = [{
     Eliminates identity gates, cancels inverse pairs, combines rotations and
-    specializes gates and modifiers in QC or QCO programs. Generated arithmetic
-    is folded. Rotation elimination uses an absolute parameter tolerance of
-    1e-15, not a circuit error bound.
+    specializes gates and modifiers in QC or QCO programs.
+    For RX, RY and RZ after a CX in a QCO entry function, the pass follows
+    the signed Pauli generator back through up to 128 gates on the affected
+    wires in one block. It can merge constant rotations across Clifford gates
+    and commuting rotations. It looks for a CX pair that can cancel or a
+    repeated term inside a network of overlapping rotations. It leaves
+    isolated two-wire parities to network synthesis.
+    Generated arithmetic is folded.
+    Rotation elimination uses an absolute parameter tolerance of
+    1e-15, not a circuit error bound. With a target environment on the enclosing
+    module, two-qubit rotations can cancel or combine into a native or
+    synthesizable rotation. Native synthesis revisits sums that depend on the
+    assigned sites.
 
     Use this pass when the gate sequence may change. Use canonicalization for
     classical and structural cleanup. CFG simplification is separate.
@@ -86,8 +99,14 @@ def PromoteClassicalMemory
     feed constant comparisons. Escaping registers retain storage.
 
     Modules without promotable or destructurable allocations are left unchanged.
+    Registers returned in their defining block need no promotion. If these
+    are the only allocations, the pass can still fold expressions and control
+    flow. Set `defer-output-folding` when a later canonicalizer does that work.
     Run again after static loop expansion to expose constant-index accesses.
   }];
+  let options = [Option<
+      "deferOutputFolding", "defer-output-folding", "bool", "false",
+      "Leave directly returned registers to a following canonicalizer">];
 }
 
 def SimplifyClassicalControl
@@ -105,6 +124,8 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::math::MathDialect", "mlir::qc::QCDialect",
                            "mlir::qco::QCODialect"];
+  let options = [Option<"dropEntryPhase", "drop-entry-phase", "bool", "false",
+                        "Discard the global phase of the program entry point">];
   let summary = "Normalize scoped QC and QCO global phases";
   let description = [{
     Combines direct `qc.gphase` and `qco.gphase` operations into at most one
@@ -118,28 +139,12 @@ def NormalizeGlobalPhases : Pass<"normalize-global-phases", "mlir::ModuleOp"> {
     computations in verified modifier bodies move once, in source order, before
     the outermost enclosing `inv` or `ctrl`.
 
-    Constant angles are reduced modulo 2π. Symbolic sums are balanced and
-    reduced with `2 * atan(tan(angle / 2))` to keep runtime phases in range.
+    Constant sums retain their rounding residual until reduction modulo 2π.
+    The pass balances the symbolic terms and reduces their sum with
+    `2 * atan(tan(angle / 2))` before adding the constant offset.
     Function, CFG, structured-control-flow, and unknown region boundaries are
-    preserved. The pass does not scan an enclosing module from individual
-    rewrite patterns.
-  }];
-}
-
-def DropGlobalPhases : Pass<"drop-global-phases", "mlir::ModuleOp"> {
-  let summary = "Discard final-program QC and QCO global phases";
-  let description = [{
-    Erases direct global phases in the function marked `mqt.entry_point`,
-    including its classical execution paths. Phases in helper functions and
-    quantum modifier bodies are retained: they can become observable relative
-    phases under coherent control or non-integer powers. Modules without an
-    entry point are unchanged.
-
-    This pass preserves measurement probabilities, not exact statevectors or
-    unitaries. Run it only when the final program's global phase is irrelevant.
-    It does not remove angle producers; subsequent dead-code elimination may
-    remove unused pure computations. Normalize modifiers separately to expose
-    further disposable phases while retaining relative phases.
+    preserved. With `drop-entry-phase`, the phase of the marked entry point
+    is discarded.
   }];
 }
 

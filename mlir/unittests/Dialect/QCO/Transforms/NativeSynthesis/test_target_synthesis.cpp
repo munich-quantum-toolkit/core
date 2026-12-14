@@ -35,6 +35,7 @@
 #include "gtest/gtest.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -78,6 +79,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -154,6 +156,16 @@ runPass(ModuleOp module, std::unique_ptr<mlir::Pass> pass) {
   return manager.run(module);
 }
 
+[[nodiscard]] static mlir::LogicalResult bindAngleAndFold(ModuleOp moduleOp,
+                                                          double angle) {
+  auto function = mainFunction(moduleOp);
+  auto builder = mlir::OpBuilder::atBlockBegin(&function.front());
+  auto constant = mlir::arith::ConstantOp::create(
+      builder, function.getLoc(), builder.getF64FloatAttr(angle));
+  function.getArgument(0).replaceAllUsesWith(constant);
+  return runPass(moduleOp, mlir::createCanonicalizerPass());
+}
+
 [[nodiscard]] static mlir::PayloadSpecification makePayloadSpecification() {
   mlir::PayloadFormat format;
   format.id = "mqt.test.payload";
@@ -175,29 +187,31 @@ runTargetPass(ModuleOp module, const Target& target,
 }
 
 [[nodiscard]] static Target
-makeUCxTarget(std::optional<std::vector<Site>> sites = std::nullopt) {
-  if (!sites) {
-    sites = std::vector{valid(Site::create(0)), valid(Site::create(1))};
-  }
-  std::vector operations{
-      valid(OperationCapability::create("u", 1, 3)),
-      valid(OperationCapability::create("cx", 2, 0)),
-      valid(OperationCapability::create("gphase", 0, 1)),
-  };
-  return valid(Target::create(std::move(*sites), Connectivity::allToAll(),
-                              NativeOperations::fromOperations(operations)));
+makeUCxTarget(size_t numSites = 2,
+              Connectivity connectivity = Connectivity::allToAll(),
+              std::vector<SiteTuple> cxSites = {}) {
+  return valid(Target::create(
+      numSites, std::move(connectivity),
+      NativeOperations::fromOperations({
+          valid(OperationCapability::create("u", 1, 3)),
+          valid(OperationCapability::create("cx", 2, 0, std::move(cxSites))),
+          valid(OperationCapability::create("gphase", 0, 1)),
+      })));
 }
 
 [[nodiscard]] static Target
 makeOneWayUCxTarget(Connectivity connectivity = Connectivity::allToAll()) {
-  std::vector operations{
-      valid(OperationCapability::create("u", 1, 3)),
-      valid(OperationCapability::create("cx", 2, 0,
-                                        {valid(SiteTuple::create({1, 0}))})),
-      valid(OperationCapability::create("gphase", 0, 1)),
-  };
-  return valid(Target::create(2, std::move(connectivity),
-                              NativeOperations::fromOperations(operations)));
+  return makeUCxTarget(2, std::move(connectivity),
+                       {valid(SiteTuple::create({1, 0}))});
+}
+
+[[nodiscard]] static Target makeUCxLineTarget() {
+  return makeUCxTarget(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                       {
+                           valid(SiteTuple::create({0, 1})),
+                           valid(SiteTuple::create({1, 0})),
+                           valid(SiteTuple::create({1, 2})),
+                       });
 }
 
 [[nodiscard]] static Target makeOneWayRxxTarget() {
@@ -299,6 +313,8 @@ TEST_F(TargetSynthesisTest, TargetAwareOptimizationsRequireEnvironment) {
           mlir::qco::CombineControlledGatesOptions{.useTarget = true}),
       mlir::qco::createDecomposeMultiControlled(
           mlir::qco::DecomposeMultiControlledOptions{.useTarget = true}),
+      mlir::qco::createResynthesizeClifford(
+          mlir::qco::ResynthesizeCliffordOptions{.useTarget = true}),
       mlir::qco::createFuseSingleQubitUnitaryRuns(
           mlir::qco::FuseSingleQubitUnitaryRunsOptions{.useTarget = true}),
       mlir::qco::createFuseTwoQubitGates(
@@ -338,6 +354,51 @@ TEST(TargetSynthesisPassContract, FactoriesAreIndependentlyConstructible) {
   synthesis->getDependentDialects(synthesisDialects);
   EXPECT_TRUE(synthesisDialects.getDialectAllocator(
       mlir::arith::ArithDialect::getDialectNamespace()));
+}
+
+TEST_F(TargetSynthesisTest, HadamardAndVariablePhasePreserveFullUnitary) {
+  constexpr double theta = 1e20;
+  for (const auto* phaseGate : {"rz", "p"}) {
+    SCOPED_TRACE(phaseGate);
+    const auto target = valid(
+        Target::create(2, Connectivity::allToAll(),
+                       NativeOperations::fromOperations({
+                           valid(OperationCapability::create("h", 1, 0)),
+                           valid(OperationCapability::create(phaseGate, 1, 1)),
+                           valid(OperationCapability::create("gphase", 0, 1)),
+                       })));
+    ASSERT_TRUE(target.synthesisBasis());
+    EXPECT_EQ(target.synthesisBasis()->singleQubit,
+              Target::SingleQubitBasis::ZXZ);
+    auto expected = build([theta](QCOProgramBuilder& builder) {
+      builder.sink(builder.u(theta, .42, -.31, builder.staticQubit(0)));
+      builder.sink(builder.rx(theta, builder.staticQubit(1)));
+      return llvm::SmallVector<Value>{};
+    });
+    for (const bool runtime : {false, true}) {
+      SCOPED_TRACE(runtime);
+      OwningOpRef<ModuleOp> actual = expected->clone();
+      auto function = mainFunction(*actual);
+      if (runtime) {
+        ASSERT_TRUE(mlir::succeeded(function.insertArgument(
+            0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
+        auto u = *function.getOps<UOp>().begin();
+        auto rx = *function.getOps<mlir::qco::RXOp>().begin();
+        u.getThetaMutable().assign(function.getArgument(0));
+        rx.getThetaMutable().assign(function.getArgument(0));
+      }
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, target, mlir::qco::createTargetNativeSynthesis())));
+      ASSERT_TRUE(mlir::succeeded(
+          runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+      EXPECT_EQ(countOps<HOp>(*actual), 4U);
+      EXPECT_EQ(countOps<RZOp>(*actual) + countOps<POp>(*actual), 4U);
+      if (runtime) {
+        ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(*actual, theta)));
+      }
+      expectEquivalent(expected, actual);
+    }
+  }
 }
 
 TEST_F(TargetSynthesisTest, TargetPassesRequireTypedEnvironment) {
@@ -402,8 +463,33 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
 }
 
 TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
-  for (const auto* rotation : {"rx", "ry", "r"}) {
-    SCOPED_TRACE(rotation);
+  struct Case {
+    const char* rotation;
+    std::optional<double> quarterTurnAngle;
+    std::optional<double> halfTurn;
+  };
+  constexpr double pi = std::numbers::pi;
+  // Cover both signs for each native rotation spelling, fallback without a
+  // half turn, and the fixed SX, SXdg and X gates.
+  const std::array cases{
+      Case{"sx", std::nullopt, std::nullopt},
+      Case{"sx", std::nullopt, pi},
+      Case{"sxdg", std::nullopt, std::nullopt},
+      Case{"sxdg", std::nullopt, pi},
+      Case{"rx", pi / 2., std::nullopt},
+      Case{"rx", pi / 2., -pi},
+      Case{"rx", -pi / 2., pi},
+      Case{"ry", -pi / 2., std::nullopt},
+      Case{"ry", pi / 2., pi},
+      Case{"ry", -pi / 2., -pi},
+      Case{"r", pi / 2., std::nullopt},
+      Case{"r", pi / 2., -pi},
+      Case{"r", -pi / 2., pi},
+  };
+  for (const auto& [rotation, quarterTurnAngle, halfTurn] : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << rotation << " " << quarterTurnAngle.value_or(0.) << " "
+                 << halfTurn.value_or(0.));
     const auto capability = [rotation](double angle) {
       std::vector<std::optional<double>> parameters{angle};
       if (std::string_view(rotation) == "r") {
@@ -413,109 +499,83 @@ TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
                                                {}, std::nullopt, std::nullopt,
                                                parameters));
     };
-    for (const std::optional<double> quarterTurnAngle : {
-             std::optional<double>{},
-             std::optional{std::numbers::pi / 2.},
-             std::optional{-std::numbers::pi / 2.},
-         }) {
-      for (const std::optional<double> halfTurn : {
-               std::optional<double>{},
-               std::optional{std::numbers::pi},
-               std::optional{-std::numbers::pi},
+    std::vector operations{
+        valid(OperationCapability::create("rz", 1, 1)),
+        valid(OperationCapability::create("cz", 2, 0)),
+        valid(OperationCapability::create("gphase", 0, 1)),
+    };
+    operations.push_back(
+        quarterTurnAngle ? capability(*quarterTurnAngle)
+                         : valid(OperationCapability::create(rotation, 1, 0)));
+    if (halfTurn) {
+      operations.push_back(quarterTurnAngle
+                               ? capability(*halfTurn)
+                               : valid(OperationCapability::create("x", 1, 0)));
+    }
+    const auto target =
+        valid(Target::create(2, Connectivity::allToAll(),
+                             NativeOperations::fromOperations(operations)));
+    ASSERT_TRUE(target.synthesisBasis());
+    EXPECT_EQ(target.synthesisBasis()->singleQubit,
+              Target::SingleQubitBasis::ZSXX);
+    if (halfTurn) {
+      auto halfTurnModule = build([](QCOProgramBuilder& builder) {
+        builder.sink(
+            builder.u(std::numbers::pi, .42, -.31, builder.staticQubit(0)));
+        return llvm::SmallVector<Value>{};
+      });
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *halfTurnModule, target, mlir::qco::createTargetNativeSynthesis())));
+      EXPECT_EQ(countOps<mlir::qco::RXOp>(*halfTurnModule) +
+                    countOps<mlir::qco::RYOp>(*halfTurnModule) +
+                    countOps<mlir::qco::ROp>(*halfTurnModule) +
+                    countOps<mlir::qco::XOp>(*halfTurnModule),
+                1U);
+    }
+    for (double theta : {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
+      const auto circuit = [&](QCOProgramBuilder& builder) {
+        auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
+        auto q1 = builder.rx(-.73, builder.staticQubit(1));
+        auto [control, targetQubit] = builder.cx(q0, q1);
+        builder.sink(control);
+        builder.sink(builder.ry(theta, targetQubit));
+        return llvm::SmallVector<Value>{};
+      };
+      auto expected = build(circuit);
+      for (const std::optional<unsigned> parameterIndex : {
+               std::optional<unsigned>{},
+               std::optional{0U},
+               std::optional{1U},
            }) {
-        if (!quarterTurnAngle && (std::string_view(rotation) != "rx" ||
-                                  (halfTurn && *halfTurn < 0.))) {
+        if (parameterIndex == 0U && theta != .37) {
           continue;
         }
-        SCOPED_TRACE(testing::Message() << quarterTurnAngle.value_or(0.) << " "
-                                        << halfTurn.value_or(0.));
-        std::vector operations{
-            valid(OperationCapability::create("rz", 1, 1)),
-            valid(OperationCapability::create("cz", 2, 0)),
-            valid(OperationCapability::create("gphase", 0, 1)),
-        };
-        operations.push_back(
-            quarterTurnAngle ? capability(*quarterTurnAngle)
-                             : valid(OperationCapability::create("sx", 1, 0)));
-        if (halfTurn) {
-          operations.push_back(
-              quarterTurnAngle ? capability(*halfTurn)
-                               : valid(OperationCapability::create("x", 1, 0)));
-        }
-        const auto target =
-            valid(Target::create(2, Connectivity::allToAll(),
-                                 NativeOperations::fromOperations(operations)));
-        ASSERT_TRUE(target.synthesisBasis());
-        EXPECT_EQ(target.synthesisBasis()->singleQubit,
-                  Target::SingleQubitBasis::ZSXX);
-        if (halfTurn) {
-          auto halfTurnModule = build([](QCOProgramBuilder& builder) {
-            builder.sink(
-                builder.u(std::numbers::pi, .42, -.31, builder.staticQubit(0)));
-            return llvm::SmallVector<Value>{};
-          });
+        SCOPED_TRACE(
+            testing::Message()
+            << "theta=" << theta << " parameter="
+            << (parameterIndex ? std::to_string(*parameterIndex) : "none"));
+        auto actual = OwningOpRef<ModuleOp>(expected->clone());
+        auto function = mainFunction(*actual);
+        if (parameterIndex) {
+          // Keep theta fixed when phi is symbolic to exercise the
+          // zero, quarter-turn, and half-turn shortcuts at runtime.
           ASSERT_TRUE(mlir::succeeded(
-              runTargetPass(*halfTurnModule, target,
-                            mlir::qco::createTargetNativeSynthesis())));
-          EXPECT_EQ(countOps<mlir::qco::RXOp>(*halfTurnModule) +
-                        countOps<mlir::qco::RYOp>(*halfTurnModule) +
-                        countOps<mlir::qco::ROp>(*halfTurnModule) +
-                        countOps<mlir::qco::XOp>(*halfTurnModule),
-                    1U);
+              function.insertArgument(0, mlir::Float64Type::get(context.get()),
+                                      {}, function.getLoc())));
+          auto gate = *function.getOps<UOp>().begin();
+          auto originalParameter = gate.getParameter(*parameterIndex);
+          originalParameter.replaceAllUsesWith(function.getArgument(0));
         }
-        for (double theta :
-             {0., .37, std::numbers::pi / 2., std::numbers::pi}) {
-          const auto circuit = [&](QCOProgramBuilder& builder) {
-            auto q0 = builder.u(theta, .42, -.31, builder.staticQubit(0));
-            auto q1 = builder.rx(-.73, builder.staticQubit(1));
-            auto [control, targetQubit] = builder.cx(q0, q1);
-            builder.sink(control);
-            builder.sink(builder.ry(theta, targetQubit));
-            return llvm::SmallVector<Value>{};
-          };
-          for (const std::optional<unsigned> parameterIndex : {
-                   std::optional<unsigned>{},
-                   std::optional{0U},
-                   std::optional{1U},
-               }) {
-            if (parameterIndex == 0U && theta != .37) {
-              continue;
-            }
-            SCOPED_TRACE(
-                testing::Message()
-                << "theta=" << theta << " parameter="
-                << (parameterIndex ? std::to_string(*parameterIndex) : "none"));
-            auto expected = build(circuit);
-            auto actual = build(circuit);
-            auto function = mainFunction(*actual);
-            if (parameterIndex) {
-              // Keep theta fixed when phi is symbolic to exercise the
-              // zero, quarter-turn, and half-turn shortcuts at runtime.
-              ASSERT_TRUE(mlir::succeeded(function.insertArgument(
-                  0, mlir::Float64Type::get(context.get()), {},
-                  function.getLoc())));
-              auto gate = *function.getOps<UOp>().begin();
-              auto originalParameter = gate.getParameter(*parameterIndex);
-              originalParameter.replaceAllUsesWith(function.getArgument(0));
-            }
-            ASSERT_TRUE(mlir::succeeded(runTargetPass(
-                *actual, target, mlir::qco::createTargetNativeSynthesis())));
-            ASSERT_TRUE(mlir::succeeded(
-                runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-            EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
-            if (parameterIndex) {
-              mlir::OpBuilder builder(context.get());
-              builder.setInsertionPointToStart(&function.getBody().front());
-              auto constant = mlir::arith::ConstantOp::create(
-                  builder, function.getLoc(),
-                  builder.getF64FloatAttr(*parameterIndex == 0 ? theta : .42));
-              function.getArgument(0).replaceAllUsesWith(constant.getResult());
-              ASSERT_TRUE(mlir::succeeded(
-                  runPass(*actual, mlir::createCanonicalizerPass())));
-            }
-            expectEquivalent(expected, actual);
-          }
+        ASSERT_TRUE(mlir::succeeded(runTargetPass(
+            *actual, target, mlir::qco::createTargetNativeSynthesis())));
+        ASSERT_TRUE(mlir::succeeded(
+            runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+        EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+        if (parameterIndex) {
+          ASSERT_TRUE(mlir::succeeded(
+              bindAngleAndFold(*actual, *parameterIndex == 0 ? theta : .42)));
         }
+        expectEquivalent(expected, actual);
       }
     }
   }
@@ -662,7 +722,7 @@ TEST_F(TargetSynthesisTest, FixedRXGateRZMergingPreservesParameterDominance) {
                            })));
   auto program = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%a: f64, %b: f64) {
+      func.func @main(%a: f64, %b: f64) attributes {mqt.entry_point} {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.rz(%a) %q : !qco.qubit
         %late = arith.negf %b : f64
@@ -770,6 +830,65 @@ TEST_F(TargetSynthesisTest,
   expectEquivalent(expected, optimized);
 }
 
+TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    builder.cz(a, b);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target = makeUCxTarget();
+  mlir::qco::NativeCostTracker costs(target, 2023);
+  costs.reset(mlir::qco::WireDirection::Forward);
+  for (auto gate : mainFunction(*expected).getOps<CtrlOp>()) {
+    costs.append(gate, std::array<size_t, 2>{0, 1});
+  }
+  // On the active branch ZX = iY. The phase acts on the control.
+  EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{1, 1}));
+  OwningOpRef<ModuleOp> compiled = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *compiled, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
+  expectEquivalent(expected, compiled);
+}
+
+TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto control = builder.staticQubit(0);
+    auto target = builder.sx(builder.staticQubit(1));
+    static_cast<void>(builder.cx(control, target));
+    return llvm::SmallVector<Value>{};
+  });
+  const auto target = valid(
+      Target::create(2, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("rz", 1, 1)),
+                         valid(OperationCapability::create("sx", 1, 0)),
+                         valid(OperationCapability::create("x", 1, 0)),
+                         valid(OperationCapability::create("cz", 2, 0)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                     })));
+  const auto check = [&](const OwningOpRef<ModuleOp>& input,
+                         size_t maxRotations) {
+    OwningOpRef<ModuleOp> compiled = (*input).clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *compiled, target, mlir::qco::createTargetNativeSynthesis())));
+    expectEquivalent(input, compiled);
+    EXPECT_LE(countOps<mlir::qco::SXOp>(*compiled) + countOps<XOp>(*compiled),
+              2U);
+    EXPECT_LE(countOps<RZOp>(*compiled), maxRotations);
+  };
+  check(expected, 3);
+  auto acrossCz = build([](QCOProgramBuilder& builder) {
+    auto input = builder.rz(std::numbers::pi, builder.staticQubit(0));
+    auto [qubit, other] = builder.cz(input, builder.staticQubit(1));
+    qubit = builder.sx(builder.rz(0.61, builder.sx(qubit)));
+    builder.sink(builder.rz(std::numbers::pi, qubit));
+    builder.sink(other);
+    return llvm::SmallVector<Value>{};
+  });
+  check(acrossCz, 1);
+}
+
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
   for (const bool reverse : {false, true}) {
     const auto target = reverse ? makeOneWayUCxTarget() : makeUCxTarget();
@@ -805,6 +924,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
   for (const auto* entangler : {
            "cx",
            "cz",
+           "cp",
            "ecr",
            "iswap",
            "sqrt_iswap",
@@ -813,6 +933,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
            "rzx",
            "rzz",
        }) {
+    const std::string_view name = entangler;
     for (const bool reverse : {false, true}) {
       SCOPED_TRACE(testing::Message() << entangler << ", reverse=" << reverse);
       const auto target = valid(Target::create(
@@ -821,8 +942,7 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
               valid(OperationCapability::create("u", 1, 3)),
               valid(OperationCapability::create("gphase", 0, 1)),
               valid(OperationCapability::create(
-                  entangler, 2,
-                  llvm::StringRef(entangler).starts_with("r") ? 1 : 0,
+                  entangler, 2, name.starts_with('r') || name == "cp" ? 1 : 0,
                   {
                       valid(SiteTuple::create(
                           reverse ? std::vector<Target::SiteId>{1, 0}
@@ -984,7 +1104,7 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
   }
 }
 
-TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
+TEST_F(TargetSynthesisTest, NativeCostDistinguishesLocalAndNearLocalRotations) {
   const auto target = valid(
       Target::create(2, Connectivity::allToAll(),
                      NativeOperations::fromOperations({
@@ -994,10 +1114,19 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
                          valid(OperationCapability::create("cz", 2, 0)),
                          valid(OperationCapability::create("sqrt_iswap", 2, 0)),
                      })));
-  for (const bool followedByOneQubitGate : {false, true}) {
+  // Only an exact multiple of pi is local in isolation. Weyl fusion can
+  // drop a small residual rotation within its fidelity tolerance.
+  constexpr double pi = std::numbers::pi;
+  for (const auto& [angle, followedByOneQubitGate, expected] : {
+           std::tuple{pi, false, 0U},
+           std::tuple{pi + 1e-7, false, 1U},
+           std::tuple{pi + 1e-7, true, 0U},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << angle - pi << ", trailing gate=" << followedByOneQubitGate);
     auto moduleOp = build([&](QCOProgramBuilder& builder) {
-      auto [a, b] = builder.rxx(std::numbers::pi, builder.staticQubit(0),
-                                builder.staticQubit(1));
+      auto [a, b] =
+          builder.rxx(angle, builder.staticQubit(0), builder.staticQubit(1));
       if (followedByOneQubitGate) {
         a = builder.h(a);
       }
@@ -1010,17 +1139,17 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesSingletonNativeGates) {
       tracker.append(
           gate, llvm::ArrayRef(vertices).take_front(gate.isTwoQubit() ? 2 : 1));
       if (!followedByOneQubitGate) {
-        // RXX(pi) is local, but remains native unless another gate joins it.
         mlir::qco::NativeCostAnalysis analysis(2023);
         const auto swapCost =
             analysis.swapCost(target, std::array<Target::SiteId, 2>{0, 1});
         ASSERT_TRUE(swapCost);
-        EXPECT_EQ(tracker.swapCostAdjustment(0, 1, *swapCost), -1);
+        EXPECT_EQ(tracker.swapCostAdjustment(0, 1, *swapCost),
+                  -static_cast<int64_t>(expected));
       }
     }
     const auto score = tracker.score();
     ASSERT_TRUE(score);
-    EXPECT_EQ(score->first, followedByOneQubitGate ? 0U : 1U);
+    EXPECT_EQ(score->first, expected);
     ASSERT_TRUE(mlir::succeeded(runTargetPass(
         *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
     size_t emitted = 0;
@@ -1111,7 +1240,9 @@ TEST_F(TargetSynthesisTest,
       if (before) {
         a = builder.ry(0.37, a);
       }
-      std::tie(a, b) = builder.rxx(std::numbers::pi, a, b);
+      // Keep the isolated rotation entangling but within the fidelity
+      // tolerance of a local matrix when fused with a trailing gate.
+      std::tie(a, b) = builder.rxx(std::numbers::pi + 1e-7, a, b);
       if (!before) {
         a = builder.ry(0.37, a);
       }
@@ -1417,7 +1548,7 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
     SCOPED_TRACE(name);
     std::string source;
     llvm::raw_string_ostream(source) << R"mlir(module {
-      func.func @main(%theta: f64, %beta: f64) {
+      func.func @main(%theta: f64, %beta: f64) attributes {mqt.entry_point} {
         %a = qco.static 0 : !qco.qubit
         %b = qco.static 1 : !qco.qubit
         %c, %d = qco.)mlir" << name << "(%theta"
@@ -1493,11 +1624,7 @@ module {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-  });
+  const auto target = makeUCxTarget(3);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     auto a = builder.staticQubit(0);
     auto b = builder.staticQubit(1);
@@ -1590,11 +1717,11 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
     return llvm::SmallVector<Value>{};
   });
   const auto before = printModule(*moduleOp);
-  mlir::qco::NativeCostTracker costs(target, 2023);
   mlir::qco::NativeCostAnalysis analysis(2023);
   const auto standalone =
       analysis.swapCost(target, std::array<Target::SiteId, 2>{0, 1});
   ASSERT_EQ(standalone, 1U);
+  mlir::qco::NativeCostTracker costs(target, 2023, nullptr, standalone);
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,
@@ -1624,12 +1751,7 @@ TEST_F(TargetSynthesisTest, ColdCostIncludesPositiveSwapAdjustment) {
 }
 
 TEST_F(TargetSynthesisTest, ColdCostBarrierJoinsQubitDependencies) {
-  const auto target = makeUCxTarget(std::vector{
-      valid(Site::create(0)),
-      valid(Site::create(1)),
-      valid(Site::create(2)),
-      valid(Site::create(3)),
-  });
+  const auto target = makeUCxTarget(4);
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     static_cast<void>(builder.barrier({
         builder.staticQubit(0),
@@ -2113,34 +2235,6 @@ TEST_F(TargetSynthesisTest, NativeSynthesisSharesRepeatedParameterConstants) {
   expectEquivalent(expected, synthesized);
 }
 
-TEST_F(TargetSynthesisTest, NativePipelineRemovesDeadLoopCarriedValues) {
-  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main(%bound: index, %theta: f64) {
-        %c0 = arith.constant 0 : index
-        %c1 = arith.constant 1 : index
-        %dead = scf.for %i = %c0 to %bound step %c1
-            iter_args(%unused = %c0) -> index {
-          %next = arith.addi %unused, %c1 : index
-          qco.gphase(%theta)
-          scf.yield %next : index
-        }
-        return
-      }
-    }
-  )mlir",
-                                                    context.get());
-  ASSERT_TRUE(moduleOp);
-  attachTestEnvironment(*moduleOp, makeUCxTarget());
-  mlir::PassManager manager(context.get());
-  mlir::qco::populateTargetNativeSynthesisPipeline(manager);
-  ASSERT_TRUE(mlir::succeeded(manager.run(*moduleOp)));
-  auto loops =
-      llvm::to_vector(mainFunction(*moduleOp).getOps<mlir::scf::ForOp>());
-  ASSERT_EQ(loops.size(), 1U);
-  EXPECT_EQ(loops.front().getNumRegionIterArgs(), 0U);
-}
-
 TEST_F(TargetSynthesisTest, SqrtISwapCapabilityRequiresFixedParameters) {
   const auto target = valid(Target::create(
       2, Connectivity::allToAll(),
@@ -2177,18 +2271,26 @@ TEST_F(TargetSynthesisTest, SqrtISwapCapabilityHonorsPlacement) {
   });
 }
 
-TEST_F(TargetSynthesisTest, SqrtISwapReversesPlacementWithoutSynthesisBasis) {
+TEST_F(TargetSynthesisTest,
+       ReversesNativePhaseAndExchangeWithoutSynthesisBasis) {
+  const auto forward = valid(SiteTuple::create({0, 1}));
   const auto target = valid(Target::create(
       2, Connectivity::allToAll(),
       NativeOperations::fromOperations({
-          valid(OperationCapability::create(
-              "sqrt_iswap", 2, 0, {valid(SiteTuple::create({0, 1}))})),
+          valid(OperationCapability::create("sqrt_iswap", 2, 0, {forward})),
+          valid(OperationCapability::create("cp", 2, 1, {forward}, std::nullopt,
+                                            std::nullopt,
+                                            {-std::numbers::pi / 2.})),
       })));
   ASSERT_FALSE(target.synthesisBasis());
+  EXPECT_FALSE(target.supports(Target::GateKind::CP));
   const auto circuit = [](QCOProgramBuilder& builder) {
-    [[maybe_unused]] auto qubits =
-        builder.xx_plus_yy(-std::numbers::pi / 2., 0., builder.staticQubit(1),
-                           builder.staticQubit(0));
+    auto theta = mlir::arith::NegFOp::create(
+        builder, builder.getLoc(),
+        builder.floatConstant(std::numbers::pi / 2.));
+    auto [a, b] = builder.xx_plus_yy(
+        theta.getResult(), 0., builder.staticQubit(1), builder.staticQubit(0));
+    std::tie(a, b) = builder.cp(theta.getResult(), a, b);
     return llvm::SmallVector<Value>{};
   };
   auto expected = build(circuit);
@@ -2203,25 +2305,88 @@ TEST_F(TargetSynthesisTest, SqrtISwapReversesPlacementWithoutSynthesisBasis) {
   expectEquivalent(expected, synthesized);
 }
 
-TEST_F(TargetSynthesisTest, TargetNativeSynthesisRemovesOrdinarySwap) {
-  const auto swap = [](QCOProgramBuilder& builder) {
-    const auto q0Input = builder.staticQubit(0);
-    const auto q1Input = builder.staticQubit(1);
-    [[maybe_unused]] auto [q0, q1] = builder.swap(q0Input, q1Input);
-    return llvm::SmallVector<Value>{};
-  };
-  auto expected = build(swap);
-  auto synthesized = build(swap);
-  const auto target = makeUCxTarget();
+TEST_F(TargetSynthesisTest, LowersSwapAndCxWithCompactLocalGatesAndExactPhase) {
+  for (const auto& [bidirectional, pulse] : {
+           std::pair{false, "sx"},
+           std::pair{true, "sx"},
+           std::pair{false, "sxdg"},
+           std::pair{false, "h"},
+       }) {
+    const bool hadamard = std::string_view(pulse) == "h";
+    SCOPED_TRACE(pulse);
+    SCOPED_TRACE(bidirectional);
+    std::vector placements{valid(SiteTuple::create({1, 0}))};
+    if (bidirectional) {
+      placements.push_back(valid(SiteTuple::create({0, 1})));
+    }
+    const auto target = valid(Target::create(
+        2, Connectivity::allToAll(),
+        NativeOperations::fromOperations({
+            valid(OperationCapability::create("rz", 1, 1)),
+            valid(OperationCapability::create(pulse, 1, 0)),
+            valid(OperationCapability::create(hadamard ? "cp" : "cz", 2,
+                                              hadamard ? 1 : 0,
+                                              std::move(placements))),
+            valid(OperationCapability::create("gphase", 0, 1)),
+        })));
+    for (const bool swap : {false, true}) {
+      SCOPED_TRACE(swap ? "SWAP" : "CX");
+      auto expected = build([&](QCOProgramBuilder& builder) {
+        auto a = builder.staticQubit(0);
+        auto b = builder.staticQubit(1);
+        if (swap) {
+          auto [first, second] = builder.swap(a, b);
+          // One trailing H can cancel on the opposite SWAP wire.
+          builder.sink(hadamard ? builder.h(first) : first);
+          builder.sink(second);
+        } else {
+          static_cast<void>(builder.cx(a, b));
+        }
+        return llvm::SmallVector<Value>{};
+      });
+      const OwningOpRef<ModuleOp> actual = expected->clone();
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, target, mlir::qco::createTargetNativeSynthesis())));
+      ASSERT_TRUE(mlir::succeeded(
+          runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+      expectEquivalent(expected, actual);
+      EXPECT_EQ(countOps<CtrlOp>(*actual), swap ? 3U : 1U);
+      const auto pulses = countOps<mlir::qco::SXOp>(*actual) +
+                          countOps<mlir::qco::SXdgOp>(*actual) +
+                          countOps<HOp>(*actual);
+      EXPECT_LE(pulses, swap ? (hadamard ? 5U : 6U) : 2U);
+      EXPECT_LE(countOps<RZOp>(*actual), swap || hadamard ? 0U : 3U);
+    }
+  }
+}
 
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
-  EXPECT_EQ(countOps<SWAPOp>(*synthesized), 0U);
-  EXPECT_GT(countOps<CtrlOp>(*synthesized), 0U);
-  ASSERT_TRUE(mlir::succeeded(runTargetPass(
-      *synthesized, target, mlir::qco::createVerifyTargetConformance())));
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*synthesized)));
-  expectEquivalent(expected, synthesized);
+TEST_F(TargetSynthesisTest, LowersSwapAccordingToLocalCxDirections) {
+  const auto target = makeUCxLineTarget();
+  for (const auto& [first, second, bidirectional] : {
+           std::tuple{0U, 1U, true},
+           std::tuple{1U, 2U, false},
+           std::tuple{2U, 1U, false},
+       }) {
+    SCOPED_TRACE(testing::Message()
+                 << "SWAP(" << first << ", " << second << ")");
+    auto expected = build([&](QCOProgramBuilder& builder) {
+      builder.swap(builder.staticQubit(first), builder.staticQubit(second));
+      return llvm::SmallVector<Value>{};
+    });
+    const OwningOpRef<ModuleOp> actual = expected->clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(
+        runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+    ASSERT_TRUE(mlir::succeeded(mlir::verify(*actual)));
+    EXPECT_EQ(countOps<SWAPOp>(*actual), 0U);
+    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
+    if (bidirectional) {
+      EXPECT_EQ(countOps<UOp>(*actual), 0U);
+      EXPECT_EQ(countOps<GPhaseOp>(*actual), 0U);
+    }
+    expectEquivalent(expected, actual);
+  }
 }
 
 TEST_F(TargetSynthesisTest,
@@ -2294,7 +2459,7 @@ TEST_F(TargetSynthesisTest, MappingLeavesDirectionRepairToSynthesis) {
 TEST_F(TargetSynthesisTest, RejectsUnknownSitesWithoutWideningNativeSupport) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main() {
+      func.func @main() attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.static 1 : !qco.qubit
         %r = scf.execute_region -> !qco.qubit {
@@ -2605,26 +2770,12 @@ TEST_F(TargetSynthesisTest,
 TEST_F(TargetSynthesisTest,
        TargetNativeSynthesisRejectsNonadjacentSynthesisPlacement) {
   auto module = build([](QCOProgramBuilder& builder) {
-    const auto q1Input = builder.staticQubit(0);
-    const auto q2Input = builder.staticQubit(2);
-    [[maybe_unused]] const auto [q1, q2] = builder.swap(q1Input, q2Input);
+    builder.swap(builder.staticQubit(0), builder.staticQubit(2));
     return llvm::SmallVector<Value>{};
   });
-  const auto target = valid(
-      Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-                     NativeOperations::fromOperations({
-                         valid(OperationCapability::create("u", 1, 3)),
-                         valid(OperationCapability::create(
-                             "cx", 2, 0,
-                             {
-                                 valid(SiteTuple::create({0, 1})),
-                                 valid(SiteTuple::create({1, 2})),
-                             })),
-                         valid(OperationCapability::create("gphase", 0, 1)),
-                     })));
 
   const auto diagnostics = expectTargetFailure(
-      *module, target, mlir::qco::createTargetNativeSynthesis());
+      *module, makeUCxLineTarget(), mlir::qco::createTargetNativeSynthesis());
   EXPECT_NE(
       diagnostics.find("two-qubit operation does not fit target topology"),
       std::string::npos)
@@ -2719,12 +2870,13 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionTouchesOnlySelectedWire) {
 TEST_F(TargetSynthesisTest, SingleQubitFusionResumesAfterSymbolicGate) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> !qco.qubit {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.u(%theta, %theta, %theta) %q0 : !qco.qubit
         %q2 = qco.h %q1 : !qco.qubit
         %q3 = qco.t %q2 : !qco.qubit
-        return %q3 : !qco.qubit
+        qco.sink %q3 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -2749,11 +2901,12 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionPreservesNativeSymbolicRuns) {
   context->loadDialect<mlir::math::MathDialect>();
   auto original = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> !qco.qubit {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %q0 = qco.static 0 : !qco.qubit
         %q1 = qco.u(%theta, %theta, %theta) %q0 : !qco.qubit
         %q2 = qco.u(%theta, %theta, %theta) %q1 : !qco.qubit
-        return %q2 : !qco.qubit
+        qco.sink %q2 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -2823,14 +2976,7 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
         OwningOpRef<ModuleOp> expected = original->clone();
         OwningOpRef<ModuleOp> boundActual = actual->clone();
         for (auto moduleOp : {expected.get(), boundActual.get()}) {
-          auto entry = mainFunction(moduleOp);
-          mlir::OpBuilder builder(context.get());
-          builder.setInsertionPointToStart(&entry.getBody().front());
-          auto constant = mlir::arith::ConstantOp::create(
-              builder, entry.getLoc(), builder.getF64FloatAttr(angle));
-          entry.getArgument(0).replaceAllUsesWith(constant.getResult());
-          ASSERT_TRUE(mlir::succeeded(
-              runPass(moduleOp, mlir::createCanonicalizerPass())));
+          ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
         }
         expectEquivalent(expected, boundActual);
       }
@@ -2840,7 +2986,7 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
 
 TEST_F(TargetSynthesisTest, SingleQubitFusionKeepsControlledPhaseFactors) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%phase: f64, %theta: f64) {
+    func.func @main(%phase: f64, %theta: f64) attributes {mqt.entry_point} {
       %zero = arith.constant 0. : f64
       %c = qco.static 0 : !qco.qubit
       %t = qco.static 1 : !qco.qubit
@@ -2921,6 +3067,17 @@ TEST_F(TargetSynthesisTest,
               valid(mlir::PayloadSpecification::create(
                   {.id = "qir", .version = "2.1.0", .profile = "adaptive"},
                   capabilities))));
+      if (branching == 2) {
+        auto compiled = OwningOpRef<ModuleOp>(synthesized->clone());
+        mlir::PassManager manager(context.get());
+        mlir::qco::populateTargetNativeSynthesisPipeline(manager);
+        ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
+        ASSERT_EQ(countOps<mlir::qco::IfOp>(*compiled), 1U);
+        EXPECT_EQ(
+            countOps<mlir::arith::ConstantOp>(*compiled),
+            llvm::range_size(
+                mainFunction(*compiled).getOps<mlir::arith::ConstantOp>()));
+      }
       ASSERT_TRUE(mlir::succeeded(
           runPass(*synthesized, mlir::qco::createTargetNativeSynthesis())));
       const auto branches = countOps<mlir::qco::IfOp>(*synthesized);
@@ -3090,6 +3247,64 @@ TEST_F(TargetSynthesisTest,
       *moduleOp, target, mlir::qco::createVerifyTargetConformance())));
 }
 
+TEST_F(TargetSynthesisTest, PropagatesZFramesOnControlsOfCX) {
+  const auto target =
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("rz", 1, 1)),
+                               valid(OperationCapability::create("sx", 1, 0)),
+                               valid(OperationCapability::create("cx", 2, 0)),
+                           })));
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto control = builder.rz(0.7, builder.staticQubit(0));
+    auto targetWire = builder.rz(0.37, builder.staticQubit(1));
+    auto [c, t] = builder.cx(control, targetWire);
+    builder.sink(builder.rz(-0.7, c));
+    builder.sink(builder.rz(-0.37, t));
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> actual = expected->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<RZOp>(*actual), 2U);
+  expectEquivalent(expected, actual);
+}
+
+TEST_F(TargetSynthesisTest, PreservesZFrameAcrossBlockBoundary) {
+  context->loadDialect<mlir::cf::ControlFlowDialect>();
+  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %wire = qco.static 0 : !qco.qubit
+        %angle = arith.constant 0.375 : f64
+        %rotated = qco.rz(%angle) %wire : !qco.qubit
+        cf.br ^next
+      ^next:
+        qco.sink %rotated : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                                    context.get());
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
+  const auto target =
+      valid(Target::create(1, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("r", 1, 2)),
+                               valid(OperationCapability::create("rz", 1, 1)),
+                           })));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
+  auto sinks = mainFunction(*moduleOp).getOps<mlir::qco::SinkOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(sinks));
+  auto sink = *sinks.begin();
+  auto rotation = sink.getQubit().getDefiningOp<RZOp>();
+  ASSERT_TRUE(rotation);
+  EXPECT_EQ(mlir::mqt::valueToConstantDouble(rotation.getTheta()), 0.375);
+}
+
 TEST_F(TargetSynthesisTest, ZFramesRequireUnrestrictedRZOnEverySite) {
   for (const std::string support :
        {"uniform", "sitewise", "partial", "fixed", "unrestricted"}) {
@@ -3217,7 +3432,7 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
     SCOPED_TRACE(timing);
     std::string source = R"mlir(
       module {
-        func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
           %q = qco.static 0 : !qco.qubit
           %c = qco.static 1 : !qco.qubit
           %polar = arith.constant 0.3 : f64
@@ -3239,8 +3454,8 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
       source += "%angle = math.sin %theta : f64\n"
                 "%q4 = qco.rz(%angle) %q3 : !qco.qubit\n";
     }
-    source += "return " + std::string(timing == "late" ? "%q4" : "%q3") +
-              ", %c1 : !qco.qubit, !qco.qubit\n}}";
+    source += "qco.sink " + std::string(timing == "late" ? "%q4" : "%q3") +
+              " : !qco.qubit\nqco.sink %c1 : !qco.qubit\nreturn\n}}";
     auto original = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(original);
     auto synthesized = OwningOpRef<ModuleOp>(original->clone());
@@ -3257,14 +3472,7 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
       auto expected = OwningOpRef<ModuleOp>(original->clone());
       auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
       for (auto moduleOp : {*expected, *actual}) {
-        auto function = mainFunction(moduleOp);
-        mlir::OpBuilder builder(context.get());
-        builder.setInsertionPointToStart(&function.getBody().front());
-        auto constant = mlir::arith::ConstantOp::create(
-            builder, function.getLoc(), builder.getF64FloatAttr(angle));
-        function.getArgument(0).replaceAllUsesWith(constant);
-        ASSERT_TRUE(mlir::succeeded(
-            runPass(moduleOp, mlir::createCanonicalizerPass())));
+        ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
       }
       expectEquivalent(expected, actual);
     }
@@ -3330,14 +3538,7 @@ TEST_F(TargetSynthesisTest, MixedZFramesPreservePhaseAndBalancedExpressions) {
     auto expected = OwningOpRef<ModuleOp>(original->clone());
     auto actual = OwningOpRef<ModuleOp>(propagated->clone());
     for (auto moduleOp : {*expected, *actual}) {
-      auto main = mainFunction(moduleOp);
-      mlir::OpBuilder builder(context.get());
-      builder.setInsertionPointToStart(&main.getBody().front());
-      auto constant = mlir::arith::ConstantOp::create(
-          builder, main.getLoc(), builder.getF64FloatAttr(angle));
-      main.getArgument(0).replaceAllUsesWith(constant);
-      ASSERT_TRUE(
-          mlir::succeeded(runPass(moduleOp, mlir::createCanonicalizerPass())));
+      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
     }
     expectEquivalent(expected, actual);
   }
@@ -3436,7 +3637,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
     const bool controlled = gate.size() < 3;
     std::string source = R"mlir(
       module {
-        func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+        func.func @main(%theta: f64) attributes {mqt.entry_point} {
           %c = qco.static 0 : !qco.qubit
           %q = qco.static 1 : !qco.qubit
     )mlir";
@@ -3455,7 +3656,9 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
       )mlir";
     }
     source += R"mlir(
-          return %c1, %q1 : !qco.qubit, !qco.qubit
+          qco.sink %c1 : !qco.qubit
+          qco.sink %q1 : !qco.qubit
+          return
         }
       }
     )mlir";
@@ -3464,6 +3667,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
     for (const auto& [entangler, parameters, fixed] : {
              std::tuple{"cx", 0U, false},
              std::tuple{"cz", 0U, false},
+             std::tuple{"cp", 1U, true},
              std::tuple{"ecr", 0U, false},
              std::tuple{"iswap", 0U, false},
              std::tuple{"sqrt_iswap", 0U, false},
@@ -3491,6 +3695,9 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
       SCOPED_TRACE(fixed);
       const bool equatorial =
           gate == "p" && std::string_view(entangler) == "cz";
+      const auto fixedAngle = std::string_view(entangler) == "cp"
+                                  ? std::numbers::pi
+                                  : std::numbers::pi / 2.;
       const auto target = valid(Target::create(
           2, Connectivity::fromCouplings({{0, 1}}),
           NativeOperations::fromOperations({
@@ -3499,8 +3706,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
               valid(OperationCapability::create(
                   entangler, 2, parameters, {valid(SiteTuple::create({1, 0}))},
                   std::nullopt, std::nullopt,
-                  fixed ? std::vector<std::optional<double>>{std::numbers::pi /
-                                                             2.,}
+                  fixed ? std::vector<std::optional<double>>{fixedAngle}
                         : std::vector<std::optional<double>>{})),
               valid(OperationCapability::create("gphase", 0, 1)),
           })));
@@ -3547,14 +3753,7 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
         auto expected = OwningOpRef<ModuleOp>(original->clone());
         auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
         for (auto moduleOp : {*expected, *actual}) {
-          auto function = mainFunction(moduleOp);
-          mlir::OpBuilder builder(context.get());
-          builder.setInsertionPointToStart(&function.getBody().front());
-          auto constant = mlir::arith::ConstantOp::create(
-              builder, function.getLoc(), builder.getF64FloatAttr(angle));
-          function.getArgument(0).replaceAllUsesWith(constant);
-          ASSERT_TRUE(mlir::succeeded(
-              runPass(moduleOp, mlir::createCanonicalizerPass())));
+          ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
         }
         ::mqt::test::expectFullUnitaryEqual(
             *expected, *actual, 2,
@@ -3693,8 +3892,7 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
     SCOPED_TRACE(wire);
     auto original = mlir::parseSourceString<ModuleOp>(R"mlir(
       module {
-        func.func @main(%a: f64, %b: f64)
-            -> (!qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit) {
+        func.func @main(%a: f64, %b: f64) attributes {mqt.entry_point} {
           %q0 = qco.static 0 : !qco.qubit
           %q1 = qco.static 1 : !qco.qubit
           %q2 = qco.static 2 : !qco.qubit
@@ -3703,8 +3901,11 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
           %u0, %u1 = qco.rzz(%a) %q0, %q1 : !qco.qubit, !qco.qubit
           %v1, %v2 = qco.rzz(%b) %u1, %q2 : !qco.qubit, !qco.qubit
           %out0, %out1 = qco.rzz(%negative) %u0, %v1 : !qco.qubit, !qco.qubit
-          return %out0, %out1, %v2, %q3
-              : !qco.qubit, !qco.qubit, !qco.qubit, !qco.qubit
+          qco.sink %out0 : !qco.qubit
+          qco.sink %out1 : !qco.qubit
+          qco.sink %v2 : !qco.qubit
+          qco.sink %q3 : !qco.qubit
+          return
         }
       }
     )mlir",
@@ -3712,8 +3913,11 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
     ASSERT_TRUE(original);
     auto function = mainFunction(*original);
     auto first = *function.getOps<mlir::qco::RZZOp>().begin();
-    Value input = wire == 3 ? function.front().getTerminator()->getOperand(3)
-                            : first->getResult(wire);
+    auto idle = llvm::find_if(
+        function.getOps<mlir::qco::StaticOp>(),
+        [](mlir::qco::StaticOp op) { return op.getIndex() == 3; });
+    ASSERT_NE(idle, function.getOps<mlir::qco::StaticOp>().end());
+    Value input = wire == 3 ? (*idle)->getResult(0) : first->getResult(wire);
     mlir::OpBuilder builder(first);
     builder.setInsertionPointAfter(first);
     Value output;
@@ -3796,7 +4000,7 @@ TEST_F(TargetSynthesisTest,
        UnsupportedRuntimeControlledBodyPreservesNormalizedIR) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main(%theta: f64) -> (!qco.qubit, !qco.qubit) {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
         %c = qco.static 0 : !qco.qubit
         %q = qco.static 1 : !qco.qubit
         %c1, %q1 = qco.ctrl(%c) targets(%arg = %q) {
@@ -3804,7 +4008,9 @@ TEST_F(TargetSynthesisTest,
           %r = qco.r(%angle, %angle) %arg : !qco.qubit
           qco.yield %r : !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit})
-        return %c1, %q1 : !qco.qubit, !qco.qubit
+        qco.sink %c1 : !qco.qubit
+        qco.sink %q1 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -3854,7 +4060,7 @@ TEST_F(TargetSynthesisTest, SingleQubitSynthesisNeedsNoEntangler) {
 TEST_F(TargetSynthesisTest, FusionPhasePreservesFollowingControlSite) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
     module {
-      func.func @main() -> (!qco.qubit, !qco.qubit) {
+      func.func @main() attributes {mqt.entry_point} {
         %c = qco.static 0 : !qco.qubit
         %q = qco.static 1 : !qco.qubit
         %c1, %q1 = qco.ctrl(%c) targets(%arg = %q) {
@@ -3863,7 +4069,9 @@ TEST_F(TargetSynthesisTest, FusionPhasePreservesFollowingControlSite) {
           qco.yield %y : !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit})
         %c2 = qco.h %c1 : !qco.qubit
-        return %c2, %q1 : !qco.qubit, !qco.qubit
+        qco.sink %c2 : !qco.qubit
+        qco.sink %q1 : !qco.qubit
+        return
       }
     }
   )mlir",
@@ -3893,7 +4101,8 @@ TEST_F(TargetSynthesisTest, TargetNativeSynthesisRestoresControlledU2) {
         %c = qco.static 0 : !qco.qubit
         %q = qco.static 1 : !qco.qubit
         %c1, %q1 = qco.ctrl(%c) targets(%arg = %q) {
-          %rotated = qco.u2(%theta, %theta) %arg : !qco.qubit
+          %phi = arith.constant 3.750000e-01 : f64
+          %rotated = qco.u2(%phi, %theta) %arg : !qco.qubit
           qco.yield %rotated : !qco.qubit
         } : ({!qco.qubit}, {!qco.qubit})
         return %c1, %q1 : !qco.qubit, !qco.qubit
@@ -3902,12 +4111,20 @@ TEST_F(TargetSynthesisTest, TargetNativeSynthesisRestoresControlledU2) {
   )mlir",
                                                     context.get());
   ASSERT_TRUE(moduleOp);
-  const auto target = valid(
-      Target::create(2, Connectivity::allToAll(),
-                     NativeOperations::fromOperations({
-                         valid(OperationCapability::create(
-                             "u", OperationCapability::Arity::variadic(1), 3)),
-                     })));
+  const auto target = valid(Target::create(
+      2, Connectivity::allToAll(),
+      NativeOperations::fromOperations({
+          valid(OperationCapability::create(
+              "cu3", 2, 3, {valid(SiteTuple::create({0, 1}))}, std::nullopt,
+              std::nullopt, {std::numbers::pi / 2., 0.375, std::nullopt})),
+      })));
+  auto controlled = *mainFunction(*moduleOp).getOps<CtrlOp>().begin();
+  mlir::qco::NativeCostAnalysis costs(2023);
+  EXPECT_EQ(costs.operationCost(controlled, target,
+                                std::array<Target::SiteId, 2>{0, 1}),
+            1U);
+  EXPECT_FALSE(costs.operationCost(controlled, target,
+                                   std::array<Target::SiteId, 2>{1, 0}));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *moduleOp, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 1U);
@@ -4124,11 +4341,17 @@ TEST_F(TargetSynthesisTest,
       func.func private @helper() {
         %helper_phase = arith.constant 0.5 : f64
         qco.gphase(%helper_phase)
+        %q = qco.static 0 : !qco.qubit
+        %p = qco.p(%helper_phase) %q : !qco.qubit
+        qco.sink %p : !qco.qubit
         return
       }
       func.func @main() {
         %entry_phase = arith.constant 0.25 : f64
         qco.gphase(%entry_phase)
+        %q = qco.static 0 : !qco.qubit
+        %p = qco.p(%entry_phase) %q : !qco.qubit
+        qco.sink %p : !qco.qubit
         return
       }
     }
@@ -4138,13 +4361,20 @@ TEST_F(TargetSynthesisTest,
   auto functions = llvm::to_vector(module->getOps<mlir::func::FuncOp>());
   ASSERT_EQ(functions.size(), 2U);
   mlir::mqt::setEntryPoint(functions[1]);
-  const auto target = valid(Target::create(
-      1, Connectivity::allToAll(), NativeOperations::fromOperations({})));
+  const auto target =
+      valid(Target::create(1, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create("rz", 1, 1)),
+                               valid(OperationCapability::create("sx", 1, 0)),
+                           })));
 
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *module, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<GPhaseOp>(*module), 1U);
-  EXPECT_EQ(llvm::range_size(functions[0].getOps<GPhaseOp>()), 1U);
+  auto helperPhases = llvm::to_vector(functions[0].getOps<GPhaseOp>());
+  ASSERT_EQ(helperPhases.size(), 1U);
+  // P(theta) contributes theta/2 when lowered to RZ(theta).
+  EXPECT_EQ(mlir::mqt::valueToDouble(helperPhases.front().getTheta()), 0.75);
   EXPECT_EQ(llvm::range_size(functions[1].getOps<GPhaseOp>()), 0U);
 }
 
@@ -4424,38 +4654,31 @@ TEST_F(TargetSynthesisTest, NativePowShellHidesItsImplementationBody) {
   EXPECT_EQ(printModule(*module), before);
 }
 
-TEST_F(TargetSynthesisTest, RejectsUnsupportedMultiTargetControlShell) {
-  auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
-    module {
-      func.func @main() {
-        %q0 = qco.static 0 : !qco.qubit
-        %q1 = qco.static 1 : !qco.qubit
-        %r0, %r1 = "qco.ctrl"(%q0, %q1) <{
-          operandSegmentSizes = array<i32: 0, 2>,
-          resultSegmentSizes = array<i32: 0, 2>
-        }> ({
-        ^bb0(%a: !qco.qubit, %b: !qco.qubit):
-          %c, %t = qco.ctrl(%b) targets(%x = %a) {
-            %flipped = qco.x %x : !qco.qubit
-            qco.yield %flipped : !qco.qubit
-          } : ({!qco.qubit}, {!qco.qubit})
-          qco.yield %t, %c : !qco.qubit, !qco.qubit
-        }) : (!qco.qubit, !qco.qubit) -> (!qco.qubit, !qco.qubit)
-        qco.sink %r0 : !qco.qubit
-        qco.sink %r1 : !qco.qubit
-        return
+TEST_F(TargetSynthesisTest, SynthesizesTwoTargetBodyWithoutControls) {
+  const auto circuit = [&](bool wrapped) {
+    return build([&](QCOProgramBuilder& builder) {
+      auto a = builder.staticQubit(0);
+      auto b = builder.staticQubit(1);
+      const auto body = [&](ValueRange inputs) {
+        auto [control, target] = builder.cx(inputs[1], inputs[0]);
+        return llvm::SmallVector<Value>{builder.h(target), control};
+      };
+      if (wrapped) {
+        builder.ctrl(ValueRange{}, ValueRange{a, b}, body);
+      } else {
+        body(ValueRange{a, b});
       }
-    }
-  )mlir",
-                                                    context.get());
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
-  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
-  const auto target = makeUCxTarget();
-  const auto diagnostics = expectTargetFailure(
-      *moduleOp, target, mlir::qco::createTargetNativeSynthesis());
-  EXPECT_NE(diagnostics.find("unitary matrix is not available"),
-            std::string::npos);
+      return llvm::SmallVector<Value>{};
+    });
+  };
+  auto expected = circuit(false);
+  auto actual = circuit(true);
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, makeUCxTarget(), mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_TRUE(mlir::succeeded(
+      runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+  expectEquivalent(expected, actual);
 }
 
 TEST_F(TargetSynthesisTest, MissingBasisIsDiagnosedOnlyWhenLoweringIsNeeded) {
@@ -4566,6 +4789,30 @@ TEST_F(TargetSynthesisTest,
   EXPECT_EQ(returnOp.getOperand(1), unitary.getOutputQubit(0));
 }
 
+TEST_F(TargetSynthesisTest, FoldedCliffordAngleUsesNumericalSynthesis) {
+  auto expected = build([](QCOProgramBuilder& builder) {
+    auto quarter = builder.floatConstant(std::numbers::pi / 4.);
+    auto angle = mlir::arith::AddFOp::create(builder, builder.getLoc(), quarter,
+                                             quarter);
+    auto [a, b] = builder.rxx(angle.getResult(), builder.staticQubit(0),
+                              builder.staticQubit(1));
+    builder.sink(a);
+    builder.sink(b);
+    return llvm::SmallVector<Value>{};
+  });
+  auto actual = OwningOpRef<ModuleOp>(expected->clone());
+  const auto target = makeUCxTarget();
+  auto gate = *mainFunction(*actual).getOps<RXXOp>().begin();
+  mlir::qco::NativeCostAnalysis analysis(2023);
+  EXPECT_EQ(
+      analysis.operationCost(gate, target, std::array<Target::SiteId, 2>{0, 1}),
+      1U);
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<CtrlOp>(*actual), 1U);
+  expectEquivalent(expected, actual);
+}
+
 TEST_F(TargetSynthesisTest,
        UnsupportedRuntimeParameterizedGateHasLocalDiagnostic) {
   auto module = mlir::parseSourceString<ModuleOp>(R"mlir(
@@ -4642,6 +4889,9 @@ TEST_F(TargetSynthesisTest,
     [[maybe_unused]] auto [q30, q20] = builder.cx(q30Input, q20Input);
     return llvm::SmallVector<Value>{};
   });
+  EXPECT_FALSE(expectTargetFailure(*unknownSite, target,
+                                   mlir::qco::createTargetNativeSynthesis())
+                   .empty());
   const auto diagnostics = expectTargetFailure(
       *unknownSite, target, mlir::qco::createVerifyTargetConformance());
   EXPECT_NE(diagnostics.find("target does not contain static site 30"),

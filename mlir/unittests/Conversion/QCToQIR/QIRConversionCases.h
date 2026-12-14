@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "mqt/Dialect/QC/IR/QCDialect.h"
+
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qc_programs.h"
@@ -17,9 +19,17 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Verifier.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -32,6 +42,12 @@ struct QIRConversionCase {
   NamedMLIRBuilder<mlir::qc::QCProgramBuilder> programBuilder;
   NamedMLIRBuilder<mlir::qir::QIRProgramBuilder> referenceBuilder;
 };
+
+using QIRConversionTest = ::mqt::test::TestWithMLIRContext<
+    QIRConversionCase, mlir::qc::QCDialect, mlir::LLVM::LLVMDialect,
+    mlir::arith::ArithDialect, mlir::func::FuncDialect,
+    mlir::memref::MemRefDialect, mlir::scf::SCFDialect,
+    mlir::cf::ControlFlowDialect>;
 
 constexpr QIRConversionCase qirCase(const char* name, auto program,
                                     auto reference) {
@@ -46,6 +62,58 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
             mlir::qir::alloc3QubitRegister<true>),
     qirCase("SingleControlledBarrier", mlir::qc::singleControlledBarrier,
             mlir::qir::allocQubitRegister<true>),
+    qirCase("GlobalPhase", mlir::qc::globalPhase, mlir::qir::globalPhase<true>),
+    qirCase("H", mlir::qc::h, mlir::qir::h<true>),
+    qirCase("SingleControlledH", mlir::qc::singleControlledH,
+            mlir::qir::singleControlledH<true>),
+    qirCase("MultipleControlledH", mlir::qc::multipleControlledH,
+            mlir::qir::multipleControlledH<true>),
+    qirCase("RCCX", mlir::qc::rccx, mlir::qir::rccx<true>),
+    qirCase("R", mlir::qc::r, mlir::qir::r<true>),
+    qirCase("RX", mlir::qc::rx, mlir::qir::rx<true>),
+    qirCase("SingleControlledSWAP", mlir::qc::singleControlledSwap,
+            mlir::qir::singleControlledSwap<true>),
+    qirCase("MultipleControlledSWAP", mlir::qc::multipleControlledSwap,
+            mlir::qir::multipleControlledSwap<true>),
+    qirCase("U", mlir::qc::u, mlir::qir::u<true>),
+    qirCase("XXPlusYY", mlir::qc::xxPlusYY, mlir::qir::xxPlusYY<true>),
+    qirCase("SingleMeasurementToSingleBit",
+            mlir::qc::singleMeasurementToSingleBit,
+            mlir::qir::singleMeasurementToSingleBit),
+    qirCase("MultipleClassicalRegistersAndMeasurements",
+            mlir::qc::multipleClassicalRegistersAndMeasurements,
+            mlir::qir::multipleClassicalRegistersAndMeasurements),
+    qirCase("AllocQubit", mlir::qc::allocQubit, mlir::qir::allocQubit<true>),
+    qirCase("AllocQubitRegister", mlir::qc::allocQubitRegister,
+            mlir::qir::allocQubitRegister<true>),
+    qirCase("AllocMultipleQubitRegisters",
+            mlir::qc::allocMultipleQubitRegisters,
+            mlir::qir::allocMultipleQubitRegisters<true>),
+    qirCase("AllocMultipleQubitRegistersWithOps",
+            mlir::qc::allocMultipleQubitRegistersWithOps,
+            mlir::qir::allocMultipleQubitRegistersWithOps<true>),
+    qirCase("AllocLargeRegister", mlir::qc::allocLargeRegister,
+            mlir::qir::allocQubitRegister<true>),
+    qirCase("StaticQubits", mlir::qc::staticQubits, mlir::qir::staticQubits),
+    qirCase("StaticQubitsWithOps", mlir::qc::staticQubitsWithOps,
+            mlir::qir::staticQubitsWithOps),
+    qirCase("StaticQubitsWithParametricOps",
+            mlir::qc::staticQubitsWithParametricOps,
+            mlir::qir::staticQubitsWithParametricOps),
+    qirCase("StaticQubitsWithTwoTargetOps",
+            mlir::qc::staticQubitsWithTwoTargetOps,
+            mlir::qir::staticQubitsWithTwoTargetOps),
+    qirCase("StaticQubitsWithCtrl", mlir::qc::staticQubitsWithCtrl,
+            mlir::qir::staticQubitsWithCtrl),
+    qirCase("StaticQubitsWithInv", mlir::qc::staticQubitsWithInv,
+            mlir::qir::staticQubitsWithInv),
+    qirCase("AllocDeallocPair", mlir::qc::allocDeallocPair,
+            mlir::qir::emptyQIR<true>),
+    qirCase("CtrlTwo", mlir::qc::ctrlTwo, mlir::qir::ctrlTwo<true>),
+});
+
+// Both profiles use the same gate patterns. Run the remaining variants once.
+inline constexpr auto GATE_QIR_CASES = std::to_array<QIRConversionCase>({
     qirCase("DCX", mlir::qc::dcx, mlir::qir::dcx<true>),
     qirCase("SingleControlledDCX", mlir::qc::singleControlledDcx,
             mlir::qir::singleControlledDcx<true>),
@@ -56,12 +124,6 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
             mlir::qir::singleControlledEcr<true>),
     qirCase("MultipleControlledECR", mlir::qc::multipleControlledEcr,
             mlir::qir::multipleControlledEcr<true>),
-    qirCase("GlobalPhase", mlir::qc::globalPhase, mlir::qir::globalPhase<true>),
-    qirCase("H", mlir::qc::h, mlir::qir::h<true>),
-    qirCase("SingleControlledH", mlir::qc::singleControlledH,
-            mlir::qir::singleControlledH<true>),
-    qirCase("MultipleControlledH", mlir::qc::multipleControlledH,
-            mlir::qir::multipleControlledH<true>),
     qirCase("Identity", mlir::qc::identity, mlir::qir::identity<true>),
     qirCase("SingleControlledIdentity", mlir::qc::singleControlledIdentity,
             mlir::qir::twoQubitsOneIdentity<true>),
@@ -77,17 +139,14 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
             mlir::qir::singleControlledP<true>),
     qirCase("MultipleControlledP", mlir::qc::multipleControlledP,
             mlir::qir::multipleControlledP<true>),
-    qirCase("RCCX", mlir::qc::rccx, mlir::qir::rccx<true>),
     qirCase("SingleControlledRCCX", mlir::qc::singleControlledRccx,
             mlir::qir::singleControlledRccx<true>),
     qirCase("MultipleControlledRCCX", mlir::qc::multipleControlledRccx,
             mlir::qir::multipleControlledRccx<true>),
-    qirCase("R", mlir::qc::r, mlir::qir::r<true>),
     qirCase("SingleControlledR", mlir::qc::singleControlledR,
             mlir::qir::singleControlledR<true>),
     qirCase("MultipleControlledR", mlir::qc::multipleControlledR,
             mlir::qir::multipleControlledR<true>),
-    qirCase("RX", mlir::qc::rx, mlir::qir::rx<true>),
     qirCase("SingleControlledRX", mlir::qc::singleControlledRx,
             mlir::qir::singleControlledRx<true>),
     qirCase("MultipleControlledRX", mlir::qc::multipleControlledRx,
@@ -133,10 +192,6 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
     qirCase("MultipleControlledSdg", mlir::qc::multipleControlledSdg,
             mlir::qir::multipleControlledSdg<true>),
     qirCase("SWAP", mlir::qc::swap, mlir::qir::swap<true>),
-    qirCase("SingleControlledSWAP", mlir::qc::singleControlledSwap,
-            mlir::qir::singleControlledSwap<true>),
-    qirCase("MultipleControlledSWAP", mlir::qc::multipleControlledSwap,
-            mlir::qir::multipleControlledSwap<true>),
     qirCase("SX", mlir::qc::sx, mlir::qir::sx<true>),
     qirCase("SingleControlledSX", mlir::qc::singleControlledSx,
             mlir::qir::singleControlledSx<true>),
@@ -162,7 +217,6 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
             mlir::qir::singleControlledU2<true>),
     qirCase("MultipleControlledU2", mlir::qc::multipleControlledU2,
             mlir::qir::multipleControlledU2<true>),
-    qirCase("U", mlir::qc::u, mlir::qir::u<true>),
     qirCase("SingleControlledU", mlir::qc::singleControlledU,
             mlir::qir::singleControlledU<true>),
     qirCase("MultipleControlledU", mlir::qc::multipleControlledU,
@@ -178,7 +232,6 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
     qirCase("MultipleControlledXXMinusYY",
             mlir::qc::multipleControlledXxMinusYY,
             mlir::qir::multipleControlledXxMinusYY<true>),
-    qirCase("XXPlusYY", mlir::qc::xxPlusYY, mlir::qir::xxPlusYY<true>),
     qirCase("SingleControlledXXPlusYY", mlir::qc::singleControlledXxPlusYY,
             mlir::qir::singleControlledXxPlusYY<true>),
     qirCase("MultipleControlledXXPlusYY", mlir::qc::multipleControlledXxPlusYY,
@@ -193,39 +246,6 @@ inline constexpr auto COMMON_QIR_CASES = std::to_array<QIRConversionCase>({
             mlir::qir::singleControlledZ<true>),
     qirCase("MultipleControlledZ", mlir::qc::multipleControlledZ,
             mlir::qir::multipleControlledZ<true>),
-    qirCase("SingleMeasurementToSingleBit",
-            mlir::qc::singleMeasurementToSingleBit,
-            mlir::qir::singleMeasurementToSingleBit),
-    qirCase("MultipleClassicalRegistersAndMeasurements",
-            mlir::qc::multipleClassicalRegistersAndMeasurements,
-            mlir::qir::multipleClassicalRegistersAndMeasurements),
-    qirCase("AllocQubit", mlir::qc::allocQubit, mlir::qir::allocQubit<true>),
-    qirCase("AllocQubitRegister", mlir::qc::allocQubitRegister,
-            mlir::qir::allocQubitRegister<true>),
-    qirCase("AllocMultipleQubitRegisters",
-            mlir::qc::allocMultipleQubitRegisters,
-            mlir::qir::allocMultipleQubitRegisters<true>),
-    qirCase("AllocMultipleQubitRegistersWithOps",
-            mlir::qc::allocMultipleQubitRegistersWithOps,
-            mlir::qir::allocMultipleQubitRegistersWithOps<true>),
-    qirCase("AllocLargeRegister", mlir::qc::allocLargeRegister,
-            mlir::qir::allocQubitRegister<true>),
-    qirCase("StaticQubits", mlir::qc::staticQubits, mlir::qir::staticQubits),
-    qirCase("StaticQubitsWithOps", mlir::qc::staticQubitsWithOps,
-            mlir::qir::staticQubitsWithOps),
-    qirCase("StaticQubitsWithParametricOps",
-            mlir::qc::staticQubitsWithParametricOps,
-            mlir::qir::staticQubitsWithParametricOps),
-    qirCase("StaticQubitsWithTwoTargetOps",
-            mlir::qc::staticQubitsWithTwoTargetOps,
-            mlir::qir::staticQubitsWithTwoTargetOps),
-    qirCase("StaticQubitsWithCtrl", mlir::qc::staticQubitsWithCtrl,
-            mlir::qir::staticQubitsWithCtrl),
-    qirCase("StaticQubitsWithInv", mlir::qc::staticQubitsWithInv,
-            mlir::qir::staticQubitsWithInv),
-    qirCase("AllocDeallocPair", mlir::qc::allocDeallocPair,
-            mlir::qir::emptyQIR<true>),
-    qirCase("CtrlTwo", mlir::qc::ctrlTwo, mlir::qir::ctrlTwo<true>),
 });
 
 inline bool verifyQIRTestStage(mlir::ModuleOp moduleOp, llvm::StringRef stage) {
@@ -251,6 +271,21 @@ inline void expectEquivalentQIR(mlir::ModuleOp actual,
     expected.print(llvm::errs());
     llvm::errs() << '\n';
   }
+}
+
+/// Expect a failed conversion that reports the given diagnostic.
+inline void expectConversionFailure(
+    mlir::ModuleOp moduleOp, llvm::StringRef expected,
+    llvm::function_ref<mlir::LogicalResult(mlir::ModuleOp)> convert) {
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(moduleOp)));
+  bool diagnosed = false;
+  mlir::ScopedDiagnosticHandler handler(
+      moduleOp.getContext(), [&](mlir::Diagnostic& diagnostic) {
+        diagnosed |= llvm::StringRef(diagnostic.str()).contains(expected);
+        return mlir::success();
+      });
+  EXPECT_TRUE(mlir::failed(convert(moduleOp)));
+  EXPECT_TRUE(diagnosed) << expected.str();
 }
 
 } // namespace mqt::test

@@ -10,14 +10,19 @@
 
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/QIR.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
@@ -31,12 +36,14 @@
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
+#include "llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instructions.h"
@@ -44,6 +51,7 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
+#include "llvm/IR/Type.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Passes/OptimizationLevel.h"
@@ -61,9 +69,9 @@
 #include "llvm/Transforms/Scalar/MemCpyOptimizer.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -72,7 +80,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -198,11 +206,13 @@ enum class AbiType : uint8_t { Void, Pointer, I1, I32, I64, F64 };
 
 struct RuntimeSymbol {
   AbiType result{};
-  std::vector<AbiType> parameters;
-  void* address{};
+  llvm::ArrayRef<AbiType> parameters;
+  llvm::orc::ExecutorAddr address;
 };
 
-using RuntimeRegistry = std::unordered_map<std::string, RuntimeSymbol>;
+using RuntimeRegistry = llvm::DenseMap<llvm::StringRef, RuntimeSymbol>;
+using SelectedSymbols =
+    std::vector<std::pair<llvm::StringRef, llvm::orc::ExecutorAddr>>;
 
 } // namespace
 
@@ -268,136 +278,106 @@ static auto describe(const RuntimeSymbol& symbol) -> std::string {
   return descriptionStorage;
 }
 
-template <typename Function>
-static auto addSymbol(RuntimeRegistry& registry, const std::string_view name,
-                      const AbiType result,
-                      std::initializer_list<AbiType> parameters,
-                      Function* function) -> void {
-  registry.insert_or_assign(std::string(name),
-                            RuntimeSymbol{
-                                .result = result,
-                                .parameters = parameters,
-                                .address = reinterpret_cast<void*>(function),
-                            });
+template <typename T> static consteval AbiType abiType() {
+  if constexpr (std::is_void_v<T>) {
+    return AbiType::Void;
+  } else if constexpr (std::is_pointer_v<T>) {
+    return AbiType::Pointer;
+  } else if constexpr (std::is_same_v<T, bool>) {
+    return AbiType::I1;
+  } else if constexpr (std::is_same_v<T, int32_t>) {
+    return AbiType::I32;
+  } else if constexpr (std::is_same_v<T, int64_t>) {
+    return AbiType::I64;
+  } else {
+    static_assert(std::is_same_v<T, double>);
+    return AbiType::F64;
+  }
 }
 
-template <typename Function>
-static auto addGate(RuntimeRegistry& registry, const std::string_view name,
-                    const std::size_t targetCount,
-                    const std::size_t parameterCount,
-                    const std::size_t controlCount, Function* function)
-    -> void {
-  std::vector<AbiType> parameters(parameterCount, AbiType::F64);
-  parameters.insert(parameters.end(), controlCount + targetCount,
-                    AbiType::Pointer);
-  registry.insert_or_assign(std::string(name),
-                            RuntimeSymbol{
-                                .result = AbiType::Void,
-                                .parameters = std::move(parameters),
-                                .address = reinterpret_cast<void*>(function),
-                            });
+// QIR i1 arguments can leave the other bits of the argument byte undefined.
+// The two Boolean input adapters decode the low bit before converting to bool.
+template <typename T>
+using AdapterArg = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
+
+template <typename R, typename... Args>
+static void addSymbol(RuntimeRegistry& registry, llvm::StringLiteral name,
+                      R (*function)(Args...),
+                      R (*adapter)(AdapterArg<Args>...) = nullptr) {
+  static constexpr std::array<AbiType, sizeof...(Args)> PARAMETERS{
+      abiType<Args>()...};
+  const auto address = adapter != nullptr
+                           ? llvm::orc::ExecutorAddr::fromPtr(adapter)
+                           : llvm::orc::ExecutorAddr::fromPtr(function);
+  registry.try_emplace(name, RuntimeSymbol{
+                                 .result = abiType<R>(),
+                                 .parameters = PARAMETERS,
+                                 .address = address,
+                             });
 }
 
 static auto createRuntimeRegistry() -> RuntimeRegistry {
   RuntimeRegistry registry;
 
-#define MQT_QIR_ADD_GATE(NAME, SUFFIX, CTL_SUFFIX, TARGETS, PARAMS)            \
-  addGate(registry, "__quantum__qis__" #NAME "__" #SUFFIX, TARGETS, PARAMS, 0, \
-          &__quantum__qis__##NAME##__##SUFFIX);                                \
-  addGate(registry, "__quantum__qis__c" #NAME "__" #SUFFIX, TARGETS, PARAMS,   \
-          1, &__quantum__qis__c##NAME##__##SUFFIX);                            \
-  addGate(registry, "__quantum__qis__cc" #NAME "__" #SUFFIX, TARGETS, PARAMS,  \
-          2, &__quantum__qis__cc##NAME##__##SUFFIX);                           \
-  addSymbol(registry, "__quantum__qis__" #NAME "__" #CTL_SUFFIX,               \
-            AbiType::Void, {AbiType::Pointer, AbiType::Pointer},               \
-            &__quantum__qis__##NAME##__##CTL_SUFFIX);
+#define MQT_QIR_REGISTER(NAME) addSymbol(registry, #NAME, &(NAME))
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
-  MQT_QIR_ADD_GATE(NAME, SUFFIX, CTL_SUFFIX, TARGETS, PARAMS)
+  MQT_QIR_REGISTER(__quantum__qis__##NAME##__##SUFFIX);                        \
+  MQT_QIR_REGISTER(__quantum__qis__c##NAME##__##SUFFIX);                       \
+  MQT_QIR_REGISTER(__quantum__qis__cc##NAME##__##SUFFIX);                      \
+  MQT_QIR_REGISTER(__quantum__qis__##NAME##__##CTL_SUFFIX);
 #include "mqt/Conversion/GateTable.def"
-#undef MQT_QIR_ADD_GATE
 
-  addSymbol(registry, "__quantum__qis__gphase__body", AbiType::Void,
-            {AbiType::F64}, &__quantum__qis__gphase__body);
-  addSymbol(registry, "__quantum__qis__cnot__body", AbiType::Void,
-            {AbiType::Pointer, AbiType::Pointer}, &__quantum__qis__cnot__body);
-  addSymbol(registry, "__quantum__qis__mz__body", AbiType::Void,
-            {AbiType::Pointer, AbiType::Pointer}, &__quantum__qis__mz__body);
-  addSymbol(registry, "__quantum__qis__reset__body", AbiType::Void,
-            {AbiType::Pointer}, &__quantum__qis__reset__body);
-  addSymbol(registry, "__quantum__rt__array_create_1d", AbiType::Pointer,
-            {AbiType::I32, AbiType::I64}, &__quantum__rt__array_create_1d);
-  addSymbol(registry, "__quantum__rt__array_get_size_1d", AbiType::I64,
-            {AbiType::Pointer}, &__quantum__rt__array_get_size_1d);
-  addSymbol(registry, "__quantum__rt__array_get_element_ptr_1d",
-            AbiType::Pointer, {AbiType::Pointer, AbiType::I64},
-            &__quantum__rt__array_get_element_ptr_1d);
-  addSymbol(registry, "__quantum__rt__array_update_reference_count",
-            AbiType::Void, {AbiType::Pointer, AbiType::I32},
-            &__quantum__rt__array_update_reference_count);
-  addSymbol(registry, "__quantum__rt__tuple_create", AbiType::Pointer,
-            {AbiType::I64}, &__quantum__rt__tuple_create);
-  addSymbol(registry, "__quantum__rt__tuple_update_reference_count",
-            AbiType::Void, {AbiType::Pointer, AbiType::I32},
-            &__quantum__rt__tuple_update_reference_count);
-  addSymbol(registry, "__quantum__rt__qubit_allocate", AbiType::Pointer,
-            {AbiType::Pointer}, &__quantum__rt__qubit_allocate);
-  addSymbol(registry, "__quantum__rt__qubit_release", AbiType::Void,
-            {AbiType::Pointer}, &__quantum__rt__qubit_release);
-  addSymbol(registry, "__quantum__rt__qubit_array_allocate", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer, AbiType::Pointer},
-            &__quantum__rt__qubit_array_allocate);
-  addSymbol(registry, "__quantum__rt__qubit_array_release", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer},
-            &__quantum__rt__qubit_array_release);
-  addSymbol(registry, "__quantum__rt__result_allocate", AbiType::Pointer,
-            {AbiType::Pointer}, &__quantum__rt__result_allocate);
-  addSymbol(registry, "__quantum__rt__result_release", AbiType::Void,
-            {AbiType::Pointer}, &__quantum__rt__result_release);
-  addSymbol(registry, "__quantum__rt__result_array_allocate", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer, AbiType::Pointer},
-            &__quantum__rt__result_array_allocate);
-  addSymbol(registry, "__quantum__rt__result_array_release", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer},
-            &__quantum__rt__result_array_release);
+  MQT_QIR_REGISTER(__quantum__qis__gphase__body);
+  MQT_QIR_REGISTER(__quantum__qis__cnot__body);
+  MQT_QIR_REGISTER(__quantum__qis__mz__body);
+  MQT_QIR_REGISTER(__quantum__qis__reset__body);
+  MQT_QIR_REGISTER(__quantum__rt__array_create_1d);
+  MQT_QIR_REGISTER(__quantum__rt__array_get_size_1d);
+  MQT_QIR_REGISTER(__quantum__rt__array_get_element_ptr_1d);
+  MQT_QIR_REGISTER(__quantum__rt__array_update_reference_count);
+  MQT_QIR_REGISTER(__quantum__rt__tuple_create);
+  MQT_QIR_REGISTER(__quantum__rt__tuple_update_reference_count);
+  MQT_QIR_REGISTER(__quantum__rt__qubit_allocate);
+  MQT_QIR_REGISTER(__quantum__rt__qubit_release);
+  MQT_QIR_REGISTER(__quantum__rt__qubit_array_allocate);
+  MQT_QIR_REGISTER(__quantum__rt__qubit_array_release);
+  MQT_QIR_REGISTER(__quantum__rt__result_allocate);
+  MQT_QIR_REGISTER(__quantum__rt__result_release);
+  MQT_QIR_REGISTER(__quantum__rt__result_array_allocate);
+  MQT_QIR_REGISTER(__quantum__rt__result_array_release);
+  MQT_QIR_REGISTER(__quantum__rt__initialize);
+  MQT_QIR_REGISTER(__quantum__rt__read_result);
+  MQT_QIR_REGISTER(__quantum__rt__result_record_output);
+  MQT_QIR_REGISTER(__quantum__rt__int_record_output);
+  MQT_QIR_REGISTER(__quantum__rt__double_record_output);
+  MQT_QIR_REGISTER(__quantum__rt__tuple_record_output);
+  MQT_QIR_REGISTER(__quantum__rt__array_record_output);
+  MQT_QIR_REGISTER(__quantum__rt__result_array_record_output);
+#undef MQT_QIR_REGISTER
 
-  addSymbol(registry, "__quantum__rt__initialize", AbiType::Void,
-            {AbiType::Pointer}, &__quantum__rt__initialize);
-  addSymbol(registry, "__quantum__rt__read_result", AbiType::I1,
-            {AbiType::Pointer}, &__quantum__rt__read_result);
-  addSymbol(registry, "__quantum__rt__result_record_output", AbiType::Void,
-            {AbiType::Pointer, AbiType::Pointer},
-            &__quantum__rt__result_record_output);
-  addSymbol(registry, "__quantum__rt__bool_record_output", AbiType::Void,
-            {AbiType::I1, AbiType::Pointer},
-            &__quantum__rt__bool_record_output);
-  addSymbol(registry, "__quantum__rt__int_record_output", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer},
-            &__quantum__rt__int_record_output);
-  addSymbol(registry, "__quantum__rt__double_record_output", AbiType::Void,
-            {AbiType::F64, AbiType::Pointer},
-            &__quantum__rt__double_record_output);
-  addSymbol(registry, "__quantum__rt__tuple_record_output", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer},
-            &__quantum__rt__tuple_record_output);
-  addSymbol(registry, "__quantum__rt__array_record_output", AbiType::Void,
-            {AbiType::I64, AbiType::Pointer},
-            &__quantum__rt__array_record_output);
-  addSymbol(registry, "__quantum__rt__result_array_record_output",
-            AbiType::Void, {AbiType::I64, AbiType::Pointer, AbiType::Pointer},
-            &__quantum__rt__result_array_record_output);
+  addSymbol(
+      registry, "__quantum__rt__write_result", &__quantum__rt__write_result,
+      +[](uint8_t bits, Result* result) {
+        __quantum__rt__write_result((bits & 1U) != 0, result);
+      });
+  addSymbol(
+      registry, "__quantum__rt__bool_record_output",
+      &__quantum__rt__bool_record_output, +[](uint8_t bits, const char* label) {
+        __quantum__rt__bool_record_output((bits & 1U) != 0, label);
+      });
   return registry;
 }
 
 static auto selectRuntimeSymbols(const llvm::Module& module)
-    -> Expected<std::vector<std::pair<std::string, void*>>> {
+    -> Expected<SelectedSymbols> {
   static const auto REGISTRY = createRuntimeRegistry();
-  std::vector<std::pair<std::string, void*>> selected;
+  SelectedSymbols selected;
   for (const auto& function : module) {
     if (!function.isDeclaration() || function.use_empty() ||
         !function.getName().starts_with("__quantum__")) {
       continue;
     }
-    const auto it = REGISTRY.find(function.getName().str());
+    const auto it = REGISTRY.find(function.getName());
     if (it == REGISTRY.end()) {
       return createStringError(
           std::make_error_code(std::errc::invalid_argument),
@@ -418,7 +398,7 @@ static auto selectRuntimeSymbols(const llvm::Module& module)
               function.getName(), *function.getFunctionType(), describe(symbol))
               .str());
     }
-    selected.emplace_back(function.getName().str(), symbol.address);
+    selected.emplace_back(it->first, symbol.address);
   }
   for (const auto& function : module) {
     for (const auto& instruction : llvm::instructions(function)) {
@@ -469,9 +449,7 @@ JitSession::loadModuleFromMemory(const llvm::StringRef irBytes,
 
 JitSession::JitSession(Execution execution, std::optional<uint64_t> randomSeed,
                        llvm::raw_ostream* output)
-    : runtime_(std::make_unique<Runtime>(
-          randomSeed ? *randomSeed : Runtime::generateRandomSeed())),
-      execution_(execution) {
+    : runtime_(std::make_unique<Runtime>(randomSeed)), execution_(execution) {
   if (output != nullptr) {
     runtime_->setOstream(*output);
   } else {
@@ -543,9 +521,8 @@ JitSession::sample(size_t shots,
                    llvm::function_ref<void(std::string_view)> emit,
                    bool* stateAvailable, bool emitHeader,
                    std::optional<SampledOutput>* terminalOutput) {
-  return sampleWithRuntimeImpl(
-      *runtime_, shots, [&](const std::string& shot) { emit(shot); }, emit,
-      emitHeader, stateAvailable, terminalOutput);
+  return sampleWithRuntimeImpl(*runtime_, shots, emit, emitHeader,
+                               stateAvailable, terminalOutput);
 }
 
 Expected<int64_t>
@@ -556,7 +533,8 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   auto* output = runtime.os;
   runtime.disableOutput();
   const auto restore = llvm::scope_exit([&] { runtime.os = output; });
-  if (shots != 0 && (samplingOutputs_ || tryTerminalSampling_)) {
+  if (shots != 0 &&
+      (samplingOutputs_ || branchSampling_ == BranchSampling::TerminalTrial)) {
     std::vector<dd::SamplingOutput> outputs;
     runtime.deferredOutputs_ = &outputs;
     runtime.extractState_ = true;
@@ -583,7 +561,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       return 0;
     }
   }
-  if (!sampleBranches_ || shots == 0) {
+  if (!canSampleBranches() || shots == 0) {
     return sample(
         shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
         stateAvailable, false);
@@ -591,6 +569,26 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   if (stateAvailable != nullptr) {
     *stateAvailable = false;
   }
+  return sampleBranchesWithRuntime(
+      runtime, shots,
+      [&](const std::string& shot, size_t count) { counts[shot] += count; });
+}
+
+Expected<int64_t> JitSession::sampleBranchesWithRuntime(
+    Runtime& runtime, size_t shots,
+    llvm::function_ref<void(const std::string&, size_t)> emit) {
+  if (!canSampleBranches() ||
+      (&runtime != runtime_.get() && !shareCompiledCode_)) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "QIR entry point cannot group branches with this runtime");
+  }
+  if (shots == 0) {
+    return 0;
+  }
+  auto* output = runtime.os;
+  runtime.disableOutput();
+  const auto restoreOutput = llvm::scope_exit([&] { runtime.os = output; });
   Runtime::SamplingBranches branches{.count = shots};
   runtime.samplingBranches_ = &branches;
   const auto restoreBranches =
@@ -602,7 +600,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
     if (auto code = runWithRuntime(runtime); !code || *code != 0) {
       return code;
     }
-    counts[runtime.getMeasurements()] += branches.count;
+    emit(runtime.getMeasurements(), branches.count);
     if (branches.pending.empty()) {
       return 0;
     }
@@ -632,7 +630,6 @@ JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
   results.reserve(shots);
   return sampleWithRuntimeImpl(
       runtime, shots,
-      [&](std::string&& shot) { results.push_back(std::move(shot)); },
       [&](std::string_view shot) { results.emplace_back(shot); }, emitHeader,
       stateAvailable, nullptr);
 }
@@ -641,15 +638,13 @@ Expected<int64_t>
 JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
                               llvm::function_ref<void(std::string_view)> emit,
                               bool emitHeader, bool* stateAvailable) {
-  return sampleWithRuntimeImpl(
-      runtime, shots, [&](const std::string& shot) { emit(shot); }, emit,
-      emitHeader, stateAvailable, nullptr);
+  return sampleWithRuntimeImpl(runtime, shots, emit, emitHeader, stateAvailable,
+                               nullptr);
 }
 
 Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     Runtime& runtime, size_t shots,
-    llvm::function_ref<void(std::string&&)> emitOwned,
-    llvm::function_ref<void(std::string_view)> emitBorrowed, bool emitHeader,
+    llvm::function_ref<void(std::string_view)> emit, bool emitHeader,
     bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
   if (&runtime != runtime_.get() && !shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
@@ -703,22 +698,15 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
           record.text[record.resultOffsets[i]] = shot[i];
         }
         *output << record.text;
+        emit(shot);
       };
-      if (auto error = runtime.sampleMeasurements(
-              *samplingOutputs_, shots,
-              [&](std::string&& shot) {
-                writeShot(shot);
-                emitOwned(std::move(shot));
-              },
-              [&](std::string_view shot) {
-                writeShot(shot);
-                emitBorrowed(shot);
-              })) {
+      if (auto error =
+              runtime.sampleMeasurements(*samplingOutputs_, shots, writeShot)) {
         return error;
       }
     } else {
-      if (auto error = runtime.sampleMeasurements(*samplingOutputs_, shots,
-                                                  emitOwned, emitBorrowed)) {
+      if (auto error =
+              runtime.sampleMeasurements(*samplingOutputs_, shots, emit)) {
         return error;
       }
       if (output != nullptr) {
@@ -734,7 +722,7 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     if (auto code = execute(); !code || *code != 0) {
       return code;
     }
-    emitBorrowed(runtime.getMeasurements());
+    emit(runtime.getMeasurements());
   }
   return 0;
 }
@@ -806,6 +794,66 @@ readStaticCapacity(const llvm::Module& llvmModule,
   return static_cast<size_t>(capacity);
 }
 
+/// Replace calls to a native alias by its standard runtime gate.
+static Error expandNativeAlias(llvm::Function& function,
+                               const mlir::NativeGateAlias& alias,
+                               llvm::StringRef replacement) {
+  auto& module = *function.getParent();
+  auto& context = module.getContext();
+  auto* f64 = llvm::Type::getDoubleTy(context);
+  auto* ptr = llvm::PointerType::getUnqual(context);
+  auto* voidType = llvm::Type::getVoidTy(context);
+  const auto numNative = alias.numNativeParameters();
+  llvm::SmallVector<llvm::Type*> nativeTypes(numNative, f64);
+  nativeTypes.append(alias.numQubits, ptr);
+  if (function.getFunctionType() !=
+      llvm::FunctionType::get(voidType, nativeTypes, false)) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Native QIR gate '" + function.getName() +
+                                 "' must take only its native parameters");
+  }
+  if (auto error = validateNativeABI(
+          function.getCallingConv(), function.getAttributes(),
+          "QIR runtime declaration '" + function.getName() + "'")) {
+    return error;
+  }
+  llvm::SmallVector<llvm::Type*> runtimeTypes(alias.parameters.size(), f64);
+  runtimeTypes.append(alias.numQubits, ptr);
+  const auto runtime = module.getOrInsertFunction(
+      replacement, llvm::FunctionType::get(voidType, runtimeTypes, false));
+  llvm::FunctionCallee phase;
+  if (alias.globalPhase != 0.) {
+    phase = module.getOrInsertFunction(
+        "__quantum__qis__gphase__body",
+        llvm::FunctionType::get(voidType, {f64}, false));
+  }
+  for (auto* user : llvm::make_early_inc_range(function.users())) {
+    auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+    if (call == nullptr || call->getCalledOperand() != &function) {
+      return createStringError(
+          std::make_error_code(std::errc::invalid_argument),
+          "Native QIR gate '" + function.getName() + "' requires direct calls");
+    }
+    llvm::IRBuilder<> builder(call);
+    const llvm::SmallVector<llvm::Value*> operands(call->args());
+    auto arguments = alias.expandParameters<llvm::Value*>(
+        llvm::ArrayRef(operands).take_front(numNative),
+        [&](double value) -> llvm::Value* {
+          return llvm::ConstantFP::get(f64, value);
+        });
+    llvm::append_range(arguments,
+                       llvm::ArrayRef(operands).drop_front(numNative));
+    if (phase) {
+      builder.CreateCall(phase, llvm::ConstantFP::get(f64, alias.globalPhase));
+    }
+    builder.CreateCall(runtime, arguments);
+    call->eraseFromParent();
+  }
+  function.eraseFromParent();
+  return Error::success();
+}
+
+/// Rename target spellings of QIS declarations to MQT Core runtime gates.
 static Error normalizeNativeQISNames(llvm::Module& module) {
   for (auto& function : llvm::make_early_inc_range(module)) {
     auto name = function.getName();
@@ -813,19 +861,22 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       continue;
     }
     auto [gate, specialization] = name.split("__");
-    llvm::StringRef canonical;
-    // Native GPI pulses keep the R(θ, φ) arguments of their compiled gate.
-    if (gate == "r" || gate == "gpi" || gate == "gpi2") {
-      canonical = "prx";
-    } else if (gate == "zz") {
-      canonical = "rzz";
-    } else if (gate == "u") {
-      canonical = "u3";
-    } else if (gate == "measure") {
-      canonical = "mz";
-    } else if (gate == "sdg" || gate == "tdg" || gate == "sxdg" ||
-               gate == "csdg") {
-      canonical = gate.drop_back(2);
+    auto canonical = mlir::canonicalOperationName(gate);
+    const auto alias = specialization == "body"
+                           ? mlir::nativeGateAlias(canonical)
+                           : std::nullopt;
+    if (alias) {
+      canonical = alias->canonicalName.str();
+    }
+    // Runtime names of the QIR gate table that differ from compiler names.
+    canonical = llvm::StringSwitch<std::string>(canonical)
+                    .Case("r", "prx")
+                    .Case("u", "u3")
+                    .Case("id", "i")
+                    .Case("measure", "mz")
+                    .Default(canonical);
+    if (llvm::StringRef(canonical).ends_with("dg")) {
+      canonical.resize(canonical.size() - 2);
       if (specialization == "body") {
         specialization = "adj";
       } else if (specialization == "ctl") {
@@ -833,12 +884,19 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
       } else {
         continue;
       }
-    } else {
+    }
+    if (!alias && canonical == gate) {
       continue;
     }
     const auto replacement =
         (llvm::Twine("__quantum__qis__") + canonical + "__" + specialization)
             .str();
+    if (alias) {
+      if (auto error = expandNativeAlias(function, *alias, replacement)) {
+        return error;
+      }
+      continue;
+    }
     if (auto* existing = module.getFunction(replacement)) {
       if (existing->getFunctionType() != function.getFunctionType()) {
         return createStringError(
@@ -864,7 +922,7 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                              llvm::StringRef expectedProfile) {
 
   std::string entryPointName;
-  std::vector<std::pair<std::string, void*>> runtimeSymbols;
+  SelectedSymbols runtimeSymbols;
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
   auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
@@ -912,6 +970,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     }
     shareCompiledCode_ =
         execution == Execution::Sampling &&
+        // A shared entry point skips each peer runtime's lifecycle hooks.
+        module.getNamedGlobal("llvm.global_ctors") == nullptr &&
+        module.getNamedGlobal("llvm.global_dtors") == nullptr &&
         llvm::all_of(module.globals(),
                      [](const auto& global) {
                        return global.isConstant() && !global.isDeclaration();
@@ -1061,11 +1122,12 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   // Register QIR runtime symbols.
   auto& jd = jit_->getMainJITDylib();
   llvm::orc::SymbolMap hostSymbols;
-  for (const auto& [name, ptr] : runtimeSymbols) {
-    hostSymbols[jit_->mangleAndIntern(name)] = {
-        llvm::orc::ExecutorAddr::fromPtr(ptr), llvm::JITSymbolFlags::Exported};
+  for (const auto& [name, address] : runtimeSymbols) {
+    hostSymbols[jit_->mangleAndIntern(name)] = {address,
+                                                llvm::JITSymbolFlags::Exported};
   }
-  if (auto err = jd.define(llvm::orc::absoluteSymbols(hostSymbols))) {
+  if (auto err =
+          jd.define(llvm::orc::absoluteSymbols(std::move(hostSymbols)))) {
     return err;
   }
 
@@ -1128,10 +1190,12 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
       if (allowTerminalSampling) {
         samplingOutputs_ = getStaticSamplingOutputs(entryPoint);
       }
-      sampleBranches_ = !samplingOutputs_ && execution == Execution::Sampling &&
-                        qir::canSampleBranches(entryPoint);
-      tryTerminalSampling_ =
-          sampleBranches_ && qir::canDeferMeasurements(entryPoint);
+      if (!samplingOutputs_ && execution == Execution::Sampling) {
+        branchSampling_ = classifyBranchSampling(entryPoint);
+        if (!canShareCompiledCode() && canGroupWorkerCounts()) {
+          branchSampling_ = BranchSampling::PerShot;
+        }
+      }
     });
   }
 

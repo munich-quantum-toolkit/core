@@ -4,11 +4,12 @@ kernelspec:
   name: python3
 ---
 
-# C++ libraries and API reference
+# C and C++ libraries and API reference
 
-The <a href="cpp/index.html">native C++ API reference</a> documents the
-installed public headers, including decision diagrams, benchmarks, and QDMI. It
-is generated from the same source revision as this guide.
+The <a href="cpp/index.html">C and C++ API reference</a> covers decision
+diagrams, benchmarks, the {cpp-api:func}`QDMI client <QDMI_session_alloc>`, and
+the C interfaces for {cpp-api:func}`DDSIM <MQT_DDSIM_QDMI_device_initialize>`
+and the {cpp-api:func}`superconducting device <MQT_SC_QDMI_device_initialize>`.
 
 ## Use the wheel's native runtime
 
@@ -95,8 +96,8 @@ Runtime component requires no LLVM SDK.
 
 CMake provides the `MQT::mqt-core` imported executable target. Use
 `mqt-core compile` and `mqt-core bench` in custom commands or from the command
-line. DDSIM launches `mqt-core simulate --worker-socket <socket>` as a separate
-process using its internal worker protocol.
+line. DDSIM launches `mqt-core simulate --worker-socket <endpoint>` as a
+separate process using its internal worker protocol.
 
 ```{code-cell} ipython3
 :tags: [remove-cell]

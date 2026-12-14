@@ -13,27 +13,31 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
 
   let description = [{
     Convert QC references to linear QCO values and thread their current state
-    through gates, functions and structured control flow. A program allocates
-    qubits in the entry block of its `mqt.entry_point` function. Helpers can group existing
-    qubits in local reference buffers. Nested regions can use qubits through
-    supported SCF operations. Control flow with block successors is unsupported.
+    through gates, functions and structured control flow. Helpers and SCF
+    regions can allocate scratch qubits and registers and release them in the
+    same block. Allocations in the program entry block can live until the
+    program ends. Reference buffers that group existing qubits must be in a
+    function's entry block. Control flow with block successors is unsupported.
 
+    Functions that borrow qubits or registers must have a single outer block.
     Private helpers may borrow fixed-size rank-one qubit memrefs with identity
     layout and default memory space. These become qubit tensors. Each updated
     qubit or register argument becomes an additional result in argument order.
-    Borrowed registers must stay complete across calls and region boundaries.
+    A register passed as a tensor to a call or region must be complete.
     A helper cannot consume a borrowed register or return it explicitly.
 
     Each loaded reference denotes a stable slot, including across helper calls.
-    Local registers with constant-index accesses confined to one block can keep
-    their qubits in scalar SSA form until deallocation. Other accesses extract
-    and restore the qubit for each operation. A store may initialize a slot in
-    a reference buffer or write the same reference back to its slot. Entry-block
-    reference buffers become tensors of distinct physical qubits or, in
+    Constant-index accesses can keep qubits in scalar SSA form. Structured
+    control flow can carry individual slots when their indices are statically
+    in bounds. Dynamic accesses and whole-register uses require the complete
+    tensor. A store may initialize a slot in a reference buffer or write the
+    same reference back to its slot. Reference buffers become tensors of
+    distinct physical qubits or, in
     [gate-set synthesis](target_compilation.md#gate-set-synthesis), program
     qubits. Static qubit references are hoisted and coalesced as needed.
 
-    Indices must be in bounds and simultaneous operands must be disjoint.
+    Registers must have positive size. Indices must be in bounds and
+    simultaneous operands must be disjoint.
     The pass diagnoses known violations without inserting runtime checks.
     See the [quantum resource rules](index.md#quantum-resource-rules).
   }];

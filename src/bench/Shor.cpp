@@ -19,10 +19,8 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -127,7 +125,7 @@ Shor::Shor(ShorOptions options)
     : options_(options),
       output_{
           .name = "result",
-          .width = size_t{2} * std::bit_width(options_.number),
+          .width = 2 * static_cast<size_t>(std::bit_width(options_.number)),
       } {}
 
 llvm::Expected<Shor> Shor::create(ShorOptions options) {
@@ -160,8 +158,7 @@ llvm::Expected<ShorEvaluation> Shor::evaluate(const Counts& counts) const {
     if (count == 0) {
       continue;
     }
-    uint64_t phase = 0;
-    std::from_chars(outcome.data(), std::to_address(outcome.end()), phase, 2);
+    const auto phase = *detail::parseBinaryValue(outcome);
     const auto factors =
         recoverFactors(options_, phase, uint64_t{1} << output_.width);
     if (factors) {

@@ -25,7 +25,13 @@ class RewritePatternSet;
 class RewriterBase;
 } // namespace mlir
 
+namespace mlir::qco {
+class UnitaryOpInterface;
+} // namespace mlir::qco
+
 namespace mlir::qco::decomposition {
+
+class SynthesisPhases;
 
 /// Combine rotations with a common generator before native lowering.
 ///
@@ -60,7 +66,7 @@ private:
 /// @p basis when no target is supplied.
 void populateFuseSingleQubitUnitaryRunsPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
-    const CompilerTarget* target = nullptr);
+    const CompilerTarget* target = nullptr, SynthesisPhases* phases = nullptr);
 
 /// Populates patterns that compose profitable parameterized single-qubit runs.
 ///
@@ -73,11 +79,16 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target = nullptr);
 
-/// Merge Z rotations through diagonal gates on native RZ or equatorial targets.
+/// Return whether independent Z rotations commute through every wire of the
+/// gate.
+[[nodiscard]] bool commutesWithZFrames(UnitaryOpInterface gate);
+
+/// Propagate Z rotations on native RZ or equatorial targets.
 ///
-/// Equatorial targets fuse constant single-qubit runs, lower the remaining
-/// single-qubit factors, and absorb Z frames into R. Symbolic gates and
-/// barriers bound constant runs.
+/// Z rotations commute through diagonal gates and through the control wires of
+/// controlled gates. Equatorial targets fuse constant single-qubit runs, lower
+/// the remaining single-qubit factors, and absorb Z frames into R. Symbolic
+/// gates and barriers bound constant runs.
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target);
 

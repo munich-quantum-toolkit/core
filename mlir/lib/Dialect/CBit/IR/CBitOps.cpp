@@ -25,10 +25,12 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/InliningUtils.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -68,7 +70,23 @@ static void attachMemorySlotInterfaces(MLIRContext* context);
 // shortcut: cap per-bit IR growth; raise with compile-time evidence.
 static constexpr int64_t MAX_PROMOTED_REGISTER_WIDTH = 256;
 
+namespace {
+
+struct CBitInlinerInterface final : DialectInlinerInterface {
+  using DialectInlinerInterface::DialectInlinerInterface;
+
+  bool isLegalToInline(Operation* operation, Region* /*destination*/,
+                       bool /*wouldBeCloned*/,
+                       IRMapping& /*valueMapping*/) const final {
+    // Program register names must stay unique in the function entry block.
+    return !operation->hasAttr("mqt.register_name");
+  }
+};
+
+} // namespace
+
 void CBitDialect::initialize() {
+  addInterfaces<CBitInlinerInterface>();
   // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape)
   addAttributes<
 #define GET_ATTRDEF_LIST
@@ -124,6 +142,54 @@ void mlir::cbit::validateStaticRegisterIndex(
   if (*constant >= type.getWidth()) {
     llvm::reportFatalUsageError("Register index is out of bounds");
   }
+}
+
+bool mlir::cbit::mayObserveInitialZero(
+    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten) {
+  if (alloc.getInitialization() != Initialization::Zero) {
+    return false;
+  }
+  auto* block = alloc->getBlock();
+  SmallVector<Operation*> users;
+  for (auto* user : alloc.getResult().getUsers()) {
+    auto* ancestor = block->findAncestorOpInBlock(*user);
+    // Users in other blocks can only observe the register after this block
+    // exits.
+    if (ancestor != nullptr) {
+      users.push_back(ancestor);
+    }
+  }
+  llvm::sort(users, [](Operation* lhs, Operation* rhs) {
+    return lhs->isBeforeInBlock(rhs);
+  });
+  const auto width = alloc.getType().getWidth();
+  llvm::SmallDenseSet<int64_t> written;
+  for (auto* user : users) {
+    if (isa<WriteOp>(user)) {
+      return false;
+    }
+    if (auto load = dyn_cast<LoadOp>(user)) {
+      if (auto index = getConstantIntValue(load.getIndex());
+          index && written.contains(*index)) {
+        continue;
+      }
+    }
+    auto store = dyn_cast<StoreOp>(user);
+    if (!store) {
+      break;
+    }
+    if (auto index = getConstantIntValue(store.getIndex());
+        index && *index >= 0 && *index < width) {
+      written.insert(*index);
+      if (std::cmp_equal(written.size(), width)) {
+        return false;
+      }
+    }
+  }
+  if (overwritten != nullptr) {
+    *overwritten = std::move(written);
+  }
+  return true;
 }
 
 static LogicalResult verifyIndex(Operation* operation, Value registerValue,

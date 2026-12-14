@@ -35,14 +35,9 @@ struct ResultDecodingError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-struct Results {
-  llvm::SmallVector<std::pair<std::string, size_t>> counts;
-  llvm::SmallVector<size_t> memory;
-};
-
 } // namespace
 
-// Qiskit memory supports arbitrary widths, including an empty classical output.
+// Qiskit accepts hexadecimal outcomes wider than a machine word.
 static std::string hexadecimal(llvm::StringRef bits) {
   std::string result = "0x";
   const auto first = bits.find('1');
@@ -70,33 +65,34 @@ template <typename T> static T decoded(llvm::Expected<T> result) {
   return std::move(*result);
 }
 
-static Results readout(const qdmi::Job& job, size_t width, size_t shots,
-                       size_t programIndex,
-                       const std::optional<mlir::ResultLayout>& layout,
-                       bool memory) {
-  Results result;
+static runtime::Readout readout(const qdmi::Job& job, size_t width,
+                                size_t shots, size_t programIndex,
+                                const std::optional<mlir::ResultLayout>& layout,
+                                bool memory) {
+  runtime::Readout result;
+  if (width == 0) {
+    return result;
+  }
   if (memory) {
     const auto packed = unwrap(qdmi::detail::getPackedShots(job, programIndex));
-    auto logical = decoded(runtime::decodeOrderedShots(
-        packed.rows(), packed.count, width, shots, layout));
-    result = {std::move(logical.outcomes), std::move(logical.order)};
-    for (auto& [bits, count] : result.counts) {
+    result = decoded(runtime::decodePackedReadout(packed.rows(), packed.count,
+                                                  width, shots, layout));
+    for (auto& [bits, count] : result.outcomes) {
       bits = hexadecimal(bits);
     }
-  } else if (width != 0) {
+  } else {
     const auto counts = decoded(mlir::decodeCounts(
         unwrap(job.getCounts(programIndex)), width, shots, layout));
-    result.counts.reserve(counts.size());
+    result.outcomes.reserve(counts.size());
     for (const auto& [bits, count] : counts) {
-      result.counts.emplace_back(hexadecimal(bits), count);
+      result.outcomes.emplace_back(hexadecimal(bits), count);
     }
   }
   return result;
 }
 
-void registerResultBindings(nb::module_& m) {
+void registerResultBindings(nb::module_& qiskit) {
   using namespace nb::literals;
-  auto qiskit = m.def_submodule("_qiskit", "Native QDMI readout for Qiskit.");
   const nb::exception<ResultDecodingError> error(qiskit, "ResultDecodingError",
                                                  PyExc_ValueError);
   error.attr("__doc__") =
@@ -110,17 +106,22 @@ void registerResultBindings(nb::module_& m) {
           return readout(job, width, shots, programIndex, layout, memory);
         }();
         llvm::SmallVector<nb::str> keys;
-        keys.reserve(values.counts.size());
+        if (memory) {
+          keys.reserve(values.outcomes.size());
+        }
         nb::typed<nb::dict, nb::str, size_t> counts;
-        for (const auto& [bits, count] : values.counts) {
-          keys.emplace_back(bits.data(), bits.size());
-          counts[keys.back()] = nb::int_(count);
+        for (const auto& [bits, count] : values.outcomes) {
+          nb::str key(bits.data(), bits.size());
+          counts[key] = nb::int_(count);
+          if (memory) {
+            keys.push_back(std::move(key));
+          }
         }
         nb::typed<nb::dict, nb::str, nb::object> result;
         result["counts"] = counts;
         if (memory) {
           nb::typed<nb::list, nb::str> samples;
-          for (const auto index : values.memory) {
+          for (const auto index : values.order) {
             samples.append(keys[index]);
           }
           result["memory"] = samples;
@@ -133,7 +134,7 @@ void registerResultBindings(nb::module_& m) {
 
 Args:
     job: Completed provider job whose results are read.
-    width: Number of logical classical output bits.
+    width: Number of classical output bits. Zero yields empty counts and memory.
     shots: Expected number of shots.
     program_index: Program within a multi-program job.
     layout: Projection from provider output to logical classical bits.
@@ -146,8 +147,7 @@ Returns:
 
 Raises:
     ResultDecodingError: Results violate the declared shot count or layout.
-    RuntimeError: Provider result retrieval fails. Ordered memory requires
-        SHOTS support and never falls back to a histogram.
+    RuntimeError: The device cannot return the requested counts or shots.
 )doc");
 }
 

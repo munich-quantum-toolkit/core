@@ -10,10 +10,12 @@
 
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 
+#include "mqt/Conversion/ConversionUtils.h"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -39,19 +41,27 @@
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Error.h"
+#include "llvm/Support/JSON.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace mlir {
@@ -60,6 +70,105 @@ using namespace qco;
 
 #define GEN_PASS_DEF_JEFFTOQCO
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h.inc"
+
+/// Layout indices are exact nonnegative i64 integers in both representations.
+static std::optional<int64_t> layoutIndex(const llvm::json::Value& value) {
+  auto index = value.getAsUINT64();
+  if (!index || !std::in_range<int64_t>(*index)) {
+    return std::nullopt;
+  }
+  return static_cast<int64_t>(*index);
+}
+
+static FailureOr<DictionaryAttr> decodeLayout(ModuleOp moduleOp,
+                                              StringRef text) {
+  auto parsed = llvm::json::parse(text);
+  if (!parsed) {
+    return moduleOp.emitError()
+           << "invalid mqt.layout JSON: " << llvm::toString(parsed.takeError());
+  }
+  const auto* object = parsed->getAsObject();
+  if (object == nullptr) {
+    return moduleOp.emitError("mqt.layout requires a JSON object");
+  }
+  Builder builder(moduleOp.getContext());
+  NamedAttrList fields;
+  for (const auto& [key, value] : *object) {
+    if (key == "input_count") {
+      auto count = layoutIndex(value);
+      if (!count) {
+        return moduleOp.emitError(
+            "mqt.layout input_count requires a nonnegative i64");
+      }
+      fields.set(key, builder.getI64IntegerAttr(*count));
+      continue;
+    }
+    const auto* array = value.getAsArray();
+    if (array == nullptr ||
+        (key != "initial" && key != "routing" && key != "sites")) {
+      return moduleOp.emitError()
+             << "invalid mqt.layout field: " << StringRef(key);
+    }
+    SmallVector<int64_t> indices;
+    for (const auto& element : *array) {
+      auto index = layoutIndex(element);
+      if (!index) {
+        return moduleOp.emitError() << "mqt.layout " << StringRef(key)
+                                    << " requires nonnegative i64 entries";
+      }
+      indices.push_back(*index);
+    }
+    fields.set(key, builder.getDenseI64ArrayAttr(indices));
+  }
+  auto attr = fields.getDictionary(moduleOp.getContext());
+  if (failed(mqt::QubitLayout::fromAttr(
+          attr, [&] { return moduleOp.emitError(); }))) {
+    return failure();
+  }
+  return attr;
+}
+
+/// Consume layout metadata so a later exchange cannot restore an obsolete
+/// layout.
+static LogicalResult deserializeLayout(ModuleOp moduleOp, bool discardLayout) {
+  auto metadata = jeff::getMetadata(moduleOp.getOperation());
+  if (failed(metadata)) {
+    return failure();
+  }
+  if (!*metadata) {
+    return success();
+  }
+  DictionaryAttr layout;
+  SmallVector<Attribute> other;
+  for (auto entry : *metadata) {
+    auto fields = cast<DictionaryAttr>(entry);
+    if (fields.getAs<StringAttr>("name").getValue() != mqt::kLayoutAttr) {
+      other.push_back(entry);
+      continue;
+    }
+    if (layout) {
+      return moduleOp.emitError("duplicate mqt.layout metadata");
+    }
+    auto text = jeff::deserializeTextMetadata(
+        moduleOp.getLoc(), fields.getAs<DenseI8ArrayAttr>("value"));
+    if (failed(text)) {
+      return failure();
+    }
+    auto decoded = decodeLayout(moduleOp, text->getValue());
+    if (failed(decoded)) {
+      return failure();
+    }
+    layout = *decoded;
+  }
+  if (layout) {
+    if (!discardLayout) {
+      moduleOp->setAttr(mqt::kLayoutAttr, layout);
+    }
+    return jeff::setMetadata(moduleOp.getOperation(),
+                             ArrayAttr::get(moduleOp.getContext(), other));
+  }
+  return success();
+}
 
 /// Restore input names from jeff text metadata.
 static LogicalResult deserializeInputNames(func::FuncOp function) {
@@ -88,96 +197,156 @@ static LogicalResult deserializeInputNames(func::FuncOp function) {
   return success();
 }
 
-/// Returns whether @p op carries a jeff gate modifier
-template <typename JeffOpType>
-[[nodiscard]] static bool isModified(JeffOpType& op) {
-  return op.getNumCtrls() != 0 || op.getIsAdjoint() || op.getPower() != 1;
+/// Lower an allocation in place, preserving a physical site when present.
+static LogicalResult importAllocation(IRRewriter& rewriter,
+                                      jeff::QubitAllocOp op, Block& entryBlock,
+                                      DenseSet<int64_t>& claimedSites) {
+  auto metadata = jeff::getMetadata(op.getOperation());
+  if (failed(metadata)) {
+    return failure();
+  }
+  std::optional<int64_t> site;
+  if (*metadata) {
+    for (auto entry : *metadata) {
+      auto fields = cast<DictionaryAttr>(entry);
+      if (fields.getAs<StringAttr>("name").getValue() != "mqt.static_site") {
+        continue;
+      }
+      if (op->getBlock() != &entryBlock) {
+        return op.emitError(
+            "static sites require an allocation in the program entry block");
+      }
+      auto text = jeff::deserializeTextMetadata(
+          op.getLoc(), fields.getAs<DenseI8ArrayAttr>("value"));
+      if (failed(text)) {
+        return failure();
+      }
+      int64_t id = 0;
+      if (text->getValue().getAsInteger(10, id) || id < 0) {
+        return op.emitError(
+            "mqt.static_site requires a nonnegative decimal i64");
+      }
+      if (site) {
+        return op.emitError(
+            "multiple mqt.static_site entries on one allocation");
+      }
+      if (!claimedSites.insert(id).second) {
+        return op.emitError() << "duplicate static site " << id;
+      }
+      site = id;
+    }
+  }
+  if (site) {
+    rewriter.replaceOpWithNewOp<StaticOp>(op, *site);
+  } else {
+    rewriter.replaceOpWithNewOp<AllocOp>(op);
+  }
+  return success();
 }
 
-/// Nest jeff modifiers in QCO's canonical `ctrl { pow { inv { ... } } }` order.
-///
-/// @param lambda Build the inner operation from its targets and return its
-/// results.
-template <typename JeffOpType>
-static void
-createModified(JeffOpType& op, ConversionPatternRewriter& rewriter,
-               ValueRange controls, ValueRange targets,
-               function_ref<SmallVector<Value>(ValueRange)> lambda) {
+/// Build the ordinary gate directly or wrap it in QCO's canonical
+/// ctrl { pow { inv { ... } } } order.
+template <typename JeffOp, typename Build>
+static void replaceGate(IRRewriter& rewriter, JeffOp op, ValueRange targets,
+                        Build build) {
+  if (!op.getIsAdjoint() && op.getPower() == 1 && op.getNumCtrls() == 0) {
+    rewriter.replaceOp(op, build(targets));
+    return;
+  }
   auto loc = op.getLoc();
-
-  auto inverted = [&](ValueRange invTargets) -> SmallVector<Value> {
+  auto inverted = [&](ValueRange qubits) -> SmallVector<Value> {
     if (!op.getIsAdjoint()) {
-      return lambda(invTargets);
+      return build(qubits);
     }
-    auto invOp = InvOp::create(rewriter, loc, invTargets, lambda);
-    return invOp.getQubitsOut();
+    return InvOp::create(rewriter, loc, qubits, build).getQubitsOut();
   };
-
-  auto raised = [&](ValueRange powTargets) -> SmallVector<Value> {
+  auto raised = [&](ValueRange qubits) -> SmallVector<Value> {
     if (op.getPower() == 1) {
-      return inverted(powTargets);
+      return inverted(qubits);
     }
-    auto powOp = PowOp::create(rewriter, loc, powTargets,
-                               static_cast<double>(op.getPower()), inverted);
-    return powOp.getQubitsOut();
+    return PowOp::create(rewriter, loc, qubits,
+                         static_cast<double>(op.getPower()), inverted)
+        .getQubitsOut();
   };
-
   if (op.getNumCtrls() == 0) {
     rewriter.replaceOp(op, raised(targets));
     return;
   }
-
-  auto ctrlOp = CtrlOp::create(rewriter, loc, controls, targets, raised);
-  SmallVector<Value> results;
-  llvm::append_range(results, ctrlOp.getTargetsOut());
-  llvm::append_range(results, ctrlOp.getControlsOut());
+  auto ctrl =
+      CtrlOp::create(rewriter, loc, op.getInCtrlQubits(), targets, raised);
+  // jeff returns the targets first. QCO returns the controls first.
+  SmallVector<Value> results(ctrl.getTargetsOut());
+  llvm::append_range(results, ctrl.getControlsOut());
   rewriter.replaceOp(op, results);
 }
 
-/// Create a QCO gate with type-converted targets and any jeff modifiers.
-template <typename QCOOpType, typename JeffOpType, std::size_t... TargetIndices,
-          std::size_t... ParamIndices>
-static LogicalResult
-createGateFromJeff(JeffOpType& op, ConversionPatternRewriter& rewriter,
-                   ValueRange controls, ValueRange targets,
-                   ValueRange parameters,
-                   std::index_sequence<TargetIndices...> /*targetIndices*/,
-                   std::index_sequence<ParamIndices...> /*paramIndices*/) {
-  if (!isModified(op)) {
-    rewriter.replaceOpWithNewOp<QCOOpType>(op, targets[TargetIndices]...,
-                                           parameters[ParamIndices]...);
-    return success();
+template <typename Gate, typename JeffOp>
+static LogicalResult importGate(IRRewriter& rewriter, JeffOp op) {
+  constexpr auto numTargets = Gate::getNumTargets();
+  constexpr auto numParams = Gate::getNumParams();
+  if constexpr (std::is_same_v<JeffOp, jeff::CustomOp>) {
+    if (op.getNumTargets() != numTargets || op.getNumParams() != numParams) {
+      return op.emitOpError(
+          "custom gate has the wrong number of targets or parameters");
+    }
   }
-
-  auto lambda = [&](ValueRange innerTargets) -> SmallVector<Value> {
-    auto qcoOp =
-        QCOOpType::create(rewriter, op.getLoc(), innerTargets[TargetIndices]...,
-                          parameters[ParamIndices]...);
-    return qcoOp.getOutputQubits();
-  };
-  createModified(op, rewriter, controls, targets, lambda);
+  auto operands = op->getOperands();
+  auto targets = operands.take_front(numTargets);
+  // Custom and Pauli gates encode parameters after the controls.
+  auto params = (std::is_same_v<JeffOp, jeff::CustomOp> ||
+                 std::is_same_v<JeffOp, jeff::PPROp>)
+                    ? operands.take_back(numParams)
+                    : operands.slice(numTargets, numParams);
+  replaceGate(rewriter, op, targets, [&](ValueRange qubits) {
+    return [&]<size_t... T, size_t... P>(std::index_sequence<T...>,
+                                         std::index_sequence<P...>) {
+      return Gate::create(rewriter, op.getLoc(), qubits[T]..., params[P]...)
+          ->getResults();
+    }(std::make_index_sequence<numTargets>{},
+           std::make_index_sequence<numParams>{});
+  });
   return success();
 }
 
-template <typename QCOOpType, typename JeffOpType, std::size_t NumTargets,
-          std::size_t NumParams>
-static LogicalResult
-createGateFromJeffArity(JeffOpType& op, ConversionPatternRewriter& rewriter,
-                        ValueRange controls, ValueRange targets,
-                        ValueRange parameters = {}) {
-  if (targets.size() != NumTargets) {
-    return rewriter.notifyMatchFailure(
-        op, "Unexpected number of target qubits for jeff-to-QCO conversion");
+/// Scalar qubits already follow SSA use-def chains in both dialects.
+static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
+  if (isa<jeff::QubitFreeOp, jeff::QubitFreeZeroOp>(op)) {
+    rewriter.replaceOpWithNewOp<SinkOp>(op, op->getOperand(0));
+  } else if (isa<jeff::QubitMeasureOp>(op)) {
+    auto measure = MeasureOp::create(rewriter, op->getLoc(), op->getOperand(0));
+    SinkOp::create(rewriter, op->getLoc(), measure.getQubitOut());
+    rewriter.replaceOp(op, measure.getResult());
+  } else if (isa<jeff::QubitMeasureNDOp>(op)) {
+    rewriter.replaceOpWithNewOp<MeasureOp>(op, op->getOperand(0));
+  } else if (isa<jeff::QubitResetOp>(op)) {
+    rewriter.replaceOpWithNewOp<ResetOp>(op, op->getOperand(0));
+  } else {
+    auto custom = dyn_cast<jeff::CustomOp>(op);
+    if (custom && custom.getName() == "barrier" && custom.getParams().empty()) {
+      replaceGate(rewriter, custom, custom.getInTargetQubits(),
+                  [&](ValueRange qubits) {
+                    return BarrierOp::create(rewriter, op->getLoc(), qubits)
+                        .getQubitsOut();
+                  });
+      return success();
+    }
+    auto ppr = dyn_cast<jeff::PPROp>(op);
+#define JEFF_GATE(QCO, JEFF)                                                   \
+  if (auto gate = dyn_cast<jeff::JEFF##Op>(op)) {                              \
+    return importGate<QCO##Op>(rewriter, gate);                                \
   }
-  if (parameters.size() != NumParams) {
-    return rewriter.notifyMatchFailure(
-        op, "Unexpected number of parameters for jeff-to-QCO conversion");
+#define JEFF_CUSTOM(QCO)                                                       \
+  if (custom && custom.getName() == QCO##Op::getBaseSymbol()) {                \
+    return importGate<QCO##Op>(rewriter, custom);                              \
   }
-
-  return createGateFromJeff<QCOOpType, JeffOpType>(
-      op, rewriter, controls, targets, parameters,
-      std::make_index_sequence<NumTargets>{},
-      std::make_index_sequence<NumParams>{});
+#define JEFF_PPR(QCO, P, Q)                                                    \
+  if (ppr && ppr.getPauliGates() == ArrayRef<int32_t>({P, Q})) {               \
+    return importGate<QCO##Op>(rewriter, ppr);                                 \
+  }
+#include "mqt/Conversion/JeffGates.def"
+    return op->emitOpError("unsupported jeff gate");
+  }
+  return success();
 }
 
 /// Convert a jeff index operand to the MLIR index type.
@@ -201,21 +370,6 @@ static Value toIndex(Location loc, Value value,
                                                    value);
 }
 
-/// Convert the jeff custom gate named "barrier" to qco.barrier.
-static void createBarrierOp(jeff::CustomOp& op, jeff::CustomOpAdaptor& adaptor,
-                            ConversionPatternRewriter& rewriter) {
-  auto targets = adaptor.getInTargetQubits();
-  if (!isModified(op)) {
-    rewriter.replaceOpWithNewOp<BarrierOp>(op, targets);
-  } else {
-    auto lambda = [&](ValueRange innerTargets) -> SmallVector<Value> {
-      auto qcoOp = BarrierOp::create(rewriter, op.getLoc(), innerTargets);
-      return qcoOp.getQubitsOut();
-    };
-    createModified(op, rewriter, adaptor.getInCtrlQubits(), targets, lambda);
-  }
-}
-
 /// Resolve the entry point by its index in the function table.
 static FailureOr<func::FuncOp> getEntryPoint(ModuleOp moduleOp) {
   auto entryPointAttr = moduleOp->getAttrOfType<IntegerAttr>("jeff.entrypoint");
@@ -237,7 +391,7 @@ static FailureOr<func::FuncOp> getEntryPoint(ModuleOp moduleOp) {
 
 /// Checks if a type is a linear type
 static bool isLinearType(Type t) {
-  return isa<jeff::QubitType, jeff::QuregType>(t);
+  return isa<QubitType, jeff::QubitType, jeff::QuregType>(t);
 }
 
 /// Returns the CBit type represented by a static one-dimensional i1 tensor.
@@ -314,9 +468,8 @@ static void moveRegion(Region& source, Region& dest,
                        ArrayRef<bool> capturedArguments = {}) {
   auto* oldBlock = &source.back();
   auto* newBlock = &dest.emplaceBlock();
-  rewriter.setInsertionPointToEnd(newBlock);
-
-  IRMapping mapping;
+  SmallVector<Value> args;
+  args.reserve(inValues.size());
   for (auto [oldArg, adapted] :
        llvm::zip_equal(oldBlock->getArguments(), inValues)) {
     if (isLinearType(oldArg.getType()) ||
@@ -325,26 +478,23 @@ static void moveRegion(Region& source, Region& dest,
          !capturedArguments[oldArg.getArgNumber()])) {
       auto newArg = newBlock->addArgument(
           typeConverter->convertType(oldArg.getType()), oldArg.getLoc());
-      mapping.map(oldArg, newArg);
+      args.push_back(newArg);
     } else {
-      mapping.map(oldArg, adapted);
+      args.push_back(adapted);
     }
   }
 
-  for (auto& op : oldBlock->without_terminator()) {
-    rewriter.clone(op, mapping);
-  }
-
   auto* oldTerminator = oldBlock->getTerminator();
+  rewriter.mergeBlocks(oldBlock, newBlock, args);
+  rewriter.setInsertionPoint(oldTerminator);
   SmallVector<Value> yields;
   for (auto index : yieldIndices) {
     auto value = oldTerminator->getOperand(index);
-    yields.push_back(rewriter.getRemappedValue(mapping.lookup(value)));
+    yields.push_back(rewriter.getRemappedValue(value));
   }
 
   if constexpr (std::is_same_v<YieldOpType, scf::ConditionOp>) {
-    auto condition =
-        rewriter.getRemappedValue(mapping.lookup(oldTerminator->getOperand(0)));
+    auto condition = rewriter.getRemappedValue(oldTerminator->getOperand(0));
     rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, condition, yields);
   } else {
     rewriter.replaceOpWithNewOp<YieldOpType>(oldTerminator, yields);
@@ -397,6 +547,18 @@ static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
              : Value{};
 }
 
+/// Keep the entire initializer so export can recover a literal or zero array.
+static void materializeArray(Operation* op, MemRefType type,
+                             DenseElementsAttr elements,
+                             ConversionPatternRewriter& rewriter) {
+  auto array = memref::AllocaOp::create(rewriter, op->getLoc(), type);
+  auto constant = arith::ConstantOp::create(rewriter, op->getLoc(), elements);
+  bufferization::MaterializeInDestinationOp::create(
+      rewriter, op->getLoc(), Type{}, constant, array,
+      /*restrict=*/false, /*writable=*/true);
+  rewriter.replaceOp(op, array);
+}
+
 namespace {
 
 /// Converts jeff.int_array_const1 to cbit.alloc + cbit.store
@@ -439,37 +601,16 @@ struct ConvertJeffArrayConst final : OpConversionPattern<ConstOp> {
   LogicalResult
   matchAndRewrite(ConstOp op, OpAdaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    auto storageType =
-        getClassicalStorageType(op.getType(), this->getTypeConverter());
-    if (!storageType || op.getType().getDimSize(0) !=
-                            static_cast<int64_t>(op.getInArray().size())) {
+    auto type = dyn_cast_or_null<MemRefType>(
+        this->getTypeConverter()->convertType(op.getType()));
+    if (!type || std::cmp_not_equal(op.getType().getDimSize(0),
+                                    op.getInArray().size())) {
       return failure();
     }
-    auto elements =
-        DenseElementsAttr::get(op.getType(), op.getInArrayAttr().asArrayRef());
-    if (auto type = dyn_cast<MemRefType>(storageType);
-        type && elements.getNumElements() > 16) {
-      auto array = memref::AllocaOp::create(rewriter, op.getLoc(), type);
-      auto constant =
-          arith::ConstantOp::create(rewriter, op.getLoc(), elements);
-      bufferization::MaterializeInDestinationOp::create(
-          rewriter, op.getLoc(), Type{}, constant, array,
-          /*restrict=*/false, /*writable=*/true);
-      rewriter.replaceOp(op, array);
-      return success();
-    }
-    SmallVector<Value> values;
-    for (auto element : elements.template getValues<Attribute>()) {
-      values.push_back(arith::ConstantOp::create(rewriter, op.getLoc(),
-                                                 cast<TypedAttr>(element)));
-    }
-    if (isa<FloatType>(op.getType().getElementType())) {
-      rewriter.replaceOpWithNewOp<jeff::FloatArrayCreateOp>(op, op.getType(),
-                                                            values);
-    } else {
-      rewriter.replaceOpWithNewOp<jeff::IntArrayCreateOp>(op, op.getType(),
-                                                          values);
-    }
+    materializeArray(
+        op, type,
+        DenseElementsAttr::get(op.getType(), op.getInArrayAttr().asArrayRef()),
+        rewriter);
     return success();
   }
 };
@@ -550,32 +691,18 @@ struct ConvertJeffArrayZero final : OpConversionPattern<ZeroOp> {
       return rewriter.notifyMatchFailure(
           op, "array length must match its static result width");
     }
-    if (!storageType) {
-      rewriter.replaceOpWithNewOp<arith::ConstantOp>(
-          op, DenseElementsAttr::get(
-                  op.getType(),
-                  rewriter.getZeroAttr(op.getType().getElementType())));
-      return success();
-    }
-    if (auto reg = dyn_cast<cbit::RegisterType>(storageType)) {
+    if (auto reg = dyn_cast_or_null<cbit::RegisterType>(storageType)) {
       rewriter.replaceOpWithNewOp<cbit::AllocOp>(op, reg,
                                                  cbit::Initialization::Zero);
       return success();
     }
-    auto type = cast<MemRefType>(storageType);
-    auto array = memref::AllocaOp::create(rewriter, op.getLoc(), type);
-    auto zero = arith::ConstantOp::create(
-        rewriter, op.getLoc(), rewriter.getZeroAttr(type.getElementType()));
-    auto start = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 0);
-    auto stop = arith::ConstantIndexOp::create(rewriter, op.getLoc(), *length);
-    auto step = arith::ConstantIndexOp::create(rewriter, op.getLoc(), 1);
-    scf::ForOp::create(
-        rewriter, op.getLoc(), start, stop, step, ValueRange{},
-        [&](OpBuilder& builder, Location loc, Value index, ValueRange) {
-          memref::StoreOp::create(builder, loc, zero, array, index);
-          scf::YieldOp::create(builder, loc);
-        });
-    rewriter.replaceOp(op, array);
+    auto elements = DenseElementsAttr::get(
+        op.getType(), rewriter.getZeroAttr(op.getType().getElementType()));
+    if (auto type = dyn_cast_or_null<MemRefType>(storageType)) {
+      materializeArray(op, type, elements, rewriter);
+    } else {
+      rewriter.replaceOpWithNewOp<arith::ConstantOp>(op, elements);
+    }
     return success();
   }
 };
@@ -717,355 +844,24 @@ struct ConvertJeffQuregInsertIndexOpToQCO final
   }
 };
 
-/// Converts jeff.qureg_free_zero to qtensor.dealloc
-struct ConvertJeffQuregFreeZeroOpToQCO final
-    : OpConversionPattern<jeff::QuregFreeZeroOp> {
-  using OpConversionPattern::OpConversionPattern;
+/// QTensor deallocation has no zero-state precondition.
+template <typename FreeOp>
+struct ConvertJeffQuregFree final : OpConversionPattern<FreeOp> {
+  using OpConversionPattern<FreeOp>::OpConversionPattern;
+  using typename OpConversionPattern<FreeOp>::OpAdaptor;
 
   LogicalResult
-  matchAndRewrite(jeff::QuregFreeZeroOp op, OpAdaptor adaptor,
+  matchAndRewrite(FreeOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
     rewriter.replaceOpWithNewOp<qtensor::DeallocOp>(op, adaptor.getQreg());
     return success();
   }
 };
 
-/// Converts jeff.qubit_alloc to qco.alloc
-struct ConvertJeffQubitAllocOpToQCO final
-    : OpConversionPattern<jeff::QubitAllocOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitAllocOp op, OpAdaptor /*adaptor*/,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<AllocOp>(op);
-    return success();
-  }
-};
-
-/// Converts jeff.qubit_free to qco.reset + qco.sink
-struct ConvertJeffQubitFreeOpToQCO final
-    : OpConversionPattern<jeff::QubitFreeOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitFreeOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto resetOp = ResetOp::create(rewriter, op.getLoc(), adaptor.getInQubit());
-    rewriter.replaceOpWithNewOp<SinkOp>(op, resetOp.getQubitOut());
-    return success();
-  }
-};
-
-/// Converts jeff.qubit_free_zero to qco.sink
-struct ConvertJeffQubitFreeZeroOpToQCO final
-    : OpConversionPattern<jeff::QubitFreeZeroOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitFreeZeroOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<SinkOp>(op, adaptor.getInQubit());
-    return success();
-  }
-};
-
-/// Converts jeff.qubit_measure to qco.measure + qco.sink
-struct ConvertJeffQubitMeasureOpToQCO final
-    : OpConversionPattern<jeff::QubitMeasureOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitMeasureOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto loc = op.getLoc();
-    auto measureOp = MeasureOp::create(rewriter, loc, adaptor.getInQubit());
-    SinkOp::create(rewriter, loc, measureOp.getQubitOut());
-    rewriter.replaceOp(op, measureOp.getResult());
-    return success();
-  }
-};
-
-/// Converts jeff.qubit_measure_nd to qco.measure
-struct ConvertJeffQubitMeasureNDOpToQCO final
-    : OpConversionPattern<jeff::QubitMeasureNDOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitMeasureNDOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<MeasureOp>(op, adaptor.getInQubit());
-    return success();
-  }
-};
-
-/// Converts jeff.qubit_reset to qco.reset
-struct ConvertJeffQubitResetOpToQCO final
-    : OpConversionPattern<jeff::QubitResetOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::QubitResetOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<ResetOp>(op, adaptor.getInQubit());
-    return success();
-  }
-};
-
-/// Converts jeff.gphase to qco.gphase
-struct ConvertJeffGPhaseOpToQCO final : OpConversionPattern<jeff::GPhaseOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::GPhaseOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    if (!isModified(op)) {
-      rewriter.replaceOpWithNewOp<GPhaseOp>(op, op.getRotation());
-    } else {
-      auto lambda = [&](ValueRange /*targets*/) -> SmallVector<Value> {
-        GPhaseOp::create(rewriter, op.getLoc(), op.getRotation());
-        return {};
-      };
-      createModified(op, rewriter, adaptor.getInCtrlQubits(), {}, lambda);
-    }
-
-    return success();
-  }
-};
-
-/// Converts one-target, zero-parameter jeff gate to QCO
-template <typename JeffOpType, typename QCOOpType>
-struct ConvertJeffOneTargetZeroParameterToQCO final
-    : OpConversionPattern<JeffOpType> {
-  using OpConversionPattern<JeffOpType>::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(JeffOpType op, JeffOpType::Adaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    return createGateFromJeffArity<QCOOpType, JeffOpType, 1, 0>(
-        op, rewriter, adaptor.getInCtrlQubits(), adaptor.getInQubit());
-  }
-};
-
-/// Converts one-target, one-parameter jeff gate to QCO
-template <typename JeffOpType, typename QCOOpType>
-struct ConvertJeffOneTargetOneParameterToQCO final
-    : OpConversionPattern<JeffOpType> {
-  using OpConversionPattern<JeffOpType>::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(JeffOpType op, JeffOpType::Adaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    return createGateFromJeffArity<QCOOpType, JeffOpType, 1, 1>(
-        op, rewriter, adaptor.getInCtrlQubits(), adaptor.getInQubit(),
-        op.getRotation());
-  }
-};
-
-/// Converts jeff.u to qco.u
-struct ConvertJeffUOpToQCO final : OpConversionPattern<jeff::UOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::UOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    return createGateFromJeffArity<UOp, jeff::UOp, 1, 3>(
-        op, rewriter, adaptor.getInCtrlQubits(), adaptor.getInQubit(),
-        {op.getTheta(), op.getPhi(), op.getLambda()});
-  }
-};
-
-/// Converts jeff.swap to qco.swap
-struct ConvertJeffSwapOpToQCO final : OpConversionPattern<jeff::SwapOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::SwapOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    return createGateFromJeffArity<SWAPOp, jeff::SwapOp, 2, 0>(
-        op, rewriter, adaptor.getInCtrlQubits(),
-        {adaptor.getInQubitOne(), adaptor.getInQubitTwo()});
-  }
-};
-
-/// Converts jeff.custom to the corresponding QCO operation
-///
-/// @par Example:
-/// ```mlir
-/// %q_out:2 = jeff.custom "iswap"() {is_adjoint = false, num_ctrls = 0 : i8,
-/// power = 1 : i8} %q0_in, %q1_in : !jeff.qubit, !jeff.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// %q0_out, %q1_out = qco.iswap %q0_in, %q1_in : !qco.qubit, !qco.qubit ->
-/// !qco.qubit, !qco.qubit
-/// ```
-struct ConvertJeffCustomOpToQCO final : OpConversionPattern<jeff::CustomOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::CustomOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto controls = adaptor.getInCtrlQubits();
-    auto targets = adaptor.getInTargetQubits();
-    auto params = op.getParams();
-    auto name = op.getName();
-
-    if (name == "sx") {
-      if (targets.size() != 1 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom sx expects exactly one target and no parameters");
-      }
-      return createGateFromJeffArity<SXOp, jeff::CustomOp, 1, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "barrier") {
-      if (!params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom barrier operations must not have parameters");
-      }
-      createBarrierOp(op, adaptor, rewriter);
-      return success();
-    }
-    if (name == "r") {
-      if (targets.size() != 1 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom r expects one target and two parameters");
-      }
-      return createGateFromJeffArity<ROp, jeff::CustomOp, 1, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "iswap") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom iswap expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<iSWAPOp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "dcx") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom dcx expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<DCXOp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "ecr") {
-      if (targets.size() != 2 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom ecr expects two targets and no parameters");
-      }
-      return createGateFromJeffArity<ECROp, jeff::CustomOp, 2, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "xx_plus_yy") {
-      if (targets.size() != 2 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom xx_plus_yy expects two targets and two parameters");
-      }
-      return createGateFromJeffArity<XXPlusYYOp, jeff::CustomOp, 2, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "xx_minus_yy") {
-      if (targets.size() != 2 || params.size() != 2) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom xx_minus_yy expects two targets and two parameters");
-      }
-      return createGateFromJeffArity<XXMinusYYOp, jeff::CustomOp, 2, 2>(
-          op, rewriter, controls, targets, params);
-    }
-    if (name == "rccx") {
-      if (targets.size() != 3 || !params.empty()) {
-        return rewriter.notifyMatchFailure(
-            op, "Custom rccx expects three targets and no parameters");
-      }
-      return createGateFromJeffArity<RCCXOp, jeff::CustomOp, 3, 0>(
-          op, rewriter, controls, targets, params);
-    }
-    return rewriter.notifyMatchFailure(op,
-                                       "Unsupported custom operation: " + name);
-  }
-};
-
-/// Converts jeff.ppr to the corresponding QCO operation
-///
-/// @par Example:
-/// ```mlir
-/// %q_out:2 = jeff.ppr(%theta, [1, 1]) {is_adjoint = false, num_ctrls = 0 : i8,
-/// power = 1 : i8} %q0_in, %q1_in : !jeff.qubit, !jeff.qubit
-/// ```
-/// is converted to
-/// ```mlir
-/// %q0_out, %q1_out = qco.rxx(%theta) %q0_in, %q1_in : !qco.qubit, !qco.qubit
-/// ```
-struct ConvertJeffPPROpToQCO final : OpConversionPattern<jeff::PPROp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(jeff::PPROp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto pauliGates = op.getPauliGates();
-    auto targets = adaptor.getInQubits();
-    auto controls = adaptor.getInCtrlQubits();
-    if (pauliGates.size() != 2 || targets.size() != 2) {
-      return rewriter.notifyMatchFailure(
-          op, "Only PPR operations with exactly 2 Pauli gates are supported");
-    }
-
-    if (pauliGates[0] == 1 && pauliGates[1] == 1) {
-      return createGateFromJeffArity<RXXOp, jeff::PPROp, 2, 1>(
-          op, rewriter, controls, targets, op.getRotation());
-    }
-    if (pauliGates[0] == 2 && pauliGates[1] == 2) {
-      return createGateFromJeffArity<RYYOp, jeff::PPROp, 2, 1>(
-          op, rewriter, controls, targets, op.getRotation());
-    }
-    if (pauliGates[0] == 3 && pauliGates[1] == 1) {
-      return createGateFromJeffArity<RZXOp, jeff::PPROp, 2, 1>(
-          op, rewriter, controls, targets, op.getRotation());
-    }
-    if (pauliGates[0] == 3 && pauliGates[1] == 3) {
-      return createGateFromJeffArity<RZZOp, jeff::PPROp, 2, 1>(
-          op, rewriter, controls, targets, op.getRotation());
-    }
-
-    return rewriter.notifyMatchFailure(op, "Unsupported PPR operation");
-  }
-};
-
-/// Converts jeff.switch to qco.if
-///
-/// @par Example:
-/// ```mlir
-/// %q_out = jeff.switch(%condition) : i1 -> (!jeff.qubit)
-/// case 0 args(%a = %q_in) {
-///   %jeff.yield %a : !jeff.qubit
-/// }
-/// case 1 args(%a = %q_in) {
-///   %q_res = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
-///   %a
-/// : !jeff.qubit
-///   jeff.yield %q_res : !jeff.qubit
-/// }
-/// default args(%a = %q_in) {
-///   jeff.yield %a : !jeff.qubit
-/// }
-/// ```
-/// is converted to
-/// ```mlir
-/// %q_out = qco.if %condition args(%a = %q_in) -> (!qco.qubit) {
-///   %q_res = qco.x %a : !qco.qubit
-///   qco.yield %q_res : !qco.qubit
-/// } else args(%a = %q_in) {
-///   qco.yield %a : !qco.qubit
-/// }
-/// ```
+/// Map Boolean cases 0 and 1 to else and then. QCO groups classical
+/// results before linear ones and captures enclosing storage by reference.
 struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   using OpConversionPattern::OpConversionPattern;
-
-  /// Cloning a region exposes nested operations of the same kind.
-  void initialize() { setHasBoundedRewriteRecursion(); }
 
   LogicalResult
   matchAndRewrite(jeff::SwitchOp op, OpAdaptor adaptor,
@@ -1138,32 +934,8 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   }
 };
 
-/// Converts jeff.for to scf.for
-///
-/// @par Example:
-/// ```mlir
-/// %reg_out = jeff.for %iv = %start to %stop step %step args(%a = %reg_in) ->
-/// (!jeff.qureg<2>) : i32 {
-///   %reg0, %q0 = jeff.qureg_extract_index(%iv) %a : (!jeff.qureg<2>, i32) ->
-/// (!jeff.qureg<2>, !jeff.qubit)
-///   %q1 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %q0
-///   :
-/// !jeff.qubit
-///   %reg1 = jeff.qureg_insert_index(%iv) %reg0 %q1 : (!jeff.qureg<2>, i32,
-/// !jeff.qubit) -> !jeff.qureg<2>
-///   jeff.yield %reg1 : !jeff.qureg<2>
-/// }
-/// ```
-/// is converted to
-/// ```mlir
-/// %reg_out = scf.for %iv = %start to %stop step %step iter_args(%a = %reg_in)
-/// -> (tensor<2x!qco.qubit>) {
-///   %reg0, %q0 = qtensor.extract %a[%iv] : tensor<2x!qco.qubit>
-///   %q1 = qco.h %q0 : !qco.qubit
-///   %reg1 = qtensor.insert %q1 into %reg0[%iv] : tensor<2x!qco.qubit>
-///   scf.yield %reg1 : tensor<2x!qco.qubit>
-/// }
-/// ```
+/// The integer induction variable is the only argument that needs a cast.
+/// Move the body with its own yield, even when there are no loop arguments.
 struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1188,61 +960,25 @@ struct ConvertJeffForOpToQCO final : OpConversionPattern<jeff::ForOp> {
     auto stop = toIndex(loc, adaptor.getStop(), rewriter);
     auto step = toIndex(loc, adaptor.getStep(), rewriter);
 
-    auto scfFor = scf::ForOp::create(rewriter, loc, start, stop, step,
-                                     adaptor.getInValues());
-
-    auto* jeffBody = &op.getBody().front();
-    auto* scfBody = scfFor.getBody();
-
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPointToStart(scfBody);
-
-    auto iv = arith::IndexCastOp::create(rewriter, loc,
-                                         jeffBody->getArgument(0).getType(),
-                                         scfFor.getInductionVar());
-    SmallVector<Value> args = {iv.getResult()};
-    for (auto arg : scfFor.getRegionIterArgs()) {
-      args.push_back(arg);
-    }
-
-    rewriter.mergeBlocks(jeffBody, scfBody, args);
-
+    auto scfFor = scf::ForOp::create(
+        rewriter, loc, start, stop, step, adaptor.getInValues(),
+        [&](OpBuilder& builder, Location bodyLoc, Value iv,
+            ValueRange iterArgs) {
+          auto index = arith::IndexCastOp::create(
+              builder, bodyLoc, body.getArgument(0).getType(), iv);
+          SmallVector<Value> args{index};
+          llvm::append_range(args, iterArgs);
+          rewriter.mergeBlocks(&body, builder.getInsertionBlock(), args);
+        });
     rewriter.replaceOp(op, scfFor.getResults());
     return success();
   }
 };
 
-/// Converts jeff.while to scf.while
-///
-/// @par Example:
-/// ```mlir
-/// %targets_out = jeff.while : (!jeff.qubit) -> (!jeff.qubit) args(%arg0 = %q)
-/// {
-///   %q1, %cond = jeff.qubit_measure_nd %arg0 : !jeff.qubit, i1
-///   jeff.yield %cond, %q1 : i1, !jeff.qubit
-/// } args(%arg0) {
-///   %q2 = jeff.h {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8}
-///   %arg0
-///  : !jeff.qubit
-///   jeff.yield %q2 : !jeff.qubit
-///   }
-/// ```
-/// is converted to
-/// ```mlir
-/// %targets_out = scf.while (%arg0 = %q0) : (!qco.qubit) -> !qco.qubit {
-///   %q1 = qco.measure %arg0 : !qco.qubit
-///   scf.condition(%cond) %q1 : !qco.qubit
-/// } do {
-/// ^bb0(%arg0: !qco.qubit):
-///   %q2 = qco.h %arg0 : !qco.qubit
-///   scf.yield %q2 : !qco.qubit
-/// }
-/// ```
+/// Drop invariant captures from the loop signature. The condition and
+/// backedge can forward different tuples, so track their indices separately.
 struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
   using OpConversionPattern::OpConversionPattern;
-
-  /// Cloning a region exposes nested operations of the same kind.
-  void initialize() { setHasBoundedRewriteRecursion(); }
 
   LogicalResult
   matchAndRewrite(jeff::WhileOp op, OpAdaptor adaptor,
@@ -1325,7 +1061,7 @@ struct ConvertJeffWhileOpToQCO final : OpConversionPattern<jeff::WhileOp> {
   }
 };
 
-/// Converts jeff.yield to QCO
+/// The moved jeff.for body still ends with its original yield.
 struct ConvertJeffYieldOpToQCO final : OpConversionPattern<jeff::YieldOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -1400,7 +1136,42 @@ protected:
         });
     JeffToQCOTypeConverter typeConverter(context, preserveArrayValues);
     DenseSet<Operation*> sharedArrayUpdates;
-    const auto unsupportedInputs = moduleOp.walk([&](Operation* operation) {
+    DenseSet<int64_t> claimedSites;
+    size_t quantumAllocations = 0;
+    IRRewriter rewriter(context);
+    auto sourceQubit = jeff::QubitType::get(context);
+    auto qubit = QubitType::get(context);
+    // Lower scalar wires in SSA order while checking array ownership.
+    const auto conversion = moduleOp->walk<
+        WalkOrder::PreOrder>([&](Operation* operation) -> WalkResult {
+      if (isa<jeff::QubitOperation>(operation)) {
+        rewriter.setInsertionPoint(operation);
+        if (auto alloc = dyn_cast<jeff::QubitAllocOp>(operation)) {
+          ++quantumAllocations;
+          if (failed(importAllocation(rewriter, alloc,
+                                      entryPoint->getBody().front(),
+                                      claimedSites))) {
+            return WalkResult::interrupt();
+          }
+        } else if (failed(importQubitOp(rewriter, operation))) {
+          return WalkResult::interrupt();
+        }
+        return WalkResult::skip();
+      }
+      if (isa<jeff::QuregAllocOp>(operation)) {
+        ++quantumAllocations;
+      }
+      if (isa<func::FuncOp, func::CallOp, jeff::QuregExtractIndexOp,
+              jeff::SwitchOp, jeff::ForOp, jeff::WhileOp>(operation)) {
+        convertBoundaryTypes(operation, sourceQubit, qubit);
+      } else if (!isa<jeff::QuregInsertIndexOp, jeff::YieldOp, func::ReturnOp>(
+                     operation) &&
+                 (llvm::is_contained(operation->getOperandTypes(), qubit) ||
+                  llvm::any_of(operation->getResultTypes(),
+                               llvm::IsaPred<jeff::QubitType>))) {
+        operation->emitOpError("unsupported operation on a jeff qubit");
+        return WalkResult::interrupt();
+      }
       if (auto constant = dyn_cast<jeff::IntArrayConst1Op>(operation);
           constant && getCBitType(constant.getType()) &&
           std::cmp_not_equal(constant.getInArray().size(),
@@ -1477,7 +1248,12 @@ protected:
       }
       return WalkResult::advance();
     });
-    if (unsupportedInputs.wasInterrupted()) {
+    if (conversion.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
+    if (!claimedSites.empty() && claimedSites.size() != quantumAllocations) {
+      moduleOp.emitError("cannot mix static and dynamic qubit allocations");
       signalPassFailure();
       return;
     }
@@ -1550,28 +1326,13 @@ protected:
                  ConvertJeffArrayLength<jeff::IntArrayLengthOp>,
                  ConvertJeffArrayLength<jeff::FloatArrayLengthOp>>(
         typeConverter, context, PatternBenefit(2));
-    patterns.add<
-        ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
-        ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffQuregFreeZeroOpToQCO,
-        ConvertJeffQubitAllocOpToQCO, ConvertJeffQubitFreeOpToQCO,
-        ConvertJeffQubitFreeZeroOpToQCO, ConvertJeffQubitMeasureOpToQCO,
-        ConvertJeffQubitMeasureNDOpToQCO, ConvertJeffQubitResetOpToQCO,
-        ConvertJeffGPhaseOpToQCO,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::IOp, IdOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::XOp, XOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::YOp, YOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::ZOp, ZOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::HOp, HOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::SOp, SOp>,
-        ConvertJeffOneTargetZeroParameterToQCO<jeff::TOp, TOp>,
-        ConvertJeffOneTargetOneParameterToQCO<jeff::RxOp, RXOp>,
-        ConvertJeffOneTargetOneParameterToQCO<jeff::RyOp, RYOp>,
-        ConvertJeffOneTargetOneParameterToQCO<jeff::RzOp, RZOp>,
-        ConvertJeffOneTargetOneParameterToQCO<jeff::R1Op, POp>,
-        ConvertJeffUOpToQCO, ConvertJeffSwapOpToQCO, ConvertJeffCustomOpToQCO,
-        ConvertJeffPPROpToQCO, ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
-        ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
-                                                          context);
+    patterns
+        .add<ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
+             ConvertJeffQuregInsertIndexOpToQCO,
+             ConvertJeffQuregFree<jeff::QuregFreeZeroOp>,
+             ConvertJeffQuregFree<jeff::QuregFreeOp>, ConvertJeffSwitchOpToQCO,
+             ConvertJeffForOpToQCO, ConvertJeffWhileOpToQCO,
+             ConvertJeffYieldOpToQCO>(typeConverter, context);
 
     // Apply the conversion
     if (applyPartialConversion(moduleOp, target, std::move(patterns))
@@ -1580,6 +1341,10 @@ protected:
       return;
     }
 
+    if (failed(deserializeLayout(moduleOp, discardLayout))) {
+      signalPassFailure();
+      return;
+    }
     moduleOp->removeAttr("jeff.entrypoint");
     moduleOp->removeAttr("jeff.strings");
     moduleOp->removeAttr("jeff.tool");

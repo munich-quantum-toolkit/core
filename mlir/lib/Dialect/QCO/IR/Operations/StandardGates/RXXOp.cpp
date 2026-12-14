@@ -8,20 +8,15 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/PatternMatch.h"
-#include "mlir/Support/LLVM.h"
 
 #include <cmath>
 #include <complex>
-#include <optional>
 #include <variant>
 
 using namespace mlir;
@@ -35,14 +30,6 @@ void RXXOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand);
 }
 
-void RXXOp::getOptimizationPatterns(RewritePatternSet& results,
-                                    MLIRContext* /*context*/) {
-  results.add(removeZeroRotation<RXXOp>);
-  results.add(+[](RXXOp op, PatternRewriter& rewriter) {
-    return mergeTwoTargetOneParameter(op, rewriter, true);
-  });
-}
-
 Matrix4x4 RXXOp::unitaryMatrix(const double theta) {
   using namespace std::complex_literals;
 
@@ -53,11 +40,4 @@ Matrix4x4 RXXOp::unitaryMatrix(const double theta) {
                                  m0, mc, ms, m0,  // row 1
                                  m0, ms, mc, m0,  // row 2
                                  ms, m0, m0, mc); // row 3
-}
-
-std::optional<Matrix4x4> RXXOp::getUnitaryMatrix() {
-  if (const auto theta = valueToDouble(getTheta())) {
-    return unitaryMatrix(*theta);
-  }
-  return std::nullopt;
 }

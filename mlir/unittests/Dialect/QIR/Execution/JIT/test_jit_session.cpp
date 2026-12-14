@@ -25,6 +25,7 @@
 #include "mlir/IR/BuiltinOps.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -99,9 +100,9 @@ protected:
 
 TEST_F(JitSessionTest, BindsRuntimeForStaticConstructorsAndDestructors) {
   constexpr llvm::StringRef ir = R"(
-@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_ctors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @setup, ptr null }]
-@llvm.global_dtors = appending global [1 x { i32, ptr, ptr }]
+@llvm.global_dtors = appending constant [1 x { i32, ptr, ptr }]
     [{ i32, ptr, ptr } { i32 65535, ptr @cleanup, ptr null }]
 define void @setup() {
   call void @__quantum__qis__x__body(ptr null)
@@ -128,6 +129,7 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
     auto sessionOwner = value(qir::JitSession::create(
         ir, "static-lifecycle", qir::Execution::Sampling, 42, &sink));
     auto& session = *sessionOwner;
+    EXPECT_FALSE(session.canShareCompiledCode());
     EXPECT_EQ(value(session.run()), 1);
   }).get();
   EXPECT_EQ(sink.str(), "OUTPUT\tBOOL\ttrue\nOUTPUT\tBOOL\tfalse\n");
@@ -241,23 +243,12 @@ TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
   }
 }
 
-TEST_F(JitSessionTest, LoadModuleFromUnterminatedMemory) {
+TEST_F(JitSessionTest, RecordsOutputsFromUnterminatedBuffer) {
   auto program = getProgram("BellPairStatic.ll");
   const auto size = program.size();
   program += "outside the input buffer";
   auto sessionOwner = value(qir::JitSession::create(
       llvm::StringRef(program.data(), size), "BellPairStatic.ll"));
-  auto& session = *sessionOwner;
-  session.runtime().setOstream(sink);
-  ASSERT_EQ(value(session.run()), 0);
-  EXPECT_FALSE(session.runtime().getMeasurements().empty());
-}
-
-TEST_F(JitSessionTest, SamplingRecordsOutputs) {
-  const auto program = getProgram("BellPairStatic.ll");
-  // qir::Execution::Sampling is the default Execution mode
-  auto sessionOwner =
-      value(qir::JitSession::create(program, "BellPairStatic.ll"));
   auto& session = *sessionOwner;
   session.runtime().setOstream(sink);
   ASSERT_EQ(value(session.run()), 0);
@@ -438,6 +429,43 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
   EXPECT_EQ(session.runtime().getMeasurements(), "1");
 }
 
+TEST_F(JitSessionTest, WritableResultsReplaceDeferredMeasurements) {
+  constexpr llvm::StringRef ir = R"(
+define i64 @main() #0 {
+  call void @__quantum__rt__initialize(ptr null)
+  call void @__quantum__qis__h__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__rt__write_result(i1 true, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__write_result(i1 false, ptr null)
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  ret i64 0
+}
+declare void @__quantum__rt__initialize(ptr)
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__write_result(i1, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_qubits"="1" "required_num_results"="1" }
+)";
+  auto session = value(qir::JitSession::create(
+      ir, "overwritten-measurement", qir::Execution::Sampling, 17, &sink));
+  std::vector<std::string> shots;
+  ASSERT_EQ(value(session->sample(16, shots)), 0);
+  EXPECT_EQ(shots, std::vector<std::string>(16, "10"));
+  std::map<std::string, size_t> counts;
+  bool retained = false;
+  ASSERT_EQ(value(session->sampleCounts(16, counts, &retained)), 0);
+  EXPECT_EQ(counts, (std::map<std::string, size_t>{{"10", 16}}));
+  EXPECT_TRUE(retained);
+  const auto state = value(session->runtime().takeState());
+  const auto amplitudes = value(dd::getVector(state.edge));
+  ASSERT_EQ(amplitudes.size(), 2);
+  for (const auto amplitude : amplitudes) {
+    EXPECT_NEAR(std::abs(amplitude), std::sqrt(0.5), 1e-12);
+  }
+}
+
 TEST_F(JitSessionTest, SupportsNativeOneAndTwoControlExtensions) {
   constexpr std::string_view ir = R"(
 define i64 @native_controls() #0 {
@@ -467,6 +495,39 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
   EXPECT_EQ(session.runtime().getMeasurements(), "11");
 }
 
+TEST_F(JitSessionTest, ExecutesTargetGateSpellings) {
+  // Each gate moves the state toward "11"; skipping any one changes it.
+  constexpr std::string_view ir = R"(
+define i64 @target_spellings() #0 {
+  call void @__quantum__rt__initialize(ptr null)
+  call void @__quantum__qis__gpi__body(double 0.0, ptr null)
+  call void @__quantum__qis__xx__body(double 3.141592653589793, ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__sqrt_iswap__body(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__sqrt_iswap__body(ptr null, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__gpi2__body(double 0.0, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__gpi2__body(double 0.0, ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  ret i64 0
+}
+declare void @__quantum__rt__initialize(ptr)
+declare void @__quantum__qis__gpi__body(double, ptr)
+declare void @__quantum__qis__gpi2__body(double, ptr)
+declare void @__quantum__qis__xx__body(double, ptr, ptr)
+declare void @__quantum__qis__sqrt_iswap__body(ptr, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubits"="2" "required_num_results"="2" }
+)";
+  auto sessionOwner = value(qir::JitSession::create(ir, "TargetSpellings.ll"));
+  auto& session = *sessionOwner;
+  session.runtime().setOstream(sink);
+  EXPECT_EQ(value(session.run()), 0);
+  EXPECT_EQ(session.runtime().getMeasurements(), "11");
+}
+
 TEST_F(JitSessionTest, RejectsObsoleteQubitAllocationSignature) {
   constexpr std::string_view ir = R"(
 define i64 @legacy() #0 {
@@ -489,6 +550,7 @@ attributes #0 = { "entry_point" }
 TEST_F(JitSessionTest, SupportsGenericControlledSpecialization) {
   constexpr std::string_view ir = R"(
 define i64 @generic_controlled() #0 {
+entry:
   call void @__quantum__rt__initialize(ptr null)
   %control0 = call ptr @__quantum__rt__qubit_allocate(ptr null)
   %control1 = call ptr @__quantum__rt__qubit_allocate(ptr null)
@@ -511,11 +573,17 @@ define i64 @generic_controlled() #0 {
   call void @__quantum__qis__x__body(ptr %control1)
   call void @__quantum__qis__x__body(ptr %control2)
   call void @__quantum__qis__rx__ctl(ptr %controls, ptr %args)
-  call void @__quantum__qis__mz__body(ptr %target, ptr %result)
-  call void @__quantum__rt__result_record_output(ptr %result, ptr null)
-  call void @__quantum__rt__result_release(ptr %result)
   call void @__quantum__rt__tuple_update_reference_count(ptr %args, i32 -1)
   call void @__quantum__rt__array_update_reference_count(ptr %controls, i32 -1)
+  br label %readout
+readout:
+  %again = phi i1 [ true, %entry ], [ false, %readout ]
+  call void @__quantum__qis__mz__body(ptr %target, ptr %result)
+  br i1 %again, label %readout, label %done
+done:
+  call void @__quantum__rt__result_record_output(ptr %result, ptr null)
+  call void @__quantum__rt__result_release(ptr %result)
+  call void @__quantum__qis__reset__body(ptr %target)
   call void @__quantum__rt__qubit_release(ptr %control0)
   call void @__quantum__rt__qubit_release(ptr %control1)
   call void @__quantum__rt__qubit_release(ptr %control2)
@@ -531,6 +599,7 @@ declare ptr @__quantum__rt__tuple_create(i64)
 declare void @__quantum__qis__x__body(ptr)
 declare void @__quantum__qis__rx__ctl(ptr, ptr)
 declare void @__quantum__qis__mz__body(ptr, ptr)
+declare void @__quantum__qis__reset__body(ptr)
 declare void @__quantum__rt__result_record_output(ptr, ptr)
 declare void @__quantum__rt__result_release(ptr)
 declare void @__quantum__rt__tuple_update_reference_count(ptr, i32)
@@ -544,6 +613,69 @@ attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" }
   session.runtime().setOstream(sink);
   EXPECT_EQ(value(session.run()), 0);
   EXPECT_EQ(session.runtime().getMeasurements(), "1");
+
+  ASSERT_TRUE(session.canGroupWorkerCounts());
+  std::map<std::string, size_t> counts;
+  ASSERT_EQ(value(session.sampleCounts(32, counts)), 0);
+  const std::map<std::string, size_t> expected{{"1", 32}};
+  EXPECT_EQ(counts, expected);
+  counts.clear();
+  const auto worker = value(session.makeWorkerRuntime(17));
+  ASSERT_EQ(value(session.sampleBranchesWithRuntime(
+                *worker, 32,
+                [&](const std::string& shot, size_t count) {
+                  counts[shot] += count;
+                })),
+            0);
+  EXPECT_EQ(counts, expected);
+
+  auto terminalIR = std::string(ir);
+  constexpr llvm::StringLiteral reset =
+      "call void @__quantum__qis__reset__body(ptr %target)";
+  terminalIR.erase(terminalIR.find(reset), reset.size());
+  auto terminal =
+      value(qir::JitSession::create(terminalIR, "terminal-control"));
+  bool retained = false;
+  EXPECT_EQ(value(terminal->sampleCounts(32, counts, &retained)), 0);
+  EXPECT_TRUE(retained);
+  EXPECT_EQ(counts, expected);
+
+  // The second iteration applies a gate on a different wire after readout.
+  terminalIR.insert(terminalIR.find("call void @__quantum__qis__mz"),
+                    "call void @__quantum__qis__x__body(ptr %control0)\n  ");
+  auto interleaved =
+      value(qir::JitSession::create(terminalIR, "interleaved-control"));
+  EXPECT_FALSE(interleaved->canSampleBranches());
+  EXPECT_EQ(value(interleaved->sampleCounts(32, counts, &retained)), 0);
+  EXPECT_FALSE(retained);
+  EXPECT_EQ(counts, expected);
+
+  constexpr llvm::StringLiteral release =
+      "call void @__quantum__rt__tuple_update_reference_count(ptr %args, i32 "
+      "-1)";
+  constexpr llvm::StringLiteral record =
+      "call void @__quantum__rt__result_record_output(ptr %result, ptr null)";
+  using Mutation = std::pair<std::string_view, std::string_view>;
+  constexpr std::array mutations{
+      Mutation{release,
+               "call void @__quantum__rt__tuple_update_reference_count(ptr "
+               "%args, i32 1)"},
+      Mutation{record, "call void @__quantum__rt__result_record_output(ptr "
+                       "%result, ptr %args)"},
+      Mutation{"store double 3.141592653589793, ptr %angle_slot",
+               "%header = getelementptr i8, ptr %args, i64 -8\n"
+               "  store i64 16, ptr %header\n"
+               "  store double 3.141592653589793, ptr %angle_slot"},
+  };
+  for (const auto& [original, changed] : mutations) {
+    SCOPED_TRACE(changed);
+    const auto pos = ir.find(original);
+    ASSERT_NE(pos, std::string_view::npos);
+    auto variant = std::string(ir);
+    variant.replace(pos, original.size(), changed);
+    auto fallback = value(qir::JitSession::create(variant, "generic-control"));
+    EXPECT_FALSE(fallback->canSampleBranches());
+  }
 }
 
 TEST_F(JitSessionTest, RejectsQirRunnerPauliRotationAbi) {
@@ -870,18 +1002,13 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
 
 TEST(QIRBatchSampling, SeedReproducesBellSamples) {
   const auto ir = getProgram("BellPairStatic.ll");
-  auto firstOwner =
-      value(qir::JitSession::create(ir, "first", qir::Execution::Sampling, 42));
-  auto& first = *firstOwner;
-  auto secondOwner = value(
-      qir::JitSession::create(ir, "second", qir::Execution::Sampling, 42));
-  auto& second = *secondOwner;
-  first.runtime().disableOutput();
-  second.runtime().disableOutput();
+  auto session = value(qir::JitSession::create(
+      ir, "bell", qir::Execution::Sampling, 42, nullptr));
   std::vector<std::string> a;
   std::vector<std::string> b;
-  ASSERT_EQ(value(first.sample(256, a)), 0);
-  ASSERT_EQ(value(second.sample(256, b)), 0);
+  ASSERT_EQ(value(session->sample(256, a)), 0);
+  session->runtime().seed(42);
+  ASSERT_EQ(value(session->sample(256, b)), 0);
   EXPECT_EQ(a, b);
   EXPECT_THAT(a, testing::Each(testing::AnyOf("00", "11")));
   EXPECT_THAT(a, testing::Contains("00"));

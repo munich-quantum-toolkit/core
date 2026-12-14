@@ -16,6 +16,7 @@
 #include "dd/Package.hpp"
 #include "dd/ShotStreams.hpp"
 #include "dd/StateGeneration.hpp"
+#include "dd/WorkerBudget.hpp"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
@@ -57,6 +58,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
@@ -65,24 +67,19 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <charconv>
 #include <cmath>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <functional>
 #include <future>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <span>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -90,57 +87,9 @@
 #include <vector>
 
 namespace mlir::qco {
-namespace {
-struct WorkerBudget {
-  std::mutex mutex;
-  std::condition_variable available;
-  size_t active = 0;
-  const size_t limit = [] {
-    const size_t hardware = static_cast<size_t>(std::max(
-        1U, llvm::heavyweight_hardware_concurrency().compute_thread_count()));
-    if (const char* raw = std::getenv("MQT_CORE_DD_WORKER_BUDGET")) {
-      const std::string_view value(raw);
-      size_t parsed = 0;
-      const auto [end, error] =
-          std::from_chars(value.data(), value.data() + value.size(), parsed);
-      if (error == std::errc{} && end == value.data() + value.size() &&
-          parsed > 0) {
-        return std::min(parsed, hardware);
-      }
-    }
-    return hardware;
-  }();
-};
-} // namespace
-
-static WorkerBudget& workerBudget() {
-  static WorkerBudget budget;
+static dd::WorkerBudget& workerBudget() {
+  static dd::WorkerBudget budget;
   return budget;
-}
-
-static size_t reserveSamplingWorkers(size_t requested, size_t held = 0) {
-  auto& budget = workerBudget();
-  std::unique_lock lock(budget.mutex);
-  // Once a sampler has a slot, it can run all its streams with that grant.
-  if (held == 0) {
-    budget.available.wait(lock, [&] { return budget.active < budget.limit; });
-  }
-  const size_t extra = std::min(requested - held, budget.limit - budget.active);
-  budget.active += extra;
-  return held + extra;
-}
-
-static void releaseSamplingWorkers(size_t count) {
-  if (count == 0) {
-    return;
-  }
-  auto& budget = workerBudget();
-  {
-    const std::scoped_lock lock(budget.mutex);
-    assert(budget.active >= count);
-    budget.active -= count;
-  }
-  budget.available.notify_all();
 }
 
 namespace {
@@ -255,6 +204,8 @@ struct ClassicalEnv {
   };
 
   DenseMap<Value, Attribute> values;
+  // Consecutive single-use tensor inserts can share one construction buffer.
+  DenseMap<Value, SmallVector<Attribute>> pendingInserts;
   DenseMap<Value, dd::Qubit> deferredMeasurements;
   Operation** deferredMeasurementUse = nullptr;
   /// Shared storage preserves CBit register identity across `func.call`.
@@ -357,8 +308,8 @@ struct WalkState {
   DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr;
   size_t remainingWhileIterations;
   size_t maxQubits;
-  DenseSet<Operation*> activeCalls;
-  SymbolTableCollection symbols;
+  llvm::SmallPtrSet<Operation*, 4> activeCalls;
+  SymbolTableCollection& symbols;
 };
 
 using RuntimeValue = std::variant<dd::Qubit, TensorState, Attribute,
@@ -948,6 +899,69 @@ applyArrayInitializer(bufferization::MaterializeInDestinationOp init,
     storage = std::make_shared<SmallVector<Attribute>>();
   }
   storage->assign(values.begin(), values.end());
+  return success();
+}
+
+static LogicalResult snapshotArray(bufferization::ToTensorOp op,
+                                   ClassicalEnv& classical) {
+  auto type = dyn_cast<RankedTensorType>(op.getResult().getType());
+  auto storage = classical.memrefs.lookup(op.getBuffer());
+  if (!type || !storage ||
+      type.getShape() != ArrayRef<int64_t>(storage->shape) ||
+      !op.getBuffer().getDefiningOp<memref::AllocaOp>() ||
+      storage->size != storage->storage->values->size()) {
+    return op.emitError("array snapshots require whole static local storage");
+  }
+  auto& elements = *storage->storage->values;
+  if (llvm::any_of(elements, [](Attribute element) { return !element; })) {
+    return op.emitError("cannot return uninitialized array elements");
+  }
+  classical.values[op.getResult()] = DenseElementsAttr::get(type, elements);
+  return success();
+}
+
+/// jeff imports a returned array as a rank-one tensor updated by value.
+static LogicalResult applyTensorInsert(tensor::InsertOp insert,
+                                       ClassicalEnv& classical) {
+  auto type = insert.getResult().getType();
+  if (type.getRank() != 1 || !type.hasStaticShape() ||
+      !isSupportedClassicalType(type.getElementType())) {
+    return insert.emitError(
+        "QCO DD simulation requires a static rank-one scalar tensor");
+  }
+  auto index = lookupIndex(insert.getIndices().front(), classical, insert);
+  auto element = lookupAttribute(insert.getScalar(), classical, insert);
+  if (failed(index) || failed(element)) {
+    return failure();
+  }
+  if (*index < 0 || *index >= type.getDimSize(0)) {
+    return insert.emitError("tensor index out of range");
+  }
+  SmallVector<Attribute> elements;
+  auto source = insert.getDest();
+  if (auto it = classical.pendingInserts.find(source);
+      it != classical.pendingInserts.end()) {
+    elements = std::move(it->second);
+    classical.pendingInserts.erase(it);
+  } else {
+    auto data =
+        dyn_cast_if_present<DenseElementsAttr>(classical.lookup(source));
+    if (!data) {
+      return insert.emitError("tensor update requires a dense array");
+    }
+    auto values = data.getValues<Attribute>();
+    elements.assign(values.begin(), values.end());
+  }
+  elements[static_cast<size_t>(*index)] = *element;
+  if (insert->hasOneUse()) {
+    auto next = dyn_cast<tensor::InsertOp>(*insert->getUsers().begin());
+    if (next && next->getBlock() == insert->getBlock() &&
+        next.getDest() == insert.getResult()) {
+      classical.pendingInserts[insert.getResult()] = std::move(elements);
+      return success();
+    }
+  }
+  classical.values[insert.getResult()] = DenseElementsAttr::get(type, elements);
   return success();
 }
 
@@ -1706,7 +1720,8 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
     if (!zeros) {
       return op->emitError(llvm::toString(zeros.takeError()));
     }
-    extended = walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false);
+    extended = llvm::cantFail(
+        walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false));
     walk.dd->incRef(extended);
     walk.dd->decRef(*zeros);
   }
@@ -1750,6 +1765,9 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .Case(
           [](arith::ConstantOp constant) { return validateConstant(constant); })
+      .Case([&](tensor::InsertOp insert) {
+        return applyTensorInsert(insert, *walk.classical);
+      })
       .Case([&](tensor::ExtractOp extract) -> LogicalResult {
         auto value =
             lookupAttribute(extract.getTensor(), *walk.classical, extract);
@@ -1875,6 +1893,17 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .template Case<memref::AllocOp, memref::AllocaOp>(
           [&](auto alloc) { return applyMemRefAlloc(alloc, *walk.classical); })
+      .Case([&](bufferization::ToTensorOp view) {
+        return snapshotArray(view, *walk.classical);
+      })
+      .Case([&](bufferization::AllocTensorOp copy) -> LogicalResult {
+        if (!copy.getCopy()) {
+          return copy.emitError(
+              "QCO DD simulation requires an initialized tensor");
+        }
+        // Tensor attributes already own an immutable copy of the elements.
+        return walk.classical->bindFrom(copy.getCopy(), copy.getResult(), copy);
+      })
       .Case([&](bufferization::MaterializeInDestinationOp init) {
         return applyArrayInitializer(init, *walk.classical);
       })
@@ -1889,6 +1918,39 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .Case([&](memref::SubViewOp subview) {
         return applyMemRefSubview(subview, *walk.classical);
+      })
+      .Case([&](memref::ReinterpretCastOp castOp) -> LogicalResult {
+        const auto type = castOp.getType();
+        if (!type.hasStaticShape() ||
+            !llvm::is_contained(type.getShape(), int64_t{0}) ||
+            !castOp.getOffsets().empty() || !castOp.getSizes().empty() ||
+            !castOp.getStrides().empty()) {
+          return castOp.emitError()
+                 << "QCO DD simulation requires statically empty memref "
+                    "reinterpret casts";
+        }
+        const auto source = walk.classical->memrefs.find(castOp.getSource());
+        if (source == walk.classical->memrefs.end()) {
+          return castOp.emitError()
+                 << "classical memref is not mapped for QCO DD simulation";
+        }
+        auto view = std::make_shared<ClassicalEnv::MemRefState>();
+        view->storage = source->second->storage;
+        view->shape.assign(type.getShape().begin(), type.getShape().end());
+        view->strides.assign(castOp.getStaticStrides().begin(),
+                             castOp.getStaticStrides().end());
+        view->offset = castOp.getStaticOffsets().front();
+        walk.classical->memrefs[castOp.getResult()] = std::move(view);
+        return success();
+      })
+      .Case([&](memref::CastOp castOp) -> LogicalResult {
+        if (!memref::CastOp::canFoldIntoConsumerOp(castOp)) {
+          return castOp.emitError()
+                 << "QCO DD simulation requires memref casts that only erase "
+                    "shape and layout information";
+        }
+        return bindValuePairs(castOp.getSource(), castOp.getDest(), walk,
+                              castOp);
       })
       .Case([&](memref::DimOp dim) -> LogicalResult {
         const auto storage = walk.classical->memrefs.find(dim.getSource());
@@ -2297,6 +2359,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
   QubitMap qubits = std::move(prepared->qubits);
   TensorMap tensors = std::move(prepared->tensors);
   ClassicalEnv classical = std::move(prepared->classical);
+  SymbolTableCollection symbols;
   WalkState walkState{
       .qubits = &qubits,
       .tensors = &tensors,
@@ -2306,6 +2369,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2320,7 +2384,7 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
 static FailureOr<dd::VectorDD>
 simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
              const PreparedState& prepared, std::mt19937_64* rng,
-             const DDExecutionOptions& options,
+             const DDExecutionOptions& options, SymbolTableCollection& symbols,
              const DenseSet<Operation*>* deferredMeasurements = nullptr,
              ClassicalEnv* finalClassical = nullptr,
              DenseSet<dd::Qubit>* deferredMeasuredWires = nullptr,
@@ -2356,6 +2420,7 @@ simulateImpl(func::FuncOp func, const dd::VectorDD& in, dd::Package& dd,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+      .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
 
@@ -2382,7 +2447,59 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
     dd.decRef(in);
     return failure();
   }
-  return simulateImpl(func, in, dd, *prepared, &rng, options);
+  SymbolTableCollection symbols;
+  return simulateImpl(func, in, dd, *prepared, &rng, options, symbols);
+}
+
+FailureOr<std::vector<Attribute>>
+simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
+                const DDArgumentBindings& argumentBindings,
+                const DDExecutionOptions& options) {
+  auto owner = dd::Package::create(0);
+  if (!owner) {
+    return func.emitError(llvm::toString(owner.takeError()));
+  }
+  auto& package = **owner;
+  auto prepared = prepare(func, package, argumentBindings, options.maxQubits);
+  if (failed(prepared)) {
+    return failure();
+  }
+  auto initial = dd::makeZeroState(prepared->qubits.numQubits, package);
+  if (!initial) {
+    return func.emitError(llvm::toString(initial.takeError()));
+  }
+  SymbolTableCollection symbols;
+  ClassicalEnv classical;
+  auto state = simulateImpl(func, *initial, package, *prepared, &rng, options,
+                            symbols, nullptr, &classical);
+  if (failed(state)) {
+    return failure();
+  }
+  package.decRef(*state);
+  auto* terminator = func.getBody().front().getTerminator();
+  std::vector<Attribute> results;
+  results.reserve(terminator->getNumOperands());
+  for (Value output : terminator->getOperands()) {
+    if (auto reg = classical.registers.lookup(output)) {
+      SmallVector<bool> bits;
+      bits.reserve(reg->size());
+      for (const auto& cell : *reg) {
+        if (!cell.value) {
+          return terminator->emitError(
+              "returned bit register contains an undefined element");
+        }
+        bits.push_back(*cell.value);
+      }
+      results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
+      continue;
+    }
+    auto value = lookupAttribute(output, classical, terminator);
+    if (failed(value)) {
+      return failure();
+    }
+    results.push_back(*value);
+  }
+  return results;
 }
 
 static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
@@ -2494,8 +2611,9 @@ simulateStatevector(func::FuncOp func, dd::Package& dd,
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
   }
+  SymbolTableCollection symbols;
   auto state =
-      simulateImpl(func, *initial, dd, *prepared, nullptr, options,
+      simulateImpl(func, *initial, dd, *prepared, nullptr, options, symbols,
                    &plan->deferredMeasurements, nullptr, &measuredWires,
                    &deferredMeasurementUse, /*validateQuantumReturn=*/false);
   if (failed(state) && deferredMeasurementUse != nullptr) {
@@ -2520,7 +2638,7 @@ expectationValues(func::FuncOp func,
   if (failed(state)) {
     return failure();
   }
-  const auto guard = llvm::make_scope_exit([&] { package.decRef(*state); });
+  const auto guard = llvm::scope_exit([&] { package.decRef(*state); });
   auto values = package.expectationValues(*state, observables);
   if (!values) {
     return func.emitError(llvm::toString(values.takeError()));
@@ -2715,10 +2833,11 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       .count = shots,
   };
   Block& entry = func.getBody().front();
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
-  std::function<LogicalResult(Block::iterator, Group)> visit =
-      [&](Block::iterator current, Group group) -> LogicalResult {
-    const auto guard = llvm::make_scope_exit([&] { dd.decRef(group.state); });
+  const auto visit = [&](const auto& self, Block::iterator current,
+                         Group group) -> LogicalResult {
+    const auto guard = llvm::scope_exit([&] { dd.decRef(group.state); });
     WalkState walk{
         .qubits = &group.qubits,
         .tensors = &group.tensors,
@@ -2729,6 +2848,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
         .remainingWhileIterations = group.remainingWhileIterations,
         .maxQubits =
             std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
+        .symbols = symbols,
     };
     walk.activeCalls.insert(func.getOperation());
     while (!group.frames.empty() ||
@@ -2908,10 +3028,9 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       }
       const auto oneCount = group.count - zeroCount;
       auto advance = std::next(current);
-      const auto collapse = [&](Group& branch, bool measuredZero,
-                                dd::fp probability) -> LogicalResult {
-        dd.performCollapsingMeasurement(branch.state, *q, probability,
-                                        measuredZero);
+      const auto collapse = [&](Group& branch, bool measuredZero) {
+        dd.performCollapsingMeasurement(
+            branch.state, *q, measuredZero ? pzero : pone, measuredZero);
         if (measure) {
           branch.classical.values[measure.getResult()] =
               BoolAttr::get(measure.getContext(), !measuredZero);
@@ -2924,23 +3043,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
           }
           branch.qubits.bind(reset.getQubitOut(), *q);
         }
-        branch.remainingWhileIterations = walk.remainingWhileIterations;
-        return success();
       };
-      if (zeroCount == 0) {
-        if (failed(collapse(group, false, pone))) {
-          return failure();
-        }
+      if (zeroCount == 0 || oneCount == 0) {
+        collapse(group, oneCount == 0);
         current = advance;
         continue;
       }
-      if (oneCount == 0) {
-        if (failed(collapse(group, true, pzero))) {
-          return failure();
-        }
-        current = advance;
-        continue;
-      }
+      group.remainingWhileIterations = walk.remainingWhileIterations;
       Group other{
           .state = group.state,
           .qubits = group.qubits,
@@ -2952,11 +3061,8 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       };
       dd.incRef(other.state);
       group.count = zeroCount;
-      if (failed(collapse(group, true, pzero)) ||
-          failed(collapse(other, false, pone))) {
-        dd.decRef(other.state);
-        return failure();
-      }
+      collapse(group, true);
+      collapse(other, false);
       // Equal nodes represent the same normalized state up to root phase.
       if (reset && group.state.p == other.state.p) {
         group.count += other.count;
@@ -2968,7 +3074,7 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       if (group.count < other.count) {
         std::swap(group, other);
       }
-      if (failed(visit(advance, std::move(other)))) {
+      if (failed(self(self, advance, std::move(other)))) {
         return failure();
       }
       current = advance;
@@ -3016,27 +3122,29 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
     }
     return success();
   };
-  if (failed(visit(entry.begin(), std::move(first)))) {
+  if (failed(visit(visit, entry.begin(), std::move(first)))) {
     return failure();
   }
   return counts;
 }
 
-static FailureOr<std::map<std::string, size_t>>
+static LogicalResult
 sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
            std::mt19937_64& rng, const PreparedState& prepared,
-           std::vector<std::string>* shotResults,
-           std::optional<dd::VectorDD>* retainedState, const SamplingPlan& plan,
-           const DDExecutionOptions& options, bool collectCounts,
-           bool forceDynamic = false, bool* adaptiveFallback = nullptr) {
+           std::vector<std::string>* shotResults, dd::VectorDD* retainedState,
+           const SamplingPlan& plan, const DDExecutionOptions& options,
+           std::map<std::string, size_t>* counts,
+           bool* adaptiveFallback = nullptr) {
+  assert((counts != nullptr || shotResults != nullptr) &&
+         "missing sample destination");
   auto initial = dd::makeZeroState(prepared.qubits.numQubits, dd);
   if (!initial) {
     return func.emitError(llvm::toString(initial.takeError()));
   }
   const auto in = *initial;
   const auto inputGuard = llvm::scope_exit([&] { dd.decRef(in); });
+  SymbolTableCollection symbols;
   GateCache gateCache(dd);
-  std::map<std::string, size_t> counts;
   const auto record = [&](const ClassicalEnv& classical,
                           std::string basis) -> LogicalResult {
     auto outcome = encodeOutcome(plan.outputs, classical, std::move(basis),
@@ -3044,8 +3152,8 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     if (failed(outcome)) {
       return failure();
     }
-    if (collectCounts) {
-      ++counts[*outcome];
+    if (counts != nullptr) {
+      ++(*counts)[*outcome];
     }
     if (shotResults != nullptr) {
       shotResults->push_back(std::move(*outcome));
@@ -3053,25 +3161,27 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
     return success();
   };
 
-  if (!plan.dynamic && !forceDynamic) {
+  // Only the terminal trial can request fallback to adaptive execution.
+  if (adaptiveFallback != nullptr) {
     // Entry-block gates execute only once during a terminal trial.
     gateCache.uncachedBlock = &func.getBody().front();
     ClassicalEnv classical;
     DenseSet<dd::Qubit> measuredWires;
     Operation* deferredMeasurementUse = nullptr;
     dd.incRef(in);
-    auto state = simulateImpl(
-        func, in, dd, prepared, nullptr, options, &plan.deferredMeasurements,
-        &classical, &measuredWires, &deferredMeasurementUse, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, nullptr, options, symbols,
+                     &plan.deferredMeasurements, &classical, &measuredWires,
+                     &deferredMeasurementUse, true, &gateCache);
     if (succeeded(state)) {
       const auto guard = llvm::scope_exit([&] { dd.decRef(*state); });
-      if (shotResults == nullptr && collectCounts) {
+      if (shotResults == nullptr) {
         auto sampled =
             sampleTerminalCounts(func, *state, plan, classical, shots, rng);
         if (failed(sampled)) {
           return failure();
         }
-        counts = std::move(*sampled);
+        *counts = std::move(*sampled);
       } else {
         for (size_t i = 0; i < shots; ++i) {
           auto outcome = dd.measureAll(*state, false, rng);
@@ -3087,23 +3197,21 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
         *retainedState = *state;
         dd.incRef(*state);
       }
-      return counts;
+      return success();
     }
     if (deferredMeasurementUse == nullptr) {
       return failure();
     }
-    if (adaptiveFallback != nullptr) {
-      *adaptiveFallback = true;
-      return counts;
-    }
+    *adaptiveFallback = true;
+    return success();
   }
 
-  gateCache.uncachedBlock = nullptr;
   for (size_t i = 0; i < shots; ++i) {
     ClassicalEnv classical;
     dd.incRef(in);
-    auto state = simulateImpl(func, in, dd, prepared, &rng, options, nullptr,
-                              &classical, nullptr, nullptr, true, &gateCache);
+    auto state =
+        simulateImpl(func, in, dd, prepared, &rng, options, symbols, nullptr,
+                     &classical, nullptr, nullptr, true, &gateCache);
     if (failed(state)) {
       return failure();
     }
@@ -3120,11 +3228,11 @@ sampleImpl(func::FuncOp func, dd::Package& dd, size_t shots,
       return failure();
     }
   }
-  return counts;
+  return success();
 }
 
 static FailureOr<std::map<std::string, size_t>>
-sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
+sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
               const DDArgumentBindings& argumentBindings,
               std::vector<std::string>* shotResults,
               DDSamplingState* retainedState, const DDExecutionOptions& options,
@@ -3136,15 +3244,16 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
   if (shotResults != nullptr) {
     shotResults->clear();
   }
-  size_t workers = shots == 0 ? 0 : reserveSamplingWorkers(1);
+  size_t workers = shots == 0 ? 0 : workerBudget().reserve(1);
   const auto release =
-      llvm::make_scope_exit([&] { releaseSamplingWorkers(workers); });
+      llvm::scope_exit([&] { workerBudget().release(workers); });
   auto packageResult = dd::Package::create(0);
   if (!packageResult) {
     return func.emitError(llvm::toString(packageResult.takeError()));
   }
   auto dd = std::move(*packageResult);
-  std::mt19937_64 rng(seed == 0 ? std::random_device{}() : seed);
+  const auto baseSeed = seed ? *seed : std::random_device{}();
+  std::mt19937_64 rng(baseSeed);
   auto prepared = prepare(func, *dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
@@ -3159,19 +3268,21 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
   if (shotResults != nullptr) {
     shotResults->reserve(shots);
   }
+  std::map<std::string, size_t> counts;
+  auto* histogram = collectCounts ? &counts : nullptr;
   if (!plan->dynamic) {
     bool adaptive = false;
-    std::optional<dd::VectorDD> state;
-    auto result =
-        sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
-                   retainedState != nullptr ? &state : nullptr, *plan, options,
-                   collectCounts, /*forceDynamic=*/false, &adaptive);
-    if (failed(result) || !adaptive) {
-      if (succeeded(result) && state && retainedState != nullptr) {
-        retainedState->state = *state;
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          retainedState != nullptr ? &retainedState->state
+                                                   : nullptr,
+                          *plan, options, histogram, &adaptive))) {
+      return failure();
+    }
+    if (!adaptive) {
+      if (retainedState != nullptr) {
         retainedState->dd = std::move(dd);
       }
-      return result;
+      return counts;
     }
   }
   if (auto regions = collectBranchingOps(func)) {
@@ -3186,7 +3297,7 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
   }
   requestedWorkers = std::min(requestedWorkers, shots);
   if (requestedWorkers > 1 && func.getContext()->isMultithreadingEnabled()) {
-    workers = reserveSamplingWorkers(requestedWorkers, workers);
+    workers = workerBudget().reserve(requestedWorkers, workers);
   }
   if (requestWorkers && workers > 1) {
     const size_t accepted = requestWorkers(workers);
@@ -3194,90 +3305,77 @@ sampleProgram(func::FuncOp func, size_t shots, uint64_t seed,
       return func.emitError()
              << "sampling worker grant must be between 1 and " << workers;
     }
-    releaseSamplingWorkers(workers - accepted);
+    workerBudget().release(workers - accepted);
     workers = accepted;
   }
-  const size_t streamCount = seed != 0 ? requestedWorkers : workers;
+  const size_t streamCount = seed ? requestedWorkers : workers;
   if (streamCount == 1) {
-    return sampleImpl(func, *dd, shots, rng, *prepared, shotResults, nullptr,
-                      *plan, options, collectCounts, /*forceDynamic=*/true);
+    if (failed(sampleImpl(func, *dd, shots, rng, *prepared, shotResults,
+                          nullptr, *plan, options, histogram))) {
+      return failure();
+    }
+    return counts;
   }
-  struct Worker {
-    std::unique_ptr<dd::Package> dd;
-    PreparedState prepared;
-  };
-  std::vector<Worker> work;
-  work.reserve(workers);
-  work.push_back({
-      .dd = std::move(dd),
-      .prepared = std::move(*prepared),
-  });
+  SmallVector<std::unique_ptr<dd::Package>, 8> packages;
+  packages.reserve(workers);
+  packages.push_back(std::move(dd));
   for (size_t i = 1; i < workers; ++i) {
-    auto created = dd::Package::create(0);
+    auto created = dd::Package::create(prepared->qubits.numQubits);
     if (!created) {
       return func.emitError(llvm::toString(created.takeError()));
     }
-    auto package = std::move(*created);
-    auto next = prepare(func, *package, argumentBindings, options.maxQubits);
-    if (failed(next)) {
-      return failure();
-    }
-    work.push_back({
-        .dd = std::move(package),
-        .prepared = std::move(*next),
-    });
+    packages.push_back(std::move(*created));
   }
-  const auto streams =
-      dd::makeShotStreams(shots, streamCount, seed != 0 ? seed : rng());
-  SmallVector<std::map<std::string, size_t>, 8> parts(streamCount);
+  const auto streams = dd::makeShotStreams(shots, streamCount, baseSeed);
+  SmallVector<std::map<std::string, size_t>, 8> parts(
+      collectCounts ? workers - 1 : 0);
   SmallVector<std::vector<std::string>, 8> samples(
       shotResults != nullptr ? streamCount : 0);
-  const auto run = [&](size_t index) {
-    auto& worker = work[index];
+  const auto run = [&](size_t index, std::map<std::string, size_t>* part) {
     for (size_t i = index; i < streamCount; i += workers) {
       std::mt19937_64 streamRng(streams[i].seed);
       if (shotResults != nullptr) {
         samples[i].reserve(streams[i].shots);
       }
-      auto part = sampleImpl(func, *worker.dd, streams[i].shots, streamRng,
-                             worker.prepared,
-                             shotResults != nullptr ? &samples[i] : nullptr,
-                             nullptr, *plan, options, collectCounts,
-                             /*forceDynamic=*/true);
-      if (failed(part)) {
+      if (failed(sampleImpl(func, *packages[index], streams[i].shots, streamRng,
+                            *prepared,
+                            shotResults != nullptr ? &samples[i] : nullptr,
+                            nullptr, *plan, options, part))) {
         return failure();
       }
-      parts[i] = std::move(*part);
     }
     return success();
   };
   SmallVector<std::future<LogicalResult>, 8> tasks;
   for (size_t i = 1; i < workers; ++i) {
-    tasks.push_back(std::async(std::launch::async, run, i));
+    tasks.push_back(std::async(std::launch::async, run, i,
+                               collectCounts ? &parts[i - 1] : nullptr));
   }
-  bool allSucceeded = succeeded(run(0));
+  bool allSucceeded = succeeded(run(0, histogram));
   for (auto& task : tasks) {
     allSucceeded &= succeeded(task.get());
   }
   if (!allSucceeded) {
     return failure();
   }
-  std::map<std::string, size_t> counts;
-  for (size_t i = 0; i < streamCount; ++i) {
-    for (const auto& [outcome, count] : parts[i]) {
-      counts[outcome] += count;
-    }
-    if (shotResults != nullptr) {
-      shotResults->insert(shotResults->end(),
-                          std::make_move_iterator(samples[i].begin()),
-                          std::make_move_iterator(samples[i].end()));
+  for (auto& sample : samples) {
+    shotResults->insert(shotResults->end(),
+                        std::make_move_iterator(sample.begin()),
+                        std::make_move_iterator(sample.end()));
+  }
+  for (auto& part : parts) {
+    while (!part.empty()) {
+      auto entry = counts.insert(part.extract(part.begin()));
+      if (!entry.inserted) {
+        entry.position->second += entry.node.mapped();
+      }
     }
   }
   return counts;
 }
 
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed,
+sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
        const DDArgumentBindings& argumentBindings,
        std::vector<std::string>* shotResults, DDSamplingState* retainedState,
        const DDExecutionOptions& options, size_t workers) {
@@ -3286,7 +3384,7 @@ sample(func::FuncOp func, size_t shots, uint64_t seed,
 }
 
 FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, uint64_t seed,
+sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
        const DDArgumentBindings& argumentBindings,
        std::vector<std::string>* shotResults, DDSamplingState* retainedState,
        const DDExecutionOptions& options, size_t workers,
@@ -3295,7 +3393,8 @@ sample(func::FuncOp func, size_t shots, uint64_t seed,
                        retainedState, options, workers, true, requestWorkers);
 }
 
-LogicalResult sampleShots(func::FuncOp func, size_t shots, uint64_t seed,
+LogicalResult sampleShots(func::FuncOp func, size_t shots,
+                          std::optional<uint32_t> seed,
                           std::vector<std::string>& shotResults,
                           const DDArgumentBindings& argumentBindings,
                           DDSamplingState* retainedState,

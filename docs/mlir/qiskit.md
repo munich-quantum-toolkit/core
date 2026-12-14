@@ -25,11 +25,11 @@ with open("output.qpy", "wb") as stream:
     qpy.dump(circuit, stream, version=17)
 ```
 
-The tuple unpacking requires exactly one circuit. QC and QCO programs both
-provide `to_qiskit()`; pass `copy=True` to preserve the source or `target=` to
-map compiler site IDs through a target. The
-[supported circuit translation](#supported-circuit-translation) defines which
-circuit features survive conversion.
+The tuple unpacking requires exactly one circuit. Both QC and QCO programs
+provide `to_qiskit()`. Export consumes the program even if conversion fails.
+Pass `copy=True` to keep it. See
+[supported circuit translation](#supported-circuit-translation) for the circuit
+features that survive conversion.
 
 QPY version 17 works with Qiskit 2.5 and 2.6 and enables their native writer.
 Load only trusted files. To preserve an existing destination on serialization
@@ -60,35 +60,57 @@ target = CompilerTarget.from_qiskit(backend)
 
 A backend supplies the default target name; pass `name` to override it. Qiskit
 standard gates, measurement, reset, delay, and their ordered qubit placements
-become native capabilities. Each parameter slot can be unrestricted or fixed to
-one finite value. Multiple instructions of the same gate, such as
-`RXGate(pi / 2)` and `RXGate(pi)`, retain their distinct target names and
-placements. The compiler uses canonical gate names; `to_qiskit(target=target)`
-selects the target name by gate, parameters, and ordered sites. This also
-preserves legacy spellings such as `u1` and `u3`. The custom `gpi` and `gpi2`
-aliases are supported when their definitions match the corresponding fixed-angle
-R gates, including global phase.
+become native capabilities. Parameter slots can be unrestricted, fixed to a
+finite value, or bounded for the Pauli rotations described below. Multiple
+instructions of the same gate, such as `RXGate(pi / 2)` and `RXGate(pi)`, retain
+their distinct target names and placements. The compiler uses canonical gate
+names; `to_qiskit(target=target)` selects the target name by gate, parameters,
+and ordered sites. This also preserves legacy spellings such as `u1` and `u3`.
+The custom `gpi` and `gpi2` aliases are supported when their definitions match
+the corresponding fixed-angle R gates, including global phase.
+
+The device snapshot retains available instruction error rates as fidelities and
+stores durations and T1/T2 coherence times in picoseconds. Each reported value
+is imported independently so partial calibration remains usable.
 
 Routing connectivity is undirected and comes from the retained two-qubit gates.
 Gate applicability keeps its original qubit order. The target needs a known,
 positive qubit count and a connected routing graph. Global phase is always
 allowed as circuit metadata.
 
-By default, unrepresentable gates are omitted with a warning. This includes
-other custom gates, unsupported angle bounds, fixed-duration delays, renamed
-measurement, reset, or delay instructions, open controls, and controlled gates
-other than CX, CY, and CZ. Bounded RXX, RYY, RZX, and RZZ gates are retained
-with the conservative interval `[0, pi/2]` when the target accepts that entire
-interval; see {doc}`target compilation <target_compilation>`. Barrier, classical
-control flow, and operations with no applicable qubits are omitted without a
-warning. Pass `operation_names` to retain a subset; every selected name must be
-representable. Calibration, timing, and scheduling data are not copied. A
-`CompilerTarget` also omits backend control-flow support. For Qiskit output,
-this snapshot permits all control-flow forms supported by the exporter.
+Device snapshots retain CX, CY, and CZ for routing. To select additional
+controlled gates, pass their names in `operation_names` or import a gate set.
+For example, `cu3(theta, phi, lam)` applies U3 under one closed control.
+`cu(theta, phi, lam, gamma)` also applies a relative phase of `gamma` when the
+control is one. The two gates agree at `gamma = 0`. Native submission can
+preserve an advertised `cu` instruction. During synthesis, the compiler lowers
+it to a controlled U and a phase on the control.
 
-Target-native synthesis requires a common single-qubit basis across sites and a
-common entangler across routing edges. For explicit pipelines, export with
-`program.to_qiskit(target=target)` to map compiler site IDs to device qubits.
+By default, the importer warns when it omits an unsupported instruction. These
+include other custom gates, open controls, unsupported angle bounds,
+fixed-duration delays, and renamed measurement, reset, or delay instructions.
+Bounded RXX, RYY, RZX, and RZZ gates are retained with the conservative interval
+`[0, pi/2]` when the target accepts that entire interval; see
+{doc}`target compilation <target_compilation>`. Barrier, classical control flow,
+and operations with no applicable qubits are omitted without a warning. Every
+explicitly selected name must be representable. Pulse schedules and scheduling
+constraints stay with the backend. A `CompilerTarget` omits backend control-flow
+support. For Qiskit output, this snapshot permits all control-flow forms
+supported by the exporter.
+
+The sites retained for placement must share a single-qubit synthesis basis. The
+compiler can use native two-qubit gates at their supported placements. Two-qubit
+decomposition requires a common entangler across the routing edges.
+
+When running a custom pipeline, attach a target environment to supply the
+payload limits and the mapping from site IDs to device wires.
+
+For a placed program, `program.to_qiskit()` uses the attached device target and
+keeps named registers that cover consecutive wires. With an explicit device
+target, `program.to_qiskit(target=target)` requires static qubits and uses one
+full-width quantum register. This fails if the program already declares a
+quantum register on those wires. Both forms use physical site IDs as wire
+indices, including gaps in the device numbering.
 
 (circuit-translation-contract)=
 
@@ -98,16 +120,13 @@ The compiler imports circuit operations without changing the source circuit. By
 default, import allocates program qubits and translates gate definitions. For a
 circuit already compiled for a device, use
 `QCProgram.from_qiskit(circuit, native=True)`. Circuit indices then denote
-device qubits, and gate names, parameters, and ordered operands become opaque
-calls. Definitions are not inspected. The caller must validate device support
-and placements. Device gates must act on device qubits and have scalar
-parameters; lower annotated operations, matrix unitaries, and permutations
-before native import. Represent global phase with `circuit.global_phase`. Layout
-metadata does not remap circuit indices.
-
-Export creates a new circuit and preserves parameter identities across nested
-control flow. Both `QCProgram.to_qiskit()` and `QCOProgram.to_qiskit()` consume
-the source, including when export fails. Pass `copy=True` to preserve it.
+physical sites. The importer translates standard gates and matrix unitaries to
+QC operations. Receiver-defined gates and the compound `cu` keep their names,
+scalar parameters, and ordered operands as external calls. Import skips gate
+definitions and preserves circuit indices independently of layout metadata. To
+check a placed Qiskit circuit against a device and prepare its executable
+payload, use `serialize_program(circuit, target=device)`. The selected payload
+must support the operations the circuit uses.
 
 | Circuit feature                                                         | Import               | Export                             |
 | ----------------------------------------------------------------------- | -------------------- | ---------------------------------- |
@@ -140,16 +159,8 @@ on its wire through placement. QPY retains exact integer tick counts and the
 units of SI durations. Schedule with Qiskit when execution requires explicit
 start times or idle padding.
 
-Classical-expression variables may refer to Clbits or ClassicalRegisters in the
-containing circuit. This includes values used only by the condition or switch
-target and not by a control-flow block. External runtime inputs remain
-unsupported.
-
-Private gate parameters bind by position and receive generated local names
-during Qiskit export; their original names and grouping are not preserved.
-Public program inputs still require explicit names. OpenQASM custom gates can
-therefore use `QCProgram.from_openqasm_str(source).to_qiskit()` directly within
-the supported subset below.
+Names passed between Qiskit and the compiler must not contain NUL characters.
+Unsupported programs fail without exposing a partial result.
 
 Export folds scalar expressions in the consumed QC program. Constant arithmetic,
 casts, and idempotent expressions can therefore disappear; expression-tree shape
@@ -187,15 +198,26 @@ power, negation, trigonometric and inverse trigonometric functions, exponential,
 logarithm, absolute value, and real conjugation. Export also folds signed and
 unsigned integer-to-float casts of constants. Other parameter-expression
 functions are rejected. Lexically bound {code}`for`-loop induction parameters
-are supported and remain distinct from free symbols. Parameterized
-custom-instruction definitions are expanded after their symbols and expressions
-are resolved. Definition expansion rejects missing definitions, cycles, operand
-arity mismatches, nesting beyond 64 levels, and more than 10 million expanded
-operations. Permutation patterns lower directly to SWAPs in MQT Core, including
-inside nested definitions and gate modifiers. Other array-valued custom
-parameters are represented by the circuit definition rather than scalar program
-inputs. Operations without a supported definition are rejected with a Python
-exception; arbitrary Python parameter objects are not preserved on export.
+are supported and remain distinct from free symbols.
+
+### Custom gates and instructions
+
+MQT Core imports a Qiskit `Gate` definition as a reusable function. Gates with
+the same name and identical translated bodies share that function. Private
+parameters bind by position and receive local names on export. Public program
+inputs require explicit names. You can also export OpenQASM gate definitions
+with `QCProgram.from_openqasm_str(source).to_qiskit()`.
+
+Import expands general `Instruction` definitions at each use. It rejects missing
+definitions, cycles, operand count mismatches, nesting beyond 64 levels, and
+more than 10 million expanded operations. Each separately supplied gate
+definition counts once per gate name, even when it shares a function with
+another copy.
+
+Permutation patterns lower directly to SWAPs, including inside nested
+definitions and gate modifiers. The circuit definition captures the effect of
+other array-valued parameters. Export does not recreate arbitrary Python
+parameter objects.
 
 Controlled-gate import supports multiple targets and open controls. Open
 controls use X conjugation from the gate's circuit definition;
@@ -203,7 +225,11 @@ controls use X conjugation from the gate's circuit definition;
 
 ### Control flow and classical values
 
-Structured-control export supports scalar results from {code}`scf.if` and
+Classical expressions can refer to Clbits and ClassicalRegisters in the
+enclosing circuit, including bits used only in a condition or switch target.
+
+Import supports jumps in loops over explicit lists and local variables in switch
+cases. Structured-control export supports scalar results from {code}`scf.if` and
 {code}`scf.index_switch`, carried scalar state in constant-range
 {code}`scf.for`, and general two-region {code}`scf.while`. Ordinary conditions
 retain native while-loop conditions. More general loops use a constant-true
@@ -330,11 +356,6 @@ which is handled separately by {py:class}`~mqt.core.mlir.ResultLayout`.
 The numeric mapping requires complete layouts and omits Qiskit input register
 names and ancilla labels. See {doc}`MQT dialect <MQT>` for the metadata schema
 and {doc}`target compilation <target_compilation>` for placement.
-
-Names passed between Qiskit and the compiler must not contain NUL characters.
-Loop lists with jumps and switch cases with variables are supported within the
-64-level nesting and definition-expansion limits. Unsupported programs fail
-without exposing a partial result.
 
 ## Version compatibility
 

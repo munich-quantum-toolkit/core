@@ -8,15 +8,15 @@
  * Licensed under the MIT License
  */
 
-/// @file Session.hpp
+/// @file Session.h
 /// QIR JIT session interface.
 
 #pragma once
 
+#include "mqt/Dialect/QIR/Execution/JIT/IRRewriter.h"
+
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/ExecutionEngine/Orc/LLJIT.h"
-#include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -28,6 +28,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace llvm::orc {
+class LLJIT;
+class ThreadSafeModule;
+} // namespace llvm::orc
 
 namespace qir {
 
@@ -142,12 +147,27 @@ public:
                                        bool* stateAvailable = nullptr);
 
   /// Whether histogram sampling can group measurement paths.
-  [[nodiscard]] bool canSampleBranches() const { return sampleBranches_; }
+  [[nodiscard]] bool canSampleBranches() const {
+    return branchSampling_ != BranchSampling::PerShot;
+  }
+
+  /// Whether DDSIM can group adaptive counts with its existing worker plan.
+  [[nodiscard]] bool canGroupWorkerCounts() const {
+    return branchSampling_ == BranchSampling::GroupedWithControls;
+  }
+
+  /// Emit histograms grouped by measurement path. The reference is valid only
+  /// during the callback. Concurrent calls require separate runtimes from
+  /// makeWorkerRuntime().
+  llvm::Expected<int64_t> sampleBranchesWithRuntime(
+      Runtime& runtime, size_t shots,
+      llvm::function_ref<void(const std::string&, size_t)> emit);
 
   /// Whether sampling may share the compiled entry point.
   ///
-  /// Eligible modules have only constant globals and calls to the QIR runtime
-  /// or LLVM intrinsics.
+  /// Eligible modules have no global constructors or destructors, use only
+  /// constant globals, and call only the QIR runtime or LLVM intrinsics
+  /// outside the module.
   [[nodiscard]] bool canShareCompiledCode() const;
 
   /// Number of direct quantum instruction calls in the loaded module.
@@ -191,16 +211,14 @@ private:
   std::optional<std::vector<uintptr_t>> samplingOutputs_;
   bool initializesRuntime_ = false;
   bool shareCompiledCode_ = false;
-  bool sampleBranches_ = false;
-  bool tryTerminalSampling_ = false;
+  BranchSampling branchSampling_ = BranchSampling::PerShot;
   size_t quantumCallSites_ = 0;
   Execution execution_;
 
   llvm::Expected<int64_t> runWithRuntime(Runtime& runtime);
   llvm::Expected<int64_t>
   sampleWithRuntimeImpl(Runtime& runtime, size_t shots,
-                        llvm::function_ref<void(std::string&&)> emitOwned,
-                        llvm::function_ref<void(std::string_view)> emitBorrowed,
+                        llvm::function_ref<void(std::string_view)> emit,
                         bool emitHeader, bool* stateAvailable,
                         std::optional<SampledOutput>* terminalOutput);
 

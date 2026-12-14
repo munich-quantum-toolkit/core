@@ -23,8 +23,38 @@ class TargetAwareQCOOptimization<string argument>
 def CombineControlledGates
     : TargetAwareQCOOptimization<"combine-controlled-gates"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary = "Combine gates along the same ordered control and target wires";
+  let summary =
+      "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Tracks known Pauli eigenstates along scalar wires after explicit resets.
+    A zero control disables the body. The pass removes it only if its
+    classical computations can be discarded. A one control can be removed
+    from any controlled body. Barriers and unknown states stop propagation.
+
+    Cancels matching multi-controlled Paulis when the intervening operations
+    preserve Z on the controls and the Pauli axis on the target. Control order
+    can differ. Before routing, an intervening gate that uses a control on
+    another edge can stop cancellation to preserve the fanout for placement.
+    These rewrites run within a block before combining bodies and
+    require uniform operation support when a target is specified.
+
+    Removes a shared control from Toffolis in a function block when
+    the resulting CX gates preserve all wire values and phases for
+    control zero. The control can appear in either position. If the
+    other controlled operations only apply phases on unchanged values,
+    the pass can delete the Toffolis entirely.
+
+    The pass follows up to 128 operations on the affected wires, tracks
+    XORs through CX gates and cancels opposite phases on equal parities.
+    A wire whose values agree can leave the network while the proof
+    continues on the remaining wires. Other targets can stay controlled,
+    as in a controlled swap.
+    The pass recognizes explicit Toffolis and the six-CX decomposition
+    with H, T and Tdg gates. Target compilation preserves native Toffolis
+    even when only specific triples of sites support them. Before routing,
+    the pass can leave a pair with an idle target in a Toffoli chain
+    for joint decomposition after placement.
+
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The
     control/target partition must match. Linear qubit values make intervening
@@ -43,18 +73,97 @@ def CombineControlledGates
   }];
 }
 
+def ResynthesizeClifford : TargetAwareQCOOptimization<"resynthesize-clifford"> {
+  let dependentDialects = ["mlir::qco::QCODialect",
+                           "mlir::arith::ArithDialect"];
+  let summary = "Reduce multi-qubit Clifford blocks on scalar QCO wires";
+  let description = [{
+    Reduce Clifford blocks and sparse constant Pauli rotations inside each
+    SSA block. Preserve wire order and phase, including in modifier bodies.
+    After QCO cleanup, save entanglers without increasing two-qubit depth.
+    With `use-target`, honor the prepared phase policy and allow placement
+    of dense whole circuits on uniform CX or CZ graphs before routing.
+    In a prepared straight-line circuit with uniform operation support, a
+    terminal Clifford block can include an output permutation. If the inverse
+    X and Z images of each output anticommute on a unique input, factor out
+    the permutation and synthesize the remaining interactions. Non-Clifford
+    rotations inside the block prevent recovery. Local rotations may follow
+    the last interaction.
+    The same circuit restrictions apply as for decomposed SWAP recovery
+    in `elide-permutations`.
+  }];
+}
+
+def ResynthesizeCNOTPhase : Pass<"resynthesize-cnot-phase", "mlir::ModuleOp"> {
+  let dependentDialects = ["mlir::qco::QCODialect"];
+  let summary = "Reduce CNOT counts by resynthesizing parity networks";
+  let description = [{
+    Optimizes scalar regions containing CNOT (`qco.ctrl` with one control and
+    a single `qco.x` body) and `rz`, `p`, `z`, `s`, `sdg`, `t`, and `tdg` gates.
+    All phase parameters, including symbolic values, are retained unchanged.
+    Each phase gate acts on the same input parity as before, preserving the
+    complete unitary, including global phase, without angle arithmetic.
+
+    Implements GraySynth from Amy, Azimzadeh, and Mosca,
+    [On the CNOT-Complexity of CNOT-Phase Circuits](https://arxiv.org/abs/1712.01859),
+    followed by Gaussian elimination to restore the final linear map. A
+    candidate is independently replayed and installed only if it uses strictly
+    fewer CNOTs. The number of phase gates stays unchanged. This is an
+    all-to-all optimization. Run it before placement and routing.
+
+    The default QCO pipeline sets `preserve-depth=true`. In this mode only
+    the straight-line entry block on allocated wires is considered. The
+    original is kept if wire depth would increase or cannot be determined.
+    Explicit invocation without this option optimizes nested blocks as well
+    and may increase depth. The default target compiler compares alternatives
+    after native synthesis, including the cost of routing on device targets.
+
+    Other gates touching a region's wires, tensor wire transfers, operations
+    with effects, and region operations end a block. Disjoint operations
+    without effects or regions may be crossed. Nested blocks are optimized
+    independently, including modifier bodies. Run QCO cleanup first to expose
+    scalar wires in tensor-backed programs. Unsupported operations are retained.
+    Input that violates QCO's single-use wire contract is rejected.
+
+    Blocks are split at the qubit and gate limits. Synthesis stops as soon as
+    its CNOT budget cannot beat the original block. Parities use one 64-bit
+    word; `max-qubits` must be between 1 and 64 and `max-gates` must be positive.
+  }];
+  let options =
+      [Option<"maxQubits", "max-qubits", "unsigned", "64",
+              "Maximum number of qubits per block (1 to 64).">,
+       Option<"maxGates", "max-gates", "unsigned", "512",
+              "Maximum number of supported gates per block.">,
+       Option<
+           "preserveDepth", "preserve-depth", "bool", "false",
+           "Require nonincreasing wire depth in a straight-line entry block.">];
+}
+
 def MergeSingleQubitRotationGates
     : Pass<"merge-single-qubit-rotation-gates", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect",
                            "::mlir::arith::ArithDialect",
                            "::mlir::math::MathDialect"];
-  let summary = "Merge consecutive named single-qubit gates into U gates";
+  let summary =
+      "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
     Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. Isolated gates remain unchanged.
-
-    Supported gate types: `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
+    at most one U gate. These runs take precedence over merging across
+    controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
+
+    Isolated rotations about the same axis can merge across one or more
+    controlled gates on the same wire within a block. Angles can include
+    runtime parameters. The Z-axis family includes `rz`, `p`, `z`, `s`, `sdg`,
+    `t`, and `tdg` in any combination.
+
+    On any control wire, the Z-axis family commutes with the entire
+    controlled operation. On a target wire, the body must apply a single
+    gate to that qubit. RX can cross `x`, `sx`, `sxdg`, or `rx`. RY can cross
+    `y` or `ry`. The Z-axis family can cross any gate in that family.
+
+    In `qco.pow` bodies and their transitive callees, only adjacent gates
+    merge. Rounding can change the principal value of a fractional power.
 
     Constant runs use the matrix composition and Euler synthesis shared with
     native-target synthesis. Identity runs need no gate.
@@ -128,9 +237,10 @@ def FuseTwoQubitGates : TargetAwareQCOOptimization<"fuse-two-qubit-gates"> {
   let summary = "Fuse constant two-qubit runs before placement";
   let description = [{
     Resynthesize constant two-qubit runs, including interleaved single-qubit
-    gates, when both the IR gate count and the estimated native two-qubit count
-    decrease. Barriers, non-unitary operations, and unavailable matrices end a
-    run. Numerical decomposition failure leaves that run unchanged.
+    gates, when both the number of two-qubit operations in the IR and the
+    estimated native two-qubit count decrease. Barriers, non-unitary operations
+    and unavailable matrices end a run. A failed decomposition leaves the run
+    unchanged.
 
     The default uses U and CZ gates independently of target metadata. Set
     `use-target=true` to select the attached target's synthesis basis and
@@ -244,8 +354,9 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     permutations where resource identity or region interfaces require them.
     Fixed physical qubits, modifier bodies, regions that capture quantum values,
     and unstructured function bodies retain their wiring. Dynamic tensor
-    accesses reconcile pending permutations on that tensor. Programs without
-    SWAPs that can be elided remain unchanged.
+    accesses reconcile pending permutations on that tensor. At terminal
+    readout, tagged tensor registers can share an output permutation. Their
+    disposal follows the last access to the underlying qubits.
 
     Programs without source labels keep their physical output order:
     permutations are reconciled before measurements and function exits.
@@ -255,27 +366,28 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
 
+    For targets with uniform operation support, both modes also recognize
+    three alternating CX gates as a SWAP. The middle CX can reverse direction
+    through Hadamards on both wires. This requires a prepared, straight-line
+    entry circuit without helper functions, delays or fixed qubits. On explicit
+    graphs, recovery skips circuits mixing scalar allocations and tensor
+    accesses.
+
+    With `terminal-only`, the pass only elides SWAPs in the straight-line
+    suffix of the entry block that follows its last non-SWAP multi-qubit
+    operation, reset, region, or opaque quantum boundary. Intermediate
+    measurements and disposal also end the suffix. Single-qubit gates may
+    follow those SWAPs. Earlier SWAPs remain, so a program already routed for a
+    sparse topology keeps its local interactions. This mode requires source
+    labels from `mqt-target-prepare`; other programs remain unchanged. Target
+    compilation uses it for explicit coupling graphs, and the
+    `elide-terminal-swaps` pipeline is a shorthand for it.
+
     Run after inlining and cleanup, before fusion and placement.
   }];
-}
-
-def ElideTerminalSwapsPass : Pass<"elide-terminal-swaps", "mlir::ModuleOp"> {
-  let dependentDialects = ["mlir::qco::QCODialect",
-                           "mlir::qtensor::QTensorDialect",
-                           "mlir::arith::ArithDialect"];
-  let summary = "Record terminal SWAPs in the layout before placement";
-  let description = [{
-    Restricts `elide-permutations` to SWAPs in the straight-line suffix of the
-    entry block that follows its last non-SWAP multi-qubit operation, reset,
-    region, or opaque quantum boundary. Intermediate measurements and disposal
-    also end the suffix. Single-qubit gates may follow those SWAPs. Earlier
-    SWAPs remain, so a program already routed for a sparse topology keeps
-    its local interactions.
-
-    Requires source labels from `mqt-target-prepare` and records the output
-    permutation for placement like `elide-permutations`. Other programs remain
-    unchanged. Target compilation uses this pass for explicit coupling graphs.
-  }];
+  let options = [Option<"terminalOnly", "terminal-only", "bool",
+                        /*default=*/"false",
+                        "Only record the terminal SWAPs of the entry block.">];
 }
 
 def PlacementPass : Pass<"place-qubits", "mlir::ModuleOp"> {
@@ -288,8 +400,7 @@ def PlacementPass : Pass<"place-qubits", "mlir::ModuleOp"> {
     not enforce adjacency; use `place-and-route` for sparse topologies.
 
     Input qubit labels prepared by `mqt-target-prepare` produce layout metadata,
-    including any output permutation recorded by `elide-permutations` or
-    `elide-terminal-swaps`. Supported tensor and control-flow forms follow the
+    including any output permutation recorded by `elide-permutations`. Supported tensor and control-flow forms follow the
     placement requirements of target compilation.
   }];
 }
@@ -403,18 +514,45 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Nested loops contribute interaction weights according to their trip counts.
     For disjoint paths and isolated program qubits, the pass also tries to
     embed all paths along a single walk on the target. The walk prefers
-    neighbors with fewer unused edges. A complete direct placement skips
-    routing trials. Otherwise the greedy layout places frequently interacting
-    qubits near each other. Other control flow and
+    neighbors with fewer unused edges. A bounded embedding search also tries the
+    full interaction graph. When discarding the least frequent edges retains
+    at least 80% of interactions, it can try that subgraph. Both searches
+    share up to 100,000 attempted assignments. Before searching for an
+    embedding, the pass checks that enough sites have the required number
+    of neighbors. For a single cycle, it skips partial paths that cannot
+    reach the opposite end through enough unused sites. A separate limit
+    on site visits bounds these checks.
+    A bipartite target cannot contain an odd cycle. If all program qubits
+    form one odd cycle, the mapper can try a cycle with one fewer vertex
+    and place the last wire next to it. This leaves one interaction at
+    distance two.
+    A complete embedding skips trials when scoring SWAPs or when only one
+    distinct layout remains. When comparing layouts by native cost, the mapper
+    scores a complete embedding in one forward traversal. On a target with
+    uniform operation support and no iSWAP synthesis basis, it can skip trials
+    if each two-qubit run contains only one controlled gate, ECR, or Pauli
+    rotation (RXX, RYY, RZZ, RZX). This includes cycles and repeated pairs
+    separated by an interaction with another qubit. Constant single-qubit
+    gates alone do not separate runs. If the selected layout needs no SWAPs,
+    only control flow that carries qubits needs a final routing traversal.
+    When no complete embedding is available, the greedy layout places
+    frequently interacting qubits near each other. Other control flow and
     zero or unknown trip counts use identity and random starts.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
     remains, and fills the rest of the slots with seeded random layouts.
+    A distinct embedding can replace the last random start. When no embedding
+    fills that slot, the mapper tries up to four exchanges
+    in the greedy layout. A budget of one million pair and neighbor visits
+    limits the number of complete exchange sweeps.
+    Each exchange reduces the sum of interaction frequencies times site
+    distances and may move a qubit to an unused site. A distinct improved
+    layout replaces the last distinct random start.
     It refines each distinct starting layout once. Each trial performs up to
-    `niterations` rounds of forward and backward routing, stopping when both
-    the layout and wire cursors repeat at the end of a round. With zero
-    rounds the starting layouts are compared directly.
+    `niterations` rounds of forward and backward routing, stopping when
+    a forward traversal needs no SWAPs or a round returns to its starting
+    layout. With zero rounds the starting layouts are compared directly.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
@@ -459,8 +597,7 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
        Option<
            "ntrials", "ntrials", "std::size_t",
            "std::max(8U, llvm::hardware_concurrency().compute_thread_count())",
-           "The total number of greedy/identity/random trials of "
-           "the forwards and backwards mechanism. Defaults to "
+           "The maximum number of starting layouts. Defaults to "
            "the available logical CPU count, with a minimum of 8. "
            "Must be > 0.">,
        Option<"seed", "seed", "std::size_t", "42",
@@ -479,30 +616,30 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
                            "::mlir::math::MathDialect"];
   let summary = "Synthesize operations for the native target basis";
   let description = [{
-    Reads the typed `mqt.target_env` module attribute and lowers non-native
-    unitary operations to one complete synthesis basis supported throughout the
-    compiler target. Constant two-qubit runs, including interleaved single-qubit
-    gates, are resynthesized together when this strictly reduces the number of
-    native two-qubit gates compared with preserving supported operations and
-    lowering the others individually. Native support includes ordered site
-    placements. Equal-cost runs and runs whose numerical decomposition fails
-    are left for individual lowering. Barriers, non-unitary operations, and
-    unavailable matrices stop a run.
+    Use the target in `mqt.target_env` to lower single- and two-qubit gates.
+    Native gates can be kept even if they are outside the synthesis basis.
+    On a device, the order of the assigned sites matters. A symmetric gate
+    can use the reverse placement without changing the order of its outputs.
 
-    For non-U bases, constant single-qubit runs are fused when they contain an
-    unsupported gate or resynthesis reduces their gate count. Native gates
-    outside the selected synthesis basis remain supported. Optional symbolic
-    fusion preserves native runs and uses only direct Euler identities;
-    other runs are left for individual lowering to retain exportability.
+    For a constant two-qubit run, compare the cost of resynthesizing the run
+    with the cost of lowering each gate separately. Fuse only when the number
+    of native two-qubit gates decreases. Runs can include single-qubit gates.
+    Barriers, non-unitary operations and unavailable matrices end a run.
+    Equal-cost runs and failed decompositions fall back to individual lowering.
 
-    Unknown native-operation metadata is valid when no
-    surviving unitary operation needs it. Otherwise, the pass fails when the
-    metadata is unknown, no complete basis exists, or an operation has no
-    compile-time unitary matrix and cannot be synthesized as a parameterized
-    single-qubit gate or a single-controlled phase gate.
+    Runtime angles are supported for parameterized single-qubit gates, Pauli
+    rotations (`rxx`, `ryy`, `rzx`, `rzz`), single-controlled rotations
+    (`rx`, `ry`, `rz`, `p`) and `xx_plus_yy` or `xx_minus_yy` with zero
+    phase offset. A controlled `u2` can use a native controlled `u` that
+    accepts π/2 as its first angle. Remaining non-native gates need a
+    compile-time matrix.
 
-    Numerical decomposition failure is diagnosed before emitting a replacement.
-    The input may be modified on failure.
+    Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
+    Z frames can also pass through control wires. Phase corrections inside
+    modifier bodies stay local because they can become relative phases.
+
+    Individual lowering fails if a required basis, entangler or decomposition
+    is unavailable. The input may be modified on failure.
   }];
   let options = [Option<"seed", "seed", "uint64_t", "2023",
                         "Seed for numerical synthesis retries.">];
@@ -513,11 +650,12 @@ def VerifyTargetConformance
   let dependentDialects = ["mlir::qco::QCODialect"];
   let summary = "Verify that a mapped program conforms to its compiler target";
   let description = [{
-    Reads the typed `mqt.target_env` module attribute and verifies that every
-    qubit is assigned to a target site and every remaining quantum operation is
-    native for the compiler target. Unknown native-operation metadata is valid
-    when the surviving program contains no unitary, measurement, or reset
-    operation that needs the metadata.
+    Check unitary operations, measurements, resets and delays against the
+    target in `mqt.target_env`. Gate-set targets require no placement.
+    Device targets require valid static sites and consistent wire assignments
+    across branches and loop backedges. When indexed access selects a site
+    at runtime, the operation needs uniform support across the target's
+    ordered placements.
   }];
 }
 
@@ -650,24 +788,34 @@ def ReplaceClassicalControls
 
 def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::qco::QCODialect"];
-  let summary =
-      "This pass attempts to utilize qubit reuse to reduce the number of "
-      "resources required for a quantum program. "
-      "It does so by looking for qubits that do not interact with each other "
-      "directly or indirectly and attempting to reset and reuse one of them "
-      "for the other. "
-      "By combining this pass with the `measurement-lifting` and "
-      "`replace-classical-controls` passes, it is possible to reduce the "
-      "number of qubits required for a quantum program significantly.";
+  let summary = "Reset and reuse qubits with disjoint lifetimes";
   let description = [{
-    This pass searches for qubits that do not interact with each other directly or indirectly and attempts to reset
-    and reuse one of them for the other. Improved results can be achieved by combining this pass with the
-    `measurement-lifting` and `replace-classical-controls` passes, which can reduce the number of qubits required for a quantum program significantly.
-    Only single-qubit allocations are considered for reuse, no `qtensor` allocations.
+    A qubit can serve another purpose after its last use. The pass resets
+    it to `|0⟩` and uses it in place of a fresh allocation.
+
+    In straight-line circuits the pass tracks local qubits and register
+    slots accessed at constant indices. It schedules independent operations
+    to finish lifetimes early and keeps the original order unless reordering
+    reduces peak width. Classical dependencies include values captured by
+    controlled gates. The scheduler also follows Boolean XOR and AND
+    operations introduced when lifting measurements and combining controls.
+    It treats a `qco.if` as one operation when both branches contain only
+    pure gates and pass through scalar qubits without classical results.
+    Registers carried through control flow do not participate in scheduling.
+
+    A call can participate in the schedule if the private helper and its
+    callees use only the qubits passed to them and have no other effects.
+    When a helper returns a qubit unchanged, the pass can bypass that
+    argument and result at every direct call. This lets the caller release
+    the qubit earlier without inlining the helper.
+
+    For other functions the pass considers scalar allocations and follows
+    their uses to find safe reuse points. Gate-set targets retain their
+    program qubits.
 
     Before rewriting non-unitary functions, the pass summarizes the memory effects
     of unitary helpers and their transitive callees. Proven effect-free calls
-    permit reuse; scoped global phases and unknown effects remain barriers.
+    permit reuse. Scoped global phases and unknown effects remain barriers.
     Unitary helpers are not rewritten, and summaries are discarded after each
     pass invocation.
 
@@ -700,8 +848,7 @@ def DecomposeMultiControlled
   let dependentDialects = ["mlir::qco::QCODialect",
                            "mlir::qtensor::QTensorDialect",
                            "::mlir::arith::ArithDialect"];
-  let summary = "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and "
-                "qco.rccx that act on at least min-qubits qubits";
+  let summary = "Decompose multi-controlled gates by width and control count";
   let description = [{
     Decomposes multi-qubit controlled operations that act on at least
     `min-qubits` qubits (default 3: everything wider than a two-qubit gate).
@@ -728,7 +875,8 @@ def DecomposeMultiControlled
     | X/Z | 10–23 | da Silva-Park SP22 MCP(π) core (`H · MCP(π) · H` for X) |
     | X/Z | ≥24 | Huang-Palsberg (HP24) phase ladder with relative-phase partitioned incrementers |
     | Y | ≥3 | X decomposition with `S†` before and `S` after on the target |
-    | RX/RY/RZ | ≥3 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
+    | RX/RY/RZ | 3–4 | Gray-code rotations on the target |
+    | RX/RY/RZ | ≥5 | Relative-phase control halves with quarter-angle RZ rotations; basis changes give RX/RY |
     | RXX/RYY/RZX/RZZ | ≥3 | Pauli basis changes and two CX gates around a controlled RZ on the second target |
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |
@@ -737,7 +885,21 @@ def DecomposeMultiControlled
     | SWAP | ≥ `min-qubits` | `MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b)` |
 
     Width is the total number of qubits the gate acts on (controls plus
-    targets).
+    targets). Set `min-controls` to also require a minimum number of controls.
+    For example, `min-controls=256` preserves gates with up to 255 controls
+    regardless of the number of targets. The `qco.rccx` gate has two controls.
+
+    Matching Toffoli gates can use relative-phase Toffolis when the
+    intervening circuit preserves the computational basis values of all three
+    wires. The pass follows diagonal gates, controls and nested CX or Toffoli
+    pairs that restore their targets. Both replacements use the same control
+    order so their phases cancel. A single Z on the target reduces the pair
+    to Z and a CZ on the controls. Nested pairs that share a parity can use
+    one relative-phase Toffoli per half.
+
+    A pair can instead drop a shared control when setting it to zero leaves
+    the target unchanged. The pass proves this for target operations guarded
+    by that control and pairs of opposite P or RZ angles.
 
     HP24 borrows one of the gate's qubits as a dirty ancilla for odd control
     counts and two for even counts. The exact adjoint restores them and cancels
@@ -769,11 +931,141 @@ def DecomposeMultiControlled
     compilation, declared allocations must fit the target. On explicit
     topologies, the pass borrows only before physical sites are assigned.
   }];
-  let options = targetOptions#[Option<
-      "minQubits", "min-qubits", "uint64_t", "3",
-      "Decompose controlled X/Y/Z/rotation/phase/SWAP gates and qco.rccx "
-      "that act on at least this many qubits (must be at least 3; default 3 "
-      "means wider than two-qubit).">];
+  let options =
+      targetOptions#[Option<"minQubits", "min-qubits", "uint64_t", "3",
+                            "Minimum gate width including controls and targets "
+                            "(at least 3).">,
+                     Option<"minControls", "min-controls", "uint64_t", "0",
+                            "Minimum number of controls.">];
+}
+
+def ContextSensitiveSpecialization
+    : Pass<"quantum-context-sensitive-specialization", "mlir::ModuleOp"> {
+  let summary = "Specialize helpers for known qubit states and constant angles";
+  let description = [{
+    Suppose a helper applies a Z gate to its first argument. If the caller
+    passes a freshly allocated qubit, Z leaves its state `|0⟩` unchanged.
+    The pass gives that call a private copy of the helper with Z removed.
+    Calls that pass an unknown state can still use the original helper.
+
+    The pass tracks the six eigenstates of the Pauli gates. For example, H
+    takes `|0⟩` to `|+⟩`, and S takes `|+⟩` to `|+i⟩`. A reset establishes
+    `|0⟩` again. The pass also follows qubits inserted into or extracted from
+    a tensor when it can identify the slot's contents. It removes a gate only
+    if the state and its phase agree before and after the gate. A control in
+    `|1⟩` can be dropped. A control in `|0⟩` can skip the whole operation
+    when it is safe to skip the body's classical computations as well.
+
+    A caller can also supply an exact `f64` constant for a used parameter.
+    For 0, π/2, π, 3π/2, and 2π, the copy uses the caller's constant
+    throughout its body. This lets later passes fold rotations even when
+    different callers supply different angles.
+
+    Both direct function calls and unitary calls can share a copy. The first
+    two distinct contexts that simplify a helper get a copy by default. Set
+    `max-specializations` to change this limit or to zero to disable the pass.
+    Calls inside an inverse or a power other than one can specialize angles.
+    Qubit-state specialization requires a forward application of the helper.
+  }];
+  let options = [Option<"maxSpecializations", "max-specializations", "uint32_t",
+                        "2", "Maximum number of private copies per helper">];
+}
+
+def QuantumArgumentPromotion
+    : Pass<"quantum-argument-promotion", "mlir::ModuleOp"> {
+  let summary = "Replace qubit-tensor arguments by the qubits a callee uses";
+  let description = [{
+        Replace the register argument and its corresponding result with the
+        scalar qubits accessed at constant indices. The callee must restore
+        each qubit to its original slot before returning the register. Each
+        caller extracts and restores a slot once, even if the callee accesses
+        it repeatedly.
+
+        The function must be private with known direct callers. Normally,
+        promotion removes at least as many extract/insert pairs as it adds.
+        If all calls are in the entry block and it uses at least two
+        statically sized local registers, promoting one or two slots can
+        also expose independent lifetimes for qubit reuse. This exception adds
+        at most one operand per register per call and does not apply to
+        gate-set targets.
+    }];
+
+  let dependentDialects = ["::mlir::func::FuncDialect",
+                           "::mlir::arith::ArithDialect",
+                           "::mlir::qtensor::QTensorDialect",
+                           "mlir::qco::QCODialect"];
+}
+
+def AuxiliaryQubitHoisting
+    : Pass<"quantum-auxiliary-qubit-hoisting", "mlir::ModuleOp"> {
+  let summary = "Move helper scratch allocations to their callers";
+  let description = [{
+    A helper may allocate a temporary qubit and release it before returning.
+    This pass moves the allocation just before each call and the release just
+    after it. The helper takes the temporary qubit as an extra argument and
+    returns it with its other results. At a call inside a loop, allocation
+    and release still run in each iteration.
+
+    In straight-line helpers, the pass schedules scratch from nested calls
+    together with local qubits. When one lifetime ends before another
+    begins, the helper can reset and reuse the same slot. The caller then
+    supplies just one qubit for both lifetimes. The pass leaves scratch in
+    place if keeping it live across the call could raise peak qubit use.
+
+    The pass processes private, single-block helpers with direct calls.
+    It starts with callees and skips recursion. This can move scratch
+    through several levels toward the entry block required for mapping
+    and QIR lowering. A module-wide budget limits how many extra call
+    operands it introduces. Gate-set targets retain their program qubits.
+  }];
+
+  let dependentDialects = ["::mlir::func::FuncDialect",
+                           "mlir::qco::QCODialect"];
+}
+
+def QuantumFunctionBoundaryCommutation
+    : Pass<"quantum-function-boundary-commutation", "mlir::ModuleOp"> {
+  let summary = "Cancel inverse gate pairs across direct calls";
+  let description = [{
+    A caller may apply S just before passing a qubit to a private helper
+    that starts with Sdg. If every caller supplies the same inverse, the
+    pass can remove Sdg from the helper and S from each caller. The same
+    rule applies to gates on returned qubits.
+
+    If only some callers match a fixed single-qubit gate, the pass moves
+    it to the calls that still need it. All calls keep the same helper and
+    signature. By default, the number of gates stored in the IR cannot
+    increase. Set `allow-gate-growth` to cancel more gates on the way into a
+    helper. This allows at most one extra stored gate per call site in total
+    across the helper's inputs.
+
+    The pass matches standard fixed-gate inverses such as H/H, S/Sdg,
+    T/Tdg, and SX/SXdg, as well as gates such as SWAP, ECR, and DCX. It also
+    matches rotations and phase gates with opposite constant angles or
+    an explicit negation of the same SSA value. A multi-qubit gate must
+    meet the call boundary on all of its wires. Indirect symbol uses and
+    self-recursion prevent cancellation.
+  }];
+  let options = [Option<"allowGateGrowth", "allow-gate-growth", "bool", "false",
+                        "Allow bounded gate growth at helper inputs">];
+}
+
+//===----------------------------------------------------------------------===//
+// Verification Passes
+//===----------------------------------------------------------------------===//
+
+def VerifyQCOProgram : Pass<"qco-verify", "mlir::ModuleOp"> {
+  let summary = "Verify the module and the linearity of its QCO values";
+  let description = [{
+    Fail if the module does not verify or if a QCO qubit or qubit tensor does
+    not have exactly one use, as checked by `qco::verifyLinearity`. Static
+    qubits must have distinct site indices and belong to the entry block of
+    the function marked `mqt.entry_point`. The pass does not change the IR.
+
+    Operation verification alone does not establish QCO linearity. Insert this
+    pass after passes that may not preserve it, such as user-supplied passes in
+    a compiler pipeline.
+  }];
 }
 
 #endif // MLIR_DIALECT_QCO_TRANSFORMS_PASSES_TD

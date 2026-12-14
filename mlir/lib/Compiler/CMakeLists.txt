@@ -9,6 +9,7 @@
 # Build the immutable compiler target model
 add_mlir_library(
   MQTCompilerTarget
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Target.cpp
   TargetEnvironment.cpp
@@ -31,16 +32,21 @@ target_sources(
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/Target.h
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/NativeGates.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/Target.h
           ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/TargetEnvironment.h)
 
 # Build the optional QDMI-to-compiler-target adapter
 add_mlir_library(
   MQTCompilerQDMIAdapter
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   QDMIAdapter.cpp
   ADDITIONAL_HEADER_DIRS
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler
+  LINK_COMPONENTS
+  BinaryFormat
+  IRReader
   LINK_LIBS
   PUBLIC
   MQTCompilerTarget
@@ -59,6 +65,7 @@ target_sources(
 # Build the compiler program model and OpenQASM-to-QCO path
 add_mlir_library(
   MQTCompilerPrograms
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Programs.cpp
   ProgramInspection.cpp
@@ -87,7 +94,10 @@ add_mlir_library(
   MLIRParser
   MLIRPass
   MLIRQCDialect
+  MLIRQCProgramBuilder
+  MLIRQCTranslationSupport
   MLIRQCOpenQASMTranslation
+  MLIRQCQuakeTranslation
   MLIRQCToQCO
   MQT::MLIRSupport
   MLIRQCODialect
@@ -110,9 +120,11 @@ target_sources(
 # Build the compiler pipeline library
 add_mlir_library(
   MQTCompilerPipeline
+  EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
   ResonatorRouting.cpp
+  ResonatorScheduler.cpp
   TerminalReadout.cpp
   TargetCompilation.cpp
   ADDITIONAL_HEADER_DIRS
@@ -127,8 +139,7 @@ add_mlir_library(
   MLIRMQTTransforms
   MLIRQCOToQC
   MLIRQCOToJeff
-  MLIRQCToQIRBase
-  MLIRQCToQIRAdaptive
+  MLIRQCToQIR
   MLIRQIRTranslation
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation

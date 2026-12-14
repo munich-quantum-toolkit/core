@@ -21,27 +21,18 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/SourceMgr.h"
+#include <cassert>
 
 namespace mlir::qc {
 
-static void
-emitDiagnostics(const ArrayRef<openqasm::frontend::Diagnostic> diagnostics,
-                MLIRContext& context) {
-  for (const auto& diagnostic : diagnostics) {
-    emitError(detail::getOpenQASMLocation(diagnostic.location, context))
-        << "OpenQASM frontend error: " << diagnostic.message;
-  }
-}
-
-OwningOpRef<ModuleOp>
-translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
-                      const OpenQASMImportOptions& options) {
-  auto analyzed =
-      openqasm::frontend::analyzeOpenQASM(sourceMgr, options.gatePolicy);
+static OwningOpRef<ModuleOp>
+emitProgram(const openqasm::frontend::AnalysisResult& analyzed,
+            MLIRContext* context, const OpenQASMImportOptions& options) {
   if (!analyzed) {
-    emitDiagnostics(analyzed.diagnostics, *context);
+    for (const auto& diagnostic : analyzed.diagnostics) {
+      emitError(detail::getOpenQASMLocation(diagnostic.location, *context))
+          << "OpenQASM frontend error: " << diagnostic.message;
+    }
     return nullptr;
   }
   auto moduleOp = detail::emitOpenQASMToQC(*analyzed.program, *context,
@@ -49,20 +40,25 @@ translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
   if (!moduleOp) {
     return nullptr;
   }
-  if (failed(verify(*moduleOp))) {
-    return nullptr;
-  }
+  // The emitter builds valid IR; only builds with assertions verify it.
+  assert(succeeded(verify(*moduleOp)) && "OpenQASM import built invalid IR");
   return moduleOp;
+}
+
+OwningOpRef<ModuleOp>
+translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
+                      const OpenQASMImportOptions& options) {
+  return emitProgram(
+      openqasm::frontend::analyzeOpenQASM(sourceMgr, options.gatePolicy),
+      context, options);
 }
 
 OwningOpRef<ModuleOp>
 translateOpenQASMToQC(const StringRef source, MLIRContext* context,
                       const OpenQASMImportOptions& options) {
-  llvm::SourceMgr sourceMgr;
-  sourceMgr.AddNewSourceBuffer(
-      llvm::MemoryBuffer::getMemBuffer(source, "<input>", false),
-      llvm::SMLoc());
-  return translateOpenQASMToQC(sourceMgr, context, options);
+  return emitProgram(
+      openqasm::frontend::analyzeOpenQASM(source, options.gatePolicy), context,
+      options);
 }
 
 } // namespace mlir::qc

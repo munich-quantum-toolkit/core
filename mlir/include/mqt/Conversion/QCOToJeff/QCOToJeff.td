@@ -22,13 +22,28 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     in order. Canonicalize or unroll modifiers outside this normal form before
     conversion.
 
+    The pass decomposes gates with more than 255 controls for binary export.
+    It reports an error if an oversized control count remains or the
+    decomposition is incompatible with the attached target.
+
     Fixed-size contiguous classical stack arrays become flat jeff arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
-    signed i32. Mutable array arguments in helpers remain unsupported.
+    signed i32. Output snapshots must preserve their rank and element width.
+    Only rank-one arrays of 8-, 16-, 32-, or 64-bit integers and 64-bit
+    floats round-trip as OpenQASM array results. Helpers that borrow ranked
+    arrays are inlined before view normalization to preserve aliases and
+    writes. Borrowed helper signatures that remain after inlining are rejected
+    because jeff has no reference-array ABI.
 
-    `qco.static` exports as `jeff.qubit_alloc`; static site indices are not
-    preserved. Exchange programs before device mapping.
+    Fully accessed local registers can become individual wires when every
+    index is constant and the register stays in one block. A measurement
+    consumes its qubit when only a sink follows it. Other releases use
+    `free` unless the qubit is known to be zero. Completed bit registers can
+    be assembled in result order or encoded as literals.
+
+    Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
+    decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.
   }];
 
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::jeff::JeffDialect",
@@ -36,5 +51,6 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
                            "mlir::affine::AffineDialect",
                            "mlir::linalg::LinalgDialect",
                            "mlir::memref::MemRefDialect",
-                           "mlir::scf::SCFDialect"];
+                           "mlir::scf::SCFDialect", "mlir::qco::QCODialect",
+                           "mlir::qtensor::QTensorDialect"];
 }

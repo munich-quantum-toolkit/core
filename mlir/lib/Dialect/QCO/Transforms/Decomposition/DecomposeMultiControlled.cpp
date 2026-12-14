@@ -16,6 +16,7 @@
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Pauli.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
@@ -31,6 +32,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
@@ -766,7 +768,7 @@ static CircuitPlan planMultiControlledRotation(OpBuilder& builder, Location loc,
                                                size_t numControls,
                                                UnitaryOpInterface rotation) {
   auto plan = planMultiControlledRz(builder, loc, theta, numControls);
-  if (numControls == 2 && isa<RYOp>(rotation.getOperation())) {
+  if (numControls <= 3 && isa<RYOp>(rotation.getOperation())) {
     // The CX toggles flip the RY angle directly.
     for (auto& operation : plan.ops) {
       if (operation.kind == PlanOpKind::RZ) {
@@ -905,8 +907,8 @@ static CircuitPlan planMcpSp22(OpBuilder& builder, Location loc,
 
 static CircuitPlan planMcpForWidth(OpBuilder& builder, Location loc,
                                    const mqt::FloatParameter& theta, size_t k) {
-  // The recursive RZ construction costs 6k²−26k+40 for k>=3; SP22 costs
-  // 4k²−4k+2. Choose before emitting any symbolic parameter arithmetic.
+  // The recursive RZ construction costs 6k²−26k+38 for k>=3; SP22 costs
+  // 4k²−4k+2. The costs tie at nine controls, above which SP22 is cheaper.
   if (k >= 9) {
     return planMcpSp22(builder, loc, theta, k);
   }
@@ -960,23 +962,37 @@ static CircuitPlan planWithCleanAncillas(CircuitPlan residual, size_t k,
   return plan;
 }
 
-/// Rotate using only the original controls as temporary dirty workspace.
+/// Plan a controlled RZ without additional qubits.
 ///
-/// Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8: a conjugated C²(iZ)
-/// implements each half-MCZ times a diagonal phase on non-target wires only.
-/// Those phases commute with target rotations and cancel with the inverse
-/// half-gates. Balanced halves supply at least count−2 opposite controls;
-/// every borrowed control retains its full joint state, with no external
-/// ancilla.
+/// Two or three controls use a cyclic Gray code. Alternating the signs of the
+/// rotations selects the all-ones control state. For larger widths, each half
+/// borrows controls from the other to implement its controlled Z. The extra
+/// phases commute with target rotations and cancel when the halves are
+/// uncomputed (Zindorf–Bose, arXiv:2404.02279, Lemmas 5–8).
 static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
                                          const mqt::FloatParameter& theta,
                                          size_t k) {
+  assert(k >= 2);
   CircuitPlan plan;
-  const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
-    if (count == 1) {
-      plan.append({.kind = PlanOpKind::CX, .wires = {begin, k}});
-      return;
+  if (k <= 3) {
+    constexpr std::array<size_t, 4> twoControls = {0, 1, 0, 1};
+    constexpr std::array<size_t, 8> threeControls = {0, 1, 0, 2, 0, 1, 0, 2};
+    const auto toggles = k == 2 ? ArrayRef<size_t>(twoControls)
+                                : ArrayRef<size_t>(threeControls);
+    const auto angle = mqt::scaleParameter(
+        builder, loc, theta, 1. / static_cast<double>(toggles.size()));
+    const auto negative = mqt::scaleParameter(builder, loc, angle, -1.0);
+    for (const auto [i, control] : llvm::enumerate(toggles)) {
+      plan.append({.kind = PlanOpKind::CX, .wires = {control, k}});
+      plan.append({
+          .kind = PlanOpKind::RZ,
+          .wires = {k},
+          .angle = i % 2 == 0 ? negative : angle,
+      });
     }
+    return plan;
+  }
+  const auto appendHalfToggle = [&](size_t begin, size_t count, bool inverse) {
     plan.append({.kind = PlanOpKind::H, .wires = {k}});
     const size_t firstOpposite = begin == 0 ? count : 0;
     const auto borrowed = [&](size_t i) {
@@ -1307,13 +1323,13 @@ static size_t borrowedMcxCost(size_t k) {
 static size_t parameterizedFallbackCost(size_t k, bool rotation) {
   assert(k >= 2);
   if (rotation) {
-    return k == 2 ? 4 : (k == 3 ? 10 : 12 * k - 32);
+    return k <= 3 ? size_t{1} << k : 12 * k - 32;
   }
   if (k == 2) {
     return 6;
   }
   // Recursive RZ below nine controls; SP22 otherwise.
-  return k < 9 ? 6 * k * k - 26 * k + 40 : 4 * k * k - 4 * k + 2;
+  return k < 9 ? 6 * k * k - 26 * k + 38 : 4 * k * k - 4 * k + 2;
 }
 
 static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
@@ -1384,7 +1400,7 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (parameterized && k >= 5 && ancillas.size() == k - 2) {
     // Four RCCX toggles and two carries; phase sums widths five through k
     // above its four-control core.
-    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 24;
+    const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 26;
     if (cost < bestCost) {
       bestCost = cost;
       used = k - 2;
@@ -1624,18 +1640,233 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
 
 namespace {
 
+/// Track basis values through diagonal gates and nested reversible updates.
+class ToffoliPairs {
+  struct Pair {
+    CtrlOp first;
+    size_t reversed;
+    std::optional<size_t> drop;
+  };
+  llvm::SmallMapVector<CtrlOp, Pair, 4> pairs_;
+  DenseMap<Value, Value> bits_;
+
+  // Cache the path while all original SSA values are still live.
+  Value bit(Value v) {
+    SmallVector<Value> path;
+    while (auto op = v.getDefiningOp<UnitaryOpInterface>()) {
+      if (auto known = bits_.lookup(v)) {
+        v = known;
+        break;
+      }
+      const auto i = cast<OpResult>(v).getResultNumber();
+      if (i >= op.getNumControls() && !(isa<RCCXOp>(op) && i < 2) &&
+          !isa<RZZOp>(op) && (op.getNumTargets() != 1 || !isDiagonalGate(op))) {
+        break;
+      }
+      path.push_back(v);
+      v = op.getInputForOutput(v);
+    }
+    for (auto wire : path) {
+      bits_.try_emplace(wire, v);
+    }
+    return v;
+  }
+
+  // On a = 0 the controlled operations disappear and opposite phases
+  // cancel. The two CXs on b then cancel too. On a = 1 they implement
+  // the original CCXs. Reject any other use of the target.
+  std::optional<size_t> redundantControl(CtrlOp first, CtrlOp last) {
+    Value common;
+    std::optional<double> phase;
+    for (WireIterator it(last.getInputTarget(0));
+         it.qubit() != first.getOutputTarget(0); --it) {
+      if (auto ctrl = dyn_cast<CtrlOp>(*it)) {
+        if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
+            ctrl.getOutputTarget(0) != it.qubit()) {
+          return {};
+        }
+        auto control = bit(ctrl.getInputControl(0));
+        if (common && control != common) {
+          return {};
+        }
+        common = control;
+      } else if (isa<POp, RZOp>(*it)) {
+        const auto angle = mqt::valueToDouble((*it)->getOperand(1));
+        if (!angle || (phase && *phase != -*angle)) {
+          return {};
+        }
+        phase = phase ? std::nullopt : angle;
+      } else {
+        return {};
+      }
+    }
+    for (auto [i, control] : llvm::enumerate(first.getControlsIn())) {
+      if (common && !phase && common == bit(control)) {
+        return i;
+      }
+    }
+    return {};
+  }
+
+  // ab XOR d(a XOR b) = a XOR (a XOR d)(a XOR b). Keep d and the
+  // parity available to the middle circuit. The unused a holds a XOR d.
+  bool factorParity(CtrlOp first, CtrlOp last, PatternRewriter& rewriter) {
+    auto undo = last.getInputControl(0).getDefiningOp<CtrlOp>();
+    auto parity = dyn_cast<CtrlOp>(*first.getOutputControl(0).user_begin());
+    if (!isCX(parity) || !isCX(undo) ||
+        *first.getOutputControl(1).user_begin() != parity ||
+        parity.getOutputControl(0) != undo.getInputControl(0) ||
+        last.getInputControl(1).getDefiningOp() != undo) {
+      return false;
+    }
+    auto innerLast = last.getInputTarget(0).getDefiningOp<CtrlOp>();
+    auto* found = pairs_.find(innerLast);
+    if (found == pairs_.end()) {
+      return false;
+    }
+    auto& pair = found->second;
+    auto inner = pair.first;
+    if (!inner || inner.getInputTarget(0) != first.getOutputTarget(0) ||
+        innerLast.getOutputTarget(0) != last.getInputTarget(0)) {
+      return false;
+    }
+    const size_t p =
+        inner.getInputControl(0) == parity.getOutputTarget(0) ? 0 : 1;
+    const auto q = p ^ pair.reversed;
+    if (inner.getInputControl(p) != parity.getOutputTarget(0) ||
+        innerLast.getOutputControl(q) != undo.getInputTarget(0)) {
+      return false;
+    }
+    pair.first = {};
+    rewriter.replaceOp(first, first.getInputQubits());
+    rewriter.replaceOp(last, last.getInputQubits());
+    auto a = parity.getInputControl(0);
+    for (auto op : {inner, innerLast}) {
+      const auto i = op == inner ? p : q;
+      SmallVector<Value, 4> wires(op.getInputQubits());
+      wires.push_back(a);
+      rewriter.setInsertionPoint(op);
+      GateEmitter emit(rewriter, op.getLoc(), wires);
+      if (op == inner) {
+        wires[i] = parity.getInputTarget(0);
+        emit.cx(3, 2);
+        emit.cx(3, i);
+        emit.cx(1 - i, 3);
+        emit.emitRCCX(3, i, 2);
+        a = wires[3];
+      } else {
+        emit.emitRCCX(3, i, 2);
+        emit.cx(1 - i, 3);
+        emit.cx(3, i);
+        emit.cx(3, 2);
+        rewriter.replaceOp(undo, {wires[3], wires[i]});
+        rewriter.eraseOp(parity);
+      }
+      wires.pop_back();
+      rewriter.replaceOp(op, wires);
+    }
+    return true;
+  }
+
+public:
+  void visit(CtrlOp last, const CompilerTarget* target, StaticSites* sites) {
+    if (!isControlledX(last) || mayBeGraphRegion(*last->getParentRegion())) {
+      return;
+    }
+    auto t = bit(last.getInputTarget(0));
+    auto first = t.getDefiningOp<CtrlOp>();
+    if (!isControlledX(first) ||
+        first.getNumControls() != last.getNumControls() ||
+        first->getBlock() != last->getBlock() ||
+        first.getOutputTarget(0) != t) {
+      return;
+    }
+    auto a = bit(first.getInputControl(0));
+    const size_t reversed = a == bit(last.getInputControl(0)) ? 0 : 1;
+    if (reversed >= last.getNumControls() ||
+        a != bit(last.getInputControl(reversed)) ||
+        (last.getNumControls() == 2 &&
+         bit(first.getInputControl(1)) !=
+             bit(last.getInputControl(1 - reversed)))) {
+      return;
+    }
+    // A matched CX or CCX restores the previous value, so an enclosing
+    // pair may now match on either this target or a control.
+    bits_.try_emplace(last.getOutputTarget(0), bit(first.getInputTarget(0)));
+    if (last.getNumControls() == 2 &&
+        !isWithinTargetNativeUnitary(first, target, sites) &&
+        !isWithinTargetNativeUnitary(last, target, sites)) {
+      pairs_.try_emplace(last,
+                         Pair{first, reversed, redundantControl(first, last)});
+    }
+  }
+
+  void lower(PatternRewriter& rewriter) {
+    // Match outside in before replacing the operations that prove a parity.
+    while (!pairs_.empty()) {
+      auto [last, pair] = pairs_.back();
+      pairs_.pop_back();
+      auto first = pair.first;
+      if (!first || factorParity(first, last, rewriter)) {
+        continue;
+      }
+      // CCX · Z(target) · CCX = CZ(controls) · Z(target).
+      auto z = last.getInputTarget(0).getDefiningOp<ZOp>();
+      if (z && z.getQubitIn() == first.getOutputTarget(0)) {
+        rewriter.replaceOp(first, first.getInputQubits());
+        rewriter.setInsertionPoint(last);
+        const auto loc = last.getLoc();
+        auto cz = CtrlOp::create(
+            rewriter, loc, last.getInputControl(0), last.getInputControl(1),
+            [&](Value arg) {
+              return ZOp::create(rewriter, loc, arg).getQubitOut();
+            });
+        rewriter.replaceOp(last, {
+                                     cz.getOutputControl(0),
+                                     cz.getOutputTarget(0),
+                                     z.getQubitOut(),
+                                 });
+        continue;
+      }
+      // RCCX differs from CCX by a diagonal phase. Use the same control
+      // order at both ends so the phases cancel on every basis input.
+      for (auto op : {first, last}) {
+        const auto i = op == last ? pair.reversed : 0;
+        rewriter.setInsertionPoint(op);
+        SmallVector<Value, 3> wires(op.getInputQubits());
+        GateEmitter emit(rewriter, op.getLoc(), wires);
+        if (pair.drop) {
+          emit.cx(1 - (*pair.drop ^ i), 2);
+        } else {
+          emit.emitRCCX(i, 1 - i, 2);
+        }
+        rewriter.replaceOp(op, wires);
+      }
+    }
+  }
+};
+
+struct ControlSelection {
+  uint64_t minQubits;
+  uint64_t minControls;
+
+  [[nodiscard]] bool includes(CtrlOp op) const {
+    return op.getNumQubits() >= minQubits && op.getNumControls() >= minControls;
+  }
+};
+
 template <typename ModifierOp>
 struct UnrollControlledModifier final : OpRewritePattern<ModifierOp> {
-  UnrollControlledModifier(MLIRContext* context, uint64_t minQubits,
+  UnrollControlledModifier(MLIRContext* context, ControlSelection selection,
                            const CompilerTarget* target,
                            StaticSites* staticSites)
-      : OpRewritePattern<ModifierOp>(context), minQubits_(minQubits),
+      : OpRewritePattern<ModifierOp>(context), selection_(selection),
         target_(target), staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(ModifierOp op,
                                 PatternRewriter& rewriter) const override {
     auto control = op->template getParentOfType<CtrlOp>();
-    if (!control || control.getNumQubits() < minQubits_ ||
+    if (!control || !selection_.includes(control) ||
         isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
     }
@@ -1643,22 +1874,22 @@ struct UnrollControlledModifier final : OpRewritePattern<ModifierOp> {
   }
 
 private:
-  uint64_t minQubits_;
+  ControlSelection selection_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
 
 struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
   explicit DecomposeControlledGatePattern(MLIRContext* context,
-                                          uint64_t minQubits,
+                                          ControlSelection selection,
                                           const CompilerTarget* target,
                                           StaticSites* staticSites)
-      : OpRewritePattern<CtrlOp>(context), minQubits_(minQubits),
+      : OpRewritePattern<CtrlOp>(context), selection_(selection),
         target_(target), staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(CtrlOp op,
                                 PatternRewriter& rewriter) const override {
-    if (op.getNumQubits() < minQubits_) {
+    if (!selection_.includes(op)) {
       return failure();
     }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
@@ -1784,23 +2015,20 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
   }
 
 private:
-  uint64_t minQubits_;
+  ControlSelection selection_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
 
 struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
-  explicit DecomposeRCCXPattern(MLIRContext* context, uint64_t minQubits,
+  explicit DecomposeRCCXPattern(MLIRContext* context,
                                 const CompilerTarget* target,
                                 StaticSites* staticSites)
-      : OpRewritePattern<RCCXOp>(context), minQubits_(minQubits),
-        target_(target), staticSites_(staticSites) {}
+      : OpRewritePattern<RCCXOp>(context), target_(target),
+        staticSites_(staticSites) {}
 
   LogicalResult matchAndRewrite(RCCXOp op,
                                 PatternRewriter& rewriter) const override {
-    if (RCCXOp::getNumQubits() < minQubits_) {
-      return failure();
-    }
     if (isWithinTargetNativeUnitary(op, target_, staticSites_)) {
       return failure();
     }
@@ -1812,7 +2040,6 @@ struct DecomposeRCCXPattern final : OpRewritePattern<RCCXOp> {
   }
 
 private:
-  uint64_t minQubits_;
   const CompilerTarget* target_;
   StaticSites* staticSites_;
 };
@@ -1835,6 +2062,10 @@ protected:
       return;
     }
 
+    const ControlSelection selection{
+        .minQubits = minQubits,
+        .minControls = minControls,
+    };
     const auto* target = target_ ? &*target_ : nullptr;
     if (useTarget) {
       const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
@@ -1872,10 +2103,16 @@ protected:
          allocationsFitTarget(getOperation(), target->numSites()))) {
       StaticSites candidateSites;
       SmallVector<CtrlOp> candidates;
+      ToffoliPairs pairs;
+      auto* sites = traceStaticSites ? &candidateSites : nullptr;
       getOperation().walk([&](CtrlOp op) {
-        // Ancillas cannot improve three-qubit gates or fit beside a full
-        // target.
-        if (op.getNumQubits() < std::max<uint64_t>(minQubits, 4) ||
+        if (op.getNumQubits() <= 3) {
+          if (minQubits == 3 && minControls <= 2) {
+            pairs.visit(op, nativeTarget, sites);
+          }
+          return;
+        }
+        if (!selection.includes(op) ||
             (target != nullptr && target->hasDeviceConstraints() &&
              op.getNumQubits() >= target->numSites())) {
           return;
@@ -1886,13 +2123,12 @@ protected:
               isa<XOp, YOp, ZOp, POp, RXOp, RYOp, RZOp>(
                   inner.getOperation())) ||
              (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation()))) &&
-            !isWithinTargetNativeUnitary(op, nativeTarget,
-                                         traceStaticSites ? &candidateSites
-                                                          : nullptr)) {
+            !isWithinTargetNativeUnitary(op, nativeTarget, sites)) {
           candidates.push_back(op);
         }
       });
       PatternRewriter rewriter(&getContext());
+      pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
       DenseSet<Value> restoredZeros;
@@ -1906,11 +2142,14 @@ protected:
     }
     StaticSites staticSites;
     RewritePatternSet patterns(&getContext());
+    auto* sites = traceStaticSites ? &staticSites : nullptr;
     patterns
-        .add<DecomposeControlledGatePattern, DecomposeRCCXPattern,
-             UnrollControlledModifier<InvOp>, UnrollControlledModifier<PowOp>>(
-            &getContext(), minQubits, nativeTarget,
-            traceStaticSites ? &staticSites : nullptr);
+        .add<DecomposeControlledGatePattern, UnrollControlledModifier<InvOp>,
+             UnrollControlledModifier<PowOp>>(&getContext(), selection,
+                                              nativeTarget, sites);
+    if (minQubits <= RCCXOp::getNumQubits() && minControls <= 2) {
+      patterns.add<DecomposeRCCXPattern>(&getContext(), nativeTarget, sites);
+    }
     CtrlOp::getLoweringPatterns(patterns, &getContext());
     InvOp::getLoweringPatterns(patterns, &getContext());
     PowOp::getLoweringPatterns(patterns, &getContext());

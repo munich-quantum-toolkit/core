@@ -220,25 +220,6 @@ Value multipleClassicalRegistersAndMeasurements(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value partialMeasurementToRegister(QIRProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  const auto c = b.allocClassicalBitRegister(2);
-  // Only the first bit is measured; the second is still output-recorded.
-  b.measure(q[0], c, 0);
-  return b.intConstant(0);
-}
-
-Value dynamicallyIndexedMeasurement(QIRProgramBuilder& b) {
-  auto q = b.allocQubitRegister(2);
-  const auto c = b.allocClassicalBitRegister(2);
-  // The bit index is the loop induction variable, i.e. only known at runtime.
-  b.scfFor(0, 2, 1, [&](Value iv) {
-    auto qubit = b.loadQubit(q.value, iv);
-    b.measure(qubit, c, iv);
-  });
-  return b.intConstant(0);
-}
-
 Value measurementWithoutRegistersBase(QIRProgramBuilder& b) {
   auto q = b.allocQubit();
   b.measure(q, 0);
@@ -955,16 +936,6 @@ Value ifTwoQubits(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value ifWithMeasurement(QIRProgramBuilder& b) {
-  auto q = b.allocQubitRegister(1);
-  const auto c0 = b.allocClassicalBitRegister(1);
-  const auto c1 = b.allocClassicalBitRegister(1);
-  b.h(q[0]);
-  auto cond = b.measure(q[0], c0, 0);
-  b.scfIf(cond, [&] { b.measure(q[0], c1, 0); });
-  return b.intConstant(0);
-}
-
 Value ifWithCreg(QIRProgramBuilder& b) {
   auto q = b.allocQubitRegister(1);
   const auto c0 = b.allocClassicalBitRegister(1);
@@ -1097,8 +1068,9 @@ Value hGatesAndResetsOnOneQubit(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value reusedCX(QIRProgramBuilder& b) {
+Value reusedBellPair(QIRProgramBuilder& b) {
   auto q = b.allocQubit();
+  b.h(q);
   auto c1 = measureStaticScalar(b, q, 0);
   auto* branchBlock = b.getInsertionBlock();
   b.scfIf(c1, [&] { b.x(q); });
@@ -1112,8 +1084,9 @@ Value reusedCX(QIRProgramBuilder& b) {
   return b.intConstant(0);
 }
 
-Value singleControlledXOnIndividualQubits(QIRProgramBuilder& b) {
+Value measuredBellPair(QIRProgramBuilder& b) {
   auto q1 = b.allocQubit();
+  b.h(q1);
   auto q2 = b.allocQubit();
   b.cx(q1, q2);
   measureStaticScalar(b, q1, 0);

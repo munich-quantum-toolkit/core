@@ -15,7 +15,10 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include <utility>
@@ -50,7 +53,27 @@ protected:
       markAllAnalysesPreserved();
       return;
     }
+    // Tensor rewrites may expose idle slots. Without tensor accesses only
+    // a release that directly consumes an allocation can match.
+    const auto work = getOperation().walk([](Operation* op) {
+      if (isa<qtensor::ExtractOp, qtensor::InsertOp>(op)) {
+        return WalkResult::interrupt();
+      }
+      if (isa<qc::DeallocOp, qco::SinkOp, qtensor::DeallocOp>(op) &&
+          isa_and_present<qc::AllocOp, qco::AllocOp, qtensor::AllocOp>(
+              op->getOperand(0).getDefiningOp())) {
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    if (!work.wasInterrupted()) {
+      markAllAnalysesPreserved();
+      return;
+    }
     RewritePatternSet patterns(&getContext());
+    // Expose idle slots and group extracts before inserts for placement.
+    qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
+    qtensor::InsertOp::getCanonicalizationPatterns(patterns, &getContext());
     patterns.add<RemoveUnusedAllocation<qc::DeallocOp, qc::AllocOp>,
                  RemoveUnusedAllocation<qco::SinkOp, qco::AllocOp>,
                  RemoveUnusedAllocation<qtensor::DeallocOp, qtensor::AllocOp>>(

@@ -15,6 +15,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include <cstddef>
@@ -29,6 +30,7 @@ namespace qc {
 
 /// Controls source acceptance and the size of the emitted QC program.
 struct OpenQASMImportOptions {
+  /// Import mode for gate availability and initialization of OpenQASM 3 bits.
   openqasm::frontend::GatePolicy gatePolicy =
       openqasm::frontend::GatePolicy::MQTCompatibility;
   /// Maximum number of inserted operations, excluding the module itself.
@@ -62,6 +64,14 @@ translateOpenQASMToQC(llvm::SourceMgr& sourceMgr, MLIRContext* context,
 [[nodiscard]] OwningOpRef<ModuleOp>
 translateOpenQASMToQC(StringRef source, MLIRContext* context,
                       const OpenQASMImportOptions& options = {});
+
+namespace detail {
+/// Supply catalog bodies for opaque gates supported by the OpenQASM 2 receiver.
+[[nodiscard]] LogicalResult defineNativeOpenQASM2OpaqueGates(
+    ModuleOp moduleOp,
+    llvm::function_ref<bool(StringRef name, size_t parameters, size_t qubits)>
+        supportsGate);
+} // namespace detail
 
 } // namespace qc
 

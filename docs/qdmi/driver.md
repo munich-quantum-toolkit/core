@@ -103,6 +103,22 @@ The Qiskit `QDMIBackend.from_device_id` factory and PennyLane's
 overrides for device session parameters. To use another driver with these SDKs,
 pass an already-open `Device` to the backend constructor.
 
+Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
+keys to select provider-defined session parameters. For example, open a
+two-qubit DDSIM session:
+
+```python
+from mqt.core.qdmi import CustomSessionParameter, builtin_driver
+
+device = builtin_driver.open_device(
+    "mqt.ddsim.default",
+    custom_parameters={CustomSessionParameter.CUSTOM1: "2"},
+)
+```
+
+Providers can publish descriptive names as aliases of these enum members. Pass
+the aliases directly as mapping keys. Omit a key to use the provider default.
+
 Manifest registration, listing configured IDs without opening devices, and
 opening a single configured device use MQT Core driver extensions. Use the
 generic `Session` and `open_device` APIs with other drivers; these APIs require
@@ -125,16 +141,19 @@ since retrying an uncertain submission could duplicate execution.
 The Qiskit and PennyLane adapters split a declined list into consecutive groups.
 They probe program counts to find an upper limit and divide the list into nearly
 equal groups within that limit. If the limit is unknown or the device still
-declines a group, they halve it until it is accepted or a single program is
-declined.
+declines a group, they halve it. If the device declines a single program, the
+adapter raises a submission error. A refusal consumes no attempt or retry. Use
+`job.submit()` to resume entries that have never been submitted.
 
 Use `job.num_programs` and the optional `program_index` argument on result
 methods to retrieve results in input order. Use `job.get_program(index)` for
 text or `job.get_program(bytes, index)` for exact bytes; a retrieved historical
 job may not expose it. `job.get_program_status(index)` reports one outcome when
-supported, or `None` otherwise. A successful program's results remain available
-if another program fails or is cancelled. Cancelling uses the shared native job
-handle.
+supported, or `None` otherwise. If a shared job fails or is cancelled, the
+Qiskit and PennyLane adapters collect programs reported as successful. Only a
+confirmed program failure is eligible for automatic retry. Replacing an entry
+with an unknown outcome requires `resubmit([index], allow_unknown=True)` and can
+repeat an execution. Cancellation applies to the shared native job.
 
 ```{code-cell} ipython3
 from mqt.core.qdmi import ProgramFormat
@@ -149,8 +168,9 @@ for index in range(job.num_programs):
 ## Building the Bundled Devices
 
 All builds include the DDSIM QDMI device and require LLVM/MLIR. DDSIM uses
-`mqt-core simulate --worker-socket <socket>` in a separate process for OpenQASM
-and QIR programs.
+`mqt-core simulate --worker-socket <endpoint>` in a separate process for
+OpenQASM and QIR programs. The device communicates with the worker over a named
+pipe on Windows and a Unix-domain socket on Linux and macOS.
 
 The superconducting device is controlled by
 {code}`BUILD_MQT_CORE_QDMI_SC_DEVICE`. It is enabled by default in standalone
@@ -179,17 +199,32 @@ the GIL. Concurrent calls into a shared device or job must satisfy the device
 implementation's thread safety requirements; releasing the GIL does not
 serialize device access.
 
+### Simulator seed
+
+On devices that support seeded execution, pass `seed` to set an unsigned 32-bit
+seed and read it back with `job.seed`. For a program list, the property returns
+the supplied base seed. Reading it on an unseeded job reports
+`QDMI_ERROR_BADSTATE`. Devices without seed support report
+`QDMI_ERROR_NOTSUPPORTED`. A driver or device built against QDMI 1.4.0 may
+report `QDMI_ERROR_INVALIDARGUMENT` for the seed parameter or property.
+
 ### Custom job parameter types
 
-The `custom1` through `custom5` arguments of
-{py:meth}`mqt.core.qdmi.Device.submit_job` and
-{py:func}`mqt.core.mlir.submit_program` use the device's documented types.
+Pass `custom_parameters` with {py:class}`mqt.core.qdmi.CustomJobParameter` keys
+to {py:meth}`mqt.core.qdmi.Device.submit_job` or
+{py:func}`mqt.core.mlir.submit_program`. Use the device's documented types.
 Strings include a null terminator; `bool`, `int`, and `float` use C++ `bool`,
 `int`, and `double`. Integers outside the C++ `int` range raise `TypeError`. For
 a custom parameter containing device-defined binary data, pass nonempty `bytes`:
 
 ```python
-job = device.submit_job(program, program_format, custom1=b"\x01\x00\xff")
+from mqt.core.qdmi import CustomJobParameter
+
+job = device.submit_job(
+    program,
+    program_format,
+    custom_parameters={CustomJobParameter.CUSTOM1: b"\x01\x00\xff"},
+)
 ```
 
 QDMI copies raw bytes without a terminator; empty byte strings raise
@@ -213,20 +248,32 @@ for device_id in device_ids():
 ```
 
 All session keywords map to standard QDMI parameters. They are `token`,
-`auth_file`, `auth_url`, `username`, `password`, `project_id`, and `custom1`
-through `custom5`. The selected driver defines validation, precedence, and the
-meaning of these values.
+`auth_file`, `auth_url`, `username`, `password`, `project_id`, and
+`custom_parameters` keyed by `CustomSessionParameter`. The selected driver
+defines validation, precedence, and the meaning of these values. Unsupported
+custom slots raise an error. To configure an individual device on the built-in
+driver, use `builtin_driver.open_device` or a provider helper such as
+`ddsim.open_device(num_qubits=2)` instead of setting driver session slots.
+
+Use `Device.is_fully_connected()` to check whether every ordered pair of
+distinct sites is coupled. Use `Operation.is_applicable_everywhere()` to check
+whether a local operation applies to every ordered tuple of distinct sites at
+each arity it accepts. Global phase has one valid tuple, the empty tuple. A
+variadic operation can report applicability everywhere even when it has no fixed
+qubit count.
+
+A `True` result lets you skip the corresponding site list. For `False` or
+`None`, query the coupling map or the operation's site list when you need the
+supported tuples. Duration and fidelity can still vary by tuple.
+
+Use `Operation.supports_arbitrary_controls()` to check whether a gate accepts
+any number of additional positive controls that fit on the device. DDSIM
+supports this for gates such as X, SWAP, and the zero-qubit global phase. A
+fixed CX alone makes no guarantee about additional controls.
 
 ## Temporary compiler metadata
 
-These versioned properties carry compiler facts until QDMI standardizes them.
-Device execution capabilities are opt-in: a program format alone does not enable
-control flow or classical assignment. DDSIM advertises its supported
+The device property `CUSTOM3` carries the `mqt.payload-capabilities.v1` JSON
+object. Device execution capabilities are opt-in: a program format alone does
+not enable control flow or classical assignment. DDSIM advertises its supported
 capabilities; hardware-only SC models do not accept programs for execution.
-
-| Property            | Meaning                                              |
-| ------------------- | ---------------------------------------------------- |
-| Device `CUSTOM2`    | `mqt.compiler-target.v1:all-to-all-homogeneous`      |
-| Device `CUSTOM3`    | `mqt.payload-capabilities.v1` JSON                   |
-| Operation `CUSTOM1` | `mqt.compiler-target.v1:arbitrary-positive-controls` |
-| Operation `CUSTOM2` | `mqt.operation-parameters.v1` JSON                   |

@@ -18,18 +18,17 @@
 #include "qdmi/client.h"
 #include "qdmi/types.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 
-#include <algorithm>
+#include <array>
 #include <complex>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -111,33 +110,15 @@ struct JobDeleter {
   std::shared_ptr<DriverSession> session;
 };
 
-[[nodiscard]] inline llvm::Expected<std::string>
-decodeText(std::string value, const std::string_view description) {
+/// Remove the terminator that a QDMI provider must append to a string.
+[[nodiscard]] inline llvm::Error stripTerminator(std::string& value,
+                                                 const llvm::Twine& message) {
   if (value.empty() || value.back() != '\0') {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           std::string(description) +
-                               " is not null-terminated");
-  }
-  if (value.find('\0') != value.size() - 1U) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           std::string(description) +
-                               " contains an embedded null byte");
+    return qdmi::makeError(QDMI_ERROR_FATAL,
+                           message + ": missing string terminator");
   }
   value.pop_back();
-  return value;
-}
-
-[[nodiscard]] inline llvm::Expected<std::string>
-decodeText(const std::span<const std::byte> value,
-           const std::string_view description) {
-  if (value.empty()) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           std::string(description) +
-                               " is not null-terminated");
-  }
-  return decodeText(
-      std::string{reinterpret_cast<const char*>(value.data()), value.size()},
-      description);
+  return llvm::Error::success();
 }
 
 [[nodiscard]] inline llvm::Expected<std::optional<size_t>>
@@ -151,13 +132,29 @@ queuePositionFromResult(const int result, const size_t queuePosition) {
   return std::optional<size_t>{std::move(queuePosition)};
 }
 
+/// Return a comma-separated list of `count` entries without its optional final
+/// comma, or nothing if the list has a different number of entries.
+///
+/// The count tells empty entries apart from a final comma.
+[[nodiscard]] inline std::optional<llvm::StringRef>
+trimList(const llvm::StringRef list, const size_t count) {
+  if (count == 0) {
+    return list.empty() ? std::optional{list} : std::nullopt;
+  }
+  const auto commas = list.count(',');
+  if (commas == count && list.ends_with(",")) {
+    return list.drop_back();
+  }
+  return commas == count - 1 ? std::optional{list} : std::nullopt;
+}
+
 /// Owns the provider's SHOTS payload and its validated number of rows.
 struct PackedShots {
-  std::vector<std::byte> bytes;
+  llvm::SmallVector<std::byte, 0> bytes;
   size_t count = 0;
 
   [[nodiscard]] static llvm::Expected<PackedShots>
-  parse(std::vector<std::byte> bytes, size_t count);
+  parse(llvm::SmallVector<std::byte, 0> bytes, size_t count);
 
   /// Split the payload lazily, including empty shots.
   [[nodiscard]] auto rows() const {
@@ -175,90 +172,41 @@ struct PackedShots {
 template <custom_property_value T, typename Query>
 [[nodiscard]] llvm::Expected<std::optional<T>>
 queryCustomValue(Query query, const llvm::Twine& description) {
-  size_t size = 0;
-  const auto sizeResult = query(0, nullptr, &size);
-  if (sizeResult == QDMI_ERROR_NOTSUPPORTED) {
-    return std::optional<T>{};
-  }
-  if (auto error =
-          checkError(sizeResult, "Querying " + description + " size")) {
-    return error;
-  }
-
-  std::vector<std::byte> bytes(size);
-  if (size != 0) {
-    if (auto error = checkError(query(size, bytes.data(), nullptr),
-                                "Querying " + description)) {
-      return error;
+  if constexpr (std::same_as<T, std::vector<std::byte>> ||
+                std::same_as<T, std::string>) {
+    auto value = queryBuffer<T>(query, "Querying " + description + " size",
+                                "Querying " + description);
+    if constexpr (std::same_as<T, std::string>) {
+      if (value && *value) {
+        if (auto error = stripTerminator(**value, "Querying " + description)) {
+          return error;
+        }
+      }
     }
-  }
-
-  if constexpr (std::same_as<T, std::vector<std::byte>>) {
-    return std::optional<std::vector<std::byte>>{std::move(bytes)};
-  } else if constexpr (std::same_as<T, std::string>) {
-    if (bytes.empty() || bytes.back() != std::byte{0}) {
-      return qdmi::makeError(
-          QDMI_ERROR_INVALIDARGUMENT,
-          ("Cannot decode " + description + " as a null-terminated string")
-              .str());
-    }
-    return std::optional<std::string>{
-        std::in_place, reinterpret_cast<const char*>(bytes.data()),
-        bytes.size() - 1};
+    return value;
   } else {
-    if (bytes.size() != sizeof(T)) {
+    auto size = querySize(query, "Querying " + description + " size");
+    if (!size) {
+      return size.takeError();
+    }
+    if (!*size) {
+      return std::optional<T>{};
+    }
+    if (**size != sizeof(T)) {
       return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                             ("Cannot decode " + description + ": expected " +
-                              llvm::Twine(sizeof(T)) +
-                              " bytes, but the device reported " +
-                              llvm::Twine(bytes.size()))
-                                 .str());
+                             "Cannot decode " + description + ": expected " +
+                                 llvm::Twine(sizeof(T)) +
+                                 " bytes, but the device reported " +
+                                 llvm::Twine(**size));
     }
     T value{};
-    std::memcpy(&value, bytes.data(), sizeof(T));
-    return std::optional<T>{std::move(value)};
-  }
-}
-
-template <typename Element>
-llvm::Error validateArraySize(const size_t size,
-                              const llvm::Twine& description) {
-  if (size % sizeof(Element) != 0U) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           ("Cannot decode " + description +
-                            ": the device reported " + llvm::Twine(size) +
-                            " bytes, which is not a multiple of " +
-                            llvm::Twine(sizeof(Element)))
-                               .str());
-  }
-  return llvm::Error::success();
-}
-
-template <typename Handle, typename Query>
-[[nodiscard]] llvm::Expected<std::optional<std::vector<Handle>>>
-queryHandleArray(Query query, const llvm::Twine& description) {
-  size_t size = 0;
-  const auto sizeResult = query(0, nullptr, &size);
-  if (sizeResult == QDMI_ERROR_NOTSUPPORTED) {
-    return std::optional<std::vector<Handle>>{};
-  }
-  if (auto error =
-          checkError(sizeResult, "Querying " + description + " size")) {
-    return error;
-  }
-  if (auto error = validateArraySize<Handle>(size, description)) {
-    return error;
-  }
-
-  std::vector<Handle> handles(size / sizeof(Handle));
-  if (size != 0) {
     if (auto error =
-            checkError(query(size, static_cast<void*>(handles.data()), nullptr),
-                       "Querying " + description)) {
+            queryInto(query, std::as_writable_bytes(std::span(&value, 1)),
+                      "Querying " + description)) {
       return error;
     }
+    return std::optional<T>{value};
   }
-  return std::optional<std::vector<Handle>>{std::move(handles)};
 }
 
 [[nodiscard]] inline llvm::Expected<QDMI_Device_Property>
@@ -497,62 +445,25 @@ namespace detail {
 template <maybe_optional_value_or_string_or_vector T, typename Query>
 [[nodiscard]] llvm::Expected<T>
 queryProperty(Query query, const llvm::Twine& msg, const llvm::Twine& sizeMsg) {
-  if constexpr (string_or_optional_string<T>) {
-    size_t size = 0;
-    auto result = query(0, nullptr, &size);
-
-    if constexpr (is_optional<T>) {
-      if (result == QDMI_ERROR_NOTSUPPORTED) {
+  if constexpr (string_or_optional_string<T> ||
+                maybe_optional_size_constructible_contiguous_range<T>) {
+    auto value = queryBuffer<remove_optional_t<T>>(query, sizeMsg, msg);
+    if (!value) {
+      return value.takeError();
+    }
+    if (!*value) {
+      if constexpr (is_optional<T>) {
         return T{};
+      } else {
+        return checkError(QDMI_ERROR_NOTSUPPORTED, sizeMsg);
       }
     }
-
-    if (auto error = checkError(result, sizeMsg)) {
-      return error;
-    }
-    if (size == 0) {
-      return qdmi::makeError(QDMI_ERROR_FATAL,
-                             (sizeMsg + ": missing string terminator").str());
-    }
-    std::string value(size, '\0');
-    result = query(size, value.data(), nullptr);
-    if (auto error = checkError(result, msg)) {
-      return error;
-    }
-    if (value.back() != '\0') {
-      return qdmi::makeError(QDMI_ERROR_FATAL,
-                             (msg + ": missing string terminator").str());
-    }
-    value.pop_back();
-    return T{std::move(value)};
-  } else if constexpr (maybe_optional_size_constructible_contiguous_range<T>) {
-    size_t size = 0;
-    auto result = query(0, nullptr, &size);
-
-    if constexpr (is_optional<T>) {
-      if (result == QDMI_ERROR_NOTSUPPORTED) {
-        return T{};
-      }
-    }
-
-    if (auto error = checkError(result, sizeMsg)) {
-      return error;
-    }
-    if (size % sizeof(typename remove_optional_t<T>::value_type) != 0) {
-      return qdmi::makeError(
-          QDMI_ERROR_FATAL,
-          (sizeMsg + ": byte count is not a multiple of the element size")
-              .str());
-    }
-    remove_optional_t<T> value(
-        size / sizeof(typename remove_optional_t<T>::value_type));
-    if (size != 0) {
-      result = query(size, value.data(), nullptr);
-      if (auto error = checkError(result, msg)) {
+    if constexpr (string_or_optional_string<T>) {
+      if (auto error = stripTerminator(**value, msg)) {
         return error;
       }
     }
-    return T{std::move(value)};
+    return T{std::move(**value)};
   } else {
     remove_optional_t<T> value{};
     const auto result = query(sizeof(remove_optional_t<T>), &value, nullptr);
@@ -593,16 +504,8 @@ struct SessionConfig {
   std::optional<std::string> password;
   /// Project ID for session
   std::optional<std::string> projectId;
-  /// Custom configuration parameter 1
-  std::optional<std::string> custom1;
-  /// Custom configuration parameter 2
-  std::optional<std::string> custom2;
-  /// Custom configuration parameter 3
-  std::optional<std::string> custom3;
-  /// Custom configuration parameter 4
-  std::optional<std::string> custom4;
-  /// Custom configuration parameter 5
-  std::optional<std::string> custom5;
+  /// Values of the custom session parameters CUSTOM1 through CUSTOM5.
+  std::array<std::optional<std::string>, 5> custom{};
 };
 
 class Site;
@@ -631,6 +534,13 @@ llvm::Error addManifest(const std::filesystem::path& path);
     std::string_view id, std::string_view deviceSessionJson = {},
     const std::optional<std::filesystem::path>& driverPath = std::nullopt);
 } // namespace builtin_driver
+
+/// Open an independent DDSIM session through the builtin QDMI driver.
+///
+/// @param numQubits Maximum number of qubits, from 1 to 65,535. Omit to use
+/// the configured device width.
+[[nodiscard]] llvm::Expected<Device>
+openDDSIMDevice(std::optional<int64_t> numQubits = std::nullopt);
 
 /// One initialized session with a QDMI driver.
 ///
@@ -753,6 +663,9 @@ public:
   /// @see QDMI_DEVICE_PROPERTY_OPERATIONS
   [[nodiscard]] llvm::Expected<std::vector<Operation>> getOperations() const;
 
+  /// @see QDMI_DEVICE_PROPERTY_ISFULLYCONNECTED
+  [[nodiscard]] llvm::Expected<std::optional<bool>> isFullyConnected() const;
+
   /// @see QDMI_DEVICE_PROPERTY_COUPLINGMAP
   [[nodiscard]] llvm::Expected<
       std::optional<std::vector<std::pair<Site, Site>>>>
@@ -827,88 +740,70 @@ public:
   queryCustomOperations(CustomProperty property) const;
 
   /// Submit one text program with the given format and job parameters.
-  [[nodiscard]] llvm::Expected<Job> submitJob(
-      const std::string& program, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<Job>
+  submitJob(const std::string& program, QDMI_Program_Format format,
+            const JobParameters& parameters = {}) const;
 
   /// Submit one exact-byte program with the given format and job parameters.
-  [[nodiscard]] llvm::Expected<Job> submitJob(
-      std::span<const std::byte> program, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<Job>
+  submitJob(std::span<const std::byte> program, QDMI_Program_Format format,
+            const JobParameters& parameters = {}) const;
 
   /// Returns no job only when the device rejects this text program before
   /// submission.
-  [[nodiscard]] llvm::Expected<std::optional<Job>> trySubmitJob(
-      const std::string& program, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  trySubmitJob(const std::string& program, QDMI_Program_Format format,
+               const JobParameters& parameters = {}) const;
 
   /// Returns no job only when the device rejects this binary program before
   /// submission.
-  [[nodiscard]] llvm::Expected<std::optional<Job>> trySubmitJob(
-      std::span<const std::byte> program, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  trySubmitJob(std::span<const std::byte> program, QDMI_Program_Format format,
+               const JobParameters& parameters = {}) const;
 
   /// Submits an ordered list of text programs with common job parameters.
   ///
   /// The required text terminator is included exactly once per payload.
-  [[nodiscard]] llvm::Expected<Job> submitJob(
-      std::span<const std::string> programs, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<Job>
+  submitJob(std::span<const std::string> programs, QDMI_Program_Format format,
+            const JobParameters& parameters = {}) const;
 
   /// Returns no job only when the device rejects this list before submission.
-  [[nodiscard]] llvm::Expected<std::optional<Job>> trySubmitJob(
-      std::span<const std::string> programs, QDMI_Program_Format format,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  trySubmitJob(std::span<const std::string> programs,
+               QDMI_Program_Format format,
+               const JobParameters& parameters = {}) const;
 
   /// Submits an ordered list of exact-byte programs with common job parameters.
-  [[nodiscard]] llvm::Expected<Job> submitJob(
-      std::span<const std::span<const std::byte>> programs,
-      QDMI_Program_Format format, std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<Job>
+  submitJob(std::span<const std::span<const std::byte>> programs,
+            QDMI_Program_Format format,
+            const JobParameters& parameters = {}) const;
 
   /// Returns no job only when the device rejects this list before submission.
-  [[nodiscard]] llvm::Expected<std::optional<Job>> trySubmitJob(
-      std::span<const std::span<const std::byte>> programs,
-      QDMI_Program_Format format, std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  trySubmitJob(std::span<const std::span<const std::byte>> programs,
+               QDMI_Program_Format format,
+               const JobParameters& parameters = {}) const;
+
+  /// Prepare an ordered list of text programs without submitting it.
+  ///
+  /// The required text terminator is included exactly once per payload.
+  /// Returns an empty optional if the device declines the program list.
+  /// Submit the prepared job with @ref Job::submit.
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  tryPrepareJob(std::span<const std::string> programs,
+                QDMI_Program_Format format,
+                const JobParameters& parameters = {}) const;
+
+  /// Prepare an ordered list of exact-byte programs without submitting it.
+  ///
+  /// Returns an empty optional if the device declines the program list.
+  /// Submit the prepared job with @ref Job::submit.
+  [[nodiscard]] llvm::Expected<std::optional<Job>>
+  tryPrepareJob(std::span<const std::span<const std::byte>> programs,
+                QDMI_Program_Format format,
+                const JobParameters& parameters = {}) const;
 
   /// Checks whether the device accepts a job of `count` programs in `format`
   /// with the given job parameters.
@@ -917,14 +812,17 @@ public:
   /// the device does not support this format and count with these parameters.
   /// A device can still decline the actual programs.
   /// @see QDMI_job_set_programs
-  [[nodiscard]] llvm::Expected<bool> supportsJob(
-      QDMI_Program_Format format, size_t count,
-      std::optional<size_t> numShots = std::nullopt,
-      const std::optional<CustomJobParameter>& custom1 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom2 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom3 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom4 = std::nullopt,
-      const std::optional<CustomJobParameter>& custom5 = std::nullopt) const;
+  [[nodiscard]] llvm::Expected<bool>
+  supportsJob(QDMI_Program_Format format, size_t count,
+              const JobParameters& parameters = {}) const;
+
+  /// Checks whether jobs in this session accept a simulator seed.
+  ///
+  /// Creates a temporary job to probe the parameter without submitting it.
+  /// @return false if seeding is unsupported or jobs cannot be configured in
+  /// this session.
+  /// @see QDMI_job_set_parameter
+  [[nodiscard]] llvm::Expected<bool> supportsSeed() const;
 
   /// Retrieves an existing job by its device-provided ID.
   ///
@@ -972,22 +870,12 @@ private:
   /// Create a job with custom parameters and, if the device accepts it before
   /// the program format is known, the shot count.
   [[nodiscard]] llvm::Expected<Job>
-  createJob(std::optional<size_t> numShots,
-            const std::optional<CustomJobParameter>& custom1,
-            const std::optional<CustomJobParameter>& custom2,
-            const std::optional<CustomJobParameter>& custom3,
-            const std::optional<CustomJobParameter>& custom4,
-            const std::optional<CustomJobParameter>& custom5) const;
+  createJob(const JobParameters& parameters) const;
 
   [[nodiscard]] llvm::Expected<std::optional<Job>>
-  submitJobImpl(QDMI_Program_Format format, std::span<const size_t> sizes,
-                std::span<const void* const> programs,
-                std::optional<size_t> numShots,
-                const std::optional<CustomJobParameter>& custom1,
-                const std::optional<CustomJobParameter>& custom2,
-                const std::optional<CustomJobParameter>& custom3,
-                const std::optional<CustomJobParameter>& custom4,
-                const std::optional<CustomJobParameter>& custom5) const;
+  tryPrepareJobImpl(QDMI_Program_Format format, std::span<const size_t> sizes,
+                    std::span<const void* const> programs,
+                    const JobParameters& parameters) const;
 
   llvm::Error setCustomJobParam(QDMI_Job job, QDMI_Job_Parameter param,
                                 const CustomJobParameter& value) const;
@@ -999,10 +887,9 @@ private:
   friend class Session;
 };
 
-/// Class representing a submitted job.
+/// Class representing a QDMI job.
 ///
-/// This class provides methods to query job status and retrieve
-/// results.
+/// Owns the job handle and retains its device session.
 ///
 /// The class can only be constructed by Device instances.
 ///
@@ -1014,6 +901,10 @@ public:
 
   // NOLINTNEXTLINE(misc-explicit-constructor, *-explicit-conversions)
   operator QDMI_Job() const { return job_.get(); }
+
+  /// Submit a prepared job.
+  /// @see QDMI_job_submit
+  [[nodiscard]] llvm::Error submit() const;
 
   /// @see QDMI_job_check
   [[nodiscard]] llvm::Expected<QDMI_Job_Status> check() const;
@@ -1035,8 +926,8 @@ public:
 
   /// Gets a textual program without its terminating null byte.
   ///
-  /// Returns QDMI_ERROR_INVALIDARGUMENT if the format is not textual or the
-  /// device does not return a null-terminated payload.
+  /// Returns QDMI_ERROR_INVALIDARGUMENT if the format is not textual and
+  /// QDMI_ERROR_FATAL if the device omits the terminator.
   [[nodiscard]] llvm::Expected<std::string>
   getProgram(size_t programIndex = 0) const;
 
@@ -1044,8 +935,21 @@ public:
   [[nodiscard]] llvm::Expected<std::vector<std::byte>>
   getProgramBytes(size_t programIndex = 0) const;
 
+  /// Returns the size in bytes of a submitted program.
+  [[nodiscard]] llvm::Expected<size_t>
+  getProgramSize(size_t programIndex = 0) const;
+
+  /// Reads a submitted program into `buffer` without an intermediate copy.
+  ///
+  /// `buffer` must hold exactly getProgramSize() bytes.
+  [[nodiscard]] llvm::Error readProgram(std::span<std::byte> buffer,
+                                        size_t programIndex = 0) const;
+
   /// Get the number of shots
   [[nodiscard]] llvm::Expected<size_t> getNumShots() const;
+
+  /// Returns the explicit base seed of the job.
+  [[nodiscard]] llvm::Expected<uint32_t> getSeed() const;
 
   /// Returns the number of programs in input order.
   [[nodiscard]] llvm::Expected<size_t> getNumPrograms() const;
@@ -1057,6 +961,18 @@ public:
   /// Returns a result without interpreting its bytes.
   [[nodiscard]] llvm::Expected<std::vector<std::byte>>
   getResults(QDMI_Job_Result result, size_t programIndex = 0) const;
+
+  /// Returns the size in bytes of a result.
+  [[nodiscard]] llvm::Expected<size_t>
+  getResultSize(QDMI_Job_Result result, size_t programIndex = 0) const;
+
+  /// Reads a result into `buffer` without an intermediate copy.
+  ///
+  /// `buffer` must hold exactly getResultSize() bytes. Use
+  /// `std::as_writable_bytes` to read into typed storage.
+  [[nodiscard]] llvm::Error readResult(QDMI_Job_Result result,
+                                       std::span<std::byte> buffer,
+                                       size_t programIndex = 0) const;
 
   /// Gets the current number of jobs ahead of this job in its queue.
   ///
@@ -1312,6 +1228,22 @@ private:
 ///
 /// @see QDMI_Operation
 class Operation {
+  /// Keep the native handles for a placement across a property's size and value
+  /// queries.
+  [[nodiscard]] auto propertyQuery(QDMI_Operation_Property prop,
+                                   std::span<const Site> sites,
+                                   std::span<const double> params) const {
+    return [this, prop,
+            handles =
+                llvm::SmallVector<QDMI_Site, 2>(sites.begin(), sites.end()),
+            params](size_t size, void* value, size_t* sizeRet) {
+      return api().device_query_operation_property(
+          device_, operation_, handles.size(),
+          handles.empty() ? nullptr : handles.data(), params.size(),
+          params.empty() ? nullptr : params.data(), prop, size, value, sizeRet);
+    };
+  }
+
 public:
   // NOLINTNEXTLINE(misc-explicit-constructor, *-explicit-conversions)
   operator QDMI_Operation() const { return operation_; }
@@ -1330,6 +1262,15 @@ public:
   [[nodiscard]] llvm::Expected<size_t>
   getParametersNum(const std::vector<Site>& sites = {},
                    const std::vector<double>& params = {}) const;
+
+  /// Each alternative gives one inclusive (lower, upper) range per parameter,
+  /// in parameter order.
+  using ParameterDomain = std::vector<std::vector<std::pair<double, double>>>;
+
+  /// Return the operation's parameter domain. An empty result means its numeric
+  /// parameters are unrestricted.
+  /// @see QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN
+  [[nodiscard]] llvm::Expected<ParameterDomain> getParameterDomain() const;
 
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
@@ -1355,6 +1296,14 @@ public:
   [[nodiscard]] llvm::Expected<std::optional<double>>
   getIdlingFidelity(const std::vector<Site>& sites = {},
                     const std::vector<double>& params = {}) const;
+
+  /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
+  [[nodiscard]] llvm::Expected<std::optional<bool>>
+  isApplicableEverywhere() const;
+
+  /// @see QDMI_OPERATION_PROPERTY_SUPPORTSARBITRARYCONTROLS
+  [[nodiscard]] llvm::Expected<std::optional<bool>>
+  supportsArbitraryControls() const;
 
   /// @see QDMI_OPERATION_PROPERTY_ISZONED
   [[nodiscard]] llvm::Expected<bool> isZoned() const;
@@ -1400,18 +1349,8 @@ public:
     if (!qdmiPropertyResult) {
       return qdmiPropertyResult.takeError();
     }
-    const auto qdmiProperty = (*qdmiPropertyResult);
-    std::vector<QDMI_Site> qdmiSites;
-    qdmiSites.reserve(sites.size());
-    std::ranges::transform(sites, std::back_inserter(qdmiSites),
-                           [](const Site& site) -> QDMI_Site { return site; });
     return detail::queryCustomValue<T>(
-        [this, qdmiProperty, &qdmiSites,
-         &params](const size_t size, void* value, size_t* sizeRet) {
-          return session_->api->device_query_operation_property(
-              device_, operation_, qdmiSites.size(), qdmiSites.data(),
-              params.size(), params.data(), qdmiProperty, size, value, sizeRet);
-        },
+        propertyQuery(*qdmiPropertyResult, sites, params),
         "custom operation property CUSTOM" +
             llvm::Twine(static_cast<unsigned>(property)));
   }
@@ -1436,16 +1375,8 @@ private:
   queryProperty(const QDMI_Operation_Property prop,
                 const std::vector<Site>& sites,
                 const std::vector<double>& params) const {
-    std::vector<QDMI_Site> qdmiSites;
-    qdmiSites.reserve(sites.size());
-    std::ranges::transform(sites, std::back_inserter(qdmiSites),
-                           [](const Site& site) -> QDMI_Site { return site; });
     return detail::queryProperty<T>(
-        [&](const size_t size, void* value, size_t* sizeRet) {
-          return api().device_query_operation_property(
-              device_, operation_, sites.size(), qdmiSites.data(),
-              params.size(), params.data(), prop, size, value, sizeRet);
-        },
+        propertyQuery(prop, sites, params),
         llvm::Twine("Querying ") + qdmi::toString(prop),
         llvm::Twine("Querying ") + qdmi::toString(prop));
   }

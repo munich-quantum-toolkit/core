@@ -22,13 +22,16 @@
 
 #include <algorithm>
 #include <array>
+#include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numbers>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <stdlib.h> // NOLINT(modernize-deprecated-headers)
 #include <string>
@@ -115,7 +118,8 @@ bit[1] c;
 h q[0];
 c[0] = measure q[0];
 )";
-    return value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, 10));
+    return value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3,
+                                  {.shots = 10}));
   }
 };
 
@@ -132,7 +136,8 @@ qubit[2] q;
 h q[0];
 cx q[0], q[1];
 )";
-    return value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, 0));
+    return value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3,
+                                  {.shots = 0}));
   }
 };
 
@@ -348,11 +353,10 @@ TEST(CustomPropertyTest, PropagatesQueryErrors) {
 
   const auto failingValueQuery = [](const size_t, void* value,
                                     size_t* sizeRet) {
-    if (sizeRet != nullptr) {
+    if (value == nullptr) {
       *sizeRet = sizeof(int);
       return QDMI_SUCCESS;
     }
-    EXPECT_NE(value, nullptr);
     return QDMI_ERROR_INVALIDARGUMENT;
   };
   EXPECT_EQ(errorStatus([&] {
@@ -370,18 +374,19 @@ TEST(CustomPropertyTest, SupportsEmptyRawValues) {
 }
 
 TEST(CustomPropertyTest, RejectsIncompatibleRepresentations) {
+  // A device that omits a string terminator breaks the QDMI contract.
   const std::vector<std::byte> empty;
   EXPECT_EQ(errorStatus([&] {
               return detail::queryCustomValue<std::string>(queryBytes(empty),
                                                            "test property");
             }),
-            QDMI_ERROR_INVALIDARGUMENT);
+            QDMI_ERROR_FATAL);
   const std::vector<std::byte> malformedString{std::byte{'n'}, std::byte{'o'}};
-  EXPECT_EQ(errorStatus([&] {
+  EXPECT_EQ(errorMessage([&] {
               return detail::queryCustomValue<std::string>(
                   queryBytes(malformedString), "test property");
             }),
-            QDMI_ERROR_INVALIDARGUMENT);
+            "Querying test property: missing string terminator");
   EXPECT_EQ(errorStatus([&] {
               return detail::queryCustomValue<double>(queryBytes(bytesOf(true)),
                                                       "test property");
@@ -409,22 +414,51 @@ TEST(QueuePositionTest, PropagatesOtherQueryErrors) {
 }
 
 TEST(JobShotsTest, PreservesZeroWidthShots) {
-  const auto noShots = value(detail::PackedShots::parse(bytesOf(""), 0));
-  const auto oneShot = value(detail::PackedShots::parse(bytesOf(""), 1));
-  const auto fourShots = value(detail::PackedShots::parse(bytesOf(",,,"), 4));
+  const auto noShots =
+      value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf("")), 0));
+  const auto oneShot =
+      value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf("")), 1));
+  const auto fourShots =
+      value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf(",,,")), 4));
   EXPECT_TRUE(noShots.rows().empty());
   EXPECT_THAT(llvm::to_vector(oneShot.rows()), testing::ElementsAre(""));
   EXPECT_THAT(llvm::to_vector(fourShots.rows()),
               testing::ElementsAre("", "", "", ""));
 }
 
+TEST(JobShotsTest, AcceptsFinalComma) {
+  const auto shots =
+      value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf("0,1,")), 2));
+  EXPECT_THAT(llvm::to_vector(shots.rows()), testing::ElementsAre("0", "1"));
+  const auto empty =
+      value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf(",,")), 2));
+  EXPECT_THAT(llvm::to_vector(empty.rows()), testing::ElementsAre("", ""));
+}
+
+TEST(ResultListTest, CountSeparatesEmptyEntriesFromFinalComma) {
+  EXPECT_EQ(detail::trimList("", 0), llvm::StringRef(""));
+  EXPECT_EQ(detail::trimList("", 1), llvm::StringRef(""));
+  EXPECT_EQ(detail::trimList(",", 1), llvm::StringRef(""));
+  EXPECT_EQ(detail::trimList(",", 2), llvm::StringRef(","));
+  EXPECT_EQ(detail::trimList("a,b,", 2), llvm::StringRef("a,b"));
+  EXPECT_EQ(detail::trimList("a,b,", 3), llvm::StringRef("a,b,"));
+  EXPECT_EQ(detail::trimList(",", 0), std::nullopt);
+  EXPECT_EQ(detail::trimList("a,b", 1), std::nullopt);
+  EXPECT_EQ(detail::trimList("a,b,", 1), std::nullopt);
+  EXPECT_EQ(detail::trimList("a", 2), std::nullopt);
+}
+
 TEST(JobShotsTest, ValidatesShotCount) {
-  EXPECT_EQ(
-      errorStatus([] { return detail::PackedShots::parse(bytesOf("0,1"), 1); }),
-      QDMI_ERROR_FATAL);
-  EXPECT_EQ(
-      errorStatus([] { return detail::PackedShots::parse(bytesOf("0"), 2); }),
-      QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([] {
+              return detail::PackedShots::parse(
+                  llvm::to_vector<0>(bytesOf("0,1")), 1);
+            }),
+            QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([] {
+              return detail::PackedShots::parse(
+                  llvm::to_vector<0>(bytesOf("0")), 2);
+            }),
+            QDMI_ERROR_FATAL);
 }
 
 TEST(QDMITest, StatusToString) {
@@ -570,6 +604,7 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
     case QDMI_PROGRAM_FORMAT_QIRBASESTRING:
     case QDMI_PROGRAM_FORMAT_QIRADAPTIVESTRING:
     case QDMI_PROGRAM_FORMAT_IQMJSON:
+    case QDMI_PROGRAM_FORMAT_QUIL:
     case QDMI_PROGRAM_FORMAT_CUSTOM1:
     case QDMI_PROGRAM_FORMAT_CUSTOM2:
     case QDMI_PROGRAM_FORMAT_CUSTOM3:
@@ -592,6 +627,7 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
       QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE,
       QDMI_PROGRAM_FORMAT_QPY,
       QDMI_PROGRAM_FORMAT_IQMJSON,
+      QDMI_PROGRAM_FORMAT_QUIL,
       QDMI_PROGRAM_FORMAT_CUSTOM1,
       QDMI_PROGRAM_FORMAT_CUSTOM2,
       QDMI_PROGRAM_FORMAT_CUSTOM3,
@@ -692,9 +728,7 @@ TEST_F(DDSimulatorDeviceTest, QueueLengthIsUnavailable) {
 }
 
 TEST_F(DDSimulatorDeviceTest, ReportsCompilerTargetMetadata) {
-  EXPECT_EQ(
-      value(device.queryCustomProperty<std::string>(CustomProperty::Custom2)),
-      "mqt.compiler-target.v1:all-to-all-homogeneous");
+  EXPECT_EQ(value(device.isFullyConnected()), true);
   const auto capabilities =
       value(device.queryCustomProperty<std::string>(CustomProperty::Custom3));
   ASSERT_TRUE(capabilities.has_value());
@@ -712,8 +746,8 @@ h q[0];
 cx q[0], q[1];
 c = measure q;)";
 
-  const auto job =
-      value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, 100));
+  const auto job = value(device.submitJob(
+      qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 100}));
 
   EXPECT_FALSE(value(job.getId()).empty());
   EXPECT_EQ(value(job.getProgramFormat()), QDMI_PROGRAM_FORMAT_QASM3);
@@ -729,8 +763,8 @@ TEST_F(DDSimulatorDeviceTest, IndexedProgramsKeepTheirResults) {
       "OPENQASM 3.0; include \"stdgates.inc\"; qubit[1] q; bit[1] c; x "
       "q[0]; c[0] = measure q[0];",
   };
-  const auto job =
-      value(device.submitJob(programs, QDMI_PROGRAM_FORMAT_QASM3, 4));
+  const auto job = value(
+      device.submitJob(programs, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 4}));
 
   ASSERT_TRUE(value(job.wait()));
   EXPECT_EQ(value(job.getNumPrograms()), programs.size());
@@ -750,43 +784,55 @@ TEST_F(DDSimulatorDeviceTest, SubmitJobRejectsIncompatiblePayloadKinds) {
   const std::string textProgram = "OPENQASM 3.0;";
 
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(textProgram,
-                                      QDMI_PROGRAM_FORMAT_QIRBASEMODULE, 0);
+              return device.submitJob(
+                  textProgram, QDMI_PROGRAM_FORMAT_QIRBASEMODULE, {.shots = 0});
             }),
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST_F(DDSimulatorDeviceTest, SubmitJobValidatesCustomParameters) {
   constexpr auto program = "OPENQASM 3.0; qubit q; bit c = measure q;";
-  const auto job = value(device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
-                                          10, 7, std::nullopt, 4));
+  ASSERT_TRUE(value(device.supportsSeed()));
+  const auto job =
+      value(device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
+                             {
+                                 .shots = 10,
+                                 .seed = UINT32_MAX,
+                                 .custom = {std::nullopt, std::nullopt, 4},
+                             }));
   ASSERT_TRUE(value(job.wait()));
+  EXPECT_EQ(value(job.getSeed()), UINT32_MAX);
   EXPECT_EQ(value(job.getCounts()), (std::map<std::string, size_t>{{"0", 10}}));
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3, 10,
-                                      std::nullopt, std::nullopt,
-                                      std::string("custom"));
+              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
+                                      {.shots = 10,
+                                       .custom = {std::nullopt, std::nullopt,
+                                                  std::string("custom")}});
             }),
             QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3, 10,
-                                      std::nullopt, std::nullopt, true);
+              return device.submitJob(
+                  program, QDMI_PROGRAM_FORMAT_QASM3,
+                  {.shots = 10, .custom = {std::nullopt, std::nullopt, true}});
             }),
             QDMI_ERROR_INVALIDARGUMENT);
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3, 10,
-                                      std::nullopt, std::nullopt, std::nullopt,
-                                      42);
+              return device.submitJob(
+                  program, QDMI_PROGRAM_FORMAT_QASM3,
+                  {.shots = 10,
+                   .custom = {std::nullopt, std::nullopt, std::nullopt, 42}});
             }),
             QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3, 10,
-                                      std::nullopt, true);
+              return device.submitJob(
+                  program, QDMI_PROGRAM_FORMAT_QASM3,
+                  {.shots = 10, .custom = {std::nullopt, true}});
             }),
             QDMI_ERROR_NOTSUPPORTED);
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3, 10,
-                                      std::nullopt, 1);
+              return device.submitJob(
+                  program, QDMI_PROGRAM_FORMAT_QASM3,
+                  {.shots = 10, .custom = {std::nullopt, 1}});
             }),
             QDMI_ERROR_INVALIDARGUMENT);
 }
@@ -798,8 +844,8 @@ qubit[1] q;
 bit[1] c;
 c[0] = measure q[0];
 )";
-  const auto job2 =
-      value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, 10));
+  const auto job2 = value(
+      device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 10}));
 
   EXPECT_NE(value(job.getId()), value(job2.getId()));
 }
@@ -871,8 +917,8 @@ qubit[1] q;
 bit[1] c;
 c[0] = measure q[0];
 )";
-  const auto jobToCancel =
-      value(device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, 10));
+  const auto jobToCancel = value(
+      device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 10}));
 
   auto error = jobToCancel.cancel();
   const auto status = value(jobToCancel.check());
@@ -897,6 +943,12 @@ TEST_F(JobTest, CancelCompletedJobReturnsError) {
             QDMI_ERROR_INVALIDARGUMENT);
 }
 
+TEST_F(SimulatorJobTest, ZeroShotsYieldEmptySamples) {
+  ASSERT_TRUE(value(job.wait()));
+  EXPECT_TRUE(value(job.getShots()).empty());
+  EXPECT_TRUE(value(job.getCounts()).empty());
+}
+
 TEST_F(SimulatorJobTest, getDenseStateVectorReturnsValidState) {
   EXPECT_TRUE(value(job.wait()));
 
@@ -909,6 +961,30 @@ TEST_F(SimulatorJobTest, getDenseStateVectorReturnsValidState) {
   EXPECT_NEAR(std::abs(stateVector[1]), 0.0, 1e-10);      // |01⟩
   EXPECT_NEAR(std::abs(stateVector[2]), 0.0, 1e-10);
   EXPECT_NEAR(std::abs(stateVector[3]), invSqrt2, 1e-10); // |11⟩
+}
+
+TEST_F(SimulatorJobTest, ReadsResultsAndProgramsIntoCallerBuffers) {
+  EXPECT_TRUE(value(job.wait()));
+  constexpr auto result = QDMI_JOB_RESULT_STATEVECTOR_DENSE;
+  ASSERT_EQ(value(job.getResultSize(result)), 4 * sizeof(std::complex<double>));
+  std::vector<std::complex<double>> state(4);
+  value(job.readResult(result, std::as_writable_bytes(std::span(state))));
+  EXPECT_EQ(state, value(job.getDenseStateVector()));
+  // The buffer must hold exactly the result.
+  EXPECT_EQ(errorStatus([&] {
+              return job.readResult(
+                  result, std::as_writable_bytes(std::span(state).first(3)));
+            }),
+            QDMI_ERROR_INVALIDARGUMENT);
+  std::vector<std::byte> larger(value(job.getResultSize(result)) + 1);
+  EXPECT_EQ(errorStatus([&] { return job.readResult(result, larger); }),
+            QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(errorStatus([&] { return job.readResult(result, {}); }),
+            QDMI_ERROR_INVALIDARGUMENT);
+
+  std::vector<std::byte> program(value(job.getProgramSize()));
+  value(job.readProgram(program));
+  EXPECT_EQ(program, value(job.getProgramBytes()));
 }
 
 TEST_F(SimulatorJobTest, getDenseProbabilitiesReturnsValidProbabilities) {
@@ -981,11 +1057,6 @@ TEST(AuthenticationTest, AcceptsOptionalSessionParameters) {
       .username = "user",
       .password = "password",
       .projectId = "project",
-      .custom1 = "value1",
-      .custom2 = "value2",
-      .custom3 = "value3",
-      .custom4 = "value4",
-      .custom5 = "value5",
   };
   auto session = value(Session::create(config));
   EXPECT_FALSE(value(session.getDevices()).empty());

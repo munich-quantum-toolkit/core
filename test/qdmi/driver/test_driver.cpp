@@ -9,16 +9,15 @@
  */
 
 #include "qdmi/QDMI.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "Driver.hpp"
-#include "SessionConfig.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gmock/gmock-matchers.h"
 #include "gtest/gtest.h"
 #include "qdmi/client.h"
 #include "qdmi/device.h"
+#include "qdmi/driver/DriverExtension.h"
 
 #include "llvm/Support/MemoryBuffer.h"
 
@@ -941,6 +940,8 @@ void registerSessionTestDevice() {
           {
               .baseUrl = "registered-base",
               .token = "registered-token",
+              .projectId = "registered-project",
+              .backend = "registered-backend",
               .custom1 = "registered-custom",
           },
   })));
@@ -1380,9 +1381,23 @@ TEST(DeviceRegistrationTest,
 TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
   registerSessionTestDevice();
   const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
-  const auto second =
-      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto second = value(qdmi::builtin_driver::openDevice(
+      "test.session-overrides",
+      R"({"request-timeout-ms":60000,"project-id":"experiment","backend":"override-backend"})"));
+  const auto firstName = value(first.getName());
+  const auto secondName = value(second.getName());
+  EXPECT_THAT(firstName, testing::HasSubstr(";project=registered-project;"));
+  EXPECT_THAT(firstName, testing::HasSubstr(";backend=registered-backend;"));
+  EXPECT_THAT(firstName, testing::StartsWith("base=registered-base;"));
+  EXPECT_THAT(secondName, testing::HasSubstr(";project=experiment;"));
+  EXPECT_THAT(secondName, testing::HasSubstr(";timeout=60000"));
+  EXPECT_THAT(secondName, testing::StartsWith("base=override-backend;"));
   EXPECT_NE(first, second);
+
+  const auto legacy = value(qdmi::builtin_driver::openDevice(
+      "test.session-overrides", R"({"base-url":"legacy-override"})"));
+  EXPECT_THAT(value(legacy.getName()),
+              testing::StartsWith("base=legacy-override;"));
 }
 
 TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
@@ -1406,9 +1421,18 @@ TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
       qdmi::CustomProperty::Custom3, qdmi::CustomProperty::Custom4,
       qdmi::CustomProperty::Custom5,
   };
-  const auto job = value(
-      device.submitJob("program", QDMI_PROGRAM_FORMAT_QASM3, 1, payloads[0],
-                       payloads[1], payloads[2], payloads[3], payloads[4]));
+  const auto job = value(device.submitJob("program", QDMI_PROGRAM_FORMAT_QASM3,
+                                          {
+                                              .shots = 1,
+                                              .custom =
+                                                  {
+                                                      payloads[0],
+                                                      payloads[1],
+                                                      payloads[2],
+                                                      payloads[3],
+                                                      payloads[4],
+                                                  },
+                                          }));
   const auto expectedPayloads = payloads;
   for (auto& payload : payloads) {
     payload.clear();
@@ -1417,9 +1441,9 @@ TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
     EXPECT_EQ(value(job.getCustomResult<std::vector<std::byte>>(slots[i])),
               expectedPayloads[i]);
   }
-  const auto scalarJob =
-      value(device.submitJob("program", QDMI_PROGRAM_FORMAT_QASM3, 1,
-                             std::string{"text"}, true, -7, 2.5));
+  const auto scalarJob = value(device.submitJob(
+      "program", QDMI_PROGRAM_FORMAT_QASM3,
+      {.shots = 1, .custom = {std::string{"text"}, true, -7, 2.5}}));
   EXPECT_EQ(value(scalarJob.getCustomResult<std::string>(slots[0])), "text");
   EXPECT_EQ(value(scalarJob.getCustomResult<std::vector<std::byte>>(slots[1])),
             bytesOf(true));
@@ -1428,8 +1452,9 @@ TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
   EXPECT_EQ(value(scalarJob.getCustomResult<std::vector<std::byte>>(slots[3])),
             bytesOf(2.5));
   EXPECT_EQ(errorStatus([&] {
-              return device.submitJob("program", QDMI_PROGRAM_FORMAT_QASM3, 1,
-                                      std::vector<std::byte>{});
+              return device.submitJob(
+                  "program", QDMI_PROGRAM_FORMAT_QASM3,
+                  {.shots = 1, .custom = {std::vector<std::byte>{}}});
             }),
             QDMI_ERROR_INVALIDARGUMENT);
 }
@@ -1487,7 +1512,7 @@ TEST(DeviceRegistrationTest,
               return device.queryCustomOperations(
                   qdmi::CustomProperty::Custom3);
             }),
-            QDMI_ERROR_INVALIDARGUMENT);
+            QDMI_ERROR_FATAL);
 }
 
 TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
@@ -1584,8 +1609,8 @@ TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
     auto const device =
         value(qdmi::Session::openDevice("test.session-overrides"));
     baseline = value(device.getName());
-    job.emplace(
-        value(device.submitJob("OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2, 1)));
+    job.emplace(value(device.submitJob(
+        "OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2, {.shots = 1})));
   }
 
   ASSERT_TRUE(job.has_value());
@@ -1596,15 +1621,17 @@ TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
   EXPECT_EQ(queryName(probe), baseline);
 }
 
-TEST(DeviceRegistrationTest, ValidatesHistogramKeyValueCounts) {
+TEST(DeviceRegistrationTest, ValidatesHistogramKeys) {
   registerSessionTestDevice();
+  const auto device =
+      value(qdmi::builtin_driver::openDevice("test.session-overrides"));
+  const auto submit = [&](std::span<const char> keys) {
+    return value(device.submitJob("OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2,
+                                  {.custom = {std::as_bytes(keys)}}));
+  };
   for (const auto* keys : {"", "00", "00,", ",", "00,11", ",00", "00,,"}) {
-    const auto device = value(qdmi::builtin_driver::openDevice(
-        "test.session-overrides",
-        std::string{R"({"custom3":")"} + keys + R"("})"));
-    const auto job =
-        value(device.submitJob("OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2));
     const std::string_view input(keys);
+    const auto job = submit({keys, input.size() + 1});
     if (input == "00,11" || input == ",00" || input == "00,,") {
       EXPECT_TRUE(errorStatus([&] { return job.getCounts(); }).has_value());
     } else {
@@ -1613,6 +1640,9 @@ TEST(DeviceRegistrationTest, ValidatesHistogramKeyValueCounts) {
       EXPECT_EQ(counts.at(input.starts_with("00") ? "00" : ""), 5);
     }
   }
+  constexpr std::array unterminated{'1', '0'};
+  const auto job = submit(unterminated);
+  EXPECT_EQ(errorStatus([&] { return job.getCounts(); }), QDMI_ERROR_FATAL);
 }
 
 TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
@@ -1625,7 +1655,7 @@ TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
                       device.submitJob(payload, QDMI_PROGRAM_FORMAT_CUSTOM1)));
   EXPECT_TRUE(errorStatus([&] {
                 return device.submitJob(payload, QDMI_PROGRAM_FORMAT_CUSTOM1,
-                                        size_t{1});
+                                        {.shots = 1});
               }).has_value());
 }
 
@@ -1751,25 +1781,33 @@ TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
       programs[0],
       programs[1],
   };
-  const auto job =
-      value(device.submitJob(views, QDMI_PROGRAM_FORMAT_QIRBASEMODULE, 3U));
+  const auto job = value(device.submitJob(
+      views, QDMI_PROGRAM_FORMAT_QIRBASEMODULE, {.shots = 3U}));
   EXPECT_EQ(value(job.getNumPrograms()), programs.size());
   EXPECT_EQ(value(job.getProgramBytes(0U)), programs[0]);
   EXPECT_EQ(value(job.getProgramBytes(1U)), programs[1]);
 }
 
-TEST(DeviceRegistrationTest, SubmitsOrderedTextProgramsAtomically) {
+TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
   registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
-  const std::array<std::string, 2> programs{"OPENQASM 3.0;", "OPENQASM 3.0;"};
+  const std::array<std::string, 2> programs{
+      "OPENQASM 3.0; qubit first;",
+      "OPENQASM 3.0; qubit second;",
+  };
 
-  const auto job =
-      value(device.submitJob(programs, QDMI_PROGRAM_FORMAT_QASM3, 3U));
-  ASSERT_EQ(value(job.getNumPrograms()), programs.size());
+  const auto job = value(
+      device.tryPrepareJob(programs, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 3U}));
+  ASSERT_TRUE(job.has_value());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_CREATED);
+  EXPECT_EQ(value(job->getNumShots()), 3U);
+  ASSERT_EQ(value(job->getNumPrograms()), programs.size());
   for (size_t index = 0U; index < programs.size(); ++index) {
-    EXPECT_EQ(value(job.getProgram(index)), programs[index]);
+    EXPECT_EQ(value(job->getProgram(index)), programs[index]);
   }
+  value(job->submit());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_DONE);
 }
 
 TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
@@ -1779,18 +1817,22 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
   // The test device accepts at most eight shots in total.
   constexpr auto format = QDMI_PROGRAM_FORMAT_QASM3;
   EXPECT_TRUE(value(device.supportsJob(format, 3U)));
-  EXPECT_TRUE(value(device.supportsJob(format, 2U, 4U)));
-  EXPECT_FALSE(value(device.supportsJob(format, 3U, 4U)));
+  EXPECT_TRUE(value(device.supportsJob(format, 2U, {.shots = 4U})));
+  EXPECT_FALSE(value(device.supportsJob(format, 3U, {.shots = 4U})));
 
   const std::array<std::string, 3> programs{
       "OPENQASM 3.0;",
       "OPENQASM 3.0;",
       "OPENQASM 3.0;",
   };
-  EXPECT_FALSE(value(device.trySubmitJob(programs, format, 4U)).has_value());
-  const auto job =
-      value(device.trySubmitJob(std::span(programs).first(2U), format, 4U));
+  EXPECT_FALSE(
+      value(device.tryPrepareJob(programs, format, {.shots = 4U})).has_value());
+  EXPECT_FALSE(
+      value(device.trySubmitJob(programs, format, {.shots = 4U})).has_value());
+  const auto job = value(device.trySubmitJob(std::span(programs).first(2U),
+                                             format, {.shots = 4U}));
   ASSERT_TRUE(job.has_value());
+  EXPECT_EQ(value(job->check()), QDMI_JOB_STATUS_DONE);
   EXPECT_EQ(value(job->getNumPrograms()), 2U);
   EXPECT_EQ(value(job->getNumShots()), 4U);
 }
@@ -1891,7 +1933,7 @@ TEST(DeviceRegistrationTest, RuntimeRegistrationsStayOutOfClientCatalog) {
   QDMI_session_free(existingSession);
 }
 
-TEST(DeviceSessionConfigTest, MovesAndBorrowsInlineConfiguration) {
+TEST(DeviceSessionConfigTest, PreservesAndBorrowsInlineConfiguration) {
   const auto library = std::make_shared<ChildDeviceAPI>();
   qdmi::DeviceSessionConfig config{
       .deviceConfiguration =
@@ -1902,12 +1944,12 @@ TEST(DeviceSessionConfigTest, MovesAndBorrowsInlineConfiguration) {
   const auto* const data =
       std::get<qdmi::InlineDeviceConfiguration>(*config.deviceConfiguration)
           .json.data();
-  const auto merged = qdmi::detail::mergeSessionConfig(std::move(config), {});
+  config.applyOverrides({});
   EXPECT_EQ(
-      std::get<qdmi::InlineDeviceConfiguration>(*merged.deviceConfiguration)
+      std::get<qdmi::InlineDeviceConfiguration>(*config.deviceConfiguration)
           .json.data(),
       data);
-  auto const deviceOwner = value(QDMI_Device_impl_d::create(*library, merged));
+  auto const deviceOwner = value(QDMI_Device_impl_d::create(*library, config));
   // The parent and both children borrow the same configuration buffer.
   EXPECT_THAT(library->custom1Data, testing::ElementsAre(data, data, data));
 }
@@ -1937,6 +1979,16 @@ TEST(DeviceSessionConfigTest, ReportsSkippedUnsupportedParameter) {
           testing::HasSubstr("[mqt-core] [info]"),
           testing::HasSubstr("Device session parameter BASE URL not supported "
                              "by device (skipped)")));
+}
+
+TEST(DeviceSessionConfigTest, RejectsUnsupportedBackendAndReleasesSession) {
+  ChildDeviceAPI library;
+  EXPECT_EQ(errorStatus([&] {
+              return QDMI_Device_impl_d::create(library,
+                                                {.backend = "unknown"});
+            }),
+            QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(library.freedSessions, 1);
 }
 
 TEST(DeviceSessionConfigTest, OpenWithCustomParameters) {

@@ -11,6 +11,7 @@
 #pragma once
 
 // Each minor compiles this implementation with its own C API headers and table.
+#include "mqt/Compiler/NativeGates.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
@@ -32,6 +33,7 @@
 #include <qiskit/funcs_py.h>
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
@@ -49,10 +51,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <numbers>
 #include <optional>
 #include <ranges>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -105,8 +105,7 @@ constexpr size_t MAX_ANNOTATED_OPERATION_DEPTH = 64U;
 [[nodiscard]] static std::string pythonHex(const nb::handle object,
                                            const std::string_view error) {
   try {
-    return nb::cast<std::string>(
-        nb::module_::import_("builtins").attr("hex")(object));
+    return nb::cast<std::string>(nb::builtins()["hex"](object));
   } catch (const nb::python_error&) {
     throw std::runtime_error(std::string(error));
   }
@@ -139,6 +138,14 @@ pythonUnsignedValue(const nb::handle object, const uint32_t width,
   if (!nb::isinstance<nb::int_>(object)) {
     throw std::runtime_error(std::string(error));
   }
+  // Most values fit 64 bits; wider ones go through their hexadecimal text.
+  if (uint64_t value = 0; nb::try_cast(object, value)) {
+    llvm::APInt result(64U, value);
+    if (result.getActiveBits() > width) {
+      throw std::runtime_error(std::string(error));
+    }
+    return result;
+  }
   const auto text = pythonHex(object, error);
   auto value = llvm::StringRef(text);
   llvm::APInt result;
@@ -153,16 +160,16 @@ pythonUnsignedValue(const nb::handle object, const uint32_t width,
                                               const std::string_view error) {
   const auto text = llvm::toString(value, 16, false);
   try {
-    return nb::module_::import_("builtins")
-        .attr("int")(nb::str(text.c_str()), nb::int_(16));
+    return nb::builtins()["int"](nb::str(text.c_str()), nb::int_(16));
   } catch (const nb::python_error&) {
     throw std::runtime_error(std::string(error));
   }
 }
 
-[[nodiscard]] static nb::object pythonUuid(const llvm::APInt& identity) {
-  return nb::module_::import_("uuid").attr("UUID")(
-      nb::arg("int") = pythonInteger(identity, "invalid parameter identity"));
+[[nodiscard]] static nb::object pythonUuid(const nb::handle uuidType,
+                                           const llvm::APInt& identity) {
+  return uuidType(nb::arg("int") =
+                      pythonInteger(identity, "invalid parameter identity"));
 }
 
 [[noreturn]] static void throwPythonError(const std::string_view message) {
@@ -222,27 +229,54 @@ normalizeNativeNumber(const QkParam* parameter) {
 }
 #endif
 
+namespace {
+/// Python modules and types that one import or export call resolves once.
+struct PythonTypes {
+  nb::object circuit = nb::module_::import_("qiskit.circuit");
+  nb::object library = nb::module_::import_("qiskit.circuit.library");
+  nb::object expr = nb::module_::import_("qiskit.circuit.classical.expr");
+  nb::object classicalTypes =
+      nb::module_::import_("qiskit.circuit.classical.types");
+  nb::object uuid = nb::module_::import_("uuid").attr("UUID");
+  nb::object parameter = circuit.attr("Parameter");
+  nb::object parameterVectorElement = circuit.attr("ParameterVectorElement");
+  nb::object gate = circuit.attr("Gate");
+  nb::object controlledGate = circuit.attr("ControlledGate");
+  nb::object store = circuit.attr("Store");
+  nb::object clbit = circuit.attr("Clbit");
+  nb::object classicalRegister = circuit.attr("ClassicalRegister");
+  nb::object unitaryGate = library.attr("UnitaryGate");
+  nb::object permutationGate = library.attr("PermutationGate");
+  nb::object expression = expr.attr("Expr");
+};
+using SharedPythonTypes = std::shared_ptr<const PythonTypes>;
+} // namespace
+
+/// Normalize a parameter or number. Only circuit inputs need their `identity`.
 [[nodiscard]] static Parameter
-normalizePythonParameterLeaf(const nb::handle parameter) {
+normalizePythonParameterLeaf(const PythonTypes& types,
+                             const nb::handle parameter, const bool identity) {
   if (nb::hasattr(parameter, "name") &&
-      nb::isinstance(
-          parameter,
-          nb::module_::import_("qiskit.circuit").attr("Parameter"))) {
+      nb::isinstance(parameter, types.parameter)) {
     auto name = pythonStringAttribute(
         parameter, "name", "Qiskit parameter has an invalid symbol name");
     if (name.empty()) {
       throw std::runtime_error("Qiskit parameter has an empty symbol name");
     }
-    const auto uuid =
-        pythonAttribute(parameter, "uuid", "Qiskit parameter has no identity");
-    auto identity = pythonUnsignedValue(
-        pythonAttribute(uuid, "int", "Qiskit parameter identity is not a UUID"),
-        128U, "Qiskit parameter identity does not fit in 128 bits");
-    const auto vectorElement =
-        nb::module_::import_("qiskit.circuit").attr("ParameterVectorElement");
-    if (!nb::isinstance(parameter, vectorElement)) {
+    std::optional<std::string> inputId;
+    if (identity) {
+      const auto uuid = pythonAttribute(parameter, "uuid",
+                                        "Qiskit parameter has no identity");
+      inputId = llvm::toString(
+          pythonUnsignedValue(
+              pythonAttribute(uuid, "int",
+                              "Qiskit parameter identity is not a UUID"),
+              128U, "Qiskit parameter identity does not fit in 128 bits"),
+          16, false);
+    }
+    if (!nb::isinstance(parameter, types.parameterVectorElement)) {
       return Parameter::symbol(std::move(name), std::nullopt,
-                               llvm::toString(identity, 16, false));
+                               std::move(inputId));
     }
 
     const auto vector = pythonAttribute(
@@ -275,7 +309,7 @@ normalizePythonParameterLeaf(const nb::handle parameter) {
                                  .index = groupIndex,
                                  .size = groupSize,
                              },
-                             llvm::toString(identity, 16, false));
+                             std::move(inputId));
   }
 
   double number = 0.0;
@@ -358,10 +392,9 @@ static void finishParameterSum(ParsedParameter& parameter) {
   terms.clear();
 }
 
-[[nodiscard]] static ParsedParameter
-takeParameterExpressionOperand(const nb::handle operand,
-                               std::vector<ParsedParameter>& stack,
-                               size_t& nodeCount) {
+[[nodiscard]] static ParsedParameter takeParameterExpressionOperand(
+    const PythonTypes& types, const nb::handle operand,
+    std::vector<ParsedParameter>& stack, size_t& nodeCount) {
   if (operand.is_none()) {
     if (stack.empty()) {
       throw std::runtime_error(
@@ -372,7 +405,7 @@ takeParameterExpressionOperand(const nb::handle operand,
     return result;
   }
   countParameterExpressionNode(nodeCount);
-  return {.value = normalizePythonParameterLeaf(operand)};
+  return {.value = normalizePythonParameterLeaf(types, operand, false)};
 }
 
 [[nodiscard]] static std::string parameterOpcode(const nb::handle replayEntry) {
@@ -455,9 +488,10 @@ binaryParameterKind(const std::string_view opcode) {
 }
 
 [[nodiscard]] static Parameter
-normalizePythonParameter(const nb::handle parameter) {
+normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
+                         const bool identity = false) {
   if (nb::hasattr(parameter, "name")) {
-    return normalizePythonParameterLeaf(parameter);
+    return normalizePythonParameterLeaf(types, parameter, identity);
   }
 
   bool hasTrackedSymbols = false;
@@ -473,7 +507,7 @@ normalizePythonParameter(const nb::handle parameter) {
     }
   }
   if (!hasTrackedSymbols) {
-    return normalizePythonParameterLeaf(parameter);
+    return normalizePythonParameterLeaf(types, parameter, identity);
   }
 
   const auto replay = pythonAttribute(
@@ -513,7 +547,8 @@ normalizePythonParameter(const nb::handle parameter) {
           throw std::runtime_error(
               "Qiskit unary parameter replay entry has a right operand");
         }
-        auto operand = takeParameterExpressionOperand(lhs, stack, nodeCount);
+        auto operand =
+            takeParameterExpressionOperand(types, lhs, stack, nodeCount);
         finishParameterSum(operand);
         countParameterExpressionNode(nodeCount);
         ++operand.depth;
@@ -529,8 +564,8 @@ normalizePythonParameter(const nb::handle parameter) {
         throw std::runtime_error("Qiskit parameter expression operation '" +
                                  opcode + "' is not supported");
       }
-      auto right = takeParameterExpressionOperand(rhs, stack, nodeCount);
-      auto left = takeParameterExpressionOperand(lhs, stack, nodeCount);
+      auto right = takeParameterExpressionOperand(types, rhs, stack, nodeCount);
+      auto left = takeParameterExpressionOperand(types, lhs, stack, nodeCount);
       if (opcode == "RSUB" || opcode == "RDIV" || opcode == "RPOW") {
         std::swap(left, right);
       }
@@ -575,15 +610,6 @@ normalizePythonParameter(const nb::handle parameter) {
   }
   finishParameterSum(stack.back());
   return std::move(stack.back().value);
-}
-
-[[nodiscard]] static uint64_t closedControlState(const uint64_t controls) {
-  if (controls == 0U || controls > std::numeric_limits<uint64_t>::digits) {
-    throw std::runtime_error(
-        "Qiskit control modifiers require between 1 and 64 controls");
-  }
-  return std::numeric_limits<uint64_t>::max() >>
-         (std::numeric_limits<uint64_t>::digits - controls);
 }
 
 static void appendControlModifier(const nb::handle object,
@@ -650,9 +676,9 @@ static void appendControlModifier(const nb::handle object,
   return nb::borrow<nb::object>(operation);
 }
 
-[[nodiscard]] static bool isPythonStore(const nb::handle operation) {
-  return nb::isinstance(operation,
-                        nb::module_::import_("qiskit.circuit").attr("Store"));
+[[nodiscard]] static bool isPythonStore(const PythonTypes& types,
+                                        const nb::handle operation) {
+  return nb::isinstance(operation, types.store);
 }
 
 [[nodiscard]] static nb::object
@@ -663,7 +689,8 @@ pythonStandardGateIdentity(nb::handle operation) {
                          "Qiskit Gate base class has no standard identity");
 }
 
-static void normalizePythonModifier(const nb::handle modifier,
+static void normalizePythonModifier(const PythonTypes& types,
+                                    const nb::handle modifier,
                                     std::vector<GateModifier>& modifiers) {
   const auto type = pythonAttribute(modifier, "__class__",
                                     "Qiskit modifier does not expose its type");
@@ -686,7 +713,7 @@ static void normalizePythonModifier(const nb::handle modifier,
                                  "Qiskit power modifier has no exponent");
     modifiers.push_back({
         .kind = GateModifierKind::Power,
-        .exponent = normalizePythonParameter(power),
+        .exponent = normalizePythonParameter(types, power),
     });
     return;
   }
@@ -694,7 +721,8 @@ static void normalizePythonModifier(const nb::handle modifier,
                            "'");
 }
 
-static void normalizePythonGate(const nb::handle operation, Instruction& result,
+static void normalizePythonGate(const PythonTypes& types,
+                                const nb::handle operation, Instruction& result,
                                 const size_t depth = 0U) {
   if (depth >= MAX_ANNOTATED_OPERATION_DEPTH) {
     throw std::runtime_error(
@@ -703,12 +731,12 @@ static void normalizePythonGate(const nb::handle operation, Instruction& result,
   if (nb::hasattr(operation, "base_op")) {
     const auto base = pythonAttribute(operation, "base_op",
                                       "Qiskit annotated operation has no base");
-    normalizePythonGate(base, result, depth + 1U);
+    normalizePythonGate(types, base, result, depth + 1U);
     const auto modifiers = pythonAttribute(
         operation, "modifiers", "Qiskit annotated operation has no modifiers");
     try {
       for (const nb::handle modifier : nb::iter(modifiers)) {
-        normalizePythonModifier(modifier, result.modifiers);
+        normalizePythonModifier(types, modifier, result.modifiers);
       }
     } catch (const nb::python_error& error) {
       throwPythonError("Qiskit operation modifiers are not iterable", error);
@@ -727,7 +755,7 @@ static void normalizePythonGate(const nb::handle operation, Instruction& result,
     }
     const auto base = pythonAttribute(operation, "base_gate",
                                       "Qiskit controlled gate has no base");
-    normalizePythonGate(base, result, depth + 1U);
+    normalizePythonGate(types, base, result, depth + 1U);
     appendControlModifier(operation, result.modifiers);
     return;
   }
@@ -768,10 +796,10 @@ struct VersionGate {
       VersionGate{"sxdg", QkGate_SXdg, {Gate::SXdg, 0}},
       VersionGate{"t", QkGate_T, {Gate::T, 0}},
       VersionGate{"tdg", QkGate_Tdg, {Gate::Tdg, 0}},
-      VersionGate{"u", QkGate_U, {Gate::U3, 0}},
+      VersionGate{"u", QkGate_U, {Gate::U, 0}},
       VersionGate{"u1", QkGate_U1, {Gate::P, 0}},
       VersionGate{"u2", QkGate_U2, {Gate::U2, 0}},
-      VersionGate{"u3", QkGate_U3, {Gate::U3, 0}},
+      VersionGate{"u3", QkGate_U3, {Gate::U, 0}},
       VersionGate{"ch", QkGate_CH, {Gate::H, 1}},
       VersionGate{"cx", QkGate_CX, {Gate::X, 1}},
       VersionGate{"cy", QkGate_CY, {Gate::Y, 1}},
@@ -779,7 +807,7 @@ struct VersionGate {
       VersionGate{"dcx", QkGate_DCX, {Gate::DCX, 0}},
       VersionGate{"ecr", QkGate_ECR, {Gate::ECR, 0}},
       VersionGate{"swap", QkGate_Swap, {Gate::SWAP, 0}},
-      VersionGate{"iswap", QkGate_ISwap, {Gate::ISWAP, 0}},
+      VersionGate{"iswap", QkGate_ISwap, {Gate::iSWAP, 0}},
       VersionGate{"cp", QkGate_CPhase, {Gate::P, 1}},
       VersionGate{"crx", QkGate_CRX, {Gate::RX, 1}},
       VersionGate{"cry", QkGate_CRY, {Gate::RY, 1}},
@@ -789,7 +817,7 @@ struct VersionGate {
       VersionGate{"csx", QkGate_CSX, {Gate::SX, 1}},
       VersionGate{"cu", QkGate_CU, {Gate::CU, 0}},
       VersionGate{"cu1", QkGate_CU1, {Gate::P, 1}},
-      VersionGate{"cu3", QkGate_CU3, {Gate::U3, 1}},
+      VersionGate{"cu3", QkGate_CU3, {Gate::U, 1}},
       VersionGate{"rxx", QkGate_RXX, {Gate::RXX, 0}},
       VersionGate{"ryy", QkGate_RYY, {Gate::RYY, 0}},
       VersionGate{"rzz", QkGate_RZZ, {Gate::RZZ, 0}},
@@ -832,94 +860,35 @@ standardGateMapping(const std::string_view name) {
   return gate == nullptr ? std::nullopt : std::optional{gate->translation};
 }
 
-/// GPI and GPI2 are target names for fixed-angle R gates with one phase.
-[[nodiscard]] static std::optional<double>
-nativeRAngle(nb::handle operation, const std::string_view name) {
-  const auto alias = mlir::nativeRAlias(name);
-  if (!alias ||
-      !nb::isinstance(operation,
-                      nb::module_::import_("qiskit.circuit").attr("Gate"))) {
-    return std::nullopt;
-  }
-  const nb::object parameters = operation.attr("params");
-  if (nb::len(parameters) != 1 ||
-      nb::cast<size_t>(operation.attr("num_qubits")) != 1) {
-    return std::nullopt;
-  }
-  try {
-    const nb::object body = operation.attr("definition");
-    if (body.is_none() || nb::cast<size_t>(body.attr("num_qubits")) != 1U ||
-        nb::cast<size_t>(body.attr("num_clbits")) != 0U ||
-        nb::cast<size_t>(body.attr("num_vars")) != 0U ||
-        !body.attr("global_phase").equal(nb::float_(alias->globalPhase))) {
-      return std::nullopt;
-    }
-    const nb::object data = body.attr("data");
-    if (nb::len(data) == 1U) {
-      const nb::object gate = data[nb::int_(0)].attr("operation");
-      const nb::object angles = gate.attr("params");
-      if (gate.type().is(
-              nb::module_::import_("qiskit.circuit.library").attr("RGate")) &&
-          nb::len(angles) == 2U &&
-          angles[nb::int_(0)].equal(nb::float_(alias->angle)) &&
-          angles[nb::int_(1)].equal(parameters[nb::int_(0)])) {
-        return alias->angle;
-      }
-    }
-  } catch (const nb::python_error&) {
-    // Other custom definitions use normal circuit import.
-    return std::nullopt;
-  }
-  return std::nullopt;
-}
-
 namespace {
 class NativeControlFlowReader;
 
 class DefinitionRegistry final {
 public:
-  [[nodiscard]] uintptr_t identify(nb::handle definition,
-                                   const std::string_view name,
-                                   nb::handle parameters) {
-    const nb::tuple parameterTuple(parameters);
-    Py_hash_t parameterHash = 0;
-    try {
-      parameterHash = nb::hash(parameterTuple);
-    } catch (const nb::python_error& error) {
-      if (!error.matches(nb::module_::import_("builtins").attr("TypeError"))) {
-        throwPythonError("Qiskit Gate parameter hashing failed", error);
-      }
-      // Array-valued parameters specialize the definition, not its scalar
-      // call signature. Compare those definitions in one fallback bucket.
-    }
-    // Definitions with equal signatures can have different bodies; compare
-    // them within each hash bucket.
-    auto& bucket =
-        definitions_[llvm::StringRef(name.data(), name.size())][parameterHash];
-    for (const auto& entry : bucket) {
-      if (entry.definition.is(definition) ||
-          entry.definition.equal(definition)) {
-        return entry.identity;
-      }
-    }
-    const auto identity = nextIdentity_++;
-    bucket.push_back({
-        .definition = nb::borrow<nb::object>(definition),
-        .identity = identity,
-    });
-    return identity;
-  }
+  explicit DefinitionRegistry(SharedPythonTypes python)
+      : python(std::move(python)) {}
 
-private:
+  /// Python types shared by all readers of one import.
+  SharedPythonTypes python;
+
   struct Definition {
-    nb::object definition;
+    nb::object circuit;
     uintptr_t identity;
   };
 
-  using ParameterBuckets =
-      std::unordered_map<Py_hash_t, std::vector<Definition>>;
-  llvm::StringMap<ParameterBuckets> definitions_;
-  uintptr_t nextIdentity_ = 1U;
+  [[nodiscard]] const Definition& get(const nb::object& circuit,
+                                      llvm::StringRef name) {
+    const auto [entry, inserted] =
+        definitions_[name].try_emplace(circuit.ptr(), circuit, nextIdentity_);
+    if (inserted) {
+      ++nextIdentity_;
+    }
+    return entry->second;
+  }
+
+private:
+  llvm::StringMap<std::unordered_map<PyObject*, Definition>> definitions_;
+  uintptr_t nextIdentity_ = 1;
 };
 
 class NativeCircuitReader final : public CircuitReader {
@@ -1009,7 +978,8 @@ public:
     try {
       result.reserve(nb::len(parameters));
       for (const nb::handle parameter : nb::iter(parameters)) {
-        result.push_back(normalizePythonParameter(parameter));
+        result.push_back(
+            normalizePythonParameter(*definitions_->python, parameter, true));
       }
     } catch (const nb::python_error& error) {
       throwPythonError("Qiskit circuit parameters are not iterable", error);
@@ -1026,6 +996,7 @@ public:
     }
 #endif
     return normalizePythonParameter(
+        *definitions_->python,
         pythonAttribute(pythonCircuit_, "global_phase",
                         "Qiskit circuit does not expose its global phase"));
   }
@@ -1081,17 +1052,20 @@ public:
       auto unit = nb::cast<std::string>(operation.attr("unit"));
       nb::object value = operation.attr("duration");
       if (unit == "expr") {
-        if (!nb::isinstance(
-                value, nb::module_::import_("qiskit.circuit.classical.expr")
-                           .attr("Value"))) {
+        if (!nb::isinstance(value, definitions_->python->expr.attr("Value"))) {
           throw std::runtime_error("Qiskit delay requires a duration literal");
         }
         const auto literal = value.attr("value");
         unit = nb::cast<std::string>(literal.attr("unit")());
         value = literal.attr("value")();
       }
-      DelayDuration duration{.unit = unit};
-      if (unit == "dt") {
+      const auto delayUnit = mlir::mqt::symbolizeDelayUnit(unit);
+      if (!delayUnit) {
+        throw std::runtime_error("Qiskit delay uses unsupported time unit '" +
+                                 unit + "'");
+      }
+      DelayDuration duration{.unit = *delayUnit};
+      if (*delayUnit == mlir::mqt::DelayUnit::dt) {
         uint64_t ticks = 0;
         if (!nb::try_cast(value, ticks)) {
           throw std::runtime_error(
@@ -1111,7 +1085,7 @@ public:
           .kind = kind,
           .name = "delay",
           .qubits = pythonInstructionBits(index, "qubits"),
-          .delay = std::make_unique<DelayDuration>(std::move(duration)),
+          .delay = std::make_unique<DelayDuration>(duration),
       };
     }
     if (kind == OperationKind::ControlFlow) {
@@ -1119,14 +1093,11 @@ public:
     }
     if (opaque && kind == OperationKind::Unknown) {
       const auto operation = pythonOperation(index);
-      if (nb::isinstance(
-              operation,
-              nb::module_::import_("qiskit.circuit").attr("ControlledGate")) &&
+      if (nb::isinstance(operation, definitions_->python->controlledGate) &&
           canUnwrapControl(operation)) {
         return instruction(index, false);
       }
-      if (nb::isinstance(operation,
-                         nb::module_::import_("qiskit.circuit").attr("Gate"))) {
+      if (nb::isinstance(operation, definitions_->python->gate)) {
         if (nb::cast<size_t>(operation.attr("num_qubits")) == 0U) {
           throw std::runtime_error("Opaque gates must act on device qubits; "
                                    "use circuit.global_phase for global phase");
@@ -1138,7 +1109,8 @@ public:
         result.qubits = pythonInstructionBits(index, "qubits");
         result.clbits = pythonInstructionBits(index, "clbits");
         for (const nb::handle parameter : nb::iter(operation.attr("params"))) {
-          result.parameters.push_back(normalizePythonParameter(parameter));
+          result.parameters.push_back(
+              normalizePythonParameter(*definitions_->python, parameter));
         }
         return result;
       }
@@ -1160,25 +1132,23 @@ public:
 #endif
     if (kind == OperationKind::Unknown) {
       const auto operation = pythonOperation(index);
-      if (isPythonStore(operation)) {
+      if (isPythonStore(*definitions_->python, operation)) {
         return {.kind = OperationKind::Store, .name = "store"};
       }
-      normalizePythonGate(operation, result);
+      normalizePythonGate(*definitions_->python, operation, result);
 #if QISKIT_VERSION_MINOR < 6
       // Qiskit 2.5's instruction accessor aborts on opaque Python parameters.
       result.qubits = pythonInstructionBits(index, "qubits");
       result.clbits = pythonInstructionBits(index, "clbits");
 #endif
       const auto terminal = terminalPythonGate(operation);
-      const auto library = nb::module_::import_("qiskit.circuit.library");
-      if (nb::isinstance(terminal, library.attr("UnitaryGate"))) {
+      const auto& types = *definitions_->python;
+      if (nb::isinstance(terminal, types.unitaryGate)) {
         result.kind = OperationKind::Unitary;
         result.name = "unitary";
-      } else if (nb::isinstance(
-                     terminal,
-                     nb::module_::import_("qiskit.circuit").attr("Gate"))) {
+      } else if (nb::isinstance(terminal, types.gate)) {
         result.kind = OperationKind::Gate;
-        if (nb::isinstance(terminal, library.attr("PermutationGate"))) {
+        if (nb::isinstance(terminal, types.permutationGate)) {
           result.permutation.emplace();
           for (const nb::handle entry : nb::iter(terminal.attr("pattern"))) {
             uint32_t position = 0;
@@ -1192,7 +1162,8 @@ public:
           result.standardGate = standardGateMapping(result.name);
           for (const nb::handle parameter :
                nb::iter(operation.attr("params"))) {
-            result.parameters.push_back(normalizePythonParameter(parameter));
+            result.parameters.push_back(
+                normalizePythonParameter(*definitions_->python, parameter));
           }
         }
       }
@@ -1246,8 +1217,8 @@ public:
               "Qiskit Python and native parameter counts do not match");
         }
         for (const auto parameter : symbolic) {
-          result.parameters[parameter] =
-              normalizePythonParameter(parameters[parameter]);
+          result.parameters[parameter] = normalizePythonParameter(
+              *definitions_->python, parameters[parameter]);
         }
       }
 #else
@@ -1257,7 +1228,8 @@ public:
       result.parameters.reserve(native.num_params);
       try {
         for (const nb::handle parameter : nb::iter(parameters)) {
-          result.parameters.push_back(normalizePythonParameter(parameter));
+          result.parameters.push_back(
+              normalizePythonParameter(*definitions_->python, parameter));
         }
       } catch (const nb::python_error& error) {
         throwPythonError("Qiskit operation parameters are not iterable", error);
@@ -1360,41 +1332,36 @@ public:
 
   [[nodiscard]] std::unique_ptr<CircuitReader>
   definition(const size_t index) const override {
-    const auto operation = terminalPythonGate(pythonOperation(index));
-    const auto definition = pythonAttribute(
-        operation, "definition",
-        "Qiskit instruction does not expose a circuit definition");
-    if (definition.is_none()) {
-      throw std::runtime_error("Qiskit instruction '" +
-                               instruction(index).name +
-                               "' has no circuit definition");
-    }
-    return std::make_unique<NativeCircuitReader>(definition, definitions_);
+    return std::make_unique<NativeCircuitReader>(definitionEntry(index).circuit,
+                                                 definitions_);
   }
 
-  [[nodiscard]] uintptr_t
-  definitionIdentity(const size_t index) const override {
-    if (const auto found = definitionIdentities_.find(index);
-        found != definitionIdentities_.end()) {
-      return found->second;
-    }
-    const auto operation = terminalPythonGate(pythonOperation(index));
-    const auto definition = pythonAttribute(
-        operation, "definition",
-        "Qiskit instruction does not expose a circuit definition");
-    if (definition.is_none()) {
-      return 0U;
-    }
-    const auto name = pythonStringAttribute(
-        operation, "name", "Qiskit instruction has no valid name");
-    const auto parameters = pythonAttribute(
-        operation, "params", "Qiskit instruction has no parameter list");
-    const auto identity = definitions_->identify(definition, name, parameters);
-    definitionIdentities_.emplace(index, identity);
-    return identity;
+  [[nodiscard]] uintptr_t definitionIdentity(size_t index) const override {
+    return definitionEntry(index).identity;
   }
 
 private:
+  [[nodiscard]] const DefinitionRegistry::Definition&
+  definitionEntry(size_t index) const {
+    if (const auto found = definitionEntries_.find(index);
+        found != definitionEntries_.end()) {
+      return *found->second;
+    }
+    const auto operation = terminalPythonGate(pythonOperation(index));
+    const auto definition = pythonAttribute(
+        operation, "definition",
+        "Qiskit instruction does not expose a circuit definition");
+    const auto name = pythonStringAttribute(
+        operation, "name", "Qiskit instruction has no valid name");
+    if (definition.is_none()) {
+      throw std::runtime_error("Qiskit instruction '" + name +
+                               "' has no circuit definition");
+    }
+    const auto& entry = definitions_->get(definition, name);
+    definitionEntries_.emplace(index, &entry);
+    return entry;
+  }
+
   [[nodiscard]] std::vector<uint32_t>
   pythonInstructionBits(size_t index, const char* operandKind) const {
     std::vector<uint32_t> result;
@@ -1437,18 +1404,16 @@ private:
   const QkCircuit* circuit_ = nullptr;
   const QkControlFlowInstruction* parent_ = nullptr;
   std::shared_ptr<DefinitionRegistry> definitions_;
-  mutable std::unordered_map<size_t, uintptr_t> definitionIdentities_;
+  mutable std::unordered_map<size_t, const DefinitionRegistry::Definition*>
+      definitionEntries_;
 };
 } // namespace
 
 using ClassicalBitResolver = llvm::function_ref<uint32_t(nb::handle)>;
 
-[[nodiscard]] static Register
+[[nodiscard]] static RegisterReference
 pythonRegister(const nb::handle reg, const ClassicalBitResolver& resolveBit) {
-  Register result{
-      .name = pythonStringAttribute(reg, "name",
-                                    "Qiskit classical register has no name"),
-  };
+  RegisterReference result;
   result.bits.reserve(nb::len(reg));
   for (const nb::handle bit : nb::iter(reg)) {
     result.bits.push_back(resolveBit(bit));
@@ -1535,13 +1500,13 @@ pythonUnaryOperation(const std::string_view name) {
   return *operation;
 }
 
-static void normalizePythonVariable(Expression& result,
+static void normalizePythonVariable(const PythonTypes& types,
+                                    Expression& result,
                                     const nb::handle pythonExpression,
                                     const ClassicalBitResolver& resolveBit) {
   const auto variable = pythonAttribute(
       pythonExpression, "var", "Qiskit variable expression has no value");
-  const auto circuitModule = nb::module_::import_("qiskit.circuit");
-  if (nb::isinstance(variable, circuitModule.attr("Clbit"))) {
+  if (nb::isinstance(variable, types.clbit)) {
     if (result.type != ClassicalType::Bool || result.width != 1U) {
       throw std::runtime_error(
           "Qiskit classical-bit variable must have Boolean type");
@@ -1550,7 +1515,7 @@ static void normalizePythonVariable(Expression& result,
     result.bit = resolveBit(variable);
     return;
   }
-  if (nb::isinstance(variable, circuitModule.attr("ClassicalRegister"))) {
+  if (nb::isinstance(variable, types.classicalRegister)) {
     if (result.type != ClassicalType::Uint || nb::len(variable) == 0U ||
         result.width < nb::len(variable)) {
       throw std::runtime_error(
@@ -1560,7 +1525,7 @@ static void normalizePythonVariable(Expression& result,
     result.reg = pythonRegister(variable, resolveBit);
     return;
   }
-  if (!nb::isinstance(variable, nb::module_::import_("uuid").attr("UUID"))) {
+  if (!nb::isinstance(variable, types.uuid)) {
     throw std::runtime_error(
         "Qiskit classical variable has an invalid identity");
   }
@@ -1569,8 +1534,9 @@ static void normalizePythonVariable(Expression& result,
 }
 
 [[nodiscard]] static std::unique_ptr<Expression> normalizePythonExpressionOnly(
-    const nb::handle pythonExpression, size_t& nodeCount,
-    const ClassicalBitResolver& resolveBit, const size_t depth = 0U) {
+    const PythonTypes& types, const nb::handle pythonExpression,
+    size_t& nodeCount, const ClassicalBitResolver& resolveBit,
+    const size_t depth = 0U) {
   if (depth >= MAX_EXPRESSION_DEPTH) {
     throw std::runtime_error(
         "Qiskit classical expressions exceed the nesting limit of 64");
@@ -1587,7 +1553,7 @@ static void normalizePythonVariable(Expression& result,
                       "Qiskit expression has no Python class"),
       "__name__", "Qiskit expression has no class name");
   if (className == "Var") {
-    normalizePythonVariable(*result, pythonExpression, resolveBit);
+    normalizePythonVariable(types, *result, pythonExpression, resolveBit);
     return result;
   }
   if (className == "Value") {
@@ -1626,6 +1592,7 @@ static void normalizePythonVariable(Expression& result,
                         "Qiskit unary expression has no operation"),
         "name", "Qiskit unary expression operation has no name"));
     result->left = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "operand",
                         "Qiskit unary expression has no operand"),
         nodeCount, resolveBit, depth + 1U);
@@ -1638,10 +1605,12 @@ static void normalizePythonVariable(Expression& result,
                         "Qiskit binary expression has no operation"),
         "name", "Qiskit binary expression operation has no name"));
     result->left = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "left",
                         "Qiskit binary expression has no left operand"),
         nodeCount, resolveBit, depth + 1U);
     result->right = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "right",
                         "Qiskit binary expression has no right operand"),
         nodeCount, resolveBit, depth + 1U);
@@ -1650,6 +1619,7 @@ static void normalizePythonVariable(Expression& result,
   if (className == "Cast") {
     result->kind = ExpressionKind::Cast;
     result->left = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "operand",
                         "Qiskit cast expression has no operand"),
         nodeCount, resolveBit, depth + 1U);
@@ -1658,10 +1628,12 @@ static void normalizePythonVariable(Expression& result,
   if (className == "Index") {
     result->kind = ExpressionKind::Index;
     result->left = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "target",
                         "Qiskit index expression has no target"),
         nodeCount, resolveBit, depth + 1U);
     result->right = normalizePythonExpressionOnly(
+        types,
         pythonAttribute(pythonExpression, "index",
                         "Qiskit index expression has no index"),
         nodeCount, resolveBit, depth + 1U);
@@ -1675,16 +1647,15 @@ static void normalizePythonVariable(Expression& result,
 }
 
 [[nodiscard]] static ClassicalTarget
-normalizePythonTarget(const nb::handle target,
+normalizePythonTarget(const PythonTypes& types, const nb::handle target,
                       const ClassicalBitResolver& resolveBit) {
   ClassicalTarget result;
-  const auto circuitModule = nb::module_::import_("qiskit.circuit");
-  if (nb::isinstance(target, circuitModule.attr("Clbit"))) {
+  if (nb::isinstance(target, types.clbit)) {
     result.kind = ClassicalTargetKind::ClassicalBit;
     result.bit = resolveBit(target);
     return result;
   }
-  if (nb::isinstance(target, circuitModule.attr("ClassicalRegister"))) {
+  if (nb::isinstance(target, types.classicalRegister)) {
     const auto size = nb::len(target);
     if (size == 0U || size > std::numeric_limits<uint32_t>::max()) {
       throw std::runtime_error("Qiskit classical target has an invalid width");
@@ -1694,13 +1665,11 @@ normalizePythonTarget(const nb::handle target,
     result.width = static_cast<uint32_t>(size);
     return result;
   }
-  const auto expressionModule =
-      nb::module_::import_("qiskit.circuit.classical.expr");
-  if (nb::isinstance(target, expressionModule.attr("Expr"))) {
+  if (nb::isinstance(target, types.expression)) {
     result.kind = ClassicalTargetKind::Expression;
     size_t nodeCount = 0U;
     result.expression =
-        normalizePythonExpressionOnly(target, nodeCount, resolveBit);
+        normalizePythonExpressionOnly(types, target, nodeCount, resolveBit);
     return result;
   }
   throw std::runtime_error("Qiskit classical target has an unknown type");
@@ -1714,7 +1683,7 @@ public:
                           nb::object instruction,
                           nb::object containingPythonCircuit,
                           std::shared_ptr<DefinitionRegistry> definitions)
-      : circuit_(circuit), parent_(parent),
+      : circuit_(circuit), index_(index), parent_(parent),
         instruction_(std::move(instruction)),
         operation_(pythonAttribute(
             instruction_, "operation",
@@ -1776,12 +1745,8 @@ public:
     }
     const auto size =
         qk_circuit_num_qubits(qk_control_flow_block_circuit(controlFlow_, 0));
-    std::vector<uint32_t> result(size);
-    if (!result.empty()) {
-      std::copy_n(qk_control_flow_qubit_map(controlFlow_), size,
-                  result.begin());
-    }
-    return result;
+    return bitMap(size, qk_control_flow_qubit_map(controlFlow_), true,
+                  "Qiskit control flow has incompatible qubit captures");
   }
 
   [[nodiscard]] std::vector<uint32_t> clbitMap() const override {
@@ -1790,12 +1755,9 @@ public:
     }
     const auto size =
         qk_circuit_num_clbits(qk_control_flow_block_circuit(controlFlow_, 0));
-    std::vector<uint32_t> result(size);
-    if (!result.empty()) {
-      std::copy_n(qk_control_flow_clbit_map(controlFlow_), size,
-                  result.begin());
-    }
-    return result;
+    return bitMap(
+        size, qk_control_flow_clbit_map(controlFlow_), false,
+        "Qiskit control flow has incompatible classical-bit captures");
   }
 
   [[nodiscard]] ClassicalTarget condition() const override {
@@ -1819,8 +1781,7 @@ public:
     };
     auto target = std::make_unique<Expression>();
     auto value = std::make_unique<Expression>();
-    const auto circuitModule = nb::module_::import_("qiskit.circuit");
-    if (nb::isinstance(operand, circuitModule.attr("Clbit"))) {
+    if (nb::isinstance(operand, definitions_->python->clbit)) {
       if (expected.getActiveBits() > 1U) {
         throw std::runtime_error(
             "Qiskit classical-bit condition must compare against zero or one");
@@ -1829,7 +1790,7 @@ public:
       target->bit = rootClbitIndex(operand);
       value->boolValue = !expected.isZero();
     } else if (nb::isinstance(operand,
-                              circuitModule.attr("ClassicalRegister"))) {
+                              definitions_->python->classicalRegister)) {
       const auto width = nb::len(operand);
       if (width == 0U || width > std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error(
@@ -1882,7 +1843,8 @@ public:
         throw std::runtime_error(
             "Qiskit for-loop operation has no loop parameter");
       }
-      result.parameter = normalizePythonParameter(parameters[1]);
+      result.parameter =
+          normalizePythonParameter(*definitions_->python, parameters[1], true);
       if (result.parameter->getSymbol() == nullptr) {
         throw std::runtime_error("Qiskit for-loop parameter is not a symbol");
       }
@@ -1928,10 +1890,30 @@ public:
   }
 
 private:
+  /// Copy a block's operand map after checking the instruction's operands.
+  [[nodiscard]] std::vector<uint32_t> bitMap(const uint32_t size,
+                                             const uint32_t* map,
+                                             const bool qubits,
+                                             const char* error) const {
+#if QISKIT_VERSION_MINOR >= 6
+    QkCircuitInstructionView view{};
+    qk_circuit_view_instruction(circuit_, index_, &view);
+    const size_t operands = qubits ? view.num_qubits : view.num_clbits;
+#else
+    const auto operands = nb::len(
+        pythonAttribute(instruction_, qubits ? "qubits" : "clbits", error));
+#endif
+    if (operands != size || (size != 0U && map == nullptr)) {
+      throw std::runtime_error(error);
+    }
+    return {map, map + size};
+  }
+
   [[nodiscard]] ClassicalTarget
   normalizePythonTarget(const nb::handle target) const {
     return mqt::bindings::qiskit::normalizePythonTarget(
-        target, [&](const nb::handle bit) { return rootClbitIndex(bit); });
+        *definitions_->python, target,
+        [&](const nb::handle bit) { return rootClbitIndex(bit); });
   }
 
   [[nodiscard]] uint32_t rootClbitIndex(const nb::handle bit) const {
@@ -1984,6 +1966,7 @@ private:
   }
 
   const QkCircuit* circuit_ = nullptr;
+  size_t index_ = 0U;
   const QkControlFlowInstruction* parent_ = nullptr;
   nb::object instruction_;
   nb::object operation_;
@@ -1999,7 +1982,7 @@ std::vector<ClassicalVariable> NativeCircuitReader::variables() const {
     for (auto variable : nb::iter(pythonCircuit_.attr(method)())) {
       size_t nodes = 0;
       auto normalized = normalizePythonExpressionOnly(
-          variable, nodes, [](nb::handle) -> uint32_t {
+          *definitions_->python, variable, nodes, [](nb::handle) -> uint32_t {
             throw std::runtime_error("expected a standalone Qiskit variable");
           });
       if (normalized->kind != ExpressionKind::Variable) {
@@ -2025,7 +2008,7 @@ std::vector<ClassicalVariable> NativeCircuitReader::variables() const {
 
 ClassicalAssignment NativeCircuitReader::store(const size_t index) const {
   const auto operation = pythonOperation(index);
-  if (!isPythonStore(operation)) {
+  if (!isPythonStore(*definitions_->python, operation)) {
     throw std::runtime_error(
         "requested classical assignment for a non-Store instruction");
   }
@@ -2047,6 +2030,7 @@ ClassicalAssignment NativeCircuitReader::store(const size_t index) const {
     }
   };
   auto target = normalizePythonTarget(
+      *definitions_->python,
       pythonAttribute(operation, "lvalue", "Qiskit Store has no lvalue"),
       resolveBit);
   if (target.kind == ClassicalTargetKind::Expression && target.expression) {
@@ -2065,6 +2049,7 @@ ClassicalAssignment NativeCircuitReader::store(const size_t index) const {
   return {
       .target = std::move(target),
       .value = normalizePythonExpressionOnly(
+          *definitions_->python,
           pythonAttribute(operation, "rvalue", "Qiskit Store has no rvalue"),
           nodeCount, resolveBit),
   };
@@ -2082,23 +2067,15 @@ using PythonVariables = llvm::StringMap<nb::object>;
 
 class PythonClassicalBuilder final {
 public:
-  explicit PythonClassicalBuilder(const nb::handle circuit,
-                                  const PythonVariables& variables)
+  PythonClassicalBuilder(const nb::handle circuit,
+                         const PythonVariables& variables,
+                         const PythonTypes& python)
       : circuit_(nb::borrow<nb::object>(circuit)), variables_(variables),
         clbits_(pythonAttribute(circuit, "clbits",
                                 "Qiskit circuit has no classical bits")),
-        expressionModule_(
-            nb::module_::import_("qiskit.circuit.classical.expr")),
-        typesModule_(nb::module_::import_("qiskit.circuit.classical.types")) {
-    const auto registers = pythonAttribute(
-        circuit, "cregs", "Qiskit circuit has no classical registers");
-    for (const nb::handle reg : nb::iter(registers)) {
-      cregs_.try_emplace(
-          pythonStringAttribute(reg, "name",
-                                "Qiskit classical register has no name"),
-          nb::borrow<nb::object>(reg));
-    }
-  }
+        cregs_(pythonAttribute(circuit, "cregs",
+                               "Qiskit circuit has no classical registers")),
+        expressionModule_(python.expr), typesModule_(python.classicalTypes) {}
 
   [[nodiscard]] nb::object expression(const Expression& value) const {
     return expression(value, 0U);
@@ -2110,9 +2087,8 @@ public:
       return expressionModule_.attr("lift")(classicalBit(target.bit));
     case ClassicalTargetKind::ClassicalRegister:
       return expressionModule_.attr("lift")(
-          registeredClassicalRegister(target.reg),
-          classicalType(ClassicalType::Uint,
-                        static_cast<uint32_t>(target.reg.bits.size())));
+          cregs_[target.reg.index],
+          classicalType(ClassicalType::Uint, target.width));
     case ClassicalTargetKind::Expression:
       if (!target.expression) {
         throw std::runtime_error("Qiskit Store has no lvalue expression");
@@ -2135,27 +2111,10 @@ public:
   }
 
   [[nodiscard]] nb::object switchTarget(const ClassicalTarget& target) const {
-    switch (target.kind) {
-    case ClassicalTargetKind::ClassicalBit:
-      return classicalBit(target.bit);
-    case ClassicalTargetKind::ClassicalRegister:
-      if (target.reg.bits.empty() || target.reg.bits.size() > 64U) {
-        throw std::runtime_error(
-            "Qiskit switch registers must contain between 1 and 64 bits");
-      }
-      return registeredClassicalRegister(target.reg);
-    case ClassicalTargetKind::Expression:
-      if (!target.expression) {
-        throw std::runtime_error("Qiskit switch target has no expression");
-      }
-      if (target.expression->type == ClassicalType::Float) {
-        throw std::runtime_error(
-            "Qiskit switch target expression cannot be floating-point");
-      }
-      return expression(*target.expression);
+    if (!target.expression) {
+      throw std::runtime_error("Qiskit switch target has no expression");
     }
-    throw std::runtime_error(
-        "Qiskit control flow has an unknown switch target");
+    return expression(*target.expression);
   }
 
   [[nodiscard]] nb::object classicalType(const ClassicalType type,
@@ -2188,15 +2147,6 @@ private:
           "Qiskit classical expression references an invalid bit");
     }
     return nb::borrow<nb::object>(clbits_[bit]);
-  }
-
-  [[nodiscard]] nb::object
-  registeredClassicalRegister(const Register& reg) const {
-    if (const auto found = cregs_.find(reg.name); found != cregs_.end()) {
-      return found->second;
-    }
-    throw std::runtime_error(
-        "Qiskit classical expression references a missing register");
   }
 
   [[nodiscard]] static const char* binaryFunction(const BinaryOperation op) {
@@ -2310,13 +2260,12 @@ private:
       }
       return expressionModule_.attr("lift")(classicalBit(value.bit));
     case ExpressionKind::ClassicalRegister:
-      if (value.type != ClassicalType::Uint || value.width == 0U ||
-          value.width < value.reg.bits.size()) {
+      if (value.type != ClassicalType::Uint || value.width == 0U) {
         throw std::runtime_error(
             "Qiskit classical-register expression has an invalid type");
       }
       return expressionModule_.attr("lift")(
-          registeredClassicalRegister(value.reg),
+          cregs_[value.reg.index],
           classicalType(ClassicalType::Uint, value.width));
     case ExpressionKind::Unary:
       return expressionModule_.attr(unaryFunction(value.unaryOperation))(
@@ -2340,7 +2289,7 @@ private:
   nb::object circuit_;
   const PythonVariables& variables_;
   nb::object clbits_;
-  llvm::StringMap<nb::object> cregs_;
+  nb::object cregs_;
   nb::object expressionModule_;
   nb::object typesModule_;
 };
@@ -2361,27 +2310,28 @@ struct OutputParameters {
 class NativeCircuitWriter final : public CircuitWriter {
 public:
   NativeCircuitWriter(uint32_t looseQubits, uint32_t looseClbits,
+                      SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
                       std::shared_ptr<NativeGateRegistry> gates,
                       const mlir::CompilerTarget* target)
       : NativeCircuitWriter(qk_circuit_new(looseQubits, looseClbits),
-                            std::move(parameters), std::move(gates), {},
-                            target) {}
+                            std::move(python), std::move(parameters),
+                            std::move(gates), {}, target) {}
 
-  NativeCircuitWriter(QkCircuit* circuit,
+  NativeCircuitWriter(QkCircuit* circuit, SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
                       std::shared_ptr<NativeGateRegistry> gates,
                       PythonVariables variables,
                       const mlir::CompilerTarget* target)
       : data_(nb::steal<nb::object>(qk_circuit_to_python(circuit))),
-        variables_(std::move(variables)), parameters_(std::move(parameters)),
-        gates_(std::move(gates)), target_(target) {
+        variables_(std::move(variables)), python_(std::move(python)),
+        parameters_(std::move(parameters)), gates_(std::move(gates)),
+        target_(target) {
     if (!data_.is_valid()) {
       throwPythonError("Qiskit failed to construct output CircuitData");
     }
     // Keep Python's generated circuit names; to_python_full uses "unnamed".
-    pythonCircuit_ =
-        nb::module_::import_("qiskit.circuit").attr("QuantumCircuit")();
+    pythonCircuit_ = python_->circuit.attr("QuantumCircuit")();
     pythonCircuit_.attr("_data") = data_;
     circuit_ = qk_circuit_borrow_from_python(data_.ptr());
     if (circuit_ == nullptr) {
@@ -2393,7 +2343,7 @@ public:
     return std::make_unique<NativeCircuitWriter>(
         qk_circuit_copy_empty_like(circuit_, QkVarsMode_Drop,
                                    QkBlocksMode_Drop),
-        parameters_, gates_, variables_, target_);
+        python_, parameters_, gates_, variables_, target_);
   }
 
   void addQuantumRegister(std::string_view name, uint32_t size) override {
@@ -2430,7 +2380,7 @@ public:
                                "resources");
     }
     const auto transpiler = nb::module_::import_("qiskit.transpiler");
-    const auto circuitModule = nb::module_::import_("qiskit.circuit");
+    const auto circuitModule = python_->circuit;
     const auto input =
         circuitModule.attr("QuantumRegister")(layout.initial.size(), "input");
     nb::dict initial;
@@ -2455,66 +2405,54 @@ public:
   }
 
   void addGate(const StandardGateMapping mapping,
-               const std::vector<uint32_t>& qubits,
+               llvm::ArrayRef<uint32_t> qubits,
                const std::vector<Parameter>& parameters) override {
+    if (target_ == nullptr ||
+        target_->nativeOperationsKind() !=
+            mlir::CompilerTarget::NativeOperations::Kind::Explicit) {
+      addGate(mapping, qubits, parameters, nullptr);
+      return;
+    }
+    llvm::SmallVector<mlir::CompilerTarget::SiteId, 4> sites(qubits.begin(),
+                                                             qubits.end());
+    const auto parameterAt = [&](size_t index) -> std::optional<double> {
+      return parameters[index].numericValue();
+    };
+    const auto base =
+        mlir::qc::getStandardGateDescriptor(mapping.gate).operationSymbol;
+    const auto selected =
+        target_->findOperation(base, qubits.size(), parameters.size(),
+                               parameterAt, sites, mapping.controls);
+    if (selected.capability == nullptr && target_->hasDeviceConstraints()) {
+      const auto* gate = versionGate(mapping);
+      throw std::runtime_error(
+          "target operation cannot be emitted as native Qiskit " +
+          (gate != nullptr ? std::string(gate->name) : base.str()) +
+          " on qubits (" +
+          llvm::join(
+              llvm::map_range(qubits,
+                              [](auto qubit) { return std::to_string(qubit); }),
+              ", ") +
+          ")");
+    }
+    addGate(mapping, qubits, parameters,
+            selected.genericControls ? nullptr : selected.capability);
+  }
+
+  void addGate(const StandardGateMapping mapping,
+               llvm::ArrayRef<uint32_t> qubits,
+               const std::vector<Parameter>& parameters,
+               const mlir::CompilerTarget::OperationCapability* capability) {
     const auto* gate = versionGate(mapping);
     std::string nativeName;
-    bool fixedExchange = false;
-    if (target_ != nullptr &&
-        target_->nativeOperationsKind() ==
-            mlir::CompilerTarget::NativeOperations::Kind::Explicit) {
-      llvm::SmallVector<mlir::CompilerTarget::SiteId, 4> sites(qubits.begin(),
-                                                               qubits.end());
-      llvm::SmallVector<std::optional<double>, 4> values;
-      values.reserve(parameters.size());
-      for (const auto& parameter : parameters) {
-        const auto* number = parameter.getNumber();
-        values.push_back(number != nullptr ? std::optional{number->value}
-                                           : std::nullopt);
+    std::optional<mlir::NativeGateAlias> alias;
+    if (capability != nullptr) {
+      if (const auto* named = versionGate(capability->name());
+          named != nullptr && named->translation == mapping) {
+        gate = named;
       }
-      const auto compatible = [&](const auto& operation) {
-        const auto* candidate = versionGate(operation.canonicalName());
-        return candidate != nullptr &&
-               (candidate->translation == mapping ||
-                (operation.arity().kind() ==
-                     mlir::CompilerTarget::OperationCapability::Arity::Kind::
-                         Variadic &&
-                 candidate->translation ==
-                     StandardGateMapping{mapping.gate, 0}));
-      };
-      const auto& descriptor =
-          mlir::qc::getStandardGateDescriptor(mapping.gate);
-      auto selected =
-          target_->findOperation(descriptor.operationSymbol, qubits.size(),
-                                 values, sites, mapping.controls, compatible);
-      if (selected.capability == nullptr && gate != nullptr &&
-          (mapping.controls != 0 ||
-           llvm::StringRef(gate->name) != descriptor.operationSymbol)) {
-        selected = target_->findOperation(gate->name, qubits.size(), values,
-                                          sites, 0, compatible);
-      }
-      if (selected.capability == nullptr &&
-          mapping == StandardGateMapping{mlir::qc::StandardGate::XXPlusYY, 0} &&
-          values.size() == 2 && mlir::isSqrtISwap(values[0], values[1])) {
-        selected =
-            target_->findOperation("sqrt_iswap", qubits.size(), {}, sites);
-        fixedExchange = selected.capability != nullptr;
-      }
-      if (selected.capability != nullptr && !selected.genericControls) {
-        const auto& operation = *selected.capability;
-        if (!fixedExchange) {
-          gate = versionGate(operation.canonicalName());
-        }
-        if (const auto* named = versionGate(operation.name());
-            named != nullptr && named->translation == mapping) {
-          gate = named;
-        }
-        nativeName = operation.name().str();
-      } else if (selected.capability == nullptr &&
-                 target_->hasDeviceConstraints()) {
-        throw std::runtime_error(
-            "target operation cannot be emitted as native Qiskit");
-      }
+      nativeName = capability->name().str();
+      alias = capability->nativeAlias();
     }
     const auto extraControls = gate == nullptr ? mapping.controls : 0;
     if (extraControls != 0) {
@@ -2533,32 +2471,37 @@ public:
       throw std::runtime_error("Qiskit gate '" + std::string(gate->name) +
                                "' has incompatible arity");
     }
-    if (const auto alias = mlir::nativeRAlias(nativeName)) {
-      const auto angle = alias->angle;
-      if (mapping != StandardGateMapping{mlir::qc::StandardGate::R, 0} ||
-          parameters[0].getNumber() == nullptr ||
-          !(std::abs(parameters[0].getNumber()->value - angle) <=
-            mlir::mqt::PARAMETER_COMPARISON_TOLERANCE)) {
+    if (alias) {
+      if (alias->parameters.size() != parameters.size()) {
         throw std::runtime_error("Qiskit native gate '" + nativeName +
-                                 "' requires its fixed-angle R definition");
+                                 "' has incompatible arity");
       }
-      auto operation = nativeRGate(nativeName, pythonParameter(parameters[1]));
+      nb::list open;
+      for (const auto [fixed, parameter] :
+           llvm::zip_equal(alias->parameters, parameters)) {
+        if (!fixed) {
+          open.append(pythonParameter(parameter));
+        } else if (const auto* number = parameter.getNumber();
+                   number == nullptr ||
+                   !(std::abs(number->value - *fixed) <=
+                     mlir::mqt::PARAMETER_COMPARISON_TOLERANCE)) {
+          throw std::runtime_error("Qiskit native gate '" + nativeName +
+                                   "' requires its fixed parameters");
+        }
+      }
       if (alias->globalPhase != 0.) {
         pythonCircuit_.attr("global_phase") =
             pythonCircuit_.attr("global_phase")
                 .attr("__sub__")(alias->globalPhase);
       }
-      pythonCircuit_.attr("append")(operation, pythonQubits(qubits));
+      pythonCircuit_.attr("append")(
+          nativeGate(nativeName, standardGates(), open), pythonQubits(qubits));
       return;
     }
     if (extraControls != 0 ||
         (!nativeName.empty() && nativeName != gate->name)) {
-      if (!standardGates_.is_valid()) {
-        standardGates_ = nb::module_::import_("qiskit.circuit.library")
-                             .attr("get_standard_gate_name_mapping")();
-      }
       auto operation =
-          standardGates_[nb::str(gate->name.data(), gate->name.size())].attr(
+          standardGates()[nb::str(gate->name.data(), gate->name.size())].attr(
               "to_mutable")();
       nb::list values;
       for (const auto& parameter : parameters) {
@@ -2570,12 +2513,12 @@ public:
                                               nb::arg("annotated") = false);
       } else {
         // QPY restores renamed standard gates under their standard names.
-        const auto circuitModule = nb::module_::import_("qiskit.circuit");
+        const auto circuitModule = python_->circuit;
         auto definition = circuitModule.attr("QuantumCircuit")(qubits.size());
         definition.attr("append")(operation, definition.attr("qubits"),
                                   nb::arg("copy") = false);
-        auto alias = circuitModule.attr("Gate")(
-            nativeName, qubits.size(), fixedExchange ? nb::list() : values);
+        auto alias =
+            circuitModule.attr("Gate")(nativeName, qubits.size(), values);
         alias.attr("definition") = definition;
         operation = std::move(alias);
       }
@@ -2608,9 +2551,8 @@ public:
       standardGateIds_ = nb::module_::import_("qiskit._accelerate.circuit")
                              .attr("StandardGate")
                              .attr("all_gates")();
-      standardInstruction_ = nb::module_::import_("qiskit.circuit")
-                                 .attr("CircuitInstruction")
-                                 .attr("from_standard");
+      standardInstruction_ =
+          python_->circuit.attr("CircuitInstruction").attr("from_standard");
     }
     // Qiskit's Python and C gate enums share the all_gates() order.
     auto instruction = standardInstruction_(
@@ -2621,10 +2563,10 @@ public:
     data_.attr("append")(instruction);
   }
 
-  void addCustomGate(std::string_view name, const std::vector<uint32_t>& qubits,
+  void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
                      const std::vector<GateModifier>& gateModifiers) override {
-    const auto circuitModule = nb::module_::import_("qiskit.circuit");
+    const auto circuitModule = python_->circuit;
     const auto gate = gates_->find(std::string(name));
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
@@ -2637,29 +2579,35 @@ public:
       }
       llvm::SmallVector<mlir::CompilerTarget::SiteId, 4> sites(qubits.begin(),
                                                                qubits.end());
-      llvm::SmallVector<std::optional<double>, 4> values;
-      values.reserve(parameters.size());
-      for (const auto& parameter : parameters) {
-        const auto* number = parameter.getNumber();
-        values.push_back(number != nullptr ? std::optional{number->value}
-                                           : std::nullopt);
-      }
-      const auto selected = target_->findOperation(
+      const auto values =
+          llvm::map_to_vector<4>(parameters, [](const auto& parameter) {
+            return parameter.numericValue();
+          });
+      const auto* selected = target_->findNativeCall(
           gate->second.nativeName, qubits.size(), values, sites);
-      if (selected.capability == nullptr) {
-        throw std::runtime_error("external gate is not native for the target");
+      if (selected == nullptr) {
+        throw std::runtime_error(
+            "external gate is not native for the target: " +
+            gate->second.nativeName);
       }
-      if (const auto* standard =
-              versionGate(selected.capability->canonicalName())) {
-        addGate(standard->translation, qubits, parameters);
+      const auto& capability = *selected;
+      const auto alias = capability.nativeAlias();
+      if (const auto* standard = versionGate(capability.canonicalName());
+          !alias && standard != nullptr &&
+          qk_gate_num_qubits(standard->native) == qubits.size() &&
+          qk_gate_num_params(standard->native) == parameters.size()) {
+        addGate(standard->translation, qubits, parameters, &capability);
         return;
       }
       nb::list actualParameters;
       for (const auto& parameter : parameters) {
         actualParameters.append(pythonParameter(parameter));
       }
-      auto operation = circuitModule.attr("Gate")(
-          selected.capability->name().str(), qubits.size(), actualParameters);
+      auto operation =
+          alias
+              ? nativeGate(capability.name(), standardGates(), actualParameters)
+              : circuitModule.attr("Gate")(capability.name().str(),
+                                           qubits.size(), actualParameters);
       pythonCircuit_.attr("append")(operation, pythonQubits(qubits));
       return;
     }
@@ -2727,7 +2675,9 @@ public:
       const mlir::CompilerTarget::SiteId site = qubit;
       if (!target_->supportsOperation("delay", 1, 1, llvm::ArrayRef(site))) {
         throw std::runtime_error(
-            "target operation cannot be emitted as native Qiskit delay");
+            "target operation cannot be emitted as native Qiskit delay on "
+            "qubit " +
+            std::to_string(qubit));
       }
     }
     if (const auto* ticks = std::get_if<uint64_t>(&duration.value)) {
@@ -2735,22 +2685,19 @@ public:
     } else {
       // QPY preserves SI units in typed duration literals.
       const auto literal =
-          nb::module_::import_("qiskit.circuit")
-              .attr("Duration")
-              .attr(duration.unit.c_str())(std::get<double>(duration.value));
-      const auto expression =
-          nb::module_::import_("qiskit.circuit.classical.expr")
-              .attr("lift")(literal);
+          python_->circuit.attr("Duration")
+              .attr(mlir::mqt::stringifyDelayUnit(duration.unit).data())(
+                  std::get<double>(duration.value));
+      const auto expression = python_->expr.attr("lift")(literal);
       pythonCircuit_.attr("delay")(expression, qubit);
     }
   }
 
-  void addBarrier(const std::vector<uint32_t>& qubits,
+  void addBarrier(llvm::ArrayRef<uint32_t> qubits,
                   const std::optional<std::string>& label) override {
     if (label) {
-      auto operation =
-          nb::module_::import_("qiskit.circuit")
-              .attr("Barrier")(qubits.size(), nb::arg("label") = *label);
+      auto operation = python_->circuit.attr("Barrier")(
+          qubits.size(), nb::arg("label") = *label);
       pythonCircuit_.attr("append")(operation, pythonQubits(qubits));
       return;
     }
@@ -2770,12 +2717,12 @@ public:
   }
 
   void addUnitary(const std::vector<std::complex<double>>& matrix,
-                  const std::vector<uint32_t>& qubits,
+                  llvm::ArrayRef<uint32_t> qubits,
                   const uint32_t numControls) override {
     if (numControls >= qubits.size()) {
       throw std::runtime_error("Qiskit unitary has an invalid control count");
     }
-    const std::vector targets(qubits.begin() + numControls, qubits.end());
+    auto targets = qubits.drop_front(numControls);
     std::vector<QkComplex64> native;
     native.reserve(matrix.size());
     for (const auto value : matrix) {
@@ -2799,11 +2746,8 @@ public:
 
   void declareVariable(ClassicalVariable variable) override {
     const auto& classical = classicalBuilder();
-    auto local =
-        nb::module_::import_("qiskit.circuit.classical.expr")
-            .attr("Var")
-            .attr("new")(variable.name, classical.classicalType(
-                                            variable.type, variable.width));
+    auto local = python_->expr.attr("Var").attr("new")(
+        variable.name, classical.classicalType(variable.type, variable.width));
     pythonCircuit_.attr("add_uninitialized_var")(local);
     if (!variables_.try_emplace(variable.identity, local).second) {
       throw std::runtime_error(
@@ -2856,7 +2800,7 @@ public:
     const auto& classical = classicalBuilder();
     auto operation = constructControlFlowOperation(
         kind, target, loop, switchCases, pythonBlocks, classical,
-        nb::module_::import_("qiskit.circuit"), numQubits, numClbits);
+        python_->circuit, numQubits, numClbits);
     pythonCircuit_.attr("append")(operation, pythonCircuit_.attr("qubits"),
                                   pythonCircuit_.attr("clbits"));
   }
@@ -2869,12 +2813,12 @@ private:
   [[nodiscard]] PythonClassicalBuilder& classicalBuilder() {
     // Register resources are fixed before classical operations are emitted.
     if (!classical_) {
-      classical_.emplace(pythonCircuit_, variables_);
+      classical_.emplace(pythonCircuit_, variables_, *python_);
     }
     return *classical_;
   }
 
-  [[nodiscard]] nb::list pythonQubits(const std::vector<uint32_t>& qubits) {
+  [[nodiscard]] nb::list pythonQubits(llvm::ArrayRef<uint32_t> qubits) {
     nb::list result;
     if (!qubits_.is_valid()) {
       qubits_ = pythonCircuit_.attr("qubits");
@@ -2919,7 +2863,8 @@ private:
         nb::object value;
         nb::object uuid = nb::none();
         if (symbol->identity) {
-          uuid = pythonUuid(llvm::APInt(128, *symbol->identity, 16));
+          uuid = pythonUuid(python_->uuid,
+                            llvm::APInt(128, *symbol->identity, 16));
         }
         if (symbol->group) {
           const auto& metadata = *symbol->group;
@@ -2930,34 +2875,29 @@ private:
             if (symbol->identity) {
               auto root = llvm::APInt(128, *symbol->identity, 16);
               root -= metadata.index;
-              groupUuid = pythonUuid(root);
+              groupUuid = pythonUuid(python_->uuid, root);
             } else {
               try {
-                groupUuid = nb::module_::import_("uuid").attr("UUID")(
-                    metadata.identity);
+                groupUuid = python_->uuid(metadata.identity);
               } catch (const nb::python_error& error) {
                 // Other frontends can use non-UUID group identities.
-                if (!error.matches(
-                        nb::module_::import_("builtins").attr("ValueError"))) {
+                if (!error.matches(nb::builtins()["ValueError"])) {
                   throw;
                 }
               }
             }
-            group->second =
-                nb::module_::import_("qiskit.circuit")
-                    .attr("ParameterVector")(metadata.name, metadata.size,
-                                             nb::arg("uuid") = groupUuid);
+            group->second = python_->circuit.attr("ParameterVector")(
+                metadata.name, metadata.size, nb::arg("uuid") = groupUuid);
           }
-          value = nb::module_::import_("qiskit.circuit")
-                      .attr("ParameterVectorElement")(group->second,
-                                                      metadata.index);
+          value = python_->circuit.attr("ParameterVectorElement")(
+              group->second, metadata.index);
           if (!uuid.is_none() && !value.attr("uuid").equal(uuid)) {
             throw std::runtime_error(
                 "inconsistent parameter-vector input identities");
           }
         } else {
-          value = nb::module_::import_("qiskit.circuit")
-                      .attr("Parameter")(symbol->name, nb::arg("uuid") = uuid);
+          value = python_->circuit.attr("Parameter")(symbol->name,
+                                                     nb::arg("uuid") = uuid);
         }
         pythonSymbol =
             symbols.try_emplace(symbol->name, std::move(value)).first;
@@ -3080,7 +3020,7 @@ private:
       case BinaryParameterKind::Divide:
         return left / right;
       case BinaryParameterKind::Power:
-        return nb::module_::import_("builtins").attr("pow")(left, right);
+        return nb::builtins()["pow"](left, right);
       }
     }
     throw std::runtime_error("unknown normalized parameter expression");
@@ -3091,8 +3031,7 @@ private:
       throw std::runtime_error(
           "Qiskit circuit export supports only range-based for loops");
     }
-    return nb::module_::import_("builtins")
-        .attr("range")(loop.start, loop.stop, loop.step);
+    return nb::builtins()["range"](loop.start, loop.stop, loop.step);
   }
 
   [[nodiscard]] static nb::object loopParameter(const Loop& loop,
@@ -3162,6 +3101,14 @@ private:
         "Qiskit circuit export encountered an unsupported control-flow kind");
   }
 
+  [[nodiscard]] nb::handle standardGates() {
+    if (!standardGates_.is_valid()) {
+      standardGates_ =
+          python_->library.attr("get_standard_gate_name_mapping")();
+    }
+    return standardGates_;
+  }
+
   nb::object pythonCircuit_;
   nb::object qubits_;
   // Writer operations mutate this owned CircuitData; they must not replace it.
@@ -3173,6 +3120,7 @@ private:
   PythonVariables variables_;
   std::optional<PythonClassicalBuilder> classical_;
   std::unordered_map<std::shared_ptr<const Parameter>, nb::object> expressions_;
+  SharedPythonTypes python_;
   std::shared_ptr<OutputParameters> parameters_;
   std::shared_ptr<NativeGateRegistry> gates_;
   const mlir::CompilerTarget* target_;
@@ -3183,7 +3131,7 @@ public:
   [[nodiscard]] std::unique_ptr<CircuitReader>
   openCircuit(const nb::handle circuit) const override {
     return std::make_unique<NativeCircuitReader>(
-        circuit, std::make_shared<DefinitionRegistry>());
+        circuit, std::make_shared<DefinitionRegistry>(python_));
   }
   [[nodiscard]] bool
   supportsGate(const StandardGateMapping gate) const override {
@@ -3191,236 +3139,17 @@ public:
            (gate.controls != 0 && versionGate({gate.gate, 0}) != nullptr);
   }
 
-  static mlir::CompilerTarget::NativeOperations
-  readOperations(nb::handle target, nb::handle operationNames, bool strict,
-                 std::set<mlir::CompilerTarget::SiteId>* activeSites,
-                 std::optional<size_t> nativeWidth = std::nullopt) {
-    using Target = mlir::CompilerTarget;
-    const auto circuit = nb::module_::import_("qiskit.circuit");
-    const auto controlFlow = nb::module_::import_("qiskit.circuit.controlflow");
-    const auto ignoredTypes = nb::make_tuple(
-        circuit.attr("Barrier"), circuit.attr("ControlFlowOp"),
-        controlFlow.attr("BreakLoopOp"), controlFlow.attr("ContinueLoopOp"),
-        circuit.attr("Store"));
-    const auto available = target.attr("operation_names");
-    std::set<std::string> names;
-    for (auto item : nb::borrow<nb::iterable>(operationNames.is_none()
-                                                  ? nb::handle(available)
-                                                  : operationNames)) {
-      names.insert(nb::cast<std::string>(item));
-    }
-
-    const auto selectedNames = names;
-    if (activeSites != nullptr) {
-      for (auto item : nb::borrow<nb::iterable>(available)) {
-        names.insert(nb::cast<std::string>(item));
-      }
-    }
-
-    bool hasGlobalInstruction = false;
-    bool hasGlobalDelay = false;
-    std::vector<Target::OperationCapability> operations;
-    for (const auto& operationName : names) {
-      const auto quotedName =
-          nb::cast<std::string>(nb::repr(nb::cast(operationName)));
-      if (!nb::cast<bool>(available.attr("__contains__")(operationName))) {
-        throw nb::value_error(
-            ("Qiskit target does not expose operation " + quotedName).c_str());
-      }
-      const auto instruction =
-          target.attr("operation_from_name")(operationName);
-      if (nativeWidth && !instruction.is_type() &&
-          nb::cast<size_t>(instruction.attr("num_qubits")) > *nativeWidth) {
-        continue;
-      }
-      auto qargs = target.attr("qargs_for_operation_name")(operationName);
-      const auto instructionType =
-          instruction.is_type() ? nb::handle(instruction) : instruction.type();
-      const auto rAngle = nativeRAngle(instruction, operationName);
-      const bool isDelay = nb::isinstance(instruction, circuit.attr("Delay"));
-      const auto nativeName =
-          rAngle    ? std::optional<std::string>("r")
-          : isDelay ? std::optional<std::string>("delay")
-          : nb::isinstance(instruction, circuit.attr("Measure"))
-              ? std::optional<std::string>("measure")
-          : nb::isinstance(instruction, circuit.attr("Reset"))
-              ? std::optional<std::string>("reset")
-              : nativeGateName(instruction);
-      if ((!qargs.is_none() && nb::len(qargs) == 0) ||
-          nb::issubclass(instructionType, ignoredTypes) ||
-          nativeName == "gphase") {
-        if (!operationNames.is_none() &&
-            selectedNames.contains(operationName)) {
-          throw nb::value_error(("Qiskit target operation " + quotedName +
-                                 " has no native gate applicability")
-                                    .c_str());
-        }
-        continue;
-      }
-
-      // Unsupported gates still identify physical sites, but cannot supply
-      // routing edges. Directives were excluded above.
-      if (activeSites != nullptr &&
-          (instruction.is_type() ||
-           nb::cast<size_t>(instruction.attr("num_qubits")) > 0)) {
-        if (qargs.is_none()) {
-          hasGlobalDelay |= isDelay;
-          hasGlobalInstruction |= !isDelay;
-        } else {
-          for (auto tuple : nb::borrow<nb::iterable>(qargs)) {
-            for (auto site : nb::borrow<nb::iterable>(tuple)) {
-              activeSites->insert(nb::cast<Target::SiteId>(site));
-            }
-          }
-        }
-      }
-
-      if (!selectedNames.contains(operationName)) {
-        continue;
-      }
-
-      std::string reason;
-      size_t numParameters = 0;
-      std::vector<std::optional<double>> fixedParameters;
-      std::vector<std::optional<Target::OperationCapability::ParameterBounds>>
-          parameterBounds;
-      if (nb::isinstance(instruction, circuit.attr("ControlledGate")) &&
-          nb::cast<uint64_t>(instruction.attr("ctrl_state")) !=
-              closedControlState(
-                  nb::cast<uint64_t>(instruction.attr("num_ctrl_qubits")))) {
-        reason = "open controls";
-      } else if (!nativeName ||
-                 (mlir::nativeRAlias(operationName) && !rAngle)) {
-        reason = "custom or unsupported operation";
-      } else if (operationName != *nativeName &&
-                 (*nativeName == "measure" || *nativeName == "reset" ||
-                  isDelay)) {
-        reason = "custom operation name";
-      } else {
-        const nb::object parameters = instruction.attr("params");
-        numParameters = nb::len(parameters);
-        bool supported = true;
-        for (auto value : nb::borrow<nb::iterable>(parameters)) {
-          if (nb::isinstance(value, circuit.attr("ParameterExpression")) &&
-              nb::len(nb::borrow<nb::object>(value.attr("parameters"))) != 0) {
-            fixedParameters.emplace_back(std::nullopt);
-          } else {
-            double number = 0.0;
-            if (!nb::try_cast(value, number) || !std::isfinite(number)) {
-              supported = false;
-              break;
-            }
-            fixedParameters.emplace_back(number);
-          }
-        }
-        // A fixed delay includes its time unit, which a numeric target
-        // parameter cannot express.
-        if (isDelay &&
-            (fixedParameters.size() != 1 || fixedParameters.front())) {
-          supported = false;
-        }
-        if (supported && nb::cast<bool>(target.attr("gate_has_angle_bounds")(
-                             operationName))) {
-          for (const auto bound : {
-                   -std::numeric_limits<double>::infinity(),
-                   std::numeric_limits<double>::infinity(),
-               }) {
-            if (!nb::cast<bool>(target.attr("supported_angle_bound")(
-                    operationName,
-                    std::vector<double>(numParameters, bound)))) {
-              supported = false;
-              break;
-            }
-          }
-        }
-        if (!supported && numParameters == 1 && fixedParameters.size() == 1 &&
-            !fixedParameters[0] &&
-            (*nativeName == "rxx" || *nativeName == "ryy" ||
-             *nativeName == "rzx" || *nativeName == "rzz") &&
-            nb::cast<bool>(target.attr("supported_angle_bound")(
-                operationName, std::vector<double>{0.})) &&
-            nb::cast<bool>(target.attr("supported_angle_bound")(
-                operationName, std::vector<double>{std::numbers::pi / 2.}))) {
-          // Public predicates prove that this useful interval is contained in
-          // the target's interval; other bounded domains remain unsupported.
-          parameterBounds.emplace_back(std::pair{0., std::numbers::pi / 2.});
-          supported = true;
-        }
-        if (!supported) {
-          reason = "parameter constraints";
-        }
-      }
-      if (!reason.empty()) {
-        auto message = "Cannot represent " + reason;
-        message += " for ";
-        message += quotedName;
-        if (strict || !operationNames.is_none()) {
-          throw nb::value_error(message.c_str());
-        }
-        message += "; omitting it from the compiler target";
-        nb::module_::import_("warnings").attr("warn")(message);
-        continue;
-      }
-
-      if (rAngle) {
-        fixedParameters.insert(fixedParameters.begin(), rAngle);
-        ++numParameters;
-      }
-
-      const auto arity = nb::cast<size_t>(instruction.attr("num_qubits"));
-      std::vector<Target::SiteTuple> siteTuples;
-      if (activeSites != nullptr && !qargs.is_none()) {
-        std::vector<std::vector<Target::SiteId>> sites;
-        for (auto tuple : nb::borrow<nb::iterable>(qargs)) {
-          sites.push_back(nb::cast<std::vector<Target::SiteId>>(tuple));
-        }
-        std::ranges::sort(sites);
-        for (auto& tuple : sites) {
-          siteTuples.push_back(
-              unwrap(Target::SiteTuple::create(std::move(tuple))));
-        }
-      }
-      auto capability = unwrap(Target::OperationCapability::create(
-          operationName, arity, numParameters, std::move(siteTuples),
-          std::nullopt, std::nullopt, std::move(fixedParameters), nativeName,
-          std::move(parameterBounds)));
-      operations.push_back(std::move(capability));
-    }
-    if (operations.empty()) {
-      throw nb::value_error(
-          "Qiskit target has no representable native operations");
-    }
-    operations.push_back(unwrap(Target::OperationCapability::create(
-        "gphase", Target::OperationCapability::Arity::fixed(0), 1)));
-    // A global delay applies to the sites exposed by the other instructions.
-    // It can also be the only instruction on a target.
-    if (activeSites != nullptr &&
-        (hasGlobalInstruction || (hasGlobalDelay && activeSites->empty()))) {
-      const auto width = nb::cast<size_t>(target.attr("num_qubits"));
-      for (size_t site = 0; site < width; ++site) {
-        activeSites->insert(static_cast<Target::SiteId>(site));
-      }
-    }
-    return Target::NativeOperations::fromOperations(operations);
-  }
-
-  [[nodiscard]] mlir::CompilerTarget::NativeOperations
-  importNativeOperations(nb::handle source, nb::handle operationNames,
-                         bool strict,
-                         std::optional<size_t> nativeWidth) const override {
-    return readOperations(source, operationNames, strict, nullptr, nativeWidth);
-  }
-
   [[nodiscard]] mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const override {
     using Capability = mlir::ProgramCapability;
-    const auto circuit = nb::module_::import_("qiskit.circuit");
     std::vector<Capability> capabilities;
+    const nb::object names =
+        target.is_none() ? nb::none() : target.attr("operation_names");
     const auto supports = [&](const char* name, const char* type) {
       return target.is_none() ||
-             (nb::cast<bool>(
-                  target.attr("operation_names").attr("__contains__")(name)) &&
-              target.attr("operation_from_name")(name).is(circuit.attr(type)));
+             (nb::cast<bool>(names.attr("__contains__")(name)) &&
+              target.attr("operation_from_name")(name).is(
+                  python_->circuit.attr(type)));
     };
     for (const auto& [name, type, kind] : {
              std::tuple{"if_else", "IfElseOp", ControlFlowKind::IfElse},
@@ -3446,66 +3175,11 @@ public:
         std::move(capabilities), true));
   }
 
-  [[nodiscard]] mlir::CompilerTarget
-  importTarget(nb::handle target, nb::handle operationNames,
-               const std::optional<std::string>& name,
-               bool strict) const override {
-    using Target = mlir::CompilerTarget;
-    size_t numQubits = 0;
-    if (!nb::try_cast(target.attr("num_qubits"), numQubits) || numQubits == 0) {
-      throw nb::value_error(
-          "Qiskit target must have a known positive qubit count");
-    }
-    std::set<Target::SiteId> activeSites;
-    const auto nativeOperations =
-        readOperations(target, operationNames, strict, &activeSites);
-    std::vector<Target::Site> sites;
-    sites.reserve(activeSites.size());
-    for (const auto site : activeSites) {
-      if (site < 0 || std::cmp_greater_equal(site, numQubits)) {
-        throw nb::value_error(
-            "Qiskit target placement exceeds its address width");
-      }
-      sites.push_back(unwrap(Target::Site::create(site)));
-    }
-    numQubits = sites.size();
-    if (numQubits == 0) {
-      throw nb::value_error("Qiskit target has no addressable quantum sites");
-    }
-    std::set<Target::Coupling> couplings;
-    bool allToAll = numQubits == 1;
-    for (const auto& capability : nativeOperations.operations()) {
-      if (capability.arity().value() != 2) {
-        continue;
-      }
-      if (capability.siteTuples().empty()) {
-        allToAll = true;
-      }
-      for (const auto& placement : capability.siteTuples()) {
-        const auto sites = placement.sites();
-        couplings.emplace(std::min(sites[0], sites[1]),
-                          std::max(sites[0], sites[1]));
-      }
-    }
-    if (numQubits - 1 <= std::numeric_limits<size_t>::max() / numQubits &&
-        couplings.size() == numQubits * (numQubits - 1) / 2) {
-      allToAll = true;
-    }
-    const auto connectivity =
-        allToAll
-            ? Target::Connectivity::allToAll()
-            : Target::Connectivity::fromCouplings(std::vector<Target::Coupling>(
-                  couplings.begin(), couplings.end()));
-    return unwrap(
-        name ? Target::create(*name, sites, connectivity, nativeOperations)
-             : Target::create(sites, connectivity, nativeOperations));
-  }
-
   [[nodiscard]] std::unique_ptr<CircuitWriter>
   createCircuit(const uint32_t looseQubits, const uint32_t looseClbits,
                 const mlir::CompilerTarget* target) const override {
-    return std::make_unique<NativeCircuitWriter>(looseQubits, looseClbits,
-                                                 parameters_, gates_, target);
+    return std::make_unique<NativeCircuitWriter>(
+        looseQubits, looseClbits, python_, parameters_, gates_, target);
   }
 
   void registerNativeGate(std::string_view symbol,
@@ -3534,19 +3208,17 @@ public:
       throwPythonError(
           "Qiskit custom definition cannot resolve a formal parameter", error);
     }
-    auto gate = nb::module_::import_("qiskit.circuit")
-                    .attr("Gate")(nb::str(name.data(), name.size()),
-                                  circuit.attr("num_qubits"), parameters);
+    auto gate = python_->gate(nb::str(name.data(), name.size()),
+                              circuit.attr("num_qubits"), parameters);
     gate.attr("definition") = circuit;
     gates_->try_emplace(
         symbol, OutputGate{.operation = std::move(gate), .nativeName = {}});
   }
 
-private:
-  [[nodiscard]] static std::optional<std::string>
-  nativeGateName(nb::handle operation) {
-    if (!nb::isinstance(operation,
-                        nb::module_::import_("qiskit.circuit").attr("Gate")) ||
+  [[nodiscard]] std::optional<std::string>
+  nativeGateName(nb::handle operation,
+                 bool selectNamedControls) const override {
+    if (!nb::isinstance(operation, python_->gate) ||
         (nb::hasattr(operation, "base_gate") && !canUnwrapControl(operation))) {
       return std::nullopt;
     }
@@ -3556,21 +3228,25 @@ private:
     }
     const auto name = pythonStringAttribute(
         identity, "name", "Qiskit standard gate has an invalid name");
-    if (name == "global_phase") {
-      return "gphase";
-    }
     const auto* gate = versionGate(name);
-    // The compiler recognizes controlled Pauli gates as native operations.
-    if (gate != nullptr &&
-        (gate->translation.controls != 0 ||
-         gate->translation.gate == mlir::qc::StandardGate::CU) &&
-        gate->name != "cx" && gate->name != "cy" && gate->name != "cz") {
+    if (gate == nullptr) {
       return std::nullopt;
     }
-    return gate == nullptr ? std::nullopt
-                           : std::optional{std::string(gate->name)};
+    const auto& base =
+        mlir::qc::getStandardGateDescriptor(gate->translation.gate);
+    const auto controls = gate->translation.controls + base.controlCount;
+    // Default device discovery keeps routing edges to controlled Paulis.
+    if (controls != 0 &&
+        (controls != 1 || base.targetCount != 1 ||
+         (!selectNamedControls &&
+          !llvm::is_contained({"x", "y", "z"}, base.operationSymbol)))) {
+      return std::nullopt;
+    }
+    return mlir::canonicalOperationName(name);
   }
 
+private:
+  SharedPythonTypes python_ = std::make_shared<const PythonTypes>();
   std::shared_ptr<OutputParameters> parameters_ =
       std::make_shared<OutputParameters>();
   std::shared_ptr<NativeGateRegistry> gates_ =

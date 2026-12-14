@@ -22,7 +22,6 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/SmallVectorExtras.h"
 
 #include <cassert>
 
@@ -69,16 +68,18 @@ void hoistSupportingOpsBefore(Block& body, Operation* keep, Operation* target,
 }
 
 void inlineModifierBody(Operation* operation, Block& body,
-                        ValueRange blockArgReplacements,
-                        RewriterBase& rewriter) {
+                        ValueRange blockArgReplacements, RewriterBase& rewriter,
+                        ValueRange passthrough) {
   auto* terminator = body.getTerminator();
-  const auto results =
-      llvm::map_to_vector(terminator->getOperands(), [&](Value yielded) {
-        return getValueFromBlockArgument(yielded, blockArgReplacements);
-      });
   rewriter.inlineBlockBefore(&body, operation, blockArgReplacements);
+  if (passthrough.empty()) {
+    rewriter.replaceOp(operation, terminator->getOperands());
+  } else {
+    SmallVector<Value> results(passthrough);
+    llvm::append_range(results, terminator->getOperands());
+    rewriter.replaceOp(operation, results);
+  }
   rewriter.eraseOp(terminator);
-  rewriter.replaceOp(operation, results);
 }
 
 SmallVector<Value> inlineBodyReturningYields(Block& source,

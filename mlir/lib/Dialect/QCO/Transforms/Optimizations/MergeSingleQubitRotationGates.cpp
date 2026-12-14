@@ -9,8 +9,12 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -22,12 +26,14 @@
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -36,6 +42,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -193,12 +200,13 @@ static Quat quaternionFromZYZ(Val theta, Val phi, Val lambda,
   };
 }
 
-/// Returns the rotation axis for an RXOp, RYOp, RZOp, or POp.
+/// Returns the axis of a rotation or a named phase gate.
 static std::optional<RotationAxis> getRotationAxis(Operation* op) {
   return TypeSwitch<Operation*, std::optional<RotationAxis>>(op)
       .Case([](RXOp) { return RotationAxis::X; })
       .Case([](RYOp) { return RotationAxis::Y; })
-      .Case<RZOp, POp>([](auto) { return RotationAxis::Z; })
+      .Case<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp>(
+          [](auto) { return RotationAxis::Z; })
       .Default([](auto) { return std::nullopt; });
 }
 
@@ -454,15 +462,14 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
   if (mqt::valueToConstantDouble(sum) == 0.) {
     rewriter.replaceOp(last, op.getQubitIn());
   } else {
-    // Reuse the first gate so the common equatorial axis is unchanged.
-    rewriter.moveOpBefore(op, last);
-    rewriter.modifyOpInPlace(op, [&] { op.getThetaMutable().assign(sum); });
-    rewriter.replaceOp(last, op.getQubitOut());
+    // Erasing the old gates lets the driver revisit their angle producers.
+    auto merged = cast<RotationOp>(op->clone());
+    merged.getThetaMutable().assign(sum);
+    rewriter.insert(merged);
+    rewriter.replaceOp(last, merged.getQubitOut());
   }
   for (auto gate : llvm::reverse(llvm::drop_end(chain))) {
-    if (gate != op || op->use_empty()) {
-      rewriter.eraseOp(gate);
-    }
+    rewriter.eraseOp(gate);
   }
   return success();
 }
@@ -520,41 +527,166 @@ static bool isMergeable(Operation* op) {
 
 namespace {
 
-/// Pattern that merges consecutive rotation gates using quaternion
-/// multiplication.
+/// Merge adjacent gates first and combine isolated commuting rotations.
 struct MergeSingleQubitRotationGatesPattern final
     : OpInterfaceRewritePattern<UnitaryOpInterface> {
-  explicit MergeSingleQubitRotationGatesPattern(
-      MLIRContext* context,
-      std::optional<CompilerTarget::SynthesisBasis> fusionBasis = std::nullopt,
-      const CompilerTarget* target = nullptr)
-      : OpInterfaceRewritePattern(context), fusionBasis(fusionBasis),
-        target(target) {}
-
-  std::optional<CompilerTarget::SynthesisBasis> fusionBasis;
-  const CompilerTarget* target;
-
-  /// Checks if this op is the start of a mergeable chain.
-  ///
-  /// A chain start is a mergeable op whose qubit input does NOT come from
-  /// a chain-compatible predecessor. This ensures the greedy rewriter only
-  /// triggers the rewrite at chain heads, building the maximal chain in one
-  /// shot regardless of worklist order.
-  static bool isChainStart(UnitaryOpInterface op) {
-    if (!isMergeable(op.getOperation())) {
-      return false;
+  explicit MergeSingleQubitRotationGatesPattern(ModuleOp moduleOp)
+      : OpInterfaceRewritePattern(moduleOp.getContext()) {
+    // A power can reference a gate through one or more unitary calls.
+    SymbolTableCollection symbols;
+    const auto addCallee = [&](CallOp call) {
+      if (auto* callee = call.resolveCallableInTable(&symbols)) {
+        poweredCallees.insert(callee);
+      }
+    };
+    moduleOp.walk([&](CallOp call) {
+      if (call->getParentOfType<PowOp>()) {
+        addCallee(call);
+      }
+    });
+    size_t next = 0;
+    while (next < poweredCallees.size()) {
+      poweredCallees[next++]->walk(addCallee);
     }
-    Operation* defOp = op.getInputQubit(0).getDefiningOp();
-    return defOp == nullptr || !isMergeable(defOp);
   }
 
-  /// Collects a chain of consecutive mergeable gates.
-  ///
-  /// Walks forward via single-use SSA edges. Breaks when the next operation is
-  /// not considered as mergeable.
-  ///
-  /// @param start The chain head (must satisfy isChainStart)
-  /// @return The chain of operations in circuit order (first applied to last)
+  MergeSingleQubitRotationGatesPattern(
+      MLIRContext* context, const CompilerTarget::SynthesisBasis& basis,
+      const CompilerTarget* target)
+      : OpInterfaceRewritePattern(context), fusionBasis(basis), target(target) {
+  }
+
+  llvm::SmallSetVector<Operation*, 4> poweredCallees;
+  std::optional<CompilerTarget::SynthesisBasis> fusionBasis;
+  const CompilerTarget* target = nullptr;
+
+  /// An isolated gate is both the start and the end of its adjacent chain.
+  static bool isChainStart(UnitaryOpInterface op) {
+    auto* prev = op.getInputQubit(0).getDefiningOp();
+    return prev == nullptr || !isMergeable(prev);
+  }
+
+  static bool isChainEnd(UnitaryOpInterface op) {
+    return !isMergeable(*op.getOutputQubit(0).user_begin());
+  }
+
+  /// Diagonal gates commute with either control projector, regardless of
+  /// the body. On a target, require a single gate about the same axis.
+  static bool canCross(CtrlOp ctrl, Value wire, RotationAxis axis) {
+    if (cast<OpResult>(wire).getResultNumber() < ctrl.getNumControls()) {
+      return axis == RotationAxis::Z;
+    }
+    if (ctrl.getNumTargets() != 1) {
+      return false;
+    }
+    auto body = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody());
+    return body && (getRotationAxis(body) == axis ||
+                    (axis == RotationAxis::X && isa<XOp, SXOp, SXdgOp>(body)) ||
+                    (axis == RotationAxis::Y && isa<YOp>(body)));
+  }
+
+  /// Find the next isolated rotation without preempting adjacent fusion.
+  static UnitaryOpInterface acrossControls(UnitaryOpInterface rotation,
+                                           RotationAxis axis,
+                                           WireDirection direction) {
+    WireIterator it(rotation.getOutputQubit(0));
+    const bool forward = direction == WireDirection::Forward;
+    while (auto* op = forward ? *++it : *--it) {
+      if (op->getBlock() != rotation->getBlock()) {
+        break;
+      }
+      if (auto ctrl = dyn_cast<CtrlOp>(op);
+          ctrl && canCross(ctrl, it.qubit(), axis)) {
+        continue;
+      }
+      if (getRotationAxis(op) == axis) {
+        auto other = cast<UnitaryOpInterface>(op);
+        if (forward ? isChainEnd(other) : isChainStart(other)) {
+          return other;
+        }
+      }
+      break;
+    }
+    return {};
+  }
+
+  /// Process the entire run so opposite runtime terms can cancel.
+  LogicalResult mergeAcrossControls(UnitaryOpInterface last,
+                                    PatternRewriter& rewriter) const {
+    const auto axis = getRotationAxis(last);
+    if (!axis || acrossControls(last, *axis, WireDirection::Backward)) {
+      return failure();
+    }
+    auto next = acrossControls(last, *axis, WireDirection::Forward);
+    // Roundoff near -1 can flip the principal square root.
+    if (!next || last->getParentOfType<PowOp>() ||
+        (!poweredCallees.empty() &&
+         poweredCallees.contains(last->getParentOfType<func::FuncOp>()))) {
+      return failure();
+    }
+
+    SmallVector<Value> angles;
+    SmallVector<Value> phases;
+    int eighths = 0;
+    while (true) {
+      if (auto params = last.getParameters(); !params.empty()) {
+        angles.push_back(params.front());
+        if (isa<POp>(last)) {
+          phases.push_back(params.front());
+        }
+      } else {
+        // Count named phases exactly modulo one turn.
+        const auto period = mqt::getFixedGatePowerPeriod(last.getBaseSymbol());
+        assert(period != 0 && "expected a named phase gate");
+        const int turn = isa<SdgOp, TdgOp>(last) ? -8 : 8;
+        eighths = (eighths + turn / static_cast<int>(period)) % 8;
+      }
+      if (!next) {
+        break;
+      }
+      rewriter.replaceOp(last, last.getInputQubit(0));
+      last = next;
+      next = acrossControls(last, *axis, WireDirection::Forward);
+    }
+
+    // Only the last rotation is guaranteed to see every angle definition.
+    rewriter.setInsertionPoint(last);
+    const auto loc = last->getLoc();
+    if (eighths != 0) {
+      angles.push_back(mqt::constantFromScalar(
+          rewriter, loc, eighths * (std::numbers::pi / 4.)));
+      phases.push_back(angles.back());
+    }
+    auto sum = decomposition::sumRotationAngles(rewriter, loc, angles);
+    // P(a) = exp(i a/2) RZ(a). Keep the phase even when the rotations cancel.
+    const bool phaseOnly = phases.size() == angles.size();
+    if (!phases.empty() && !phaseOnly) {
+      auto phase = decomposition::sumRotationAngles(rewriter, loc, phases);
+      decomposition::emitGPhaseIfNeeded(
+          rewriter, loc,
+          rewriter.createOrFold<arith::MulFOp>(
+              loc, phase, mqt::constantFromScalar(rewriter, loc, 0.5)));
+    }
+    auto input = last.getInputQubit(0);
+    // A full turn is the identity for P, but negates a Pauli rotation.
+    const auto angle = mqt::valueToConstantDouble(sum);
+    if (angle == 0. ||
+        (phaseOnly && angle &&
+         mqt::classifyPhaseGate(*angle) == mqt::PhaseGate::Identity)) {
+      rewriter.replaceOp(last, input);
+    } else if (phaseOnly) {
+      rewriter.replaceOpWithNewOp<POp>(last, input, sum);
+    } else if (*axis == RotationAxis::Z) {
+      rewriter.replaceOpWithNewOp<RZOp>(last, input, sum);
+    } else if (*axis == RotationAxis::Y) {
+      rewriter.replaceOpWithNewOp<RYOp>(last, input, sum);
+    } else {
+      rewriter.replaceOpWithNewOp<RXOp>(last, input, sum);
+    }
+    return success();
+  }
+
+  /// Collect adjacent mergeable gates in circuit order.
   static SmallVector<UnitaryOpInterface>
   collectChain(UnitaryOpInterface start) {
     SmallVector<UnitaryOpInterface> chain;
@@ -576,14 +708,15 @@ struct MergeSingleQubitRotationGatesPattern final
   }
 
   static size_t
-  parameterizedSynthesisGateCount(decomposition::SingleQubitBasis basis) {
-    switch (basis) {
+  parameterizedSynthesisGateCount(const CompilerTarget::SynthesisBasis& basis) {
+    switch (basis.singleQubit) {
     case decomposition::SingleQubitBasis::U:
       return 1;
     case decomposition::SingleQubitBasis::ZSXX:
       return 5;
-    case decomposition::SingleQubitBasis::ZYZ:
     case decomposition::SingleQubitBasis::ZXZ:
+      return basis.xRotationViaHadamard ? 5 : 3;
+    case decomposition::SingleQubitBasis::ZYZ:
     case decomposition::SingleQubitBasis::XZX:
     case decomposition::SingleQubitBasis::XYX:
     case decomposition::SingleQubitBasis::GPI:
@@ -594,12 +727,13 @@ struct MergeSingleQubitRotationGatesPattern final
     llvm_unreachable("invalid single-qubit synthesis basis"); // LCOV_EXCL_LINE
   }
 
-  static bool shouldComposeForFusion(ArrayRef<UnitaryOpInterface> chain,
-                                     decomposition::SingleQubitBasis basis) {
+  static bool
+  shouldComposeForFusion(ArrayRef<UnitaryOpInterface> chain,
+                         const CompilerTarget::SynthesisBasis& basis) {
     if (!hasDynamicParameter(chain)) {
       return false;
     }
-    const bool hasNonBasisGate = llvm::any_of(chain, [basis](auto chainOp) {
+    const bool hasNonBasisGate = llvm::any_of(chain, [&basis](auto chainOp) {
       return !decomposition::isSingleQubitBasisGate(chainOp.getOperation(),
                                                     basis);
     });
@@ -798,7 +932,7 @@ struct MergeSingleQubitRotationGatesPattern final
         if (environment && environment.getPayloadSpecification()
                                    .getFormat()
                                    .getId()
-                                   .getValue() == "openqasm") {
+                                   .getValue() == mqt::OPENQASM_FORMAT_ID) {
           return failure();
         }
       }
@@ -854,8 +988,14 @@ struct MergeSingleQubitRotationGatesPattern final
   /// quaternion composition.
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
-    auto control = op->getParentOfType<CtrlOp>();
-    if (target != nullptr && control) {
+    if (!isMergeable(op) || !isChainStart(op)) {
+      return failure();
+    }
+    if (!fusionBasis && isChainEnd(op)) {
+      return mergeAcrossControls(op, rewriter);
+    }
+    auto control = target != nullptr ? op->getParentOfType<CtrlOp>() : CtrlOp{};
+    if (control) {
       // Runtime quaternion composition emits U. Keep separately lowerable
       // controlled rotations unless that controlled U is itself native.
       using Arity = CompilerTarget::OperationCapability::Arity;
@@ -885,9 +1025,6 @@ struct MergeSingleQubitRotationGatesPattern final
         return failure();
       }
     }
-    if (!isChainStart(op)) {
-      return failure();
-    }
 
     auto chain = collectChain(op);
     if (target != nullptr && chain.size() == 1) {
@@ -898,7 +1035,7 @@ struct MergeSingleQubitRotationGatesPattern final
     rewriter.setInsertionPointAfter(chain.back().getOperation());
 
     if (fusionBasis) {
-      if (!shouldComposeForFusion(chain, fusionBasis->singleQubit)) {
+      if (!shouldComposeForFusion(chain, *fusionBasis)) {
         return failure();
       }
       // A multi-gate control body is not itself a native operation.
@@ -913,10 +1050,6 @@ struct MergeSingleQubitRotationGatesPattern final
       }
       return mergeDynamicChain(chain, rewriter, *fusionBasis);
     }
-    if (chain.size() < 2) {
-      return failure();
-    }
-
     if (succeeded(tryMergeStaticChain(chain, rewriter))) {
       return success();
     }
@@ -925,8 +1058,7 @@ struct MergeSingleQubitRotationGatesPattern final
   }
 };
 
-/// Pass that merges consecutive rotation gates using quaternion
-/// multiplication.
+/// Merge single-qubit gates independently of the target basis.
 struct MergeSingleQubitRotationGates final
     : impl::MergeSingleQubitRotationGatesBase<MergeSingleQubitRotationGates> {
   using impl::MergeSingleQubitRotationGatesBase<
@@ -938,9 +1070,11 @@ protected:
     auto* ctx = &getContext();
 
     RewritePatternSet patterns(ctx);
-    patterns.add<MergeSingleQubitRotationGatesPattern>(patterns.getContext());
+    patterns.add<MergeSingleQubitRotationGatesPattern>(op);
 
-    if (failed(applyPatternsGreedily(op, std::move(patterns))) ||
+    if (failed(applyPatternsGreedily(
+            op, std::move(patterns),
+            GreedyRewriteConfig{}.setUseTopDownTraversal())) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }

@@ -24,12 +24,19 @@
 #include "llvm/Support/Error.h"
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <system_error>
 #include <utility>
+
+#ifdef __APPLE__
+#include <cerrno>
+#include <xlocale.h>
+#endif
 
 namespace mlir::openqasm::frontend::detail {
 
@@ -100,6 +107,8 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("include", TokenKind::Include)
       .Case("const", TokenKind::Const)
       .Case("array", TokenKind::Array)
+      .Case("readonly", TokenKind::Readonly)
+      .Case("mutable", TokenKind::Mutable)
       .Case("qubit", TokenKind::Qubit)
       .Case("qreg", TokenKind::Qreg)
       .Case("bit", TokenKind::Bit)
@@ -136,11 +145,12 @@ decodeCodePoint(const char* position, const char* end) {
       .Case("duration", TokenKind::Duration)
       .Case("true", TokenKind::True)
       .Case("false", TokenKind::False)
-      .Cases({"defcalgrammar", "def", "cal", "defcal"},
-             TokenKind::UnsupportedKeyword)
+      .Case("def", TokenKind::Def)
+      .Case("return", TokenKind::Return)
+      .Cases({"defcalgrammar", "cal", "defcal"}, TokenKind::UnsupportedKeyword)
       .Cases({"extern", "box", "let"}, TokenKind::UnsupportedKeyword)
-      .Cases({"end", "return"}, TokenKind::UnsupportedKeyword)
-      .Cases({"pragma", "readonly", "mutable"}, TokenKind::UnsupportedKeyword)
+      .Case("end", TokenKind::UnsupportedKeyword)
+      .Case("pragma", TokenKind::UnsupportedKeyword)
       .Cases({"complex", "void", "stretch"}, TokenKind::UnsupportedKeyword)
       .Cases({"durationof", "im"}, TokenKind::UnsupportedKeyword)
       .Default(TokenKind::Identifier);
@@ -282,6 +292,34 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
   return token;
 }
 
+/// Convert decimal floating-point digits without separators, correctly
+/// rounded. Return false if `digits` is not a complete decimal literal.
+static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+// libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
+// in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
+#if (defined(_LIBCPP_VERSION) &&                                               \
+     defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) &&            \
+     _LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) ||                    \
+    (!defined(_LIBCPP_VERSION) && defined(__cpp_lib_to_chars))
+  const auto [end, error] =
+      std::from_chars(digits.begin(), digits.end(), value);
+  if (error != std::errc::result_out_of_range) {
+    return error == std::errc{} && end == digits.end();
+  }
+#elif defined(__APPLE__)
+  // Older macOS targets lack it; strtod_l rounds correctly, too, and a null
+  // locale selects the C locale (xlocale(3)).
+  errno = 0;
+  char* end = nullptr;
+  value = strtod_l(digits.c_str(), &end, nullptr);
+  if (errno != ERANGE) {
+    return end == digits.end();
+  }
+#endif
+  // APFloat keeps the previous underflow and overflow results.
+  return !StringRef(digits).getAsDouble(value);
+}
+
 Token Lexer::lexNumber(const char* start) {
   const auto isSeparator = [](const char value) { return value == '_'; };
   unsigned radix = 10;
@@ -339,8 +377,7 @@ Token Lexer::lexNumber(const char* start) {
       });
   if (isFloat) {
     token.kind = TokenKind::FloatLiteral;
-    if (invalidSeparators ||
-        StringRef(normalized).getAsDouble(token.floatValue) ||
+    if (invalidSeparators || !parseDecimalFloat(normalized, token.floatValue) ||
         !std::isfinite(token.floatValue)) {
       token.kind = TokenKind::Error;
     }
@@ -433,9 +470,13 @@ Token Lexer::next() {
   size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
-    unsupportedHashKeywordWidth = 4;
-  } else if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
-             (remaining == 7 || !canContinueIdentifier(cur[7]))) {
+    cur += 4;
+    token.kind = TokenKind::Dim;
+    token.spelling = StringRef(start, 4);
+    return token;
+  }
+  if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
+      (remaining == 7 || !canContinueIdentifier(cur[7]))) {
     unsupportedHashKeywordWidth = 7;
   }
   if (unsupportedHashKeywordWidth != 0) {

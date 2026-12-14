@@ -94,11 +94,16 @@ inline constexpr auto QIR_RESULT_RELEASE = "__quantum__rt__result_release";
 inline constexpr auto QIR_INITIALIZE = "__quantum__rt__initialize";
 inline constexpr auto QIR_MEASURE = "__quantum__qis__mz__body";
 inline constexpr auto QIR_READ_RESULT = "__quantum__rt__read_result";
+inline constexpr auto QIR_WRITE_RESULT = "__quantum__rt__write_result";
 inline constexpr auto QIR_RECORD_OUTPUT = "__quantum__rt__result_record_output";
 inline constexpr auto QIR_BOOL_RECORD_OUTPUT =
     "__quantum__rt__bool_record_output";
+inline constexpr auto QIR_INT_RECORD_OUTPUT =
+    "__quantum__rt__int_record_output";
 inline constexpr auto QIR_ARRAY_RECORD_OUTPUT =
     "__quantum__rt__array_record_output";
+inline constexpr auto QIR_DOUBLE_RECORD_OUTPUT =
+    "__quantum__rt__double_record_output";
 inline constexpr auto QIR_RESET = "__quantum__qis__reset__body";
 
 inline constexpr auto QIR_GPHASE = "__quantum__qis__gphase__body";
@@ -172,8 +177,9 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 /// found, creates a new function declaration at the end of the module.
 ///
 /// For QIR functions that are irreversible (measurement and reset), the
-/// "irreversible" attribute is added automatically. Measurement result
-/// parameters are writeonly; read_result parameters are readonly.
+/// "irreversible" attribute is added automatically. Result parameters of
+/// measurement and write_result are write-only; read_result parameters are
+/// read-only.
 ///
 /// @param builder The builder to use for creating operations
 /// @param op The operation requesting the function (for context)
@@ -237,20 +243,29 @@ struct StaticResult {
   bool record = false;
 };
 
+/// Elements captured in row-major order before QIR output recording.
+struct ArrayOutput {
+  ArrayRef<int64_t> shape;
+  SmallVector<Value, 0> elements;
+};
+
 /// One output occurrence, independent of resource ownership.
 ///
-/// Register descriptors must outlive emission. Scalars are Result pointers
-/// or Boolean values.
+/// Register and array descriptors must outlive emission. Scalars are Result
+/// pointers, Boolean values, or i64 integers.
 struct OutputRecord {
   std::string label;
-  std::variant<const ClassicalRegister*, Value> value;
+  std::variant<const ClassicalRegister*, Value, const ArrayOutput*> value;
 };
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.
 ///
-/// Call once with all outputs when finalizing the entry function.
-void emitOutputRecording(OpBuilder& builder, Operation* anchor,
-                         ArrayRef<OutputRecord> outputs);
+/// Call once with all outputs when finalizing the entry function. Discard the
+/// module on failure, including when a symbol conflicts with a runtime
+/// recorder.
+[[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
+                                                Operation* anchor,
+                                                ArrayRef<OutputRecord> outputs);
 
 /// Helper to resolve a variant of either `int64_t` type or `Value` type
 /// to a `Value`

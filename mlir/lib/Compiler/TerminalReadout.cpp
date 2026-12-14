@@ -39,7 +39,6 @@ namespace mlir {
 namespace {
 
 struct TerminalReadoutPlan {
-  func::FuncOp function;
   func::ReturnOp returnOp;
   std::map<size_t, Value> measuredSites;
   SmallVector<Operation*> oldReadout;
@@ -49,9 +48,8 @@ struct TerminalReadoutPlan {
 } // namespace
 
 static FailureOr<TerminalReadoutPlan>
-analyzeTerminalReadout(ModuleOp moduleOp) {
-  auto function = mqt::getEntryPoint(moduleOp);
-  if (!function || !llvm::hasSingleElement(function.getBody())) {
+analyzeTerminalReadout(func::FuncOp function) {
+  if (!llvm::hasSingleElement(function.getBody())) {
     return failure();
   }
   auto& block = function.getBody().front();
@@ -67,6 +65,7 @@ analyzeTerminalReadout(ModuleOp moduleOp) {
   DenseMap<Value, Register> registers;
   std::map<size_t, Value> measuredSites;
   SmallVector<Operation*> oldReadout;
+  SymbolTableCollection symbols;
   for (auto& operation : block.without_terminator()) {
     if (isa<arith::ConstantOp, qc::StaticOp>(operation)) {
       continue;
@@ -108,7 +107,7 @@ analyzeTerminalReadout(ModuleOp moduleOp) {
       oldReadout.push_back(&operation);
     } else {
       if (auto call = dyn_cast<func::CallOp>(operation)) {
-        auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+        auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
             call, call.getCalleeAttr());
         // Defined functions can hide sites or classical references. Native
         // declarations act only on their explicit qubit operands.
@@ -147,7 +146,6 @@ analyzeTerminalReadout(ModuleOp moduleOp) {
   }
 
   return TerminalReadoutPlan{
-      function,
       returnOp,
       std::move(measuredSites),
       std::move(oldReadout),
@@ -156,7 +154,7 @@ analyzeTerminalReadout(ModuleOp moduleOp) {
 }
 
 void scheduleTerminalReadout(ModuleOp moduleOp) {
-  auto plan = analyzeTerminalReadout(moduleOp);
+  auto plan = analyzeTerminalReadout(mqt::getEntryPoint(moduleOp));
   if (failed(plan)) {
     return;
   }
@@ -168,14 +166,11 @@ void scheduleTerminalReadout(ModuleOp moduleOp) {
 }
 
 llvm::Expected<std::optional<ResultLayout>>
-normalizeTerminalReadout(ModuleOp moduleOp) {
+normalizeTerminalReadout(func::FuncOp entry) {
   llvm::DenseSet<Value> measuredQubits;
   llvm::DenseSet<uint64_t> measuredIndices;
   bool nativeAfterMeasurement = false;
-  auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry) {
-    return std::nullopt;
-  }
+  SymbolTableCollection symbols;
   const auto nativeReuse = entry.walk([&](Operation* operation) {
     if (auto measurement = dyn_cast<qc::MeasureOp>(operation)) {
       measuredQubits.insert(measurement.getQubit());
@@ -183,7 +178,7 @@ normalizeTerminalReadout(ModuleOp moduleOp) {
         measuredIndices.insert(site.getIndex());
       }
     } else if (auto call = dyn_cast<func::CallOp>(operation)) {
-      auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(
+      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
           call, call.getCalleeAttr());
       if (callee && callee.isExternal()) {
         nativeAfterMeasurement |= !measuredQubits.empty();
@@ -202,7 +197,7 @@ normalizeTerminalReadout(ModuleOp moduleOp) {
     return llvm::createStringError(
         "native calls cannot reuse a measured qubit");
   }
-  auto plan = analyzeTerminalReadout(moduleOp);
+  auto plan = analyzeTerminalReadout(entry);
   if (failed(plan)) {
     if (nativeAfterMeasurement) {
       return llvm::createStringError(
@@ -210,14 +205,14 @@ normalizeTerminalReadout(ModuleOp moduleOp) {
     }
     return std::nullopt;
   }
-  auto& [function, returnOp, measuredSites, oldReadout, layout] = *plan;
+  auto& [returnOp, measuredSites, oldReadout, layout] = *plan;
   if (measuredSites.empty()) {
     return std::nullopt;
   }
   OpBuilder builder(returnOp);
   auto raw = cbit::AllocOp::create(
       builder, returnOp.getLoc(),
-      cbit::RegisterType::get(moduleOp.getContext(),
+      cbit::RegisterType::get(entry.getContext(),
                               static_cast<int64_t>(measuredSites.size())),
       cbit::Initialization::Undefined);
   raw->setAttr(mqt::MQTDialect::RegisterNameAttrHelper::getNameStr(),
@@ -238,9 +233,9 @@ normalizeTerminalReadout(ModuleOp moduleOp) {
     }
   }
   returnOp.getOperandsMutable().assign(raw.getResult());
-  function.removeResAttrsAttr();
-  function.setFunctionType(
-      builder.getFunctionType(function.getArgumentTypes(), {raw.getType()}));
+  entry.removeResAttrsAttr();
+  entry.setFunctionType(
+      builder.getFunctionType(entry.getArgumentTypes(), {raw.getType()}));
   for (auto* operation : llvm::reverse(oldReadout)) {
     operation->erase();
   }

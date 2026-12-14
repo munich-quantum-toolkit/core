@@ -12,9 +12,12 @@
 
 #include "mqt/Compiler/Target.h"
 
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/Support/Threading.h"
 
@@ -23,7 +26,10 @@
 #include <memory>
 
 namespace mlir {
+class Block;
+class IRRewriter;
 class OpPassManager;
+class Operation;
 } // namespace mlir
 
 namespace mlir::qco {
@@ -38,6 +44,44 @@ namespace mlir::qco {
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
+
+/// Replace fully accessed local registers with scalar wires when all
+/// indices are constant and the register stays in one block.
+void scalarizeLocalRegisters(ModuleOp moduleOp);
+
+/// Find the last interaction eligible for permutation recovery.
+[[nodiscard]] Operation* getTerminalInteraction(Block& block,
+                                                const CompilerTarget& target);
+
+/// Track explicit SWAPs and recover local decompositions on a uniform target.
+[[nodiscard]] LogicalResult
+elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                  const CompilerTarget* target = nullptr);
+
+/// Build shorter alternatives for a prepared linear QCO circuit.
+///
+/// Only the entry block is considered. If requested, keep the circuit
+/// obtained by cancelling commuting pairs separately from resynthesis.
+[[nodiscard]] OwningOpRef<ModuleOp>
+createCNOTPhaseCandidate(ModuleOp moduleOp,
+                         OwningOpRef<ModuleOp>* cancelled = nullptr);
+
+/// Move a verified alternative and its layout into the original module if
+/// it reduces two-qubit gates without increasing total gates or wire depth.
+/// Both modules must be at the same compilation stage.
+void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
+
+/// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
+bool cancelCommutingPairs(ModuleOp moduleOp);
+
+/// Simplify controls after explicit resets, preserving native groups.
+void simplifyResetControls(Block& block, IRRewriter& rewriter,
+                           const CompilerTarget* target);
+
+/// Cancel commuting controlled Paulis of the selected width and report
+/// removals.
+bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
+                          const CompilerTarget* target);
 
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>

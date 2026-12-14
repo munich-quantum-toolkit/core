@@ -69,7 +69,7 @@ downloaded and installed.
 Verify the installation:
 
 ```console
-python -c "import mqt.core; print(mqt.core.__version__)"
+python -c "from importlib.metadata import version; print(version('mqt.core'))"
 ```
 
 This prints the installed package version.
@@ -84,9 +84,12 @@ development libraries and headers require a source installation.
 
 The wheels use portable CPU settings and the pinned LLVM/MLIR SDK with
 assertions and ABI-breaking checks disabled. Linux builds target manylinux_2_28
-using Clang 22, LLD, and ThinLTO. macOS builds use Apple Clang and ThinLTO with
-a macOS 13.3 deployment target. Windows builds use MSVC and interprocedural
-optimization (IPO), except for DLLs that require automatic symbol exports.
+using Clang 23.1.7, mold from the SDK, and ThinLTO. macOS builds use Apple Clang
+and ThinLTO with a macOS 13.3 deployment target. Windows wheels use Visual
+Studio’s clang-cl and lld-link with ThinLTO. Select the same tools with
+`cmake --preset windows-clang` in an x64 or ARM64 Visual Studio 2026 developer
+shell with Clang and the MSVC 14.52 or newer C++ libraries installed. Python
+package builds in such a shell select this preset automatically.
 
 ### Command-line tools
 
@@ -121,13 +124,11 @@ directories are missing. `--include-dir` selects the native headers and
 `--cmake-dir` locates the CMake package root, including bundled dependencies,
 for `find_package(mqt-core)`.
 
-`simulate` accepts OpenQASM (`.qasm`), QC MLIR (`.mlir`), and `jeff` (`.jeff`)
-files, plus Base or Adaptive QIR in LLVM text or bitcode form (`.ll` or `.bc`).
-It runs DDSIM in a separate worker process and prints counts JSON to standard
-output. Use `--shots` to set the number of samples (default: 1024) and `--seed`
-for reproducible sampling. QIR must contain one entry point with a Base or
-Adaptive profile. Use `mqt-core simulate circuit.qasm` to compile and simulate
-OpenQASM directly. See the
+`mqt-core simulate circuit.qasm` compiles the source and runs DDSIM in a
+separate worker process. Use `--shots` to set the number of samples (default
+1024). You can also simulate QC MLIR (`.mlir`), Quake (`.qke`), and `jeff`
+(`.jeff`) sources or submit QIR text (`.ll`) and bitcode (`.bc`) with one Base
+or Adaptive entry point. See the
 [benchmark workflow](benchmarks.md#run-the-command-line-workflow) for
 generation, compilation, simulation, and evaluation.
 
@@ -149,16 +150,17 @@ export IQM_TOKEN='<your token>'
 uvx --with iqm-qdmi mqt-core run circuit.qasm --qdmi-device=iqm.emerald --shots=1024
 ```
 
-`run` compiles OpenQASM, QC MLIR, and `jeff` sources for the selected device. It
-submits QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files as
-serialized device programs. The device must support the submitted format.
-Results are printed as counts JSON. `simulate` uses the same execution path with
-DDSIM. `--seed` is specific to DDSIM.
+`run` and `simulate` print counts as JSON. Both accept `--seed` for reproducible
+sampling on devices that support the QDMI seed parameter.
 
-Source execution reconstructs logical readout using the compiler's result
-layout. Submitting serialized programs returns raw device counts: the program
-file does not retain that mapping. Run the source directly to preserve its
-logical output order and repeated measurements.
+For OpenQASM, QC MLIR, Quake (`.qke`), and `jeff` sources, the compiler restores
+logical output order and repeated measurements through the result layout. Return
+at least one classical bit to obtain counts. To sample the final qubits of an
+OpenQASM source without classical outputs, use {py:func}`mqt.core.mlir.sample`.
+
+QIR (`.ll`, `.bc`), IQM JSON (`.json`), and QPY (`.qpy`) files go directly to
+the device, which must support the format. These files omit the compiler's
+result layout, so the commands return raw device counts.
 
 To keep the compiled IQM circuit for inspection or repeated submission:
 
@@ -235,26 +237,26 @@ pip install mqt.core --no-binary mqt.core
 
 ::::
 
-This requires a C++20-capable
-[C++ compiler](https://en.wikipedia.org/wiki/List_of_compilers#C++_compilers)
-and [CMake](https://cmake.org/) 3.28 or newer. CMake downloads a compatible
-LLVM/MLIR SDK when none is available; see {ref}`setting-up-mlir` for supported
-platforms and offline builds.
+You need a C++20 compiler and [CMake](https://cmake.org/) 3.29 or newer. The
+contributing guide lists the {ref}`compilers we test <tested-compilers>`. CMake
+downloads a compatible LLVM/MLIR SDK when none is available. See
+{ref}`setting-up-mlir` for supported platforms and offline builds.
 
 Local Release source builds default to `DEPLOY=OFF`, which enables native CPU
-tuning and LTO when the compiler supports them. On Linux, Clang with its
-matching LLD linker is a useful choice; on macOS, use Apple Clang from Xcode.
-For example, with Clang 23 installed on Linux:
+tuning and LTO when the compiler supports them. To use mold from the SDK with
+matching Clang 23.1.7 on Linux, pass the same setting as the release wheels.
 
 ```console
 CC=clang-23 CXX=clang++-23 uv pip install mqt.core --no-binary mqt.core \
-  -Ccmake.define.CMAKE_LINKER_TYPE=LLD
+  -Ccmake.define.MQT_CORE_USE_SDK_MOLD=ON
 ```
 
 Keep native builds on compatible CPUs. For redistribution, set
 `-Ccmake.define.DEPLOY=ON` and choose the target platform's compiler and system
 baseline. Cibuildwheel sets deployment mode explicitly for release wheels. The
-`DEPLOY` environment variable overrides the CMake setting.
+`DEPLOY` environment variable overrides the CMake setting. Deployment builds use
+the pinned LLVM/MLIR SDK unless `MLIR_DIR` or `LLVM_DIR` selects one, and
+require it without assertions or ABI-breaking checks.
 
 Clang and Apple Clang use ThinLTO through CMake's `ENABLE_IPO` option. For a
 local C++ build, `cmake --preset release` selects the same release defaults;
@@ -263,18 +265,18 @@ pass `-DENABLE_IPO=OFF` to disable LTO. GCC can use mold 3 or newer with
 plugin; LLD includes the required support. MSVC IPO applies to static libraries
 and DLLs with explicit exports; CMake cannot extract automatic exports from MSVC
 IPO objects. MSVC builds with native tests default IPO off because each test
-link otherwise repeats code generation from the libraries. Use `-DENABLE_IPO=ON`
-to test IPO explicitly. CI builds default IPO off on all platforms; release
-wheels explicitly enable it.
+link otherwise repeats code generation from the libraries. Windows native CI
+also disables IPO to shorten test links. Use `-DENABLE_IPO=ON` to test IPO
+explicitly. Local Windows Clang Release builds and release wheels enable IPO.
 
-With CMake 3.29 or newer, Clang with LLD on Linux and Apple Clang with Apple's
-linker cache ThinLTO results under `thinlto-cache-<configuration>` in the build
-directory. The linkers prune this cache automatically; Linux uses a 1 GiB size
-policy. Linux LLD builds also fold identical code outside Debug builds.
-`-DENABLE_CACHE=OFF` disables automatic compiler and linker caching. Explicit
-`CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` settings take
-precedence over compiler-cache detection, including an empty value to disable it
-for one language.
+On Linux, Clang caches ThinLTO results when using LLD or mold from the SDK.
+Windows and macOS also cache ThinLTO with their linkers. The linkers prune the
+`thinlto-cache-<configuration>` directory automatically. Linux uses a 1 GiB
+cache limit and enables safe identical code folding outside Debug builds with
+these linkers. `-DENABLE_CACHE=OFF` disables automatic compiler and linker
+caching. Explicit `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER`
+settings take precedence over compiler-cache detection, including an empty value
+to disable it for one language.
 
 Native tuning and LTO apply to the MQT Core code being compiled. Prebuilt
 LLVM/MLIR SDK libraries retain their own build settings, and LTO does not
@@ -446,7 +448,7 @@ guidelines and workflows, see {doc}`contributing`.
    repository, clone the repository locally.
 
    ```console
-   git clone git@github.com/munich-quantum-toolkit/core.git mqt-core
+   git clone git@github.com:munich-quantum-toolkit/core.git mqt-core
    ```
 
    :::
@@ -515,7 +517,7 @@ guidelines and workflows, see {doc}`contributing`.
    running:
 
    ```console
-   nox -s lint
+   uvx nox -s lint
    ```
 
    They can also be run automatically on every commit via [{code}`prek`][prek]
@@ -576,7 +578,7 @@ CMake settings control the fallback:
 | Setting                      | Default         | Effect                                               |
 | ---------------------------- | --------------- | ---------------------------------------------------- |
 | `MQT_CORE_AUTO_INSTALL_MLIR` | `ON`            | Download an SDK when none is available.              |
-| `MQT_CORE_MLIR_VERSION`      | `23.1.4`        | Select a version from the pinned installer manifest. |
+| `MQT_CORE_MLIR_VERSION`      | `23.1.7`        | Select a version from the pinned installer manifest. |
 | `MQT_CORE_MLIR_ASSERTIONS`   | Build-dependent | Select an SDK with LLVM assertions enabled.          |
 
 All automatic downloads use Release SDKs. Assertions default to `ON` for
@@ -611,19 +613,17 @@ installation or a custom LLVM/MLIR build, follow the [`setup-mlir`] or
 
 ### Making MLIR Available to the Build
 
-To select an installed SDK, point the build system to it by setting the CMake
-variable {code}`MLIR_DIR` to the **CMake configuration directory** of the
-installation:
+Set `MLIR_DIR` to the directory that contains `MLIRConfig.cmake`. For a portable
+SDK, you can also set `LLVM_DIR` to the adjacent `llvm` directory. MQT Core uses
+the SDK already loaded by an embedding CMake project.
 
 ```console
 cmake -S . -B build -DMLIR_DIR=/path/to/installation/lib/cmake/mlir
 ```
 
-Replace `/path/to/installation` with the actual path to the MLIR installation.
-
-Alternatively, you can set the {code}`MLIR_DIR` environment variable to the same
-path before running CMake. A repository-local `.env` file can supply `MLIR_DIR`
-when neither CMake nor the environment selects an SDK.
+You can also set `MLIR_DIR` in the environment before running CMake. A
+repository-local `.env` file can supply `MLIR_DIR` when neither CMake nor the
+environment selects an SDK.
 
 ::::{tab-set}
 

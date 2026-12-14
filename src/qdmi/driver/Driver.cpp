@@ -12,13 +12,12 @@
 
 #include "qdmi/common/Common.hpp"
 #include "qdmi/common/Diagnostics.hpp"
-#include "qdmi/driver/DriverExtension.hpp"
 
 #include "DeviceRegistry.hpp"
-#include "SessionConfig.hpp"
 
 #include "qdmi/client.h"
 #include "qdmi/device.h"
+#include "qdmi/driver/DriverExtension.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
@@ -32,12 +31,12 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -228,11 +227,11 @@ loadDeviceAPI(const std::string& libName, const std::string& prefix) {
 
 Expected<std::unique_ptr<QDMI_Device_impl_d>> QDMI_Device_impl_d::create(
     const qdmi::DeviceAPI& library, const qdmi::DeviceSessionConfig& config,
-    QDMI_Child_Device childDevice, std::string id, const bool strict) {
+    QDMI_Child_Device childDevice, std::string id, const OpenMode mode) {
   auto device =
       std::unique_ptr<QDMI_Device_impl_d>(new QDMI_Device_impl_d(library));
   device->id_ = std::move(id);
-  if (auto error = device->initialize(config, childDevice, strict)) {
+  if (auto error = device->initialize(config, childDevice, mode)) {
     return error;
   }
   return device;
@@ -240,7 +239,7 @@ Expected<std::unique_ptr<QDMI_Device_impl_d>> QDMI_Device_impl_d::create(
 
 Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
                                      QDMI_Child_Device childDevice,
-                                     const bool strict) {
+                                     const OpenMode mode) {
   if (auto error = qdmi::checkError(api_->device_session_alloc(&deviceSession_),
                                     "Failed to allocate device session")) {
     return error;
@@ -249,33 +248,46 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
     return qdmi::makeError(QDMI_ERROR_FATAL,
                            "Device returned a null session handle");
   }
-  // All views borrow NUL-terminated strings for this synchronous call.
-  const auto setParameter =
-      [&](const std::optional<std::string_view> value,
-          const QDMI_Device_Session_Parameter param) -> Error {
-    if (!value) {
-      return Error::success();
-    }
-    if (api_->device_session_set_parameter == nullptr) {
-      return strict ? qdmi::makeError(QDMI_ERROR_NOTSUPPORTED,
-                                      "Device has no session parameter setter")
-                    : Error::success();
-    }
-    const auto status = api_->device_session_set_parameter(
-        deviceSession_, param, value->size() + 1, value->data());
-    if (status == QDMI_ERROR_NOTSUPPORTED && !strict) {
+  const auto setValue = [&](const QDMI_Device_Session_Parameter param,
+                            const size_t size, const void* value) -> Error {
+    const auto status =
+        api_->device_session_set_parameter(deviceSession_, param, size, value);
+    if (status == QDMI_ERROR_NOTSUPPORTED && mode == OpenMode::Catalog &&
+        param != QDMI_DEVICE_SESSION_PARAMETER_BACKEND) {
       qdmi::diagnostics::info(
           "Device session parameter {0} not supported by device (skipped)",
           qdmi::toString(param));
       return Error::success();
     }
-    if (auto error = qdmi::checkError(
-            status, llvm::Twine("Failed to set device session parameter ") +
-                        qdmi::toString(param))) {
+    return qdmi::checkError(
+        status, llvm::Twine("Failed to set device session parameter ") +
+                    qdmi::toString(param));
+  };
+  const auto setParameter = [&](const std::optional<std::string_view> value,
+                                const QDMI_Device_Session_Parameter param) {
+    return value ? setValue(param, value->size() + 1, value->data())
+                 : Error::success();
+  };
+  const auto setPath = [&](const std::filesystem::path& path,
+                           const QDMI_Device_Session_Parameter param) -> Error {
+    auto filename = qdmi::detail::pathToString(path);
+    return filename ? setParameter(*filename, param) : filename.takeError();
+  };
+  // Providers may also select the backend through BASEURL or a custom slot.
+  // Send a manifest default first and an explicit per-open selection last.
+  if (mode != OpenMode::FreshWithBackend) {
+    if (auto error = setParameter(config.backend,
+                                  QDMI_DEVICE_SESSION_PARAMETER_BACKEND)) {
       return error;
     }
-    return Error::success();
-  };
+  }
+  if (config.requestTimeoutMs) {
+    if (auto error = setValue(QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT,
+                              sizeof(*config.requestTimeoutMs),
+                              &*config.requestTimeoutMs)) {
+      return error;
+    }
+  }
   if (auto error =
           setParameter(config.baseUrl, QDMI_DEVICE_SESSION_PARAMETER_BASEURL)) {
     return error;
@@ -285,76 +297,57 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
     return error;
   }
   if (config.authFile) {
-    auto filename = qdmi::detail::pathToString(*config.authFile);
-    if (!filename) {
-      return filename.takeError();
-    }
     if (auto error =
-            setParameter(*filename, QDMI_DEVICE_SESSION_PARAMETER_AUTHFILE)) {
+            setPath(*config.authFile, QDMI_DEVICE_SESSION_PARAMETER_AUTHFILE)) {
       return error;
     }
   }
-  if (auto error =
-          setParameter(config.authUrl, QDMI_DEVICE_SESSION_PARAMETER_AUTHURL)) {
-    return error;
-  }
-  if (auto error = setParameter(config.username,
-                                QDMI_DEVICE_SESSION_PARAMETER_USERNAME)) {
-    return error;
-  }
-  if (auto error = setParameter(config.password,
-                                QDMI_DEVICE_SESSION_PARAMETER_PASSWORD)) {
-    return error;
-  }
-  if (config.deviceConfiguration && (config.custom1 || config.custom2)) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "Typed device configuration cannot be combined with raw custom1 or "
-        "custom2 session parameters");
+  for (const auto& [value, parameter] : {
+           std::pair{&config.authUrl, QDMI_DEVICE_SESSION_PARAMETER_AUTHURL},
+           std::pair{&config.username, QDMI_DEVICE_SESSION_PARAMETER_USERNAME},
+           std::pair{&config.password, QDMI_DEVICE_SESSION_PARAMETER_PASSWORD},
+           std::pair{&config.projectId,
+                     QDMI_DEVICE_SESSION_PARAMETER_PROJECTID},
+       }) {
+    if (auto error = setParameter(*value, parameter)) {
+      return error;
+    }
   }
   if (config.deviceConfiguration) {
-    auto error = std::visit(
-        [&](const auto& source) {
-          using Source = std::decay_t<decltype(source)>;
-          if constexpr (std::is_same_v<Source,
-                                       qdmi::InlineDeviceConfiguration>) {
-            return setParameter(source.json,
-                                QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1);
-          } else {
-            auto filename = qdmi::detail::pathToString(source.path);
-            if (!filename) {
-              return filename.takeError();
-            }
-            return setParameter(*filename,
-                                QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2);
-          }
-        },
-        *config.deviceConfiguration);
-    if (error) {
+    if (auto error = std::visit(
+            [&](const auto& source) {
+              using Source = std::decay_t<decltype(source)>;
+              if constexpr (std::is_same_v<Source,
+                                           qdmi::InlineDeviceConfiguration>) {
+                return setParameter(source.json,
+                                    QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1);
+              } else {
+                return setPath(source.path,
+                               QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2);
+              }
+            },
+            *config.deviceConfiguration)) {
       return error;
     }
   }
-  if (auto error =
-          setParameter(config.custom1, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1)) {
-    return error;
+  for (const auto& [value, parameter] : {
+           std::pair{&config.custom1, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1},
+           std::pair{&config.custom2, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2},
+           std::pair{&config.custom3, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM3},
+           std::pair{&config.custom4, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM4},
+           std::pair{&config.custom5, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM5},
+       }) {
+    if (auto error = setParameter(*value, parameter)) {
+      return error;
+    }
   }
-  if (auto error =
-          setParameter(config.custom2, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM2)) {
-    return error;
+  if (mode == OpenMode::FreshWithBackend) {
+    if (auto error = setParameter(config.backend,
+                                  QDMI_DEVICE_SESSION_PARAMETER_BACKEND)) {
+      return error;
+    }
   }
-  if (auto error =
-          setParameter(config.custom3, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM3)) {
-    return error;
-  }
-  if (auto error =
-          setParameter(config.custom4, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM4)) {
-    return error;
-  }
-  if (auto error =
-          setParameter(config.custom5, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM5)) {
-    return error;
-  }
-  if ((childDevice != nullptr)) {
+  if (childDevice != nullptr) {
     if (auto error = qdmi::checkError(
             api_->device_session_set_parameter(
                 deviceSession_, QDMI_DEVICE_SESSION_PARAMETER_CHILDDEVICE,
@@ -373,39 +366,27 @@ Error QDMI_Device_impl_d::initialize(const qdmi::DeviceSessionConfig& config,
   if (childDevice != nullptr) {
     return Error::success();
   }
-  size_t childrenSize = 0;
-  const auto status = api_->device_session_query_device_property(
-      deviceSession_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, 0, nullptr,
-      &childrenSize);
-  if (status == QDMI_ERROR_NOTSUPPORTED) {
+  auto queried = qdmi::queryBuffer<llvm::SmallVector<QDMI_Child_Device, 0>>(
+      [this](const size_t size, void* value, size_t* sizeRet) {
+        return api_->device_session_query_device_property(
+            deviceSession_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, size, value,
+            sizeRet);
+      },
+      "Failed to query child devices", "Failed to query child devices");
+  if (!queried) {
+    return queried.takeError();
+  }
+  if (!*queried) {
     return Error::success();
   }
-  if (auto error = qdmi::checkError(status, "Failed to query child devices")) {
-    return error;
-  }
-  if (childrenSize % sizeof(QDMI_Child_Device) != 0) {
-    return qdmi::makeError(QDMI_ERROR_FATAL,
-                           "Device returned an invalid child device list");
-  }
-  std::vector<QDMI_Child_Device> children(childrenSize /
-                                          sizeof(QDMI_Child_Device));
-  if ((!children.empty())) {
-    if (auto error = qdmi::checkError(
-            api_->device_session_query_device_property(
-                deviceSession_, QDMI_DEVICE_PROPERTY_CHILDDEVICES, childrenSize,
-                static_cast<void*>(children.data()), nullptr),
-            "Failed to query child devices")) {
-      return error;
-    }
-  }
-
+  const auto& children = **queried;
   childDevices_.reserve(children.size());
   for (auto* const child : children) {
     if (child == nullptr) {
       return qdmi::makeError(QDMI_ERROR_FATAL,
                              "Device returned a null child device handle");
     }
-    auto device = create(*api_, config, child, {}, strict);
+    auto device = create(*api_, config, child, {}, mode);
     if (!device) {
       return device.takeError();
     }
@@ -485,28 +466,19 @@ void QDMI_Device_impl_d::freeJob(QDMI_Job job) {
 int QDMI_Device_impl_d::queryDeviceProperty(QDMI_Device_Property prop,
                                             const size_t size, void* value,
                                             size_t* sizeRet) const {
-  if (!id_.empty()) {
-    ADD_STRING_PROPERTY(QDMI_DEVICE_PROPERTY_ID, id_.c_str(), prop, size, value,
-                        sizeRet)
+  if (prop == QDMI_DEVICE_PROPERTY_ID && !id_.empty()) {
+    return qdmi::writeString(id_, size, value, sizeRet);
   }
   if (prop == QDMI_DEVICE_PROPERTY_CHILDDEVICES) {
     if (childDevices_.empty()) {
       return QDMI_ERROR_NOTSUPPORTED;
     }
-    const auto requiredSize = childDevices_.size() * sizeof(QDMI_Device);
-    if (value != nullptr) {
-      if (size < requiredSize) {
-        return QDMI_ERROR_INVALIDARGUMENT;
-      }
-      auto* devices = static_cast<QDMI_Device*>(value);
-      std::ranges::transform(
-          childDevices_, devices,
-          [](const auto& child) -> QDMI_Device { return child.get(); });
-    }
-    if (sizeRet != nullptr) {
-      *sizeRet = requiredSize;
-    }
-    return QDMI_SUCCESS;
+    return qdmi::writeResult<QDMI_Device>(
+        childDevices_.size(), size, value, sizeRet,
+        [this](std::span<QDMI_Device> output) {
+          std::ranges::transform(childDevices_, output.begin(),
+                                 [](const auto& child) { return child.get(); });
+        });
   }
   return api_->device_session_query_device_property(deviceSession_, prop, size,
                                                     value, sizeRet);
@@ -533,6 +505,8 @@ namespace {
 [[nodiscard]] QDMI_Device_Job_Parameter
 toDeviceJobParameter(const QDMI_Job_Parameter& param) {
   switch (param) {
+  case QDMI_JOB_PARAMETER_SEED:
+    return QDMI_DEVICE_JOB_PARAMETER_SEED;
   case QDMI_JOB_PARAMETER_SHOTSNUM:
     return QDMI_DEVICE_JOB_PARAMETER_SHOTSNUM;
   case QDMI_JOB_PARAMETER_CUSTOM1:
@@ -605,6 +579,8 @@ toDeviceJobProperty(const QDMI_Job_Property& prop) {
     return QDMI_DEVICE_JOB_PROPERTY_ID;
   case QDMI_JOB_PROPERTY_PROGRAMFORMAT:
     return QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT;
+  case QDMI_JOB_PROPERTY_SEED:
+    return QDMI_DEVICE_JOB_PROPERTY_SEED;
   case QDMI_JOB_PROPERTY_SHOTSNUM:
     return QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM;
   case QDMI_JOB_PROPERTY_QUEUEPOSITION:
@@ -690,17 +666,7 @@ int QDMI_Session_impl_d::querySessionProperty(QDMI_Session_Property prop,
     return QDMI_ERROR_BADSTATE;
   }
   if (prop == QDMI_SESSION_PROPERTY_DEVICES) {
-    if (value != nullptr) {
-      if (size < devices_.size() * sizeof(QDMI_Device)) {
-        return QDMI_ERROR_INVALIDARGUMENT;
-      }
-      memcpy(value, static_cast<const void*>(devices_.data()),
-             devices_.size() * sizeof(QDMI_Device));
-    }
-    if (sizeRet != nullptr) {
-      *sizeRet = devices_.size() * sizeof(QDMI_Device);
-    }
-    return QDMI_SUCCESS;
+    return qdmi::writeList(devices_, size, value, sizeRet);
   }
   return QDMI_ERROR_NOTSUPPORTED;
 }
@@ -721,32 +687,41 @@ Error validatePath(const std::filesystem::path& path,
   }
   return Error::success();
 }
+} // namespace
 
-Error validateSessionConfig(const DeviceSessionConfig& config) {
-  if (config.authFile) {
-    if (auto error =
-            validatePath(*config.authFile, "Device session auth file")) {
+Error DeviceSessionConfig::validate(const llvm::Twine& path) const {
+  if (backend && backend->find('\0') != std::string::npos) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           path + ".backend must not contain null bytes");
+  }
+  if (requestTimeoutMs == 0) {
+    return qdmi::makeError(
+        QDMI_ERROR_INVALIDARGUMENT,
+        path + ".request-timeout-ms must be a positive integer");
+  }
+  if (authFile) {
+    if (auto error = validatePath(*authFile, "Device session auth file")) {
       return error;
     }
   }
-  if (const auto* source = config.deviceConfiguration
-                               ? std::get_if<FileDeviceConfiguration>(
-                                     &*config.deviceConfiguration)
-                               : nullptr;
+  if (const auto* source =
+          deviceConfiguration
+              ? std::get_if<FileDeviceConfiguration>(&*deviceConfiguration)
+              : nullptr;
       source != nullptr) {
     if (auto error = validatePath(source->path, "Device configuration file")) {
       return error;
     }
   }
-  if (config.deviceConfiguration && (config.custom1 || config.custom2)) {
+  if (deviceConfiguration && (custom1 || custom2)) {
     return qdmi::makeError(
         QDMI_ERROR_INVALIDARGUMENT,
-        "Typed device configuration cannot be combined with raw custom1 or "
-        "custom2 session parameters");
+        path + " must not combine device-config with custom1 or custom2");
   }
   return Error::success();
 }
 
+namespace {
 Error validateDefinition(const DeviceDefinition& definition) {
   if (auto error = detail::validateDeviceId(definition.id)) {
     return error;
@@ -761,10 +736,7 @@ Error validateDefinition(const DeviceDefinition& definition) {
         QDMI_ERROR_INVALIDARGUMENT,
         "Device definition prefix must not be empty or contain null bytes");
   }
-  if (auto error = validateSessionConfig(definition.session)) {
-    return error;
-  }
-  return Error::success();
+  return definition.session.validate();
 }
 } // namespace
 
@@ -929,7 +901,7 @@ Expected<QDMI_Device> Driver::open(const std::string_view id) {
 
 Expected<std::unique_ptr<QDMI_Device_impl_d>>
 Driver::openFresh(const std::string_view id,
-                  const DeviceSessionConfig& overrides, const bool strict) {
+                  const DeviceSessionConfig& overrides) {
   DeviceDefinition definition;
   {
     const std::scoped_lock lock(stateMutex_);
@@ -948,9 +920,8 @@ Driver::openFresh(const std::string_view id,
     }
     definition = registered->second.definition;
   }
-  const auto config =
-      detail::mergeSessionConfig(std::move(definition.session), overrides);
-  if (auto error = validateSessionConfig(config)) {
+  definition.session.applyOverrides(overrides);
+  if (auto error = definition.session.validate()) {
     return error;
   }
   auto filename = detail::pathToString(definition.library);
@@ -961,12 +932,10 @@ Driver::openFresh(const std::string_view id,
   if (!library) {
     return library.takeError();
   }
-  auto device = QDMI_Device_impl_d::create(**library, config, nullptr,
-                                           definition.id, strict);
-  if (!device) {
-    return device.takeError();
-  }
-  return std::move(*device);
+  using OpenMode = QDMI_Device_impl_d::OpenMode;
+  return QDMI_Device_impl_d::create(
+      **library, definition.session, nullptr, std::move(definition.id),
+      overrides.backend ? OpenMode::FreshWithBackend : OpenMode::Fresh);
 }
 
 void Driver::materializeClientCatalog() {
@@ -1012,7 +981,7 @@ int Driver::sessionAllocForDevice(const std::string_view id,
     return QDMI_ERROR_INVALIDARGUMENT;
   }
   *session = nullptr;
-  auto device = openFresh(id, config, true);
+  auto device = openFresh(id, config);
   if (!device) {
     return qdmi::toStatus(device.takeError());
   }
@@ -1028,7 +997,7 @@ uint32_t QDMI_driver_get_client_abi_version() {
   return QDMI_CLIENT_ABI_VERSION;
 }
 
-// The private C ABI fixes these exported symbol names.
+// The driver C ABI fixes these exported symbol names.
 // NOLINTBEGIN(readability-identifier-naming)
 extern "C" QDMI_DRIVER_EXPORT int
 MQT_CORE_QDMI_driver_add_manifest_v1(const char* const manifestPath) {
@@ -1057,20 +1026,14 @@ extern "C" QDMI_DRIVER_EXPORT int MQT_CORE_QDMI_driver_registered_device_ids_v1(
   for (const auto& id : *idsValue) {
     required += id.size() + 1;
   }
-  if (sizeRet != nullptr) {
-    *sizeRet = required;
-  }
-  if (ids != nullptr) {
-    if (size < required) {
-      return QDMI_ERROR_INVALIDARGUMENT;
-    }
-    auto output = llvm::MutableArrayRef(ids, required);
-    for (const auto& id : *idsValue) {
-      std::memcpy(output.data(), id.c_str(), id.size() + 1);
-      output = output.drop_front(id.size() + 1);
-    }
-  }
-  return QDMI_SUCCESS;
+  return qdmi::writeResult<char>(required, size, ids, sizeRet,
+                                 [&](std::span<char> output) {
+                                   auto next = output.begin();
+                                   for (const auto& id : *idsValue) {
+                                     next = std::ranges::copy(id, next).out;
+                                     *next++ = '\0';
+                                   }
+                                 });
 }
 
 extern "C" QDMI_DRIVER_EXPORT int

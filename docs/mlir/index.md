@@ -55,6 +55,10 @@ quantum output, and so on; use counts alone do not establish that relation.
 
 When writing IR or a transformation, observe these requirements:
 
+- A program with an entry point may allocate scratch qubits in a helper or a
+  nested block. Release them in the block that allocates them. Allocations in
+  the entry block of the entry point may live until the program ends. Mapping
+  and QIR lowering require all dynamic allocations in that entry block.
 - Quantum operands of a gate or helper call denote disjoint resources. A
   register and one of its elements cannot be separate operands of the same call.
   Multiple references to a qubit are allowed when used sequentially.
@@ -64,20 +68,25 @@ When writing IR or a transformation, observe these requirements:
   without changing the identities stored in the register. QC register stores may
   initialize a slot in a reference buffer or write the same reference back to
   its slot.
-- A register passed to a helper, carried through a structured region boundary,
-  returned, or dynamically deallocated must be complete: every extracted qubit
-  has been restored. A scalar helper may use an extracted qubit while the
-  remaining tensor stays in its caller.
+- Restore every extracted qubit before passing a register to a helper, carrying
+  it through a structured region, or returning it. QCO allows a tensor and its
+  extracted qubits to be released separately. When converting to QC, restore all
+  slots before deallocating an owned register.
 - Quantum results of helpers and structured control flow correspond to quantum
   inputs in the same order. Updated quantum arguments form a suffix after the
-  ordinary function results. Quantum values in QCO have exactly one use.
-  `qco::verifyLinearity` checks both use counts and positional correspondence
-  after ordinary MLIR verification. Public QCO program APIs run this check;
-  parsing MLIR alone does not establish it.
+  ordinary function results. Quantum values in QCO have exactly one use. The
+  QCO-to-QC pass and public QCO program APIs use `qco::verifyLinearity` to check
+  use counts, positional correspondence, and complete registers at function and
+  region boundaries.
+
+Define each physical site once with `qco.static` in the entry block of the
+`mqt.entry_point` function. Pass that qubit as an argument when a helper needs
+it. This also applies to MLIR modules supplied to `--run-pipeline`.
 
 A QC reference buffer can group qubits that already exist. Its QCO counterpart
 is `qtensor.from_elements`. After placement, the buffer holds references to
-physical sites. Releasing it leaves the physical qubits available. During
+physical sites. You can discard this buffer with slots still extracted. The
+physical qubits remain available. During
 [gate-set synthesis](target_compilation.md#gate-set-synthesis), the register can
 own individually allocated program qubits, including idle qubits. A program can
 prepare these qubits before assembling the register. Deallocating the complete
