@@ -156,8 +156,9 @@ struct GateCall {
   std::string globalPhase;
   std::string modifiers;
   std::string symbol;
-  SmallVector<std::string> parameters;
-  SmallVector<std::string> qubits;
+  // Inline room for the operands of common gates avoids an allocation per gate.
+  SmallVector<std::string, 3> parameters;
+  SmallVector<std::string, 3> qubits;
 };
 
 } // namespace
@@ -1864,6 +1865,33 @@ private:
 
   [[nodiscard]] LogicalResult emitOperation(Operation& operation) {
     llvm::SaveAndRestore consumerGuard(expressionConsumer, &operation);
+    // Gates dominate circuits. No check below matches a unitary operation.
+    if (auto unitary = dyn_cast<UnitaryOpInterface>(&operation)) {
+      if (auto barrier = dyn_cast<BarrierOp>(&operation)) {
+        llvm::StringSet<> seen;
+        *output << "barrier ";
+        for (auto value : barrier.getTargets()) {
+          auto qubit = emitQubit(value);
+          if (failed(qubit)) {
+            return failure();
+          }
+          if (!seen.insert(*qubit).second) {
+            continue;
+          }
+          if (seen.size() > 1) {
+            *output << ", ";
+          }
+          *output << *qubit;
+        }
+        *output << ";\n";
+        return success();
+      }
+      auto call = emitGateCall(unitary);
+      if (failed(call)) {
+        return failure();
+      }
+      return emitGateStatement(*call, &operation, *output);
+    }
     if (functions_.assignments.elided.contains(&operation)) {
       return success();
     }
@@ -2086,32 +2114,6 @@ private:
       }
       return emitGateStatement(*emitted, call, *output);
     }
-    if (auto unitary = dyn_cast<UnitaryOpInterface>(&operation)) {
-      if (auto barrier = dyn_cast<BarrierOp>(&operation)) {
-        llvm::StringSet<> seen;
-        *output << "barrier ";
-        for (auto value : barrier.getTargets()) {
-          auto qubit = emitQubit(value);
-          if (failed(qubit)) {
-            return failure();
-          }
-          if (!seen.insert(*qubit).second) {
-            continue;
-          }
-          if (seen.size() > 1) {
-            *output << ", ";
-          }
-          *output << *qubit;
-        }
-        *output << ";\n";
-        return success();
-      }
-      auto call = emitGateCall(unitary);
-      if (failed(call)) {
-        return failure();
-      }
-      return emitGateStatement(*call, &operation, *output);
-    }
     return fail(&operation, "unsupported operation '" +
                                 operation.getName().getStringRef() + "'");
   }
@@ -2220,6 +2222,9 @@ private:
     }
     if (version2_ && !index) {
       return failExpression(value, "OpenQASM 2 requires static qubit indices");
+    }
+    if (index) {
+      return (Twine(resource->second.name) + "[" + Twine(*index) + "]").str();
     }
     auto emittedIndex = emitExpression(load.getIndices().front());
     if (failed(emittedIndex)) {
@@ -3854,7 +3859,7 @@ private:
         return failure();
       }
       call = std::move(*helper);
-      call.qubits = targets;
+      call.qubits.assign(targets.begin(), targets.end());
     }
 
     if constexpr (std::is_same_v<ModifierOp, CtrlOp>) {
@@ -4009,12 +4014,14 @@ private:
   [[nodiscard]] LogicalResult emitGateStatement(const GateCall& call,
                                                 Operation* operation,
                                                 raw_indented_ostream& stream) {
-    llvm::SmallDenseSet<StringRef, 4> qubits;
-    for (const auto& qubit : call.qubits) {
-      if (!qubits.insert(qubit).second) {
-        return fail(operation,
-                    "cannot prove that gate operands reference distinct "
-                    "qubits");
+    if (call.qubits.size() > 1) {
+      llvm::SmallDenseSet<StringRef, 4> qubits;
+      for (const auto& qubit : call.qubits) {
+        if (!qubits.insert(qubit).second) {
+          return fail(operation,
+                      "cannot prove that gate operands reference distinct "
+                      "qubits");
+        }
       }
     }
     if (version2_ && !call.modifiers.empty()) {
