@@ -41,7 +41,7 @@ TEST(Cleanup, PreservesSuppliedQuantumSequence) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"(OPENQASM 3;
 include "stdgates.inc";
 input float theta;
-h $0; h $0; rx(0.0) $0; rx(1e-16) $0;
+h $0; h $0; rx(0.0) $0; rx(1e-16) $0; rx(1e-16) $0;
 barrier $0; h $0; barrier $0; h $0;
 )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
@@ -51,17 +51,22 @@ barrier $0; h $0; barrier $0; h $0;
   ASSERT_TRUE(mlir::succeeded(qco->cleanup()));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(qco->module())));
   std::vector<std::string> gates;
+  std::vector<mlir::qco::RXOp> rotations;
   qco->module().walk([&](mlir::Operation* op) {
     if (mlir::isa<mlir::qco::HOp, mlir::qco::RXOp, mlir::qco::BarrierOp>(op)) {
       gates.push_back(op->getName().getStringRef().str());
     }
     if (auto rotation = mlir::dyn_cast<mlir::qco::RXOp>(op)) {
+      rotations.push_back(rotation);
       EXPECT_TRUE(rotation.getTheta().getDefiningOp<mlir::arith::ConstantOp>());
     }
   });
   EXPECT_EQ(gates, (std::vector<std::string>{"qco.h", "qco.h", "qco.rx",
-                                             "qco.rx", "qco.barrier", "qco.h",
-                                             "qco.barrier", "qco.h"}));
+                                             "qco.rx", "qco.rx", "qco.barrier",
+                                             "qco.h", "qco.barrier", "qco.h"}));
+  ASSERT_EQ(rotations.size(), 3U);
+  EXPECT_EQ(rotations[1].getTheta(), rotations[2].getTheta());
+  EXPECT_EQ(rotations[1].getQubitOut(), rotations[2].getQubitIn());
   ASSERT_TRUE(mlir::succeeded(qco->runPassPipeline("mqt-qco-default")));
   unsigned hadamards = 0;
   qco->module().walk([&](mlir::qco::HOp) { ++hadamards; });
@@ -292,6 +297,22 @@ TEST(Cleanup, SharesIndexExpressionsExposedByFolding) {
   EXPECT_EQ(extract.getIndex(), insert.getIndex());
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(program->module())));
   EXPECT_TRUE(mlir::succeeded(std::move(*program).intoQC()));
+}
+
+TEST(Cleanup, KeepsEmptyTensorLifetimesDistinct) {
+  auto program = mlir::QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %a = qtensor.from_elements : tensor<0x!qco.qubit>
+        %b = qtensor.from_elements : tensor<0x!qco.qubit>
+        qtensor.dealloc %a : tensor<0x!qco.qubit>
+        qtensor.dealloc %b : tensor<0x!qco.qubit>
+        return
+      }
+    })");
+  ASSERT_TRUE(static_cast<bool>(program))
+      << llvm::toString(program.takeError());
+  EXPECT_TRUE(mlir::succeeded(program->runPassPipeline("cse")));
 }
 
 TEST(Cleanup, FoldsCommonExpressionsAndPreservesSymbolicPhase) {
