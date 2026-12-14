@@ -197,7 +197,7 @@ public:
       }
     }
     for (const auto statement : program.body) {
-      emitStatement(statement, {}, {});
+      emitStatement(statement);
       scalarUpdates_.clear();
       if (stopped()) {
         return nullptr;
@@ -262,6 +262,9 @@ private:
   SmallVector<func::FuncOp> subroutineFunctions_;
   bool emissionFailed = false;
   QCProgramBuilder::LoopBuilder* activeLoop = nullptr;
+  /// Arguments of the gate definition whose body is being emitted.
+  ValueRange gateParameters_;
+  ValueRange gateQubits_;
   SmallVector<frontend::ScalarId> breakSlots;
   SmallVector<Value> breakPrefix;
   bool flowReachable = true;
@@ -473,7 +476,7 @@ private:
       return call ? call.getResult(0) : Value{};
     }
     case frontend::BitVectorExpressionKind::ScalarCast:
-      return emitExpression(expression.scalar, {});
+      return emitExpression(expression.scalar);
     case frontend::BitVectorExpressionKind::Constant:
       return arith::ConstantOp::create(
           builder, IntegerAttr::get(type, expression.constant));
@@ -537,7 +540,7 @@ private:
       if (!operand) {
         return {};
       }
-      auto distance = emitExpression(expression.distance, {});
+      auto distance = emitExpression(expression.distance);
       if (!distance) {
         return {};
       }
@@ -579,7 +582,7 @@ private:
       return emitRotation(shift);
     }
 
-    auto distance = emitExpression(expression.distance, {});
+    auto distance = emitExpression(expression.distance);
     if (!distance) {
       return {};
     }
@@ -644,7 +647,7 @@ private:
         expression.constant);
   }
 
-  Value emitExpression(frontend::ExpressionId id, ValueRange gateParameters) {
+  Value emitExpression(frontend::ExpressionId id) {
     if (assignmentLhs_ && assignmentLhs_->first == id) {
       return assignmentLhs_->second;
     }
@@ -657,7 +660,7 @@ private:
     case frontend::ExpressionKind::Constant:
       return arith::ConstantOp::create(builder, constantAttribute(id));
     case frontend::ExpressionKind::GateParameter:
-      return gateParameters[expression.parameter];
+      return gateParameters_[expression.parameter];
     case frontend::ExpressionKind::Variable:
       return scalarValues.at(expression.variable);
     case frontend::ExpressionKind::ArrayLoad: {
@@ -675,7 +678,7 @@ private:
           query.extent < 0
               ? arrayExtent(query.array, query.dimension)
               : arith::ConstantIntOp::create(builder, query.extent, 64);
-      auto range = emitArrayRange(query.range, extent, gateParameters);
+      auto range = emitArrayRange(query.range, extent);
       if (!range[1]) {
         return {};
       }
@@ -687,7 +690,7 @@ private:
       if (auto constant = constantAttribute(id)) {
         return arith::ConstantOp::create(builder, constant);
       }
-      auto operand = emitExpression(expression.lhs, gateParameters);
+      auto operand = emitExpression(expression.lhs);
       if (!operand) {
         return {};
       }
@@ -699,9 +702,9 @@ private:
       return emitBitVectorExpression(expression.bitVector);
     }
     case frontend::ExpressionKind::Condition:
-      return emitCondition(expression.condition, gateParameters, {});
+      return emitCondition(expression.condition);
     case frontend::ExpressionKind::BitNot: {
-      auto operand = emitExpression(expression.lhs, gateParameters);
+      auto operand = emitExpression(expression.lhs);
       if (!operand) {
         return {};
       }
@@ -713,11 +716,11 @@ private:
     case frontend::ExpressionKind::BitXor:
     case frontend::ExpressionKind::ShiftLeft:
     case frontend::ExpressionKind::ShiftRight: {
-      auto lhs = emitExpression(expression.lhs, gateParameters);
+      auto lhs = emitExpression(expression.lhs);
       if (!lhs) {
         return {};
       }
-      auto rhs = emitExpression(expression.rhs, gateParameters);
+      auto rhs = emitExpression(expression.rhs);
       if (!rhs) {
         return {};
       }
@@ -735,7 +738,7 @@ private:
       }
     }
     case frontend::ExpressionKind::Negate: {
-      auto operand = emitExpression(expression.lhs, gateParameters);
+      auto operand = emitExpression(expression.lhs);
       if (!operand) {
         return {};
       }
@@ -756,7 +759,7 @@ private:
     case frontend::ExpressionKind::Exp:
     case frontend::ExpressionKind::Log:
     case frontend::ExpressionKind::Sqrt: {
-      Value operand = emitExpression(expression.lhs, gateParameters);
+      Value operand = emitExpression(expression.lhs);
       if (!operand) {
         return {};
       }
@@ -811,11 +814,11 @@ private:
     case frontend::ExpressionKind::Divide:
     case frontend::ExpressionKind::Modulo:
     case frontend::ExpressionKind::Power: {
-      auto lhs = emitExpression(expression.lhs, gateParameters);
+      auto lhs = emitExpression(expression.lhs);
       if (!lhs) {
         return {};
       }
-      auto rhs = emitExpression(expression.rhs, gateParameters);
+      auto rhs = emitExpression(expression.rhs);
       if (!rhs) {
         return {};
       }
@@ -871,9 +874,8 @@ private:
   }
 
   [[nodiscard]] Value emitClassicalIndex(frontend::ExpressionId expression,
-                                         Value width,
-                                         ValueRange gateParameters) {
-    auto index = emitExpression(expression, gateParameters);
+                                         Value width) {
+    auto index = emitExpression(expression);
     if (!index) {
       return {};
     }
@@ -890,11 +892,9 @@ private:
   }
 
   [[nodiscard]] Value emitClassicalIndex(frontend::ExpressionId expression,
-                                         int64_t width,
-                                         ValueRange gateParameters) {
+                                         int64_t width) {
     return emitClassicalIndex(expression,
-                              arith::ConstantIntOp::create(builder, width, 64),
-                              gateParameters);
+                              arith::ConstantIntOp::create(builder, width, 64));
   }
 
   [[nodiscard]] Value arrayExtent(frontend::ArrayId array, size_t dimension) {
@@ -913,7 +913,7 @@ private:
       return builder.getIndexAttr(*constant);
     }
     auto extent = arrayExtent(array, dimension);
-    auto indexValue = emitClassicalIndex(expression, extent, {});
+    auto indexValue = emitClassicalIndex(expression, extent);
     if (!indexValue) {
       return {};
     }
@@ -951,7 +951,7 @@ private:
   }
 
   Value resolveQubit(const frontend::QubitReference& reference,
-                     ValueRange gateQubits, Value index = {}) {
+                     Value index = {}) {
     switch (reference.kind) {
     case frontend::QubitReferenceKind::Register: {
       const auto& declaration = program.registers.at(reference.symbol);
@@ -962,7 +962,7 @@ private:
       return builder.loadQubit(qubitValues.at(reference.symbol), index);
     }
     case frontend::QubitReferenceKind::GateArgument:
-      return gateQubits[reference.symbol];
+      return gateQubits_[reference.symbol];
     case frontend::QubitReferenceKind::Hardware:
       return builder.staticQubit(reference.index);
     }
@@ -991,29 +991,26 @@ private:
 
   [[nodiscard]] SmallVector<Value>
   resolveQubits(ArrayRef<frontend::QubitReference> references,
-                ValueRange gateQubits, ValueRange indices) {
+                ValueRange indices) {
     SmallVector<Value> resolved;
     resolved.reserve(references.size());
     for (const auto [position, reference] : llvm::enumerate(references)) {
       if (stopped()) {
         return {};
       }
-      resolved.push_back(
-          resolveQubit(reference, gateQubits, indices[position]));
+      resolved.push_back(resolveQubit(reference, indices[position]));
     }
     return resolved;
   }
 
   [[nodiscard]] Value
   emitQubitOperation(const frontend::QubitReference& reference,
-                     ValueRange gateQubits,
                      llvm::function_ref<Value(Value)> emitResolvedOperation) {
     const auto indices = emitQubitIndices({reference});
     if (indices.empty()) {
       return {};
     }
-    return emitResolvedOperation(
-        resolveQubit(reference, gateQubits, indices.front()));
+    return emitResolvedOperation(resolveQubit(reference, indices.front()));
   }
 
   static Value emitOpenQASM3Phase(OpBuilder& opBuilder, const Location loc,
@@ -1039,7 +1036,7 @@ private:
   [[nodiscard]] Value emitSubroutineValue(const frontend::SubroutineType& type,
                                           uint32_t value) {
     return type.bitVector ? emitBitVectorExpression(value)
-                          : emitExpression(value, {});
+                          : emitExpression(value);
   }
 
   [[nodiscard]] func::CallOp emitSubroutineCall(frontend::SubroutineCallId id) {
@@ -1118,7 +1115,7 @@ private:
               setScalarValue(parameter.symbol, value);
             }
           }
-          emitStatements(subroutine.body, {}, {});
+          emitStatements(subroutine.body);
           if (stopped()) {
             return SmallVector<Value>{};
           }
@@ -1142,9 +1139,11 @@ private:
     SmallVector<Type> argumentTypes(gate.parameterCount, builder.getF64Type());
     argumentTypes.append(gate.qubitCount, qc::QubitType::get(&context));
     const auto emitBody = [&](ValueRange arguments) {
-      auto parameters = arguments.take_front(gate.parameterCount);
-      auto qubits = arguments.drop_front(gate.parameterCount);
-      emitStatements(gate.body, parameters, qubits);
+      llvm::SaveAndRestore parameters(
+          gateParameters_, arguments.take_front(gate.parameterCount));
+      llvm::SaveAndRestore qubits(gateQubits_,
+                                  arguments.drop_front(gate.parameterCount));
+      emitStatements(gate.body);
     };
 
     builder.setLoc(getLocation(gate.location));
@@ -1282,8 +1281,7 @@ private:
   }
 
   void emitGateApplication(const frontend::GateApplication& application,
-                           const Location loc, ValueRange gateParameters,
-                           ValueRange gateQubits) {
+                           const Location loc) {
     SmallVector<std::variant<double, Value>> modifierOperands(
         application.modifiers.size());
     for (const auto [position, modifier] :
@@ -1316,7 +1314,7 @@ private:
     SmallVector<Value> parameters;
     parameters.reserve(application.parameters.size());
     for (const auto expression : application.parameters) {
-      Value parameter = emitExpression(expression, gateParameters);
+      Value parameter = emitExpression(expression);
       if (!parameter) {
         return;
       }
@@ -1336,7 +1334,7 @@ private:
         if (expression.kind == frontend::ExpressionKind::Constant) {
           continue;
         }
-        auto exponent = emitExpression(*modifier.operand, gateParameters);
+        auto exponent = emitExpression(*modifier.operand);
         if (!exponent) {
           return;
         }
@@ -1360,8 +1358,7 @@ private:
       controlCounts[position] = count;
     }
 
-    const auto qubits =
-        resolveQubits(application.qubits, gateQubits, qubitIndices);
+    const auto qubits = resolveQubits(application.qubits, qubitIndices);
     if (stopped()) {
       return;
     }
@@ -1447,7 +1444,7 @@ private:
     }
     auto index = emitClassicalIndex(
         *reference.dynamicIndex,
-        static_cast<int64_t>(program.registers.at(reference.reg).width), {});
+        static_cast<int64_t>(program.registers.at(reference.reg).width));
     return index ? arith::IndexCastOp::create(builder, builder.getIndexType(),
                                               index)
                        .getResult()
@@ -1482,13 +1479,12 @@ private:
   }
 
   [[nodiscard]] Value
-  emitComparison(const frontend::ConditionExpression& condition,
-                 ValueRange gateParameters) {
-    auto lhs = emitExpression(condition.comparisonLhs, gateParameters);
+  emitComparison(const frontend::ConditionExpression& condition) {
+    auto lhs = emitExpression(condition.comparisonLhs);
     if (!lhs) {
       return {};
     }
-    auto rhs = emitExpression(condition.comparisonRhs, gateParameters);
+    auto rhs = emitExpression(condition.comparisonRhs);
     if (!rhs) {
       return {};
     }
@@ -1522,9 +1518,7 @@ private:
     return arith::CmpIOp::create(builder, predicate, lhs, rhs);
   }
 
-  [[nodiscard]] Value emitCondition(const frontend::ConditionId id,
-                                    ValueRange gateParameters,
-                                    ValueRange gateQubits) {
+  [[nodiscard]] Value emitCondition(const frontend::ConditionId id) {
     const auto& condition = program.conditions.at(id);
     switch (condition.kind) {
     case frontend::ConditionKind::Literal:
@@ -1547,7 +1541,7 @@ private:
           lhs, rhs);
     }
     case frontend::ConditionKind::Not: {
-      auto operand = emitCondition(condition.lhs, gateParameters, gateQubits);
+      auto operand = emitCondition(condition.lhs);
       if (!operand) {
         return {};
       }
@@ -1556,7 +1550,7 @@ private:
     }
     case frontend::ConditionKind::And:
     case frontend::ConditionKind::Or: {
-      auto lhs = emitCondition(condition.lhs, gateParameters, gateQubits);
+      auto lhs = emitCondition(condition.lhs);
       if (!lhs) {
         return {};
       }
@@ -1567,8 +1561,7 @@ private:
       OpBuilder::InsertionGuard guard(builder);
       const auto emitBranch = [&](Region& region, bool evaluatesRhs) {
         builder.setInsertionPointToEnd(&region.front());
-        auto value = evaluatesRhs ? emitCondition(condition.rhs, gateParameters,
-                                                  gateQubits)
+        auto value = evaluatesRhs ? emitCondition(condition.rhs)
                                   : builder.boolConstant(!isAnd);
         if (value) {
           scf::YieldOp::create(builder, value);
@@ -1582,7 +1575,7 @@ private:
       return ifOp.getResult(0);
     }
     case frontend::ConditionKind::Comparison:
-      return emitComparison(condition, gateParameters);
+      return emitComparison(condition);
     }
     llvm_unreachable("unknown condition kind");
   }
@@ -1667,8 +1660,7 @@ private:
     }
   }
 
-  void emitStatement(const frontend::StatementId id, ValueRange gateParameters,
-                     ValueRange gateQubits) {
+  void emitStatement(const frontend::StatementId id) {
     if (stopped() || !flowReachable) {
       return;
     }
@@ -1683,10 +1675,10 @@ private:
             emitDeclaration(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::ScalarDeclarationStatement>) {
-            emitScalarDeclaration(data, gateQubits);
+            emitScalarDeclaration(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::ScalarAssignmentStatement>) {
-            emitScalarAssignment(data, gateQubits);
+            emitScalarAssignment(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::ArrayDeclarationStatement>) {
             emitArrayDeclaration(data);
@@ -1698,22 +1690,22 @@ private:
             emitArrayCopy(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::BitAssignmentStatement>) {
-            emitBitAssignment(data, gateQubits);
+            emitBitAssignment(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::BitVectorAssignmentStatement>) {
             emitBitVectorAssignment(data);
           } else if constexpr (std::is_same_v<T, frontend::GateApplication>) {
-            emitGateApplication(data, loc, gateParameters, gateQubits);
+            emitGateApplication(data, loc);
           } else if constexpr (std::is_same_v<T,
                                               frontend::MeasurementStatement>) {
-            emitMeasurement(data, gateQubits);
+            emitMeasurement(data);
           } else if constexpr (std::is_same_v<T, frontend::ResetStatement>) {
             for (const auto& qubit : data.qubits) {
               const auto indices = emitQubitIndices({qubit});
               if (stopped()) {
                 return;
               }
-              builder.reset(resolveQubit(qubit, gateQubits, indices.front()));
+              builder.reset(resolveQubit(qubit, indices.front()));
             }
           } else if constexpr (std::is_same_v<T, frontend::DelayStatement>) {
             const auto indices = emitQubitIndices({data.qubit});
@@ -1725,26 +1717,25 @@ private:
               duration =
                   builder.getF64FloatAttr(std::get<double>(data.duration));
             }
-            qc::DelayOp::create(
-                builder, loc,
-                resolveQubit(data.qubit, gateQubits, indices.front()), duration,
-                *mqt::symbolizeDelayUnit(data.unit));
+            qc::DelayOp::create(builder, loc,
+                                resolveQubit(data.qubit, indices.front()),
+                                duration, *mqt::symbolizeDelayUnit(data.unit));
           } else if constexpr (std::is_same_v<T, frontend::BarrierStatement>) {
             const auto indices = emitQubitIndices(data.qubits);
             if (stopped()) {
               return;
             }
-            const auto qubits = resolveQubits(data.qubits, gateQubits, indices);
+            const auto qubits = resolveQubits(data.qubits, indices);
             if (stopped()) {
               return;
             }
             builder.barrier(qubits);
           } else if constexpr (std::is_same_v<T, frontend::IfStatement>) {
-            emitIf(data, gateParameters, gateQubits);
+            emitIf(data);
           } else if constexpr (std::is_same_v<T, frontend::ForStatement>) {
-            emitFor(data, gateParameters, gateQubits);
+            emitFor(data);
           } else if constexpr (std::is_same_v<T, frontend::WhileStatement>) {
-            emitWhile(data, gateParameters, gateQubits);
+            emitWhile(data);
           } else if constexpr (std::is_same_v<T, frontend::BreakStatement> ||
                                std::is_same_v<T, frontend::ContinueStatement>) {
             auto state = breakPrefix;
@@ -1753,7 +1744,7 @@ private:
                                state);
             flowReachable = false;
           } else if constexpr (std::is_same_v<T, frontend::SwitchStatement>) {
-            emitSwitch(data, gateParameters, gateQubits);
+            emitSwitch(data);
           } else if constexpr (std::is_same_v<
                                    T, frontend::SubroutineCallStatement>) {
             std::ignore = emitSubroutineCall(data.call);
@@ -1763,13 +1754,12 @@ private:
   }
 
   /// Emit `statements` in order until emission stops.
-  void emitStatements(ArrayRef<frontend::StatementId> statements,
-                      ValueRange gateParameters, ValueRange gateQubits) {
+  void emitStatements(ArrayRef<frontend::StatementId> statements) {
     for (const auto statement : statements) {
       if (stopped()) {
         return;
       }
-      emitStatement(statement, gateParameters, gateQubits);
+      emitStatement(statement);
     }
   }
 
@@ -1789,13 +1779,12 @@ private:
   }
 
   void
-  emitScalarDeclaration(const frontend::ScalarDeclarationStatement& statement,
-                        ValueRange gateQubits) {
+  emitScalarDeclaration(const frontend::ScalarDeclarationStatement& statement) {
     Value value;
     if (statement.initializer) {
-      value = emitExpression(*statement.initializer, {});
+      value = emitExpression(*statement.initializer);
     } else if (statement.conditionInitializer) {
-      value = emitCondition(*statement.conditionInitializer, {}, gateQubits);
+      value = emitCondition(*statement.conditionInitializer);
     } else {
       // Definite initialization rejects reads until an assignment; a loop may
       // carry this unobservable placeholder before its first assignment.
@@ -1841,7 +1830,7 @@ private:
     }
     for (const auto [index, expression] :
          llvm::enumerate(statement.initializer)) {
-      auto value = emitExpression(expression, {});
+      auto value = emitExpression(expression);
       if (!value) {
         return;
       }
@@ -1858,17 +1847,16 @@ private:
 
   /// Return offset, size, and stride under the runtime range preconditions.
   [[nodiscard]] std::array<Value, 3>
-  emitArrayRange(const frontend::ArrayRange& range, Value extent,
-                 ValueRange gateParameters) {
+  emitArrayRange(const frontend::ArrayRange& range, Value extent) {
     // A bound can call a subroutine that mutates another bound's inputs.
     Value start;
     if (range.start) {
-      start = emitClassicalIndex(*range.start, extent, gateParameters);
+      start = emitClassicalIndex(*range.start, extent);
       if (!start) {
         return {};
       }
     }
-    auto step = emitExpression(range.step, gateParameters);
+    auto step = emitExpression(range.step);
     if (!step) {
       return {};
     }
@@ -1894,7 +1882,7 @@ private:
       start = arith::SelectOp::create(builder, positive, zero, last);
     }
     auto stop = range.stop
-                    ? emitClassicalIndex(*range.stop, extent, gateParameters)
+                    ? emitClassicalIndex(*range.stop, extent)
                     : arith::SelectOp::create(builder, positive, last, zero)
                           .getResult();
     if (!stop) {
@@ -1968,7 +1956,7 @@ private:
       }
       if (index.runtime) {
         auto range =
-            emitArrayRange(*index.runtime, arrayExtent(array, dimension), {});
+            emitArrayRange(*index.runtime, arrayExtent(array, dimension));
         if (!range[0]) {
           return {};
         }
@@ -2064,7 +2052,7 @@ private:
     const auto evaluate = [&](std::optional<frontend::ExpressionId> bound) {
       if (bound && program.expressions.at(*bound).kind !=
                        frontend::ExpressionKind::Constant) {
-        std::ignore = emitExpression(*bound, {});
+        std::ignore = emitExpression(*bound);
       }
     };
     for (const auto& index : indices) {
@@ -2180,7 +2168,7 @@ private:
           builder, arrayValues_.at(statement.array), *indices);
       assignmentLhs_ = std::pair(*statement.compoundLhs, previous.getResult());
     }
-    auto value = emitExpression(statement.value, {});
+    auto value = emitExpression(statement.value);
     if (!value) {
       return;
     }
@@ -2189,11 +2177,9 @@ private:
   }
 
   void
-  emitScalarAssignment(const frontend::ScalarAssignmentStatement& statement,
-                       ValueRange gateQubits) {
-    auto value = statement.value
-                     ? emitExpression(*statement.value, {})
-                     : emitCondition(*statement.condition, {}, gateQubits);
+  emitScalarAssignment(const frontend::ScalarAssignmentStatement& statement) {
+    auto value = statement.value ? emitExpression(*statement.value)
+                                 : emitCondition(*statement.condition);
     if (value) {
       setScalarValue(statement.scalar, value);
     }
@@ -2231,9 +2217,8 @@ private:
     }
   }
 
-  void emitBitAssignment(const frontend::BitAssignmentStatement& assignment,
-                         ValueRange gateQubits) {
-    auto value = emitCondition(assignment.value, {}, gateQubits);
+  void emitBitAssignment(const frontend::BitAssignmentStatement& assignment) {
+    auto value = emitCondition(assignment.value);
     if (!value) {
       return;
     }
@@ -2269,16 +2254,14 @@ private:
     }
   }
 
-  void emitMeasurement(const frontend::MeasurementStatement& measurement,
-                       ValueRange gateQubits) {
+  void emitMeasurement(const frontend::MeasurementStatement& measurement) {
     if (measurement.targets.empty()) {
       for (const auto& qubit : measurement.qubits) {
         const auto indices = emitQubitIndices({qubit});
         if (stopped()) {
           return;
         }
-        std::ignore =
-            builder.measure(resolveQubit(qubit, gateQubits, indices.front()));
+        std::ignore = builder.measure(resolveQubit(qubit, indices.front()));
       }
       return;
     }
@@ -2287,7 +2270,7 @@ private:
       const auto emitMeasurement = [&](Value resolved) {
         return builder.measure(resolved);
       };
-      auto measured = emitQubitOperation(qubit, gateQubits, emitMeasurement);
+      auto measured = emitQubitOperation(qubit, emitMeasurement);
       if (!measured) {
         return;
       }
@@ -2356,18 +2339,16 @@ private:
     builder.setInsertionPointToEnd(join);
   }
 
-  void emitIf(const frontend::IfStatement& conditional,
-              ValueRange gateParameters, ValueRange gateQubits) {
+  void emitIf(const frontend::IfStatement& conditional) {
     const auto& typedCondition = program.conditions.at(conditional.condition);
     if (typedCondition.kind == frontend::ConditionKind::Literal) {
       const auto& selected = typedCondition.literal
                                  ? conditional.thenStatements
                                  : conditional.elseStatements;
-      emitStatements(selected, gateParameters, gateQubits);
+      emitStatements(selected);
       return;
     }
-    auto condition =
-        emitCondition(conditional.condition, gateParameters, gateQubits);
+    auto condition = emitCondition(conditional.condition);
     if (!condition) {
       return;
     }
@@ -2378,15 +2359,8 @@ private:
     const auto slots = mutatedState(nestedStatements);
     if (activeLoop != nullptr && hasLoopJump(nestedStatements)) {
       emitCFGIf(
-          condition, slots,
-          [&] {
-            emitStatements(conditional.thenStatements, gateParameters,
-                           gateQubits);
-          },
-          [&] {
-            emitStatements(conditional.elseStatements, gateParameters,
-                           gateQubits);
-          });
+          condition, slots, [&] { emitStatements(conditional.thenStatements); },
+          [&] { emitStatements(conditional.elseStatements); });
       return;
     }
     const auto initialValues = stateValues(slots);
@@ -2409,7 +2383,7 @@ private:
         block.back().erase();
       }
       builder.setInsertionPointToEnd(&block);
-      emitStatements(statements, gateParameters, gateQubits);
+      emitStatements(statements);
       if (stopped()) {
         return;
       }
@@ -2471,9 +2445,9 @@ private:
 
   [[nodiscard]] std::array<Value, 3>
   emitRange(const frontend::ForStatement& loop) {
-    auto start = emitExpression(loop.start, {});
-    auto step = emitExpression(loop.step, {});
-    auto stop = emitExpression(loop.stop, {});
+    auto start = emitExpression(loop.start);
+    auto step = emitExpression(loop.step);
+    auto stop = emitExpression(loop.stop);
     return {start, step, stop};
   }
 
@@ -2534,14 +2508,13 @@ private:
         emitScalarCast(value, source.type, target.type, target.integerWidth));
   }
 
-  void emitFor(const frontend::ForStatement& loop, ValueRange gateParameters,
-               ValueRange gateQubits) {
+  void emitFor(const frontend::ForStatement& loop) {
     if (loop.iterable && isEmptyArraySource(*loop.iterable)) {
       emitEmptySelection(loop.iterable->indices);
       return;
     }
     if (hasLoopJump(loop.body)) {
-      emitLoopWithJumps(loop, gateParameters, gateQubits);
+      emitLoopWithJumps(loop);
       return;
     }
     const auto slots = mutatedState(loop.body);
@@ -2562,7 +2535,7 @@ private:
             restoreScalars(scalarCheckpoint);
             assignState(slots, forOp.getRegionIterArgs());
             bindInductionVariable(forOp.getInductionVar());
-            emitStatements(loop.body, gateParameters, gateQubits);
+            emitStatements(loop.body);
             if (stopped()) {
               return;
             }
@@ -2639,7 +2612,7 @@ private:
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments.drop_front(2));
           setScalarValue(loop.inductionVariable, arguments.front());
-          emitStatements(loop.body, gateParameters, gateQubits);
+          emitStatements(loop.body);
           if (stopped()) {
             return;
           }
@@ -2653,9 +2626,7 @@ private:
     assignState(slots, whileOp.getResults().drop_front(2));
   }
 
-  template <typename Loop>
-  void emitLoopWithJumps(const Loop& loop, ValueRange gateParameters,
-                         ValueRange gateQubits) {
+  template <typename Loop> void emitLoopWithJumps(const Loop& loop) {
     const auto slots = mutatedState(loop.body);
     const auto scalarCheckpoint = scalarUpdates_.size();
     SmallVector<Value> initial;
@@ -2709,7 +2680,7 @@ private:
       condition = arguments[1];
     } else {
       assignState(slots, arguments);
-      condition = emitCondition(loop.condition, gateParameters, gateQubits);
+      condition = emitCondition(loop.condition);
     }
     if (!condition) {
       return;
@@ -2725,7 +2696,7 @@ private:
                                                     arguments.front()));
       }
     }
-    emitStatements(loop.body, gateParameters, gateQubits);
+    emitStatements(loop.body);
     if (stopped()) {
       return;
     }
@@ -2749,10 +2720,9 @@ private:
     }
   }
 
-  void emitWhile(const frontend::WhileStatement& loop,
-                 ValueRange gateParameters, ValueRange gateQubits) {
+  void emitWhile(const frontend::WhileStatement& loop) {
     if (hasLoopJump(loop.body)) {
-      emitLoopWithJumps(loop, gateParameters, gateQubits);
+      emitLoopWithJumps(loop);
       return;
     }
     const auto slots = mutatedState(loop.body);
@@ -2763,8 +2733,7 @@ private:
         [&](OpBuilder&, Location, ValueRange arguments) {
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments);
-          auto condition =
-              emitCondition(loop.condition, gateParameters, gateQubits);
+          auto condition = emitCondition(loop.condition);
           if (!condition) {
             return;
           }
@@ -2773,7 +2742,7 @@ private:
         [&](OpBuilder&, Location, ValueRange arguments) {
           restoreScalars(scalarCheckpoint);
           assignState(slots, arguments);
-          emitStatements(loop.body, gateParameters, gateQubits);
+          emitStatements(loop.body);
           if (stopped()) {
             return;
           }
@@ -2783,8 +2752,7 @@ private:
     assignState(slots, whileOp.getResults());
   }
 
-  void emitSwitch(const frontend::SwitchStatement& switchStatement,
-                  ValueRange gateParameters, ValueRange gateQubits) {
+  void emitSwitch(const frontend::SwitchStatement& switchStatement) {
     SmallVector<frontend::StatementId> nestedStatements;
     for (const auto& switchCase : switchStatement.cases) {
       llvm::append_range(nestedStatements, switchCase.body);
@@ -2792,7 +2760,7 @@ private:
     llvm::append_range(nestedStatements, switchStatement.defaultStatements);
     const auto slots = mutatedState(nestedStatements);
 
-    auto control = emitExpression(switchStatement.control, {});
+    auto control = emitExpression(switchStatement.control);
     if (!control) {
       return;
     }
@@ -2831,7 +2799,7 @@ private:
         const auto& statements = begin == end
                                      ? switchStatement.defaultStatements
                                      : switchStatement.cases[begin].body;
-        emitStatements(statements, gateParameters, gateQubits);
+        emitStatements(statements);
       };
       const auto count = switchStatement.cases.size();
       if (count == 0) {
@@ -2889,7 +2857,7 @@ private:
           auto& block = region.emplaceBlock();
           builder.setInsertionPointToEnd(&block);
           restoreScalars(scalarCheckpoint);
-          emitStatements(statements, gateParameters, gateQubits);
+          emitStatements(statements);
           if (stopped()) {
             return;
           }

@@ -154,6 +154,18 @@ ctrl @ x q[0], q[1];
 bit[2] c = measure q;
 )qasm";
 
+TEST(OpenQASM3EmissionTest, BoundsGateBodyLoopsByGateParameters) {
+  // `g(2.0)` applies `x` three times, so the qubit ends in |1>.
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; include \"stdgates.inc\"; "
+      "gate g(a) q { for int i in [0:int(a)] { x q; } } "
+      "qubit q; g(2.0) q; bit c = measure q;",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  expectOneSample(*moduleOp);
+}
+
 TEST(OpenQASM3EmissionTest, RoundTripsClassicalSubroutines) {
   constexpr std::array sources{
       R"qasm(
