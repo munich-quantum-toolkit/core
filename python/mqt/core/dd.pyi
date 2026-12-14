@@ -292,11 +292,13 @@ class DDPackage:
     """Create and manipulate decision diagrams.
 
     The package owns DD storage, unique tables, and cached computation results.
-    It provides reference counting and garbage collection.
+    Every VectorDD and MatrixDD that it returns holds a reference in the package and keeps the package alive, unless the DD needs no reference.
+    Garbage collection never frees a DD that Python can still reach; dropping the last Python reference to a DD lets the package collect it.
 
     Notes:
-        It is undefined behavior to pass VectorDD or MatrixDD objects that were created with a different DDPackage to the methods of the DDPackage.
-        The only exception is the identity DD returned by identity(), which represents the global one-terminal and can be used with any DDPackage instance.
+        Methods raise ValueError for a VectorDD or MatrixDD that was created with a different DDPackage.
+        DDs that need no reference are terminals with a constant weight, such as the identity returned by identity(); they work with any DDPackage.
+        A DDPackage and its DDs are not thread-safe. Use them, and drop the last reference to them, from one thread at a time.
 
     Args:
         num_qubits: The maximum number of qubits that the DDPackage can handle.
@@ -327,7 +329,6 @@ class DDPackage:
 
         Returns:
             The DD for the zero state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def computational_basis_state(self, num_qubits: int, state: Sequence[bool]) -> VectorDD:
@@ -341,7 +342,6 @@ class DDPackage:
 
         Returns:
             The DD for the computational basis state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def basis_state(self, num_qubits: int, state: Sequence[BasisStates]) -> VectorDD:
@@ -355,7 +355,6 @@ class DDPackage:
 
         Returns:
             The DD for the basis state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def ghz_state(self, num_qubits: int) -> VectorDD:
@@ -367,7 +366,6 @@ class DDPackage:
 
         Returns:
             The DD for the GHZ state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def w_state(self, num_qubits: int) -> VectorDD:
@@ -382,7 +380,6 @@ class DDPackage:
 
         Returns:
             The DD for the W state.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def from_vector(self, state: Annotated[NDArray[np.complex128], {"shape": (None,), "writable": False}]) -> VectorDD:
@@ -395,18 +392,13 @@ class DDPackage:
 
         Returns:
             The DD for the vector.
-            The resulting state is guaranteed to have its reference count increased.
         """
 
     def measure_collapsing(self, vec: VectorDD, qubit: int, *, seed: int | None = None) -> str:
         """Measure a qubit and collapse the DD.
 
-        Notes:
-            Automatically manages the reference count of the input and output DDs.
-            The input DD must have a non-zero reference count.
-
         Args:
-            vec: The input DD.
+            vec: The input DD. A collapse updates it in place.
             qubit: The qubit to measure.
             seed: Optional seed for this measurement.
 
@@ -417,12 +409,8 @@ class DDPackage:
     def measure_all(self, vec: VectorDD, collapse: bool = False, *, seed: int | None = None) -> str:
         """Measure all qubits.
 
-        Notes:
-            Automatically manages the reference count of the input and output DDs.
-            The input DD must have a non-zero reference count.
-
         Args:
-            vec: The input DD.
+            vec: The input DD. A collapse updates it in place.
             collapse: Whether to collapse the DD.
             seed: Optional seed for this measurement.
 
@@ -548,20 +536,10 @@ class DDPackage:
             The DD for the matrix.
         """
 
-    def inc_ref_vec(self, vec: VectorDD) -> None:
-        """Increment the reference count of a vector."""
-
-    def inc_ref_mat(self, mat: MatrixDD) -> None:
-        """Increment the reference count of a matrix."""
-
-    def dec_ref_vec(self, vec: VectorDD) -> None:
-        """Decrement the reference count of a vector."""
-
-    def dec_ref_mat(self, mat: MatrixDD) -> None:
-        """Decrement the reference count of a matrix."""
-
     def garbage_collect(self, force: bool = False) -> bool:
         """Perform garbage collection on the DDPackage.
+
+        Collection keeps every DD that Python can still reach.
 
         Args:
             force: Whether to force garbage collection.
@@ -576,8 +554,6 @@ class DDPackage:
         """Add two vectors.
 
         Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
             Both vectors must have the same number of qubits.
 
         Args:
@@ -592,8 +568,6 @@ class DDPackage:
         """Add two matrices.
 
         Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
             Both matrices must have the same number of qubits.
 
         Args:
@@ -607,9 +581,6 @@ class DDPackage:
     def conjugate(self, vec: VectorDD) -> VectorDD:
         """Conjugate a vector.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
         Args:
             vec: The vector.
 
@@ -619,9 +590,6 @@ class DDPackage:
 
     def conjugate_transpose(self, mat: MatrixDD) -> MatrixDD:
         """Conjugate transpose a matrix.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             mat: The matrix.
@@ -634,8 +602,6 @@ class DDPackage:
         """Multiply a matrix with a vector.
 
         Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
             The vector must have at least as many qubits as the matrix non-trivially acts on.
 
         Args:
@@ -648,9 +614,6 @@ class DDPackage:
 
     def matrix_multiply(self, lhs: MatrixDD, rhs: MatrixDD) -> MatrixDD:
         """Multiply two matrices.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             lhs: The left matrix.
@@ -707,9 +670,6 @@ class DDPackage:
     ) -> VectorDD:
         """Compute the Kronecker product of two vectors.
 
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
         Args:
             top: The top vector.
             bottom: The bottom vector.
@@ -724,9 +684,6 @@ class DDPackage:
         self, top: MatrixDD, bottom: MatrixDD, bottom_num_qubits: int, increment_index: bool = True
     ) -> MatrixDD:
         """Compute the Kronecker product of two matrices.
-
-        Notes:
-            It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
 
         Args:
             top: The top matrix.

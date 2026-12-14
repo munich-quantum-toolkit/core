@@ -9,11 +9,10 @@
  */
 
 #include "dd/DDDefinitions.hpp"
-#include "dd/Edge.hpp"
-#include "dd/Node.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDHandle.hpp"
 #include "Result.hpp"
 
 #include "nanobind/nanobind.h"
@@ -51,19 +50,6 @@ auto withMeasurementRng(std::optional<uint32_t> seed, Measure measure) {
   static thread_local std::mt19937_64 rng(std::random_device{}());
   return measure(rng);
 }
-
-template <class Node>
-void requireRoot(dd::Package& package, const dd::Edge<Node>& edge) {
-  if (!package.holdsReference(edge)) {
-    throw nb::value_error("Edge is not part of the root set.");
-  }
-}
-
-template <class Node>
-void releaseRoot(dd::Package& package, const dd::Edge<Node>& edge) {
-  requireRoot(package, edge);
-  package.decRef(edge);
-}
 } // namespace
 
 using VectorInput =
@@ -82,11 +68,13 @@ void registerDDPackage(const nb::module_& m) {
                               R"pb(Create and manipulate decision diagrams.
 
 The package owns DD storage, unique tables, and cached computation results.
-It provides reference counting and garbage collection.
+Every VectorDD and MatrixDD that it returns holds a reference in the package and keeps the package alive, unless the DD needs no reference.
+Garbage collection never frees a DD that Python can still reach; dropping the last Python reference to a DD lets the package collect it.
 
 Notes:
-    It is undefined behavior to pass VectorDD or MatrixDD objects that were created with a different DDPackage to the methods of the DDPackage.
-    The only exception is the identity DD returned by identity(), which represents the global one-terminal and can be used with any DDPackage instance.
+    Methods raise ValueError for a VectorDD or MatrixDD that was created with a different DDPackage.
+    DDs that need no reference are terminals with a constant weight, such as the identity returned by identity(); they work with any DDPackage.
+    A DDPackage and its DDs are not thread-safe. Use them, and drop the last reference to them, from one thread at a time.
 
 Args:
     num_qubits: The maximum number of qubits that the DDPackage can handle.
@@ -119,11 +107,9 @@ Raises:
   dd.def(
       "zero_state",
       [](dd::Package& p, const size_t numQubits) {
-        return unwrap(makeZeroState(numQubits, p));
+        return VectorDDHandle::adopt(p, unwrap(makeZeroState(numQubits, p)));
       },
       "num_qubits"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(),
       R"pb(Create the DD for the zero state :math:`| 0 \ldots 0 \rangle`.
 
 Args:
@@ -131,18 +117,16 @@ Args:
         Must not be greater than the number of qubits the DDPackage is configured with.
 
 Returns:
-    The DD for the zero state.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the zero state.)pb");
 
   dd.def(
       "computational_basis_state",
       [](dd::Package& p, const size_t numQubits,
          const std::vector<bool>& state) {
-        return unwrap(makeBasisState(numQubits, state, p));
+        return VectorDDHandle::adopt(
+            p, unwrap(makeBasisState(numQubits, state, p)));
       },
       "num_qubits"_a, "state"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(),
       R"pb(Create the DD for the computational basis state :math:`| b_{n - 1} \ldots b_0 \rangle`.
 
 Args:
@@ -152,8 +136,7 @@ Args:
         Must be at least `num_qubits` long.
 
 Returns:
-    The DD for the computational basis state.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the computational basis state.)pb");
 
   nb::enum_<dd::BasisStates>(m, "BasisStates", "Enumeration of basis states.")
       .value("zero", dd::BasisStates::zero,
@@ -177,11 +160,10 @@ Returns:
       "basis_state",
       [](dd::Package& p, const size_t numQubits,
          const std::vector<dd::BasisStates>& state) {
-        return unwrap(makeBasisState(numQubits, state, p));
+        return VectorDDHandle::adopt(
+            p, unwrap(makeBasisState(numQubits, state, p)));
       },
       "num_qubits"_a, "state"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(),
       R"pb(Create the DD for the basis state :math:`| B_{n - 1} \ldots B_0 \rangle`, where :math:`B_i \in \{0, 1, +\, -\, L, R\}`.
 
 Args:
@@ -191,17 +173,14 @@ Args:
         Must be at least `num_qubits` long.
 
 Returns:
-    The DD for the basis state.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the basis state.)pb");
 
   dd.def(
       "ghz_state",
       [](dd::Package& p, const size_t numQubits) {
-        return unwrap(makeGHZState(numQubits, p));
+        return VectorDDHandle::adopt(p, unwrap(makeGHZState(numQubits, p)));
       },
       "num_qubits"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(),
       R"pb(Create the DD for the GHZ state :math:`\frac{1}{\sqrt{2}} (| 0 \ldots 0 \rangle + |1 \ldots 1 \rangle)`.
 
 Args:
@@ -209,17 +188,14 @@ Args:
         Must not be greater than the number of qubits the DDPackage is configured with.
 
 Returns:
-    The DD for the GHZ state.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the GHZ state.)pb");
 
   dd.def(
       "w_state",
       [](dd::Package& p, const size_t numQubits) {
-        return unwrap(makeWState(numQubits, p));
+        return VectorDDHandle::adopt(p, unwrap(makeWState(numQubits, p)));
       },
       "num_qubits"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(),
       R"pb(Create the DD for the W state :math:`|W\rangle`.
 
 .. math::
@@ -230,17 +206,15 @@ Args:
         Must not be greater than the number of qubits the DDPackage is configured with.
 
 Returns:
-    The DD for the W state.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the W state.)pb");
 
   dd.def(
       "from_vector",
       [](dd::Package& p, const VectorInput& v) {
-        return unwrap(dd::makeStateFromVector(v.shape(0), v.view(), p));
+        return VectorDDHandle::adopt(
+            p, unwrap(dd::makeStateFromVector(v.shape(0), v.view(), p)));
       },
-      "state"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Create a DD from a state vector.
+      "state"_a, R"pb(Create a DD from a state vector.
 
 Args:
     state: The state vector. Read-only and strided arrays are supported.
@@ -248,14 +222,13 @@ Args:
         Must not require more qubits than the DDPackage is configured with.
 
 Returns:
-    The DD for the vector.
-    The resulting state is guaranteed to have its reference count increased.)pb");
+    The DD for the vector.)pb");
 
   dd.def(
       "measure_collapsing",
-      [](dd::Package& p, dd::vEdge& v, const dd::Qubit q,
+      [](dd::Package& p, VectorDDHandle& handle, const dd::Qubit q,
          std::optional<uint32_t> seed) {
-        requireRoot(p, v);
+        auto& v = handle.edgeIn(p);
         return withMeasurementRng(seed, [&](auto& rng) {
           return unwrap(p.measureOneCollapsing(v, q, rng));
         });
@@ -263,12 +236,8 @@ Returns:
       "vec"_a, "qubit"_a, nb::kw_only(), "seed"_a = nb::none(),
       R"pb(Measure a qubit and collapse the DD.
 
-Notes:
-    Automatically manages the reference count of the input and output DDs.
-    The input DD must have a non-zero reference count.
-
 Args:
-    vec: The input DD.
+    vec: The input DD. A collapse updates it in place.
     qubit: The qubit to measure.
     seed: Optional seed for this measurement.
 
@@ -277,11 +246,9 @@ Returns:
 
   dd.def(
       "measure_all",
-      [](dd::Package& p, dd::vEdge& v, const bool collapse,
+      [](dd::Package& p, VectorDDHandle& handle, const bool collapse,
          std::optional<uint32_t> seed) {
-        if (collapse) {
-          requireRoot(p, v);
-        }
+        auto& v = handle.edgeIn(p);
         return withMeasurementRng(seed, [&](auto& rng) {
           return unwrap(p.measureAll(v, collapse, rng));
         });
@@ -289,20 +256,17 @@ Returns:
       "vec"_a, "collapse"_a = false, nb::kw_only(), "seed"_a = nb::none(),
       R"pb(Measure all qubits.
 
-Notes:
-    Automatically manages the reference count of the input and output DDs.
-    The input DD must have a non-zero reference count.
-
 Args:
-    vec: The input DD.
+    vec: The input DD. A collapse updates it in place.
     collapse: Whether to collapse the DD.
     seed: Optional seed for this measurement.
 
 Returns:
     The measurement outcome.)pb");
 
-  dd.def_static("identity", &dd::Package::makeIdent,
-                R"pb(Create the DD for the identity matrix :math:`I`.
+  dd.def_static(
+      "identity", [] { return MatrixDDHandle(dd::Package::makeIdent()); },
+      R"pb(Create the DD for the identity matrix :math:`I`.
 
 Notes:
     Returns the global one-terminal (identity matrix), which is package-agnostic and safe to use across DDPackage instances.
@@ -313,11 +277,10 @@ Returns:
   dd.def(
       "single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat, const dd::Qubit target) {
-        return unwrap(p.makeGateDD({mat.data(), 4}, std::array{target}));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target})));
       },
       "matrix"_a, "target"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       // Inputs in any memory layout are accepted and converted.
       nb::sig(
           "def single_qubit_gate(self, "
@@ -336,12 +299,11 @@ Returns:
       "controlled_single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat,
          const dd::Control& control, const dd::Qubit target) {
-        return unwrap(
-            p.makeGateDD({mat.data(), 4}, std::array{target}, {control}));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target},
+                                   {control})));
       },
       "matrix"_a, "control"_a, "target"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       nb::sig(
           "def controlled_single_qubit_gate(self, "
           "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
@@ -361,12 +323,11 @@ Returns:
       "multi_controlled_single_qubit_gate",
       [](dd::Package& p, const SingleQubitMatrix& mat,
          const dd::Controls& controls, const dd::Qubit target) {
-        return unwrap(
-            p.makeGateDD({mat.data(), 4}, std::array{target}, controls));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 4}, std::array{target},
+                                   controls)));
       },
       "matrix"_a, "controls"_a, "target"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       nb::sig(
           "def multi_controlled_single_qubit_gate(self, "
           "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (2, 2)}],"
@@ -386,12 +347,11 @@ Returns:
       "two_qubit_gate",
       [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Qubit target0,
          const dd::Qubit target1) {
-        return unwrap(
-            p.makeGateDD({mat.data(), 16}, std::array{target0, target1}));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 16},
+                                   std::array{target0, target1})));
       },
       "matrix"_a, "target0"_a, "target1"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       // Inputs in any memory layout are accepted and converted.
       nb::sig(
           "def two_qubit_gate(self, "
@@ -411,12 +371,11 @@ Returns:
       "controlled_two_qubit_gate",
       [](dd::Package& p, const TwoQubitMatrix& mat, const dd::Control& control,
          const dd::Qubit target0, const dd::Qubit target1) {
-        return unwrap(p.makeGateDD({mat.data(), 16},
-                                   std::array{target0, target1}, {control}));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 16},
+                                   std::array{target0, target1}, {control})));
       },
       "matrix"_a, "control"_a, "target0"_a, "target1"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       nb::sig(
           "def controlled_two_qubit_gate(self, "
           "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
@@ -438,12 +397,11 @@ Returns:
       [](dd::Package& p, const TwoQubitMatrix& mat,
          const dd::Controls& controls, const dd::Qubit target0,
          const dd::Qubit target1) {
-        return unwrap(p.makeGateDD({mat.data(), 16},
-                                   std::array{target0, target1}, controls));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeGateDD({mat.data(), 16},
+                                   std::array{target0, target1}, controls)));
       },
       "matrix"_a, "controls"_a, "target0"_a, "target1"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(),
       nb::sig(
           "def multi_controlled_two_qubit_gate(self, "
           "matrix: Annotated[NDArray[numpy.complex128], {\"shape\": (4, 4)}],"
@@ -468,11 +426,10 @@ Returns:
         if (rows != cols) {
           throw nb::value_error("Matrix must be square.");
         }
-        return unwrap(p.makeDDFromMatrix(rows, mat.view()));
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.makeDDFromMatrix(rows, mat.view())));
       },
-      "matrix"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Create a DD from a matrix.
+      "matrix"_a, R"pb(Create a DD from a matrix.
 
 Args:
     matrix: The matrix. Must be square and have a size that is a power of 2.
@@ -481,17 +438,11 @@ Args:
 Returns:
     The DD for the matrix.)pb");
 
-  // Reference counting and garbage collection
-  dd.def("inc_ref_vec", &dd::Package::incRef<dd::vNode>, "vec"_a,
-         "Increment the reference count of a vector.");
-  dd.def("inc_ref_mat", &dd::Package::incRef<dd::mNode>, "mat"_a,
-         "Increment the reference count of a matrix.");
-  dd.def("dec_ref_vec", &releaseRoot<dd::vNode>, "vec"_a,
-         "Decrement the reference count of a vector.");
-  dd.def("dec_ref_mat", &releaseRoot<dd::mNode>, "mat"_a,
-         "Decrement the reference count of a matrix.");
+  // Garbage collection
   dd.def("garbage_collect", &dd::Package::garbageCollect, "force"_a = false,
          R"pb(Perform garbage collection on the DDPackage.
+
+Collection keeps every DD that Python can still reach.
 
 Args:
     force: Whether to force garbage collection.
@@ -502,16 +453,14 @@ Returns:
     Whether any nodes were collected during garbage collection.)pb");
 
   // Operations on DDs
-  dd.def("vector_add",
-         static_cast<dd::vEdge (dd::Package::*)(
-             const dd::vEdge&, const dd::vEdge&)>(&dd::Package::add),
-         "lhs"_a, "rhs"_a,
-         // keep the DD package alive while the returned vector DD is alive.
-         nb::keep_alive<0, 1>(), R"pb(Add two vectors.
+  dd.def(
+      "vector_add",
+      [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
+        return VectorDDHandle::acquire(p, p.add(lhs.edgeIn(p), rhs.edgeIn(p)));
+      },
+      "lhs"_a, "rhs"_a, R"pb(Add two vectors.
 
 Notes:
-    It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
-
     Both vectors must have the same number of qubits.
 
 Args:
@@ -521,16 +470,14 @@ Args:
 Returns:
     The sum of the two vectors.)pb");
 
-  dd.def("matrix_add",
-         static_cast<dd::mEdge (dd::Package::*)(
-             const dd::mEdge&, const dd::mEdge&)>(&dd::Package::add),
-         "lhs"_a, "rhs"_a,
-         // keep the DD package alive while the returned matrix DD is alive.
-         nb::keep_alive<0, 1>(), R"pb(Add two matrices.
+  dd.def(
+      "matrix_add",
+      [](dd::Package& p, const MatrixDDHandle& lhs, const MatrixDDHandle& rhs) {
+        return MatrixDDHandle::acquire(p, p.add(lhs.edgeIn(p), rhs.edgeIn(p)));
+      },
+      "lhs"_a, "rhs"_a, R"pb(Add two matrices.
 
 Notes:
-    It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
     Both matrices must have the same number of qubits.
 
 Args:
@@ -540,12 +487,12 @@ Args:
 Returns:
     The sum of the two matrices.)pb");
 
-  dd.def("conjugate", &dd::Package::conjugate, "vec"_a,
-         // keep the DD package alive while the returned vector DD is alive.
-         nb::keep_alive<0, 1>(), R"pb(Conjugate a vector.
-
-Notes:
-    It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
+  dd.def(
+      "conjugate",
+      [](dd::Package& p, const VectorDDHandle& vec) {
+        return VectorDDHandle::acquire(p, p.conjugate(vec.edgeIn(p)));
+      },
+      "vec"_a, R"pb(Conjugate a vector.
 
 Args:
     vec: The vector.
@@ -553,12 +500,12 @@ Args:
 Returns:
     The conjugated vector.)pb");
 
-  dd.def("conjugate_transpose", &dd::Package::conjugateTranspose, "mat"_a,
-         // keep the DD package alive while the returned matrix DD is alive.
-         nb::keep_alive<0, 1>(), R"pb(Conjugate transpose a matrix.
-
-Notes:
-    It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
+  dd.def(
+      "conjugate_transpose",
+      [](dd::Package& p, const MatrixDDHandle& mat) {
+        return MatrixDDHandle::acquire(p, p.conjugateTranspose(mat.edgeIn(p)));
+      },
+      "mat"_a, R"pb(Conjugate transpose a matrix.
 
 Args:
     mat: The matrix.
@@ -568,16 +515,13 @@ Returns:
 
   dd.def(
       "matrix_vector_multiply",
-      [](dd::Package& p, const dd::mEdge& mat, const dd::vEdge& vec) {
-        return p.multiply(mat, vec);
+      [](dd::Package& p, const MatrixDDHandle& mat, const VectorDDHandle& vec) {
+        return VectorDDHandle::acquire(
+            p, p.multiply(mat.edgeIn(p), vec.edgeIn(p)));
       },
-      "mat"_a, "vec"_a,
-      // keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Multiply a matrix with a vector.
+      "mat"_a, "vec"_a, R"pb(Multiply a matrix with a vector.
 
 Notes:
-    It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
-
     The vector must have at least as many qubits as the matrix non-trivially acts on.
 
 Args:
@@ -589,15 +533,11 @@ Returns:
 
   dd.def(
       "matrix_multiply",
-      [](dd::Package& p, const dd::mEdge& lhs, const dd::mEdge& rhs) {
-        return p.multiply(lhs, rhs);
+      [](dd::Package& p, const MatrixDDHandle& lhs, const MatrixDDHandle& rhs) {
+        return MatrixDDHandle::acquire(
+            p, p.multiply(lhs.edgeIn(p), rhs.edgeIn(p)));
       },
-      "lhs"_a, "rhs"_a,
-      // keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 1>(), R"pb(Multiply two matrices.
-
-Notes:
-    It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
+      "lhs"_a, "rhs"_a, R"pb(Multiply two matrices.
 
 Args:
     lhs: The left matrix.
@@ -608,8 +548,9 @@ Returns:
 
   dd.def(
       "inner_product",
-      [](dd::Package& p, const dd::vEdge& lhs, const dd::vEdge& rhs) {
-        return std::complex<dd::fp>{p.innerProduct(lhs, rhs)};
+      [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
+        return std::complex<dd::fp>(
+            p.innerProduct(lhs.edgeIn(p), rhs.edgeIn(p)));
       },
       "lhs"_a, "rhs"_a, R"pb(Compute the inner product of two vectors.
 
@@ -623,8 +564,13 @@ Args:
 Returns:
     The inner product of the two vectors.)pb");
 
-  dd.def("fidelity", &dd::Package::fidelity, "lhs"_a, "rhs"_a,
-         R"pb(Compute the fidelity of two vectors.
+  dd.def(
+      "fidelity",
+      [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
+        return p.fidelity(lhs.edgeIn(p), rhs.edgeIn(p));
+      },
+      "lhs"_a, "rhs"_a,
+      R"pb(Compute the fidelity of two vectors.
 
 Notes:
     Both vectors must have the same number of qubits.
@@ -636,9 +582,15 @@ Args:
 Returns:
     The fidelity of the two vectors.)pb");
 
-  dd.def("expectation_value", bindResult(&dd::Package::expectationValue),
-         "observable"_a, "state"_a,
-         R"pb(Compute the expectation value of an observable.
+  dd.def(
+      "expectation_value",
+      [](dd::Package& p, const MatrixDDHandle& observable,
+         const VectorDDHandle& state) {
+        return unwrap(
+            p.expectationValue(observable.edgeIn(p), state.edgeIn(p)));
+      },
+      "observable"_a, "state"_a,
+      R"pb(Compute the expectation value of an observable.
 
 Notes:
     The state must have at least as many qubits as the observable non-trivially acts on.
@@ -650,14 +602,17 @@ Args:
 Returns:
     The expectation value of the observable.)pb");
 
-  dd.def("vector_kronecker", bindResult(&dd::Package::kronecker<dd::vNode>),
-         "top"_a, "bottom"_a, "bottom_num_qubits"_a, "increment_index"_a = true,
-         // keep the DD package alive while the returned vector DD is alive.
-         nb::keep_alive<0, 1>(),
-         R"pb(Compute the Kronecker product of two vectors.
-
-Notes:
-    It is the caller's responsibility to update the reference count of the input and output vectors after the operation.
+  dd.def(
+      "vector_kronecker",
+      [](dd::Package& p, const VectorDDHandle& top,
+         const VectorDDHandle& bottom, const size_t bottomNumQubits,
+         const bool incrementIndex) {
+        return VectorDDHandle::acquire(
+            p, unwrap(p.kronecker(top.edgeIn(p), bottom.edgeIn(p),
+                                  bottomNumQubits, incrementIndex)));
+      },
+      "top"_a, "bottom"_a, "bottom_num_qubits"_a, "increment_index"_a = true,
+      R"pb(Compute the Kronecker product of two vectors.
 
 Args:
     top: The top vector.
@@ -668,14 +623,17 @@ Args:
 Returns:
     The Kronecker product of the two vectors.)pb");
 
-  dd.def("matrix_kronecker", bindResult(&dd::Package::kronecker<dd::mNode>),
-         "top"_a, "bottom"_a, "bottom_num_qubits"_a, "increment_index"_a = true,
-         // keep the DD package alive while the returned matrix DD is alive.
-         nb::keep_alive<0, 1>(),
-         R"pb(Compute the Kronecker product of two matrices.
-
-Notes:
-    It is the caller's responsibility to update the reference count of the input and output matrices after the operation.
+  dd.def(
+      "matrix_kronecker",
+      [](dd::Package& p, const MatrixDDHandle& top,
+         const MatrixDDHandle& bottom, const size_t bottomNumQubits,
+         const bool incrementIndex) {
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.kronecker(top.edgeIn(p), bottom.edgeIn(p),
+                                  bottomNumQubits, incrementIndex)));
+      },
+      "top"_a, "bottom"_a, "bottom_num_qubits"_a, "increment_index"_a = true,
+      R"pb(Compute the Kronecker product of two matrices.
 
 Args:
     top: The top matrix.
@@ -686,10 +644,14 @@ Args:
 Returns:
     The Kronecker product of the two matrices.)pb");
 
-  dd.def("partial_trace", bindResult(&dd::Package::partialTrace), "mat"_a,
-         "eliminate"_a,
-         // keep the DD package alive while the returned matrix DD is alive.
-         nb::keep_alive<0, 1>(), R"pb(Compute the partial trace of a matrix.
+  dd.def(
+      "partial_trace",
+      [](dd::Package& p, const MatrixDDHandle& mat,
+         const std::vector<bool>& eliminate) {
+        return MatrixDDHandle::acquire(
+            p, unwrap(p.partialTrace(mat.edgeIn(p), eliminate)));
+      },
+      "mat"_a, "eliminate"_a, R"pb(Compute the partial trace of a matrix.
 
 Args:
     mat: The matrix.
@@ -700,8 +662,8 @@ Returns:
 
   dd.def(
       "trace",
-      [](dd::Package& p, const dd::mEdge& mat, const size_t numQubits) {
-        return std::complex<dd::fp>{unwrap(p.trace(mat, numQubits))};
+      [](dd::Package& p, const MatrixDDHandle& mat, const size_t numQubits) {
+        return std::complex<dd::fp>{unwrap(p.trace(mat.edgeIn(p), numQubits))};
       },
       "mat"_a, "num_qubits"_a, R"pb(Compute the trace of a matrix.
 

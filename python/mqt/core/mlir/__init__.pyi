@@ -1365,7 +1365,6 @@ class QCOProgram(Program):
             initial_state: State covering the program's qubit arguments and static sites.
                 Allocations append new zero qubits above the input wires. Use
                 ``dd_package.zero_state(0)`` when the program allocates all its qubits.
-                Simulation consumes one live input reference from ``dd_package``.
             dd_package: DD package that grows as needed.
             seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
@@ -1373,7 +1372,7 @@ class QCOProgram(Program):
             Output state DD.
 
         Raises:
-            ValueError: When ``initial_state`` has no live reference in ``dd_package``,
+            ValueError: When ``initial_state`` belongs to a different DD package,
                 has too few qubits, or the program is unsupported for simulation.
         """
 
