@@ -3557,6 +3557,53 @@ TEST_F(MappingPassFixture, MapCircuitWithQubitPairBlock) {
   EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
 }
 
+TEST_F(MappingPassFixture, RoutePastPartialReadoutBarrier) {
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      6, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      NativeOperations::unrestricted()));
+  auto input =
+      QCOProgramBuilder::build(context.get(), [](QCOProgramBuilder& builder) {
+        auto bits = builder.allocClassicalBitRegister(6);
+        SmallVector<Value> qubits(6);
+        for (auto& qubit : qubits) {
+          qubit = builder.allocQubit();
+        }
+        qubits[0] = builder.x(qubits[0]);
+        qubits[5] = builder.x(qubits[5]);
+        // Wire 1 waits at the barrier while wire 0 reaches four partners.
+        // On a line each SWAP can expose at most one new neighbor.
+        for (size_t i = 5; i > 1; --i) {
+          std::tie(qubits[0], qubits[i]) = builder.cx(qubits[0], qubits[i]);
+        }
+        qubits = builder.barrier(qubits);
+        for (auto [i, qubit] : llvm::enumerate(qubits)) {
+          auto measured = builder.measure(qubit, bits, static_cast<int64_t>(i));
+          builder.sink(measured.first);
+        }
+        return bits;
+      });
+  const auto expected = qco::sample(getEntryPoint(*input), 1, 42);
+  ASSERT_TRUE(succeeded(expected));
+  // Force shortest-path SWAP chains, including the identity trial's 0-5 pair.
+  for (const size_t lookahead : {0U, 8U}) {
+    SCOPED_TRACE(lookahead);
+    OwningOpRef<ModuleOp> moduleOp = input->clone();
+    ASSERT_TRUE(succeeded(runMapping(
+        *moduleOp, target,
+        MappingPassOptions{
+            .nlookahead = lookahead, .ntrials = 2, .searchMemoryLimit = 0})));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    size_t swaps = 0;
+    moduleOp->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_GE(swaps, 2U);
+    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_EQ(*actual, *expected);
+  }
+}
+
 TEST_F(MappingPassFixture, MapClassicalResultCapturedByNestedRegion) {
   const auto target = getSquareGridTarget(3);
   constexpr StringLiteral source = R"mlir(

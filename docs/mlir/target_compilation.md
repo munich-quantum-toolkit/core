@@ -417,6 +417,10 @@ operations on each wire once. It reuses these steps in both directions. For
 control flow or incomplete wire traversals, it follows the program graph on each
 trial.
 
+After a SWAP, the mapper updates the recorded interactions that depend on the
+moved qubits. It also checks wires waiting at a readout barrier. Each trial
+keeps its own position on each wire.
+
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
 remaining layouts by the number of inserted SWAPs. Final synthesis can change
