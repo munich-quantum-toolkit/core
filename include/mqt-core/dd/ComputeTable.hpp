@@ -16,6 +16,7 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/statistics/TableStatistics.hpp"
 
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/Error.h"
 
 #include <bit>
@@ -156,9 +157,14 @@ private:
 
   // Storage is allocated on the first insertion, so unused tables cost nothing.
   void allocate() {
-    if (!table.empty()) {
+    if (!table.empty()) [[likely]] {
       return;
     }
+    allocateStorage();
+  }
+
+  // Keep the rare allocation out of the inlined insertion path.
+  LLVM_ATTRIBUTE_NOINLINE void allocateStorage() {
     std::vector<Entry> entries(stats.numBuckets);
     std::vector<bool> occupied(stats.numBuckets, false);
     table.swap(entries);
