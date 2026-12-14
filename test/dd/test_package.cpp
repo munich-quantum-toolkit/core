@@ -1414,6 +1414,58 @@ TEST(DDPackageTest, NormalizationDominantPhaseIsIndependentOfScale) {
   check.template operator()<mNode, CachedEdge>();
 }
 
+TEST(DDPackageTest, VectorNormalizationPathsShareNodes) {
+  const auto tolerance = RealNumber::eps;
+  for (const auto& [first, second] : {
+           std::pair{ComplexValue{0.6, 0.}, ComplexValue{0., 0.8}},
+           std::pair{ComplexValue{0.3, -0.2}, ComplexValue{-0.5, 0.4}},
+           std::pair{ComplexValue{1e-3, 0.}, ComplexValue{0.5, 0.5}},
+           // Nearly equal and nearly opposite coefficients.
+           std::pair{ComplexValue{0.5, 0.25},
+                     ComplexValue{0.5 + (0.75 * tolerance), 0.25}},
+           std::pair{ComplexValue{0.5, 0.25},
+                     ComplexValue{-0.5, -0.25 + (0.75 * tolerance)}},
+       }) {
+    SCOPED_TRACE(ComplexValue::toString(first.r, first.i) + ", " +
+                 ComplexValue::toString(second.r, second.i));
+    auto packageOwner = value(Package::create(1));
+    auto& package = *packageOwner;
+    const auto edge =
+        package.makeDDNode(0, std::array{
+                                  vEdge::terminal(package.cn.lookup(first)),
+                                  vEdge::terminal(package.cn.lookup(second)),
+                              });
+    const auto cached = package.makeDDNode<vNode, CachedEdge>(
+        0, {
+               vCachedEdge::terminal(first),
+               vCachedEdge::terminal(second),
+           });
+    EXPECT_EQ(edge.p, cached.p);
+    EXPECT_TRUE(edge.w.approximatelyEquals(package.cn.lookup(cached.w)));
+  }
+
+  // Numbers stored near the top weight 5 and the smaller child weight 0.6
+  // must not make the paths choose different representatives.
+  auto packageOwner = value(Package::create(1));
+  auto& package = *packageOwner;
+  const std::array stored{
+      package.cn.lookup(5. + (0.9 * tolerance)),
+      package.cn.lookup(0.6 - (1.05 * tolerance)),
+  };
+  const auto edge =
+      package.makeDDNode(0, std::array{
+                                vEdge::terminal(package.cn.lookup(3.)),
+                                vEdge::terminal(package.cn.lookup(4.)),
+                            });
+  const auto cached = package.makeDDNode<vNode, CachedEdge>(
+      0, {
+             vCachedEdge::terminal(ComplexValue{3.}),
+             vCachedEdge::terminal(ComplexValue{4.}),
+         });
+  EXPECT_EQ(edge.p, cached.p);
+  EXPECT_TRUE(edge.w.approximatelyEquals(stored[0]));
+}
+
 TEST(DDPackageTest, BalancedNormalizationBoundsErrorAndSharesWeights) {
   for (const fp scale : {1e-8, 1., 1e8}) {
     for (const fp sign : {1., -1.}) {

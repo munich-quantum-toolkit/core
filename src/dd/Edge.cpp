@@ -10,6 +10,7 @@
 
 #include "dd/Edge.hpp"
 
+#include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -201,66 +202,11 @@ template <class Node> void Edge<Node>::mark() const noexcept {
 
 Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& e,
                       MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{e[0].w.exactlyZero(), e[1].w.exactlyZero()};
-
-  if (zero[0]) {
-    if (zero[1]) {
-      mm.returnEntry(*p);
-      return vEdge::zero();
-    }
-    p->e = e;
-    vEdge r{.p = p, .w = e[1].w};
-    p->e[1].w = Complex::one();
-    return r;
-  }
-
-  p->e = e;
-  if (zero[1]) {
-    vEdge r{.p = p, .w = e[0].w};
-    p->e[0].w = Complex::one();
-    return r;
-  }
-
-  const auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-  };
-
-  const auto mag2 = std::array{weights[0].mag2(), weights[1].mag2()};
-
-  // Keep the dominant phase independent of the incoming scale.
-  const auto argMax =
-      mag2[1] - mag2[0] > RealNumber::eps * std::max(mag2[0], mag2[1]) ? 1U
-                                                                       : 0U;
-  const auto& maxMag2 = mag2[argMax];
-
-  const auto argMin = 1U - argMax;
-  const auto& minMag2 = mag2[argMin];
-
-  const auto norm = std::sqrt(maxMag2 + minMag2);
-  const auto maxMag = std::sqrt(maxMag2);
-  const auto maxWeight = maxMag / norm;
-  p->e[argMax].w = cn.lookup(maxWeight);
-  // Preserve the dominant coefficient after interning its normalized weight.
-  const auto topWeight = weights[argMax] / RealNumber::val(p->e[argMax].w.r);
-  assert(!p->e[argMax].w.exactlyZero() &&
-         "Max edge weight should not be zero.");
-
-  vEdge r = {.p = p, .w = cn.lookup(topWeight)};
-  assert(!r.w.exactlyZero() && "Top edge weight should not be zero.");
-
-  // Lookup can round the top weight; normalize against the stored value.
-  const auto minWeight = weights[argMin] / r.w;
-  auto& min = p->e[argMin];
-  min.w = cn.lookup(minWeight);
-  if (min.w.exactlyZero()) {
-    assert(p->e[argMax].w.exactlyOne() &&
-           "Edge weight should be one when minWeight is zero.");
-    min.p = vNode::getTerminal();
-  }
-
-  return r;
+  // Share the normalization of computed results, so equal states built either
+  // way get equal nodes.
+  return cn.lookup(normalize(
+      p, std::array{vCachedEdge{e[0].p, e[0].w}, vCachedEdge{e[1].p, e[1].w}},
+      mm, cn));
 }
 
 Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
