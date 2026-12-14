@@ -96,10 +96,9 @@ struct Execution {
       qdmi::diagnostics::error("{0}", llvm::toString(qcProgram.takeError()));
       return false;
     }
-    if (nativeOpenQASM2 &&
-        llvm::failed(mlir::qc::detail::defineNativeOpenQASM2OpaqueGates(
-            qcProgram->module(), qdmi::dd::supportsFixedOperation))) {
-      return false;
+    if (nativeOpenQASM2) {
+      mlir::qc::detail::defineNativeOpenQASM2OpaqueGates(
+          qcProgram->module(), qdmi::dd::supportsFixedOperation);
     }
     auto qcoProgram = std::move(*qcProgram).intoQCO();
     if (llvm::failed(qcoProgram)) {

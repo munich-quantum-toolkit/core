@@ -67,7 +67,7 @@ translateOpenQASMToQC(StringRef source, MLIRContext* context,
 
 namespace detail {
 /// Supply catalog bodies for opaque gates supported by the OpenQASM 2 receiver.
-[[nodiscard]] LogicalResult defineNativeOpenQASM2OpaqueGates(
+void defineNativeOpenQASM2OpaqueGates(
     ModuleOp moduleOp,
     llvm::function_ref<bool(StringRef name, size_t parameters, size_t qubits)>
         supportsGate);

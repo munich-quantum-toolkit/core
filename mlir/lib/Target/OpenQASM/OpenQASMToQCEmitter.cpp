@@ -221,25 +221,13 @@ public:
       }
       if (output.kind == frontend::OutputKind::Scalar) {
         auto value = scalarValues.at(output.symbol);
-        if (!value) {
-          emitError(getLocation(program.scalars[output.symbol].location))
-              << "OpenQASM QC emission error: output scalar '"
-              << program.scalars[output.symbol].name << "' has no value";
-          return nullptr;
-        }
+        assert(value && "semantic analysis requires initialized outputs");
         results.push_back(value);
         continue;
       }
-      const auto outputRegister =
-          static_cast<frontend::RegisterId>(output.symbol);
-      auto reg = classicalRegisters[outputRegister];
-      if (!reg) {
-        emitError(getLocation(program.registers[outputRegister].location))
-            << "OpenQASM QC emission error: output register '"
-            << program.registers[outputRegister].name
-            << "' has no classical storage";
-        return nullptr;
-      }
+      auto reg =
+          classicalRegisters[static_cast<frontend::RegisterId>(output.symbol)];
+      assert(reg && "the global declaration of an output allocates it");
       results.push_back(reg);
     }
 
@@ -1057,6 +1045,7 @@ private:
   [[nodiscard]] func::CallOp emitSubroutineCall(frontend::SubroutineCallId id) {
     const auto& call = program.calls.at(id);
     auto function = subroutineFunctions_[call.callee];
+    assert(function && "semantic analysis requires definitions before calls");
     SmallVector<Value> operands;
     operands.reserve(call.arguments.size());
     const auto& parameters = program.subroutines[call.callee].parameters;
@@ -1078,8 +1067,7 @@ private:
       }
       operands.push_back(value);
     }
-    if (!function ||
-        function.getArgumentTypes() != ValueRange(operands).getTypes()) {
+    if (function.getArgumentTypes() != ValueRange(operands).getTypes()) {
       emitError(getLocation(call.location))
           << "OpenQASM QC emission error: subroutine call does not match its "
              "verified declaration";
@@ -1185,30 +1173,31 @@ private:
         {function, statementsRequireStructuredControlFlow(gate.body)});
   }
 
-  LogicalResult emitResolvedGate(const frontend::GateApplication& application,
-                                 const Location loc, ValueRange parameters,
-                                 ValueRange qubits) {
+  void emitResolvedGate(const frontend::GateApplication& application,
+                        const Location loc, ValueRange parameters,
+                        ValueRange qubits) {
     if (const auto* id = std::get_if<frontend::GateId>(&application.callee)) {
       auto function = customGates[*id].function;
       SmallVector<Value> operands(parameters);
       llvm::append_range(operands, qubits);
       std::ignore = builder.call(function, operands);
-      return success();
+      return;
     }
 
-    return emitCatalogGate(
-        builder, std::get<const GateCatalogEntry*>(application.callee), loc,
-        parameters, qubits, program.openQASM2);
+    emitCatalogGate(builder,
+                    std::get<const GateCatalogEntry*>(application.callee), loc,
+                    parameters, qubits, program.openQASM2);
   }
 
 public:
-  [[nodiscard]] static LogicalResult
-  emitCatalogGate(OpBuilder& opBuilder, const GateCatalogEntry* catalog,
-                  Location loc, ValueRange parameters, ValueRange qubits,
-                  bool openQASM2) {
-    if (qubits.size() != catalog->qubitCount()) {
-      return failure();
-    }
+  /// Emits a catalog gate whose parameter and qubit counts match its entry.
+  static void emitCatalogGate(OpBuilder& opBuilder,
+                              const GateCatalogEntry* catalog, Location loc,
+                              ValueRange parameters, ValueRange qubits,
+                              bool openQASM2) {
+    assert(parameters.size() == catalog->parameterCount &&
+           qubits.size() == catalog->qubitCount() &&
+           "callers validate the signature of a catalog gate");
     // emitStandardGate owns the controls intrinsic to the gate (e.g. CU).
     const auto controls =
         catalog->controlCount -
@@ -1250,29 +1239,29 @@ public:
       return qc::emitStandardGate(opBuilder, loc, catalog->gate, parameters,
                                   bodyQubits);
     };
-    LogicalResult result = failure();
     qc::emitGateWithModifiers(
         opBuilder, loc, qubits.take_front(controls),
         qubits.drop_front(controls),
-        /*openControls=*/{}, catalog->inverse,
-        [&](ValueRange aliases) { result = emitBody(aliases); });
-    return result;
+        /*openControls=*/{}, catalog->inverse, [&](ValueRange aliases) {
+          [[maybe_unused]] const auto result = emitBody(aliases);
+          assert(succeeded(result) &&
+                 "a catalog entry takes its counts from its standard gate");
+        });
   }
 
 private:
-  LogicalResult
-  emitModifiers(const frontend::GateApplication& application,
-                const Location loc, ValueRange parameters,
-                ArrayRef<int64_t> controlCounts,
-                ArrayRef<std::variant<double, Value>> modifierOperands,
-                const size_t position, ValueRange qubits) {
+  void emitModifiers(const frontend::GateApplication& application,
+                     const Location loc, ValueRange parameters,
+                     ArrayRef<int64_t> controlCounts,
+                     ArrayRef<std::variant<double, Value>> modifierOperands,
+                     const size_t position, ValueRange qubits) {
     if (position == application.modifiers.size()) {
-      return emitResolvedGate(application, loc, parameters, qubits);
+      emitResolvedGate(application, loc, parameters, qubits);
+      return;
     }
-    LogicalResult result = success();
     const auto emitBody = [&](ValueRange aliases) {
-      result = emitModifiers(application, loc, parameters, controlCounts,
-                             modifierOperands, position + 1, aliases);
+      emitModifiers(application, loc, parameters, controlCounts,
+                    modifierOperands, position + 1, aliases);
     };
     switch (application.modifiers[position].kind) {
     case frontend::ModifierKind::Inv:
@@ -1290,7 +1279,6 @@ private:
       break;
     }
     }
-    return result;
   }
 
   void emitGateApplication(const frontend::GateApplication& application,
@@ -1392,20 +1380,9 @@ private:
       }
     };
     flipNegativeControls();
-    const auto result =
-        emitModifiers(application, loc, parameters, controlCounts,
-                      modifierOperands, 0, qubits);
+    emitModifiers(application, loc, parameters, controlCounts, modifierOperands,
+                  0, qubits);
     flipNegativeControls();
-    if (failed(result)) {
-      emissionFailed = true;
-      const auto* id = std::get_if<frontend::GateId>(&application.callee);
-      const auto name =
-          id != nullptr
-              ? StringRef(program.gates[*id].name)
-              : std::get<const GateCatalogEntry*>(application.callee)->name;
-      emitError(loc) << "OpenQASM QC emission error: gate '" << name
-                     << "' cannot be translated to the QC dialect";
-    }
   }
 
   [[nodiscard]] Value emitScalarCast(Value value,
@@ -2942,7 +2919,7 @@ OwningOpRef<ModuleOp> emitOpenQASMToQC(const frontend::TypedProgram& program,
   return OpenQASMToQCEmitter(program, context, operationLimit).emit();
 }
 
-LogicalResult defineNativeOpenQASM2OpaqueGates(
+void defineNativeOpenQASM2OpaqueGates(
     ModuleOp moduleOp,
     llvm::function_ref<bool(StringRef, size_t, size_t)> supportsGate) {
   for (auto function : moduleOp.getOps<func::FuncOp>()) {
@@ -2979,14 +2956,10 @@ LogicalResult defineNativeOpenQASM2OpaqueGates(
     auto parameters = arguments.take_front(parameterCount);
     auto qubits = arguments.drop_front(parameterCount);
     const auto loc = function.getLoc();
-    if (failed(OpenQASMToQCEmitter::emitCatalogGate(opBuilder, &signature, loc,
-                                                    parameters, qubits,
-                                                    /*openQASM2=*/true))) {
-      return function.emitError("failed to define native OpenQASM gate");
-    }
+    OpenQASMToQCEmitter::emitCatalogGate(opBuilder, &signature, loc, parameters,
+                                         qubits, /*openQASM2=*/true);
     func::ReturnOp::create(opBuilder, loc);
   }
-  return success();
 }
 
 } // namespace mlir::qc::detail
