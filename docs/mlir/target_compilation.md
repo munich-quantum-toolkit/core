@@ -326,12 +326,17 @@ records the output permutation in the qubit layout. All-to-all targets also
 elide nonterminal permutations through supported tensor accesses and structured
 control flow.
 
-On targets with uniform operation support, the compiler also recognizes three
-alternating CX gates as a SWAP, including a middle CX reversed by Hadamards on
-both wires. Recovery requires a straight-line entry without helper functions,
-delays or fixed qubits. On explicit graphs it skips programs that mix scalar
-allocations with tensor accesses, since restoring ownership can require physical
-SWAPs.
+The compiler also recognizes three alternating CX gates as a SWAP, including a
+middle CX reversed by Hadamards on both wires. Recovery requires a straight-line
+entry without helper functions, delays or fixed qubits. On explicit graphs it
+skips programs that mix scalar allocations with tensor accesses, since restoring
+ownership can require physical SWAPs.
+
+On targets with nonuniform operation support, recovery requires a common
+single-qubit basis and an entangler available on every coupling. This lets the
+compiler resynthesize numeric one- and two-qubit gates after moving them. All
+other gates, measurements and resets in the circuit must be supported at every
+legal placement.
 
 ### Clifford resynthesis
 

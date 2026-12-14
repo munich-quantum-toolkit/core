@@ -366,9 +366,11 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
 
-    For targets with uniform operation support, both modes also recognize
-    three alternating CX gates as a SWAP. The middle CX can reverse direction
-    through Hadamards on both wires. This requires a prepared, straight-line
+    Both modes recognize three alternating CX gates as a SWAP. The middle CX
+    can reverse direction through Hadamards on both wires. On targets with
+    nonuniform support, recovery requires a common synthesis basis including
+    an entangler. Operations other than numeric one- and two-qubit gates must
+    be available at every placement. This requires a prepared, straight-line
     entry circuit without helper functions, delays or fixed qubits. On explicit
     graphs, recovery skips circuits mixing scalar allocations and tensor
     accesses.

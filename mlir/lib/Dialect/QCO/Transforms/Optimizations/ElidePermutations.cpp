@@ -886,8 +886,24 @@ static Operation* skipLocalGates(Operation* op, bool seenGate) {
   return op;
 }
 
+// With a common synthesis basis, numeric one- and two-qubit gates can be
+// lowered again after a permutation. Other gates and observations must be
+// native on every possible placement.
+static bool canRetarget(Operation& op, const CompilerTarget& target) {
+  if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
+    return ((gate.isSingleQubit() || gate.isTwoQubit()) &&
+            gate.hasCompileTimeKnownUnitaryMatrix()) ||
+           target.supports(&op);
+  }
+  if (isa<MeasureOp, ResetOp>(op)) {
+    return target.supports(&op);
+  }
+  return isa<AllocOp, qtensor::AllocOp>(op) || isTerminalBookkeeping(&op);
+}
+
 static bool canRecoverSwaps(Block& block, const CompilerTarget& target) {
-  if (!target.hasUniformOperationSupport()) {
+  const bool uniform = target.hasUniformOperationSupport();
+  if (!uniform && target.synthesisEntanglers().empty()) {
     return false;
   }
   // Crossing between a scalar allocation and a tensor slot can require
@@ -900,7 +916,8 @@ static bool canRecoverSwaps(Block& block, const CompilerTarget& target) {
     scalar |= isa<AllocOp>(op);
     tensor |= isa<qtensor::ExtractOp>(op);
     return (explicitGraph && scalar && tensor) || isa<StaticOp, DelayOp>(op) ||
-           (op.getNumRegions() != 0 && !isa<CtrlOp>(op));
+           (op.getNumRegions() != 0 && !isa<CtrlOp>(op)) ||
+           (!uniform && !canRetarget(op, target));
   });
 }
 
