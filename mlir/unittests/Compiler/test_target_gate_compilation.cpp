@@ -1085,6 +1085,38 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesReusableFunctions) {
   EXPECT_TRUE(verify(program->module()).succeeded());
 }
 
+TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
+  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
+    include "stdgates.inc";
+    gate pair a, b { gphase(0.17); h a; cx a, b; rz(0.3) b; }
+    qubit[2] q;
+    pair q[0], q[1];
+    pair q[1], q[0];
+  )");
+  MQT_ASSERT_SUCCESS(qc);
+  auto input = std::move(*qc).intoQCO();
+  ASSERT_TRUE(mlir::succeeded(input));
+  auto reference = input->copy();
+  ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  for (const bool synthesisOnly : {false, true}) {
+    SCOPED_TRACE(synthesisOnly);
+    auto program = input->copy();
+    ASSERT_TRUE(succeeded(synthesisOnly
+                              ? program.synthesizeForTarget(environment)
+                              : program.compileForTarget(environment)));
+    expectFullUnitaryEqual(reference.module(), program.module(), 2);
+  }
+}
+
 TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
   constexpr llvm::StringLiteral source = R"mlir(module {
     func.func private @flip(%q: memref<2x!qc.qubit>) {
