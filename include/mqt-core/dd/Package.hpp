@@ -29,6 +29,7 @@
 #include "dd/RealNumberUniqueTable.hpp"
 #include "dd/UniqueTable.hpp"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -45,12 +46,11 @@
 #include <map>
 #include <memory>
 #include <random>
-#include <ranges>
 #include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -185,107 +185,102 @@ public:
     }
   }
 
-  /// Add the DD to a tracking hashset and update its reference count.
+  /// Acquire a reference that keeps a DD alive during garbage collection.
   ///
   /// @tparam Node The node type of the edge.
   /// @param e The edge to increase the reference count of.
   template <class Node> void incRef(const Edge<Node>& e) {
     if (Edge<Node>::trackingRequired(e)) {
-      roots.addToRoots(e);
+      ++roots<Node>()[e];
     }
   }
 
-  /// Decrease the DD's reference count and remove it from the tracking hashset
-  /// if the count hits zero.
+  /// Release a reference acquired with @ref incRef.
   ///
   /// @tparam Node The node type of the edge.
   /// @param e The edge to decrease the reference count of.
   /// @pre Every tracked edge has a reference in this package.
   template <class Node> void decRef(const Edge<Node>& e) {
     if (Edge<Node>::trackingRequired(e)) {
-      roots.removeFromRoots(e);
-    }
-  }
-
-  template <class Node> [[nodiscard]] auto& getRootSet() noexcept {
-    return roots.getRoots<Node>();
-  }
-
-private:
-  struct RootSetManager {
-    template <class Node> struct RootEqual {
-      bool operator()(const Edge<Node>& a, const Edge<Node>& b) const noexcept {
-        return a.p == b.p && a.w.r == b.w.r && a.w.i == b.w.i;
-      }
-    };
-    template <class Node>
-    using RootSet = std::unordered_map<Edge<Node>, std::size_t,
-                                       std::hash<Edge<Node>>, RootEqual<Node>>;
-
-    /// Add to respective root set.
-    template <class Node> void addToRoots(const Edge<Node>& e) {
-      ++getRoots<Node>()[e];
-    }
-
-    /// Remove from respective root set.
-    template <class Node> void removeFromRoots(const Edge<Node>& e) {
-      auto& set = getRoots<Node>();
+      auto& set = roots<Node>();
       const auto it = set.find(e);
       assert(it != set.end() && "Edge is not part of the root set.");
       if (--it->second == 0U) {
         set.erase(it);
       }
     }
+  }
 
-    /// Mark edges contained in all root sets.
-    void mark() noexcept {
-      RootSetManager::mark(vRoots);
-      RootSetManager::mark(mRoots);
+  /// Check whether a DD is safe from garbage collection.
+  ///
+  /// @return True if the package holds a reference to @p e, or if @p e needs
+  /// none because it is a terminal with a static weight.
+  template <class Node>
+  [[nodiscard]] bool holdsReference(const Edge<Node>& e) const {
+    return referenceCount(e) != 0U || !Edge<Node>::trackingRequired(e);
+  }
+
+  /// Get the number of references that the package holds to @p e.
+  template <class Node>
+  [[nodiscard]] size_t referenceCount(const Edge<Node>& e) const {
+    return roots<Node>().lookup(e);
+  }
+
+  /// Get the number of distinct vector (`vNode`) or matrix (`mNode`) DDs that
+  /// hold references.
+  template <class Node> [[nodiscard]] size_t numReferencedDDs() const {
+    return roots<Node>().size();
+  }
+
+private:
+  /// Identify a referenced DD by its node and the addresses of its weight.
+  template <class Node> struct RootInfo {
+    using Key = std::tuple<const Node*, const RealNumber*, const RealNumber*>;
+    static Edge<Node> getEmptyKey() {
+      return {.p = llvm::DenseMapInfo<Node*>::getEmptyKey(),
+              .w = Complex::zero()};
     }
-
-    /// Clear all root sets.
-    void reset() {
-      vRoots.clear();
-      mRoots.clear();
+    static Edge<Node> getTombstoneKey() {
+      return {.p = llvm::DenseMapInfo<Node*>::getTombstoneKey(),
+              .w = Complex::zero()};
     }
-
-  private:
-    /// Mark edges contained in @p roots.
-    template <class Node> static void mark(const RootSet<Node>& roots) {
-      for (auto& edge : roots | std::views::keys) {
-        edge.mark();
-      }
+    static unsigned getHashValue(const Edge<Node>& e) {
+      return llvm::DenseMapInfo<Key>::getHashValue(Key{e.p, e.w.r, e.w.i});
     }
-
-    /// Return vector roots.
-    template <class Node>
-    auto& getRoots() noexcept
-      requires(IsVector<Node>)
-    {
-      return vRoots;
+    static bool isEqual(const Edge<Node>& a, const Edge<Node>& b) {
+      return a.p == b.p && a.w.r == b.w.r && a.w.i == b.w.i;
     }
-
-    /// Return matrix roots.
-    template <class Node>
-    auto& getRoots() noexcept
-      requires(IsMatrix<Node>)
-    {
-      return mRoots;
-    }
-
-    RootSet<vNode> vRoots;
-    RootSet<mNode> mRoots;
-
-    template <class Node> friend auto& Package::getRootSet() noexcept;
   };
+  template <class Node>
+  using RootSet = llvm::DenseMap<Edge<Node>, size_t, RootInfo<Node>>;
 
-  RootSetManager roots;
+  template <class Node> [[nodiscard]] RootSet<Node>& roots() noexcept {
+    if constexpr (IsVector<Node>) {
+      return vRoots_;
+    } else {
+      return mRoots_;
+    }
+  }
+  template <class Node>
+  [[nodiscard]] const RootSet<Node>& roots() const noexcept {
+    if constexpr (IsVector<Node>) {
+      return vRoots_;
+    } else {
+      return mRoots_;
+    }
+  }
+
+  /// Mark every referenced DD for garbage collection.
+  void markRoots() noexcept;
+
+  RootSet<vNode> vRoots_;
+  RootSet<mNode> mRoots_;
 
 public:
   /// Trigger garbage collection on all unique tables.
   ///
   /// Mark-and-sweep algorithm: First, mark all nodes and complex
-  /// numbers tracked in @p roots. Second, sweep every unique table. A sweep
+  /// numbers that hold references. Second, sweep every unique table. A sweep
   /// removes the unmarked entries and clears the marks of the entries it keeps.
   /// @note By default, garbage collection is only triggered if the unique
   /// tables report that a collection might be necessary.

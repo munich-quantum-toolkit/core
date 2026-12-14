@@ -214,11 +214,11 @@ TEST(StateGenerationTest, FromVectorScalar) {
   auto const psi = value(makeStateFromVector({alpha}, *dd));
 
   EXPECT_TRUE(psi.isTerminal());
-  ASSERT_TRUE(dd->getRootSet<vNode>().contains(psi));
+  ASSERT_TRUE(dd->holdsReference(psi));
   dd->garbageCollect(true);
   EXPECT_TRUE(psi.w.approximatelyEquals(dd->cn.lookup(alpha)));
   EXPECT_NO_THROW(dd->decRef(psi));
-  EXPECT_TRUE(dd->getRootSet<vNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(StateGenerationTest, FromVector) {

@@ -981,8 +981,7 @@ buildQCOFunctionality(const mlir::QCOProgram& program, dd::Package& ddPackage) {
                                               const dd::VectorDD& initialState,
                                               dd::Package& ddPackage,
                                               std::optional<uint32_t> seed) {
-  if (dd::VectorDD::trackingRequired(initialState) &&
-      !ddPackage.getRootSet<dd::vNode>().contains(initialState)) {
+  if (!ddPackage.holdsReference(initialState)) {
     throw nb::value_error(
         "initial_state must have a live reference in dd_package");
   }

@@ -954,37 +954,32 @@ TEST(DDPackageTest, RejectsConflictingControlPolarities) {
 TEST(DDPackageTest, ResetClearsRoots) {
   auto dd = value(Package::create(2));
 
-  const auto& vRoots = dd->getRootSet<vNode>();
-  const auto& mRoots = dd->getRootSet<mNode>();
-
   const auto vec = value(dd::makeZeroState(2, *dd));
   const auto mat = getDD(TestGate(0, Fixture::X), *dd);
 
   dd->incRef(vec);
   dd->incRef(mat);
 
-  EXPECT_EQ(vRoots.size(), 1U);
-  EXPECT_EQ(mRoots.size(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<vNode>(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<mNode>(), 1U);
 
   (*dd).reset();
 
-  EXPECT_TRUE(vRoots.empty());
-  EXPECT_TRUE(mRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
+  EXPECT_TRUE(dd->numReferencedDDs<mNode>() == 0U);
 }
 
 TEST(DDPackageTest, DuplicatetrackDoesNotLeaveStaleRoot) {
   auto dd = value(Package::create(1));
 
-  auto& vRoots = dd->getRootSet<vNode>();
-
   auto const vec = value(dd::makeZeroState(1, *dd));
-  EXPECT_EQ(vRoots.size(), 1U);
+  EXPECT_EQ(dd->numReferencedDDs<vNode>(), 1U);
   dd->incRef(vec);
-  EXPECT_EQ(vRoots.at(vec), 2U);
+  EXPECT_EQ(dd->referenceCount(vec), 2U);
   dd->decRef(vec);
-  EXPECT_EQ(vRoots.at(vec), 1U);
+  EXPECT_EQ(dd->referenceCount(vec), 1U);
   dd->decRef(vec);
-  EXPECT_TRUE(vRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(DDPackageTest, Inverse) {
@@ -1009,15 +1004,13 @@ TEST(DDPackageTest, Inverse) {
 TEST(DDPackageTest, trackTwiceThenuntrackTwice) {
   auto dd = value(Package::create(1));
 
-  auto& mRoots = dd->getRootSet<mNode>();
-
   auto const x = getDD(TestGate(0, Fixture::X), *dd);
 
   // add the same edge twice
   dd->incRef(x);
   dd->incRef(x);
-  EXPECT_EQ(mRoots.size(), 1U);
-  EXPECT_EQ(mRoots.at(x), 2U);
+  EXPECT_EQ(dd->numReferencedDDs<mNode>(), 1U);
+  EXPECT_EQ(dd->referenceCount(x), 2U);
 
   dd->garbageCollect(true);
 
@@ -1026,9 +1019,9 @@ TEST(DDPackageTest, trackTwiceThenuntrackTwice) {
 
   // remove the edge twice
   dd->decRef(x);
-  EXPECT_EQ(mRoots.at(x), 1U);
+  EXPECT_EQ(dd->referenceCount(x), 1U);
   dd->decRef(x);
-  EXPECT_TRUE(mRoots.empty());
+  EXPECT_TRUE(dd->numReferencedDDs<mNode>() == 0U);
 
   dd->garbageCollect(true);
 
@@ -2524,7 +2517,7 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   const auto second = mEdge::terminal(package->cn.lookupRoot(secondValue));
   package->incRef(first);
   package->incRef(second);
-  EXPECT_EQ(package->getRootSet<mNode>().size(), 2U);
+  EXPECT_EQ(package->numReferencedDDs<mNode>(), 2U);
   package->garbageCollect(true);
   EXPECT_EQ(package->cUniqueTable.getStats().numEntries, 2U);
   EXPECT_EQ(RealNumber::val(first.w.r), 1e-100);

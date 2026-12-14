@@ -78,7 +78,8 @@ TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
     amplitude /= std::sqrt(norm);
   }
   const auto state = mqt::test::value(makeStateFromVector(amplitudes, package));
-  const auto roots = package.getRootSet<vNode>();
+  const auto referenced = package.numReferencedDDs<vNode>();
+  const auto references = package.referenceCount(state);
   std::vector<PauliObservable> observables;
   constexpr std::string_view alphabet = "IXYZ";
   for (size_t label = 0; label < 64; ++label) {
@@ -106,20 +107,22 @@ TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
             (.125 * densePauliExpectation(amplitudes, "III")),
         1e-12);
   }
-  EXPECT_EQ(package.getRootSet<vNode>(), roots);
-  EXPECT_TRUE(package.getRootSet<mNode>().empty());
+  EXPECT_EQ(package.numReferencedDDs<vNode>(), referenced);
+  EXPECT_EQ(package.referenceCount(state), references);
+  EXPECT_TRUE(package.numReferencedDDs<mNode>() == 0U);
   package.garbageCollect(true);
   EXPECT_EQ(mqt::test::value(package.expectationValues(state, observables)),
             values);
   package.decRef(state);
-  EXPECT_TRUE(package.getRootSet<vNode>().empty());
+  EXPECT_TRUE(package.numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(PauliExpectations, InvalidInputsLeaveBorrowedStateLive) {
   auto packageOwner = mqt::test::value(Package::create(2));
   auto& package = *packageOwner;
   const auto state = mqt::test::value(makeZeroState(2, package));
-  const auto roots = package.getRootSet<vNode>();
+  const auto referenced = package.numReferencedDDs<vNode>();
+  const auto references = package.referenceCount(state);
   const std::array<PauliObservable, 1> valid{
       PauliObservable{{.paulis = "II", .coefficient = 1.}},
   };
@@ -141,8 +144,9 @@ TEST(PauliExpectations, InvalidInputsLeaveBorrowedStateLive) {
   EXPECT_EQ(mqt::test::errorCode(
                 [&] { return other.expectationValues(state, valid); }),
             std::make_error_code(std::errc::invalid_argument));
-  EXPECT_EQ(package.getRootSet<vNode>(), roots);
-  EXPECT_TRUE(package.getRootSet<mNode>().empty());
+  EXPECT_EQ(package.numReferencedDDs<vNode>(), referenced);
+  EXPECT_EQ(package.referenceCount(state), references);
+  EXPECT_TRUE(package.numReferencedDDs<mNode>() == 0U);
   package.decRef(state);
   EXPECT_EQ(mqt::test::errorCode(
                 [&] { return package.expectationValues(state, valid); }),

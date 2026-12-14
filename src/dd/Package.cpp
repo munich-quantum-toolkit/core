@@ -153,7 +153,17 @@ void Package::reset() {
   clearComputeTables();
   vectorAddPolicy_ = {};
   matrixAddPolicy_ = {};
-  roots.reset();
+  vRoots_.clear();
+  mRoots_.clear();
+}
+
+void Package::markRoots() noexcept {
+  for (const auto& edge : vRoots_.keys()) {
+    edge.mark();
+  }
+  for (const auto& edge : mRoots_.keys()) {
+    edge.mark();
+  }
 }
 
 bool Package::garbageCollect(const bool force) {
@@ -166,7 +176,7 @@ bool Package::garbageCollect(const bool force) {
 
   // Every sweep clears the marks of the entries it keeps, so sweeping all
   // tables replaces a second traversal of the live diagrams.
-  roots.mark();
+  markRoots();
   const bool invC = cUniqueTable.garbageCollect(true) > 0;
   const bool invV = vUniqueTable.garbageCollect(true) > 0;
   const bool invM = mUniqueTable.garbageCollect(true) > 0;
@@ -876,7 +886,7 @@ Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
 Expected<std::vector<fp>>
 Package::expectationValues(const vEdge& state,
                            const std::span<const PauliObservable> observables) {
-  if (vEdge::trackingRequired(state) && !getRootSet<vNode>().contains(state)) {
+  if (!holdsReference(state)) {
     return createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "State must have a live reference in this package.");

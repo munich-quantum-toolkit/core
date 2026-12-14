@@ -54,8 +54,7 @@ auto withMeasurementRng(std::optional<uint32_t> seed, Measure measure) {
 
 template <class Node>
 void requireRoot(dd::Package& package, const dd::Edge<Node>& edge) {
-  if (dd::Edge<Node>::trackingRequired(edge) &&
-      !package.getRootSet<Node>().contains(edge)) {
+  if (!package.holdsReference(edge)) {
     throw nb::value_error("Edge is not part of the root set.");
   }
 }
