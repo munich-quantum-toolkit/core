@@ -24,6 +24,7 @@
 
 #include <complex>
 #include <cstddef>
+#include <limits>
 
 namespace dd {
 
@@ -45,6 +46,15 @@ public:
   /// @param tol The new positive, normal tolerance.
   /// Return failure if the tolerance is not positive and normal.
   [[nodiscard]] static llvm::Error setTolerance(fp tol);
+
+  /// Get the absolute tolerance for canonical weights and comparisons.
+  [[nodiscard]] static fp tolerance() noexcept { return tolerance_; }
+
+  /// Check whether two real numbers differ by at most the tolerance.
+  [[nodiscard]] static bool approximatelyEquals(fp left, fp right) noexcept;
+
+  /// Check whether a real number is at most the tolerance in magnitude.
+  [[nodiscard]] static bool approximatelyZero(fp value) noexcept;
 
   /// Compute the squared magnitude of a complex number.
   ///
@@ -165,6 +175,10 @@ public:
   }
 
 private:
+  /// The default is 1024 times the machine epsilon.
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+  static inline fp tolerance_ = std::numeric_limits<fp>::epsilon() * 1024;
+
   /// A pointer to the unique table to use for calculations
   ComplexTable* uniqueTable;
 };

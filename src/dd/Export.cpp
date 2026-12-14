@@ -16,7 +16,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
@@ -104,7 +103,7 @@ void printLabelPart(raw_ostream& os, const fp part) {
 } // namespace
 
 void printPhaseFormatted(raw_ostream& os, fp r) {
-  const auto tol = RealNumber::eps;
+  const auto tol = ComplexNumbers::tolerance();
 
   r /= PI;
   // special case treatment for +-i
@@ -176,36 +175,36 @@ std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
   const auto mag = ComplexNumbers::mag(a);
   const auto phase = ComplexNumbers::arg(a);
 
-  if (RealNumber::approximatelyZero(mag)) {
+  if (ComplexNumbers::approximatelyZero(mag)) {
     return "0";
   }
 
   std::string result;
   llvm::raw_string_ostream ss(result);
   // magnitude is (almost) 1
-  if (RealNumber::approximatelyEquals(mag, 1.)) {
-    if (RealNumber::approximatelyZero(phase)) {
+  if (ComplexNumbers::approximatelyEquals(mag, 1.)) {
+    if (ComplexNumbers::approximatelyZero(phase)) {
       return "1";
     }
-    if (RealNumber::approximatelyEquals(phase, PI_2)) {
+    if (ComplexNumbers::approximatelyEquals(phase, PI_2)) {
       return "i";
     }
-    if (RealNumber::approximatelyEquals(phase, -PI_2)) {
+    if (ComplexNumbers::approximatelyEquals(phase, -PI_2)) {
       return "-i";
     }
-    if (RealNumber::approximatelyEquals(phase, PI)) {
+    if (ComplexNumbers::approximatelyEquals(phase, PI)) {
       return "-1";
     }
     printPhaseFormatted(ss, phase);
     return result;
   }
 
-  if (RealNumber::approximatelyEquals(std::abs(phase), PI)) {
+  if (ComplexNumbers::approximatelyEquals(std::abs(phase), PI)) {
     ss << "-";
     ComplexValue::printFormatted(ss, mag);
     return result;
   }
-  if (RealNumber::approximatelyZero(phase)) {
+  if (ComplexNumbers::approximatelyZero(phase)) {
     ComplexValue::printFormatted(ss, mag);
     return result;
   }

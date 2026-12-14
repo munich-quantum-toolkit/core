@@ -16,7 +16,6 @@
 #include "dd/Edge.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,7 +53,7 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
 
   // Project nearly equal or opposite coefficients before normalization can
   // amplify their difference. For unit-norm children, the local Euclidean
-  // error is at most eps before roundoff.
+  // error is at most the tolerance before roundoff.
   for (const fp sign : {1., -1.}) {
     const auto other = e[1].w * sign;
     if (e[0].w.approximatelyEquals(other)) {
@@ -67,9 +66,10 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
   const auto mag2 = std::array{e[0].w.mag2(), e[1].w.mag2()};
 
   // Keep the dominant phase independent of the incoming scale.
-  const auto argMax =
-      mag2[1] - mag2[0] > RealNumber::eps * std::max(mag2[0], mag2[1]) ? 1U
-                                                                       : 0U;
+  const auto argMax = mag2[1] - mag2[0] > ComplexNumbers::tolerance() *
+                                              std::max(mag2[0], mag2[1])
+                          ? 1U
+                          : 0U;
   const auto& maxMag2 = mag2[argMax];
 
   const auto argMin = 1U - argMax;
@@ -151,7 +151,8 @@ auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
       maxVal = e[i].w;
     } else {
       if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 > RealNumber::eps * std::max(mag2, maxMag2)) {
+          mag2 - maxMag2 >
+          ComplexNumbers::tolerance() * std::max(mag2, maxMag2)) {
         argMax = i;
         maxMag2 = mag2;
         maxVal = e[i].w;

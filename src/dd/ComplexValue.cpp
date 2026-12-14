@@ -10,8 +10,8 @@
 
 #include "dd/ComplexValue.hpp"
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/SmallString.h"
@@ -28,10 +28,16 @@
 #include <utility>
 
 namespace dd {
-void ComplexValue::writeBinary(llvm::raw_ostream& os) const {
-  RealNumber::writeBinary(r, os);
-  RealNumber::writeBinary(i, os);
+bool ComplexValue::approximatelyEquals(const ComplexValue& c) const noexcept {
+  return ComplexNumbers::approximatelyEquals(r, c.r) &&
+         ComplexNumbers::approximatelyEquals(i, c.i);
 }
+
+bool ComplexValue::approximatelyZero() const noexcept {
+  return ComplexNumbers::approximatelyZero(r) &&
+         ComplexNumbers::approximatelyZero(i);
+}
+
 std::pair<std::uint64_t, std::uint64_t>
 ComplexValue::getLowestFraction(const fp x,
                                 const std::uint64_t maxDenominator) {
@@ -45,7 +51,7 @@ ComplexValue::getLowestFraction(const fp x,
     auto const num = lowerBound.first + upperBound.first;
     auto const den = lowerBound.second + upperBound.second;
     auto const median = static_cast<fp>(num) / static_cast<fp>(den);
-    if (std::abs(x - median) <= RealNumber::eps) {
+    if (std::abs(x - median) <= ComplexNumbers::tolerance()) {
       if (den <= maxDenominator) {
         return std::pair{num, den};
       }
@@ -75,7 +81,7 @@ void ComplexValue::printFormatted(llvm::raw_ostream& os, fp num, bool imaginary,
     os << "+";
   }
 
-  if (RealNumber::approximatelyZero(num)) {
+  if (ComplexNumbers::approximatelyZero(num)) {
     os << "0" << (imaginary ? "i" : "");
     return;
   }
@@ -87,7 +93,7 @@ void ComplexValue::printFormatted(llvm::raw_ostream& os, fp num, bool imaginary,
 
   // suitable fraction a/b found
   if (const auto error = absnum - approx;
-      RealNumber::approximatelyZero(error)) {
+      ComplexNumbers::approximatelyZero(error)) {
     if (fraction.first == 1U && fraction.second == 1U) {
       os << (imaginary ? "i" : "1");
     } else if (fraction.second == 1U) {
@@ -106,7 +112,7 @@ void ComplexValue::printFormatted(llvm::raw_ostream& os, fp num, bool imaginary,
   approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
   // suitable fraction a/(b * sqrt(2)) found
   if (const auto error = abssqrt - approx;
-      RealNumber::approximatelyZero(error)) {
+      ComplexNumbers::approximatelyZero(error)) {
 
     if (fraction.first == 1U && fraction.second == 1U) {
       os << (imaginary ? "i" : "1") << "/√2";
@@ -125,7 +131,8 @@ void ComplexValue::printFormatted(llvm::raw_ostream& os, fp num, bool imaginary,
   fraction = getLowestFraction(abspi);
   approx = static_cast<fp>(fraction.first) / static_cast<fp>(fraction.second);
   // suitable fraction a/b π found
-  if (const auto error = abspi - approx; RealNumber::approximatelyZero(error)) {
+  if (const auto error = abspi - approx;
+      ComplexNumbers::approximatelyZero(error)) {
     const std::string imagUnit = imaginary ? "i" : "";
 
     if (fraction.first == 1U && fraction.second == 1U) {
@@ -158,7 +165,7 @@ std::string ComplexValue::toString(const fp& real, const fp& imag,
     return text;
   };
   const auto zero = [formatted](fp value) {
-    return formatted ? RealNumber::approximatelyZero(value) : value == 0.;
+    return formatted ? ComplexNumbers::approximatelyZero(value) : value == 0.;
   };
 
   if (zero(real) && zero(imag)) {
@@ -174,11 +181,11 @@ std::string ComplexValue::toString(const fp& real, const fp& imag,
   }
   if (!zero(imag)) {
     if (formatted) {
-      if (RealNumber::approximatelyEquals(real, imag)) {
+      if (ComplexNumbers::approximatelyEquals(real, imag)) {
         ss << "(1+i)";
         return result;
       }
-      if (RealNumber::approximatelyEquals(real, -imag)) {
+      if (ComplexNumbers::approximatelyEquals(real, -imag)) {
         ss << "(1-i)";
         return result;
       }
@@ -244,7 +251,7 @@ llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const ComplexValue& c) {
 std::size_t std::hash<dd::ComplexValue>::operator()(
     const dd::ComplexValue& c) const noexcept {
   const auto hashComponent = [](dd::fp value) {
-    const auto rounded = std::round(value / dd::RealNumber::eps);
+    const auto rounded = std::round(value / dd::ComplexNumbers::tolerance());
     // Rounded values are integers whose low mantissa bits are zero, and
     // std::hash may return those bits unchanged. Mix before combining.
     return rounded == 0. ? size_t{0}

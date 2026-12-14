@@ -12,7 +12,6 @@
 
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/Support/raw_ostream.h"
 
@@ -44,11 +43,6 @@ constinit std::array<ComplexEntry, NUM_STATIC_ENTRIES> staticEntries =
 
 std::string Complex::toString(bool formatted, int precision) const {
   return ComplexValue::toString(real(), imag(), formatted, precision);
-}
-
-void Complex::writeBinary(llvm::raw_ostream& os) const {
-  RealNumber::writeBinary(real(), os);
-  RealNumber::writeBinary(imag(), os);
 }
 
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const Complex& c) {

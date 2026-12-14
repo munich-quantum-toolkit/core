@@ -10,6 +10,7 @@
 
 #include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
+#include "dd/ComplexNumbers.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -19,7 +20,6 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 #include "dd/UniqueTable.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
@@ -280,8 +280,9 @@ TEST(DDPackageTest, TrivialTest) {
   ASSERT_EQ(dd->fidelity(zeroState, oneState), 0.0);
   // repeat the same calculation — triggering compute table hit
   ASSERT_EQ(dd->fidelity(zeroState, oneState), 0.0);
-  ASSERT_NEAR(dd->fidelity(zeroState, hState), 0.5, RealNumber::eps);
-  ASSERT_NEAR(dd->fidelity(oneState, hState), 0.5, RealNumber::eps);
+  ASSERT_NEAR(dd->fidelity(zeroState, hState), 0.5,
+              ComplexNumbers::tolerance());
+  ASSERT_NEAR(dd->fidelity(oneState, hState), 0.5, ComplexNumbers::tolerance());
 }
 
 TEST(DDPackageTest, ComputeTableConfigurationAndClear) {
@@ -387,7 +388,8 @@ TEST(DDPackageTest, QFTState) {
   const auto amplitudes = value(dd::getVector(qftState));
   ASSERT_EQ(amplitudes.size(), 8);
   for (const auto& amplitude : amplitudes) {
-    EXPECT_NEAR(std::abs(amplitude - 0.5 * SQRT2_2), 0., RealNumber::eps);
+    EXPECT_NEAR(std::abs(amplitude - 0.5 * SQRT2_2), 0.,
+                ComplexNumbers::tolerance());
   }
 }
 
@@ -696,7 +698,9 @@ TEST(DDPackageTest, SerializationErrors) {
   llvm::raw_string_ostream stream(binary);
   const uint64_t version = SERIALIZATION_VERSION + 1;
   stream.write(reinterpret_cast<const char*>(&version), sizeof(version));
-  ComplexValue{1., 0.}.writeBinary(stream);
+  for (const fp part : {1., 0.}) {
+    stream.write(reinterpret_cast<const char*>(&part), sizeof(part));
+  }
   EXPECT_EQ(errorCode([&] { return package->deserialize<vNode>(binary); }),
             std::errc::state_not_recoverable);
   EXPECT_EQ(errorCode([&] { return package->deserialize<mNode>(binary); }),
@@ -1393,12 +1397,12 @@ TEST(DDPackageTest, NormalizationDominantPhaseIsIndependentOfScale) {
         EXPECT_EQ(scaled.p, reference.p);
         const auto expected = static_cast<ComplexValue>(reference.w) * factor;
         const auto actual = static_cast<ComplexValue>(scaled.w);
-        EXPECT_NEAR(actual.r, expected.r, RealNumber::eps);
-        EXPECT_NEAR(actual.i, expected.i, RealNumber::eps);
+        EXPECT_NEAR(actual.r, expected.r, ComplexNumbers::tolerance());
+        EXPECT_NEAR(actual.i, expected.i, ComplexNumbers::tolerance());
       }
     }
     // Tied magnitudes retain the leftmost phase at every input scale.
-    for (const auto delta : {0., RealNumber::eps / 4.}) {
+    for (const auto delta : {0., ComplexNumbers::tolerance() / 4.}) {
       for (const auto scale : {0x1p-24, 1., 64.}) {
         const auto result = make({0., 1. + delta}, scale);
         ASSERT_NE(result.p, nullptr);
@@ -1415,7 +1419,7 @@ TEST(DDPackageTest, NormalizationDominantPhaseIsIndependentOfScale) {
 }
 
 TEST(DDPackageTest, VectorNormalizationPathsShareNodes) {
-  const auto tolerance = RealNumber::eps;
+  const auto tolerance = ComplexNumbers::tolerance();
   for (const auto& [first, second] : {
            std::pair{ComplexValue{0.6, 0.}, ComplexValue{0., 0.8}},
            std::pair{ComplexValue{0.3, -0.2}, ComplexValue{-0.5, 0.4}},
@@ -1474,8 +1478,8 @@ TEST(DDPackageTest, BalancedNormalizationBoundsErrorAndSharesWeights) {
       auto& package = *packageOwner;
       const ComplexValue first{scale, 0.25 * scale};
       const auto second =
-          ComplexValue{scale + (0.75 * RealNumber::eps),
-                       (0.25 * scale) - (0.75 * RealNumber::eps)} *
+          ComplexValue{scale + (0.75 * ComplexNumbers::tolerance()),
+                       (0.25 * scale) - (0.75 * ComplexNumbers::tolerance())} *
           sign;
       const auto edge = package.makeDDNode<vNode, CachedEdge>(
           0, {vCachedEdge::terminal(first), vCachedEdge::terminal(second)});
@@ -1486,7 +1490,7 @@ TEST(DDPackageTest, BalancedNormalizationBoundsErrorAndSharesWeights) {
       const auto b = edge.w * static_cast<ComplexValue>(edge.p->e[1].w);
       const auto error = std::hypot(std::hypot(a.r - first.r, a.i - first.i),
                                     std::hypot(b.r - second.r, b.i - second.i));
-      EXPECT_LE(error, RealNumber::eps +
+      EXPECT_LE(error, ComplexNumbers::tolerance() +
                            (16. * std::numeric_limits<fp>::epsilon() * scale));
     }
   }
@@ -1497,7 +1501,8 @@ TEST(DDPackageTest, VectorNormalizationCompensatesStoredDominantWeight) {
     for (const auto second : {ComplexValue{4., 0.}, ComplexValue{0., 4.}}) {
       auto packageOwner = value(Package::create(1));
       auto& package = *packageOwner;
-      const auto stored = package.cn.lookup(0.8 + (0.75 * RealNumber::eps));
+      const auto stored =
+          package.cn.lookup(0.8 + (0.75 * ComplexNumbers::tolerance()));
       const auto input = std::array{ComplexValue{3., 0.}, second};
       std::array<EdgeType<vNode>, RADIX> edges{};
       for (size_t i = 0; i < edges.size(); ++i) {
@@ -1621,7 +1626,7 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
 
 TEST(DDPackageTest, NearZeroNormalize) {
   auto dd = value(Package::create(2));
-  const fp nearZero = RealNumber::eps / 10;
+  const fp nearZero = ComplexNumbers::tolerance() / 10;
   vEdge ve{};
   ve.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
   ve.p->v = 1;
@@ -2620,10 +2625,10 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   package->reset();
   EXPECT_EQ(package->cn.lookupRoot(1e-100).real(), 1e-100);
 
-  const auto root = package->cn.lookupRoot(RealNumber::eps / 2.);
-  EXPECT_EQ(root.real(), RealNumber::eps / 2.);
-  const auto ordinary = package->cn.lookup(1.25 * RealNumber::eps);
-  EXPECT_EQ(ordinary.real(), 1.25 * RealNumber::eps);
+  const auto root = package->cn.lookupRoot(ComplexNumbers::tolerance() / 2.);
+  EXPECT_EQ(root.real(), ComplexNumbers::tolerance() / 2.);
+  const auto ordinary = package->cn.lookup(1.25 * ComplexNumbers::tolerance());
+  EXPECT_EQ(ordinary.real(), 1.25 * ComplexNumbers::tolerance());
   EXPECT_EQ(package->cn.lookup(ordinary), ordinary);
 }
 
@@ -2669,7 +2674,8 @@ TEST(DDPackageTest, LargeMatrixNormalizationPreservesEntries) {
 TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
   auto package = value(Package::create(2));
   const auto dominant = 1. / std::sqrt(1.25);
-  const auto initial = package->cn.lookup(dominant + (.8 * RealNumber::eps));
+  const auto initial =
+      package->cn.lookup(dominant + (.8 * ComplexNumbers::tolerance()));
   ASSERT_GT(initial.real(), dominant);
   const auto raw =
       package->makeDDNode(0, std::array{
@@ -2682,7 +2688,8 @@ TEST(DDPackageTest, KroneckerRestoresNormalizationAfterInterningChanges) {
   const vEdge y{.p = zero.p, .w = package->cn.lookup(10.)};
   const auto expected =
       value(dd::getValueByIndex(x, 0)) * value(dd::getValueByIndex(y, 0));
-  const auto nearer = package->cn.lookup(dominant - (.5 * RealNumber::eps));
+  const auto nearer =
+      package->cn.lookup(dominant - (.5 * ComplexNumbers::tolerance()));
   ASSERT_NE(nearer, initial);
   for (size_t repetition = 0; repetition < 2; ++repetition) {
     const auto result = value(package->kronecker(x, y, 1));

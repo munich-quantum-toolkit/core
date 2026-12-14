@@ -78,7 +78,8 @@ void serializeDD(const Edge<Node>& root, llvm::raw_ostream& os) {
     os.write(reinterpret_cast<const char*>(&value), sizeof(value));
   };
   write(SERIALIZATION_VERSION);
-  root.w.writeBinary(os);
+  write(root.w.real());
+  write(root.w.imag());
 
   // Nodes are numbered in the order written, so every edge refers to an
   // earlier record and the root comes last.
@@ -89,7 +90,8 @@ void serializeDD(const Edge<Node>& root, llvm::raw_ostream& os) {
     write(node.v);
     for (const auto& edge : node.e) {
       write(indices.lookup(edge.p));
-      edge.w.writeBinary(os);
+      write(edge.w.real());
+      write(edge.w.imag());
     }
     return index;
   });

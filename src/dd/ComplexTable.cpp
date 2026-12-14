@@ -11,9 +11,9 @@
 #include "dd/ComplexTable.hpp"
 
 #include "dd/Complex.hpp"
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/MemoryManager.hpp"
-#include "dd/RealNumber.hpp"
 
 #include <algorithm>
 #include <array>
@@ -95,7 +95,7 @@ std::size_t ComplexTable::bucket(const std::uint64_t reCell,
 
 Complex ComplexTable::lookup(const fp re, const fp im) {
   assert(!std::isnan(re) && !std::isnan(im));
-  const auto eps = RealNumber::eps;
+  const auto eps = ComplexNumbers::tolerance();
   auto absRe = std::abs(re);
   auto absIm = std::abs(im);
   const auto classRe = classify(absRe, eps);
@@ -120,7 +120,7 @@ Complex ComplexTable::lookup(const fp re, const fp im) {
 
 Complex ComplexTable::lookupRoot(const fp re, const fp im) {
   assert(!std::isnan(re) && !std::isnan(im));
-  const auto eps = RealNumber::eps;
+  const auto eps = ComplexNumbers::tolerance();
   auto absRe = std::abs(re);
   auto absIm = std::abs(im);
   const auto classRe = classifyRoot(absRe, eps);
@@ -160,10 +160,10 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
                                          const bool exactRe,
                                          const bool exactIm) {
   assert(re >= 0. && im >= 0.);
-  if (indexedTolerance != RealNumber::eps) {
+  if (indexedTolerance != ComplexNumbers::tolerance()) {
     updateTolerance();
   }
-  const auto eps = RealNumber::eps;
+  const auto eps = ComplexNumbers::tolerance();
   const auto tolRe = exactRe ? 0. : eps;
   const auto tolIm = exactIm ? 0. : eps;
   ComplexEntry* best = nullptr;
@@ -249,16 +249,17 @@ void ComplexTable::rehash(const std::size_t size) {
 }
 
 void ComplexTable::updateTolerance() {
-  assert(std::isnormal(RealNumber::eps) && RealNumber::eps > 0.);
+  assert(std::isnormal(ComplexNumbers::tolerance()) &&
+         ComplexNumbers::tolerance() > 0.);
   // Eight to sixteen tolerances per cell keeps clustered chains short.
-  const auto exponent = std::ilogb(RealNumber::eps) + 4;
+  const auto exponent = std::ilogb(ComplexNumbers::tolerance()) + 4;
   cellWidth = std::ldexp(1., exponent);
   if (exponent != cellExponent && stats.numEntries != 0U) {
     cellExponent = exponent;
     rehash(table.size());
   }
   cellExponent = exponent;
-  indexedTolerance = RealNumber::eps;
+  indexedTolerance = ComplexNumbers::tolerance();
 }
 
 bool ComplexTable::possiblyNeedsCollection() const noexcept {

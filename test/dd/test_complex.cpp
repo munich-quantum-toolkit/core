@@ -15,7 +15,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Export.hpp"
 #include "dd/MemoryManager.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "support/TestSupport.hpp"
 
@@ -46,7 +45,7 @@ namespace {
 
 class CNTest : public testing::Test {
 protected:
-  const fp savedTolerance = RealNumber::eps;
+  const fp savedTolerance = ComplexNumbers::tolerance();
   void TearDown() override {
     value(ComplexNumbers::setTolerance(savedTolerance));
   }
@@ -83,7 +82,7 @@ TEST_F(CNTest, RejectsInvalidTolerance) {
     EXPECT_EQ(
         errorCode([&] { return ComplexNumbers::setTolerance(tolerance); }),
         std::errc::invalid_argument);
-    EXPECT_EQ(RealNumber::eps, savedTolerance);
+    EXPECT_EQ(ComplexNumbers::tolerance(), savedTolerance);
   }
 }
 
@@ -121,13 +120,14 @@ TEST_F(CNTest, ComplexNumberCreation) {
 }
 
 TEST_F(CNTest, NearZeroLookup) {
-  auto const d = cn.lookup(RealNumber::eps / 10., RealNumber::eps / 10.);
+  auto const d = cn.lookup(ComplexNumbers::tolerance() / 10.,
+                           ComplexNumbers::tolerance() / 10.);
   EXPECT_TRUE(d.exactlyZero());
 }
 
 TEST_F(CNTest, NearestEntriesAcrossCellBoundaries) {
   constexpr fp border = 0.25;
-  const auto tolerance = RealNumber::eps;
+  const auto tolerance = ComplexNumbers::tolerance();
   for (const fp other : {0., 0.375}) {
     SCOPED_TRACE(other);
     for (const bool imaginary : {false, true}) {
@@ -158,7 +158,7 @@ TEST_F(CNTest, NearestEntriesAcrossCellBoundaries) {
 }
 
 TEST_F(CNTest, NearestPairInMaximumNorm) {
-  const auto tolerance = RealNumber::eps;
+  const auto tolerance = ComplexNumbers::tolerance();
   const auto first = cn.lookup(0.3, 0.4);
   const auto second = cn.lookup(0.3 + (1.5 * tolerance), 0.4);
   ASSERT_NE(first, second);
@@ -276,10 +276,11 @@ TEST_F(CNTest, CollectsSingleEntry) {
 
 TEST_F(CNTest, ToleranceChangesPreserveNearestLookup) {
   const auto first = cn.lookup(0.25, 0.125);
-  const auto second = cn.lookup(0.25 + (4 * RealNumber::eps), 0.125);
+  const auto second =
+      cn.lookup(0.25 + (4 * ComplexNumbers::tolerance()), 0.125);
   ASSERT_NE(first, second);
   first.mark();
-  value(ComplexNumbers::setTolerance(RealNumber::eps * 16));
+  value(ComplexNumbers::setTolerance(ComplexNumbers::tolerance() * 16));
   EXPECT_EQ(cn.lookup(second.real(), second.imag()), second);
   EXPECT_EQ(cn.lookup(first.real(), first.imag()), first);
   EXPECT_TRUE(ComplexEntry::isMarked(entryOf(first)));
@@ -424,12 +425,12 @@ TEST_F(CNTest, DoubleHitInFindOrInsert) {
 
   // insert a second number that is farther away than the tolerance, but closer
   // than twice the tolerance
-  const fp num2 = num1 + (2.1 * RealNumber::eps);
+  const fp num2 = num1 + (2.1 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(num2).real(), num2);
 
   // insert a third number that is close to both previously inserted numbers,
   // but closer to the second
-  const fp num3 = num1 + (2.2 * RealNumber::eps);
+  const fp num3 = num1 + (2.2 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(num3).real(), num2);
 }
 
@@ -440,29 +441,29 @@ TEST_F(CNTest, DoubleHitAcrossCells) {
 
   // insert a second number that is farther away than the tolerance towards the
   // lower cell, but closer than twice the tolerance
-  const fp num2 = num1 - (1.5 * RealNumber::eps);
+  const fp num2 = num1 - (1.5 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(0.5, num2).imag(), num2);
 
   // insert a third number that is close to both previously inserted numbers,
   // but closer to the second
-  const fp num3 = num1 - (0.9 * RealNumber::eps);
+  const fp num3 = num1 - (0.9 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(0.5, num3).imag(), num2);
 
   // insert a third number that is close to both previously inserted numbers,
   // but closer to the first
-  const fp num4 = num1 - (0.6 * RealNumber::eps);
+  const fp num4 = num1 - (0.6 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(0.5, num4).imag(), num1);
 }
 
 TEST_F(CNTest, exactlyZeroComparison) {
-  const auto notZero = cn.lookup(0, 2 * RealNumber::eps);
+  const auto notZero = cn.lookup(0, 2 * ComplexNumbers::tolerance());
   const auto zero = cn.lookup(0, 0);
   EXPECT_TRUE(!notZero.exactlyZero());
   EXPECT_TRUE(zero.exactlyZero());
 }
 
 TEST_F(CNTest, exactlyOneComparison) {
-  const auto notOne = cn.lookup(1 + (2 * RealNumber::eps), 0);
+  const auto notOne = cn.lookup(1 + (2 * ComplexNumbers::tolerance()), 0);
   const auto one = cn.lookup(1, 0);
   EXPECT_TRUE(!notOne.exactlyOne());
   EXPECT_TRUE(one.exactlyOne());
@@ -497,12 +498,13 @@ TEST(DDComplexTest, HashesSignedQuantizedWeights) {
           imaginary ? ComplexValue{0., value} : ComplexValue{value, 0.};
       hashes.insert(hash(weight));
       auto nearby = weight;
-      (imaginary ? nearby.i : nearby.r) += RealNumber::eps / 4.;
+      (imaginary ? nearby.i : nearby.r) += ComplexNumbers::tolerance() / 4.;
       EXPECT_EQ(hash(weight), hash(nearby));
     }
     EXPECT_GT(hashes.size(), 1U);
   }
-  for (const fp zero : {0., -0., RealNumber::eps / 4., -RealNumber::eps / 4.}) {
+  const auto quarter = ComplexNumbers::tolerance() / 4.;
+  for (const fp zero : {0., -0., quarter, -quarter}) {
     EXPECT_EQ(hash({zero, zero}), hash({0., 0.}));
     EXPECT_EQ(hash({zero, 0.}), hash({0., 0.}));
     EXPECT_EQ(hash({0., zero}), hash({0., 0.}));

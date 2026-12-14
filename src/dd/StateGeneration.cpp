@@ -16,7 +16,6 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -169,13 +168,13 @@ Expected<VectorDD> makeWState(const std::size_t n, Package& dd) {
     return vEdge::one();
   }
 
-  if ((1. / sqrt(static_cast<double>(n))) < RealNumber::eps) {
+  if ((1. / sqrt(static_cast<double>(n))) < ComplexNumbers::tolerance()) {
     return createStringError(
         std::make_error_code(std::errc::invalid_argument),
         "Requested qubit size for generating W-state would lead to an "
         "underflow due to 1 / sqrt(n) being smaller than the currently set "
         "tolerance " +
-            std::to_string(RealNumber::eps) +
+            std::to_string(ComplexNumbers::tolerance()) +
             ". If you still wanna run the computation, please lower "
             "the tolerance accordingly.");
   }

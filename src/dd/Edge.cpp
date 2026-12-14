@@ -16,7 +16,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -313,7 +312,8 @@ Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
       maxVal = e[i].w;
     } else {
       if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 > RealNumber::eps * std::max(mag2, maxMag2)) {
+          mag2 - maxMag2 >
+          ComplexNumbers::tolerance() * std::max(mag2, maxMag2)) {
         argMax = i;
         maxMag2 = mag2;
         maxVal = e[i].w;

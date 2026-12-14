@@ -182,7 +182,7 @@ public:
   /// @param c The complex number to compare to.
   /// @returns True if the complex number is approximately equal to the given
   /// complex number, false otherwise.
-  /// @see RealNumber::approximatelyEquals
+  /// @see ComplexValue::approximatelyEquals
   [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept {
     return *this == c || static_cast<ComplexValue>(*this).approximatelyEquals(
                              static_cast<ComplexValue>(c));
@@ -192,7 +192,7 @@ public:
   ///
   /// @returns True if the complex number is approximately equal to zero, false
   /// otherwise.
-  /// @see RealNumber::approximatelyZero
+  /// @see ComplexValue::approximatelyZero
   [[nodiscard]] bool approximatelyZero() const noexcept {
     return exactlyZero() ||
            static_cast<ComplexValue>(*this).approximatelyZero();
@@ -223,12 +223,6 @@ public:
   /// @see ComplexValue::toString
   [[nodiscard]] std::string toString(bool formatted = true,
                                      int precision = -1) const;
-
-  /// Write the real and imaginary part to a binary stream.
-  ///
-  /// @param os The output stream to write to.
-  /// @see RealNumber::writeBinary
-  void writeBinary(llvm::raw_ostream& os) const;
 
   /// Convert the Complex number to an std::complex<fp>.
   ///

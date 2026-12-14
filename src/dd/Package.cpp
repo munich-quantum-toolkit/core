@@ -21,7 +21,6 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Pauli.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
@@ -906,7 +905,7 @@ Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   const auto yPrime = multiply(x, y);
   const ComplexValue expValue = innerProduct(y, yPrime);
 
-  assert(RealNumber::approximatelyZero(expValue.i));
+  assert(ComplexNumbers::approximatelyZero(expValue.i));
   return expValue.r;
 }
 
