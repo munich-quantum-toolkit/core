@@ -18,7 +18,15 @@ def RemoveUnusedQubits : Pass<"remove-unused-qubits", "mlir::ModuleOp"> {
     and QTensor registers. Gate-set targets retain their program qubits.
     Run before placement to avoid counting idle slots against device capacity.
     Register shrinking is handled by the corresponding QC and QTensor passes.
+
+    With `canonicalize`, also fold constants and simplify classical expressions
+    and control flow, even when the target retains program qubits.
   }];
+  let options =
+      [Option<"canonicalize", "canonicalize", "bool", "false",
+              "Canonicalize the program while removing unused qubits">,
+       Option<"testConvergence", "test-convergence", "bool", "false",
+              "Fail if the optional canonicalization does not converge">];
 }
 
 def LowerQuantumModifiers : Pass<"lower-quantum-modifiers"> {
