@@ -90,7 +90,7 @@ namespace mqt::test::compiler::gate_compilation {
 using namespace mlir;
 using namespace mlir::qco;
 
-TEST_F(CompilerPipelineTest, TargetPipelinesCompileControlledComposites) {
+TEST_F(CompilerPipelineTest, TargetPipelinesCompileCompositeGates) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       4, CompilerTarget::Connectivity::allToAll(),
@@ -102,20 +102,8 @@ TEST_F(CompilerPipelineTest, TargetPipelinesCompileControlledComposites) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  for (const auto [modifier, entangler] : {
-           std::pair{"", "cx c, a;"},
-           {"inv @ ", "cx c, a;"},
-           {"pow(2) @ ", ""},
-           {"pow(-2) @ ", ""},
-       }) {
-    SCOPED_TRACE(modifier);
-    const auto source = std::string(R"(OPENQASM 3.0;
-include "stdgates.inc";
-gate composite a, b, c { gphase(0.17); rx(0.37) c;
-)") + entangler + R"(
-ry(0.61) b; rz(-0.29) a; }
-qubit[4] q;
-ctrl @ )" + modifier + "composite q[0], q[1], q[2], q[3];";
+  const auto check = [&](const std::string& source) {
+    SCOPED_TRACE(source);
     auto qc = QCProgram::fromOpenQASMString(source);
     MQT_ASSERT_SUCCESS(qc);
     auto input = std::move(*qc).intoQCO();
@@ -133,6 +121,28 @@ ctrl @ )" + modifier + "composite q[0], q[1], q[2], q[3];";
       EXPECT_TRUE(succeeded(qco::verifyLinearity(program.module())));
       expectFullUnitaryEqual(reference.module(), program.module(), 4);
     }
+  };
+  check(R"(OPENQASM 3.0;
+include "stdgates.inc";
+gate rotated(t) a { gphase(t); h a; rz(t) a; }
+qubit[4] q;
+pow(2) @ rotated(0.13) q;
+)");
+  for (const auto [modifier, entangler] : {
+           std::pair{"", "cx c, a;"},
+           {"inv @ ", "cx c, a;"},
+           {"pow(2) @ ", ""},
+           {"pow(-2) @ ", ""},
+       }) {
+    check(std::string(R"(OPENQASM 3.0;
+include "stdgates.inc";
+gate composite a, b, c { gphase(0.17); rx(0.37) c;
+)") + entangler +
+          R"(
+ry(0.61) b; rz(-0.29) a; }
+qubit[4] q;
+ctrl @ )" +
+          modifier + "composite q[0], q[1], q[2], q[3];");
   }
 }
 

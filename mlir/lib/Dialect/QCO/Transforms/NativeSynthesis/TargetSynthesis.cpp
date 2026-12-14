@@ -1860,6 +1860,9 @@ protected:
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
     if (targetBasis) {
       RewritePatternSet patterns(&getContext());
+      // Splitting a fused modifier can expose a power of a global phase.
+      // It has no wires for the one- and two-qubit synthesis below.
+      PowOp::getLoweringPatterns(patterns, &getContext());
       decomposition::populateRotationCompositionPatterns(patterns);
       if (!uniform) {
         mqt::populateTwoQubitRotationPatterns(patterns, &target, &*sites);
