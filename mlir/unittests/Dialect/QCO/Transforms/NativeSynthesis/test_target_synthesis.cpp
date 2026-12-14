@@ -1607,6 +1607,67 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
   }
 }
 
+TEST_F(TargetSynthesisTest, SharedGateCostsRespectParametersAndSites) {
+  auto moduleOp = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cp(std::numbers::pi, builder.staticQubit(0),
+                             builder.staticQubit(1));
+    builder.cp(std::numbers::pi / 2., b, a);
+    return llvm::SmallVector<Value>{};
+  });
+  const auto gates = llvm::to_vector(mainFunction(*moduleOp).getOps<CtrlOp>());
+  ASSERT_EQ(gates.size(), 2U);
+  const auto restricted = valid(
+      Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("cx", 2, 0)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                         valid(OperationCapability::create(
+                             "cp", 2, 1, {valid(SiteTuple::create({0, 1}))})),
+                     })));
+  for (const auto& target : {makeUCxTarget(3), restricted}) {
+    const auto shared =
+        mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
+    mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
+    const auto check = [&](CtrlOp gate, size_t site, size_t expected) {
+      costs.reset(mlir::qco::WireDirection::Forward);
+      costs.append(gate, std::array{site, site + 1});
+      EXPECT_EQ(costs.score(), std::pair(expected, expected));
+    };
+    check(gates.front(), 1, 1);
+    check(gates.back(), 1, 2);
+    check(gates.back(), 0, target.hasUniformOperationSupport() ? 2 : 1);
+  }
+}
+
+TEST_F(TargetSynthesisTest, SharedGateCostsKeepBasisChangesForFusion) {
+  using mlir::qco::WireDirection;
+  const auto target = makeOneWayUCxTarget();
+  auto moduleOp = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    builder.cz(a, builder.h(b));
+    return llvm::SmallVector<Value>{};
+  });
+  const auto shared =
+      mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
+  auto gates = llvm::to_vector(
+      mainFunction(*moduleOp).getOps<mlir::qco::UnitaryOpInterface>());
+  ASSERT_EQ(gates.size(), 3U);
+  const auto h = mlir::qco::oneQubitRunMemberMatrix(gates[1]);
+  ASSERT_TRUE(h);
+  const std::array<size_t, 2> vertices{0, 1};
+  mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
+  for (auto direction : {WireDirection::Forward, WireDirection::Backward}) {
+    costs.reset(direction);
+    const bool forward = direction == WireDirection::Forward;
+    costs.append(forward ? gates.front() : gates.back(), vertices);
+    costs.appendSingle(*h, 1);
+    costs.append(forward ? gates.back() : gates.front(), vertices);
+    // The target Hadamard changes CX into CZ, so both entanglers cancel.
+    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{0, 0}));
+  }
+}
+
 TEST_F(TargetSynthesisTest, NativeCostEstimatesRuntimeControlledPhase) {
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(
 module {
@@ -1670,7 +1731,9 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
       sites[gate.getOutputQubit(i)] = vertices[i];
     }
   }
-  mlir::qco::NativeCostTracker costs(target, 2023);
+  const auto shared =
+      mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &target);
+  mlir::qco::NativeCostTracker costs(target, 2023, shared.get());
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,

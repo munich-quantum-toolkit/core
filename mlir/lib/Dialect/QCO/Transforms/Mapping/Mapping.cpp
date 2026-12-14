@@ -27,6 +27,7 @@
 #include "mqt/Dialect/QCO/Utils/Graph.h"
 #include "mqt/Dialect/QCO/Utils/Layout.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/Sorting.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -590,6 +591,7 @@ private:
         std::numeric_limits<QubitIndex>::max();
     QubitIndex other = NO_PARTNER;
     bool first = false;
+    const Matrix2x2* single = nullptr;
   };
   using Streams = SmallVector<std::vector<Step>>;
 
@@ -602,6 +604,7 @@ private:
     std::optional<size_t> nativeSwapCost;
     DenseSet<Operation*> routingMeasurements;
     Streams streams;
+    std::deque<Matrix2x2> singles;
 
     [[nodiscard]] bool canScoreNative() const {
       const auto& basis = target.synthesisBasis();
@@ -610,11 +613,28 @@ private:
                  CompilerTarget::NativeOperations::Kind::Explicit;
     }
 
-    void prepareNativeCosts(Operation* root) {
+    void prepareNativeCosts(Operation* root, bool repeated) {
       if (!canScoreNative()) {
         return;
       }
-      nativeCosts = NativeCostTable::precompute(root, seed);
+      nativeCosts =
+          NativeCostTable::precompute(root, seed, repeated ? &target : nullptr);
+
+      // Only a matrix is needed to fuse a numeric single-qubit gate.
+      // Keep its address stable as subsequent wires append their matrices.
+      if (repeated) {
+        for (auto [q, stream] : enumerate(streams)) {
+          for (auto& step : stream) {
+            if (step.other != q) {
+              continue;
+            }
+            if (auto matrix = oneQubitRunMemberMatrix(
+                    dyn_cast<UnitaryOpInterface>(step.op))) {
+              step.single = &singles.emplace_back(*matrix);
+            }
+          }
+        }
+      }
 
       // A synthesized SWAP costs the same on every edge. Each synthesis
       // entangler covers every edge in at least one order, and exchanging
@@ -1924,7 +1944,7 @@ private:
     if (trials.size() == 1 && trials.front().adjacent) {
       return std::move(trials.front());
     }
-    env.prepareNativeCosts(func);
+    env.prepareNativeCosts(func, trials.size() > 1 || niterations != 0);
     if (trials.size() == 1 && niterations == 0) {
       return std::move(trials.front());
     }
@@ -2687,7 +2707,7 @@ private:
       while (!active.empty()) {
         next.clear();
         for (const auto q : active) {
-          const auto& [op, other, first] = *positions[q];
+          const auto& [op, other, first, single] = *positions[q];
           const size_t site = layout.getHardwareIndex(q);
           if (other == q) {
             if constexpr (Mode != RoutingMode::Lookahead) {
@@ -2696,7 +2716,11 @@ private:
                 continue;
               }
               if (state.costs) {
-                state.costs->append(op, {site});
+                if (single) {
+                  state.costs->appendSingle(*single, site);
+                } else {
+                  state.costs->append(op, {site});
+                }
               }
             }
             release(q);

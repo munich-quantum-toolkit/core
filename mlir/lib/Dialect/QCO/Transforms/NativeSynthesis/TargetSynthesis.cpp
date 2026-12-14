@@ -142,9 +142,7 @@ static bool hasFixedCost(Operation* op) {
          isa_and_present<XOp, YOp, ZOp>(singleControlledGate(op));
 }
 
-/// Return the constant matrix when `unitary` is a single-qubit run member.
-static std::optional<Matrix2x2>
-oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
+std::optional<Matrix2x2> oneQubitRunMemberMatrix(UnitaryOpInterface unitary) {
   if (!unitary || !unitary.isSingleQubit() ||
       !isWalkableUnitaryShell(unitary.getOperation())) {
     return std::nullopt;
@@ -532,14 +530,13 @@ static bool sameMatrix(const Matrix4x4& a, const Matrix4x4& b) {
   return std::memcmp(aBytes.data(), bBytes.data(), aBytes.size()) == 0;
 }
 
-const std::optional<std::array<double, 3>>*
-NativeCostTable::lookup(const Matrix4x4& matrix, uint64_t hash) const {
+std::optional<size_t> NativeCostTable::lookup(const Matrix4x4& matrix,
+                                              uint64_t hash) const {
   const auto it = index_.find(hash);
-  if (it == index_.end()) {
-    return nullptr;
+  if (it == index_.end() || !sameMatrix(entries_[it->second].matrix, matrix)) {
+    return std::nullopt;
   }
-  const auto& entry = entries_[it->second];
-  return sameMatrix(entry.matrix, matrix) ? &entry.coordinates : nullptr;
+  return it->second;
 }
 
 static std::optional<std::array<double, 3>>
@@ -550,7 +547,8 @@ weylCoordinates(const Matrix4x4& matrix, uint64_t seed) {
 }
 
 std::unique_ptr<const NativeCostTable>
-NativeCostTable::precompute(Operation* root, uint64_t seed) {
+NativeCostTable::precompute(Operation* root, uint64_t seed,
+                            const CompilerTarget* target) {
   constexpr size_t capacity = 1024;
   auto result = std::make_unique<NativeCostTable>();
   result->seed_ = seed;
@@ -563,8 +561,9 @@ NativeCostTable::precompute(Operation* root, uint64_t seed) {
     if (result->index_.contains(hash)) {
       return;
     }
-    const auto* cached = result->lookup(equivalent, matrixHash(equivalent));
-    const auto coordinates = cached ? *cached : weylCoordinates(key, seed);
+    const auto cached = result->lookup(equivalent, matrixHash(equivalent));
+    const auto coordinates = cached ? result->entries_[*cached].coordinates
+                                    : weylCoordinates(key, seed);
     result->index_.try_emplace(hash, result->entries_.size());
     result->entries_.push_back({.matrix = key, .coordinates = coordinates});
   };
@@ -582,8 +581,10 @@ NativeCostTable::precompute(Operation* root, uint64_t seed) {
   };
   add(Matrix4x4::identity(), Matrix4x4::identity());
   add(swap, swap);
+  result->target_ = target;
+  NativeCostAnalysis analysis(seed, result.get());
   root->walk([&](Operation* op) {
-    if (result->entries_.size() == capacity) {
+    if (!target && result->entries_.size() == capacity) {
       return WalkResult::interrupt();
     }
     auto unitary = dyn_cast<UnitaryOpInterface>(op);
@@ -591,9 +592,23 @@ NativeCostTable::precompute(Operation* root, uint64_t seed) {
     if (!matrix) {
       return WalkResult::advance();
     }
-    addOrientations(*matrix);
-    if (!feedsFromSameTwoQubitRun(unitary)) {
-      addOrientations(scanFusableTwoQubitRun(unitary, *matrix).composed);
+    if (result->entries_.size() < capacity) {
+      addOrientations(*matrix);
+      if (!feedsFromSameTwoQubitRun(unitary)) {
+        addOrientations(scanFusableTwoQubitRun(unitary, *matrix).composed);
+      }
+    }
+    if (target) {
+      if (const auto index = result->lookup(*matrix, matrixHash(*matrix))) {
+        // Equal matrices can have different native support. Only the
+        // individual operation's cost is reusable on every coupling.
+        Gate gate{index, std::nullopt, hasFixedCost(op)};
+        if (target->hasUniformOperationSupport()) {
+          gate.cost =
+              analysis.operationCost(unitary, *target, std::nullopt, &*matrix);
+        }
+        result->gates_.try_emplace(op, gate);
+      }
     }
     return WalkResult::advance();
   });
@@ -676,9 +691,9 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
   }
   const auto hash = matrixHash(matrix);
   if (shared_ != nullptr && shared_->seed_ == seed_) {
-    if (const auto* cached = shared_->lookup(matrix, hash)) {
-      lastCoordinates_ = {.matrix = matrix, .coordinates = *cached};
-      return *cached;
+    if (const auto index = shared_->lookup(matrix, hash)) {
+      lastCoordinates_ = shared_->entries_[*index];
+      return lastCoordinates_->coordinates;
     }
   }
   for (size_t i = 0; i < coordinateHashes_.size(); ++i) {
@@ -931,6 +946,10 @@ NativeCostTracker::NativeCostTracker(const CompilerTarget& target,
                                      const NativeCostTable* shared,
                                      std::optional<size_t> uniformSwapCost)
     : target_(target), analysis_(seed, shared),
+      prepared_(shared != nullptr && shared->target_ == &target &&
+                        shared->seed_ == seed
+                    ? shared
+                    : nullptr),
       uniformSwapCost_(uniformSwapCost), runs_(target.numSites()),
       partners_(target.numSites(), target.numSites()),
       depths_(target.numSites()) {}
@@ -1025,6 +1044,23 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
   run.fusion = Fusion::Composed;
 }
 
+void NativeCostTracker::appendSingle(const Matrix2x2& matrix, size_t vertex) {
+  if (!available_) {
+    return;
+  }
+  if (direction_ == WireDirection::Backward) {
+    auto& trailing = trailingGates_[vertex];
+    trailing = trailing ? *trailing * matrix : matrix;
+  } else if (const size_t partner = partners_[vertex];
+             partner != partners_.size()) {
+    auto& run = runs_[std::min(vertex, partner)];
+    run.matrix.premultiplyByEmbedded1Q(matrix, vertex < partner ? 0 : 1);
+    if (run.fusion == Fusion::Single) {
+      run.fusion = Fusion::Composed;
+    }
+  }
+}
+
 void NativeCostTracker::append(Operation* operation,
                                ArrayRef<size_t> vertices) {
   if (!available_ || cancellations_.erase(operation)) {
@@ -1071,31 +1107,29 @@ void NativeCostTracker::append(Operation* operation,
       if (direction_ == WireDirection::Backward) {
         trailingGates_[vertex].reset();
       }
-    } else if (direction_ == WireDirection::Backward) {
-      auto& trailing = trailingGates_[vertex];
-      trailing = trailing ? *trailing * *matrix : *matrix;
-    } else if (const size_t partner = partners_[vertex];
-               partner != partners_.size()) {
-      auto& run = runs_[std::min(vertex, partner)];
-      run.matrix.premultiplyByEmbedded1Q(*matrix, vertex < partner ? 0 : 1);
-      if (run.fusion == Fusion::Single) {
-        run.fusion = Fusion::Composed;
-      }
+    } else {
+      appendSingle(*matrix, vertex);
     }
     return;
   }
-  // Adjacent inverses must not split an earlier pending run on another pair.
-  // Their shared wires keep both gates together in either traversal direction.
-  const auto twoQubitMatrix = twoQubitRunMemberMatrix(unitary);
-  if (twoQubitMatrix) {
+  const auto gate = prepared_ != nullptr ? prepared_->gates_.lookup(operation)
+                                         : NativeCostTable::Gate{};
+  const auto computed =
+      gate.index ? std::nullopt : twoQubitRunMemberMatrix(unitary);
+  const auto* twoQubitMatrix = gate.index
+                                   ? &prepared_->entries_[*gate.index].matrix
+                                   : (computed ? &*computed : nullptr);
+  // Inverse pairs must not split a pending run on another pair. Inspect
+  // the live neighbors because SWAP insertion can change them.
+  if (twoQubitMatrix != nullptr) {
     const auto neighbour = [&](unsigned index) {
       return direction_ == WireDirection::Forward
-                 ? uniqueUnitaryUser(unitary.getOutputQubit(index))
-                 : dyn_cast_if_present<UnitaryOpInterface>(
-                       unitary.getInputQubit(index).getDefiningOp());
+                 ? *unitary.getOutputQubit(index).user_begin()
+                 : unitary.getInputQubit(index).getDefiningOp();
     };
-    auto next = neighbour(0);
-    if (next && next == neighbour(1)) {
+    auto* candidate = neighbour(0);
+    if (candidate != nullptr && candidate == neighbour(1)) {
+      auto next = dyn_cast<UnitaryOpInterface>(candidate);
       if (auto inverse = twoQubitRunMemberMatrix(next)) {
         const bool reversed =
             direction_ == WireDirection::Forward
@@ -1114,16 +1148,19 @@ void NativeCostTracker::append(Operation* operation,
       }
     }
   }
-  const auto cost = analysis_.operationCost(
-      unitary, target_, sites(), twoQubitMatrix ? &*twoQubitMatrix : nullptr);
+  const auto cost =
+      gate.cost
+          ? gate.cost
+          : analysis_.operationCost(unitary, target_, sites(), twoQubitMatrix);
   if (!cost) {
     available_ = false;
     return;
   }
   const size_t a = vertices[0];
   const size_t b = vertices[1];
-  if (twoQubitMatrix) {
-    appendPair(*twoQubitMatrix, *cost, a, b, hasFixedCost(operation));
+  if (twoQubitMatrix != nullptr) {
+    appendPair(*twoQubitMatrix, *cost, a, b,
+               gate.index ? gate.fixed : hasFixedCost(operation));
   } else {
     flush(a);
     flush(b);

@@ -511,8 +511,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     searches and releases it when the trial finishes. Final SWAP insertion uses
     separate storage after the trials finish. Target distance caches, wire
     layouts, and native-cost tracking use additional memory. Concurrent trials
-    share precomputed Weyl coordinates for repeated two-qubit matrices and
-    keep their own numerical caches.
+    share precomputed Weyl coordinates and eligible two-qubit matrices.
+    A uniform target also allows reuse of individual two-qubit gate costs.
+    On straight-line circuits the mapper saves numeric single-qubit matrices
+    with the wire records. Each trial tracks fusion in its own layout.
 
     For straight-line scalar interactions and scalar `scf.for` loops with
     positive static trip counts, the pass first checks the identity layout.
