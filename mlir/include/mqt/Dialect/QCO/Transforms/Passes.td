@@ -41,13 +41,15 @@ def CombineControlledGates
     Removes a shared control from Toffolis in a function block when
     the resulting CX gates preserve all wire values and phases for
     control zero. The control can appear in either position. If the
-    remaining operations act independently of the control, the pass
-    can delete the Toffolis entirely.
+    other controlled operations only apply phases on unchanged values,
+    the pass can delete the Toffolis entirely.
 
     The pass follows up to 128 operations on the affected wires, tracks
     XORs through CX gates and cancels opposite phases on equal parities.
-    It can retain intermediate gates on other targets, as in a controlled
-    swap. It recognizes explicit Toffolis and the six-CX decomposition
+    A wire whose values agree can leave the network while the proof
+    continues on the remaining wires. Other targets can stay controlled,
+    as in a controlled swap.
+    The pass recognizes explicit Toffolis and the six-CX decomposition
     with H, T and Tdg gates. Target compilation preserves native Toffolis
     even when only specific triples of sites support them. Before routing,
     the pass can leave a pair with an idle target in a Toffoli chain

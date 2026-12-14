@@ -11,6 +11,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -26,15 +27,14 @@
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/TypeSwitch.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -49,65 +49,46 @@ namespace mlir::qco {
 
 namespace {
 
-// Keep a decomposition intact until its replacement is proven. In particular,
-// a two-qubit input can skip multi-control lowering in the target pipeline.
+// A matched expansion stays on the two-qubit path even if the proof fails.
 struct Toffoli {
-  std::array<Value, 3> outputs;
-  Operation* anchor = nullptr;
-  SmallVector<Operation*, 1> ops;
+  SmallVector<Operation*, 15> ops;
+  std::array<Value, 3> out;
+  std::array<bool, 2> retry{};
 
-  // Read live operands, as an earlier proof may have rewritten a producer.
+  // The second CX follows all three inputs and precedes all three outputs.
+  [[nodiscard]] Operation* anchor() const {
+    return ops.size() == 1 ? ops.front() : ops[3];
+  }
+
+  // Read live operands. An earlier reduction may have replaced a producer.
   [[nodiscard]] std::array<Value, 3> inputs() const {
-    const auto operands = anchor->getOperands();
+    const auto operands = anchor()->getOperands();
     if (ops.size() == 1) {
       return {operands[0], operands[1], operands[2]};
     }
-    // The two controls enter at the second and first CX, the target at H.
-    return {operands[0], ops[1]->getOperand(0), ops.front()->getOperand(0)};
+    return {operands[0], ops[1]->getOperand(0), ops[0]->getOperand(0)};
   }
 
-  void rewrite(IRRewriter& rewriter, DenseMap<Operation*, Toffoli*>& gates,
-               std::optional<unsigned> keepControl) {
-    auto replacements = inputs();
-    if (keepControl) {
-      rewriter.setInsertionPoint(anchor);
-      const auto loc = anchor->getLoc();
-      auto cx =
-          CtrlOp::create(rewriter, loc, ValueRange{replacements[*keepControl]},
-                         replacements[2], [&](Value q) {
-                           return XOp::create(rewriter, loc, q).getQubitOut();
-                         });
-      replacements[*keepControl] = cx.getOutputControl(0);
-      replacements[2] = cx.getOutputTarget(0);
-    }
-    rewriter.replaceAllUsesWith(ValueRange(outputs), ValueRange(replacements));
-    for (auto* op : llvm::reverse(ops)) {
-      gates.erase(op);
-      rewriter.eraseOp(op);
-    }
-    ops.clear();
-  }
-
-  template <typename Gate> bool take(Value& wire) {
-    auto gate = dyn_cast<Gate>(*wire.user_begin());
-    if (!gate || gate->getBlock() != ops.front()->getBlock()) {
+  template <typename Op> bool take(Value& q) {
+    auto* op = *q.user_begin();
+    if (!isa<Op>(op) || op->getBlock() != ops.front()->getBlock()) {
       return false;
     }
-    ops.push_back(gate);
-    wire = gate.getQubitOut();
+    ops.push_back(op);
+    q = op->getResult(0);
     return true;
   }
 
   bool takeCX(Value& control, Value& target) {
-    auto gate = dyn_cast<CtrlOp>(*target.user_begin());
-    if (!isCX(gate) || gate->getBlock() != ops.front()->getBlock() ||
-        gate.getInputTarget(0) != target ||
-        (control && gate.getInputControl(0) != control)) {
+    auto op = dyn_cast<CtrlOp>(*target.user_begin());
+    if (!isCX(op) || op->getBlock() != ops.front()->getBlock() ||
+        op.getInputTarget(0) != target ||
+        (control && control != op.getInputControl(0))) {
       return false;
     }
-    ops.push_back(gate);
-    control = gate.getOutputControl(0);
-    target = gate.getOutputTarget(0);
+    ops.push_back(op);
+    control = op.getOutputControl(0);
+    target = op.getOutputTarget(0);
     return true;
   }
 
@@ -117,227 +98,209 @@ struct Toffoli {
       if (ctrl.getNumControls() != 2 || !isControlledX(ctrl)) {
         return false;
       }
-      llvm::copy(ctrl.getResults(), outputs.begin());
-      anchor = ctrl;
+      llvm::copy(ctrl.getResults(), out.begin());
       return true;
     }
-    auto& [a, b, t] = outputs;
-    t = cast<HOp>(op).getQubitOut();
-    if (!takeCX(b, t) || !take<TdgOp>(t) || !takeCX(a, t)) {
-      return false;
-    }
-    // The second CX on the target follows all inputs and precedes all outputs.
-    anchor = ops.back();
-    return take<TOp>(t) && takeCX(b, t) && take<TdgOp>(t) && takeCX(a, t) &&
-           take<TOp>(b) && take<TOp>(t) && take<HOp>(t) && takeCX(a, b) &&
-           take<TOp>(a) && take<TdgOp>(b) && takeCX(a, b);
+    auto& [a, b, t] = out;
+    t = op.getResult(0);
+    return takeCX(b, t) && take<TdgOp>(t) && takeCX(a, t) && take<TOp>(t) &&
+           takeCX(b, t) && take<TdgOp>(t) && takeCX(a, t) && take<TOp>(b) &&
+           take<TOp>(t) && take<HOp>(t) && takeCX(a, b) && take<TOp>(a) &&
+           take<TdgOp>(b) && takeCX(a, b);
   }
 };
 
-/// Compare the original and proposed XORs and phases for control zero.
-///
-/// For control one, replacing a Toffoli by its CX leaves it unchanged.
-/// If no other gate acts conditionally on this control, the same proof
-/// shows that both branches agree even if we delete the Toffolis.
-struct InactiveControl {
+using Toffolis = DenseMap<Operation*, Toffoli*>;
+
+} // namespace
+
+static void rewriteToffolis(ArrayRef<std::pair<Toffoli*, unsigned>> reduced,
+                            bool keepCX, Toffolis& gates,
+                            IRRewriter& rewriter) {
+  for (auto [gate, keep] : reduced) {
+    auto values = gate->inputs();
+    if (keepCX) {
+      auto loc = gate->anchor()->getLoc();
+      rewriter.setInsertionPoint(gate->anchor());
+      auto cx = CtrlOp::create(
+          rewriter, loc, ValueRange{values[keep]}, values[2],
+          [&](Value q) { return XOp::create(rewriter, loc, q).getQubitOut(); });
+      values[keep] = cx.getOutputControl(0);
+      values[2] = cx.getOutputTarget(0);
+    }
+    rewriter.replaceAllUsesWith(ValueRange(gate->out), ValueRange(values));
+    for (auto* op : llvm::reverse(gate->ops)) {
+      gates.erase(op);
+      rewriter.eraseOp(op);
+    }
+    gate->ops.clear();
+  }
+}
+
+// For control one a CX already agrees with its CCX. Compare the two
+// networks on zero, where only the proposed CX flips the target.
+static void reduceNetwork(Toffoli& first, unsigned i, bool sameTarget,
+                          bool routing, Toffolis& gates, IRRewriter& rewriter) {
   struct Wire {
     Value tail;
     uint64_t before;
     uint64_t after;
   };
-  SmallVector<Wire, 4> wires;
-  SmallVector<std::pair<uint64_t, double>> phases;
-  bool controlledAction = false;
-  bool multipleTargets = false;
-  SmallVector<std::pair<Toffoli*, unsigned>> reduced;
-
-  [[nodiscard]] Value shared() const { return wires.front().tail; }
-
-  // Retained actions only need to forward wires already in the proof.
-  void follow(ValueRange inputs, ValueRange outputs) {
-    for (auto [input, output] : llvm::zip_equal(inputs, outputs)) {
-      auto* wire = std::ranges::find(wires, input, &Wire::tail);
-      if (wire != wires.end()) {
-        wire->tail = output;
-      }
-    }
-  }
-
-  Wire& data(Value input) {
-    auto* it = std::ranges::find(wires, input, &Wire::tail);
-    if (it != wires.end()) {
-      return *it;
+  // The target starts at x in the original and x XOR y after reduction.
+  SmallVector<Wire, 4> wires{
+      {first.out[i], 0, 0},
+      {first.out[2], 1, 3},
+      {first.out[1 - i], 2, 2},
+  };
+  SmallVector<std::pair<Toffoli*, unsigned>> reduced{{&first, 1 - i}};
+  auto find = [&](Value v) { return std::ranges::find(wires, v, &Wire::tail); };
+  auto wireFor = [&](Value v) -> Wire& {
+    if (auto* w = find(v); w != wires.end()) {
+      return *w;
     }
     const auto bit = uint64_t{1} << (wires.size() - 1);
-    return wires.emplace_back(input, bit, bit);
-  }
-
-  // Cancel exact opposites on equal parities without summation or tolerance.
-  void addPhase(uint64_t parity, double angle) {
+    return wires.emplace_back(v, bit, bit);
+  };
+  // Cancel exact opposites on equal parities, even across intervening CXs.
+  SmallVector<std::pair<uint64_t, double>> phases;
+  auto addPhase = [&](uint64_t parity, double angle) {
     auto* it = llvm::find(phases, std::pair{parity, -angle});
     if (it == phases.end()) {
       phases.emplace_back(parity, angle);
     } else {
-      *it = phases.back();
-      phases.pop_back();
+      phases.erase(it);
     }
-  }
-
-  bool advance(Operation* op) {
-    if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-      // A controlled phase with the operands reversed is also inactive.
-      // Controlled RZ is different because RZ applies a phase to |0>.
-      const bool reversed =
-          ctrl.getNumTargets() == 1 && ctrl.getInputTarget(0) == shared() &&
-          llvm::hasSingleElement(ctrl.getBody()->without_terminator()) &&
-          isa<POp, ZOp, SOp, SdgOp, TOp, TdgOp>(ctrl.getBody()->front());
-      if (reversed || llvm::is_contained(ctrl.getControlsIn(), shared())) {
-        controlledAction = true;
-      } else {
-        if (!isCX(ctrl) || ctrl.getInputTarget(0) == shared()) {
-          return false;
-        }
-        const auto control = data(ctrl.getInputControl(0));
-        auto& target = data(ctrl.getInputTarget(0));
-        target.before ^= control.before;
-        target.after ^= control.after;
+  };
+  bool keepCX = false;
+  // A CX can introduce two more parity bits. The shared control needs none.
+  for (unsigned step = 1; step < 128 && wires.size() <= 63; ++step) {
+    auto shared = wires.front().tail;
+    Operation* next = nullptr;
+    for (auto& w : wires) {
+      auto* op = *w.tail.user_begin();
+      if (auto* gate = gates.lookup(op)) {
+        op = gate->anchor();
       }
-      follow(ctrl.getOperands(), ctrl.getResults());
-      return true;
-    }
-    if (!isDiagonalSingleQubitGate(op)) {
-      return false;
-    }
-    auto phase = cast<UnitaryOpInterface>(op);
-    auto& wire = data(phase.getInputQubit(0));
-    wire.tail = phase.getOutputQubit(0);
-    if (wire.before == wire.after || isa<IdOp>(op)) {
-      return true;
-    }
-    const auto angle = TypeSwitch<Operation*, std::optional<double>>(op)
-                           .Case<POp, RZOp>([](auto gate) {
-                             return mqt::valueToDouble(gate.getTheta());
-                           })
-                           .Case([](TOp) { return std::numbers::pi / 4; })
-                           .Case([](TdgOp) { return -std::numbers::pi / 4; })
-                           .Case([](SOp) { return std::numbers::pi / 2; })
-                           .Case([](SdgOp) { return -std::numbers::pi / 2; })
-                           .Default([](auto*) { return std::nullopt; });
-    if (!angle || !std::isfinite(*angle)) {
-      return false;
-    }
-    addPhase(wire.before, -*angle);
-    addPhase(wire.after, *angle);
-    return true;
-  }
-
-  bool tryReduce(Toffoli& first, unsigned i, bool sameTarget, bool routing,
-                 DenseMap<Operation*, Toffoli*>& gates, IRRewriter& rewriter) {
-    // The shared control is zero. Only the proposed CX flips the target.
-    wires.push_back({first.outputs[i], 0, 0});
-    wires.push_back({first.outputs[2], 1, 1U ^ 2U});
-    wires.push_back({first.outputs[1 - i], 2, 2});
-    reduced.emplace_back(&first, 1 - i);
-    // A CX can add two data wires. The shared control needs no parity bit.
-    for (unsigned step = 1; step < 128 && wires.size() <= 63; ++step) {
-      Operation* next = nullptr;
-      for (auto& w : wires) {
-        auto* op = *w.tail.user_begin();
-        if (auto* gate = gates.lookup(op)) {
-          op = gate->anchor;
-        }
-        // A difference cannot disappear before this wire's next use.
-        if (op->getBlock() != first.anchor->getBlock() ||
-            (w.before != w.after && !isa<CtrlOp>(op) &&
-             !isDiagonalSingleQubitGate(op))) {
-          return false;
-        }
-        if (next == nullptr || op->isBeforeInBlock(next)) {
-          next = op;
-        }
+      if (op->getBlock() != first.anchor()->getBlock()) {
+        return;
       }
-      auto* gate = gates.lookup(next);
-      if (gate == nullptr) {
-        if (!advance(next)) {
-          return false;
+      if (!isa<CtrlOp>(op) && !isDiagonalSingleQubitGate(op)) {
+        // An unchanged wire can leave unless its parity is the missing
+        // XOR on the first target. If it returns it gets a fresh bit.
+        if (w.tail == shared || w.before != w.after ||
+            w.after == (wires[1].before ^ wires[1].after)) {
+          return;
         }
         continue;
       }
-      const auto inputs = gate->inputs();
-      // Keep fanout along a chain of explicit Toffolis available for
-      // placement. Isolated pairs and decompositions can still simplify.
-      if (routing && step > 1 && first.outputs[2] == inputs[2] &&
-          first.ops.size() == 1 && gate->ops.size() == 1 &&
-          llvm::any_of(
-              cast<CtrlOp>(first.anchor).getControlsIn(),
-              [&](Value c) { return gates.contains(c.getDefiningOp()); })) {
-        return false;
-      }
-      const unsigned index = inputs[0] == shared() ? 0U : 1U;
-      if (inputs[index] != shared()) {
-        return false;
-      }
-      if (inputs[2] != wires[1].tail) {
-        multipleTargets = true;
-        if (sameTarget) {
-          controlledAction = true;
-          follow(inputs, gate->outputs);
-          continue;
-        }
-      }
-      const auto a = data(inputs[1 - index]).after;
-      data(inputs[2]).after ^= a;
-      follow(inputs, gate->outputs);
-      reduced.emplace_back(gate, 1 - index);
-      if (phases.empty() &&
-          llvm::all_of(wires, [](auto& w) { return w.before == w.after; })) {
-        for (auto [candidate, control] : reduced) {
-          candidate->rewrite(rewriter, gates,
-                             controlledAction ? std::optional{control}
-                                              : std::nullopt);
-        }
-        return true;
+      if (next == nullptr || op->isBeforeInBlock(next)) {
+        next = op;
       }
     }
-    return false;
+    auto ctrl = dyn_cast<CtrlOp>(next);
+    if (!ctrl) {
+      auto phase = cast<UnitaryOpInterface>(next);
+      auto& w = *find(phase.getInputQubit(0));
+      w.tail = phase.getOutputQubit(0);
+      if (w.before == w.after || isa<IdOp>(next)) {
+        continue;
+      }
+      const auto angle =
+          isa<POp, RZOp>(next)
+              ? mqt::valueToDouble(phase.getParameter(0))
+              : (isa<SdgOp, TdgOp>(next) ? -2. : 2.) * std::numbers::pi /
+                    mqt::getFixedGatePowerPeriod(phase.getBaseSymbol());
+      if (!angle || !std::isfinite(*angle)) {
+        return;
+      }
+      addPhase(w.before, -*angle);
+      addPhase(w.after, *angle);
+      continue;
+    }
+
+    auto* gate = gates.lookup(next);
+    const bool isToffoli = gate != nullptr;
+    auto* body = isToffoli ? nullptr : getSingleTargetGate(ctrl);
+    const auto in = isToffoli ? gate->inputs() : std::array<Value, 3>{};
+    const auto inputs =
+        isToffoli ? ValueRange(in) : ValueRange(ctrl->getOperands());
+    const auto outputs =
+        isToffoli ? ValueRange(gate->out) : ValueRange(ctrl->getResults());
+    if (isToffoli && (!sameTarget || in[2] == wires[1].tail)) {
+      const unsigned keep = in[0] == shared ? 1 : 0;
+      if (in[1 - keep] != shared) {
+        return;
+      }
+      // Preserve fanout along a chain of explicit gates for placement.
+      if (routing && step > 1 && first.out[2] == in[2] &&
+          first.ops.size() == 1 && gate->ops.size() == 1 &&
+          llvm::any_of(
+              cast<CtrlOp>(first.anchor()).getControlsIn(),
+              [&](Value c) { return gates.contains(c.getDefiningOp()); })) {
+        return;
+      }
+      first.retry[i] |= in[2] != wires[1].tail;
+      const auto mask = wireFor(in[keep]).after;
+      wireFor(in[2]).after ^= mask;
+      reduced.emplace_back(gate, keep);
+      if (phases.empty() &&
+          llvm::all_of(wires, [](auto& w) { return w.before == w.after; })) {
+        rewriteToffolis(reduced, keepCX, gates, rewriter);
+        return;
+      }
+    } else if (llvm::is_contained(
+                   inputs.take_front(isToffoli ? 2 : ctrl.getNumControls()),
+                   shared) ||
+               (isa_and_present<POp, ZOp, SOp, SdgOp, TOp, TdgOp>(body) &&
+                ctrl.getInputTarget(0) == shared)) {
+      // A diagonal action on unchanged bits agrees even if we delete
+      // the CCXs. Reversed RZ above is excluded because it phases zero.
+      keepCX |=
+          !isDiagonalSingleQubitGate(body) || llvm::any_of(wires, [&](auto& w) {
+            return w.before != w.after && llvm::is_contained(inputs, w.tail);
+          });
+    } else if (!isToffoli && isCX(ctrl) && inputs[1] != shared) {
+      const auto control = wireFor(inputs[0]);
+      auto& t = wireFor(inputs[1]);
+      t.before ^= control.before;
+      t.after ^= control.after;
+    } else {
+      return;
+    }
+    for (auto [input, output] : llvm::zip_equal(inputs, outputs)) {
+      if (auto* w = find(input); w != wires.end()) {
+        w->tail = output;
+      }
+    }
   }
-};
-} // namespace
+}
 
 static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
                                   bool routing) {
   std::deque<Toffoli> matches;
-  DenseMap<Operation*, Toffoli*> gates;
+  Toffolis gates;
   for (auto& op : block) {
-    // Only the final H of a matched expansion can start another one.
-    if (!isa<HOp, CtrlOp>(op) || gates.contains(&op)) {
+    if (!isa<CtrlOp>(op) && (!isa<HOp>(op) || gates.contains(&op))) {
       continue;
     }
-    if (Toffoli candidate; candidate.match(op)) {
-      auto& gate = matches.emplace_back(std::move(candidate));
-      for (auto* member : gate.ops) {
-        gates.try_emplace(member, &gate);
+    if (Toffoli gate; gate.match(op)) {
+      auto& match = matches.emplace_back(std::move(gate));
+      // Index the three entry points. Only the closing H could start
+      // an overlapping expansion.
+      for (auto v : match.inputs()) {
+        gates.try_emplace(*v.user_begin(), &match);
       }
+      gates.try_emplace(match.out[2].getDefiningOp(), &match);
     }
   }
-  // Prefer reducing the whole network. Splitting a cancelling pair to
-  // simplify just one target can leave a more expensive circuit.
-  SmallVector<std::pair<Toffoli*, unsigned>> retries;
-  for (auto& gate : matches) {
-    for (unsigned i : {0U, 1U}) {
-      InactiveControl state;
-      if (gate.ops.empty() ||
-          state.tryReduce(gate, i, false, routing, gates, rewriter)) {
-        break;
+  // Prefer whole networks. Retry one target only across other Toffolis.
+  for (bool sameTarget : {false, true}) {
+    for (auto& gate : matches) {
+      for (unsigned i : {0U, 1U}) {
+        if (!gate.ops.empty() && (!sameTarget || gate.retry[i])) {
+          reduceNetwork(gate, i, sameTarget, routing, gates, rewriter);
+        }
       }
-      if (state.multipleTargets) {
-        retries.emplace_back(&gate, i);
-      }
-    }
-  }
-  for (auto [gate, i] : retries) {
-    if (!gate->ops.empty()) {
-      InactiveControl{}.tryReduce(*gate, i, true, routing, gates, rewriter);
     }
   }
 }

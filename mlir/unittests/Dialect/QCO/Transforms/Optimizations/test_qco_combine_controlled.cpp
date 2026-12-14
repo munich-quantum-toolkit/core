@@ -255,6 +255,36 @@ TEST_F(CombineControlledGatesTest, TracksParityAcrossUncontrolledFlips) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, ReleasesRestoredWires) {
+  for (const bool restored : {false, true}) {
+    SCOPED_TRACE(restored);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [first, x] =
+              b.mcx({b.staticQubit(0), b.staticQubit(1)}, b.staticQubit(2));
+          auto [second, y] = b.mcx({first[0], b.staticQubit(3)}, b.t(x));
+          auto [shared, z] = b.cp(0.37, second[0], y);
+          auto [third, target] = b.mcx({second[1], shared}, z);
+          // The inner pair restores the target parity seen by T. Only
+          // the inner control can leave before the outer pair closes.
+          if (restored) {
+            b.h(third[0]);
+          } else {
+            target = b.h(target);
+          }
+          b.mcx({first[1], third[1]}, b.tdg(target));
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
+    if (restored) {
+      moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    }
+  }
+}
+
 TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
   for (const bool wrongPhase : {false, true}) {
     SCOPED_TRACE(wrongPhase);
