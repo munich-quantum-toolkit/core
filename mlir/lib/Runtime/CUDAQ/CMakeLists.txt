@@ -7,6 +7,8 @@
 # Licensed under the MIT License
 
 add_library(cudaq-mqt-qdmi-private SHARED EXCLUDE_FROM_ALL CoreBridge.cpp)
+# Match the LLVM libraries linked into the bridge, which usually lack RTTI.
+mqt_llvm_target_disable_rtti(cudaq-mqt-qdmi-private)
 target_link_libraries(
   cudaq-mqt-qdmi-private
   PRIVATE MQTQDMIExecution MQTQDMIRuntime MQT::ProjectOptions)
