@@ -38,6 +38,23 @@ def CombineControlledGates
     These rewrites run within a block before combining bodies and
     require uniform operation support when a target is specified.
 
+    Removes a shared control from Toffolis in a function block when
+    the resulting CX gates preserve all wire values and phases for
+    control zero. The control can appear in either position. If the
+    other controlled operations only apply phases on unchanged values,
+    the pass can delete the Toffolis entirely.
+
+    The pass follows up to 128 operations on the affected wires, tracks
+    XORs through CX gates and cancels opposite phases on equal parities.
+    A wire whose values agree can leave the network while the proof
+    continues on the remaining wires. Other targets can stay controlled,
+    as in a controlled swap.
+    The pass recognizes explicit Toffolis and the six-CX decomposition
+    with H, T and Tdg gates. Target compilation preserves native Toffolis
+    even when only specific triples of sites support them. Before routing,
+    the pass can leave a pair with an idle target in a Toffoli chain
+    for joint decomposition after placement.
+
     Combines `qco.ctrl` operations in the same block when every control and
     target result is the corresponding input of the next operation. The
     control/target partition must match. Linear qubit values make intervening
