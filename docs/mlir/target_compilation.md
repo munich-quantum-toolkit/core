@@ -410,11 +410,14 @@ and stops when the estimated gate budget runs out. This avoids compiling a
 second route. The estimate cannot guarantee fewer native gates than ordinary
 routing.
 
-A shorter logical circuit can need more SWAPs. When the mapper still has to
-choose sites on an explicit graph, the default compiler can keep the original
-straight-line circuit and route both versions. It compares their native gates
-after CNOT-phase synthesis and cancellation of commuting pairs. The selected
-circuit keeps its layout.
+When the mapper still has to choose sites, a shorter logical circuit can require
+more SWAPs. On an explicit graph, the default compiler can route both the
+original straight-line circuit and the logical Clifford rewrite. For example, a
+sequence of CNOTs with a common control or target may need more neighbors than
+any site has. In a sparse block the compiler can try computing the parity along
+two paths and then undoing the intermediate steps. The compiler runs CNOT-phase
+synthesis once, after the Clifford rewrite. It compares the results with the
+original after native synthesis and keeps the winning layout.
 
 ### CNOT-phase resynthesis
 
@@ -424,17 +427,11 @@ original. If commuting controlled gates cancel in the original, the compiler
 also tries removing those pairs before routing. This gives the mapper a chance
 to avoid routing interactions that would disappear after native synthesis.
 
-On an explicit coupling graph, the phase network can use fewer starting layouts
-than the circuit with early cancellation. If it has both more two-qubit gates
-and greater two-qubit depth before mapping, the compiler tries at most three
-starts for that network. The configured trial count remains an upper bound. The
-original circuit and the cancellation alternative retain their full budgets.
-
-After native synthesis and cleanup, the compiler selects the circuit with the
-fewest two-qubit gates, even if this increases depth or requires more
-single-qubit gates. It breaks ties by two-qubit depth, then total gate count,
-then total wire depth. An exact tie keeps the earlier circuit. The selected
-circuit keeps its layout.
+The compiler uses the same mapping settings for each circuit. After native
+synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
+even if this increases depth or requires more single-qubit gates. It breaks ties
+by two-qubit depth, then total gate count, then total wire depth. An exact tie
+keeps the earlier circuit. The selected circuit keeps its layout.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
@@ -498,11 +495,16 @@ backwards. If the earlier trial reached that layout on its first forward route,
 the later trial can skip the remaining rounds. The earlier trial has at least as
 many rounds left and wins ties.
 
-With the default lookahead and decay, the mapper can also try moving several
-ready pairs together. This requires at least two independent interactions in a
-layer and an estimated cost of at least one SWAP per interaction. The mapper
-keeps the new route only if it reduces the estimated native two-qubit count
-without increasing the estimated two-qubit depth.
+On straight-line circuits the mapper records the best SWAP sequences for each
+trial, so it can insert the winning sequence without repeating the search. The
+extra storage scales with the number of recorded SWAPs.
+
+When several layouts compete and the winner still needs SWAPs, the mapper can
+try one more refinement from that layout. It favors moves that bring ready pairs
+closer together, using later interactions to break ties. It keeps the result
+only if the estimated native two-qubit count decreases without increasing the
+SWAP count or estimated two-qubit depth. This requires a native cost estimate,
+nonzero lookahead, refinement rounds and search storage.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

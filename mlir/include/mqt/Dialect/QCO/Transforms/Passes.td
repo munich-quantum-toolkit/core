@@ -572,30 +572,20 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     would refine the same layout, and the earlier trial wins ties. With zero
     rounds the starting layouts are compared directly.
 
-    On straight-line circuits with multiple trials, the mapper can refine
-    the winning layout again if it still needs SWAPs. This requires a
-    uniform positive SWAP cost, a nonzero search budget, enabled refinement
-    and lookahead, the default decay factor and no two-qubit interaction
-    after a multi-qubit barrier.
-    When the estimated native two-qubit count averages at least
-    the cost of two SWAPs per interaction, the extra refinement uses a decay
-    factor of 0.85 to give later interactions more weight. With the default
-    lookahead, dense circuits averaging at least 20 distinct partners per wire
-    also get a refinement at 0.8 if the mean cost is between one and two SWAPs.
+    On straight-line circuits the mapper records each trial's best SWAP
+    sequence and replays the winning sequence when it rewrites the circuit.
+    If several layouts were scored and the winner still needs SWAPs, the
+    mapper can try one more refinement from that layout. This requires a
+    native cost estimate, enabled refinement, lookahead and search storage.
 
-    With the default lookahead, a mean cost of at least one SWAP per
-    interaction also permits a forward trial across ready pairs. It requires
-    at least two independent interactions in a layer. It looks ahead by
-    up to one interaction per program qubit, capped at 128 additional
-    interactions. A hop saved on a ready pair has ten times the weight of
-    a hop saved later. Each SWAP
-    must reduce the weighted distance without increasing the sum of ready
-    distances. If no pair becomes adjacent within 20 SWAPs, the trial
-    discards that sequence and uses A* on the leading pair. The mapper
-    stores the SWAP sequences for replay if this trial wins.
-
-    Each additional trial replaces the current route only if the estimated
-    native two-qubit count decreases and estimated depth does not increase.
+    The extra refinement prefers SWAPs that shorten the sum of distances
+    between ready pairs. It breaks ties by the distance saved on later
+    interactions. It considers all ready pairs and up to `nlookahead`
+    later interactions, with at most one more interaction than there are
+    program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
+    the mapper discards the sequence and runs A* on the leading pair. The
+    refinement must reduce the estimated native two-qubit count without
+    increasing the SWAP count or estimated two-qubit depth.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

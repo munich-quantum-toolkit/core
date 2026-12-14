@@ -83,16 +83,9 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
-/// Build the phase network first, followed by a separate circuit with
-/// commuting pairs removed if early cancellation is enabled and succeeds.
+/// Build shorter CNOT-phase networks and early cancellations before mapping.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
-
-/// Check for strictly greater two-qubit gate count and two-qubit depth.
-///
-/// Return false if the cost of either circuit is unknown.
-[[nodiscard]] bool hasMoreTwoQubitGatesAndDepth(ModuleOp circuit,
-                                                ModuleOp sibling);
+createCNOTPhaseCandidates(ModuleOp moduleOp);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

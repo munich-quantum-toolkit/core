@@ -882,11 +882,18 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
       .seed = 11,
       .mapping = {.trials = 1, .iterations = 0},
   };
-  for (const auto* gates : {
-           "cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
-           "cx q[3], q[5]; cx q[4], q[5];",
-           "cx q[5], q[0]; cx q[5], q[1]; cx q[5], q[2]; "
-           "cx q[5], q[3]; cx q[5], q[4];",
+  // Two arms of length two and three need three and five CX gates.
+  for (const auto& [gates, budget] : {
+           std::pair{"cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
+                     "cx q[3], q[5]; cx q[4], q[5];",
+                     8U},
+           std::pair{"cx q[5], q[0]; cx q[5], q[1]; cx q[5], q[2]; "
+                     "cx q[5], q[3]; cx q[5], q[4];",
+                     8U},
+           // A preceding interaction shares two wires with the fan.
+           std::pair{"cx q[0], q[1]; h q[1]; cx q[0], q[5]; cx q[1], q[5]; "
+                     "cx q[2], q[5]; cx q[3], q[5]; cx q[4], q[5];",
+                     9U},
        }) {
     SCOPED_TRACE(gates);
     auto qc = QCProgram::fromOpenQASMString(
@@ -898,8 +905,7 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
     MQT_ASSERT_SUCCESS(program);
     auto expected = program->copy();
     ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
-    // Two arms of length two and three need three and five CX gates.
-    EXPECT_LE(program->numTwoQubitGates(), 8U);
+    EXPECT_LE(program->numTwoQubitGates(), budget);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });

@@ -615,9 +615,9 @@ private:
                                     const CompilerTarget& target,
                                     TargetPipeline pipeline,
                                     ModuleOp input = {}, bool simple = false,
-                                    bool routed = false);
-  void lowerCandidates(const TargetEnvironment& environment,
-                       TargetPipeline pipeline, bool compare,
+                                    bool deferClifford = false);
+  void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
+                       SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
                        OwningOpRef<ModuleOp> pauli, bool simple);
 
   // A pipeline that supplies an environment also schedules its own lowering.
@@ -808,16 +808,32 @@ void CompileForTargetPass::optimize(const TargetEnvironment& environment,
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
-  if (!environment_) {
-    lowerCandidates(environment, pipeline, compare, std::move(pauli), simple);
+  if (environment_) {
+    return;
   }
+  OwningOpRef<ModuleOp> clifford;
+  if (routed && failed(qco::resynthesizeCliffordForRouting(
+                    moduleOp, environment, clifford))) {
+    return signalPassFailure();
+  }
+  SmallVector<OwningOpRef<ModuleOp>> candidates;
+  if (compare) {
+    // Run phase synthesis once in its usual place after Clifford synthesis.
+    // Keep the unmodified circuit as a routing fallback.
+    candidates =
+        qco::createCNOTPhaseCandidates(clifford ? *clifford : moduleOp);
+    if (clifford) {
+      candidates.insert(candidates.begin(), std::move(clifford));
+    }
+  }
+  lowerCandidates(target, pipeline, candidates, std::move(pauli), simple);
 }
 
 void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
                                                  const CompilerTarget& target,
                                                  TargetPipeline pipeline,
                                                  ModuleOp input, bool simple,
-                                                 bool routed) {
+                                                 bool deferClifford) {
   if (simple && mayContain<qco::GPhaseOp>(input)) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -854,7 +870,7 @@ void CompileForTargetPass::populateOptimizations(OpPassManager& pm,
                         CompilerTarget::Connectivity::Kind::Explicit,
     }));
   }
-  if (!routed) {
+  if (!deferClifford) {
     pm.addPass(qco::createResynthesizeClifford({.useTarget = true}));
   }
 }
@@ -912,11 +928,10 @@ void CompileForTargetPass::getDependentDialects(
   pm.getDependentDialects(registry);
 }
 
-void CompileForTargetPass::lowerCandidates(const TargetEnvironment& environment,
-                                           TargetPipeline pipeline,
-                                           bool compare,
-                                           OwningOpRef<ModuleOp> pauli,
-                                           bool simple) {
+void CompileForTargetPass::lowerCandidates(
+    const CompilerTarget& target, TargetPipeline pipeline,
+    SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
+    OwningOpRef<ModuleOp> pauli, bool simple) {
   const MappingOptions mapping{
       .trials = trials,
       .iterations = iterations,
@@ -924,38 +939,6 @@ void CompileForTargetPass::lowerCandidates(const TargetEnvironment& environment,
       .searchMemoryLimit = searchMemoryLimit,
   };
   auto moduleOp = getOperation();
-  const auto& target = environment.target();
-  const bool routed =
-      compare &&
-      target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
-  OwningOpRef<ModuleOp> clifford;
-  if (routed && failed(qco::resynthesizeCliffordForRouting(
-                    moduleOp, environment, clifford))) {
-    return signalPassFailure();
-  }
-  SmallVector<OwningOpRef<ModuleOp>> candidates;
-  if (compare) {
-    candidates = qco::createCNOTPhaseCandidates(moduleOp);
-  }
-  // Give the original and the cancellation circuit the full search.
-  // If phase synthesis loses on both logical metrics, still try the
-  // greedy, identity and one alternative start on the actual device.
-  constexpr size_t initialTrials = 3;
-  auto phaseMapping = mapping;
-  if (routed && trials > initialTrials && candidates.size() == 2 &&
-      qco::hasMoreTwoQubitGatesAndDepth(*candidates.front(),
-                                        *candidates.back())) {
-    phaseMapping.trials = initialTrials;
-  }
-  if (clifford) {
-    auto phases = qco::createCNOTPhaseCandidates(*clifford,
-                                                 /*earlyCancellation=*/false);
-    candidates.push_back(std::move(clifford));
-    if (!phases.empty()) {
-      candidates.push_back(std::move(phases.front()));
-    }
-  }
-  auto phase = candidates.empty() ? ModuleOp{} : candidates.front().get();
   auto shared = pauli.get();
   if (pauli) {
     candidates.push_back(std::move(pauli));
@@ -964,8 +947,7 @@ void CompileForTargetPass::lowerCandidates(const TargetEnvironment& environment,
     if (circuit == shared) {
       populateOptimizations(pm, target, pipeline, circuit, simple);
     }
-    populateTargetMapping(pm, target, circuit == phase ? phaseMapping : mapping,
-                          pipeline);
+    populateTargetMapping(pm, target, mapping, pipeline);
     qco::populateTargetNativeSynthesisPipeline(pm);
   };
   auto ordinary = failure();

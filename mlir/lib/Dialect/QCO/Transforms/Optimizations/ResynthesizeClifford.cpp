@@ -383,49 +383,58 @@ struct CliffordBlock {
     return true;
   }
 
-  /// A fan-in that cannot fit on any site can instead collect parity along
-  /// a path. Uncompute both arms after toggling the hub. Reversing every
-  /// CNOT implements the dual fan-out by conjugation with local Hadamards.
+  /// Collect parity along a path when no site can host a fan-in.
+  ///
+  /// Uncompute both arms after toggling the hub. Reversing every CNOT
+  /// implements the dual fan-out by conjugation with local Hadamards.
   bool planFan(const CompilerTarget& target) {
-    if (entanglers < 3 || entanglers <= target.maxDegree() ||
-        inputs.size() != entanglers + 1 || !rotations.empty() ||
-        source.size() < entanglers) {
+    const auto degree = target.maxDegree();
+    // Leave dense blocks to tableau synthesis. Distinct interactions
+    // ensure that no leaf occurs twice along either arm.
+    if (entanglers > inputs.size() || entanglers <= degree ||
+        distinct.size() != entanglers || !rotations.empty() || degree < 2) {
       return false;
     }
-    const auto fan = ArrayRef(source).take_front(entanglers);
-    if (!llvm::all_of(fan, [](Gate g) { return g.kind == CX; })) {
-      return false;
-    }
-    const auto hub = fan.front();
-    const bool fanIn =
-        llvm::all_of(fan, [&](Gate g) { return g.second == hub.second; });
-    if (!fanIn &&
-        !llvm::all_of(fan, [&](Gate g) { return g.first == hub.first; })) {
-      return false;
-    }
-
-    // Center the hub to allow both arms to execute in parallel.
-    const auto arm = [&](ArrayRef<Gate> part) {
-      const auto begin = gates.size();
-      for (size_t i = 1; i < part.size(); ++i) {
-        gates.push_back(fanIn ? Gate{CX, part[i - 1].first, part[i].first}
-                              : Gate{CX, part[i].second, part[i - 1].second});
+    for (size_t i = 0; i + degree < source.size(); ++i) {
+      const auto hub = source[i];
+      if (hub.kind != CX || source[i + 1].kind != CX) {
+        continue;
       }
-      const auto end = gates.size();
-      gates.push_back(part.back());
-      for (auto i = end; i > begin; --i) {
-        gates.push_back(gates[i - 1]);
+      const bool fanIn = source[i + 1].second == hub.second;
+      const auto fan = ArrayRef(source).drop_front(i).take_while([&](Gate g) {
+        return g.kind == CX &&
+               (fanIn ? g.second == hub.second : g.first == hub.first);
+      });
+      if (fan.size() <= degree) {
+        // Only the last edge can start a fan in the other direction.
+        i += fan.size() > 1 ? fan.size() - 2 : 0;
+        continue;
       }
-    };
-    const auto half = fan.size() / 2;
-    arm(fan.take_front(half));
-    arm(fan.drop_front(half));
-    gates.append(source.begin() + entanglers, source.end());
-    phase &= 7U;
-    return true;
+      gates.append(source.begin(), source.begin() + i);
+      // Center the hub to allow both arms to execute in parallel.
+      const auto arm = [&](ArrayRef<Gate> part) {
+        const auto begin = gates.size();
+        for (size_t i = 1; i < part.size(); ++i) {
+          gates.push_back(fanIn ? Gate{CX, part[i - 1].first, part[i].first}
+                                : Gate{CX, part[i].second, part[i - 1].second});
+        }
+        const auto end = gates.size();
+        gates.push_back(part.back());
+        for (auto i = end; i > begin; --i) {
+          gates.push_back(gates[i - 1]);
+        }
+      };
+      const auto half = fan.size() / 2;
+      arm(fan.take_front(half));
+      arm(fan.drop_front(half));
+      gates.append(source.begin() + i + fan.size(), source.end());
+      phase &= 7U;
+      return true;
+    }
+    return false;
   }
 
-  bool plan(const CompilerTarget* target, bool preserve, bool partial) {
+  bool plan(const CompilerTarget* target, bool preserve) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
     if ((terminalTarget == nullptr && n < 3) || entanglers <= n ||
@@ -468,12 +477,12 @@ struct CliffordBlock {
                3 * (distinct.size() - std::min<size_t>(edges, distinct.size()));
       maxDepth *= 2;
     }
-    return reduce(graph, budget, maxDepth, preserve, partial);
+    return reduce(graph, budget, maxDepth, preserve);
   }
 
   // Eliminate the inverse tableau on the connected prefix.
   bool reduce(ArrayRef<SmallVector<size_t>> graph, size_t budget,
-              size_t maxDepth, bool preserve, bool partial) {
+              size_t maxDepth, bool preserve) {
     const auto width = inputs.size();
     auto rows = llvm::map_to_vector(llvm::seq(2 * width), [&](size_t i) {
       return PauliRow(width, i / 2, i % 2 == 0);
@@ -545,12 +554,7 @@ struct CliffordBlock {
         }
         const auto p =
             graph.empty() ? order[(order.size() - 1) / 2] : parent[child];
-        auto cost = (bits[p] ? 1U : 2U) * (rotation ? 2U : 1U);
-        // The surrounding circuit constrains placement. Reserve one CX
-        // per new pair before paying for a second routing search.
-        if (partial && distinct.insert(std::minmax(child, p)).second) {
-          ++cost;
-        }
+        const auto cost = (bits[p] ? 1U : 2U) * (rotation ? 2U : 1U);
         if (cost >= budget) {
           return false;
         }
@@ -701,26 +705,24 @@ struct ResynthesizeCliffordPass final
     }
     OwningOpRef<ModuleOp> original;
     bool changed = false;
-    const bool single = entry && entry.getBody().hasOneBlock() &&
-                        llvm::hasSingleElement(*moduleOp.getBody());
-    const bool prepared =
-        single && moduleOp->hasAttr(mqt::kSourceQubitCountAttr);
-    const bool direct = prepared && topology != nullptr;
+    const bool prepared = entry && entry.getBody().hasOneBlock() &&
+                          moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
+                          llvm::hasSingleElement(*moduleOp.getBody());
     auto result = moduleOp.walk([&](Block* block) {
       if (!llvm::hasNItemsOrMore(*block, 4) ||
           mayBeGraphRegion(*block->getParent())) {
         return WalkResult::advance();
       }
       const bool top = entry && block->getParentOp() == entry;
-      const bool routed = alternative != nullptr && single && top;
-      const auto count = top && (direct || routed) ? placementSize(*block) : 0;
+      const auto count =
+          prepared && top && topology ? placementSize(*block) : 0;
       // Barriers and mid-circuit readout prevent direct placement, but a
       // straight-line entry block can still be compared after routing.
       const bool compare =
-          routed && (count != 0 || llvm::none_of(*block, [](Operation& op) {
-                       return op.getNumRegions() != 0 &&
-                              !isa<UnitaryOpInterface>(op);
-                     }));
+          alternative != nullptr && prepared && top &&
+          (count != 0 || llvm::none_of(*block, [](Operation& op) {
+             return op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op);
+           }));
       auto* last = top && prepared && permutationTarget != nullptr
                        ? getTerminalInteraction(*block, *permutationTarget)
                        : nullptr;
@@ -728,7 +730,7 @@ struct ResynthesizeCliffordPass final
       for (Operation& op : llvm::make_early_inc_range(*block)) {
         if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
           // Leave trailing local gates to single-qubit synthesis.
-          if ((direct && count != 0 && region.entanglers == count) ||
+          if ((count != 0 && region.entanglers == count) ||
               region.collect(gate)) {
             // Later rotations are local. Their axes follow the permutation
             // through the same conjugation as in ordinary resynthesis.
@@ -749,14 +751,12 @@ struct ResynthesizeCliffordPass final
         if (region.ops.empty()) {
           continue;
         }
-        const auto* graph =
-            direct && count == region.entanglers ? topology : nullptr;
-        const bool partial = compare && count > region.entanglers;
+        const auto* graph = count == region.entanglers ? topology : nullptr;
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
         if ((compare && permutationTarget &&
              region.planFan(*permutationTarget)) ||
-            region.plan(graph, !top || preservePhase, partial)) {
+            region.plan(graph, !top || preservePhase)) {
           DenseMap<Value, Value> origins;
           if ((!changed || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
@@ -797,14 +797,10 @@ struct ResynthesizeCliffordPass final
     if (original) {
       // Terminal SWAPs can change the output layout. Keep each circuit's
       // attributes with its body and the original program as the incumbent.
-      const auto rewrittenAttrs = moduleOp->getAttrDictionary();
+      *alternative = moduleOp.cloneWithoutRegions();
+      (*alternative)->getBodyRegion().takeBody(moduleOp.getBodyRegion());
       moduleOp->setAttrs((*original)->getAttrDictionary());
-      (*original)->setAttrs(rewrittenAttrs);
-      Region rewritten;
-      rewritten.takeBody(moduleOp.getBodyRegion());
       moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
-      original->getBodyRegion().takeBody(rewritten);
-      *alternative = std::move(original);
     }
     return changed;
   }
