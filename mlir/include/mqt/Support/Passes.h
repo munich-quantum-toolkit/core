@@ -71,6 +71,10 @@ runWithCompilationOptions(mlir::PassManager& pm, mlir::ModuleOp moduleOp,
 /// Register the QCO passes, upstream transforms, and named compiler pipelines.
 void registerMQTCompilerPasses();
 
+/// Clean up QCO before target rewrites, deferring tensor shrinking to
+/// placement.
+void populateTargetCircuitCleanup(mlir::OpPassManager& pm);
+
 /// Populate the default QCO optimization pipeline.
 void populateDefaultQCOOptimizationPipeline(mlir::OpPassManager& pm);
 
