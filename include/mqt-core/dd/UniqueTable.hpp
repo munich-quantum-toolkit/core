@@ -21,6 +21,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -94,7 +95,10 @@ public:
 
   template <class Node>
   [[nodiscard]] static bool nodesAreEqual(const Node& p, const Node& q) {
-    return p.e == q.e;
+    // Child weights are interned, so equal weights share one handle.
+    return std::ranges::equal(p.e, q.e, [](const auto& a, const auto& b) {
+      return a.p == b.p && a.w == b.w;
+    });
   }
 
   // Lookup a node in the unique table for the appropriate variable and insert
