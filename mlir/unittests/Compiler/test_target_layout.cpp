@@ -1109,6 +1109,30 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
   }
 }
 
+// Follow the native gates on each wire, counting controlled gates once.
+static size_t nativeDepth(ModuleOp moduleOp, bool twoQubitOnly) {
+  llvm::DenseMap<Value, size_t> levels;
+  size_t depth = 0;
+  for (auto& op : mlir::mqt::getEntryPoint(moduleOp).front()) {
+    if (!isa<UnitaryOpInterface>(op)) {
+      continue;
+    }
+    auto gate = cast<WireOpInterface>(op);
+    auto inputs = gate.getInputQubits();
+    size_t level = 0;
+    for (auto input : inputs) {
+      level = std::max(level, levels.lookup(input));
+    }
+    if (!inputs.empty() && (!twoQubitOnly || inputs.size() == 2)) {
+      depth = std::max(depth, ++level);
+    }
+    for (auto output : gate.getOutputQubits()) {
+      levels[output] = level;
+    }
+  }
+  return depth;
+}
+
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   const auto check = [&](ArrayRef<size_t> cycle, size_t maxGates,
                          size_t maxDepth) {
@@ -1156,24 +1180,7 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
     };
     ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
     EXPECT_LE(program->numTwoQubitGates(), maxGates);
-    llvm::DenseMap<Value, size_t> levels;
-    size_t depth = 0;
-    for (auto& op : mlir::mqt::getEntryPoint(program->module()).front()) {
-      if (auto wire = dyn_cast<WireOpInterface>(op)) {
-        auto inputs = wire.getInputQubits();
-        size_t level = 0;
-        for (auto input : inputs) {
-          level = std::max(level, levels.lookup(input));
-        }
-        if (inputs.size() == 2) {
-          depth = std::max(depth, ++level);
-        }
-        for (auto output : wire.getOutputQubits()) {
-          levels[output] = level;
-        }
-      }
-    }
-    EXPECT_LE(depth, maxDepth);
+    EXPECT_LE(nativeDepth(program->module(), /*twoQubitOnly=*/true), maxDepth);
     auto layout = mlir::mqt::QubitLayout::fromAttr(
         program->module()->getAttr("mqt.layout"),
         [&] { return program->module().emitError(); });
@@ -1185,6 +1192,75 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   check({1, 0, 2, 4, 5, 6, 3, 7}, 49, 46);
   // On the shorter cycle, saving two CZ gates would serialize more of them.
   check({4, 0, 1, 3, 5, 2, 6}, 44, 35);
+}
+
+TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
+  const auto check = [&](size_t width, ArrayRef<CompilerTarget::Coupling> edges,
+                         size_t maxGates, size_t maxDepth) {
+    SCOPED_TRACE(width);
+    using Capability = CompilerTarget::OperationCapability;
+    using SiteTuple = CompilerTarget::SiteTuple;
+    std::vector<SiteTuple> placements;
+    for (auto [i, edge] : llvm::enumerate(edges)) {
+      const auto [a, b] = edge;
+      const auto fidelity = 0.985 + 0.001 * static_cast<double>(i);
+      placements.push_back(
+          llvm::cantFail(SiteTuple::create({a, b}, {}, fidelity)));
+      placements.push_back(
+          llvm::cantFail(SiteTuple::create({b, a}, {}, fidelity)));
+    }
+    const TargetEnvironment environment(
+        llvm::cantFail(CompilerTarget::create(
+            width, CompilerTarget::Connectivity::fromCouplings(edges),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("sx", 1, 0)),
+                llvm::cantFail(Capability::create("rz", 1, 1)),
+                llvm::cantFail(Capability::create("x", 1, 0)),
+                llvm::cantFail(
+                    Capability::create("cz", 2, 0, std::move(placements))),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+    std::string source;
+    llvm::raw_string_ostream stream(source);
+    stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[" << width
+           << "] q; gphase(0.37);";
+    for (size_t i = 0; i < width; ++i) {
+      stream << "ry(0.13) q[" << i << "];";
+    }
+    for (size_t round = 0; round < 3; ++round) {
+      for (size_t a = 0; a < width; ++a) {
+        for (size_t b = a + 1; b < width; ++b) {
+          stream << "cx q[" << a << "], q[" << b << "]; h q[" << b << "]; s q["
+                 << a << "];";
+        }
+      }
+    }
+
+    auto qc = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    const CompilationOptions options{
+        .seed = 42,
+        .mapping = {.trials = 4, .iterations = 1},
+    };
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    EXPECT_LE(program->numTwoQubitGates(), maxGates);
+    EXPECT_LE(nativeDepth(program->module(), /*twoQubitOnly=*/false), maxDepth);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), width);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  };
+  // On the line, the connected rewrite saves a CZ and shortens the circuit.
+  check(4, {{0, 1}, {1, 2}, {2, 3}}, 13, 25);
+  // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
+  // extra single-qubit gates increase the full depth from 61 to 64.
+  check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 30, 61);
 }
 
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {

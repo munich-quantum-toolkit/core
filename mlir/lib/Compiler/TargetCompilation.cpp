@@ -616,12 +616,12 @@ private:
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
-  static void populateOptimizations(
-      OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-      CircuitFeatures features,
-      SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford = nullptr);
+  static void
+  populateOptimizations(OpPassManager& pm, const CompilerTarget& target,
+                        TargetPipeline pipeline, CircuitFeatures features,
+                        qco::CliffordCandidates* clifford = nullptr);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
-                       SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
+                       qco::CliffordCandidates& clifford,
                        qco::PauliRotationCandidate pauli,
                        CircuitFeatures features, bool routed);
 
@@ -822,10 +822,10 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (compare && (routed || !target.supports(CompilerTarget::GateKind::RZZ))) {
     pauli = qco::createPauliRotationCandidate(moduleOp, routed);
   }
-  SmallVector<OwningOpRef<ModuleOp>> candidates;
+  qco::CliffordCandidates clifford;
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, target, pipeline, features,
-                        routed ? &candidates : nullptr);
+                        routed ? &clifford : nullptr);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
@@ -836,6 +836,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     // Clifford synthesis can expose or hide shared parities. Extend each
     // network once. Beyond one synthesis window, limit the extra work to
     // phase synthesis of the fully rewritten circuit.
+    auto& candidates = clifford.logical;
     const auto networks = candidates.size();
     auto width =
         moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
@@ -849,14 +850,13 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       }
     }
   }
-  lowerCandidates(target, pipeline, candidates, std::move(pauli), features,
+  lowerCandidates(target, pipeline, clifford, std::move(pauli), features,
                   routed);
 }
 
 void CompileForTargetPass::populateOptimizations(
     OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-    CircuitFeatures features,
-    SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford) {
+    CircuitFeatures features, qco::CliffordCandidates* clifford) {
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -963,10 +963,13 @@ void CompileForTargetPass::getDependentDialects(
   pm.getDependentDialects(registry);
 }
 
-void CompileForTargetPass::lowerCandidates(
-    const CompilerTarget& target, TargetPipeline pipeline,
-    SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
-    qco::PauliRotationCandidate pauli, CircuitFeatures features, bool routed) {
+void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
+                                           TargetPipeline pipeline,
+                                           qco::CliffordCandidates& clifford,
+                                           qco::PauliRotationCandidate pauli,
+                                           CircuitFeatures features,
+                                           bool routed) {
+  auto& candidates = clifford.logical;
   const MappingOptions mapping{
       .trials = trials,
       .iterations = iterations,
@@ -997,6 +1000,10 @@ void CompileForTargetPass::lowerCandidates(
   auto shared = pauli.circuit.get();
   if (pauli.circuit) {
     candidates.push_back(std::move(pauli.circuit));
+  }
+  const bool hasConnected = static_cast<bool>(clifford.connected);
+  if (hasConnected) {
+    candidates.push_back(std::move(clifford.connected));
   }
   // Limit only the extra diagonal network to the greedy, identity and
   // one alternative start. Keep the requested budget for every other route.
@@ -1057,7 +1064,26 @@ void CompileForTargetPass::lowerCandidates(
   }
   size_t diagonalCount = pauli.diagonal ? 1 : 0;
   size_t compactCount = 0;
+  size_t connectedCount = 0;
   if (routed) {
+    // Keep every route of a guarded circuit outside the pruning comparison
+    // that determines the native depth limit.
+    const auto takeRoutes =
+        [&](SmallVectorImpl<OwningOpRef<ModuleOp>>& routes) {
+          routes.push_back(candidates.pop_back_val());
+          if (auto route = estimates.pop_back_val()) {
+            for (auto& alternative : route->alternatives) {
+              routes.push_back(std::move(alternative));
+            }
+            if (route->compact) {
+              routes.push_back(std::move(route->compact));
+            }
+          }
+        };
+    SmallVector<OwningOpRef<ModuleOp>, 1> connected;
+    if (hasConnected) {
+      takeRoutes(connected);
+    }
     // Compact placements must not prune a route that could set a tighter
     // depth limit after native synthesis.
     SmallVector<OwningOpRef<ModuleOp>, 1> compact;
@@ -1070,12 +1096,7 @@ void CompileForTargetPass::lowerCandidates(
     // alternatives out of the comparison that determines the depth limit.
     SmallVector<OwningOpRef<ModuleOp>, 1> diagonal;
     if (pauli.diagonal) {
-      diagonal.push_back(candidates.pop_back_val());
-      if (auto route = estimates.pop_back_val()) {
-        for (auto& alternative : route->alternatives) {
-          diagonal.push_back(std::move(alternative));
-        }
-      }
+      takeRoutes(diagonal);
     }
     // Cleanup can change a route's cost. Always finish the original and
     // retain ties, tradeoffs and routes with no usable estimate.
@@ -1106,6 +1127,10 @@ void CompileForTargetPass::lowerCandidates(
     for (auto& alternative : compact) {
       candidates.push_back(std::move(alternative));
     }
+    connectedCount = connected.size();
+    for (auto& alternative : connected) {
+      candidates.push_back(std::move(alternative));
+    }
     if (failed(lower([](OpPassManager& pm, size_t) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }))) {
@@ -1113,12 +1138,15 @@ void CompileForTargetPass::lowerCandidates(
     }
   }
   ArrayRef<OwningOpRef<ModuleOp>> choices = candidates;
-  auto ordinary = choices.drop_back(compactCount);
+  auto routes = choices.drop_back(connectedCount);
+  auto ordinary = routes.drop_back(compactCount);
   qco::selectCircuit(moduleOp, ordinary.drop_back(diagonalCount),
                      /*preserveDepth=*/false);
   qco::selectCircuit(moduleOp, ordinary.take_back(diagonalCount),
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
-  qco::selectCircuit(moduleOp, choices.take_back(compactCount),
+  qco::selectCircuit(moduleOp, routes.take_back(compactCount),
+                     /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
+  qco::selectCircuit(moduleOp, choices.take_back(connectedCount),
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
 }
 

@@ -26,6 +26,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
@@ -618,6 +619,33 @@ struct CliffordBlock {
     return true;
   }
 
+  // Use the device graph to choose the interactions in the new circuit,
+  // but leave placement to the mapper. Clone only on a successful plan.
+  [[nodiscard]] OwningOpRef<ModuleOp>
+  connectedCopy(ModuleOp moduleOp, const CompilerTarget& target,
+                bool preserve) const {
+    auto network = *this;
+    // Keep the output order. The ordinary pass handles wire permutations.
+    network.terminalTarget = nullptr;
+    if (!network.plan(&target, preserve) || network.sites.empty()) {
+      return {};
+    }
+    OwningOpRef<ModuleOp> copy = moduleOp.cloneWithoutRegions();
+    IRMapping mapping;
+    moduleOp.getBodyRegion().cloneInto(&copy->getBodyRegion(), mapping);
+    for (auto& op : network.ops) {
+      op = mapping.lookup(op);
+    }
+    for (auto& input : network.inputs) {
+      input = mapping.lookup(input);
+    }
+    for (auto& output : network.outputs) {
+      output = mapping.lookup(output);
+    }
+    network.replace();
+    return copy;
+  }
+
   void replace() {
     // All interleaved extracts dominate the last interaction.
     IRRewriter rewriter(ops.back());
@@ -663,12 +691,14 @@ struct ResynthesizeCliffordPass final
   using Base::Base;
 
   SmallVectorImpl<OwningOpRef<ModuleOp>>* alternatives = nullptr;
+  OwningOpRef<ModuleOp>* connected = nullptr;
 
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
+    const CompilerTarget* calibrated = nullptr;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
     if (useTarget) {
@@ -699,17 +729,22 @@ protected:
       if (target.connectivityKind() == Connectivity::Explicit &&
           bases.size() == 1 &&
           (bases.front().gate == CX || bases.front().gate == CZ) &&
-          llvm::none_of(
-              device.getSites(),
-              [](auto site) { return site.getT1() || site.getT2(); }) &&
           llvm::none_of(device.getOperations(), [](auto op) {
             auto name =
                 op.getCanonicalName() ? op.getCanonicalName() : op.getName();
-            return name.getValue().trim().equals_insensitive("move") ||
-                   llvm::any_of(op.getSiteTuples(),
-                                [](auto t) { return t.getFidelity(); });
+            return name.getValue().trim().equals_insensitive("move");
           })) {
-        topology = &target;
+        if (llvm::any_of(
+                device.getSites(),
+                [](auto site) { return site.getT1() || site.getT2(); }) ||
+            llvm::any_of(device.getOperations(), [](auto op) {
+              return llvm::any_of(op.getSiteTuples(),
+                                  [](auto t) { return t.getFidelity(); });
+            })) {
+          calibrated = &target;
+        } else {
+          topology = &target;
+        }
       }
     }
     OwningOpRef<ModuleOp> original;
@@ -762,6 +797,18 @@ protected:
         if (region.ops.empty()) {
           continue;
         }
+        // Only a dense Clifford spanning all two-qubit interactions can use
+        // the connected plan. Check coverage at most once, even if the
+        // program has many small Clifford blocks.
+        if (connected && calibrated && top && prepared && !changed &&
+            region.rotations.empty() &&
+            region.entanglers > 3 * region.inputs.size()) {
+          if (placementSize(*block) == region.entanglers) {
+            *connected =
+                region.connectedCopy(moduleOp, *calibrated, preservePhase);
+          }
+          calibrated = nullptr;
+        }
         const auto* graph = count == region.entanglers ? topology : nullptr;
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
@@ -795,7 +842,7 @@ protected:
       // Save at most one intermediate circuit, regardless of block count.
       // Replace consumers before producers so their saved inputs stay live.
       if (!deferred.empty()) {
-        if (changed) {
+        if (changed && alternatives != nullptr) {
           auto& partial = alternatives->emplace_back(moduleOp.clone());
           if (terminal &&
               failed(elidePermutations(*partial, /*terminalOnly=*/true))) {
@@ -841,11 +888,23 @@ protected:
 };
 } // namespace
 
-std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
-    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives) {
+static std::unique_ptr<Pass>
+createForRouting(SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives,
+                 OwningOpRef<ModuleOp>* connected) {
   auto pass = std::make_unique<ResynthesizeCliffordPass>(
       ResynthesizeCliffordOptions{.useTarget = true});
   pass->alternatives = &alternatives;
+  pass->connected = connected;
   return pass;
+}
+
+std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
+    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives) {
+  return createForRouting(alternatives, nullptr);
+}
+
+std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(CliffordCandidates& candidates) {
+  return createForRouting(candidates.logical, &candidates.connected);
 }
 } // namespace mlir::qco

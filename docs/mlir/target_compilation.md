@@ -430,6 +430,13 @@ sites after logical synthesis. The low-level pipeline skips resynthesis if the
 caller supplies a device with sites unavailable for placement. The default
 compiler first narrows the target to placeable sites.
 
+On a calibrated graph without MOVE operations, the compiler can still use the
+connectivity to synthesize a dense Clifford block that contains all two-qubit
+interactions. The resulting circuit uses program qubits, so the mapper chooses
+sites for it independently. The compiler compares this route with the best
+existing circuit after native synthesis and requires lower cost without an
+increase in total or two-qubit depth.
+
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth
 and stops when the estimated gate budget runs out. This avoids compiling a
@@ -445,8 +452,8 @@ two paths and then undoing the intermediate steps.
 
 A rewrite can introduce as many new interacting pairs as it saves gates. If
 other blocks improve without this tradeoff, the compiler also compares a circuit
-with just those improvements. It plans each block once and keeps at most one
-intermediate circuit, regardless of the number of blocks.
+with just those improvements. It keeps at most one intermediate circuit,
+regardless of the number of blocks.
 
 ### CNOT-phase resynthesis
 
@@ -454,10 +461,11 @@ After early decomposition, GraySynth looks for shared parities that save CNOTs.
 When it finds a shorter network, the compiler compares that network with the
 original. The compiler also tries canceling commuting controlled gates before
 routing. This can save SWAPs for interactions that would disappear after native
-synthesis. Clifford rewrites can expose or hide shared parities, so each network
-gets this opportunity. If a separate Clifford rewrite exists and the source
-exceeds the 64-qubit parity window, only the fully rewritten circuit undergoes
-phase synthesis and the separate cancellation trial is skipped.
+synthesis. Logical Clifford rewrites can expose or hide shared parities, so each
+logical network gets this opportunity. The connected candidate goes directly to
+mapping. If a separate Clifford rewrite exists and the source exceeds the
+64-qubit parity window, only the fully rewritten circuit undergoes phase
+synthesis and the separate cancellation trial is skipped.
 
 The compiler uses the same mapping settings for each circuit. On an explicit
 graph it can discard a rewrite before native synthesis if another route has both

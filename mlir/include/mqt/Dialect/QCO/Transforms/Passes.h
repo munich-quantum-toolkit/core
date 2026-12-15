@@ -73,6 +73,18 @@ createPauliRotationCandidate(ModuleOp moduleOp, bool routed);
 [[nodiscard]] std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
     SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives);
 
+/// Keep graph-based Clifford synthesis separate from logical rewrites.
+/// The mapper still chooses the sites. Compare this circuit and its routes
+/// last, with the native depth of the best ordinary circuit as the limit.
+struct CliffordCandidates {
+  SmallVector<OwningOpRef<ModuleOp>> logical;
+  OwningOpRef<ModuleOp> connected;
+};
+
+/// The output must outlive the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(CliffordCandidates& candidates);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);
