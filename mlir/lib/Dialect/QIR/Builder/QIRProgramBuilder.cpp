@@ -44,6 +44,17 @@
 
 namespace mlir::qir {
 
+/// Materialize a constant index as an `i64` or return a dynamic one.
+static Value resolveIntVariant(OpBuilder& builder, Location loc,
+                               const std::variant<int64_t, Value>& variant) {
+  if (const auto* value = std::get_if<Value>(&variant)) {
+    return *value;
+  }
+  return LLVM::ConstantOp::create(
+      builder, loc, builder.getI64Type(),
+      builder.getIndexAttr(std::get<int64_t>(variant)));
+}
+
 static Value registerStorage(const ClassicalRegister& reg) {
   if (reg.array || reg.results.empty()) {
     return reg.array;
@@ -231,7 +242,7 @@ Value QIRProgramBuilder::getResult(int64_t index, bool record,
       result = createPointerFromIndex(*this, getLoc(), index);
     }
     scalarResults.try_emplace(
-        index, qir::StaticResult{.pointer = result, .record = record});
+        index, StaticResult{.pointer = result, .record = record});
   }
 
   // Update result count

@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
@@ -235,14 +234,6 @@ struct ClassicalRegister {
   Value array;
 };
 
-/// An indexed scalar result for output recording; its pointer may be dynamic.
-struct StaticResult {
-  /// The result pointer.
-  Value pointer;
-  /// Whether the result should be recorded in the output.
-  bool record = false;
-};
-
 /// Elements captured in row-major order before QIR output recording.
 struct ArrayOutput {
   ArrayRef<int64_t> shape;
@@ -266,23 +257,5 @@ struct OutputRecord {
 [[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
                                                 LLVM::LLVMFuncOp main,
                                                 ArrayRef<OutputRecord> outputs);
-
-/// Helper to resolve a variant of either `int64_t` type or `Value` type
-/// to a `Value`
-///
-/// Helper function to resolve a given variant to a `Value`. Creates an
-/// `LLVM::ConstantOp` from the `int64_t` value. If the variant holds a `Value`,
-/// return it directly.
-[[nodiscard]] inline Value
-resolveIntVariant(OpBuilder& builder, Location loc,
-                  const std::variant<int64_t, Value>& variant) {
-  if (const auto* value = std::get_if<Value>(&variant)) {
-    return *value;
-  }
-  return LLVM::ConstantOp::create(
-             builder, loc, builder.getI64Type(),
-             builder.getIndexAttr(std::get<int64_t>(variant)))
-      .getResult();
-}
 
 } // namespace mlir::qir

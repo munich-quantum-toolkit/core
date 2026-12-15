@@ -14,6 +14,7 @@
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -1076,6 +1077,14 @@ public:
         Profile profile = Profile::Adaptive, bool staticResults = false);
 
 private:
+  /// An indexed scalar result; its pointer may be dynamic.
+  struct StaticResult {
+    /// The result pointer.
+    Value pointer;
+    /// Whether the result should be recorded in the output.
+    bool record = false;
+  };
+
   enum class AllocationMode : uint8_t { Unset, Static, Dynamic };
 
   /// Own the unfinished program until finalization transfers it to the caller.
