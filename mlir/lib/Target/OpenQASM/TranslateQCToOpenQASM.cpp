@@ -945,6 +945,7 @@ private:
   DenseSet<Value> qubitReferenceStorage_;
   SmallVector<Value> resourceOrder;
   DenseMap<Value, std::string> valueNames;
+  DenseMap<FloatAttr, std::string> floatTexts_;
   DenseSet<Value> returnedRegisters;
   SmallVector<ProgramOutput> outputs;
   ExportFunctions functions_;
@@ -2501,6 +2502,15 @@ private:
       return failExpression(value, "unmapped block argument");
     }
     if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
+      // Formatting a float is costly, and circuits repeat their angles.
+      if (auto floating = dyn_cast<FloatAttr>(constant.getValue());
+          floating && floating.getValue().isFinite()) {
+        auto [text, inserted] = floatTexts_.try_emplace(floating);
+        if (inserted) {
+          text->second = *emitConstant(floating, constant.getLoc());
+        }
+        return text->second;
+      }
       return emitConstant(constant.getValue(), constant.getLoc(),
                           context != ExpressionContext::Scalar);
     }
