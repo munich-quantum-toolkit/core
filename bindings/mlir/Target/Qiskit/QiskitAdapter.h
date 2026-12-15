@@ -84,8 +84,9 @@ constexpr size_t MAX_EXPRESSION_DEPTH = 64U;
 constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 constexpr size_t MAX_ANNOTATED_OPERATION_DEPTH = 64U;
 
+// Preserve literal array bounds so nanobind can intern attribute names.
 [[nodiscard]] static nb::object pythonAttribute(const nb::handle object,
-                                                const char* name,
+                                                const auto& name,
                                                 const std::string_view error) {
   try {
     return object.attr(name);
@@ -113,7 +114,7 @@ constexpr size_t MAX_ANNOTATED_OPERATION_DEPTH = 64U;
 }
 
 [[nodiscard]] static std::string
-pythonStringAttribute(const nb::handle object, const char* name,
+pythonStringAttribute(const nb::handle object, const auto& name,
                       const std::string_view error) {
   auto text = pythonText(pythonAttribute(object, name, error), error);
   if (text.find('\0') != std::string::npos) {
@@ -123,7 +124,7 @@ pythonStringAttribute(const nb::handle object, const char* name,
 }
 
 [[nodiscard]] static uint64_t
-pythonUnsignedAttribute(const nb::handle object, const char* name,
+pythonUnsignedAttribute(const nb::handle object, const auto& name,
                         const std::string_view error) {
   const auto attribute = pythonAttribute(object, name, error);
   uint64_t result = 0;

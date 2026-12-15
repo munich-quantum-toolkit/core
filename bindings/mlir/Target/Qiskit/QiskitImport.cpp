@@ -93,12 +93,24 @@ using ParameterValue = mlir::mqt::FloatParameter;
 using mlir::mqt::FloatExpression;
 
 namespace {
-/// A parameter in scope: its value and the symbol that declares it.
+/// Keep the element comparison bound to the declaration. Qiskit 2.6 can
+/// compare symbols directly, without simplifying two expressions.
 struct ScopedParameter {
   mlir::Value value;
-  const Parameter::Symbol* declaration = nullptr;
+  nb::object matches;
+  size_t groupSize = 0;
+
+  ScopedParameter(mlir::Value input, const Parameter::Symbol& symbol)
+      : value(input) {
+    if (symbol.group) {
+      const auto& element = symbol.vectorElement;
+      matches =
+          nb::getattr(element, "structurally_equal", element.attr("__eq__"));
+      groupSize = symbol.group->size;
+    }
+  }
 };
-} // namespace
+
 using LocalParameters = llvm::StringMap<ScopedParameter>;
 using GlobalParameters = llvm::StringMap<ScopedParameter>;
 
@@ -106,7 +118,6 @@ constexpr size_t MAX_DEFINITION_DEPTH = 64U;
 constexpr size_t MAX_CONTROL_FLOW_DEPTH = 64U;
 constexpr size_t MAX_EXPANDED_OPERATIONS = 10'000'000U;
 
-namespace {
 /// Count shared gate bodies once and inline definitions at every call.
 struct ExpansionBudget {
   struct Summary {
@@ -294,18 +305,18 @@ parameterValue(mlir::qc::QCProgramBuilder& builder, const Parameter& parameter,
                                  "' is not defined in this circuit scope");
       }
     }
-    const auto& declaration = *found->second.declaration;
+    const auto& declaration = found->second;
     // Qiskit can merge a scalar and a vector element with the same name and
     // UUID. Element equality distinguishes them but ignores the vector size.
     const auto& element = symbol->vectorElement;
-    if (element.is_valid() != (declaration.group != nullptr) ||
-        (element.is_valid() && (!element.equal(declaration.vectorElement) ||
+    if (element.is_valid() != declaration.matches.is_valid() ||
+        (element.is_valid() && (!nb::cast<bool>(declaration.matches(element)) ||
                                 nb::len(nb::object(element.attr("vector"))) !=
-                                    declaration.group->size))) {
+                                    declaration.groupSize))) {
       throw std::runtime_error("Qiskit parameter symbol '" + symbol->name +
                                "' has conflicting group metadata");
     }
-    return found->second.value;
+    return declaration.value;
   }
 
   if (const auto* unary = parameter.getUnary()) {
@@ -1649,7 +1660,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                         builder, builder.getLoc(),
                         static_cast<double>(std::get<int64_t>(iteration)));
           auto parameters = localParameters;
-          parameters[symbol->name] = {value, symbol};
+          parameters.insert_or_assign(symbol->name,
+                                      ScopedParameter{value, *symbol});
           translateBlock(*body, parameters);
         };
     if (jumps) {
@@ -1979,9 +1991,8 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
               const auto* symbol = parameter.getSymbol();
               if (symbol == nullptr || symbol->name.empty() ||
                   !formalParameters
-                       .try_emplace(
-                           symbol->name,
-                           ScopedParameter{arguments[parameterIndex], symbol})
+                       .try_emplace(symbol->name, arguments[parameterIndex],
+                                    *symbol)
                        .second) {
                 throw std::runtime_error(
                     "Qiskit Gate definition has invalid formal parameters");
@@ -2652,7 +2663,8 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   GlobalParameters globalParameters;
   for (auto [index, parameter] : llvm::enumerate(freeParameters)) {
     const auto* symbol = parameter.getSymbol();
-    globalParameters[symbol->name] = {function.getArgument(index), symbol};
+    globalParameters.try_emplace(symbol->name, function.getArgument(index),
+                                 *symbol);
   }
 
   llvm::SmallVector<mlir::Value> qubits;
