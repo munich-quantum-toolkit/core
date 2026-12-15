@@ -22,6 +22,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
@@ -445,14 +446,29 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth, bool preserveTwoQubitDepth) {
-  auto best = candidates.empty() ? std::nullopt : circuitCost(moduleOp);
+  if (llvm::none_of(candidates, [](const auto& candidate) {
+        return static_cast<bool>(candidate);
+      })) {
+    return false;
+  }
+  // Measure independent circuits concurrently. Compare in the original
+  // order so ties and the depth limit stay deterministic.
+  SmallVector<std::optional<CircuitCost>, 4> costs(candidates.size() + 1);
+  parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
+    if (i == 0) {
+      costs[i] = circuitCost(moduleOp);
+    } else if (candidates[i - 1]) {
+      costs[i] = circuitCost(*candidates[i - 1]);
+    }
+  });
+  auto best = costs.front();
   if (!best) {
     return false;
   }
   const auto original = *best;
   ModuleOp winner;
-  for (const auto& candidate : candidates) {
-    const auto cost = candidate ? circuitCost(*candidate) : std::nullopt;
+  for (const auto& [i, candidate] : llvm::enumerate(candidates)) {
+    const auto& cost = costs[i + 1];
     if (cost && *cost < *best &&
         (!preserveDepth || cost->depth <= original.depth) &&
         (!preserveTwoQubitDepth ||

@@ -1055,6 +1055,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   auto* context = moduleOp.getContext();
   SmallVector<std::optional<qco::RouteEstimate>> estimates(candidates.size() +
                                                            1);
+  // Let each idle worker release its discarded route while the others
+  // synthesize the surviving circuits.
+  SmallVector<OwningOpRef<ModuleOp>> discarded;
   const auto lower = [&](auto populate) {
     auto ordinary = failure();
     parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
@@ -1066,6 +1069,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       }
       auto& alternative = candidates[i - 1];
       if (!alternative) {
+        if (i <= discarded.size()) {
+          discarded[i - 1] = {};
+        }
         return;
       }
       // Discard only diagnostics from the speculative lowering.
@@ -1138,6 +1144,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     if (pauli.diagonal) {
       takeRoutes(diagonal);
     }
+    discarded.resize(candidates.size());
     // Keep the original and routes without estimates. A depth advantage
     // protects an alternative unless it needs over twice as many entanglers.
     // Even then, retain the margin for fusion during native synthesis.
@@ -1152,7 +1159,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
                    (other->twoQubitDepth < route->twoQubitDepth ||
                     extra > other->twoQubitGates);
           })) {
-        candidate = {};
+        discarded[i] = std::move(candidate);
       }
     }
     for (auto [i, route] : llvm::enumerate(estimates)) {
