@@ -1168,6 +1168,16 @@ public:
           }
         }
       }
+      if (result.kind == OperationKind::Unknown ||
+          (result.kind == OperationKind::Gate && !result.standardGate &&
+           !result.permutation)) {
+        // Import usually resolves the definition next; reuse the decoded
+        // operation. Failures are left to definition() so that the
+        // importer's own checks keep their precedence.
+        if (!definitionEntries_.contains(index)) {
+          static_cast<void>(tryRememberDefinition(index, terminal));
+        }
+      }
       return result;
     }
 #if QISKIT_VERSION_MINOR < 6
@@ -1349,18 +1359,43 @@ private:
       return *found->second;
     }
     const auto operation = terminalPythonGate(pythonOperation(index));
+    if (const auto* entry = rememberDefinition(index, operation)) {
+      return *entry;
+    }
+    throw std::runtime_error(
+        "Qiskit instruction '" +
+        pythonStringAttribute(operation, "name",
+                              "Qiskit instruction has no valid name") +
+        "' has no circuit definition");
+  }
+
+  /// Register the circuit definition of a terminal operation if reading it
+  /// succeeds.
+  bool tryRememberDefinition(size_t index, nb::handle operation) const {
+    try {
+      return rememberDefinition(index, operation) != nullptr;
+    } catch (const std::runtime_error&) {
+      return false;
+    } catch (const nb::python_error&) {
+      return false;
+    }
+  }
+
+  /// Register the circuit definition of a terminal operation, if it has one.
+  const DefinitionRegistry::Definition*
+  rememberDefinition(size_t index, nb::handle operation) const {
     const auto definition = pythonAttribute(
         operation, "definition",
         "Qiskit instruction does not expose a circuit definition");
-    const auto name = pythonStringAttribute(
-        operation, "name", "Qiskit instruction has no valid name");
     if (definition.is_none()) {
-      throw std::runtime_error("Qiskit instruction '" + name +
-                               "' has no circuit definition");
+      return nullptr;
     }
-    const auto& entry = definitions_->get(definition, name);
+    const auto& entry = definitions_->get(
+        definition,
+        pythonStringAttribute(operation, "name",
+                              "Qiskit instruction has no valid name"));
     definitionEntries_.emplace(index, &entry);
-    return entry;
+    return &entry;
   }
 
 #if QISKIT_VERSION_MINOR >= 6
