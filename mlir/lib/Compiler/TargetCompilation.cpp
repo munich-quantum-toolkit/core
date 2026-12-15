@@ -38,6 +38,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/CallInterfaces.h"
@@ -49,6 +50,8 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
+#include "mlir/Transforms/InliningUtils.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -425,6 +428,37 @@ static bool canCompareNativeCircuits(const CompilerTarget& target,
          });
 }
 
+// A single call to a private gate needs no call graph. Move its body only
+// when the call is the sole reference, including uses in symbol attributes.
+static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
+                              CallOpInterface call) {
+  if (!entry || call->getParentOp() != entry ||
+      !isa<qco::CallOp>(call.getOperation()) ||
+      !llvm::hasNItems(*moduleOp.getBody(), 2)) {
+    return false;
+  }
+  auto callee = dyn_cast_or_null<func::FuncOp>(call.resolveCallable());
+  if (!callee || callee == entry || !callee.isPrivate() ||
+      !callee.getBody().hasOneBlock()) {
+    return false;
+  }
+  auto uses = SymbolTable::getSymbolUses(callee, moduleOp);
+  if (!uses || !llvm::hasSingleElement(*uses) ||
+      uses->begin()->getUser() != call.getOperation()) {
+    return false;
+  }
+  InlinerInterface interface(moduleOp.getContext());
+  const InlinerConfig config;
+  if (failed(inlineCall(interface, config.getCloneCallback(), call, callee,
+                        &callee.getBody(),
+                        /*shouldCloneInlinedRegion=*/false))) {
+    return false;
+  }
+  call->erase();
+  callee.erase();
+  return true;
+}
+
 namespace {
 
 enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
@@ -525,9 +559,15 @@ private:
     }
     SmallVector<Operation*> roots;
     bool hasStatic = false;
-    bool hasCalls = false;
+    CallOpInterface call;
+    bool severalCalls = false;
     const auto checked = moduleOp.walk([&](Operation* operation) {
-      hasCalls = hasCalls || isa<CallOpInterface>(operation);
+      if (!severalCalls) {
+        if (auto current = dyn_cast<CallOpInterface>(operation)) {
+          severalCalls = static_cast<bool>(call);
+          call = current;
+        }
+      }
       if (operation->getNumSuccessors()) {
         operation->emitError(
             "target compilation requires structured QCO/SCF input; normalize "
@@ -603,7 +643,7 @@ private:
             CompilerTarget::Connectivity::Kind::AllToAll) {
       qco::sharePauliRotations(moduleOp);
     }
-    if (hasCalls) {
+    if (call && (severalCalls || !inlinePrivateGate(moduleOp, entry, call))) {
       OpPassManager inliner(ModuleOp::getOperationName());
       inliner.addPass(createInlinerPass({}, [](OpPassManager&) {}));
       if (failed(runPipeline(inliner, moduleOp))) {
@@ -1148,6 +1188,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
   qco::selectCircuit(moduleOp, choices.take_back(connectedCount),
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
+  // The winning body now belongs to the original module. Discard the
+  // remaining circuits independently, just as they were lowered.
+  parallelForEach(context, candidates, [](auto& candidate) { candidate = {}; });
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
