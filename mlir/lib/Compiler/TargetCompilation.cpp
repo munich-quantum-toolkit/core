@@ -1058,6 +1058,17 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   // Let each idle worker release its discarded route while the others
   // synthesize the surviving circuits.
   SmallVector<OwningOpRef<ModuleOp>> discarded;
+  // Detached alternatives cannot use runPipeline. Like the ordinary
+  // circuit, they are intermediate results of this pass. Check each pass
+  // in assertion builds and let the enclosing pipeline verify its output.
+  const auto runAlternative = [&](ModuleOp input, auto populate, size_t i) {
+    PassManager pm(context);
+#ifdef NDEBUG
+    pm.enableVerifier(false);
+#endif
+    populate(pm, i);
+    return runWithCompilationOptions(pm, input, {}, /*preservesLayout=*/true);
+  };
   const auto lower = [&](auto populate) {
     auto ordinary = failure();
     parallelFor(context, 0, candidates.size() + 1, [&](size_t i) {
@@ -1079,10 +1090,8 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
         return success(std::this_thread::get_id() == worker);
       });
-      const auto status = runWithPassManager(
-          *alternative, [&](OpPassManager& pm) { populate(pm, i); },
-          "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
-      if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
+      if (failed(runAlternative(*alternative, populate, i)) ||
+          failed(qco::verifyLinearity(*alternative))) {
         alternative = {};
         if (!estimates.empty()) {
           estimates[i].reset();
