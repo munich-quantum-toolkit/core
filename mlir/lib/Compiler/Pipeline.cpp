@@ -52,6 +52,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
+#include "llvm/Support/ThreadPool.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -60,6 +61,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -611,6 +613,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
     attachTargetEnvironment(moduleOp, *environment);
   }
 
+  std::optional<llvm::ThreadPoolTaskGroup> cleanup;
   // Target compilation composes input layouts. Untargeted optimization
   // invalidates them.
   const bool preservesLayout =
@@ -627,7 +630,10 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       return;
     }
     if (environment != nullptr) {
-      pm.addPass(createCompileForTargetPass(options.mapping));
+      if (moduleOp.getContext()->isMultithreadingEnabled()) {
+        cleanup.emplace(moduleOp.getContext()->getThreadPool());
+      }
+      addExportCompilation(pm, options.mapping, cleanup ? &*cleanup : nullptr);
     } else {
       populateQCOOptimizationPipeline(pm, qcoPipeline,
                                       /*inlineCalls=*/qirOutput);
@@ -658,6 +664,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
                                 preservesLayout))) {
     return failure();
   }
+  cleanup.reset();
   switch (output) {
   case ProgramFormat::QCO:
   case ProgramFormat::QCOOptimized:

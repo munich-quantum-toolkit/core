@@ -61,6 +61,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ThreadPool.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -481,13 +482,15 @@ public:
 
   CompileForTargetPass(const CompileForTargetPass& other)
       : PassWrapper(other), environment_(other.environment_),
-        pipeline_(other.pipeline_) {}
+        pipeline_(other.pipeline_), cleanup_(other.cleanup_) {}
 
   explicit CompileForTargetPass(
       const MappingOptions& mapping = {},
       std::optional<TargetEnvironment> environment = std::nullopt,
-      TargetPipeline pipeline = TargetPipeline::Compile)
-      : environment_(std::move(environment)), pipeline_(pipeline) {
+      TargetPipeline pipeline = TargetPipeline::Compile,
+      llvm::ThreadPoolTaskGroup* cleanup = nullptr)
+      : environment_(std::move(environment)), pipeline_(pipeline),
+        cleanup_(cleanup) {
     if (mapping.trials) {
       trials = *mapping.trials;
     }
@@ -668,6 +671,7 @@ private:
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
   TargetPipeline pipeline_;
+  llvm::ThreadPoolTaskGroup* cleanup_;
   Option<size_t> trials{*this, "trials",
                         llvm::cl::desc("Maximum number of starting layouts"),
                         llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
@@ -883,9 +887,18 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     const bool expand =
         networks == 0 || !width ||
         width.getInt() <= qco::ResynthesizeCNOTPhaseOptions{}.maxQubits;
-    for (size_t i = expand ? 0 : networks; i <= networks; ++i) {
-      auto input = i == 0 ? moduleOp : *candidates[i - 1];
-      for (auto& variant : qco::createCNOTPhaseCandidates(input, expand)) {
+    // Generate each network's alternatives independently. Append them in
+    // input order so the same candidate wins ties on every thread count.
+    const size_t start = expand ? 0 : networks;
+    SmallVector<SmallVector<OwningOpRef<ModuleOp>>, 1> variants(networks + 1 -
+                                                                start);
+    parallelFor(moduleOp.getContext(), 0, variants.size(), [&](size_t i) {
+      const auto index = start + i;
+      auto input = index == 0 ? moduleOp : *candidates[index - 1];
+      variants[i] = qco::createCNOTPhaseCandidates(input, expand);
+    });
+    for (auto& group : variants) {
+      for (auto& variant : group) {
         candidates.push_back(std::move(variant));
       }
     }
@@ -1208,9 +1221,20 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
   qco::selectCircuit(moduleOp, choices.take_back(connectedCount),
                      /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
-  // The winning body now belongs to the original module. Discard the
-  // remaining circuits independently, just as they were lowered.
-  parallelForEach(context, candidates, [](auto& candidate) { candidate = {}; });
+  // Only detached modules remain. Release them during export when the
+  // caller can join the work before the compiler context is released.
+  if (cleanup_ == nullptr) {
+    parallelForEach(context, candidates,
+                    [](auto& candidate) { candidate = {}; });
+    return;
+  }
+  for (auto& candidate : candidates) {
+    if (candidate) {
+      cleanup_->async([discardedModule = std::move(candidate)]() mutable {
+        discardedModule = {};
+      });
+    }
+  }
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
@@ -1236,6 +1260,12 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
 std::unique_ptr<Pass>
 createCompileForTargetPass(const MappingOptions& mapping) {
   return std::make_unique<CompileForTargetPass>(mapping);
+}
+
+void addExportCompilation(OpPassManager& pm, const MappingOptions& mapping,
+                          llvm::ThreadPoolTaskGroup* cleanup) {
+  pm.addPass(std::make_unique<CompileForTargetPass>(
+      mapping, std::nullopt, TargetPipeline::Compile, cleanup));
 }
 
 void registerTargetCompilationPasses() {

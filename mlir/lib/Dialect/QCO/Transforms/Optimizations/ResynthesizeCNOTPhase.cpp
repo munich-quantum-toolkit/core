@@ -21,6 +21,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
@@ -480,8 +481,14 @@ bool selectCircuit(ModuleOp moduleOp,
   if (!winner) {
     return false;
   }
+  // Retire the former body with the other discarded circuits.
+  Region prior;
+  prior.takeBody(moduleOp.getBodyRegion());
+  auto attributes = moduleOp->getAttrDictionary();
   moduleOp->setAttrs(winner->getAttrDictionary());
   moduleOp.getBodyRegion().takeBody(winner.getBodyRegion());
+  winner->setAttrs(attributes);
+  winner.getBodyRegion().takeBody(prior);
   return true;
 }
 

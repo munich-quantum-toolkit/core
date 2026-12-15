@@ -15,6 +15,10 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/WalkResult.h"
 
+namespace llvm {
+class ThreadPoolTaskGroup;
+} // namespace llvm
+
 namespace mlir {
 class OpPassManager;
 
@@ -25,6 +29,11 @@ template <typename... Ops> bool mayContain(ModuleOp input) {
   };
   return !input || input.walk(find).wasInterrupted();
 }
+
+/// Compile for export. The caller joins cleanup before releasing the IR
+/// context.
+void addExportCompilation(OpPassManager& pm, const MappingOptions& mapping,
+                          llvm::ThreadPoolTaskGroup* cleanup);
 
 /// Check whether device compilation needs only gates and qubit storage.
 [[nodiscard]] bool isFlatDeviceCircuit(ModuleOp moduleOp,

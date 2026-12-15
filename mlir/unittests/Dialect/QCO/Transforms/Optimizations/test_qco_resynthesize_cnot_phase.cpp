@@ -337,6 +337,11 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   alternatives.push_back(network(true));
   ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
   EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
+  // The original circuit remains valid until the caller discards it.
+  auto prior = *alternatives.front();
+  ASSERT_TRUE(succeeded(verify(prior)));
+  EXPECT_EQ(countOps<CtrlOp>(prior), 4U);
+  EXPECT_EQ(countOps<ZOp>(prior), 0U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
