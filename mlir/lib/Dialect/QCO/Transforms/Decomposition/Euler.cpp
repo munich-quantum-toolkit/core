@@ -271,9 +271,12 @@ static double normalizeConstantRotationAngle(double angle) {
   return mqt::reduceAngle(angle, 4. * std::numbers::pi);
 }
 
-static mqt::FloatExpression reducedQuarterAngle(mqt::FloatExpression angle,
-                                                mqt::FloatExpression four) {
-  return (angle / four).tan().atan();
+static Value reducedQuarterAngle(OpBuilder& builder, Location loc, Value angle,
+                                 Value four) {
+  // Callers handle literal angles, so these operations cannot fold yet.
+  auto quarter = arith::DivFOp::create(builder, loc, angle, four);
+  auto tangent = math::TanOp::create(builder, loc, quarter);
+  return math::AtanOp::create(builder, loc, tangent);
 }
 
 RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
@@ -286,16 +289,24 @@ RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
       .getValue();
 }
 
-// These functions and their half-angle phase corrections lie in [-π, π].
+// The reduction itself produces 4 * atan(...). A round trip can swap the
+// operands of the product. Keep any result already in [-2π, 2π].
 static bool isBoundedAngle(Value value) {
+  double scale = 1.;
   if (auto mul = value.getDefiningOp<arith::MulFOp>()) {
-    if (auto scale = mqt::valueToDouble(mul.getRhs());
-        scale && std::abs(*scale) <= 1.) {
+    if (auto factor = mqt::valueToDouble(mul.getRhs())) {
+      scale = std::abs(*factor);
       value = mul.getLhs();
+    } else if (auto factor = mqt::valueToDouble(mul.getLhs())) {
+      scale = std::abs(*factor);
+      value = mul.getRhs();
     }
   }
-  return isa_and_present<math::SinOp, math::CosOp, math::AtanOp, math::AsinOp,
-                         math::AcosOp>(value.getDefiningOp());
+  auto* def = value.getDefiningOp();
+  return (scale <= 4. && isa_and_present<math::AtanOp, math::AsinOp>(def)) ||
+         (scale <= 2. && isa_and_present<math::AcosOp>(def)) ||
+         (scale <= 2. * std::numbers::pi &&
+          isa_and_present<math::SinOp, math::CosOp>(def));
 }
 
 mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
@@ -307,9 +318,12 @@ mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
   if (isBoundedAngle(angle.getValue())) {
     return angle;
   }
-  const auto four =
-      mqt::FloatExpression::constant(angle.getBuilder(), angle.getLoc(), 4.);
-  return reducedQuarterAngle(angle, four) * four;
+  auto& builder = angle.getBuilder();
+  const auto loc = angle.getLoc();
+  auto four = mqt::constantFromScalar(builder, loc, 4.);
+  auto reduced = reducedQuarterAngle(builder, loc, angle.getValue(), four);
+  return {builder, loc,
+          arith::MulFOp::create(builder, loc, reduced, four).getResult()};
 }
 
 void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, Value phase) {
@@ -399,12 +413,10 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
   Value four = inputsOnly ? mqt::constantFromScalar(builder, loc, 4.) : Value{};
   auto angles = llvm::map_to_vector(terms, [&](const auto& term) {
     auto value = scaled(term.value, term.scale);
-    value =
-        four ? reducedQuarterAngle({builder, loc, value}, {builder, loc, four})
-                   .getValue()
-             : mqt::variantToValue(
-                   builder, loc,
-                   normalizeRotationParameter(builder, loc, value));
+    value = four ? reducedQuarterAngle(builder, loc, value, four)
+                 : mqt::variantToValue(
+                       builder, loc,
+                       normalizeRotationParameter(builder, loc, value));
     // A single repeated input needs just one multiplication to restore
     // both the quarter-angle scale and its multiplicity.
     return terms.size() == 1 ? value
@@ -442,12 +454,12 @@ RotationParameter addRotationParameters(OpBuilder& builder, Location loc,
                                         const RotationParameter& lhs,
                                         const RotationParameter& rhs) {
   const auto a = mqt::parameterToConstantDouble(lhs);
+  if (a == 0.) {
+    return rhs;
+  }
   const auto b = mqt::parameterToConstantDouble(rhs);
   if (a && b) {
     return *a + *b;
-  }
-  if (a == 0.) {
-    return rhs;
   }
   if (b == 0.) {
     return lhs;
@@ -920,9 +932,13 @@ directEulerAngles(OpBuilder& builder, Location loc,
     }
     if (index == 0 && basis != SingleQubitBasis::ZSXX &&
         basis != SingleQubitBasis::GPI &&
-        isa<RXOp, RYOp, ROp, UOp>(operation.getOperation()) &&
-        !mqt::valueToConstantDouble(angle)) {
-      return angle;
+        isa<RXOp, RYOp, ROp, UOp>(operation.getOperation())) {
+      const auto theta = mqt::valueToConstantDouble(angle);
+      if (!theta || (basis == SingleQubitBasis::U &&
+                     std::abs(*theta) < 2. * std::numbers::pi)) {
+        return angle;
+      }
+      return normalizeConstantRotationAngle(*theta);
     }
     return normalizeRotationParameter(builder, loc, angle);
   };

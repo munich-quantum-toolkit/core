@@ -743,6 +743,31 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
+       foldsConstantOffsetsBeforeMergingSymbolicRotations) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main(%x: f64 {mqt.input_name = "x"}) attributes {mqt.entry_point} {
+        %a = arith.constant 0.1 : f64
+        %b = arith.addf %a, %a : f64
+        %c = arith.addf %a, %b : f64
+        %q = qco.static 0 : !qco.qubit
+        %q1 = qco.rx(%x) %q : !qco.qubit
+        %q2 = qco.rx(%c) %q1 : !qco.qubit
+        qco.sink %q2 : !qco.qubit
+        return
+      }
+    })mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  OwningOpRef<ModuleOp> original = module->clone();
+  ASSERT_TRUE(succeeded(runMergePass(*module)));
+  EXPECT_EQ(countOps<RXOp>(), 1);
+  bindLeadingArgs(original->lookupSymbol<func::FuncOp>("main"), {0.37});
+  bindLeadingArgs(module->lookupSymbol<func::FuncOp>("main"), {0.37});
+  ::mqt::test::expectFullUnitaryEqual(*original, *module, 1);
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
        mergesSameAxisSegmentsInMixedSymbolicRuns) {
   module = parseSourceString<ModuleOp>(R"mlir(
     module {

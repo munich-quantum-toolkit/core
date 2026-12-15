@@ -32,6 +32,7 @@
 #include <qiskit.h> // Must precede the extension function table.
 #include <qiskit/funcs_py.h>
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -2257,7 +2258,10 @@ private:
   nb::object typesModule_;
 };
 
-using PythonParameterGroups = llvm::StringMap<nb::object>;
+struct OutputParameterGroup {
+  nb::object vector;
+  llvm::APInt root;
+};
 using PythonSymbols = llvm::StringMap<nb::object>;
 struct OutputGate {
   nb::object operation;
@@ -2267,7 +2271,7 @@ using NativeGateRegistry = llvm::StringMap<OutputGate>;
 
 struct OutputParameters {
   PythonSymbols symbols;
-  PythonParameterGroups groups;
+  llvm::StringMap<OutputParameterGroup> groups;
 };
 
 class NativeCircuitWriter final : public CircuitWriter {
@@ -2828,21 +2832,20 @@ private:
       auto pythonSymbol = symbols.find(symbol->name);
       if (pythonSymbol == symbols.end()) {
         nb::object value;
-        nb::object uuid = nb::none();
-        if (symbol->identity) {
-          uuid = pythonUuid(python_->uuid,
-                            llvm::APInt(128, *symbol->identity, 16));
-        }
         if (symbol->group) {
           const auto& metadata = *symbol->group;
+          // Qiskit assigns each element the vector UUID plus its index.
+          std::optional<llvm::APInt> root;
+          if (symbol->identity) {
+            root = llvm::APInt(128, *symbol->identity, 16) - metadata.index;
+          }
           const auto [group, inserted] =
               parameters_->groups.try_emplace(metadata.identity);
+          auto& output = group->second;
           if (inserted) {
             nb::object groupUuid = nb::none();
-            if (symbol->identity) {
-              auto root = llvm::APInt(128, *symbol->identity, 16);
-              root -= metadata.index;
-              groupUuid = pythonUuid(python_->uuid, root);
+            if (root) {
+              groupUuid = pythonUuid(python_->uuid, *root);
             } else {
               try {
                 groupUuid = python_->uuid(metadata.identity);
@@ -2853,16 +2856,30 @@ private:
                 }
               }
             }
-            group->second = python_->circuit.attr("ParameterVector")(
+            output.vector = python_->circuit.attr("ParameterVector")(
                 metadata.name, metadata.size, nb::arg("uuid") = groupUuid);
+            output.root =
+                pythonUnsignedValue(output.vector.attr("uuid").attr("int"), 128,
+                                    "invalid parameter vector identity")
+                    .zextOrTrunc(128);
           }
-          value = python_->circuit.attr("ParameterVectorElement")(
-              group->second, metadata.index);
-          if (!uuid.is_none() && !value.attr("uuid").equal(uuid)) {
+          if (root && *root != output.root) {
             throw std::runtime_error(
                 "inconsistent parameter-vector input identities");
           }
+          if (metadata.index < metadata.size) {
+            value = output.vector[metadata.index];
+          } else {
+            // A circuit can retain elements after the vector shrinks.
+            value = python_->circuit.attr("ParameterVectorElement")(
+                output.vector, metadata.index);
+          }
         } else {
+          nb::object uuid = nb::none();
+          if (symbol->identity) {
+            uuid = pythonUuid(python_->uuid,
+                              llvm::APInt(128, *symbol->identity, 16));
+          }
           value = python_->circuit.attr("Parameter")(symbol->name,
                                                      nb::arg("uuid") = uuid);
         }

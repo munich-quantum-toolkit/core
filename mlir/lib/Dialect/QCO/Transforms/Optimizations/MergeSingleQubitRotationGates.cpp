@@ -15,6 +15,7 @@
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -23,6 +24,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -425,8 +427,9 @@ static LogicalResult mergeNativePhaseFactor(UOp op, PatternRewriter& rewriter) {
     if (!isSimpleAngle(phi) || !isSimpleAngle(lambda)) {
       return failure();
     }
+    const bool same = phi == lambda;
     phi = normalizedAngle(rewriter, next.getLoc(), phi);
-    lambda = normalizedAngle(rewriter, next.getLoc(), lambda);
+    lambda = same ? phi : normalizedAngle(rewriter, next.getLoc(), lambda);
   }
   rewriter.replaceOpWithNewOp<UOp>(next, op.getQubitIn(), theta, phi, lambda);
   rewriter.eraseOp(op);
@@ -566,6 +569,15 @@ struct MergeSingleQubitRotationGatesPattern final
       }
     };
     moduleOp.walk([&](Operation* op) {
+      // The builders fold constant terms during composition. Only reset and
+      // operations outside the circuit dialects may need another fold.
+      if (isa<ResetOp>(op) ||
+          (!isa_and_present<QCODialect, qtensor::QTensorDialect>(
+               op->getDialect()) &&
+           !isa<arith::ConstantOp, func::FuncOp, func::ReturnOp, ModuleOp>(
+               op))) {
+        needsFolding = true;
+      }
       if (auto call = dyn_cast<CallOp>(op);
           call && call->getParentOfType<PowOp>()) {
         addCallee(call);
@@ -589,6 +601,7 @@ struct MergeSingleQubitRotationGatesPattern final
       : OpInterfaceRewritePattern(context), fusionBasis(basis), target(target) {
   }
 
+  bool needsFolding = false;
   llvm::SmallSetVector<Operation*, 4> poweredCallees;
   llvm::SmallDenseMap<Block*, size_t> phaseTerms;
   std::optional<CompilerTarget::SynthesisBasis> fusionBasis;
@@ -865,6 +878,8 @@ struct MergeSingleQubitRotationGatesPattern final
     }
     auto& [theta, phi, lambda, phase] = *angles;
     decomposition::RotationParameter correction = 0.;
+    Value previous;
+    decomposition::RotationParameter reduced;
     const auto absorb = [&](UnitaryOpInterface op, auto& angle) {
       // Forward P only if it supplies the sole phase of U.
       const bool isP = isa<POp>(op);
@@ -874,12 +889,16 @@ struct MergeSingleQubitRotationGatesPattern final
         angle = op.getParameter(0);
         return;
       }
-      const auto value = decomposition::normalizeRotationParameter(
-          rewriter, loc, op.getParameter(0));
-      angle = decomposition::addRotationParameters(rewriter, loc, angle, value);
+      if (auto inputAngle = op.getParameter(0); inputAngle != previous) {
+        previous = inputAngle;
+        reduced = decomposition::normalizeRotationParameter(rewriter, loc,
+                                                            inputAngle);
+      }
+      angle =
+          decomposition::addRotationParameters(rewriter, loc, angle, reduced);
       if (isP != (basis == Basis::U)) {
         correction = decomposition::addRotationParameters(rewriter, loc,
-                                                          correction, value);
+                                                          correction, reduced);
       }
     };
     if (prefix) {
@@ -1111,7 +1130,11 @@ protected:
     auto* ctx = &getContext();
 
     RewritePatternSet patterns(ctx);
-    patterns.add<MergeSingleQubitRotationGatesPattern>(op);
+    auto merge =
+        RewritePattern::create<MergeSingleQubitRotationGatesPattern>(op);
+    GreedyRewriteConfig config;
+    config.enableFolding(merge->needsFolding);
+    patterns.add(std::move(merge));
     patterns.add(mergeParameterizedRotations<RXOp, false>, /*benefit=*/0);
     patterns.add(mergeParameterizedRotations<RYOp, false>, /*benefit=*/0);
     patterns.add(mergeParameterizedRotations<RZOp, false>, /*benefit=*/0);
@@ -1119,12 +1142,9 @@ protected:
     patterns.add(mergeParameterizedRotations<ROp, false>, /*benefit=*/0);
 
     // Structured regions keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(
-            op, std::move(patterns),
-            GreedyRewriteConfig{}
-                .setUseTopDownTraversal()
-                .setRegionSimplificationLevel(
-                    GreedySimplifyRegionLevel::Disabled))) ||
+    config.setUseTopDownTraversal().setRegionSimplificationLevel(
+        GreedySimplifyRegionLevel::Disabled);
+    if (failed(applyPatternsGreedily(op, std::move(patterns), config)) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }

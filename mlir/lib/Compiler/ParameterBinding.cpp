@@ -14,12 +14,17 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -62,6 +67,39 @@ static std::vector<std::string> parameterNames(ModuleOp moduleOp) {
     }
   }
   return names;
+}
+
+// Propagate scalar bindings through single-use arithmetic without creating a
+// constant operation for every intermediate result.
+static FloatAttr foldScalarChain(BlockArgument argument, FloatAttr value) {
+  while (argument.hasOneUse()) {
+    auto* user = *argument.user_begin();
+    if (user->getNumResults() != 1 || !user->getResult(0).getType().isF64() ||
+        !isPure(user)) {
+      break;
+    }
+    SmallVector<Attribute, 2> inputs;
+    for (auto operand : user->getOperands()) {
+      Attribute input = value;
+      if (operand != argument && !matchPattern(operand, m_Constant(&input))) {
+        return value;
+      }
+      inputs.push_back(input);
+    }
+    SmallVector<OpFoldResult, 1> result;
+    if (failed(user->fold(inputs, result)) || result.size() != 1) {
+      break;
+    }
+    auto folded =
+        dyn_cast_if_present<FloatAttr>(dyn_cast<Attribute>(result.front()));
+    if (!folded) {
+      break;
+    }
+    value = folded;
+    user->getResult(0).replaceAllUsesWith(argument);
+    user->erase();
+  }
+  return value;
 }
 
 static LogicalResult bind(ModuleOp moduleOp,
@@ -125,9 +163,12 @@ static LogicalResult bind(ModuleOp moduleOp,
     }
     replacements.emplace_back(argument->second, attribute);
   }
-  builder.setInsertionPointToStart(&entry.getBody().front());
   llvm::BitVector erased(entry.getNumArguments());
   for (auto [argument, attribute] : replacements) {
+    if (auto scalar = dyn_cast<FloatAttr>(attribute)) {
+      attribute = foldScalarChain(argument, scalar);
+    }
+    builder.setInsertionPointToStart(&entry.getBody().front());
     auto constant =
         arith::ConstantOp::create(builder, entry.getLoc(), attribute);
     argument.replaceAllUsesWith(constant);

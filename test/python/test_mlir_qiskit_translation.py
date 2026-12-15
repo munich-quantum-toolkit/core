@@ -3669,24 +3669,26 @@ def test_merged_symbolic_rotations_round_trip() -> None:
 
 def test_merged_u_preserves_large_outer_phases() -> None:
     """Keep offsets and avoid overflow when Qiskit adds the two outer U angles."""
-    theta = Parameter("theta")
+    theta, phi = ParameterVector("angles", 2)
     circuit = QuantumCircuit(2)
     circuit.h(0)
-    circuit.p(theta, 0)
+    circuit.p(phi, 0)
     circuit.p(theta, 1)
     circuit.ry(0.4, 1)
     circuit.p(theta, 1)
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.merge_single_qubit_rotation_gates()
-    restored = program.to_qiskit()
+    restored = program.to_qiskit(copy=True)
 
     assert restored.size() == 2
-    for angle in (1e16, 1e308):
+    for offset, phase in ((0.37, -0.4), (1e16, 1e308), (1e308, 1e16)):
+        values = {phi: offset, theta: phase}
+        expected = Operator(circuit.assign_parameters(values)).data
+        np.testing.assert_allclose(Operator(restored.assign_parameters(values)).data, expected, atol=1e-12, rtol=0)
+        partial = program.bind_parameters({phi.name: offset}, copy=True).to_qiskit()
+        assert partial.parameters == {theta}
         np.testing.assert_allclose(
-            Operator(restored.assign_parameters({theta: angle})).data,
-            Operator(circuit.assign_parameters({theta: angle})).data,
-            atol=1e-12,
-            rtol=0,
+            Operator(partial.assign_parameters({theta: phase})).data, expected, atol=1e-12, rtol=0
         )
 
 
