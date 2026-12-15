@@ -131,10 +131,7 @@ public:
   struct Symbol {
     std::string name;
     std::optional<ParameterGroup> group;
-    /// Hexadecimal input ID.
-    ///
-    /// String storage keeps expression moves noexcept.
-    std::optional<std::string> identity;
+    std::optional<llvm::APInt> identity;
     /// Compare imported vector elements without rebuilding their metadata.
     nb::object vectorElement;
   };
@@ -158,7 +155,7 @@ public:
 
   [[nodiscard]] static Parameter
   symbol(std::string name, std::optional<ParameterGroup> group = std::nullopt,
-         std::optional<std::string> identity = std::nullopt,
+         std::optional<llvm::APInt> identity = std::nullopt,
          nb::object vectorElement = {}) {
     return Parameter(std::make_shared<const Symbol>(Symbol{
         .name = std::move(name),

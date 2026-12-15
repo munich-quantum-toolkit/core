@@ -270,16 +270,15 @@ normalizePythonParameterLeaf(const PythonTypes& types,
     if (name.empty()) {
       throw std::runtime_error("Qiskit parameter has an empty symbol name");
     }
-    std::optional<std::string> inputId;
+    std::optional<llvm::APInt> inputId;
     if (identity) {
       const auto uuid = pythonAttribute(parameter, "uuid",
                                         "Qiskit parameter has no identity");
-      inputId = llvm::toString(
-          pythonUnsignedValue(
-              pythonAttribute(uuid, "int",
-                              "Qiskit parameter identity is not a UUID"),
-              128U, "Qiskit parameter identity does not fit in 128 bits"),
-          16, false);
+      inputId = pythonUnsignedValue(
+                    pythonAttribute(uuid, "int",
+                                    "Qiskit parameter identity is not a UUID"),
+                    128U, "Qiskit parameter identity does not fit in 128 bits")
+                    .zextOrTrunc(128);
     }
     if (!nb::isinstance(parameter, types.parameterVectorElement)) {
       return Parameter::symbol(std::move(name), std::nullopt,
@@ -2837,7 +2836,7 @@ private:
           // Qiskit assigns each element the vector UUID plus its index.
           std::optional<llvm::APInt> root;
           if (symbol->identity) {
-            root = llvm::APInt(128, *symbol->identity, 16) - metadata.index;
+            root = *symbol->identity - metadata.index;
           }
           const auto [group, inserted] =
               parameters_->groups.try_emplace(metadata.identity);
@@ -2867,21 +2866,17 @@ private:
             throw std::runtime_error(
                 "inconsistent parameter-vector input identities");
           }
-          if (metadata.index < metadata.size) {
-            value = output.vector[metadata.index];
-          } else {
-            // A circuit can retain elements after the vector shrinks.
-            value = python_->circuit.attr("ParameterVectorElement")(
-                output.vector, metadata.index);
-          }
+          // Indexing a Qiskit vector materializes every element, even when
+          // only one is used. A circuit can also retain elements after a
+          // resize.
+          value =
+              python_->parameterVectorElement(output.vector, metadata.index);
         } else {
           nb::object uuid = nb::none();
           if (symbol->identity) {
-            uuid = pythonUuid(python_->uuid,
-                              llvm::APInt(128, *symbol->identity, 16));
+            uuid = pythonUuid(python_->uuid, *symbol->identity);
           }
-          value = python_->circuit.attr("Parameter")(symbol->name,
-                                                     nb::arg("uuid") = uuid);
+          value = python_->parameter(symbol->name, nb::arg("uuid") = uuid);
         }
         pythonSymbol =
             symbols.try_emplace(symbol->name, std::move(value)).first;
