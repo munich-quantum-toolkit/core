@@ -60,7 +60,7 @@ private:
   struct Gate {
     std::optional<size_t> index;
     std::optional<size_t> cost;
-    bool fixed = false;
+    std::optional<uint8_t> weylVertex;
   };
   const CompilerTarget* target_ = nullptr;
   DenseMap<Operation*, Gate> gates_;
@@ -167,11 +167,6 @@ private:
       const Matrix4x4& matrix,
       std::optional<decomposition::TwoQubitWeylDecomposition>* computed =
           nullptr);
-  using Candidates = SmallVector<Selection, 10>;
-  Candidates candidates(
-      const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
-      MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
-          computed = {});
   const std::optional<decomposition::TwoQubitNativeDecomposition>&
   cachedDecompose(const Matrix4x4& matrix, CompilerTarget::Entangler entangler,
                   std::optional<decomposition::TwoQubitWeylDecomposition>& weyl,
@@ -230,12 +225,12 @@ public:
                              size_t standaloneCost);
 
 private:
-  // Only another two-qubit gate can change a fixed entangler cost.
-  enum class Fusion : uint8_t { Fixed, Single, Composed };
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
-    Fusion fusion = Fusion::Single;
+    // Only another two-qubit gate can change a known Weyl vertex.
+    std::optional<uint8_t> weylVertex;
+    bool composed = false;
   };
 
   /// Include the single-qubit suffix encountered first in backward traversal.
@@ -245,7 +240,7 @@ private:
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
-                  bool fixedCost);
+                  std::optional<uint8_t> weylVertex);
   void charge(size_t cost, size_t a, size_t b);
 
   const CompilerTarget& target_;
