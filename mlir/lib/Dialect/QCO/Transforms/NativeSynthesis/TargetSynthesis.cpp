@@ -177,6 +177,21 @@ static UnitaryOpInterface previousRunBoundary(Value wire) {
   return gate;
 }
 
+// A fixed-cost pair needs another entangler on the same wires for
+// fusion to save gates. Check this before composing any matrices.
+static bool canRejoin(UnitaryOpInterface head) {
+  const auto nextPair = [](Value wire) {
+    auto gate = uniqueUnitaryUser(wire);
+    while (gate && gate.isSingleQubit() &&
+           !isa<BarrierOp>(gate.getOperation())) {
+      gate = uniqueUnitaryUser(gate.getOutputQubit(0));
+    }
+    return gate;
+  };
+  auto next = nextPair(head.getOutputQubit(0));
+  return next && next.isTwoQubit() && next == nextPair(head.getOutputQubit(1));
+}
+
 bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
   auto gate = previousRunBoundary(op.getInputQubit(0));
   return gate && gate.isTwoQubit() &&
@@ -356,7 +371,8 @@ using PlacementCheck =
 
 /// Propagate sites through wires and check agreement at regional joins.
 static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
-                                             PlacementCheck check) {
+                                             PlacementCheck check,
+                                             bool retain = true) {
   SiteMap sites;
   auto result = root->walk([&](Operation* operation, const WalkStage& stage) {
     const auto badSites = [&] {
@@ -367,9 +383,17 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
     if (auto wire = dyn_cast<WireOpInterface>(operation);
         wire && !isa<IfOp, IndexSwitchOp>(operation)) {
       auto inputs = wire.getInputQubits();
-      auto placement = getOperationSites(inputs, &sites);
-      if (placement.size() != inputs.size()) {
-        return badSites();
+      SmallVector<SiteId, 2> placement;
+      for (Value input : inputs) {
+        auto found = sites.find(input);
+        if (found == sites.end()) {
+          return badSites();
+        }
+        placement.push_back(found->second);
+        // Each wire has one use. Keep block arguments for loop backedges.
+        if (!retain && !isa<BlockArgument>(input)) {
+          sites.erase(found);
+        }
       }
       if (failed(check(operation, placement))) {
         return WalkResult::interrupt();
@@ -1638,6 +1662,10 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
         if (!basis.entangler) {
           return WalkResult::advance();
         }
+        if (unitary && unitary.isTwoQubit() && hasFixedCost(operation) &&
+            !canRejoin(unitary)) {
+          return WalkResult::advance();
+        }
         const auto matrix = twoQubitRunMemberMatrix(unitary);
         if (matrix && !feedsFromSameTwoQubitRun(unitary)) {
           twoQubitChanged |=
@@ -1656,7 +1684,8 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
 ///
 /// Linear wires and register writes cannot be common subexpressions. Leave
 /// classical computations and control flow to the general cleanup passes.
-static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis) {
+static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
+                         bool* needsComposition = nullptr) {
   auto* context = moduleOp.getContext();
   OperationFolder folder(context);
   SmallVector<Operation*> worklist;
@@ -1676,6 +1705,15 @@ static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis) {
                     cbit::WriteOp, func::ReturnOp>(op)) {
       wiresOnly = false;
     } else if (beforeSynthesis) {
+      if (needsComposition != nullptr && !*needsComposition) {
+        if (auto unitary = dyn_cast<UnitaryOpInterface>(op)) {
+          *needsComposition =
+              isa<ROp, PowOp>(op) ||
+              llvm::any_of(unitary.getParameters(), [](Value v) {
+                return !v.getDefiningOp<arith::ConstantOp>();
+              });
+        }
+      }
       // A modifier can shrink if its body is empty or forwards a target.
       if (auto yield = dyn_cast<YieldOp>(op)) {
         wiresOnly = yield->getNumOperands() != 0 &&
@@ -1841,8 +1879,10 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
+    bool needsComposition = false;
     const bool wiresOnly =
-        cleanup_ && cleanupWires(moduleOp, /*beforeSynthesis=*/true);
+        cleanup_ &&
+        cleanupWires(moduleOp, /*beforeSynthesis=*/true, &needsComposition);
     if (cleanup_ && !wiresOnly) {
       OpPassManager pm(ModuleOp::getOperationName());
       pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
@@ -1919,8 +1959,12 @@ protected:
       return checkTopology ? verifyTopology(op, placement, target) : success();
     };
     auto sites = target.hasDeviceConstraints()
-                     ? collectStaticSites(moduleOp, indexed, topology)
+                     ? collectStaticSites(moduleOp, indexed, topology,
+                                          /*retain=*/!uniform)
                      : FailureOr<SiteMap>(SiteMap{});
+    if (uniform && needsSites && succeeded(sites)) {
+      sites = collectStaticSites(moduleOp, indexed, topology);
+    }
     if (failed(sites)) {
       signalPassFailure();
       return;
@@ -1935,7 +1979,9 @@ protected:
     auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
     IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
-    if (targetBasis) {
+    // Uniform targets only need this pass for powers, equatorial
+    // rotations and runtime parameters. Numeric fusion follows below.
+    if (targetBasis && (!wiresOnly || !uniform || needsComposition)) {
       RewritePatternSet patterns(&getContext());
       // Splitting a fused modifier can expose a power of a global phase.
       // It has no wires for the one- and two-qubit synthesis below.
@@ -1954,6 +2000,8 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    if (targetBasis) {
       decomposition::SingleQubitRunFusion fusion(
           *targetBasis, &target,
           GreedyRewriteConfig{}.setListener(fusionListener));
@@ -2023,7 +2071,8 @@ protected:
         return success();
       };
       // Synthesis can introduce branches with new placed block arguments.
-      if (failed(collectStaticSites(moduleOp, indexed, orient))) {
+      if (failed(collectStaticSites(moduleOp, indexed, orient,
+                                    /*retain=*/false))) {
         signalPassFailure();
         return;
       }
@@ -2125,7 +2174,8 @@ protected:
              << " parameter(s)";
     };
     if (target.hasDeviceConstraints()
-            ? failed(collectStaticSites(moduleOp, indexed, verify))
+            ? failed(collectStaticSites(moduleOp, indexed, verify,
+                                        /*retain=*/false))
             : moduleOp
                   .walk<WalkOrder::PreOrder>([&](Operation* operation) {
                     if (failed(verify(operation, {}))) {

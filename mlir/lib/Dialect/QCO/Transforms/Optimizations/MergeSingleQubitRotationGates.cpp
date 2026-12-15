@@ -1097,7 +1097,8 @@ void populateRotationCompositionPatterns(RewritePatternSet& patterns,
     if (target == nullptr) {
       return true;
     }
-    if (!target->hasDeviceConstraints()) {
+    if (!target->hasDeviceConstraints() ||
+        target->hasUniformOperationSupport()) {
       return target->supportsOperation(name, 1, parameters);
     }
     return llvm::all_of(target->siteIds(), [&](auto site) {
