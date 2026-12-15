@@ -84,7 +84,7 @@ protected:
       qco::InvOp::getLoweringPatterns(patterns, &getContext());
       qco::PowOp::getLoweringPatterns(patterns, &getContext());
     }
-    // Structural cleanup owns CFG simplification.
+    // Structured regions keep one block; region DCE would only walk the IR.
     GreedyRewriteConfig config;
     config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
@@ -462,7 +462,7 @@ protected:
         return success();
       });
     }
-    // Structural cleanup owns CFG simplification.
+    // Structured regions keep one block; region DCE would only walk the IR.
     GreedyRewriteConfig config;
     config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),

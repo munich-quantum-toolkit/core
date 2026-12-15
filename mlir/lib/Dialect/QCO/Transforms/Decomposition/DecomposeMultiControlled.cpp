@@ -2149,6 +2149,8 @@ protected:
 
     GreedyRewriteConfig config;
     config.setListener(sites);
+    // Structured regions keep one block; region DCE would only walk the IR.
+    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
     // A rewrite can clone entire modifier bodies. Revisit the live regions
     // until the new gates and any tensor accesses have been simplified.
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
