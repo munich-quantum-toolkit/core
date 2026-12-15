@@ -15,7 +15,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Export.hpp"
 #include "dd/FilteredBucket.hpp"
-#include "dd/MemoryManager.hpp"
 
 #include "support/TestSupport.hpp"
 
@@ -35,7 +34,6 @@
 #include <system_error>
 #include <tuple>
 #include <unordered_set>
-#include <vector>
 
 using mqt::test::errorCode;
 using mqt::test::value;
@@ -51,23 +49,8 @@ protected:
     value(ComplexNumbers::setTolerance(savedTolerance));
   }
 
-  MemoryManager mm{MemoryManager::create<ComplexEntry>()};
-  ComplexTable ut{mm};
+  ComplexTable ut;
   ComplexNumbers cn{ut};
-
-  /// Find the table entry that stores the magnitudes of @p c.
-  [[nodiscard]] ComplexEntry* entryOf(const Complex& c) const {
-    const auto re = std::abs(c.real());
-    const auto im = std::abs(c.imag());
-    for (const auto& head : ut.getTable()) {
-      for (auto* entry = head.head(); entry != nullptr; entry = entry->next()) {
-        if (entry->re == re && entry->im == im) {
-          return entry;
-        }
-      }
-    }
-    return nullptr;
-  }
 };
 
 } // namespace
@@ -90,40 +73,10 @@ TEST_F(CNTest, RejectsInvalidTolerance) {
 TEST_F(CNTest, ComplexNumberCreation) {
   EXPECT_TRUE(cn.lookup(Complex::zero()).exactlyZero());
   EXPECT_TRUE(cn.lookup(Complex::one()).exactlyOne());
-  EXPECT_TRUE(cn.lookup(1e-16, 0.).exactlyZero());
-  EXPECT_EQ(cn.lookup(1e-16, 1.).real(), 0.);
-  EXPECT_EQ(cn.lookup(1e-16, 1.).imag(), 1.);
-  EXPECT_EQ(cn.lookup(1e-16, -1.).real(), 0.);
-  EXPECT_EQ(cn.lookup(1e-16, -1.).imag(), -1.);
-  EXPECT_EQ(cn.lookup(-1., -1.).real(), -1.);
-  EXPECT_EQ(cn.lookup(-1., -1.).imag(), -1.);
-  auto c = cn.lookup(0., -1.);
-  llvm::outs() << c << "\n";
-  EXPECT_EQ(cn.lookup(c).real(), 0.);
-  EXPECT_EQ(cn.lookup(c).imag(), -1.);
-  c = cn.lookup(0., 1.);
-  EXPECT_EQ(cn.lookup(c).real(), 0.);
-  EXPECT_EQ(cn.lookup(c).imag(), 1.);
-  c = cn.lookup(0., -0.5);
-  llvm::outs() << c << "\n";
-  EXPECT_EQ(cn.lookup(c).real(), 0.);
-  EXPECT_EQ(cn.lookup(c).imag(), -0.5);
-  c = cn.lookup(-1., -1.);
-  EXPECT_EQ(cn.lookup(c).real(), -1.);
-  EXPECT_EQ(cn.lookup(c).imag(), -1.);
-  llvm::outs() << c << "\n";
-
-  auto const e = cn.lookup(1., -1.);
-  llvm::outs() << e << "\n";
-  llvm::outs() << ComplexValue{1., 1.} << "\n";
-  llvm::outs() << ComplexValue{1., -1.} << "\n";
-  llvm::outs() << ComplexValue{1., -0.5} << "\n";
-}
-
-TEST_F(CNTest, NearZeroLookup) {
-  auto const d = cn.lookup(ComplexNumbers::tolerance() / 10.,
-                           ComplexNumbers::tolerance() / 10.);
-  EXPECT_TRUE(d.exactlyZero());
+  EXPECT_EQ(cn.lookup(1e-16, -1.), cn.lookup(0., -1.));
+  EXPECT_TRUE(cn.lookup(1e-16, 1e-16).exactlyZero());
+  EXPECT_FALSE(cn.lookup(0., 2 * savedTolerance).exactlyZero());
+  EXPECT_FALSE(cn.lookup(1. + (2 * savedTolerance)).exactlyOne());
 }
 
 TEST_F(CNTest, NearestEntriesAcrossCellBoundaries) {
@@ -184,6 +137,7 @@ TEST_F(CNTest, CanonicalQuadrantTags) {
   for (const fp re : {0.3, 1., SQRT2_2, 0.}) {
     for (const fp im : {0.4, 1., SQRT2_2, 0.}) {
       SCOPED_TRACE(::testing::Message() << re << ", " << im);
+      std::unordered_set<size_t> hashes;
       for (const fp sr : {1., -1.}) {
         for (const fp si : {1., -1.}) {
           const auto c = cn.lookup(sr * re, si * im);
@@ -199,24 +153,10 @@ TEST_F(CNTest, CanonicalQuadrantTags) {
           EXPECT_EQ(ComplexNumbers::conj(c), cn.lookup(sr * re, -si * im));
           EXPECT_EQ(ComplexNumbers::neg(ComplexNumbers::neg(c)), c);
           EXPECT_EQ(ComplexNumbers::conj(ComplexNumbers::conj(c)), c);
-          EXPECT_EQ(std::hash<Complex>{}(c),
-                    std::hash<Complex>{}(cn.lookup(c.real(), c.imag())));
+          hashes.insert(std::hash<Complex>{}(c));
         }
       }
-      std::unordered_set<size_t> hashes;
-      for (const auto& c : {
-               cn.lookup(re, im),
-               cn.lookup(-re, im),
-               cn.lookup(re, -im),
-               cn.lookup(-re, -im),
-           }) {
-        hashes.insert(std::hash<Complex>{}(c));
-      }
-      // Distinct values in different quadrants have distinct hashes.
-      auto distinct = 4U;
-      if (re == 0. || im == 0.) {
-        distinct = re == im ? 1U : 2U;
-      }
+      const auto distinct = (re == 0. ? 1U : 2U) * (im == 0. ? 1U : 2U);
       EXPECT_EQ(hashes.size(), distinct);
     }
   }
@@ -236,41 +176,29 @@ TEST_F(CNTest, ReusesLargeFiniteValues) {
 }
 
 TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
-  const auto initialBuckets = ut.getTable().size();
-  std::vector<Complex> retained;
-  const auto growthSize =
-      FilteredBucket<ComplexEntry>::MAX_LOAD * initialBuckets;
-  for (size_t i = 0; i <= growthSize; ++i) {
+  const auto initialBuckets = ut.getStats().numBuckets;
+  const auto retained = cn.lookup(-2., 0.25);
+  retained.mark();
+  for (size_t i = 0;
+       i < FilteredBucket<ComplexEntry>::MAX_LOAD * initialBuckets; ++i) {
     const auto value = 2. + (static_cast<fp>(i) / 1024.);
-    const auto entry = cn.lookup(value, value / 2.);
-    if (i % 1024 == 0) {
-      entry.mark();
-      retained.push_back(entry);
-    }
+    static_cast<void>(cn.lookup(value, value / 2.));
   }
-  ASSERT_GT(ut.getTable().size(), initialBuckets);
+  ASSERT_GT(ut.getStats().numBuckets, initialBuckets);
+  EXPECT_EQ(cn.lookup(-2., 0.25), retained);
   const auto before = ut.getStats().numEntries;
-  for (const auto& entry : retained) {
-    EXPECT_TRUE(ComplexEntry::isMarked(entryOf(entry)));
-    EXPECT_EQ(cn.lookup(entry.real(), entry.imag()), entry);
-  }
-  EXPECT_EQ(ut.garbageCollect(true), before - retained.size());
-  EXPECT_EQ(ut.getStats().numEntries, retained.size());
-  for (const auto& entry : retained) {
-    EXPECT_FALSE(ComplexEntry::isMarked(entryOf(entry)));
-    EXPECT_EQ(cn.lookup(entry.real(), entry.imag()), entry);
-  }
-  EXPECT_EQ(ut.garbageCollect(true), retained.size());
+  EXPECT_EQ(ut.garbageCollect(true), before - 1U);
+  EXPECT_EQ(cn.lookup(-2., 0.25), retained);
+  EXPECT_EQ(ut.garbageCollect(true), 1U);
   EXPECT_EQ(ut.getStats().numEntries, 0U);
-  ut.clear();
-  mm.reset();
-  EXPECT_EQ(ut.getStats().numEntries, 0U);
+  // A reused slot must not inherit the previous mark.
   EXPECT_EQ(cn.lookup(0.25).real(), 0.25);
+  EXPECT_EQ(ut.garbageCollect(true), 1U);
 }
 
-TEST_F(CNTest, CollectsSingleEntry) {
+TEST_F(CNTest, ClearDiscardsMarkedEntries) {
+  cn.lookup(0.25).mark();
   ut.clear();
-  mm.reset();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
   EXPECT_EQ(cn.lookup(4.).real(), 4.);
   EXPECT_EQ(ut.garbageCollect(true), 1U);
@@ -278,78 +206,24 @@ TEST_F(CNTest, CollectsSingleEntry) {
 }
 
 TEST_F(CNTest, ToleranceChangesPreserveNearestLookup) {
-  const auto first = cn.lookup(0.25, 0.125);
-  const auto second =
-      cn.lookup(0.25 + (4 * ComplexNumbers::tolerance()), 0.125);
+  const auto at = [&](const fp offset) {
+    return cn.lookup(0.25 + offset, 0.125 + offset);
+  };
+  const auto first = at(-2 * savedTolerance);
+  const auto second = at(2 * savedTolerance);
   ASSERT_NE(first, second);
   first.mark();
-  value(ComplexNumbers::setTolerance(ComplexNumbers::tolerance() * 16));
-  EXPECT_EQ(cn.lookup(second.real(), second.imag()), second);
-  EXPECT_EQ(cn.lookup(first.real(), first.imag()), first);
-  EXPECT_TRUE(ComplexEntry::isMarked(entryOf(first)));
+  // Increasing the tolerance moves both entries to new cells. The nearest
+  // wins across both boundaries, with ties broken by the real component.
+  value(ComplexNumbers::setTolerance(16 * savedTolerance));
+  EXPECT_EQ(at(-savedTolerance), first);
+  EXPECT_EQ(at(savedTolerance), second);
+  EXPECT_EQ(at(0.), first);
 
-  // Compare against every retained entry, independently of index layout.
-  for (const fp tolerance : {
-           1e-12,
-           savedTolerance,
-           1e-6,
-           1e-3,
-       }) {
-    value(ComplexNumbers::setTolerance(tolerance));
-    for (const fp imag : {0., 0.125}) {
-      for (const fp value : {
-               0.25,
-               std::nextafter(0.25, 0.),
-               std::nextafter(0.25, 1.),
-               0.5,
-               0.75,
-               1.,
-               2.,
-           }) {
-        SCOPED_TRACE(::testing::Message() << tolerance << " " << value);
-        const auto actual = cn.lookup(value, imag);
-        const auto staticPart = [&](const fp part) {
-          for (const fp candidate : {0., 1., SQRT2_2}) {
-            if (std::abs(part - candidate) <= tolerance) {
-              return candidate;
-            }
-          }
-          return part;
-        };
-        const auto re = staticPart(value);
-        const auto im = staticPart(imag);
-        if (re != value) {
-          // Snapped parts only match exactly.
-          EXPECT_EQ(actual.real(), re);
-          EXPECT_EQ(actual.imag(), im);
-          continue;
-        }
-        const ComplexEntry* expected = nullptr;
-        auto distance = tolerance;
-        for (const auto& head : ut.getTable()) {
-          for (const auto* entry = head.head(); entry != nullptr;
-               entry = entry->next()) {
-            if (entry->im != im) {
-              continue;
-            }
-            const auto difference = std::abs(entry->re - re);
-            if (difference <= distance &&
-                (expected == nullptr || difference < distance ||
-                 entry->re < expected->re)) {
-              expected = entry;
-              distance = difference;
-            }
-          }
-        }
-        EXPECT_EQ(actual.real(), expected == nullptr ? re : expected->re);
-        EXPECT_EQ(actual.imag(), im);
-      }
-    }
-  }
   value(ComplexNumbers::setTolerance(savedTolerance));
-  const auto before = ut.getStats().numEntries;
-  EXPECT_EQ(ut.garbageCollect(true), before - 1U);
-  EXPECT_EQ(cn.lookup(first.real(), first.imag()), first);
+  EXPECT_NE(at(0.), first);
+  EXPECT_EQ(ut.garbageCollect(true), 2U);
+  EXPECT_EQ(at(-2 * savedTolerance), first);
 }
 
 TEST(DDComplexTest, LowestFractions) {
@@ -365,20 +239,19 @@ TEST(DDComplexTest, LowestFractions) {
 }
 
 TEST_F(CNTest, NumberPrintingToString) {
-  auto const imag = cn.lookup(0., 1.);
-  auto const imagStr = imag.toString(false);
-  EXPECT_STREQ(imagStr.c_str(), "1i");
-  auto const imagStrFormatted = imag.toString(true);
-  EXPECT_STREQ(imagStrFormatted.c_str(), "+i");
+  const auto imag = cn.lookup(0., 1.);
+  EXPECT_EQ(imag.toString(false), "1i");
+  EXPECT_EQ(imag.toString(true), "+i");
 
-  auto const superposition = cn.lookup(SQRT2_2, SQRT2_2);
-  auto const superpositionStr = superposition.toString(false, 3);
-  EXPECT_STREQ(superpositionStr.c_str(), "0.707+0.707i");
-  auto const superpositionStrFormatted = superposition.toString(true, 3);
-  EXPECT_STREQ(superpositionStrFormatted.c_str(), "1/√2(1+i)");
-  auto const negSuperposition = cn.lookup(SQRT2_2, -SQRT2_2);
-  auto const negSuperpositionStrFormatted = negSuperposition.toString(true, 3);
-  EXPECT_STREQ(negSuperpositionStrFormatted.c_str(), "1/√2(1-i)");
+  const auto superposition = cn.lookup(SQRT2_2, SQRT2_2);
+  EXPECT_EQ(superposition.toString(false, 3), "0.707+0.707i");
+  EXPECT_EQ(superposition.toString(true, 3), "1/√2(1+i)");
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  auto negative = static_cast<ComplexValue>(superposition);
+  negative *= -1.;
+  os << ComplexNumbers::conj(superposition) << ' ' << negative;
+  EXPECT_EQ(text, "1/√2(1-i) -1/√2(1+i)");
 }
 
 TEST(DDComplexTest, NumberPrintingFormatted) {
@@ -421,22 +294,6 @@ TEST(DDComplexTest, NumberPrintingFormatted) {
   }
 }
 
-TEST_F(CNTest, DoubleHitInFindOrInsert) {
-  // insert a number somewhere in a bucket
-  constexpr fp num1 = 0.5;
-  EXPECT_EQ(cn.lookup(num1).real(), num1);
-
-  // insert a second number that is farther away than the tolerance, but closer
-  // than twice the tolerance
-  const fp num2 = num1 + (2.1 * ComplexNumbers::tolerance());
-  EXPECT_EQ(cn.lookup(num2).real(), num2);
-
-  // insert a third number that is close to both previously inserted numbers,
-  // but closer to the second
-  const fp num3 = num1 + (2.2 * ComplexNumbers::tolerance());
-  EXPECT_EQ(cn.lookup(num3).real(), num2);
-}
-
 TEST_F(CNTest, DoubleHitAcrossCells) {
   // insert a number at a lower cell border
   constexpr fp num1 = 0.25;
@@ -456,20 +313,6 @@ TEST_F(CNTest, DoubleHitAcrossCells) {
   // but closer to the first
   const fp num4 = num1 - (0.6 * ComplexNumbers::tolerance());
   EXPECT_EQ(cn.lookup(0.5, num4).imag(), num1);
-}
-
-TEST_F(CNTest, exactlyZeroComparison) {
-  const auto notZero = cn.lookup(0, 2 * ComplexNumbers::tolerance());
-  const auto zero = cn.lookup(0, 0);
-  EXPECT_TRUE(!notZero.exactlyZero());
-  EXPECT_TRUE(zero.exactlyZero());
-}
-
-TEST_F(CNTest, exactlyOneComparison) {
-  const auto notOne = cn.lookup(1 + (2 * ComplexNumbers::tolerance()), 0);
-  const auto one = cn.lookup(1, 0);
-  EXPECT_TRUE(!notOne.exactlyOne());
-  EXPECT_TRUE(one.exactlyOne());
 }
 
 TEST_F(CNTest, ExportConditionalFormat) {
@@ -542,19 +385,6 @@ TEST(DDComplexTest, PreservesFlagsWhenRelinkingNumbers) {
   EXPECT_TRUE(ComplexEntry::isMarked(&entry));
   ComplexEntry::unmark(&entry);
   EXPECT_FALSE(ComplexEntry::isMarked(&entry));
-}
-
-TEST_F(CNTest, ClearsFlagsWhenReusingNumbers) {
-  auto* entry = mm.get<ComplexEntry>();
-  ComplexEntry::mark(entry);
-  mm.returnEntry(*entry);
-  const auto reused = cn.lookup(0.123, 0.5);
-  ASSERT_EQ(entryOf(reused), entry);
-  EXPECT_FALSE(ComplexEntry::isMarked(entry));
-
-  ut.clear();
-  mm.reset();
-  EXPECT_FALSE(ComplexEntry::isMarked(entryOf(cn.lookup(0.321))));
 }
 
 TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {

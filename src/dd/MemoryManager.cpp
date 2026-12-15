@@ -11,6 +11,7 @@
 #include "dd/MemoryManager.hpp"
 
 #include "dd/LinkedListBase.hpp"
+#include "dd/Node.hpp"
 
 #include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -69,6 +70,11 @@ void MemoryManager::returnEntry(LLBase& entry) noexcept {
   __asan_poison_memory_region(&entry, entrySize_);
   ++stats.numAvailableForReuse;
   --stats.numUsed;
+}
+
+void MemoryManager::returnEntry(NodeBase& node) noexcept {
+  node.unmark();
+  returnEntry(static_cast<LLBase&>(node));
 }
 
 void MemoryManager::reset() {

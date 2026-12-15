@@ -23,13 +23,11 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -188,29 +186,7 @@ Expected<Edge> Package::deserialize(StringRef data) {
       }
       edge = {child.p, weight};
     }
-    // Restoring child scales can produce finite vector components whose
-    // squares overflow. Normalize at a common power-of-two scale in that case.
-    const auto scale = [&edges] {
-      if constexpr (IsVector<Node>) {
-        const auto largest = std::max({
-            std::abs(edges[0].w.r),
-            std::abs(edges[0].w.i),
-            std::abs(edges[1].w.r),
-            std::abs(edges[1].w.i),
-        });
-        if (largest >= std::sqrt(std::numeric_limits<fp>::max()) / 2.) {
-          return std::scalbn(1., std::ilogb(largest));
-        }
-      }
-      return 1.;
-    }();
-    if (scale != 1.) {
-      for (auto& edge : edges) {
-        edge.w = edge.w / scale;
-      }
-    }
     result = makeDDNode(level, edges);
-    result.w *= scale;
     if (!std::isfinite(result.w.r) || !std::isfinite(result.w.i)) {
       return createStringError(std::errc::state_not_recoverable,
                                "Serialized DD node weight overflow.");

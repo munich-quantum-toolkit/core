@@ -62,8 +62,8 @@ public:
 
   /// Validate capacities and create a table.
   ///
-  /// The manager must allocate the node type used in lookup and outlive the
-  /// table.
+  /// The manager must be dedicated to this table, allocate the node type
+  /// used in lookup and outlive the table.
   [[nodiscard]] static llvm::Expected<UniqueTable>
   create(MemoryManager& manager, const UniqueTableConfig& config);
 
@@ -155,6 +155,7 @@ public:
   /// @tparam Node The node type allocated by the table's memory manager.
   template <class Node> std::size_t garbageCollect(bool force = false);
 
+  /// Discard all nodes and reset their storage and IDs. Keep bucket capacities.
   void clear();
 
   /// Restart ID assignment after the associated memory manager has reset.
@@ -162,6 +163,7 @@ public:
 
 private:
   friend class Package;
+  void clearBuckets();
   UniqueTable(MemoryManager& manager, const UniqueTableConfig& config);
   [[nodiscard]] static llvm::Error checkCapacity(size_t initial,
                                                  size_t maximum);

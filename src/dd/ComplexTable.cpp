@@ -13,11 +13,8 @@
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/LinkedListBase.hpp"
-#include "dd/MemoryManager.hpp"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -28,48 +25,12 @@
 
 namespace dd {
 
-namespace {
-/// Class of a part that is not within tolerance of a static value.
-constexpr unsigned NOT_STATIC = 3U;
-/// The static part of each class; the class is the static entry index digit.
-constexpr std::array<fp, 3> STATIC_PARTS{0., SQRT2_2, 1.};
-
-/// Classify the magnitude of a part for ordinary lookup.
-unsigned classify(const fp value, const fp eps) noexcept {
-  if (value <= eps) {
-    return 0U;
-  }
-  if (std::abs(value - 1.) <= eps) {
-    return 2U;
-  }
-  if (std::abs(value - SQRT2_2) <= eps) {
-    return 1U;
-  }
-  return NOT_STATIC;
-}
-
-/// Classify the magnitude of a matrix root part, which keeps tiny values.
-unsigned classifyRoot(const fp value, const fp eps) noexcept {
-  if (value == 0.) {
-    return 0U;
-  }
-  if (std::abs(value - 1.) <= eps) {
-    return 2U;
-  }
-  if (std::abs(value - SQRT2_2) <= eps) {
-    return 1U;
-  }
-  return NOT_STATIC;
-}
-} // namespace
-
-ComplexTable::ComplexTable(MemoryManager& manager,
-                           const std::size_t initialGCLim)
-    : memoryManager(&manager), initialGCLimit(initialGCLim) {
+ComplexTable::ComplexTable(const size_t initialGCLim)
+    : initialGCLimit(initialGCLim) {
   stats.numBuckets = NBUCKET + exactRoots.bucket_count();
 }
 
-std::uint64_t ComplexTable::cell(const fp val) const noexcept {
+fp ComplexTable::cell(const fp val) const noexcept {
   assert(val >= 0.);
   static_assert(std::numeric_limits<fp>::is_iec559 &&
                 std::numeric_limits<fp>::digits == 53 &&
@@ -83,87 +44,64 @@ std::uint64_t ComplexTable::cell(const fp val) const noexcept {
     return 0;
   }
   if (shift > 0) {
-    return bits & (~std::uint64_t{0} << static_cast<unsigned>(shift));
+    return std::bit_cast<fp>(
+        bits & (~std::uint64_t{0} << static_cast<unsigned>(shift)));
   }
-  return bits;
+  return val;
 }
 
-std::uint64_t ComplexTable::cellHash(const std::uint64_t reCell,
-                                     const std::uint64_t imCell) noexcept {
-  return murmur64(reCell ^ (imCell * 0x9e3779b97f4a7c15ULL));
-}
+template <bool RootWeight>
+Complex ComplexTable::lookupImpl(const fp re, const fp im) {
+  assert(!std::isnan(re) && !std::isnan(im));
+  const auto eps = ComplexNumbers::tolerance();
+  // Static entries have one base-three digit per part. Matrix roots retain
+  // nonzero magnitudes below tolerance.
+  static constexpr unsigned DYNAMIC = 3U;
+  const auto zeroThreshold = RootWeight ? 0. : eps;
+  const auto snap = [eps, zeroThreshold](fp& part) {
+    if (part <= zeroThreshold) {
+      part = 0.;
+      return 0U;
+    }
+    if (std::abs(part - 1.) <= eps) {
+      part = 1.;
+      return 2U;
+    }
+    if (std::abs(part - SQRT2_2) <= eps) {
+      part = SQRT2_2;
+      return 1U;
+    }
+    return DYNAMIC;
+  };
 
-std::uint64_t ComplexTable::cellHash(const ComplexEntry& entry) const noexcept {
-  return cellHash(entry.re == 0. ? 0U : cell(entry.re),
-                  entry.im == 0. ? 0U : cell(entry.im));
+  auto absRe = std::abs(re);
+  auto absIm = std::abs(im);
+  const auto classRe = snap(absRe);
+  const auto classIm = snap(absIm);
+  const auto tags = (re < -zeroThreshold ? Complex::NEG_RE : 0U) |
+                    (im < -zeroThreshold ? Complex::NEG_IM : 0U);
+  if (classRe != DYNAMIC && classIm != DYNAMIC) {
+    return Complex::tagged(&constants::staticEntries[(3U * classRe) + classIm],
+                           tags);
+  }
+  if constexpr (RootWeight) {
+    const auto [it, inserted] = exactRoots.insert(Root{{absRe, absIm}});
+    if (inserted) {
+      ++stats.numEntries;
+      stats.numBuckets = table.size() + exactRoots.bucket_count();
+    }
+    return Complex::tagged(&it->entry, tags);
+  }
+  return Complex::tagged(
+      findOrInsert(absRe, absIm, classRe != DYNAMIC, classIm != DYNAMIC), tags);
 }
 
 Complex ComplexTable::lookup(const fp re, const fp im) {
-  assert(!std::isnan(re) && !std::isnan(im));
-  const auto eps = ComplexNumbers::tolerance();
-  auto absRe = std::abs(re);
-  auto absIm = std::abs(im);
-  const auto classRe = classify(absRe, eps);
-  const auto classIm = classify(absIm, eps);
-  const auto tags =
-      Complex::tagsFor(classRe != 0U && std::signbit(re),
-                       classIm != 0U && std::signbit(im), classIm != 0U);
-  if (classRe != NOT_STATIC && classIm != NOT_STATIC) {
-    return Complex::tagged(&constants::staticEntries[(3U * classRe) + classIm],
-                           tags);
-  }
-  if (classRe != NOT_STATIC) {
-    absRe = STATIC_PARTS[classRe];
-  }
-  if (classIm != NOT_STATIC) {
-    absIm = STATIC_PARTS[classIm];
-  }
-  return Complex::tagged(
-      findOrInsert(absRe, absIm, classRe != NOT_STATIC, classIm != NOT_STATIC),
-      tags);
+  return lookupImpl<false>(re, im);
 }
 
 Complex ComplexTable::lookupRoot(const fp re, const fp im) {
-  assert(!std::isnan(re) && !std::isnan(im));
-  const auto eps = ComplexNumbers::tolerance();
-  auto absRe = std::abs(re);
-  auto absIm = std::abs(im);
-  const auto classRe = classifyRoot(absRe, eps);
-  const auto classIm = classifyRoot(absIm, eps);
-  const auto tags =
-      Complex::tagsFor(classRe != 0U && std::signbit(re),
-                       classIm != 0U && std::signbit(im), classIm != 0U);
-  if (classRe != NOT_STATIC && classIm != NOT_STATIC) {
-    return Complex::tagged(&constants::staticEntries[(3U * classRe) + classIm],
-                           tags);
-  }
-  if (classRe != NOT_STATIC) {
-    absRe = STATIC_PARTS[classRe];
-  }
-  if (classIm != NOT_STATIC) {
-    absIm = STATIC_PARTS[classIm];
-  }
-  // Roots live outside the memory manager, so its sweep sees bucket entries
-  // only. Map values keep their addresses across rehashing.
-  auto [it, inserted] = exactRoots.try_emplace({absRe, absIm});
-  if (inserted) {
-    it->second.re = absRe;
-    it->second.im = absIm;
-    it->second.hash = ComplexEntry::hashOf(absRe, absIm);
-    ++stats.numEntries;
-    stats.numBuckets = table.size() + exactRoots.bucket_count();
-  }
-  return Complex::tagged(&it->second, tags);
-}
-
-ComplexEntry* ComplexTable::newEntry(const fp re, const fp im) {
-  auto* entry = memoryManager->get<ComplexEntry>();
-  entry->re = re;
-  entry->im = im;
-  entry->hash = ComplexEntry::hashOf(re, im);
-  entry->LLBase::setNext(nullptr);
-  ++stats.numEntries;
-  return entry;
+  return lookupImpl<true>(re, im);
 }
 
 ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
@@ -177,7 +115,7 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
   const auto tolRe = exactRe ? 0. : eps;
   const auto tolIm = exactIm ? 0. : eps;
   ComplexEntry* best = nullptr;
-  fp distance = 0.;
+  fp distance = eps;
   // An entry within tolerance lies in a scanned cell and is in the bucket of
   // that cell, so a bucket without the cell's fingerprint can be skipped.
   const auto scan = [&](const std::uint64_t hash) {
@@ -186,8 +124,8 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
       return;
     }
     for (auto* entry = head.head(); entry != nullptr; entry = entry->next()) {
-      const auto dRe = std::abs(entry->re - re);
-      const auto dIm = std::abs(entry->im - im);
+      const auto dRe = entry->re == re ? 0. : std::abs(entry->re - re);
+      const auto dIm = entry->im == im ? 0. : std::abs(entry->im - im);
       if (dRe > tolRe || dIm > tolIm) {
         continue;
       }
@@ -204,33 +142,30 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
     }
   };
   // Real and imaginary numbers are common; zero is always in cell zero.
-  const auto reCell = re == 0. ? 0U : cell(re);
-  const auto imCell = im == 0. ? 0U : cell(im);
-  const auto hash = cellHash(reCell, imCell);
+  const auto reCell = re == 0. ? 0. : cell(re);
+  const auto imCell = im == 0. ? 0. : cell(im);
+  const auto hash = ComplexEntry::hashOf(reCell, imCell);
   scan(hash);
-  if (best == nullptr || distance != 0.) {
+  if (distance != 0.) {
     // A cell spans at least eight tolerances, so the tolerance square reaches
     // at most one adjacent cell per axis. Cell bounds are multiples of the
     // cell width, so their bits identify their cells.
-    const auto adjacent = [&](const fp value, const std::uint64_t center) {
-      const auto lower = std::bit_cast<fp>(center);
+    const auto adjacent = [&](const fp value, const fp lower) {
       if (value - eps < lower) {
-        return std::bit_cast<std::uint64_t>(lower - cellWidth);
+        return lower - cellWidth;
       }
-      if (const auto upper = lower + cellWidth; value + eps >= upper) {
-        return std::bit_cast<std::uint64_t>(upper);
-      }
-      return center;
+      const auto upper = lower + cellWidth;
+      return value + eps >= upper ? upper : lower;
     };
     const auto reOther = exactRe ? reCell : adjacent(re, reCell);
     const auto imOther = exactIm ? imCell : adjacent(im, imCell);
     if (reOther != reCell) {
-      scan(cellHash(reOther, imCell));
+      scan(ComplexEntry::hashOf(reOther, imCell));
     }
     if (imOther != imCell) {
-      scan(cellHash(reCell, imOther));
+      scan(ComplexEntry::hashOf(reCell, imOther));
       if (reOther != reCell) {
-        scan(cellHash(reOther, imOther));
+        scan(ComplexEntry::hashOf(reOther, imOther));
       }
     }
   }
@@ -241,7 +176,9 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
       table.size() < MAX_BUCKETS) {
     rehash(2 * table.size());
   }
-  auto* entry = newEntry(re, im);
+  auto* entry = memoryManager.get<ComplexEntry>();
+  *entry = ComplexEntry{re, im};
+  ++stats.numEntries;
   link(*entry, hash);
   return entry;
 }
@@ -267,11 +204,10 @@ void ComplexTable::updateTolerance() {
   // Eight to sixteen tolerances per cell keeps clustered chains short.
   const auto exponent = std::ilogb(ComplexNumbers::tolerance()) + 4;
   cellWidth = std::ldexp(1., exponent);
-  if (exponent != cellExponent && stats.numEntries != 0U) {
-    cellExponent = exponent;
+  if (std::exchange(cellExponent, exponent) != exponent &&
+      memoryManager.getStats().numUsed != 0U) {
     rehash(table.size());
   }
-  cellExponent = exponent;
   indexedTolerance = ComplexNumbers::tolerance();
 }
 
@@ -288,28 +224,24 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 
   const auto reachedLimit = possiblyNeedsCollection();
   const auto before = stats.numEntries;
-  std::erase_if(exactRoots, [&](auto& item) {
-    auto* entry = &item.second;
-    if (ComplexEntry::isMarked(entry)) {
-      ComplexEntry::unmark(entry);
-      return false;
+  std::erase_if(exactRoots, [](const Root& root) {
+    if (!ComplexEntry::isMarked(&root.entry)) {
+      return true;
     }
-    --stats.numEntries;
-    return true;
+    ComplexEntry::unmark(&root.entry);
+    return false;
   });
   // Survivors are few after most collections, so rebuilding the buckets from a
   // linear walk over memory beats unlinking dead entries chain by chain.
   std::ranges::fill(table, Bucket{});
-  std::size_t live = 0U;
-  memoryManager->sweep<ComplexEntry>([&](ComplexEntry& entry) {
+  memoryManager.sweep<ComplexEntry>([&](ComplexEntry& entry) {
     if (!ComplexEntry::isMarked(&entry)) {
       return false;
     }
     link(entry, cellHash(entry));
-    ++live;
     return true;
   });
-  stats.numEntries = live + exactRoots.size();
+  stats.numEntries = memoryManager.getStats().numUsed + exactRoots.size();
 
   // Adapt the threshold to live entries so a mostly full table does not
   // trigger a complete scan on every subsequent collection request.
@@ -323,6 +255,7 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 }
 
 void ComplexTable::clear() noexcept {
+  memoryManager.reset();
   exactRoots.clear();
   std::ranges::fill(table, Bucket{});
   gcLimit = initialGCLimit;

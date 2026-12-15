@@ -18,7 +18,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/DDpackageConfig.hpp"
 #include "dd/Edge.hpp"
-#include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Pauli.hpp"
 #include "dd/UniqueTable.hpp"
@@ -143,11 +142,6 @@ void Package::reset() {
   vUniqueTable.clear();
   mUniqueTable.clear();
   cUniqueTable.clear();
-  vMemoryManager.reset();
-  mMemoryManager.reset();
-  cMemoryManager.reset();
-  vUniqueTable.resetIds();
-  mUniqueTable.resetIds();
   clearComputeTables();
   vectorAddPolicy_ = {};
   matrixAddPolicy_ = {};

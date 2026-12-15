@@ -87,20 +87,17 @@ public:
     if (a.entry()->im == 0.) {
       return a;
     }
-    return Complex::tagged(a.entry(), a.tag() ^ Complex::CONJ);
+    return Complex::tagged(a.entry(), a.tag() ^ Complex::NEG_IM);
   }
 
   /// Compute the negation of a complex number.
   ///
   /// @param a The complex number.
   /// @returns The negation.
-  /// @note Negation only changes the pointer tags. A zero real part keeps its
-  /// sign, so negating a purely imaginary number conjugates it instead.
   [[nodiscard]] static Complex neg(const Complex& a) noexcept {
-    if (a.entry()->re != 0.) {
-      return Complex::tagged(a.entry(), a.tag() ^ Complex::NEG);
-    }
-    return conj(a);
+    const auto signs = (a.entry()->re != 0. ? Complex::NEG_RE : 0U) |
+                       (a.entry()->im != 0. ? Complex::NEG_IM : 0U);
+    return Complex::tagged(a.entry(), a.tag() ^ signs);
   }
 
   /// Lookup a complex value in the complex table; if not found add it.

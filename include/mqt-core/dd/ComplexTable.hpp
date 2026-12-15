@@ -21,9 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <unordered_map>
-#include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace dd {
@@ -55,16 +53,8 @@ class ComplexTable {
 public:
   /// Create an empty table.
   ///
-  /// @param manager The memory manager to use for allocating new entries.
   /// @param initialGCLim The initial garbage collection limit.
-  explicit ComplexTable(MemoryManager& manager,
-                        std::size_t initialGCLim = INITIAL_GC_LIMIT);
-
-  /// Ordinary absolute-tolerance bucket heads; growth and tolerance changes
-  /// invalidate bucket iterators and reorder chains.
-  ///
-  /// Entry addresses survive until collection or reset.
-  [[nodiscard]] const auto& getTable() const noexcept { return table; }
+  explicit ComplexTable(size_t initialGCLim = INITIAL_GC_LIMIT);
 
   /// Get entry and bucket statistics for both indexes.
   [[nodiscard]] const auto& getStats() const noexcept { return stats; }
@@ -99,38 +89,36 @@ public:
   /// @returns The number of removed entries.
   std::size_t garbageCollect(bool force = false) noexcept;
 
-  /// Clear the table.
-  ///
-  /// Discards bucket heads and matrix root weights, and resets counters and
-  /// the collection limit. Entry storage remains owned by the memory manager.
+  /// Discard all weights and reset their storage. Keep bucket capacities.
   void clear() noexcept;
 
 private:
   using Bucket = FilteredBucket<ComplexEntry>;
   using Table = std::vector<Bucket>;
 
-  struct PairHash {
-    std::size_t operator()(const std::pair<fp, fp>& p) const noexcept {
-      return ComplexEntry::hashOf(p.first, p.second);
+  /// Only the collection mark changes while a root is in the set.
+  struct Root {
+    mutable ComplexEntry entry;
+    bool operator==(const Root& other) const noexcept {
+      return entry.re == other.entry.re && entry.im == other.entry.im;
+    }
+  };
+  struct RootHash {
+    size_t operator()(const Root& root) const noexcept {
+      return root.entry.hash;
     }
   };
 
-  /// Intrusive bucket chains; rehashing preserves entry addresses and flags.
+  MemoryManager memoryManager = MemoryManager::create<ComplexEntry>();
   Table table = Table(NBUCKET);
-  /// Matrix root weights, stored by value outside the memory manager.
-  ///
-  /// Exact keys keep lookup independent of tolerance and avoid tiny-value
-  /// chains.
-  std::unordered_map<std::pair<fp, fp>, ComplexEntry, PairHash> exactRoots;
+  /// Set elements keep their addresses across rehashes.
+  std::unordered_set<Root, RootHash> exactRoots;
 
   /// A power-of-two cell width between eight and sixteen times the tolerance
   /// keeps each tolerance interval within the central and one adjacent cell.
   int cellExponent = -1074;
   fp cellWidth = 0.;
   fp indexedTolerance = -1.;
-
-  /// A pointer to the memory manager for the entries stored in the table.
-  MemoryManager* memoryManager{};
 
   /// A collection of statistics
   TableStatistics stats{};
@@ -140,14 +128,12 @@ private:
   /// The current garbage collection limit
   std::size_t gcLimit = initialGCLimit;
 
-  /// Return the tolerance cell of a non-negative value as masked bits.
-  [[nodiscard]] std::uint64_t cell(fp val) const noexcept;
-  /// Hash a cell pair; the low bits select the bucket, the top bits filter.
-  [[nodiscard]] static std::uint64_t cellHash(std::uint64_t reCell,
-                                              std::uint64_t imCell) noexcept;
-  /// Hash the cell pair of a stored entry.
-  [[nodiscard]] std::uint64_t
-  cellHash(const ComplexEntry& entry) const noexcept;
+  template <bool RootWeight> Complex lookupImpl(fp re, fp im);
+  /// Lower endpoint of the tolerance cell containing a non-negative value.
+  [[nodiscard]] fp cell(fp val) const noexcept;
+  [[nodiscard]] size_t cellHash(const ComplexEntry& entry) const noexcept {
+    return ComplexEntry::hashOf(cell(entry.re), cell(entry.im));
+  }
   [[nodiscard]] Bucket& bucket(std::uint64_t hash) noexcept {
     return table[hash & (table.size() - 1U)];
   }
@@ -166,6 +152,5 @@ private:
   /// @param exactIm Whether the imaginary part only matches exactly.
   [[nodiscard]] ComplexEntry* findOrInsert(fp re, fp im, bool exactRe,
                                            bool exactIm);
-  [[nodiscard]] ComplexEntry* newEntry(fp re, fp im);
 };
 } // namespace dd

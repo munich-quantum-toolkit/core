@@ -43,6 +43,7 @@ namespace dd {
 TEST(VectorFunctionality, GetValueByPathTerminal) {
   EXPECT_EQ(value(vEdge::zero().getValueByPath(0, "0")), 0.);
   EXPECT_EQ(value(vEdge::one().getValueByPath(0, "0")), 1.);
+  EXPECT_EQ(value(vEdge::one().getValueByPath(1, "1")), 0.);
 }
 
 TEST(VectorFunctionality, GetValueByIndexTerminal) {
@@ -72,6 +73,10 @@ TEST(VectorFunctionality, WideIndices) {
       value(makeBasisState(digits, std::vector<bool>(digits, true), *dd));
   EXPECT_EQ(
       value(dd::getValueByIndex(ones, std::numeric_limits<size_t>::max())), 1.);
+  const auto shifted =
+      dd->makeDDNode(1, std::array{vEdge::one(), vEdge::zero()});
+  EXPECT_EQ(value(dd::getValueByIndex(shifted, 1)), 0.);
+  EXPECT_EQ(value(shifted.getValueByPath(2, "10")), 0.);
   const auto zero = value(makeZeroState(digits + 1U, *dd));
   EXPECT_EQ(value(dd::getValueByIndex(zero, 0)), 1.);
   EXPECT_EQ(
@@ -129,7 +134,8 @@ TEST(MatrixFunctionality, WideIndices) {
               }),
               std::errc::invalid_argument);
   }
-  EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 0, 1)),
+  EXPECT_EQ(value(dd::getValueByIndex(gate, std::numeric_limits<size_t>::max(),
+                                      0, 1)),
             std::complex<fp>(0, -1));
   EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 1, 0)),
             std::complex<fp>(0, 1));

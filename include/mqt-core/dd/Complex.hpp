@@ -42,6 +42,10 @@ struct ComplexEntry final : LLBase {
   /// The hash of (re, im), independent of the entry address.
   std::size_t hash{};
 
+  ComplexEntry() = default;
+  constexpr ComplexEntry(fp real, fp imag) noexcept
+      : re(real), im(imag), hash(hashOf(real, imag)) {}
+
   /// Compute the hash of the magnitudes of a complex number.
   [[nodiscard]] static constexpr std::size_t hashOf(const fp re,
                                                     const fp im) noexcept {
@@ -117,17 +121,11 @@ inline bool ComplexEntry::isStatic(const ComplexEntry* e) noexcept {
          sizeof(constants::staticEntries);
 }
 
-/// A canonical complex number: a tagged pointer to an interned entry.
+/// A pointer to an interned magnitude pair with one sign bit per part.
 ///
-/// The entry stores the magnitudes (|r|, |i|) of the parts. Entries are at
-/// least 4-byte aligned, so the two least significant pointer bits select the
-/// quadrant: with the negation bit n and the conjugation bit c, the value is
-/// (-1)^n * w, where w is z = |r| + |i| i if c = 0 and conj(z) if c = 1. The
-/// tags are canonical: a zero real part never uses the negation bit and a zero
-/// imaginary part never uses the conjugation bit. Hence, two numbers interned
-/// by the same table are equal exactly if their handles are equal, and negation
-/// and conjugation only change the tags. Matrix root weights, which keep exact
-/// values in a separate index, are the exception.
+/// The low two bits encode the signs of the real and imaginary parts. Zero
+/// always has a positive sign. Equal weights in the same index share a handle.
+/// Matrix roots use a separate index to preserve their exact scale.
 class Complex {
 public:
   /// Create an uninitialized handle.
@@ -201,15 +199,13 @@ public:
   /// Get the real part.
   [[nodiscard]] fp real() const noexcept {
     const auto value = entry()->re;
-    // Subtracting from +0 keeps a zero part positive.
-    return (tag() & NEG) != 0U ? 0. - value : value;
+    return (tag() & NEG_RE) != 0U ? -value : value;
   }
 
   /// Get the imaginary part.
   [[nodiscard]] fp imag() const noexcept {
-    const auto t = tag();
     const auto value = entry()->im;
-    return ((t ^ (t >> 1U)) & NEG) != 0U ? 0. - value : value;
+    return (tag() & NEG_IM) != 0U ? -value : value;
   }
 
   /// Mark the complex number as used.
@@ -241,25 +237,14 @@ public:
 private:
   friend class ComplexNumbers;
   friend class ComplexTable;
+  friend class Package;
   friend struct std::hash<Complex>;
 
-  /// Pointer tag for the negation of the stored magnitudes.
-  static constexpr std::uintptr_t NEG = 0b01U;
-  /// Pointer tag for the conjugation of the stored magnitudes.
-  static constexpr std::uintptr_t CONJ = 0b10U;
-  static constexpr std::uintptr_t TAGS = NEG | CONJ;
+  static constexpr std::uintptr_t NEG_RE = 0b01U;
+  static constexpr std::uintptr_t NEG_IM = 0b10U;
+  static constexpr std::uintptr_t TAGS = NEG_RE | NEG_IM;
   /// Index of (1, 0) in constants::staticEntries.
   static constexpr std::size_t ONE_INDEX = 6U;
-
-  /// Get the canonical tags for parts with the given signs.
-  ///
-  /// @param negRe Whether the real part is nonzero and negative.
-  /// @param negIm Whether the imaginary part is nonzero and negative.
-  /// @param imNonzero Whether the imaginary part is nonzero.
-  [[nodiscard]] static constexpr std::uintptr_t
-  tagsFor(const bool negRe, const bool negIm, const bool imNonzero) noexcept {
-    return (negRe ? NEG : 0U) | (imNonzero && negRe != negIm ? CONJ : 0U);
-  }
 
   constexpr explicit Complex(ComplexEntry* entry) noexcept : tagged_(entry) {}
   [[nodiscard]] static Complex tagged(ComplexEntry* entry,

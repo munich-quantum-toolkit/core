@@ -100,10 +100,8 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
 
 /// Multiply the weights along one path from the root down to the terminal.
 ///
-/// @p successor returns the edge index to follow at a qubit level. A level
-/// without a node is an identity level: it keeps the amplitude for the
-/// diagonal indices 0 and 3 and yields zero for 1 and 2. Vector DDs have no
-/// such levels below their root.
+/// @p successor selects a child at each level. Skipped levels represent
+/// identity wires for matrices and zero bits for vectors.
 template <class Node, class Successor>
 std::complex<fp> valueAlongPath(const Edge<Node>& edge, const size_t numQubits,
                                 const Successor& successor) {
@@ -161,11 +159,6 @@ Edge<Node>::getValueByPath(const std::size_t numQubits,
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Decision path contains an invalid digit.");
   }
-  if constexpr (IsVector<Node>) {
-    if (isTerminal()) {
-      return static_cast<std::complex<fp>>(w);
-    }
-  }
   return valueAlongPath(*this, numQubits, [&path](const size_t q) {
     return static_cast<size_t>(path[q] - '0');
   });
@@ -207,8 +200,7 @@ template <class Node> void Edge<Node>::mark() const noexcept {
 //-----------------------------------------------------------------------------
 
 Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
-  const auto numQubits =
-      edge.isTerminal() ? 0U : static_cast<size_t>(edge.p->v) + 1U;
+  const auto numQubits = edge.minWidth();
   if (numQubits < std::numeric_limits<size_t>::digits &&
       (i >> numQubits) != 0U) {
     return createStringError(
@@ -263,11 +255,13 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix index is out of range.");
   }
-  if (edge.isTerminal()) {
-    return i == j ? static_cast<std::complex<fp>>(edge.w) : 0.;
+  // The row and column must agree on every leading identity level.
+  const auto width = edge.minWidth();
+  if (width < std::numeric_limits<size_t>::digits &&
+      (i >> width) != (j >> width)) {
+    return 0.;
   }
-
-  return valueAlongPath(edge, numQubits, [i, j](const size_t q) {
+  return valueAlongPath(edge, width, [i, j](const size_t q) {
     return (2 * indexBit(i, q)) + indexBit(j, q);
   });
 }

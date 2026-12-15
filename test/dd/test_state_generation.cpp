@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
@@ -19,11 +20,14 @@
 
 #include "gtest/gtest.h"
 
+#include "llvm/ADT/ScopeExit.h"
+
 #include <complex>
 #include <cstddef>
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <system_error>
 #include <vector>
 
@@ -281,13 +285,14 @@ TEST(StateGenerationTest, MakeGHZInvalidArguments) {
 }
 
 TEST(StateGenerationTest, MakeWInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  EXPECT_EQ(errorCode([&] { return makeWState(nq + 1, *dd); }),
+  auto dd = value(Package::create(4));
+  EXPECT_EQ(errorCode([&] { return makeWState(5, *dd); }),
+            std::errc::invalid_argument);
+  const auto tolerance = ComplexNumbers::tolerance();
+  const llvm::scope_exit restore(
+      [&] { value(ComplexNumbers::setTolerance(tolerance)); });
+  value(ComplexNumbers::setTolerance(0.5));
+  EXPECT_EQ(errorCode([&] { return makeWState(4, *dd); }),
             std::errc::invalid_argument);
 }
 
@@ -353,12 +358,13 @@ TEST(StateGenerationTest, StateIntervalsRejectOverflow) {
               return makeBasisState(2, std::vector<BasisStates>(2), package, 1);
             }),
             std::errc::invalid_argument);
-  const auto state =
-      value(makeBasisState(1, std::vector<bool>{true}, package, 1));
-  ASSERT_FALSE(state.isTerminal());
-  EXPECT_EQ(state.p->v, 1);
-  EXPECT_TRUE(state.p->e[0].isZeroTerminal());
-  EXPECT_TRUE(state.p->e[1].isOneTerminal());
+  auto state = value(makeBasisState(1, std::vector<bool>{true}, package, 1));
+  EXPECT_EQ(value(getVector(state)), (CVec{0., 0., 1., 0.}));
+  std::mt19937_64 gen(77);
+  EXPECT_EQ(value(package.measureAll(state, false, gen)), "10");
+  const auto one = value(makeBasisState(1, std::vector<bool>{true}, package));
+  EXPECT_EQ(value(package.kronecker(state, one, 1, false)),
+            value(package.kronecker(one, one, 1)));
   EXPECT_NO_THROW(package.decRef(state));
 }
 

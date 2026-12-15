@@ -16,6 +16,7 @@
 #include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
+#include "dd/ComplexTable.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -39,7 +40,6 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -123,22 +123,6 @@ private:
   MemoryManager mMemoryManager{
       MemoryManager::create<mNode>(config_.utMatInitialAllocationSize),
   };
-  /// The memory manager for complex numbers
-  MemoryManager cMemoryManager{MemoryManager::create<ComplexEntry>()};
-
-  /// Get the memory manager for a given type
-  ///
-  /// @tparam T The type to get the manager for
-  /// @return A reference to the manager
-  template <class T> [[nodiscard]] auto& getMemoryManager() {
-    if constexpr (std::is_same_v<T, vNode>) {
-      return vMemoryManager;
-    } else if constexpr (std::is_same_v<T, mNode>) {
-      return mMemoryManager;
-    } else if constexpr (std::is_same_v<T, ComplexEntry>) {
-      return cMemoryManager;
-    }
-  }
 
   /// The unique table used for vector nodes
   UniqueTable vUniqueTable{
@@ -158,31 +142,12 @@ private:
           .maxBuckets = config_.utMaxNumBucket,
       },
   };
-  /// The unique table used for complex numbers
-  ///
-  /// @see ComplexTable
-  ComplexTable cUniqueTable{cMemoryManager};
+  ComplexTable cUniqueTable;
 
 public:
   /// Interns the complex weights of this package's DDs.
   ComplexNumbers cn{cUniqueTable};
 
-private:
-  /// Get the unique table for a given type
-  ///
-  /// @tparam T The type to get the unique table for
-  /// @return A reference to the unique table
-  template <class T> [[nodiscard]] auto& getUniqueTable() {
-    if constexpr (std::is_same_v<T, vNode>) {
-      return vUniqueTable;
-    } else if constexpr (std::is_same_v<T, mNode>) {
-      return mUniqueTable;
-    } else if constexpr (std::is_same_v<T, ComplexEntry>) {
-      return cUniqueTable;
-    }
-  }
-
-public:
   /// Acquire a reference that keeps a DD alive during garbage collection.
   ///
   /// @tparam Node The node type of the edge.
@@ -242,9 +207,9 @@ private:
               .w = Complex::zero()};
     }
     static unsigned getHashValue(const Edge<Node>& e) {
-      return static_cast<unsigned>(
-          combineHash(llvm::DenseMapInfo<const Node*>::getHashValue(e.p),
-                      std::hash<Complex>{}(e.w)));
+      // A membership query must not dereference an unretained weight.
+      using Key = std::pair<Node*, ComplexEntry*>;
+      return llvm::DenseMapInfo<Key>::getHashValue({e.p, e.w.tagged_});
     }
     static bool isEqual(const Edge<Node>& a, const Edge<Node>& b) {
       return a.p == b.p && a.w == b.w;
@@ -371,9 +336,8 @@ public:
   /// Create a normalized DD node and return an edge pointing to it.
   ///
   /// Reuses the unique-table entry for an existing normalized node and omits
-  /// matrix nodes that represent an identity level. Interned edges take the
-  /// same normalization as computed ones, so equal DDs built either way share
-  /// nodes; the result then interns its weight.
+  /// matrix nodes that represent an identity level. Interned matrix roots
+  /// retain their incoming scale, even below the absolute tolerance.
   ///
   /// @tparam Node The type of the node.
   /// @tparam EdgeType The type of the edge.
@@ -386,44 +350,26 @@ public:
   makeDDNode(const Qubit var,
              const std::array<EdgeType<Node>,
                               std::tuple_size_v<decltype(Node::e)>>& edges) {
-    if constexpr (std::is_same_v<EdgeType<Node>, Edge<Node>>) {
-      std::array<CachedEdge<Node>, std::tuple_size_v<decltype(Node::e)>>
-          computed{};
-      std::ranges::transform(edges, computed.begin(),
-                             [](const Edge<Node>& edge) {
-                               return CachedEdge<Node>{edge.p, edge.w};
-                             });
-      return cn.lookup(makeDDNode(var, computed));
-    } else {
-      auto& memoryManager = getMemoryManager<Node>();
-      auto* p = memoryManager.template get<Node>();
-
-      p->v = var;
-      if constexpr (IsMatrix<Node>) {
-        p->flags = 0;
-      }
-
-      auto e = dd::normalize(p, edges, memoryManager, cn);
-      if constexpr (IsMatrix<Node>) {
-        if (!e.isTerminal()) {
-          const auto& es = e.p->e;
-          // Check if node resembles the identity. If so, skip it.
-          if ((es[0].p == es[3].p) &&
-              (es[0].w.exactlyOne() && es[1].w.exactlyZero() &&
-               es[2].w.exactlyZero() && es[3].w.exactlyOne())) {
-            auto* ptr = es[0].p;
-            memoryManager.returnEntry(*e.p);
-            return EdgeType<Node>{ptr, e.w};
-          }
+    auto& table = IsVector<Node> ? vUniqueTable : mUniqueTable;
+    auto& manager = *table.memoryManager;
+    auto* p = manager.template get<Node>();
+    p->v = var;
+    auto edge = dd::normalize(p, edges, manager, cn);
+    if constexpr (IsMatrix<Node>) {
+      if (!edge.isTerminal()) {
+        const auto& es = p->e;
+        // An identity level forwards its diagonal child unchanged.
+        if (es[0].p == es[3].p && es[0].w.exactlyOne() &&
+            es[3].w.exactlyOne() && es[1].w.exactlyZero() &&
+            es[2].w.exactlyZero()) {
+          edge.p = es[0].p;
+          manager.returnEntry(*p);
+          return edge;
         }
       }
-
-      // look it up in the unique tables
-      auto& uniqueTable = getUniqueTable<Node>();
-      auto* l = uniqueTable.lookup(e.p);
-
-      return EdgeType<Node>{l, e.w};
     }
+    edge.p = table.lookup(edge.p);
+    return edge;
   }
 
   //
@@ -897,6 +843,8 @@ public:
   /// @param y The second decision diagram.
   /// @param yNumQubits The number of qubits in the second decision diagram.
   /// @param incIdx Whether to shift the first DD above the second DD.
+  /// If false, a vector must already start above the second DD. Its lower
+  /// zero qubits are replaced by the second vector.
   ///
   /// Matrix widths include leading identity levels omitted from the DD.
   /// Returns an error if the bottom matrix width is too small or the shifted
@@ -965,7 +913,7 @@ private:
         return {y.p, rWeight};
       }
     } else {
-      if (x.isTerminal()) {
+      if (x.isTerminal() || (shift == 0 && x.minWidth() <= y.minWidth())) {
         return {y.p, rWeight};
       }
       if (y.isTerminal()) {

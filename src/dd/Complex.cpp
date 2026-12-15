@@ -27,10 +27,7 @@ constexpr std::array<ComplexEntry, NUM_STATIC_ENTRIES> makeStaticEntries() {
   constexpr std::array<fp, 3> parts{0., SQRT2_2, 1.};
   std::array<ComplexEntry, NUM_STATIC_ENTRIES> entries{};
   for (std::size_t i = 0; i < NUM_STATIC_ENTRIES; ++i) {
-    auto& entry = entries.at(i);
-    entry.re = parts.at(i / 3U);
-    entry.im = parts.at(i % 3U);
-    entry.hash = ComplexEntry::hashOf(entry.re, entry.im);
+    entries.at(i) = ComplexEntry{parts.at(i / 3U), parts.at(i % 3U)};
   }
   return entries;
 }

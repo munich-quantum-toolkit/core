@@ -17,6 +17,7 @@
 #include "dd/statistics/MemoryManagerStatistics.hpp"
 
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
 #include <concepts>
@@ -26,6 +27,8 @@
 #include <vector>
 
 namespace dd {
+
+struct NodeBase;
 
 /// Allocate and reuse objects of one type derived from `LLBase`.
 ///
@@ -83,6 +86,8 @@ public:
   /// must not be used after it has been returned to the manager.
   /// @param entry A reference to an entry that is no longer in use.
   void returnEntry(LLBase& entry) noexcept;
+  /// Clear the mark so a later sweep cannot retain a returned node.
+  void returnEntry(NodeBase& node) noexcept;
 
   /// Rebuild the list of available entries from a linear walk over memory.
   ///
@@ -95,7 +100,9 @@ public:
   template <class T, class Keep>
     requires std::derived_from<T, LLBase>
   void sweep(Keep&& keep) {
-    assert(sizeof(T) == entrySize_ && "Cannot sweep entries of different size");
+    if (sizeof(T) != entrySize_) {
+      llvm::report_fatal_error("Cannot sweep entries of a different size.");
+    }
     LLBase head;
     LLBase* tail = &head;
     std::size_t used = 0U;

@@ -56,6 +56,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -95,7 +96,7 @@ template <class Node> void checkDotIds() {
       low.e[3] = Edge<Node>::one();
       high.e[3] = high.e[0];
     }
-    return Edge<Node>{&high, Complex::one()};
+    return Edge<Node>{&high, ComplexNumbers::neg(Complex::one())};
   };
   const auto far = makeRoot(spaced.front(), spaced.back());
   const auto near = makeRoot(adjacent[0], adjacent[1]);
@@ -114,7 +115,9 @@ template <class Node> void checkDotIds() {
         EXPECT_EQ(dot.find("\n1[", child + 1), std::string::npos);
         EXPECT_NE(dot.find(memory ? "0:0:s->1[" : "0:0:sw->1["),
                   std::string::npos);
-        if (!memory) {
+        if (memory) {
+          EXPECT_NE(dot.find("[-1]"), std::string::npos);
+        } else {
           std::string secondStorage;
           llvm::raw_string_ostream second(secondStorage);
 
@@ -795,6 +798,9 @@ TEST(DDPackageTest, DeserializationPreservesSharedChildWeights) {
   EXPECT_NEAR(std::abs(amplitudes[2] / 1e254 + 2.), 0., 1e-12);
   EXPECT_EQ(amplitudes[1], 0.);
   EXPECT_EQ(amplitudes[3], 0.);
+  const auto direct = value(makeStateFromVector({1e254, 0., -2e254, 0.}, *dd));
+  EXPECT_EQ(direct.p, vector.p);
+  EXPECT_NEAR(direct.w.real() / vector.w.real(), 1., 1e-12);
   auto matrixBytes = header();
   node(matrixBytes, 0, 0, {{-1, 2.}, {-1, 0.}, {-1, 0.}, {-1, 2.}});
   node(matrixBytes, 1, 1, {{0, 3.}, {-1, 0.}, {-1, 0.}, {-1, 0.}});
@@ -1137,9 +1143,18 @@ TEST(DDPackageTest, UniqueTableEntryCountControlsCollection) {
   fresh->e = {vEdge::one(), vEdge::zero()};
   ASSERT_EQ(table.lookup(fresh), fresh);
   EXPECT_EQ(table.getNumEntries(), 1);
+  fresh->mark();
   table.clear();
   EXPECT_EQ(table.getNumEntries(), 0);
   EXPECT_FALSE(table.possiblyNeedsCollection());
+  auto* replacement = manager.get<vNode>();
+  replacement->e = {vEdge::zero(), vEdge::one()};
+  table.lookup(replacement)->mark();
+  auto* discarded = manager.get<vNode>();
+  discarded->mark();
+  manager.returnEntry(*discarded);
+  EXPECT_EQ(table.garbageCollect<vNode>(true), 0);
+  EXPECT_EQ(table.getNumEntries(), 1);
 }
 
 TEST(DDPackageTest, SpecialCaseTerminal) {
@@ -1471,7 +1486,7 @@ TEST(DDPackageTest, VectorNormalizationPathsShareNodes) {
 }
 
 TEST(DDPackageTest, BalancedNormalizationBoundsErrorAndSharesWeights) {
-  for (const fp scale : {1e-8, 1., 1e8}) {
+  for (const fp scale : {1e-8, 1., 1e308}) {
     for (const fp sign : {1., -1.}) {
       SCOPED_TRACE(::testing::Message() << scale << " * " << sign);
       auto packageOwner = value(Package::create(1));
@@ -1625,55 +1640,22 @@ TEST(DDPackageTest, GroverRetainsCompactAccurateState) {
 }
 
 TEST(DDPackageTest, NearZeroNormalize) {
-  auto dd = value(Package::create(2));
-  const fp nearZero = ComplexNumbers::tolerance() / 10;
-  vEdge ve{};
-  ve.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
-  ve.p->v = 1;
-  ve.w = Complex::one();
-  std::array<vCachedEdge, RADIX> edges{};
-  for (auto& edge : edges) {
-    edge.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
-    edge.p->v = 0;
-    edge.w = nearZero;
-    edge.p->e = {vEdge::one(), vEdge::one()};
-  }
-  auto const veNormalizedCached =
-      dd::normalize(ve.p, edges, PackageInternals::vMemoryManager(*dd), dd->cn);
-  EXPECT_EQ(veNormalizedCached, vCachedEdge::zero());
+  auto dd = value(Package::create(1));
+  const auto tiny = ComplexNumbers::tolerance() / 10;
+  const auto check = [&]<class Node> {
+    std::array<CachedEdge<Node>, std::tuple_size_v<decltype(Node::e)>>
+        computed{};
+    computed.fill(CachedEdge<Node>::terminal(ComplexValue{tiny}));
+    const auto result = dd->makeDDNode(0, computed);
+    EXPECT_TRUE(result.isTerminal());
+    EXPECT_TRUE(result.w.exactlyZero());
 
-  std::array<vEdge, RADIX> edges2{};
-  for (auto& edge : edges2) {
-    edge.p = PackageInternals::vMemoryManager(*dd).get<vNode>();
-    edge.p->v = 0;
-    edge.w = dd->cn.lookup(nearZero);
-    edge.p->e = {vEdge::one(), vEdge::one()};
-  }
-  EXPECT_TRUE(dd->makeDDNode(1, edges2).isZeroTerminal());
-
-  mEdge me{};
-  me.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
-  me.p->v = 1;
-  me.w = Complex::one();
-  std::array<mCachedEdge, NEDGE> edges3{};
-  for (auto& edge : edges3) {
-    edge.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
-    edge.p->v = 0;
-    edge.w = nearZero;
-    edge.p->e = {mEdge::one(), mEdge::one(), mEdge::one(), mEdge::one()};
-  }
-  auto const meNormalizedCached = dd::normalize(
-      me.p, edges3, PackageInternals::mMemoryManager(*dd), dd->cn);
-  EXPECT_EQ(meNormalizedCached, mCachedEdge::zero());
-
-  std::array<mEdge, 4> edges4{};
-  for (auto& edge : edges4) {
-    edge.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
-    edge.p->v = 0;
-    edge.w = dd->cn.lookup(nearZero, 0.);
-    edge.p->e = {mEdge::one(), mEdge::one(), mEdge::one(), mEdge::one()};
-  }
-  EXPECT_TRUE(dd->makeDDNode(1, edges4).isZeroTerminal());
+    decltype(Node::e) interned{};
+    interned.fill(Edge<Node>::terminal(dd->cn.lookup(tiny)));
+    EXPECT_TRUE(dd->makeDDNode(0, interned).isZeroTerminal());
+  };
+  check.operator()<vNode>();
+  check.operator()<mNode>();
 }
 
 TEST(DDPackageTest, DestructiveMeasurementAll) {
@@ -2572,6 +2554,11 @@ TEST(DDPackageTest, WideHadamardMatricesPreserveRootScale) {
     EXPECT_EQ(actual.imag(), 0.);
   };
   check(matrix, width, expected);
+  // A new identity level must preserve the common scale of its children.
+  const auto extended = package->makeDDNode(
+      width, std::array{matrix, mEdge::zero(), mEdge::zero(), matrix});
+  EXPECT_EQ(extended.p, matrix.p);
+  EXPECT_EQ(extended.w, matrix.w);
   check(package->conjugateTranspose(matrix), width, expected);
   check(value(package->partialTrace(matrix, std::vector<bool>(width, false))),
         width, expected);
@@ -2612,6 +2599,7 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   EXPECT_EQ(second.w.real(), secondValue);
   package->decRef(first);
   package->garbageCollect(true);
+  EXPECT_FALSE(package->holdsReference(first));
   EXPECT_EQ(PackageInternals::cUniqueTable(*package).getStats().numEntries, 1U);
   EXPECT_EQ(second.w.real(), secondValue);
   package->decRef(second);

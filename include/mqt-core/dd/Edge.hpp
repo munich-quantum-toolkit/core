@@ -133,6 +133,14 @@ template <class Node> struct Edge {
   void mark() const noexcept;
 };
 
+/// Normalize interned vector edges and intern the resulting root weight.
+Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& edges,
+                      MemoryManager& mm, ComplexNumbers& cn);
+
+/// Normalize interned matrix edges without rounding their input scale to zero.
+Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& edges,
+                      MemoryManager& mm, ComplexNumbers& cn);
+
 /// Get a single element of the vector represented by the DD
 ///
 /// @param edge the vector DD

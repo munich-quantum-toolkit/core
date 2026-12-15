@@ -31,10 +31,10 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <queue>
 #include <string>
@@ -87,18 +87,17 @@ std::string colorFromPhase(const Complex& a) {
 fp thicknessFromMagnitude(const Complex& a) {
   return 3.0 * std::max(ComplexNumbers::mag(a), 0.10);
 }
-/// Print a part of an edge weight as 0, √½, 1, or an identifier of its value.
-void printLabelPart(raw_ostream& os, const fp part) {
-  if (part == 0.) {
-    os << "0";
-  } else if (part == SQRT2_2) {
-    os << "\xe2\x88\x9a\xc2\xbd";
-  } else if (part == 1.) {
-    os << "1";
-  } else {
-    os << llvm::format_hex_no_prefix(murmur64(std::bit_cast<uint64_t>(part)),
-                                     1);
+// Memory views show node addresses and the full signed weight of each edge.
+raw_ostream& memoryAttributes(raw_ostream& os, const Complex& w,
+                              bool edgeLabels) {
+  os << "[penwidth=\"" << thicknessFromMagnitude(w) << "\",tooltip=\""
+     << w.toString(false, 4) << "\" color=\"" << colorFromPhase(w) << "\"";
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;["
+       << w.toString(false, std::numeric_limits<fp>::max_digits10)
+       << "]</font>>";
   }
+  return os << "]\n";
 }
 } // namespace
 
@@ -269,26 +268,8 @@ raw_ostream& memoryHeader(const Edge<Node>& e, raw_ostream& os,
         "point-size=\"20\">1</"
         "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
 
-  const auto mag = thicknessFromMagnitude(e.w);
-  const auto color = colorFromPhase(e.w);
   os << "root->" << (e.isTerminal() ? "t" : "0");
-  os << "[penwidth=\"" << mag << "\",tooltip=\"" << e.w.toString(false, 4)
-     << "\" color=\"" << color << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;[";
-    if (e.w.exactlyZero()) {
-      os << "0";
-    } else if (e.w.exactlyOne()) {
-      os << "1";
-    } else {
-      printLabelPart(os, e.w.real());
-      os << " ";
-      printLabelPart(os, e.w.imag());
-    }
-    os << "]</font>>";
-  }
-  os << "]\n";
-  return os;
+  return memoryAttributes(os, e.w, edgeLabels);
 }
 
 raw_ostream& modernNode(const mEdge& e, const size_t nodeId, raw_ostream& os,
@@ -469,24 +450,7 @@ raw_ostream& memoryEdge(const Edge<Node>& to, size_t fromId, size_t toId,
     os << toId;
   }
 
-  const auto mag = thicknessFromMagnitude(to.w);
-  const auto color = colorFromPhase(to.w);
-  os << "[penwidth=\"" << mag << "\",tooltip=\"" << to.w.toString(false, 4)
-     << "\" color=\"" << color << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;[";
-    if (to.w.exactlyOne()) {
-      os << "1";
-    } else {
-      printLabelPart(os, to.w.real());
-      os << " ";
-      printLabelPart(os, to.w.imag());
-    }
-    os << "]</font>>";
-  }
-  os << "]\n";
-
-  return os;
+  return memoryAttributes(os, to.w, edgeLabels);
 }
 
 template <class Node>
