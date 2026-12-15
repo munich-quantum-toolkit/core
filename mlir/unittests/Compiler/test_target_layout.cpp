@@ -34,6 +34,7 @@
 #include "mqt/Support/RandomSeed.h"
 
 #include "CompilerPipelineTest.h"
+#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
 #include "qasm_programs.h"
 #include "qco_programs.h"
@@ -463,6 +464,152 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
     ASSERT_TRUE(succeeded(layout));
     checkPlacedUnitary(input->module(), compiled.module(), *layout);
   }
+}
+
+TEST_F(CompilerPipelineTest, ShareDiagonalParities) {
+  using Capability = CompilerTarget::OperationCapability;
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          8, CompilerTarget::Connectivity::allToAll(),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("rz", 1, 1)),
+              llvm::cantFail(Capability::create("sx", 1, 0)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  // The second set of rotations visits the targets in reverse order.
+  // This serializes the original network, so sharing saves count and depth.
+  // One pair has no phase. A Hadamard ends the commuting block.
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[8] q;
+rzz(0.17) q[0], q[3];
+rzz(-0.25) q[4], q[0];
+rzz(-0.36) q[0], q[5];
+rzz(0.43) q[6], q[0];
+rzz(0.87) q[7], q[0];
+rz(0.29) q[3];
+rzz(-0.74) q[1], q[7];
+rzz(0.81) q[1], q[6];
+rzz(-0.75) q[1], q[5];
+rzz(0.64) q[1], q[4];
+rzz(0.55) q[1], q[3];
+rzz(0.93) q[2], q[3];
+rzz(-1.04) q[2], q[5];
+rzz(-1.15) q[2], q[6];
+rzz(-0.89) q[2], q[7];
+h q[3];
+rzz(0.27) q[3], q[4];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto expected = program->copy();
+  ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+  // Four CNOTs for the control path and four per target, then one RZZ.
+  EXPECT_LE(program->numTwoQubitGates(), 26U);
+  auto layout = mlir::mqt::QubitLayout::fromAttr(
+      program->module()->getAttr("mqt.layout"),
+      [&] { return program->module().emitError(); });
+  ASSERT_TRUE(succeeded(layout));
+  ASSERT_EQ(layout->initial.size(), 8U);
+  checkPlacedUnitary(expected.module(), program->module(), *layout);
+}
+
+TEST_F(CompilerPipelineTest, SweepDenseDiagonalComponents) {
+  // The first four wires lack one pair. The Hadamard ends the block, but
+  // wires 1 and 2 feed the second sweep directly.
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[4] q;
+rzz(0.13) q[0], q[1];
+rzz(-0.27) q[0], q[2];
+rzz(0.35) q[3], q[0];
+rz(-0.21) q[1];
+rzz(0.46) q[1], q[3];
+rzz(-0.54) q[2], q[3];
+h q[0];
+rzz(0.57) q[0], q[1];
+rzz(-0.68) q[1], q[2];
+rzz(0.71) q[2], q[0];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto candidate =
+      qco::createPauliRotationCandidate(program->module(), /*routed=*/false)
+          .circuit;
+  ASSERT_TRUE(candidate);
+  ASSERT_TRUE(succeeded(verify(*candidate)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
+  // Visiting all pairs and restoring the wires takes 6 + 3 and 3 + 2 CNOTs.
+  size_t controls = 0;
+  candidate->walk([&](CtrlOp) { ++controls; });
+  EXPECT_EQ(controls, 14U);
+  expectFullUnitaryEqual(program->module(), *candidate, 4);
+}
+
+TEST_F(CompilerPipelineTest, PreferSharedControlsAcrossDiagonalBlocks) {
+  // A later shared control pair must leave the preceding triangle intact.
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[5] q;
+rzz(0.17) q[0], q[1];
+rzz(-0.25) q[0], q[2];
+rzz(0.36) q[1], q[2];
+h q[0];
+rzz(0.41) q[0], q[2];
+rzz(0.43) q[0], q[3];
+rzz(0.47) q[0], q[4];
+rzz(-0.51) q[1], q[4];
+rzz(-0.53) q[1], q[3];
+rzz(-0.57) q[1], q[2];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto candidate =
+      qco::createPauliRotationCandidate(program->module(), /*routed=*/true)
+          .circuit;
+  ASSERT_TRUE(candidate);
+  ASSERT_TRUE(succeeded(verify(*candidate)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
+  size_t rotations = 0;
+  candidate->walk([&](RZZOp) { ++rotations; });
+  EXPECT_EQ(rotations, 3U);
+  expectFullUnitaryEqual(program->module(), *candidate, 5);
+}
+
+TEST_F(CompilerPipelineTest, ReorderSparseDiagonalRotationsForRouting) {
+  // The six interactions form a cycle. The first two start on opposite sides.
+  auto input = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+include "stdgates.inc";
+qubit[6] q;
+rzz(0.13) q[0], q[1];
+rzz(-0.27) q[3], q[4];
+rzz(0.35) q[2], q[3];
+rz(-0.21) q[1];
+rzz(0.46) q[5], q[0];
+rzz(-0.54) q[1], q[2];
+rzz(-0.63) q[4], q[5];
+h q[1];
+rzz(0.83) q[1], q[5];
+)");
+  MQT_ASSERT_SUCCESS(input);
+  auto program = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  auto expected = program->copy();
+  EXPECT_FALSE(
+      qco::createPauliRotationCandidate(program->module(), /*routed=*/false)
+          .circuit);
+  auto candidate =
+      qco::createPauliRotationCandidate(program->module(), /*routed=*/true)
+          .circuit;
+  ASSERT_TRUE(candidate);
+  ASSERT_TRUE(succeeded(verify(*candidate)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
+  expectFullUnitaryEqual(expected.module(), *candidate, 6);
 }
 
 TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {

@@ -53,11 +53,20 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
-/// Build an alternative for routing after inlining, before simplification.
+/// A diagonal network can serialize otherwise independent interactions.
+/// Require its native depth to be no greater than the ordinary winner's.
+struct PauliRotationCandidate {
+  OwningOpRef<ModuleOp> circuit;
+  bool diagonal = false;
+};
+
+/// Build an alternative after inlining, before simplification.
 ///
+/// Compare native costs for diagonal parity sharing. When routing, also try
+/// changing the interaction order or sharing Pauli rotations across axes.
 /// Keep the original circuit for comparison. Clone only on the first rewrite.
-[[nodiscard]] OwningOpRef<ModuleOp>
-createPauliRotationCandidate(ModuleOp moduleOp);
+[[nodiscard]] PauliRotationCandidate
+createPauliRotationCandidate(ModuleOp moduleOp, bool routed);
 
 /// Keep logical rewrites for comparison after routing. Direct placement
 /// still updates the input. The output must outlive the module pass.
@@ -84,11 +93,11 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///
 /// Minimize two-qubit count, two-qubit depth, total count and wire depth in
-/// order. The logical pass can require nonincreasing wire depth. Return
-/// whether the circuit changed.
+/// order. Limit increases in total wire depth and two-qubit depth
+/// independently. Return whether the circuit changed.
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth);
+                   bool preserveDepth, bool preserveTwoQubitDepth = false);
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);

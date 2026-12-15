@@ -14,6 +14,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/Graph.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -22,6 +24,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
@@ -31,12 +34,15 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 namespace mlir::qco {
@@ -80,6 +86,9 @@ struct Rotation {
     while (i < factors.size()) {
       auto& f = factors[i];
       auto* a = f.input->get().getDefiningOp();
+      if (!f.output.hasOneUse()) {
+        return false;
+      }
       auto* b = *f.output.user_begin();
       if (a == nullptr || a->getBlock() != angle->getBlock() ||
           b->getBlock() != a->getBlock() || claimed.contains(a)) {
@@ -220,6 +229,297 @@ struct Run {
     }
   }
 };
+
+// In a diagonal block, a control can be shared by all of its neighbors.
+// A path of controls carries consecutive XORs, so sweeping that path over
+// each target visits all required pair parities with one CNOT per step.
+struct Diagonal {
+  using Pair = std::pair<size_t, size_t>;
+  using Adjacency = SmallVector<SmallVector<size_t, 4>>;
+  struct Group {
+    SmallVector<size_t> controls, targets;
+  };
+
+  DenseMap<Value, size_t> labels;
+  SmallVector<Value> wires, outputs;
+  SmallVector<Operation*> gates;
+  SmallVector<std::pair<size_t, RZOp>> phases;
+  DenseMap<Pair, RZZOp> pairs;
+  SmallVector<Pair> order;
+  SmallVector<SmallVector<size_t>, 0> sweeps;
+
+  void append(UnitaryOpInterface gate) {
+    gates.push_back(gate.getOperation());
+    const auto wire = [&](unsigned i) {
+      auto input = gate.getInputQubit(i);
+      const auto [it, fresh] = labels.try_emplace(input, wires.size());
+      const size_t index = it->second;
+      if (fresh) {
+        wires.push_back(input);
+        outputs.push_back(input);
+      }
+      outputs[index] = gate.getOutputQubit(i);
+      labels[outputs[index]] = index;
+      return index;
+    };
+    const auto u = wire(0);
+    if (auto rz = dyn_cast<RZOp>(gate.getOperation())) {
+      phases.emplace_back(u, rz);
+      return;
+    }
+    const auto v = wire(1);
+    order.emplace_back(u, v);
+    pairs.try_emplace(Pair{std::minmax(u, v)},
+                      cast<RZZOp>(gate.getOperation()));
+  }
+
+  // Grow groups only when each new control saves CNOTs. If a pair has
+  // no rotation, visiting its parity costs one CNOT but emits no phase.
+  SmallVector<Group, 0> group(Adjacency& graph) const {
+    SmallVector<Group, 0> result;
+    SmallVector<size_t> depth(wires.size(), 0);
+    const auto vertices = llvm::seq<size_t>(0, wires.size());
+    // Bound repeated scans by the number of input rotations. Charge
+    // one unit per visited vertex or adjacency entry.
+    size_t budget = 64 * order.size();
+    while (budget > graph.size()) {
+      budget -= graph.size();
+      size_t root = 0;
+      for (auto v : vertices) {
+        if (graph[v].size() > graph[root].size() ||
+            (graph[v].size() == graph[root].size() && depth[v] < depth[root])) {
+          root = v;
+        }
+      }
+      if (graph[root].size() < 3) {
+        break;
+      }
+      Group g{{root}, {}};
+      DenseSet<size_t> targets;
+      for (;;) {
+        for (auto v : graph[g.controls.back()]) {
+          targets.insert(v);
+        }
+        SmallVector<size_t> common(graph.size(), 0);
+        for (auto v : targets) {
+          if (budget <= graph[v].size()) {
+            return result;
+          }
+          budget -= graph[v].size();
+          for (auto w : graph[v]) {
+            ++common[w];
+          }
+        }
+        if (budget <= graph.size()) {
+          return result;
+        }
+        budget -= graph.size();
+        for (auto u : g.controls) {
+          common[u] = 0;
+        }
+        size_t best = root;
+        for (auto u : vertices) {
+          if (common[u] <= common[best] || targets.contains(u)) {
+            continue;
+          }
+          // Cost for a controls and b targets is (a+1)b + 2(a-1).
+          const auto extra =
+              targets.size() + 2 +
+              (g.controls.size() + 2) * (graph[u].size() - common[u]);
+          if (2 * graph[u].size() > extra) {
+            best = u;
+          }
+        }
+        if (best == root) {
+          break;
+        }
+        g.controls.push_back(best);
+      }
+      if (g.controls.size() == 1) {
+        break;
+      }
+      g.targets.assign(targets.begin(), targets.end());
+      const auto earlier = [&](size_t i, size_t j) {
+        return std::pair{depth[i], i} < std::pair{depth[j], j};
+      };
+      llvm::sort(g.targets, earlier);
+      llvm::sort(g.controls, [&](size_t i, size_t j) { return earlier(j, i); });
+      for (auto u : g.controls) {
+        for (auto v : g.targets) {
+          depth[u] = depth[v] = 1 + std::max(depth[u], depth[v]);
+        }
+        graph[u].clear();
+      }
+      for (auto v : g.targets) {
+        llvm::erase_if(graph[v], [&](size_t w) { return graph[w].empty(); });
+      }
+      result.push_back(std::move(g));
+    }
+    return result;
+  }
+
+  // Schedule nearby interactions together if the graph admits a narrow order.
+  bool localize(const Adjacency& graph) {
+    size_t degree = 0;
+    for (const auto& neighbors : graph) {
+      degree = std::max(degree, neighbors.size());
+    }
+    if (llvm::none_of(order, [&](Pair edge) {
+          return std::max(edge.first, edge.second) -
+                     std::min(edge.first, edge.second) >
+                 degree;
+        })) {
+      return false;
+    }
+    const auto vertices = cuthillMcKeeOrder(
+        graph.size(), [&](size_t v) -> ArrayRef<size_t> { return graph[v]; });
+    SmallVector<size_t> rank(graph.size());
+    for (auto [i, v] : llvm::enumerate(vertices)) {
+      rank[v] = i;
+    }
+    const auto key = [&](Pair edge) -> Pair {
+      return std::minmax(rank[edge.first], rank[edge.second]);
+    };
+    // Only try a route if each interaction fits within one maximum
+    // neighborhood in the new order.
+    for (auto edge : order) {
+      const auto [i, j] = key(edge);
+      if (j - i > degree) {
+        return false;
+      }
+    }
+    const auto compare = [&](Pair a, Pair b) { return key(a) < key(b); };
+    if (llvm::is_sorted(order, compare)) {
+      return false;
+    }
+    llvm::sort(order, compare);
+    return true;
+  }
+
+  // A sweep needs one CNOT per possible pair and one per wire except the
+  // last to restore the inputs. The degree sum counts two per actual RZZ.
+  void planSweeps(const Adjacency& graph) {
+    SmallVector<bool> seen(graph.size(), false);
+    for (size_t u = 0; u < graph.size(); ++u) {
+      if (seen[u] || graph[u].empty()) {
+        continue;
+      }
+      SmallVector<size_t> vertices{u};
+      seen[u] = true;
+      size_t separate = 0;
+      for (size_t i = 0; i < vertices.size(); ++i) {
+        const auto& neighbors = graph[vertices[i]];
+        separate += neighbors.size();
+        for (auto v : neighbors) {
+          if (!seen[v]) {
+            vertices.push_back(v);
+            seen[v] = true;
+          }
+        }
+      }
+      const auto n = vertices.size();
+      if ((n - 1) * (n + 2) / 2 < separate) {
+        sweeps.push_back(std::move(vertices));
+      }
+    }
+  }
+
+  void optimize(Operation* boundary, bool routed, bool allowSweep,
+                llvm::function_ref<void()> preserveOriginal) {
+    // Repeated pairs may already combine or cancel in ordinary synthesis.
+    if (order.size() < 2 || order.size() != pairs.size()) {
+      return;
+    }
+    Adjacency graph(wires.size());
+    for (auto [u, v] : order) {
+      graph[u].push_back(v);
+      graph[v].push_back(u);
+    }
+    auto groups = group(graph);
+    if (groups.empty() && (!routed || !localize(graph))) {
+      if (allowSweep && order.size() >= 3) {
+        planSweeps(graph);
+      }
+      return;
+    }
+    preserveOriginal();
+    emit(boundary, groups);
+  }
+
+  void emit(Operation* boundary, ArrayRef<Group> groups = {}) {
+    OpBuilder builder(boundary);
+    const auto cx = [&](size_t i, size_t j) {
+      const auto loc = gates.front()->getLoc();
+      auto op = CtrlOp::create(builder, loc, wires[i], wires[j], [&](Value q) {
+        return XOp::create(builder, loc, q).getQubitOut();
+      });
+      wires[i] = op.getOutputControl(0);
+      wires[j] = op.getOutputTarget(0);
+    };
+    for (auto [v, rz] : phases) {
+      wires[v] = RZOp::create(builder, rz.getLoc(), wires[v], rz.getTheta())
+                     .getQubitOut();
+    }
+    const auto emitPhase = [&](size_t u, size_t v) {
+      const Pair key = std::minmax(u, v);
+      if (auto zz = pairs.lookup(key)) {
+        wires[v] = RZOp::create(builder, zz.getLoc(), wires[v], zz.getTheta())
+                       .getQubitOut();
+        pairs.erase(key);
+      }
+    };
+    for (const auto& vertices : sweeps) {
+      // Toggle x[j] XOR x[i-1] with x[i-1] XOR x[i] on the preceding
+      // wire. Each earlier wire j then holds the parity of j and i.
+      for (size_t i = 1; i < vertices.size(); ++i) {
+        const auto previous = vertices[i - 1];
+        cx(vertices[i], previous);
+        emitPhase(vertices[i], previous);
+        for (auto v : ArrayRef(vertices).take_front(i - 1)) {
+          cx(previous, v);
+          emitPhase(vertices[i], v);
+        }
+      }
+      // The final wire still carries its input. Restore all others.
+      for (auto v : ArrayRef(vertices).drop_back()) {
+        cx(vertices.back(), v);
+      }
+    }
+    for (const auto& [controls, targets] : groups) {
+      for (size_t i = controls.size() - 1; i > 0; --i) {
+        cx(controls[i - 1], controls[i]);
+      }
+      // On each target the running XOR telescopes to t ^ c[i].
+      for (auto u : controls) {
+        for (auto v : targets) {
+          cx(u, v);
+          emitPhase(u, v);
+        }
+      }
+      for (size_t i = 1; i < controls.size(); ++i) {
+        cx(controls[i - 1], controls[i]);
+      }
+      for (auto v : targets) {
+        cx(controls.back(), v);
+      }
+    }
+    for (auto [u, v] : order) {
+      if (auto zz = pairs.lookup(Pair{std::minmax(u, v)})) {
+        auto op = RZZOp::create(builder, zz.getLoc(), wires[u], wires[v],
+                                zz.getTheta());
+        wires[u] = op.getOutputQubit(0);
+        wires[v] = op.getOutputQubit(1);
+      }
+    }
+    for (auto [old, value] : llvm::zip_equal(outputs, wires)) {
+      old.replaceAllUsesWith(value);
+    }
+    for (auto* gate : llvm::reverse(gates)) {
+      gate->erase();
+    }
+  }
+};
+
 } // namespace
 
 // Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
@@ -333,18 +633,8 @@ static void plan(Rotation& row) {
   }
 }
 
-static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
-  OwningOpRef<ModuleOp> candidate;
-  const auto preserveOriginal = [&] {
-    if (routed && !candidate) {
-      // The plan points into the original body. Move it to the alternative
-      // and leave a copy for ordinary compilation.
-      candidate = routed.cloneWithoutRegions();
-      candidate->getBodyRegion().takeBody(routed.getBodyRegion());
-      IRMapping mapping;
-      candidate->getBodyRegion().cloneInto(&routed.getBodyRegion(), mapping);
-    }
-  };
+static void share(Block& block, bool routed,
+                  llvm::function_ref<void()> preserveOriginal) {
   SmallVector<Rotation, 0> rows;
   DenseSet<Operation*> claimed;
   for (auto angle : llvm::make_early_inc_range(block.getOps<RZOp>())) {
@@ -363,7 +653,7 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
     }
   }
   if (rows.size() < 2) {
-    return candidate;
+    return;
   }
   // Link consecutive uses only after the rows have stable addresses.
   DenseMap<Value, Factor*> following;
@@ -390,30 +680,90 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
     if (llvm::any_of(row.factors,
                      [](const Factor& f) { return f.axis == Axis::I; })) {
       preserveOriginal();
-      emitRotation(row, routed != nullptr);
+      emitRotation(row, routed);
     }
   }
-  return candidate;
 }
 
 void sharePauliRotations(ModuleOp moduleOp) {
   for (auto func : moduleOp.getOps<func::FuncOp>()) {
     if (func.getBody().hasOneBlock()) {
-      share(func.front());
+      share(func.front(), /*routed=*/false, [] {});
     }
   }
 }
 
-OwningOpRef<ModuleOp> createPauliRotationCandidate(ModuleOp moduleOp) {
+PauliRotationCandidate createPauliRotationCandidate(ModuleOp moduleOp,
+                                                    bool routed) {
+  bool hasZZ = false;
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock() ||
-      llvm::any_of(entry.front(), [](Operation& op) {
+      llvm::any_of(entry.front(), [&](Operation& op) {
+        hasZZ |= isa<RZZOp>(op);
         // Native cost covers one block. Static sites cannot be rerouted.
         return isa<StaticOp>(op) ||
                (op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op));
       })) {
     return {};
   }
-  return share(entry.front(), moduleOp);
+  OwningOpRef<ModuleOp> candidate;
+  const auto preserveOriginal = [&] {
+    if (!candidate) {
+      // The plan points into the original body. Move it to the alternative
+      // and leave a copy for ordinary compilation.
+      candidate = moduleOp.cloneWithoutRegions();
+      candidate->getBodyRegion().takeBody(moduleOp.getBodyRegion());
+      IRMapping mapping;
+      candidate->getBodyRegion().cloneInto(&moduleOp.getBodyRegion(), mapping);
+    }
+  };
+  auto& block = entry.front();
+  if (routed) {
+    share(block, routed, preserveOriginal);
+    if (candidate) {
+      return {.circuit = std::move(candidate)};
+    }
+  }
+  if (!hasZZ) {
+    return {};
+  }
+  // A sweep is a fallback for the whole circuit. Keep the existing
+  // shared or reordered candidate intact even across block boundaries.
+  SmallVector<std::pair<Operation*, Diagonal>, 0> deferred;
+  std::optional<Diagonal> diagonal;
+  for (auto& op : block) {
+    if (!diagonal && !isa<RZZOp>(op)) {
+      continue;
+    }
+    if (op.hasTrait<OpTrait::ConstantLike>() ||
+        isa<AllocOp, qtensor::ExtractOp>(op)) {
+      continue;
+    }
+    if (isa<RZZOp, RZOp>(op) && op.getAttrs().empty() &&
+        llvm::all_of(op.getResults(), [](Value v) { return v.hasOneUse(); })) {
+      if (!diagonal) {
+        diagonal.emplace();
+      }
+      diagonal->append(cast<UnitaryOpInterface>(&op));
+    } else if (diagonal) {
+      diagonal->optimize(&op, routed, !candidate, preserveOriginal);
+      if (!diagonal->sweeps.empty()) {
+        deferred.emplace_back(&op, std::move(*diagonal));
+      }
+      diagonal.reset();
+    }
+  }
+  if (!candidate) {
+    if (deferred.empty()) {
+      return {};
+    }
+    preserveOriginal();
+    // A later block can read outputs of an earlier one. Rewrite users first
+    // so replacing those outputs updates the newly emitted gates.
+    for (auto& [boundary, plan] : llvm::reverse(deferred)) {
+      plan.emit(boundary);
+    }
+  }
+  return {.circuit = std::move(candidate), .diagonal = true};
 }
 } // namespace mlir::qco

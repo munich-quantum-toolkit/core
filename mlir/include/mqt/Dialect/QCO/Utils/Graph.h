@@ -15,6 +15,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
@@ -61,4 +62,40 @@ public:
 private:
   llvm::DenseMap<size_t, SmallVector<size_t>> adj_;
 };
+
+/// Return the vertices of an undirected graph in Cuthill–McKee order.
+///
+/// For each vertex in [0, size), neighbors returns a sized range of vertex
+/// indices. Choose each component root and order each vertex's newly discovered
+/// neighbors by increasing degree, breaking ties by vertex index.
+[[nodiscard]] SmallVector<size_t> cuthillMcKeeOrder(size_t size,
+                                                    auto neighbors) {
+  const auto earlier = [&](size_t i, size_t j) {
+    return std::pair{neighbors(i).size(), i} <
+           std::pair{neighbors(j).size(), j};
+  };
+  auto roots = llvm::to_vector(llvm::seq(size));
+  llvm::sort(roots, earlier);
+  SmallVector<size_t> order;
+  order.reserve(size);
+  SmallVector<bool> seen(size, false);
+  const auto visit = [&](size_t v) {
+    if (!seen[v]) {
+      seen[v] = true;
+      order.push_back(v);
+    }
+  };
+  size_t next = 0;
+  for (auto root : roots) {
+    visit(root);
+    while (next < order.size()) {
+      const auto first = order.size();
+      for (auto v : neighbors(order[next++])) {
+        visit(v);
+      }
+      llvm::sort(MutableArrayRef(order).drop_front(first), earlier);
+    }
+  }
+  return order;
+}
 } // namespace mlir::qco

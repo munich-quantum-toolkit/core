@@ -339,6 +339,33 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
+  // Both networks implement the identity. Removing two CNOTs and the Z
+  // gates saves total depth but serializes four CNOTs on the same wire.
+  const auto network = [&](bool serial) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 6);
+    for (unsigned i = 0; i < (serial ? 2U : 3U); ++i) {
+      const auto control = serial ? 0U : 2 * i;
+      cx(circuit, q, control, 2 * i + 1);
+      cx(circuit, q, control, 2 * i + 1);
+    }
+    if (!serial) {
+      for (size_t i = 0; i < 4; ++i) {
+        q[0] = circuit.z(q[0]);
+      }
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true));
+  EXPECT_FALSE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true,
+                             /*preserveTwoQubitDepth=*/true));
+  EXPECT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,

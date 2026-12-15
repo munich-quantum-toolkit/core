@@ -622,8 +622,8 @@ private:
       SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford = nullptr);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
-                       OwningOpRef<ModuleOp> pauli, CircuitFeatures features,
-                       bool routed);
+                       qco::PauliRotationCandidate pauli,
+                       CircuitFeatures features, bool routed);
 
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
@@ -815,12 +815,12 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   }
   // Inlining exposes rotations in separate calls. Quantum simplification
   // can break up their CNOT trees.
-  OwningOpRef<ModuleOp> pauli;
+  qco::PauliRotationCandidate pauli;
   const bool routed =
       compare &&
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
-  if (routed) {
-    pauli = qco::createPauliRotationCandidate(moduleOp);
+  if (compare && (routed || !target.supports(CompilerTarget::GateKind::RZZ))) {
+    pauli = qco::createPauliRotationCandidate(moduleOp, routed);
   }
   SmallVector<OwningOpRef<ModuleOp>> candidates;
   OpPassManager pm(ModuleOp::getOperationName());
@@ -966,7 +966,7 @@ void CompileForTargetPass::getDependentDialects(
 void CompileForTargetPass::lowerCandidates(
     const CompilerTarget& target, TargetPipeline pipeline,
     SmallVectorImpl<OwningOpRef<ModuleOp>>& candidates,
-    OwningOpRef<ModuleOp> pauli, CircuitFeatures features, bool routed) {
+    qco::PauliRotationCandidate pauli, CircuitFeatures features, bool routed) {
   const MappingOptions mapping{
       .trials = trials,
       .iterations = iterations,
@@ -994,9 +994,16 @@ void CompileForTargetPass::lowerCandidates(
       target.hasUniformOperationSupport()) {
     permuted = candidates.emplace_back(moduleOp.clone()).get();
   }
-  auto shared = pauli.get();
-  if (pauli) {
-    candidates.push_back(std::move(pauli));
+  auto shared = pauli.circuit.get();
+  if (pauli.circuit) {
+    candidates.push_back(std::move(pauli.circuit));
+  }
+  // Limit only the extra diagonal network to the greedy, identity and
+  // one alternative start. Keep the requested budget for every other route.
+  auto sharedMapping = mapping;
+  constexpr size_t diagonalTrials = 3;
+  if (pauli.diagonal && trials > diagonalTrials) {
+    sharedMapping.trials = diagonalTrials;
   }
   auto* context = moduleOp.getContext();
   SmallVector<std::optional<qco::RouteEstimate>> estimates(candidates.size() +
@@ -1039,16 +1046,28 @@ void CompileForTargetPass::lowerCandidates(
         if (input == permuted) {
           pm.addPass(qco::createElidePermutations());
         }
-        populateTargetMapping(pm, target, mapping, pipeline,
-                              routed ? &estimates[i] : nullptr,
-                              unroll || input == shared);
+        populateTargetMapping(
+            pm, target, input == shared ? sharedMapping : mapping, pipeline,
+            routed ? &estimates[i] : nullptr, unroll || input == shared);
         if (!routed) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }
       }))) {
     return signalPassFailure();
   }
+  size_t diagonalCount = pauli.diagonal ? 1 : 0;
   if (routed) {
+    // A diagonal route can lose on depth after cleanup. Keep it and its
+    // alternatives out of the comparison that determines the depth limit.
+    SmallVector<OwningOpRef<ModuleOp>, 1> diagonal;
+    if (pauli.diagonal) {
+      diagonal.push_back(candidates.pop_back_val());
+      if (auto route = estimates.pop_back_val()) {
+        for (auto& alternative : route->alternatives) {
+          diagonal.push_back(std::move(alternative));
+        }
+      }
+    }
     // Cleanup can change a route's cost. Always finish the original and
     // retain ties, tradeoffs and routes with no usable estimate.
     for (auto [i, candidate] : llvm::enumerate(candidates)) {
@@ -1070,13 +1089,23 @@ void CompileForTargetPass::lowerCandidates(
       }
     }
     estimates.clear();
+    diagonalCount = diagonal.size();
+    for (auto& alternative : diagonal) {
+      candidates.push_back(std::move(alternative));
+    }
     if (failed(lower([](OpPassManager& pm, size_t) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }))) {
       return signalPassFailure();
     }
   }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+  ArrayRef<OwningOpRef<ModuleOp>> choices = candidates;
+  qco::selectCircuit(moduleOp, choices.drop_back(diagonalCount),
+                     /*preserveDepth=*/false);
+  if (diagonalCount != 0) {
+    qco::selectCircuit(moduleOp, choices.take_back(diagonalCount),
+                       /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
+  }
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,

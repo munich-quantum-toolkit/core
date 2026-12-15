@@ -376,6 +376,27 @@ It computes the remaining parity along a chain to limit the number of partners
 per qubit. Both circuits use the same mapping settings and the native cost
 comparison described below.
 
+For a block of RZZ and RZ gates, the compiler can share parity computations
+across several pairs. For example, two controls with four common targets
+normally need 16 CNOTs for eight ZZ rotations. A shared parity on the controls
+reduces this to 14 CNOTs. Each target visits both parities before the circuit
+restores the original qubit values. The rotations retain their angles.
+
+On an explicit coupling graph, the compiler can also reorder commuting ZZ
+rotations to keep nearby interactions together.
+
+If neither sharing controls nor reordering applies anywhere in the circuit, the
+compiler can visit all pair parities in a connected group of qubits. For
+example, ZZ rotations on five distinct pairs of four qubits normally need ten
+CNOTs. A sweep uses six CNOTs to visit all six pairs, applies the five requested
+rotations and restores the qubits with three more CNOTs. The compiler tries a
+sweep only when it saves CNOTs over separate rotations.
+
+For routing, the compiler tries at most three starting layouts for the diagonal
+circuit. The original keeps its full search budget. After native synthesis, the
+compiler accepts the diagonal circuit only if it improves the cost comparison
+below and increases neither total depth nor two-qubit depth.
+
 ### Clifford resynthesis
 
 Before gate fusion, the compiler looks for

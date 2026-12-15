@@ -444,16 +444,19 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
 
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth) {
+                   bool preserveDepth, bool preserveTwoQubitDepth) {
   auto best = candidates.empty() ? std::nullopt : circuitCost(moduleOp);
   if (!best) {
     return false;
   }
+  const auto original = *best;
   ModuleOp winner;
   for (const auto& candidate : candidates) {
     const auto cost = candidate ? circuitCost(*candidate) : std::nullopt;
     if (cost && *cost < *best &&
-        (!preserveDepth || cost->depth <= best->depth)) {
+        (!preserveDepth || cost->depth <= original.depth) &&
+        (!preserveTwoQubitDepth ||
+         cost->twoQubitDepth <= original.twoQubitDepth)) {
       best = cost;
       winner = *candidate;
     }
