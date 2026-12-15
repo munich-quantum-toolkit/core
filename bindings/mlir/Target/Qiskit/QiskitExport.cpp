@@ -20,6 +20,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
+#include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -617,6 +618,13 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return Parameter::unary(UnaryParameterKind::Negate, std::move(parameter));
 }
 
+// A phase followed by U under one control is a single Qiskit CU instruction.
+[[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
+  return control.getNumControls() == 1 && control.getNumBodyUnitaries() == 2 &&
+         llvm::isa<mlir::qc::GPhaseOp>(control.getBodyUnitary(0)) &&
+         llvm::isa<mlir::qc::UOp>(control.getBodyUnitary(1));
+}
+
 static void invertGate(ExportedInstruction& instruction) {
   if (instruction.kind == ExportedInstruction::Kind::Unitary) {
     if (instruction.unitaryControls > instruction.qubits.size()) {
@@ -679,7 +687,7 @@ static void invertGate(ExportedInstruction& instruction) {
   if (instruction.gate.gate == Gate::GPhase ||
       instruction.gate.gate == Gate::P || instruction.gate.gate == Gate::RX ||
       instruction.gate.gate == Gate::RY || instruction.gate.gate == Gate::RZ ||
-      instruction.gate.gate == Gate::RXX ||
+      instruction.gate.gate == Gate::R || instruction.gate.gate == Gate::RXX ||
       instruction.gate.gate == Gate::RYY ||
       instruction.gate.gate == Gate::RZZ ||
       instruction.gate.gate == Gate::RZX) {
@@ -743,9 +751,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
     const auto controls = mapQubits(control.getControls(), qubits);
     auto nestedMap = modifierQubitMap(qubits, control.getRegion().front(),
                                       control.getTargets());
-    if (controls.size() == 1U && bodyOperations.size() == 2U &&
-        llvm::isa<mlir::qc::GPhaseOp>(*bodyOperations[0]) &&
-        llvm::isa<mlir::qc::UOp>(*bodyOperations[1])) {
+    if (bodyOperations.size() == 2U && isControlledU(control)) {
       auto phase = llvm::cast<mlir::qc::GPhaseOp>(*bodyOperations[0]);
       auto unitary = llvm::cast<mlir::qc::UOp>(*bodyOperations[1]);
       auto targets = mapQubits(unitary.getTargets(), nestedMap);
@@ -3101,6 +3107,32 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
+  // Synthesis can expand a single gate under a power. Lower only the
+  // identity and inverse powers that Qiskit accepts for standard gates.
+  llvm::SmallVector<mlir::Operation*> powers;
+  moduleOp.walk([&](mlir::qc::PowOp op) {
+    const auto exponent = op.getExponentValue();
+    if ((exponent == 1. || exponent == -1.) && op.getNumBodyUnitaries() > 1) {
+      powers.push_back(op);
+    }
+  });
+  if (!powers.empty()) {
+    mlir::RewritePatternSet lowering(moduleOp.getContext());
+    mlir::qc::PowOp::getLoweringPatterns(lowering, moduleOp.getContext());
+    mlir::GreedyRewriteConfig config;
+    config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
+    if (mlir::failed(mlir::applyOpPatternsGreedily(powers, std::move(lowering),
+                                                   config))) {
+      throw std::runtime_error("failed to lower composite powers for Qiskit");
+    }
+  }
+  // Fusion and control grouping can leave several gates under one modifier.
+  mlir::mqt::unrollModifiers(moduleOp, [](mlir::Operation* op) {
+    if (auto control = llvm::dyn_cast<mlir::qc::CtrlOp>(op)) {
+      return !isControlledU(control);
+    }
+    return llvm::isa<mlir::qc::InvOp>(op);
+  });
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
     throw std::runtime_error(

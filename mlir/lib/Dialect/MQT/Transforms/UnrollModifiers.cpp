@@ -23,6 +23,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -35,6 +36,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -295,6 +297,22 @@ LogicalResult unrollModifier(qco::PowOp op, RewriterBase& rewriter) {
   return success();
 }
 
+void unrollModifiers(ModuleOp moduleOp,
+                     function_ref<bool(Operation*)> shouldUnroll) {
+  IRRewriter rewriter(moduleOp.getContext());
+  moduleOp.walk([&](Operation* modifier) {
+    llvm::TypeSwitch<Operation*>(modifier)
+        .Case<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
+              qco::PowOp>([&](auto op) {
+          if ((!shouldUnroll || shouldUnroll(modifier)) &&
+              failed(unrollModifier(op, rewriter))) {
+            LLVM_DEBUG(llvm::dbgs() << "Failed to unroll " << op->getName()
+                                    << " at " << op.getLoc() << "\n");
+          }
+        });
+  });
+}
+
 namespace {
 
 struct ModifierInliner final : InlinerInterface {
@@ -358,27 +376,7 @@ protected:
       }
     }
 
-    SmallVector<Operation*> modifiers;
-    getOperation()->walk([&](Operation* op) {
-      if (isa<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
-              qco::PowOp>(op)) {
-        modifiers.push_back(op);
-      }
-    });
-
-    // The walk visits nested modifiers before their parents, so unrolling the
-    // collected modifiers in order reaches a fixpoint in a single sweep.
-    IRRewriter rewriter(&getContext());
-    for (auto* modifier : modifiers) {
-      llvm::TypeSwitch<Operation*>(modifier)
-          .Case<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
-                qco::PowOp>([&](auto op) {
-            if (failed(unrollModifier(op, rewriter))) {
-              LLVM_DEBUG(llvm::dbgs() << "Failed to unroll " << op->getName()
-                                      << " at " << op.getLoc() << "\n");
-            }
-          });
-    }
+    unrollModifiers(getOperation());
   }
 };
 

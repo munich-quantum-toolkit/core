@@ -329,7 +329,14 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
   while (isRunMemberCandidate(op)) {
     Matrix2x2 matrix;
     if (!getRunMemberMatrix(op, matrix)) {
-      op = nextGate(op);
+      auto next = nextGate(op);
+      // Lower remaining symbolic gates individually in an explicit basis.
+      // Target synthesis handles non-native gates in its own lowering step.
+      if (target_ == nullptr &&
+          canSynthesizeParameterizedUnitary1Q(op.getOperation())) {
+        synthesizeParameterizedUnitary1Q(rewriter, op.getOperation(), basis_);
+      }
+      op = next;
       continue;
     }
     auto run = scanFusableRun(op, matrix, basis_, target_);

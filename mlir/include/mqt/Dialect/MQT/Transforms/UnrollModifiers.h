@@ -10,9 +10,14 @@
 
 #pragma once
 
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
+
 namespace mlir {
+class ModuleOp;
+class Operation;
 class RewriterBase;
 namespace qco {
 class CtrlOp;
@@ -22,6 +27,13 @@ class PowOp;
 } // namespace mlir
 
 namespace mlir::mqt {
+
+/// Split composite modifiers in verified QC or QCO without inlining calls.
+///
+/// Visit nested modifiers first. An empty predicate selects all modifiers.
+/// Only distribute integer powers over disjoint operations.
+void unrollModifiers(ModuleOp moduleOp,
+                     function_ref<bool(Operation*)> shouldUnroll = {});
 
 /// Distribute a composite control in verified linear QCO IR; fail without
 /// changing IR if the body has fewer than two unitaries.

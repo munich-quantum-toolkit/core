@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
@@ -28,6 +29,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
@@ -928,8 +931,40 @@ struct MergeSingleQubitRotationGatesPattern final
     return success();
   }
 
-  /// Merges a dynamic or mixed-angle chain through scalar SSA operations.
-  //
+  /// Trace angle expressions to their symbolic inputs.
+  static bool usesSymbolicParameter(ArrayRef<UnitaryOpInterface> chain) {
+    llvm::SmallSetVector<Value, 8> values;
+    for (auto gate : chain) {
+      values.insert_range(gate.getParameters());
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+      Value value = values[i];
+      if (auto* op = value.getDefiningOp()) {
+        if (isa_and_present<arith::ArithDialect, math::MathDialect>(
+                op->getDialect())) {
+          values.insert_range(op->getOperands());
+        }
+        continue;
+      }
+      if (scf::getForInductionVarOwner(value)) {
+        return true;
+      }
+      auto argument = cast<BlockArgument>(value);
+      auto* block = argument.getOwner();
+      auto function = dyn_cast<func::FuncOp>(block->getParentOp());
+      if (function && block->isEntryBlock() && value.getType().isF64() &&
+          (mqt::isUnitaryFunction(function) ||
+           function.getArgAttr(
+               argument.getArgNumber(),
+               mqt::MQTDialect::InputNameAttrHelper::getNameStr()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Merge a dynamic or mixed-angle chain through scalar SSA operations.
+  ///
   /// Fusion mode emits the requested basis directly.
   ///
   /// Regular merge mode emits
@@ -942,6 +977,11 @@ struct MergeSingleQubitRotationGatesPattern final
     const auto basis = synthesisBasis.singleQubit;
     if (succeeded(tryMergeDirectChain(chain, rewriter, synthesisBasis))) {
       return success();
+    }
+    // Qiskit parameter expressions cannot represent the quadrant and pole
+    // choices in quaternion extraction. Keep these gates bindable.
+    if (usesSymbolicParameter(chain)) {
+      return failure();
     }
     // OpenQASM supports direct Euler identities, but not the scalar expressions
     // used for quaternion extraction. Distribute these controlled bodies later.
@@ -1001,11 +1041,7 @@ struct MergeSingleQubitRotationGatesPattern final
     return success();
   }
 
-  /// Matches the full chain, folds its quaternions with Hamilton products, and
-  /// emits one U operation or the requested fusion basis.
-  ///
-  /// Constant chains use numerical Euler synthesis; runtime chains use
-  /// quaternion composition.
+  /// Merge a full chain when its parameters admit the requested synthesis.
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
     if (!isMergeable(op) || !isChainStart(op)) {
@@ -1111,8 +1147,9 @@ protected:
 
 namespace mlir::qco::decomposition {
 
-void populateRotationCompositionPatterns(RewritePatternSet& patterns,
-                                         const CompilerTarget* target) {
+static void populateRotationCompositionPatterns(RewritePatternSet& patterns,
+                                                const CompilerTarget* target,
+                                                bool mergeHalfTurns) {
   const auto unrestricted = [&](StringRef name, size_t parameters) {
     if (target == nullptr) {
       return true;
@@ -1135,17 +1172,29 @@ void populateRotationCompositionPatterns(RewritePatternSet& patterns,
   }
   if (unrestricted("rz", 1)) {
     patterns.add(mergeParameterizedRotations<RZOp>);
-    patterns.add(mergeEquatorialHalfTurns);
+    if (mergeHalfTurns) {
+      patterns.add(mergeEquatorialHalfTurns);
+    }
   }
   if (unrestricted("r", 2)) {
     patterns.add(mergeParameterizedRotations<ROp>);
   }
 }
 
+void populateRotationCompositionPatterns(RewritePatternSet& patterns,
+                                         const CompilerTarget* target) {
+  populateRotationCompositionPatterns(patterns, target, true);
+}
+
 void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target) {
-  populateRotationCompositionPatterns(patterns, target);
+  // Equatorial synthesis emits two half turns for RZ. Folding them back
+  // into RZ in the same greedy rewrite would repeat indefinitely.
+  populateRotationCompositionPatterns(
+      patterns, target,
+      basis.singleQubit != SingleQubitBasis::R &&
+          basis.singleQubit != SingleQubitBasis::GPI);
   RZOp::getOptimizationPatterns(patterns, patterns.getContext());
   if (basis.singleQubit == SingleQubitBasis::ZSXX && target != nullptr) {
     return;

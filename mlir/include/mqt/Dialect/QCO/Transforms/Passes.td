@@ -155,8 +155,8 @@ def MergeSingleQubitRotationGates
   let summary =
       "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
-    Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. These runs take precedence over merging across
+    Tries to merge each maximal run of at least two supported gates on the
+    same qubit into a single U gate. These runs take precedence over merging across
     controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
 
@@ -179,8 +179,13 @@ def MergeSingleQubitRotationGates
     adds the angles directly so the result stays bindable in Qiskit.
     Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly.
     Either outer RZ may be absent. H/RZ pairs in either order also use direct
-    angles via Hadamard conjugation. Other dynamic chains use quaternion
-    composition and emit `arith` / `math` expressions for runtime Euler angles.
+    angles via Hadamard conjugation.
+
+    When no direct identity applies, the pass leaves runs that depend on a
+    named `f64` input, a unitary function parameter, or a loop index intact.
+    Qiskit cannot bind the comparisons and conditional expressions used to
+    extract Euler angles from a quaternion. Other runtime values can use
+    quaternion composition.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -230,7 +235,10 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    Other dynamic chains use runtime Euler-angle extraction.
+    When no direct identity applies to a symbolic run, the pass lowers each
+    gate separately in the requested basis. This can produce more gates than
+    binding the parameters before fusion. Other runtime values can use
+    Euler-angle extraction.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable

@@ -3606,6 +3606,84 @@ def test_merged_symbolic_rotations_round_trip() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "pipeline", ["merge-single-qubit-rotation-gates", "mqt-qco-default", "fuse-single-qubit-unitary-runs"]
+)
+def test_mixed_symbolic_rotations_round_trip(pipeline: str) -> None:
+    """Keep mixed-axis runs bindable, including at singular Euler angles."""
+    theta, phi = ParameterVector("angles", 2)
+    circuit = QuantumCircuit(2)
+    circuit.rx(theta, 0)
+    circuit.ry(0.2, 0)
+    circuit.u(phi.sin(), theta / 2, 0.3, 1)
+    circuit.h(1)
+    circuit.rx(theta + phi, 1)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.run_pass_pipeline(pipeline)
+    restored = program.to_qiskit()
+
+    assert restored.parameters == circuit.parameters
+    if pipeline == "fuse-single-qubit-unitary-runs":
+        assert set(restored.count_ops()) <= {"rz", "ry"}
+    for values in ({theta: 0.0, phi: np.pi}, {theta: -1.2, phi: 0.37}):
+        np.testing.assert_allclose(
+            Operator(restored.assign_parameters(values)).data,
+            Operator(circuit.assign_parameters(values)).data,
+            atol=1e-12,
+            rtol=0,
+        )
+
+
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        "mqt-qco-default",
+        "fuse-single-qubit-unitary-runs{basis=zsxx}",
+        "fuse-single-qubit-unitary-runs{basis=r}",
+        "fuse-single-qubit-unitary-runs{basis=gpi}",
+    ],
+)
+def test_symbolic_controlled_rotations_round_trip(pipeline: str) -> None:
+    """Preserve relative phase and gate order under controls and inverses."""
+    theta = Parameter("theta")
+    circuit = QuantumCircuit(2)
+    circuit.crx(theta, 0, 1)
+    circuit.cry(0.2, 0, 1)
+    circuit.append(AnnotatedOperation(library.RXGate(theta), InverseModifier()), [0])
+    circuit.rz(theta, 1)
+    circuit.append(AnnotatedOperation(library.RYGate(theta), PowerModifier(-1.0)), [1])
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.run_pass_pipeline(pipeline)
+    restored = program.to_qiskit()
+
+    values = {theta: 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
+def test_mixed_rotations_with_local_parameters_round_trip() -> None:
+    """Preserve both the loop parameter and a custom gate's local parameter."""
+    angle = Parameter("angle")
+    definition = QuantumCircuit(1)
+    definition.rx(angle, 0)
+    definition.ry(0.2, 0)
+    circuit = QuantumCircuit(1)
+    with circuit.for_loop(range(3), None, None, None, None, label=None) as index:
+        circuit.rx(index, 0)
+        circuit.ry(0.2, 0)
+        circuit.append(definition.to_gate(), [0])
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    restored = program.to_qiskit()
+
+    loop = restored.data[0].operation
+    assert loop.blocks[0].parameters == {loop.params[1], angle}
+
+
 def test_original_parameter_identity_is_shared_in_control_flow() -> None:
     """Preserve free parameter identity in sibling conditional blocks."""
     theta = Parameter("theta")
