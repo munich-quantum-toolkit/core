@@ -448,7 +448,7 @@ public:
 
   CompileForTargetPass(const CompileForTargetPass& other)
       : PassWrapper(other), environment_(other.environment_),
-        pipeline_(other.pipeline_) {}
+        pipeline_(other.pipeline_), prepared_(other.prepared_) {}
 
   explicit CompileForTargetPass(
       const MappingOptions& mapping = {},
@@ -475,6 +475,10 @@ public:
 
 protected:
   void runOnOperation() override {
+    if (prepared_) {
+      // The alternative already has a layout and routing target.
+      return optimize(*prepared_, pipeline_, /*compare=*/true);
+    }
     if (environment_) {
       return prepare(*environment_, pipeline_, /*compare=*/false);
     }
@@ -617,12 +621,10 @@ private:
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
-  static void populateOptimizations(OpPassManager& pm,
-                                    const CompilerTarget& target,
-                                    TargetPipeline pipeline,
-                                    CircuitFeatures features,
-                                    qco::RoutingCandidates* circuits = nullptr,
-                                    bool direct = false);
+  static void populateOptimizations(
+      OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
+      CircuitFeatures features, qco::RoutingCandidates* circuits = nullptr,
+      bool direct = false, OwningOpRef<ModuleOp>* regroup = nullptr);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        qco::RoutingCandidates& circuits,
                        CircuitFeatures features, bool routed);
@@ -630,6 +632,7 @@ private:
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
   TargetPipeline pipeline_;
+  std::optional<CompilerTarget> prepared_;
   Option<size_t> trials{*this, "trials",
                         llvm::cl::desc("Maximum number of starting layouts"),
                         llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
@@ -829,7 +832,8 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const bool routed = compare && explicitGraph;
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, target, pipeline, features,
-                        routed ? &circuits : nullptr, circuits.direct);
+                        routed ? &circuits : nullptr, circuits.direct,
+                        compare && !prepared_ ? &circuits.regroup : nullptr);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
@@ -858,11 +862,12 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
 
 void CompileForTargetPass::populateOptimizations(
     OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-    CircuitFeatures features, qco::RoutingCandidates* circuits, bool direct) {
+    CircuitFeatures features, qco::RoutingCandidates* circuits, bool direct,
+    OwningOpRef<ModuleOp>* regroup) {
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
-  pm.addPass(qco::createCombineControlledGates(target));
+  pm.addPass(qco::createCombineControlledGates(target, regroup));
   pm.addPass(mqt::createSimplifyQuantum());
   // Only calls and structured control flow can transfer constants across
   // blocks. Target preparation rejects unstructured branches.
@@ -1009,6 +1014,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   if (circuits.connected) {
     guarded.push_back(std::move(circuits.connected));
   }
+  auto folded = circuits.regroup.get();
+  if (folded) {
+    guarded.push_back(std::move(circuits.regroup));
+  }
   // Give diagonal rewrites at most three starts. Keep ordinary trials intact.
   auto diagonalMapping = mapping;
   diagonalMapping.trials = std::min<size_t>(trials, 3);
@@ -1052,6 +1061,13 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   };
   if (failed(lower([&](OpPassManager& pm, size_t i) {
         auto input = i == 0 ? moduleOp : *at(i);
+        if (input == folded) {
+          auto pass = std::make_unique<CompileForTargetPass>(
+              mapping, std::nullopt, pipeline);
+          pass->prepared_ = target;
+          pm.addPass(std::move(pass));
+          return;
+        }
         const bool diagonal = i >= originalCount && i < diagonalEnd;
         const bool optimize = diagonal || input == shared;
         if (optimize) {
@@ -1068,6 +1084,11 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
         }
       }))) {
     return signalPassFailure();
+  }
+  // This circuit ran its own search. Its routes cannot prune the original.
+  if (folded != nullptr) {
+    circuits.regroup = guarded.pop_back_val();
+    estimates.pop_back();
   }
   if (routed) {
     // A speculative route must never prune an ordinary one.
@@ -1101,7 +1122,8 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       return signalPassFailure();
     }
   }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false, guarded);
+  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false, guarded,
+                     circuits.regroup.get());
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,

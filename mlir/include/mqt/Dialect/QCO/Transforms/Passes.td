@@ -28,9 +28,8 @@ def CombineControlledGates
   let description = [{
     Reset propagation and Toffoli reduction look through identity gates
     and exact zero-angle P, RX, RY, RZ, RXX, RYY, RZX and RZZ operations.
-    Outside gate bodies, the pass groups existing single-control runs
-    before removing these identities. This preserves longer runs for
-    joint synthesis. Adjacent fixed single-qubit inverses or rotations
+    Outside gate bodies, the pass removes these identities to expose
+    adjacent controls. Adjacent fixed single-qubit inverses or rotations
     of the same kind with exactly opposite literal angles also cancel
     on the same ordered wires between controlled operations.
 
@@ -79,11 +78,11 @@ def CombineControlledGates
     within their block; the pass does not combine across loop iterations.
 
     If each body contains just one fixed single-qubit gate and the gates
-    are inverses, the controls cancel. After identity removal, the pass
-    preserves existing single-control runs for joint synthesis. On all-to-all
-    targets with native U gates, it can also join runs when cancellation
-    exposes a controlled X, Y, Z or H for direct synthesis. It keeps the
-    runs separate if a gate feeds the control or a Pauli feeds the target.
+    are inverses, the controls cancel. When removing an identity creates
+    a choice of groupings, target compilation can compare the original
+    runs with one regrouped circuit after routing and native synthesis.
+    It selects the regrouped circuit only if it reduces the two-qubit or
+    total gate count without increasing either.
     Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,
     then unroll surviving composites before routing and native synthesis.

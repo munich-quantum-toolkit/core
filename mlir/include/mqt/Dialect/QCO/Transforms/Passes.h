@@ -66,7 +66,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical circuits compete first. Extra routes must preserve both depths.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
-  OwningOpRef<ModuleOp> pauli, connected;
+  OwningOpRef<ModuleOp> pauli, connected, regroup;
   bool direct = false;
 };
 
@@ -106,7 +106,8 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth,
-                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {},
+                   ModuleOp regrouped = {});
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);
@@ -121,8 +122,12 @@ bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target);
 
 /// Combine controls without changing target-native operations or their bodies.
+///
+/// If supplied, save the first alternative grouping for native comparison.
+/// The output must outlive the module pass.
 [[nodiscard]] std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target);
+createCombineControlledGates(const CompilerTarget& target,
+                             OwningOpRef<ModuleOp>* alternative = nullptr);
 
 /// Fuse single-qubit runs in the native basis without assigning physical sites.
 [[nodiscard]] std::unique_ptr<Pass>

@@ -20,7 +20,9 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
@@ -33,6 +35,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
 
@@ -534,15 +537,23 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
 
 // Remove exact identities. Only fold inverse pairs between controls to
 // preserve surrounding rotations for fusion.
-static void simplifyInput(Operation& op, IRRewriter& rewriter) {
+static void simplifyInput(Operation& op, IRRewriter& rewriter,
+                          llvm::SmallPtrSetImpl<Operation*>& exposed) {
   const auto angle = getLiteralRotationAngle(&op);
   if (!angle && (op.getNumOperands() != 1 || op.getNumResults() != 1)) {
     return;
   }
-  auto wires = op.getOperands().take_front(op.getNumResults());
+  const auto wires = op.getOperands().take_front(op.getNumResults());
+  const auto replace = [&](ValueRange inputs) {
+    for (auto* user : op.getUsers()) {
+      if (isa<CtrlOp>(user)) {
+        exposed.insert(user);
+      }
+    }
+    rewriter.replaceOp(&op, inputs);
+  };
   if (angle == 0.) {
-    rewriter.replaceOp(&op, wires);
-    return;
+    return replace(wires);
   }
   auto* first = wires.front().getDefiningOp();
   if (first == nullptr || first->getBlock() != op.getBlock() ||
@@ -555,7 +566,7 @@ static void simplifyInput(Operation& op, IRRewriter& rewriter) {
             : getFixedGateInverseType(first) == op.getName().getTypeID();
   if (inverse && first->getOperand(0).getDefiningOp<CtrlOp>() &&
       llvm::any_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
-    rewriter.replaceOp(&op, first->getOperands().take_front(wires.size()));
+    replace(first->getOperands().take_front(wires.size()));
     rewriter.eraseOp(first);
   }
 }
@@ -568,8 +579,9 @@ struct CombineControlledGates final
 
   CombineControlledGates() = default;
 
-  explicit CombineControlledGates(const CompilerTarget& target)
-      : target_(target) {}
+  CombineControlledGates(const CompilerTarget& target,
+                         OwningOpRef<ModuleOp>* alternative)
+      : target_(target), alternative_(alternative) {}
 
 protected:
   void runOnOperation() override {
@@ -600,13 +612,11 @@ protected:
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
     IRRewriter rewriter(&getContext());
-    const bool compact =
-        !routing && basis &&
-        basis->singleQubit == CompilerTarget::SingleQubitBasis::U;
+    llvm::SmallPtrSet<Operation*, 8> exposed;
     std::pair<TypeID, size_t> lastInverse;
-    const auto combine = [&](CtrlOp op, bool foldInputs) {
+    const auto combine = [&](CtrlOp op) {
       const auto controls = op.getNumControls();
-      if (controls == 0 || (!foldInputs && controls != 1)) {
+      if (controls == 0) {
         return;
       }
       auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
@@ -619,27 +629,24 @@ protected:
       }
       auto* lhs = getSingleTargetGate(first);
       auto& body = *op.getBody();
-      auto* tail = body.front().getNextNode();
       const std::pair key{body.front().getName().getTypeID(), controls};
-      const bool cancels =
-          lhs != nullptr && getFixedGateInverseType(lhs) == key.first;
-      const bool inverse = cancels && tail == body.getTerminator();
-      if (foldInputs && controls == 1 && !inverse) {
-        // U gates can absorb the basis changes of a controlled reflection.
-        // Preserve opportunities to fuse an incoming frame or a routing SWAP.
-        if (!compact || !cancels ||
-            !isa_and_present<XOp, YOp, ZOp, HOp>(tail) ||
-            tail->getNextNode() != body.getTerminator() ||
-            first.getInputControl(0).getDefiningOp<UnitaryOpInterface>() ||
-            isa_and_present<XOp, YOp, ZOp>(
-                first.getInputTarget(0).getDefiningOp())) {
-          return;
-        }
-      }
+      const bool inverse = lhs && getSingleTargetGate(op) &&
+                           getFixedGateInverseType(lhs) == key.first;
       // A fixed gate and control count identify the whole inverse pair.
       if (target != nullptr && (!inverse || lastInverse != key) &&
           (target->supports(first) || target->supports(op))) {
         return;
+      }
+      if (alternative_ && exposed.contains(op)) {
+        // Only a competing group can change an isolated inverse cancellation.
+        auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
+        if (!inverse || (next && next.getNumControls() == controls &&
+                         llvm::equal(op.getResults(), next.getOperands()))) {
+          if (!*alternative_) {
+            *alternative_ = getOperation().clone();
+          }
+          return;
+        }
       }
       if (inverse) {
         lastInverse = key;
@@ -685,14 +692,14 @@ protected:
           reduceToffoliControls(*block, rewriter, routing);
         }
       }
-      // Preserve existing single-control runs for joint two-qubit synthesis.
-      for (const bool foldInputs : {false, true}) {
-        for (auto& op : llvm::make_early_inc_range(*block)) {
-          if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-            combine(ctrl, foldInputs);
-          } else if (foldInputs && !inGate) {
-            simplifyInput(op, rewriter);
-          }
+      // Share the prefix up to the first competing grouping. Only the
+      // alternative continues folding across gaps after that point.
+      exposed.clear();
+      for (auto& op : llvm::make_early_inc_range(*block)) {
+        if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+          combine(ctrl);
+        } else if (!inGate && (!alternative_ || !*alternative_)) {
+          simplifyInput(op, rewriter, exposed);
         }
       }
     });
@@ -703,13 +710,15 @@ protected:
 
 private:
   std::optional<CompilerTarget> target_;
+  OwningOpRef<ModuleOp>* alternative_ = nullptr;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target) {
-  return std::make_unique<CombineControlledGates>(target);
+createCombineControlledGates(const CompilerTarget& target,
+                             OwningOpRef<ModuleOp>* alternative) {
+  return std::make_unique<CombineControlledGates>(target, alternative);
 }
 
 } // namespace mlir::qco
