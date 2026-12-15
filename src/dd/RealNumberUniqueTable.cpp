@@ -14,11 +14,6 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/RealNumber.hpp"
 
-#include "llvm/ADT/APFloat.h"
-#include "llvm/ADT/SmallString.h"
-#include "llvm/ADT/StringRef.h"
-#include "llvm/Support/raw_ostream.h"
-
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -32,9 +27,7 @@ namespace dd {
 RealNumberUniqueTable::RealNumberUniqueTable(MemoryManager& manager,
                                              const std::size_t initialGCLim)
     : memoryManager(&manager), initialGCLimit(initialGCLim) {
-  stats.entrySize = sizeof(Bucket);
   stats.numBuckets = NBUCKET + exactRoots.bucket_count();
-  RealNumber::immortalize(lookupNonNegative(0.5));
 }
 
 size_t RealNumberUniqueTable::hash(const fp val) const noexcept {
@@ -81,17 +74,15 @@ RealNumber* RealNumberUniqueTable::lookupRoot(const fp val) {
   if (RealNumber::approximatelyEquals(val, SQRT2_2)) {
     return &constants::sqrt2over2;
   }
-  ++stats.lookups;
   auto [it, inserted] = exactRoots.try_emplace(val, nullptr);
   if (!inserted) {
-    ++stats.hits;
     return it->second;
   }
   auto* entry = memoryManager->get<RealNumber>();
   entry->value = val;
   entry->LLBase::setNext(nullptr);
   it->second = entry;
-  stats.trackInsert();
+  ++stats.numEntries;
   stats.numBuckets = table.size() + exactRoots.bucket_count();
   return entry;
 }
@@ -109,7 +100,6 @@ RealNumber* RealNumberUniqueTable::lookupNonNegative(const fp val) {
   }
 
   updateTolerance();
-  ++stats.lookups;
   RealNumber* best = nullptr;
   auto distance = RealNumber::eps;
   const auto scan = [&](size_t key) {
@@ -119,8 +109,6 @@ RealNumber* RealNumberUniqueTable::lookupNonNegative(const fp val) {
                                      entry->value < best->value)) {
         best = entry;
         distance = difference;
-      } else {
-        ++stats.collisions;
       }
       if (difference == 0.) {
         break;
@@ -140,7 +128,6 @@ RealNumber* RealNumberUniqueTable::lookupNonNegative(const fp val) {
     }
   }
   if (best != nullptr) {
-    ++stats.hits;
     return best;
   }
   if (stats.numEntries - exactRoots.size() >= table.size() &&
@@ -152,7 +139,7 @@ RealNumber* RealNumberUniqueTable::lookupNonNegative(const fp val) {
   entry->value = val;
   entry->LLBase::setNext(table[key]);
   table[key] = entry;
-  stats.trackInsert();
+  ++stats.numEntries;
   return entry;
 }
 
@@ -198,11 +185,12 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
     return 0;
   }
 
-  ++stats.gcRuns;
+  const auto reachedLimit = possiblyNeedsCollection();
   const auto before = stats.numEntries;
   std::erase_if(exactRoots, [&](const auto& item) {
     auto* entry = item.second;
-    if (RealNumber::isImmortal(entry) || RealNumber::isMarked(entry)) {
+    if (RealNumber::isMarked(entry)) {
+      RealNumber::unmark(entry);
       return false;
     }
     memoryManager->returnEntry(*entry);
@@ -213,7 +201,7 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
     RealNumber* curr = bucket;
     RealNumber* prev = nullptr;
     while (curr != nullptr) {
-      if (!RealNumber::isImmortal(curr) && !RealNumber::isMarked(curr)) {
+      if (!RealNumber::isMarked(curr)) {
         RealNumber* next = curr->next();
         if (prev == nullptr) {
           bucket = next;
@@ -224,6 +212,7 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
         curr = next;
         --stats.numEntries;
       } else {
+        RealNumber::unmark(curr);
         prev = curr;
         curr = curr->next();
       }
@@ -234,7 +223,8 @@ std::size_t RealNumberUniqueTable::garbageCollect(const bool force) noexcept {
   // trigger a complete scan on every subsequent collection request.
   if (stats.numEntries > gcLimit / 10 * 9) {
     gcLimit = stats.numEntries + initialGCLimit;
-  } else if (stats.numEntries < gcLimit / 128) {
+  } else if (reachedLimit && stats.numEntries < gcLimit / 128) {
+    // Only a sweep that this limit triggered says that the limit is too high.
     gcLimit /= 2;
   }
   return before - stats.numEntries;
@@ -244,73 +234,7 @@ void RealNumberUniqueTable::clear() noexcept {
   exactRoots.clear();
   std::ranges::fill(table, nullptr);
   gcLimit = initialGCLimit;
-  stats.reset();
-}
-
-void RealNumberUniqueTable::print() const {
-  const auto printEntry = [](const RealNumber* entry, llvm::StringRef prefix) {
-    llvm::SmallString<32> value;
-    llvm::APFloat(entry->value)
-        .toString(value, std::numeric_limits<fp>::max_digits10);
-    llvm::outs() << prefix << value << " " << reinterpret_cast<uintptr_t>(entry)
-                 << "\n";
-  };
-  for (std::size_t key = 0; key < table.size(); ++key) {
-    const auto* p = table[key];
-    if (p != nullptr) {
-      llvm::outs() << key << ": \n";
-    }
-    while (p != nullptr) {
-      printEntry(p, "\t\t");
-      p = p->next();
-    }
-    if (table[key] != nullptr) {
-      llvm::outs() << "\n";
-    }
-  }
-  for (const auto& [value, entry] : exactRoots) {
-    printEntry(entry, "root\t");
-  }
-}
-
-llvm::raw_ostream&
-RealNumberUniqueTable::printBucketDistribution(llvm::raw_ostream& os) {
-  for (const auto* bucket : table) {
-    if (bucket == nullptr) {
-      os << "0\n";
-      continue;
-    }
-    std::size_t bucketCount = 0;
-    while (bucket != nullptr) {
-      ++bucketCount;
-      bucket = bucket->next();
-    }
-    os << bucketCount << "\n";
-  }
-  for (size_t i = 0; i < exactRoots.bucket_count(); ++i) {
-    os << exactRoots.bucket_size(i) << "\n";
-  }
-  os << "\n";
-  return os;
-}
-
-std::size_t RealNumberUniqueTable::countMarkedEntries() const noexcept {
-  std::size_t count = 0U;
-  for (const auto& [value, entry] : exactRoots) {
-    if (RealNumber::isMarked(entry)) {
-      ++count;
-    }
-  }
-  for (const auto* bucket : table) {
-    const auto* curr = bucket;
-    while (curr != nullptr) {
-      if (RealNumber::isMarked(curr)) {
-        ++count;
-      }
-      curr = curr->next();
-    }
-  }
-  return count;
+  stats.numEntries = 0U;
 }
 
 } // namespace dd

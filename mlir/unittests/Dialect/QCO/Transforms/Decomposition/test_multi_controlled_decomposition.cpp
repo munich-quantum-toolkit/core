@@ -9,7 +9,7 @@
  */
 
 #include "dd/DDDefinitions.hpp"
-#include "dd/MatrixComparison.hpp"
+#include "dd/Node.hpp"
 #include "dd/Package.hpp"
 #include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
@@ -48,6 +48,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -191,8 +192,8 @@ makeControlledGateDD(dd::Package& package, size_t numControls,
       controls.emplace(static_cast<dd::Qubit>(i));
     }
   }
-  return llvm::cantFail(
-      package.makeGateDD(matrix, controls, static_cast<dd::Qubit>(target)));
+  return llvm::cantFail(package.makeGateDD(
+      matrix, std::array{static_cast<dd::Qubit>(target)}, controls));
 }
 
 namespace {
@@ -402,6 +403,31 @@ static void expectStatesNear(dd::Package& package, const dd::VectorDD& actual,
   package.decRef(difference);
 }
 
+/// Compute the Frobenius norm of a matrix divided by the square root of its
+/// dimension.
+///
+/// Skipped levels are identities and leave the normalized norm unchanged.
+/// @p cache holds the norm of each visited node without its incoming weight.
+static double
+normalizedFrobeniusNorm(const dd::MatrixDD& matrix,
+                        llvm::DenseMap<const dd::mNode*, double>& cache) {
+  const auto weight = std::abs(static_cast<std::complex<dd::fp>>(matrix.w));
+  if (weight == 0. || matrix.isTerminal()) {
+    return weight;
+  }
+  auto it = cache.find(matrix.p);
+  if (it == cache.end()) {
+    double squares = 0.;
+    for (const auto& child : matrix.p->e) {
+      const auto norm = normalizedFrobeniusNorm(child, cache);
+      squares += norm * norm;
+    }
+    // The recursion may rehash the cache, so look the entry up again.
+    it = cache.try_emplace(matrix.p, std::sqrt(squares / 2.)).first;
+  }
+  return weight * it->second;
+}
+
 /// Compare complete output states for inputs with zero high-order ancillas.
 ///
 /// Includes ancilla leakage and exact phase without expanding dense matrices.
@@ -412,8 +438,8 @@ static void expectOperatorColumnsNear(dd::Package& package,
   constexpr dd::GateMatrix zeroProjector{1., 0., 0., 0.};
   auto inputProjector = dd::MatrixDD::one();
   for (size_t bit = inputWidth; bit < width; ++bit) {
-    const auto onZero = llvm::cantFail(
-        package.makeGateDD(zeroProjector, static_cast<dd::Qubit>(bit)));
+    const auto onZero = llvm::cantFail(package.makeGateDD(
+        zeroProjector, std::array{static_cast<dd::Qubit>(bit)}));
     inputProjector = package.multiply(onZero, inputProjector);
   }
   auto negativeExpected = expected;
@@ -421,14 +447,12 @@ static void expectOperatorColumnsNear(dd::Package& package,
                                          -dd::RealNumber::val(expected.w.i));
   const auto difference =
       package.multiply(package.add(actual, negativeExpected), inputProjector);
-  const auto shifted = package.add(dd::MatrixDD::one(), difference);
-  // The unnormalized Frobenius norm bounds every column norm. The
-  // comparator divides by the square root of the matrix dimension.
+  // The unnormalized Frobenius norm bounds every column norm.
   constexpr double tolerance = 3e-11;
   const auto normalizedTolerance =
       tolerance / std::sqrt(std::ldexp(1., static_cast<int>(width)));
-  EXPECT_TRUE(
-      dd::compareToIdentity(shifted, normalizedTolerance).closeToIdentity);
+  llvm::DenseMap<const dd::mNode*, double> cache;
+  EXPECT_LE(normalizedFrobeniusNorm(difference, cache), normalizedTolerance);
 }
 
 static void expectMatchesReferenceOnStates(
@@ -1051,8 +1075,9 @@ TEST_F(MultiControlledDecompositionTest, RuntimePhaseNeedsFullDirtyLadder) {
     for (size_t i = width - k; i < width; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    EXPECT_EQ(*actual, llvm::cantFail(package->makeGateDD(phaseMatrix(-theta),
-                                                          controls, 0)));
+    EXPECT_EQ(*actual,
+              llvm::cantFail(package->makeGateDD(
+                  phaseMatrix(-theta), std::array<dd::Qubit, 1>{0}, controls)));
     package->decRef(*actual);
   }
 }
@@ -1734,6 +1759,23 @@ TEST_F(MultiControlledDecompositionTest, RCCXRespectsMinQubits) {
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp, options)));
     EXPECT_EQ(countRCCXOps(*moduleOp), minQubits == 3 ? 0U : 1U);
   }
+}
+
+TEST_F(MultiControlledDecompositionTest, DistributesControlOverRCCX) {
+  auto moduleOp = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    b.ctrl(ValueRange{b.staticQubit(0)},
+           ValueRange{b.staticQubit(1), b.staticQubit(2), b.staticQubit(3)},
+           [&](ValueRange args) {
+             auto [a, c, t] = b.rccx(args[0], args[1], args[2]);
+             return SmallVector<Value>{a, c, b.x(t)};
+           });
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(moduleOp);
+  OwningOpRef<ModuleOp> original(moduleOp->clone());
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
+  expectFullyLowered(*moduleOp);
+  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 4);
 }
 
 TEST_F(MultiControlledDecompositionTest,

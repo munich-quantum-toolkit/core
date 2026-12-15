@@ -334,14 +334,19 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
-Explicit coupling graphs and targets with site-specific operations keep SWAPs
-before later interactions or resets. The compiler can absorb a final permutation
-into the output layout even when single-qubit gates and barriers precede
-readout. Barriers stay on the corresponding logical wires. On nonuniform
-targets, the compiler checks that it can synthesize or directly apply the
-trailing gates at any site and that readout can follow the permutation. Uniform
-all-to-all targets also elide nonterminal permutations through supported tensor
-accesses and structured control flow.
+On an explicit coupling graph, a SWAP can bring the next pair of qubits
+together. The mapper can use that move directly. For straight-line circuits
+without delays on a graph with uniform gate support, the compiler can also try
+tracking the SWAP in the layout. It compares the routes using the same native
+costs as for the other circuit rewrites. Targets with site-specific operations
+keep SWAPs before later interactions or resets.
+
+The compiler can absorb a final permutation into the output layout even when
+single-qubit gates and barriers precede readout. Barriers stay on the
+corresponding logical wires. On nonuniform targets, the compiler checks that it
+can synthesize or directly apply the trailing gates at any site and that readout
+can follow the permutation. Uniform all-to-all targets also elide nonterminal
+permutations through supported tensor accesses and structured control flow.
 
 The compiler recognizes three alternating CX gates as a SWAP, including a middle
 CX reversed by Hadamards on both wires. Recovery requires a straight-line entry
@@ -351,17 +356,25 @@ ownership can require physical SWAPs.
 
 ### Shared Pauli rotations
 
-On all-to-all targets with a common entangler, the compiler recognizes an RZ
-between a tree of CNOTs and its inverse. The tree can be a chain, a star or a
-branching computation. The compiler follows the qubit wires, so gates on other
-qubits can appear between the CNOTs.
+On targets with a common entangler, the compiler recognizes an RZ between a tree
+of CNOTs and its inverse. The tree can be a chain, a star or a branching
+computation. The compiler follows the qubit wires, so gates on other qubits can
+appear between the CNOTs.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
 its target. An intervening operation on either wire stops sharing for that pair.
 The compiler cancels matching rotations with opposite constant angles and keeps
-the order and angles of the remaining rotations. Sharing may introduce new
-interactions, so the compiler skips it on explicit coupling graphs.
+the order and angles of the remaining rotations.
+
+On all-to-all targets, the compiler shares parities before inlining so repeated
+calls copy the smaller circuit. On an explicit coupling graph, the compiler
+inlines first so rotations in separate calls can share a parity. The new
+interactions can require extra SWAPs. When the compiler can compare native
+circuits, it keeps the original circuit and tries sharing on a second circuit.
+It computes the remaining parity along a chain to limit the number of partners
+per qubit. Both circuits use the same mapping settings and the native cost
+comparison described below.
 
 ### Clifford resynthesis
 
@@ -402,26 +415,48 @@ and stops when the estimated gate budget runs out. This avoids compiling a
 second route. The estimate cannot guarantee fewer native gates than ordinary
 routing.
 
+When the mapper still has to choose sites, a shorter logical circuit can require
+more SWAPs. On an explicit graph, the default compiler can route both the
+original straight-line circuit and the logical Clifford rewrite. For example, a
+sequence of CNOTs with a common control or target may need more neighbors than
+any site has. In a sparse block the compiler can try computing the parity along
+two paths and then undoing the intermediate steps.
+
+A rewrite can introduce as many new interacting pairs as it saves gates. If
+other blocks improve without this tradeoff, the compiler also compares a circuit
+with just those improvements. It plans each block once and keeps at most one
+intermediate circuit, regardless of the number of blocks.
+
 ### CNOT-phase resynthesis
 
 After early decomposition, GraySynth looks for shared parities that save CNOTs.
 When it finds a shorter network, the compiler compares that network with the
-original. If commuting controlled gates cancel in the original, the compiler
-also tries removing those pairs before routing. This gives the mapper a chance
-to avoid routing interactions that would disappear after native synthesis.
+original. The compiler also tries canceling commuting controlled gates before
+routing. This can save SWAPs for interactions that would disappear after native
+synthesis. Clifford rewrites can expose or hide shared parities, so each network
+gets this opportunity. If a separate Clifford rewrite exists and the source
+exceeds the 64-qubit parity window, only the fully rewritten circuit undergoes
+phase synthesis and the separate cancellation trial is skipped.
 
-The compiler uses the same mapping settings for each circuit. After native
-synthesis and cleanup, it selects the circuit with the fewest two-qubit gates,
-even if this increases depth or requires more single-qubit gates. It breaks ties
-by two-qubit depth, then total gate count, then total wire depth. An exact tie
-keeps the earlier circuit. The selected circuit keeps its layout.
+The compiler uses the same mapping settings for each circuit. On an explicit
+graph it can discard a rewrite before native synthesis if another route has both
+lower estimated two-qubit depth and a native two-qubit count lower by more than
+the cost of two SWAPs. This margin allows for one SWAP fusing differently in
+each circuit. The compiler always keeps the original and routes without
+estimates. Cleanup can still change the ranking outside that margin.
+
+After native synthesis and cleanup, the compiler selects the circuit with the
+fewest two-qubit gates, even if this increases depth or requires more
+single-qubit gates. It breaks ties by two-qubit depth, then total gate count,
+then total wire depth. An exact tie keeps the earlier circuit. The selected
+circuit keeps its layout.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
 Barriers synchronize wires without adding a layer. Global phases use no wires
 and contribute to neither count nor depth.
 
-Up to three lowerings can run concurrently in the MLIR thread pool. This costs
+Alternative circuits can run concurrently in the MLIR thread pool. This costs
 extra work and peak memory. The comparison requires straight-line code,
 allocated qubits and a synthesis basis with an entangler. Fixed sites,
 site-dependent multi-qubit decomposition and targets with MOVE operations keep
@@ -472,12 +507,33 @@ layout and loop iterations restore the entry layout.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
-remaining layouts by the number of inserted SWAPs. Final synthesis can change
-the gate count.
+remaining layouts by the number of inserted SWAPs. Routing and synthesis use the
+same rules to choose a native gate or its decomposition. Routing counts
+entanglers without emitting local gates. Later rewrites, including cancellation
+across commuting gates, can change the final count.
 
 Trials can share numeric gate matrices even when native support varies by site.
 On targets with uniform support, they can also reuse the native cost of each
-recorded two-qubit gate. The mapper evaluates gate fusion in each layout.
+recorded two-qubit gate. The mapper evaluates gate fusion in each layout. On
+recorded wires, two trials that reach the same layout would take the same route
+backwards. If the earlier trial reached that layout on its first forward route,
+the later trial can skip the remaining rounds. The earlier trial has at least as
+many rounds left and wins ties.
+
+On straight-line circuits the mapper records the best SWAP sequences for each
+trial, so it can insert the winning sequence without repeating the search. The
+extra storage scales with the number of recorded SWAPs.
+
+When several layouts compete and the winner still needs SWAPs, the mapper can
+refine that layout using the same round limit. It favors moves that bring ready
+pairs closer together, using later interactions to break ties. This requires a
+native cost estimate, nonzero lookahead, refinement rounds and search storage.
+
+When the lookahead can cover a full layer of disjoint pairs, the mapper also
+tries keeping the window fixed as the ready layer grows. With the default decay
+it can refine the placement with more weight on later interactions. The compiler
+carries distinct routes within the same two-SWAP margin through native
+synthesis, since cleanup can reverse their estimated order.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

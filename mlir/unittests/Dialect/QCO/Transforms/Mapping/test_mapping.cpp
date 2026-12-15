@@ -75,6 +75,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <tuple>
@@ -3039,6 +3040,43 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
   });
 }
 
+TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
+  // Three rounds of disjoint interactions give each wire three partners.
+  const auto line = llvm::cantFail(CompilerTarget::create(
+      6, Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+      NativeOperations::unrestricted()));
+  const auto target = withNativeBasis(line, "cz");
+  const SmallVector<std::pair<size_t, size_t>> pairs{
+      {0, 5}, {1, 4}, {2, 3}, {0, 1}, {2, 5}, {3, 4}, {0, 2}, {3, 1}, {4, 5},
+  };
+  for (const auto basis : K_ROUTING_BASIS_STATES) {
+    SCOPED_TRACE(basis);
+    auto circuit =
+        makeRoutingBasisProgram(context.get(), false, false, basis, pairs);
+    const auto expected = qco::sample(getEntryPoint(*circuit), 1, 42);
+    ASSERT_TRUE(succeeded(expected));
+    attachTestEnvironment(*circuit, target);
+    std::optional<RouteEstimate> estimate;
+    PassManager pm(context.get());
+    pm.addPass(createMappingPass({.niterations = 1, .ntrials = 2}, estimate));
+    ASSERT_TRUE(succeeded(pm.run(*circuit)));
+    ASSERT_TRUE(succeeded(verify(*circuit)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*circuit)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*circuit), target));
+    const auto actual = qco::sample(getEntryPoint(*circuit), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_EQ(*expected, *actual);
+    size_t swaps = 0;
+    circuit->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_LE(swaps, 6U);
+    ASSERT_TRUE(estimate);
+    EXPECT_EQ(estimate->swaps, swaps);
+    // A second pass on an already placed circuit must not report a stale cost.
+    ASSERT_TRUE(succeeded(pm.run(*circuit)));
+    EXPECT_FALSE(estimate);
+  }
+}
+
 TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
   // Round-robin pairings give each wire 21 partners in 21 layers of 20 CXs.
   constexpr size_t width = 40;
@@ -3515,6 +3553,53 @@ TEST_F(MappingPassFixture, ProduceStableOutputForFixedSeed) {
       EXPECT_EQ(printed, expectedModule);
     }
     modules.emplace_back(std::move(moduleOp));
+  }
+}
+
+TEST_F(MappingPassFixture, RouteAcrossIntermediateBarrier) {
+  const auto target = withNativeBasis(getSquareGridTarget(2), "cz");
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto bits = builder.allocClassicalBitRegister(4);
+  SmallVector<Value> q(4);
+  for (auto& wire : q) {
+    wire = builder.allocQubit();
+  }
+  q[0] = builder.x(q[0]);
+  q[3] = builder.x(q[3]);
+  // Wire 2 waits at the barrier. The same pair interacts on both sides.
+  std::tie(q[0], q[3]) = builder.cx(q[0], q[3]);
+  auto barrier = builder.barrier({q[3], q[2], q[0]});
+  q[3] = barrier[0];
+  q[2] = barrier[1];
+  q[0] = barrier[2];
+  std::tie(q[0], q[3]) = builder.cx(q[0], q[3]);
+  // Wire 1 waits for wire 2 to leave the first barrier.
+  auto next = builder.barrier({q[1], q[2]});
+  q[1] = next[0];
+  q[2] = next[1];
+  // The triangle forces routing on the square.
+  std::tie(q[0], q[1]) = builder.cx(q[0], q[1]);
+  std::tie(q[1], q[3]) = builder.cx(q[1], q[3]);
+  for (auto [i, wire] : llvm::enumerate(q)) {
+    auto measured = builder.measure(wire, bits, static_cast<int64_t>(i));
+    builder.sink(measured.first);
+  }
+  auto input = builder.finalize(bits);
+  for (const size_t lookahead : {0U, 8U}) {
+    SCOPED_TRACE(lookahead);
+    OwningOpRef<ModuleOp> moduleOp = input->clone();
+    ASSERT_TRUE(succeeded(runMapping(*moduleOp, target,
+                                     MappingPassOptions{.nlookahead = lookahead,
+                                                        .ntrials = 4,
+                                                        .seed = 42})));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    const auto counts = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, "0011");
   }
 }
 

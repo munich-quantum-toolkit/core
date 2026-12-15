@@ -18,10 +18,6 @@
 
 #include <string>
 
-namespace llvm {
-class raw_ostream;
-} // namespace llvm
-
 namespace mlir {
 class ModuleOp;
 
@@ -33,19 +29,17 @@ namespace qc {
 #define GEN_PASS_REGISTRATION
 #include "mqt/Target/OpenQASM/Passes.h.inc" // IWYU pragma: export
 
-/// Write OpenQASM 2 or 3 from a prepared QC module.
+/// Return OpenQASM 2 or 3 source for a prepared QC module.
 ///
 /// The module must satisfy the QC program invariants, including a defined
-/// `mqt.entry_point`. Emission borrows the module. An attached `mqt.target_env`
+/// `mqt.entry_point`, and `mqt-prepare-openqasm-export` must have run on it in
+/// its context. The pass also registers the `arith` and `memref` value-bounds
+/// models that emission queries to recover concatenations of dynamic array
+/// slices; without them, such copies keep a scratch array or fail on the
+/// storage limit. Emission borrows the module. An attached `mqt.target_env`
 /// selects native gate names, alias phase corrections, and payload limits.
 /// OpenQASM 3 can retain supported classical subroutines and borrowed array
-/// parameters alongside gate definitions. The output stream receives text only
-/// after emission succeeds.
-[[nodiscard]] LogicalResult emitOpenQASM(ModuleOp moduleOp,
-                                         ProgramFormat format,
-                                         llvm::raw_ostream& output);
-
-/// Return the source for a prepared QC module.
+/// parameters alongside gate definitions. Diagnostics report failures.
 [[nodiscard]] FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp,
                                                   ProgramFormat format);
 

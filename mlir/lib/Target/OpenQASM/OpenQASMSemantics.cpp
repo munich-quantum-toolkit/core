@@ -10,10 +10,10 @@
 
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSemantics.h"
 
-#include "mqt/Target/OpenQASM/Detail/OpenQASMParser.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/OpenQASMLexer.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
 
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
 #include "mlir/Analysis/Presburger/PresburgerSpace.h"
@@ -30,11 +30,14 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -76,9 +79,6 @@ bool areDisjoint(StaticArraySlice lhs, StaticArraySlice rhs) {
          std::max(rhs.offset, rightLast) < std::min(lhs.offset, leftLast) ||
          (lhs.offset - rhs.offset) % std::gcd(lhs.stride, rhs.stride) != 0;
 }
-
-static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
-                                     llvm::SMLoc location);
 
 namespace {
 
@@ -375,12 +375,7 @@ static void promoteIntegerConstant(Constant& value) {
 // The lexer has already checked digits and separators; scalar widths remain
 // restricted to 64 bits, but bit-register literals may be wider.
 [[nodiscard]] static llvm::APInt parseWideInteger(StringRef spelling) {
-  llvm::SmallString<64> digits;
-  for (const char digit : spelling) {
-    if (digit != '_') {
-      digits.push_back(digit);
-    }
-  }
+  const auto digits = withoutDigitSeparators(spelling);
   StringRef normalized(digits);
   const uint8_t radix = normalized.consume_front_insensitive("0x")   ? 16
                         : normalized.consume_front_insensitive("0o") ? 8
@@ -438,10 +433,10 @@ class SemanticAnalyzer {
 public:
   SemanticAnalyzer(const SyntaxProgram& syntaxProgram,
                    const llvm::SourceMgr& sourceManager, GatePolicy policy)
-      : syntax(syntaxProgram), sources(sourceManager), gatePolicy(policy),
-        constantExpressionStatus(syntax.expressions.size(), 0),
-        constantValues(syntax.expressions.size()),
-        constantTypes(syntax.expressions.size()) {
+      : syntax(syntaxProgram),
+        sourceLocations_(sourceManager, syntax.includeContexts),
+        gatePolicy(policy),
+        constantExpressionStatus(syntax.expressions.size(), 0) {
     // Typed programs mirror the syntax closely; avoid regrowing them.
     program.expressions.reserve(syntax.expressions.size());
     program.statements.reserve(syntax.statements.size());
@@ -471,42 +466,98 @@ private:
 
   // One bit per initialized bit-register or classical-array element.
   using BitInitialization = llvm::BitVector;
-  struct InitializationState {
+  // The path-sensitive analysis state that control flow saves and joins.
+  struct FlowState {
     std::vector<std::shared_ptr<BitInitialization>> bits;
     std::vector<bool> scalars;
     std::vector<uint64_t> scalarGenerations;
+    std::vector<std::optional<ExpressionId>> affineScalarValues;
     bool continuing = false;
   };
-  SmallVector<SmallVector<InitializationState>> loopExits;
+  SmallVector<SmallVector<FlowState>> loopExits;
   bool reachable = true;
   bool activePath = true;
 
-  void mergeExitGenerations(ArrayRef<InitializationState> exits,
-                            size_t scalars) {
+  [[nodiscard]] FlowState snapshot() const {
+    return {
+        .bits = initializedBits,
+        .scalars = initializedScalars,
+        .scalarGenerations = scalarGenerations,
+        .affineScalarValues = affineScalarValues,
+    };
+  }
+
+  void restore(const FlowState& state) {
+    // Callers restore only after leaving every scope opened since the
+    // snapshot, so no slot was added or removed in between.
+    assert(state.bits.size() == initializedBits.size() &&
+           state.scalars.size() == initializedScalars.size() &&
+           "flow state restored across a scope boundary");
+    initializedBits = state.bits;
+    initializedScalars = state.scalars;
+    scalarGenerations = state.scalarGenerations;
+    affineScalarValues = state.affineScalarValues;
+  }
+
+  /// Intersect the current path with `other`, which shares its scopes.
+  ///
+  /// A scalar keeps its affine value only if neither path reassigned it since
+  /// `entryGenerations` or both paths assigned the same affine value.
+  void joinFlow(const FlowState& other, ArrayRef<uint64_t> entryGenerations) {
+    intersectInitialization(other);
+    for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
+      const auto otherGeneration = other.scalarGenerations[scalar];
+      if (scalarGenerations[scalar] == entryGenerations[scalar] &&
+          otherGeneration == entryGenerations[scalar]) {
+        continue;
+      }
+      scalarGenerations[scalar] =
+          std::max(scalarGenerations[scalar], otherGeneration);
+      auto& value = affineScalarValues[scalar];
+      const auto& otherValue = other.affineScalarValues[scalar];
+      if (!value || !otherValue || !sameAffineValue(*value, *otherValue)) {
+        value.reset();
+      }
+    }
+  }
+
+  // Loop exits are taken inside the body, so they may hold more slots than
+  // the current path; only the shared prefix is joined.
+  void mergeExitGenerations(ArrayRef<FlowState> exits) {
     for (const auto& exit : exits) {
-      for (size_t scalar = 0; scalar < scalars; ++scalar) {
+      for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
         scalarGenerations[scalar] =
             std::max(scalarGenerations[scalar], exit.scalarGenerations[scalar]);
       }
     }
   }
 
-  void intersectInitialization(const InitializationState& state,
-                               size_t registers, size_t scalars) {
-    for (size_t reg = 0; reg < registers; ++reg) {
+  void intersectInitialization(const FlowState& state) {
+    for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
       if (initializedBits[reg] != state.bits[reg]) {
         mutableBitInitialization(reg) &= *state.bits[reg];
       }
     }
-    for (size_t scalar = 0; scalar < scalars; ++scalar) {
+    for (size_t scalar = 0; scalar < initializedScalars.size(); ++scalar) {
       initializedScalars[scalar] =
           initializedScalars[scalar] && state.scalars[scalar];
     }
   }
 
+  // A loop body may run any number of times, so a scalar it reassigns has no
+  // known affine value after the loop.
+  void forgetLoopAssignments(ArrayRef<uint64_t> afterBodyGenerations) {
+    for (size_t scalar = 0; scalar < scalarGenerations.size(); ++scalar) {
+      if (afterBodyGenerations[scalar] != scalarGenerations[scalar]) {
+        scalarGenerations[scalar] = afterBodyGenerations[scalar];
+        affineScalarValues[scalar].reset();
+      }
+    }
+  }
+
   // The analyzed syntax and source manager are mandatory and outlive this run.
   const SyntaxProgram& syntax;
-  const llvm::SourceMgr& sources;
+  mutable SourceLocationResolver sourceLocations_;
   GatePolicy gatePolicy;
   TypedProgram program;
   struct Scope {
@@ -536,12 +587,21 @@ private:
   std::vector<ProgramOutput> implicitOutputs;
   std::vector<ProgramOutput> explicitOutputs;
   mutable std::vector<int8_t> constantExpressionStatus;
-  mutable std::vector<std::optional<Constant>> constantValues;
-  mutable std::vector<std::optional<ScalarType>> constantTypes;
+  // Values of constant expressions that have operands. Literals and names
+  // evaluate in constant time and most programs hold little else, so a slot
+  // per syntax expression would mostly stay unused.
+  mutable llvm::DenseMap<SyntaxExpressionId, Constant> constantValues;
+  // Set while evaluating an operand that `&&` or `||` skips. Such operands
+  // are only type-checked; see valueFailure.
+  bool typeCheckOnly_ = false;
   // Reuse the nodes created while deciding whether sizeof is constant.
   llvm::DenseMap<SyntaxExpressionId, ExpressionId> sizeOfExpressions_;
   std::optional<std::pair<SyntaxExpressionId, ExpressionId>> assignmentLhs_;
   StringRef activeGate_;
+  bool stdGatesIncluded_ = false;
+  bool qelib1Included_ = false;
+  // Array parameters view caller storage of unknown layout.
+  llvm::DenseSet<ArrayId> borrowedArrays_;
   std::set<uint64_t> hardwareQubits;
   uint64_t totalArrayElements = 0;
   std::optional<SyntaxIncludeContextId> currentIncludeContext;
@@ -587,22 +647,7 @@ private:
   }
 
   [[nodiscard]] SourceLocation getSourceLocation(const SMLoc location) const {
-    if (!currentIncludeContext) {
-      return sourceLocation(sources, location);
-    }
-    auto result = sourcePosition(sources, location);
-    auto context = currentIncludeContext;
-    while (context) {
-      const auto& include = syntax.includeContexts.at(*context);
-      const auto includeLocation = sourcePosition(sources, include.location);
-      result.includeStack.push_back({
-          .filename = includeLocation.filename,
-          .line = includeLocation.line,
-          .column = includeLocation.column,
-      });
-      context = include.parent;
-    }
-    return result;
+    return sourceLocations_.resolve(location, currentIncludeContext);
   }
 
   [[nodiscard]] LogicalResult fail(SourceLocation location,
@@ -616,6 +661,51 @@ private:
   [[nodiscard]] LogicalResult fail(const SMLoc location,
                                    const Twine& message) const {
     return fail(getSourceLocation(location), message);
+  }
+
+  /// Fail for an operand value, such as a zero divisor or an overflow.
+  ///
+  /// Operands that `&&` or `||` skip only need a type, so they get a zero of
+  /// the result type instead of a diagnostic.
+  [[nodiscard]] FailureOr<Constant>
+  valueFailure(const SMLoc location, const Twine& message,
+               const ScalarType type, const unsigned width = 0) const {
+    if (!typeCheckOnly_) {
+      return fail(location, message);
+    }
+    switch (type) {
+    case ScalarType::Int:
+      return Constant{.type = type, .value = int64_t{0}};
+    case ScalarType::Uint:
+      return Constant{
+          .type = type,
+          .integerWidth = width,
+          .value = uint64_t{0},
+      };
+    case ScalarType::Float:
+      return Constant{.type = type, .value = 0.0};
+    case ScalarType::Angle:
+      return Constant{
+          .type = type,
+          .value = FixedAngle{.bits = 0, .bitWidth = width},
+      };
+    case ScalarType::Bool:
+      break;
+    }
+    llvm_unreachable("value failures produce numeric constants");
+  }
+
+  /// Replace an integer bitwise operand that coerceUnsignedConstant rejects.
+  ///
+  /// The rejection depends on the value, so operands that are only
+  /// type-checked become zero instead.
+  [[nodiscard]] bool zeroSkippedInteger(Constant& operand,
+                                        const unsigned width) const {
+    if (!typeCheckOnly_ || !isInteger(operand.type)) {
+      return false;
+    }
+    operand = {.type = ScalarType::Uint, .integerWidth = width, .value = 0ULL};
+    return true;
   }
 
   [[nodiscard]] static llvm::DynamicAPInt
@@ -988,26 +1078,6 @@ private:
     return success();
   }
 
-  void restoreStatePrefix(
-      const std::vector<std::shared_ptr<BitInitialization>>& bitsInitialized,
-      const std::vector<bool>& scalarsInitialized,
-      const std::vector<uint64_t>& generations) {
-    for (size_t reg = 0; reg < bitsInitialized.size(); ++reg) {
-      initializedBits[reg] = bitsInitialized[reg];
-    }
-    for (size_t scalar = 0; scalar < scalarsInitialized.size(); ++scalar) {
-      initializedScalars[scalar] = scalarsInitialized[scalar];
-      scalarGenerations[scalar] = generations[scalar];
-    }
-  }
-
-  void restoreAffineScalarValuesPrefix(
-      const std::vector<std::optional<ExpressionId>>& values) {
-    const auto size = affineScalarValues.size();
-    affineScalarValues = values;
-    affineScalarValues.resize(size);
-  }
-
   [[nodiscard]] BitInitialization& mutableBitInitialization(size_t reg) {
     if (initializedBits[reg].use_count() != 1) {
       initializedBits[reg] =
@@ -1051,8 +1121,8 @@ private:
 
   [[nodiscard]] bool isGateDeclared(const GateCatalogEntry& gate) const {
     return gate.availability == GateAvailability::Language ||
-           (belongsToStdGates(gate.availability) && program.stdGatesIncluded) ||
-           (belongsToQELib1(gate.availability) && program.qelib1Included) ||
+           (belongsToStdGates(gate.availability) && stdGatesIncluded_) ||
+           (belongsToQELib1(gate.availability) && qelib1Included_) ||
            (program.openQASM2 && gate.name == "CX");
   }
 
@@ -1138,7 +1208,7 @@ private:
 
   [[nodiscard]] ConditionId addCondition(ConditionExpression condition) {
     const auto id = static_cast<ConditionId>(program.conditions.size());
-    program.conditions.push_back(std::move(condition));
+    program.conditions.push_back(condition);
     return id;
   }
 
@@ -1284,6 +1354,8 @@ private:
     if (!size) {
       return DEFAULT_ANGLE_WIDTH;
     }
+    // The width is part of the operand type, so it is always evaluated.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
     if (!isConstant) {
       return fail(location,
@@ -1316,7 +1388,9 @@ private:
     }
     const auto bits = quantizeAngle(std::get<double>(source.value), bitWidth);
     if (!bits) {
-      return fail(location, "angle conversion requires a finite float value");
+      return valueFailure(location,
+                          "angle conversion requires a finite float value",
+                          ScalarType::Angle, bitWidth);
     }
     return Constant{
         .type = ScalarType::Angle,
@@ -1328,7 +1402,8 @@ private:
   angleIntegerLiteral(const SyntaxExpressionId id,
                       const uint32_t bitWidth) const {
     const auto& expression = syntax.expressions[id];
-    if (expression.kind != Expr::Kind::Int || !expression.wideInteger.empty() ||
+    if (expression.kind != Expr::Kind::Int ||
+        !expression.wideInteger().empty() ||
         expression.integer > angleMask(bitWidth)) {
       return fail(expression.location,
                   "angle multiplication and division require a nonnegative "
@@ -1343,6 +1418,8 @@ private:
     if (!size) {
       return 64;
     }
+    // The width is part of the operand type, so it is always evaluated.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
     if (!isConstant) {
       return fail(location,
@@ -1410,9 +1487,7 @@ private:
       });
       return addCondition({
           .kind = ConditionKind::BitVectorComparison,
-          .location = getSourceLocation(syntax.expressions[syntaxId].location),
           .bit = {},
-          .measurement = {},
           .bitVectorComparisonLhs = value,
           .bitVectorComparisonRhs = zero,
           .comparison = ComparisonKind::NotEqual,
@@ -1426,10 +1501,8 @@ private:
       MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
       return addCondition({
           .kind = ConditionKind::Literal,
-          .location = getSourceLocation(syntax.expressions[syntaxId].location),
           .literal = asDouble(constant) != 0.0,
           .bit = {},
-          .measurement = {},
       });
     }
     MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
@@ -1448,9 +1521,7 @@ private:
     const auto zero = addConstant(zeroValue);
     return addCondition({
         .kind = ConditionKind::Comparison,
-        .location = getSourceLocation(syntax.expressions[syntaxId].location),
         .bit = {},
-        .measurement = {},
         .comparisonLhs = value,
         .comparisonRhs = zero,
         .comparison = ComparisonKind::NotEqual,
@@ -1467,14 +1538,18 @@ private:
 
   [[nodiscard]] FailureOr<Constant>
   evaluateConstant(const SyntaxExpressionId id) {
-    if (constantValues[id]) {
-      return *constantValues[id];
+    const auto& expression = syntax.expressions[id];
+    const bool hasOperands =
+        expression.lhs || expression.rhs || !expression.operands.empty();
+    if (hasOperands) {
+      if (const auto it = constantValues.find(id); it != constantValues.end()) {
+        return it->second;
+      }
     }
     const auto result = [&]() -> FailureOr<Constant> {
-      const auto& expression = syntax.expressions[id];
       switch (expression.kind) {
       case Expr::Kind::Int:
-        if (!expression.wideInteger.empty()) {
+        if (!expression.wideInteger().empty()) {
           return fail(expression.location,
                       "integer literal exceeds 64-bit constant evaluation");
         }
@@ -1492,7 +1567,10 @@ private:
             .value = expression.floatingPoint,
         };
       case Expr::Kind::Bool:
-        return Constant{.type = ScalarType::Bool, .value = expression.boolean};
+        return Constant{
+            .type = ScalarType::Bool,
+            .value = expression.integer != 0,
+        };
       case Expr::Kind::SizeOf: {
         MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
         const auto& value = program.expressions[size];
@@ -1607,8 +1685,9 @@ private:
           const auto value = std::get<uint64_t>(operand.value);
           if (syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
             if (value > (1ULL << 63U)) {
-              return fail(expression.location,
-                          "integer negation overflows i64");
+              return valueFailure(expression.location,
+                                  "integer negation overflows i64",
+                                  ScalarType::Int);
             }
             return Constant{
                 .type = ScalarType::Int,
@@ -1619,7 +1698,9 @@ private:
         }
         const auto value = std::get<int64_t>(operand.value);
         if (value == std::numeric_limits<int64_t>::min()) {
-          return fail(expression.location, "integer negation overflows i64");
+          return valueFailure(expression.location,
+                              "integer negation overflows i64",
+                              ScalarType::Int);
         }
         return Constant{.type = ScalarType::Int, .value = -value};
       }
@@ -1646,24 +1727,16 @@ private:
         const auto left = std::get<bool>(lhs.value);
         const auto shortCircuits =
             expression.kind == Expr::Kind::And ? !left : left;
-        if (shortCircuits) {
-          MQT_OQ3_TRY_ASSIGN(rhsType, constantExpressionType(*expression.rhs));
-          if (rhsType != ScalarType::Bool) {
-            return fail(expression.location,
-                        "logical operators require bool operands");
-          }
-          return Constant{.type = ScalarType::Bool, .value = left};
-        }
+        const llvm::SaveAndRestore skipped(typeCheckOnly_,
+                                           typeCheckOnly_ || shortCircuits);
         MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
         if (rhs.type != ScalarType::Bool) {
           return fail(expression.location,
                       "logical operators require bool operands");
         }
-        const auto right = std::get<bool>(rhs.value);
         return Constant{
             .type = ScalarType::Bool,
-            .value = expression.kind == Expr::Kind::And ? left && right
-                                                        : left || right,
+            .value = shortCircuits ? left : std::get<bool>(rhs.value),
         };
       }
       case Expr::Kind::Equal:
@@ -1818,8 +1891,10 @@ private:
           llvm_unreachable("not a unary math expression");
         }
         if (!std::isfinite(result)) {
-          return fail(expression.location,
-                      "constant math expression has a non-finite result");
+          return valueFailure(
+              expression.location,
+              "constant math expression has a non-finite result",
+              ScalarType::Float);
         }
         return Constant{.type = ScalarType::Float, .value = result};
       }
@@ -1856,227 +1931,10 @@ private:
     if (failed(result)) {
       return failure();
     }
-    constantValues[id] = *result;
-    return *result;
-  }
-
-  [[nodiscard]] FailureOr<ScalarType>
-  constantExpressionType(const SyntaxExpressionId id) {
-    if (constantTypes[id]) {
-      return *constantTypes[id];
+    // Skipped operands may hold zeros in place of failed values.
+    if (hasOperands && !typeCheckOnly_) {
+      constantValues.try_emplace(id, *result);
     }
-    const auto result = [&]() -> FailureOr<ScalarType> {
-      const auto& expression = syntax.expressions[id];
-      switch (expression.kind) {
-      case Expr::Kind::Int:
-        if (!expression.wideInteger.empty()) {
-          return fail(expression.location,
-                      "integer literal exceeds 64-bit constant evaluation");
-        }
-        return expression.integer <= static_cast<uint64_t>(
-                                         std::numeric_limits<int64_t>::max())
-                   ? ScalarType::Int
-                   : ScalarType::Uint;
-      case Expr::Kind::Float:
-        return ScalarType::Float;
-      case Expr::Kind::Bool:
-        return ScalarType::Bool;
-      case Expr::Kind::Identifier: {
-        if (const auto builtin = builtinConstant(expression.identifier)) {
-          return builtin->type;
-        }
-        const auto* symbol = lookup(expression.identifier);
-        if (symbol == nullptr || symbol->kind != SymbolKind::Constant ||
-            !symbol->constant) {
-          return fail(expression.location,
-                      "expression is not a compile-time constant");
-        }
-        return symbol->constant->type;
-      }
-      case Expr::Kind::FloatCast:
-      case Expr::Kind::BoolCast:
-      case Expr::Kind::BitString:
-      case Expr::Kind::BitCast:
-      case Expr::Kind::SizeOf:
-      case Expr::Kind::AngleCast: {
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(id));
-        return constant.type;
-      }
-      case Expr::Kind::IntCast:
-        return ScalarType::Int;
-      case Expr::Kind::UintCast:
-        return ScalarType::Uint;
-      case Expr::Kind::Neg: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "numeric negation requires a numeric operand");
-        }
-        return type;
-      }
-      case Expr::Kind::Not: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical negation requires a bool operand");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::And:
-      case Expr::Kind::Or: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        if (lhs != ScalarType::Bool || rhs != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::Equal:
-      case Expr::Kind::NotEqual:
-      case Expr::Kind::Less:
-      case Expr::Kind::LessEqual:
-      case Expr::Kind::Greater:
-      case Expr::Kind::GreaterEqual: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        const bool hasBoolOperand =
-            lhs == ScalarType::Bool || rhs == ScalarType::Bool;
-        const bool isBoolEquality = lhs == ScalarType::Bool &&
-                                    rhs == ScalarType::Bool &&
-                                    (expression.kind == Expr::Kind::Equal ||
-                                     expression.kind == Expr::Kind::NotEqual);
-        if (hasBoolOperand && !isBoolEquality) {
-          return fail(
-              expression.location,
-              "bool values only support equality comparisons with bool values");
-        }
-        return ScalarType::Bool;
-      }
-      case Expr::Kind::ArcCos:
-      case Expr::Kind::ArcSin:
-      case Expr::Kind::ArcTan: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Angle) {
-          return fail(
-              expression.location,
-              "inverse trigonometric functions require a float operand");
-        }
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Ceiling:
-      case Expr::Kind::Exp:
-      case Expr::Kind::Floor:
-      case Expr::Kind::Log:
-      case Expr::Kind::Sqrt: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        if (type == ScalarType::Angle) {
-          return fail(expression.location,
-                      "this math function does not accept an angle operand");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Cos:
-      case Expr::Kind::Sin:
-      case Expr::Kind::Tan: {
-        MQT_OQ3_TRY_ASSIGN(type, constantExpressionType(*expression.lhs));
-        if (type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        return ScalarType::Float;
-      }
-      case Expr::Kind::Add:
-      case Expr::Kind::Sub:
-      case Expr::Kind::Mul:
-      case Expr::Kind::Div:
-      case Expr::Kind::Mod:
-      case Expr::Kind::BuiltinMod:
-      case Expr::Kind::BuiltinPow:
-      case Expr::Kind::Pow: {
-        MQT_OQ3_TRY_ASSIGN(lhs, constantExpressionType(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, constantExpressionType(*expression.rhs));
-        if (lhs == ScalarType::Bool || rhs == ScalarType::Bool) {
-          return fail(expression.location,
-                      "arithmetic operators require numeric operands");
-        }
-        if (expression.kind == Expr::Kind::Mod &&
-            (lhs == ScalarType::Float || rhs == ScalarType::Float)) {
-          return fail(expression.location,
-                      "the '%' operator requires integer operands; use mod() "
-                      "for floating-point remainder");
-        }
-        if (lhs == ScalarType::Angle || rhs == ScalarType::Angle) {
-          if (expression.kind == Expr::Kind::Add ||
-              expression.kind == Expr::Kind::Sub ||
-              (expression.kind == Expr::Kind::Mul &&
-               lhs != ScalarType::Angle) ||
-              (expression.kind == Expr::Kind::Mul &&
-               rhs != ScalarType::Angle) ||
-              (expression.kind == Expr::Kind::Div && lhs == ScalarType::Angle &&
-               rhs != ScalarType::Angle)) {
-            return ScalarType::Angle;
-          }
-          if (expression.kind == Expr::Kind::Div && lhs == ScalarType::Angle &&
-              rhs == ScalarType::Angle) {
-            return ScalarType::Float;
-          }
-          return fail(expression.location,
-                      "unsupported arithmetic operation on angle operands");
-        }
-        if (lhs == ScalarType::Float || rhs == ScalarType::Float) {
-          return ScalarType::Float;
-        }
-        if (expression.kind == Expr::Kind::BuiltinPow &&
-            lhs == ScalarType::Int) {
-          MQT_OQ3_TRY_ASSIGN(rhsConstant, evaluateConstant(*expression.rhs));
-          if (rhs == ScalarType::Int &&
-              std::get<int64_t>(rhsConstant.value) < 0) {
-            return ScalarType::Float;
-          }
-          return ScalarType::Int;
-        }
-        return lhs == ScalarType::Uint || rhs == ScalarType::Uint
-                   ? ScalarType::Uint
-                   : ScalarType::Int;
-      }
-      case Expr::Kind::BitNot:
-      case Expr::Kind::BitAnd:
-      case Expr::Kind::BitOr:
-      case Expr::Kind::BitXor:
-      case Expr::Kind::ShiftLeft:
-      case Expr::Kind::ShiftRight: {
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstantBitwise(expression));
-        return constant.type;
-      }
-      case Expr::Kind::Index:
-      case Expr::Kind::Slice:
-      case Expr::Kind::Range:
-      case Expr::Kind::Concat:
-      case Expr::Kind::Call:
-        return fail(expression.location,
-                    "expression is not a compile-time constant");
-      case Expr::Kind::PopCount:
-        return ScalarType::Uint;
-      case Expr::Kind::RotateLeft:
-      case Expr::Kind::RotateRight:
-        return fail(expression.location,
-                    "bit-register rotations are not scalar expressions");
-      }
-      llvm_unreachable("unknown syntax expression kind");
-    }();
-    if (failed(result)) {
-      return failure();
-    }
-    constantTypes[id].emplace(*result);
     return *result;
   }
 
@@ -2084,7 +1942,8 @@ private:
   evaluateConstantBitwise(const SyntaxExpression& expression) {
     MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
     const auto width = lhs.integerWidth != 0 ? lhs.integerWidth : 64;
-    if (!coerceUnsignedConstant(lhs, width)) {
+    if (!coerceUnsignedConstant(lhs, width) &&
+        !zeroSkippedInteger(lhs, width)) {
       return fail(expression.location,
                   "bitwise operands require explicitly sized uint");
     }
@@ -2102,8 +1961,9 @@ private:
         }
         auto distance = asSigned(rhs);
         if (rhs.type == ScalarType::Int && (!distance || *distance < 0)) {
-          return fail(expression.location,
-                      "shift distance must be a nonnegative integer");
+          return valueFailure(expression.location,
+                              "shift distance must be a nonnegative integer",
+                              ScalarType::Uint, lhs.integerWidth);
         }
         const auto count = rhs.type == ScalarType::Uint
                                ? std::get<uint64_t>(rhs.value)
@@ -2113,7 +1973,8 @@ private:
                      ? result.shl(count)
                      : result.lshr(count);
       } else {
-        if (!coerceUnsignedConstant(rhs, lhs.integerWidth)) {
+        if (!coerceUnsignedConstant(rhs, lhs.integerWidth) &&
+            !zeroSkippedInteger(rhs, lhs.integerWidth)) {
           return fail(
               expression.location,
               "bitwise operands require matching explicitly sized uint");
@@ -2190,7 +2051,8 @@ private:
         MQT_OQ3_TRY_ASSIGN(
             divisor, angleIntegerLiteral(*expression.rhs, angle.bitWidth));
         if (divisor == 0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Angle, angle.bitWidth);
         }
         return Constant{
             .type = ScalarType::Angle,
@@ -2226,13 +2088,15 @@ private:
         break;
       case Expr::Kind::Div:
         if (right == 0.0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Float);
         }
         result = left / right;
         break;
       case Expr::Kind::BuiltinMod:
         if (right == 0.0) {
-          return fail(expression.location, "modulo by zero");
+          return valueFailure(expression.location, "modulo by zero",
+                              ScalarType::Float);
         }
         result = std::fmod(left, right);
         break;
@@ -2244,8 +2108,9 @@ private:
         llvm_unreachable("not a binary expression");
       }
       if (!std::isfinite(result)) {
-        return fail(expression.location,
-                    "constant arithmetic has a non-finite result");
+        return valueFailure(expression.location,
+                            "constant arithmetic has a non-finite result",
+                            ScalarType::Float);
       }
       return Constant{.type = ScalarType::Float, .value = result};
     }
@@ -2266,8 +2131,9 @@ private:
         }
       }
       if (overflow) {
-        return fail(expression.location,
-                    "constant integer arithmetic overflows i64");
+        return valueFailure(expression.location,
+                            "constant integer arithmetic overflows i64",
+                            ScalarType::Int);
       }
       return Constant{.type = ScalarType::Int, .value = result};
     }
@@ -2293,14 +2159,16 @@ private:
         break;
       case Expr::Kind::Div:
         if (right == 0) {
-          return fail(expression.location, "division by zero");
+          return valueFailure(expression.location, "division by zero",
+                              ScalarType::Uint);
         }
         result = left / right;
         break;
       case Expr::Kind::Mod:
       case Expr::Kind::BuiltinMod:
         if (right == 0) {
-          return fail(expression.location, "modulo by zero");
+          return valueFailure(expression.location, "modulo by zero",
+                              ScalarType::Uint);
         }
         result = left % right;
         break;
@@ -2336,7 +2204,8 @@ private:
       break;
     case Expr::Kind::Div:
       if (right == 0) {
-        return fail(expression.location, "division by zero");
+        return valueFailure(expression.location, "division by zero",
+                            ScalarType::Int);
       }
       if (left == std::numeric_limits<int64_t>::min() && right == -1) {
         overflow = true;
@@ -2347,7 +2216,8 @@ private:
     case Expr::Kind::Mod:
     case Expr::Kind::BuiltinMod:
       if (right == 0) {
-        return fail(expression.location, "modulo by zero");
+        return valueFailure(expression.location, "modulo by zero",
+                            ScalarType::Int);
       }
       if (left == std::numeric_limits<int64_t>::min() && right == -1) {
         overflow = true;
@@ -2360,8 +2230,9 @@ private:
       if (right < 0) {
         assert(expression.kind == Expr::Kind::Pow &&
                "negative built-in powers use the floating overload");
-        return fail(expression.location,
-                    "integer power requires a nonnegative exponent");
+        return valueFailure(expression.location,
+                            "integer power requires a nonnegative exponent",
+                            ScalarType::Int);
       }
       result = 1;
       auto base = left;
@@ -2381,8 +2252,9 @@ private:
       llvm_unreachable("not a binary expression");
     }
     if (overflow) {
-      return fail(expression.location,
-                  "constant integer arithmetic overflows i64");
+      return valueFailure(expression.location,
+                          "constant integer arithmetic overflows i64",
+                          ScalarType::Int);
     }
     return Constant{.type = ScalarType::Int, .value = result};
   }
@@ -2523,12 +2395,7 @@ private:
       });
     }
     if (expression.kind == Expr::Kind::BitString) {
-      llvm::SmallString<64> digits;
-      for (char digit : expression.identifier) {
-        if (digit != '_') {
-          digits.push_back(digit);
-        }
-      }
+      const auto digits = withoutDigitSeparators(expression.identifier);
       if (digits.size() > IntegerType::kMaxWidth ||
           (expectedWidth && *expectedWidth != digits.size())) {
         return fail(expression.location,
@@ -2595,18 +2462,18 @@ private:
         return failure();
       }
       auto width = program.registers[reg].width;
-      std::vector<frontend::BitReference> selection;
+      SmallVector<frontend::BitReference, 1> selection;
       if (expression.slice) {
-        MQT_OQ3_TRY_ASSIGN(bits,
-                           resolveBits(
-                               {
-                                   .location = expression.location,
-                                   .identifier = expression.identifier,
-                                   .slice = expression.slice,
-                                   .additionalIndices = expression.operands,
-                               },
-                               /*collapseWholeRegisterSlice=*/true));
-        selection = std::move(bits);
+        if (failed(resolveBits(
+                {
+                    .location = expression.location,
+                    .identifier = expression.identifier,
+                    .slice = expression.slice,
+                    .additionalIndices = expression.operands,
+                },
+                selection, /*collapseWholeRegisterSlice=*/true))) {
+          return failure();
+        }
       }
       if (!selection.empty()) {
         width = selection.size();
@@ -2627,7 +2494,7 @@ private:
           .kind = BitVectorExpressionKind::Register,
           .width = width,
           .reg = reg,
-          .selection = std::move(selection),
+          .selection = ArrayRef(selection).vec(),
       });
     }
 
@@ -2640,8 +2507,8 @@ private:
         expression.kind != Expr::Kind::ShiftRight) {
       llvm::APInt value(static_cast<unsigned>(*expectedWidth), 0);
       if (expression.kind == Expr::Kind::Int &&
-          !expression.wideInteger.empty()) {
-        const auto parsed = parseWideInteger(expression.wideInteger);
+          !expression.wideInteger().empty()) {
+        const auto parsed = parseWideInteger(expression.wideInteger());
         if (parsed.getActiveBits() > *expectedWidth) {
           return fail(expression.location,
                       "bit-vector constant does not fit the operand width");
@@ -3601,7 +3468,10 @@ private:
               return fail(statement.location, "delay requires OpenQASM 3");
             }
             MQT_OQ3_TRY_ASSIGN(duration, resolveDuration(data.duration));
-            MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(data.operand));
+            SmallVector<QubitReference, 1> qubits;
+            if (failed(resolveQubitOperand(data.operand, qubits))) {
+              return failure();
+            }
             if (qubits.size() != 1) {
               return fail(data.operand.location,
                           "delay requires a single qubit");
@@ -3672,13 +3542,8 @@ private:
                       : "break requires an enclosing for or while loop");
             }
             if (activePath) {
-              loopExits.back().push_back({
-                  .bits = initializedBits,
-                  .scalars = initializedScalars,
-                  .scalarGenerations = scalarGenerations,
-
-                  .continuing = continuing,
-              });
+              loopExits.back().push_back(snapshot());
+              loopExits.back().back().continuing = continuing;
             }
             reachable = false;
             using Jump = std::conditional_t<continuing, ContinueStatement,
@@ -3706,8 +3571,8 @@ private:
   [[nodiscard]] LogicalResult
   activateStandardLibrary(SMLoc location, const StandardLibraryKind kind) {
     auto& alreadyIncluded = kind == StandardLibraryKind::StdGates
-                                ? program.stdGatesIncluded
-                                : program.qelib1Included;
+                                ? stdGatesIncluded_
+                                : qelib1Included_;
     if (alreadyIncluded) {
       return fail(location, kind == StandardLibraryKind::StdGates
                                 ? "stdgates.inc is included more than once"
@@ -4128,6 +3993,8 @@ private:
         found != sizeOfExpressions_.end()) {
       return found->second;
     }
+    // The analyzed operands are kept for reuse, so they need real values.
+    const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
     const auto& expression = syntax.expressions[id];
     MQT_OQ3_TRY_ASSIGN(
         source, analyzeArraySource(
@@ -4459,7 +4326,7 @@ private:
 
   [[nodiscard]] std::optional<size_t>
   constantArrayOffset(ArrayId array, ArrayRef<ExpressionId> indices) const {
-    if (program.arrays[array].borrowed) {
+    if (borrowedArrays_.contains(array)) {
       return std::nullopt;
     }
     size_t offset = 0;
@@ -4602,12 +4469,12 @@ private:
     if ((!assignment.target.index || assignment.target.slice) &&
         !program.registers[targetReg].isScalar) {
       auto width = program.registers[targetReg].width;
-      std::vector<frontend::BitReference> selection;
+      SmallVector<frontend::BitReference, 1> selection;
       if (assignment.target.slice) {
-        MQT_OQ3_TRY_ASSIGN(targets,
-                           resolveBits(assignment.target,
-                                       /*collapseWholeRegisterSlice=*/true));
-        selection = std::move(targets);
+        if (failed(resolveBits(assignment.target, selection,
+                               /*collapseWholeRegisterSlice=*/true))) {
+          return failure();
+        }
         if (!selection.empty()) {
           width = selection.size();
         }
@@ -4626,12 +4493,15 @@ private:
           addStatement(location, BitVectorAssignmentStatement{
                                      .target = targetReg,
                                      .value = bitVector,
-                                     .selection = std::move(selection),
+                                     .selection = ArrayRef(selection).vec(),
                                  }));
       destination.push_back(statement);
       return success();
     }
-    MQT_OQ3_TRY_ASSIGN(targets, resolveBits(assignment.target));
+    SmallVector<frontend::BitReference, 1> targets;
+    if (failed(resolveBits(assignment.target, targets))) {
+      return failure();
+    }
     if (targets.size() > 1) {
       return fail(
           location,
@@ -4809,9 +4679,9 @@ private:
             .shape = type.array->shape,
             .name = parameter.identifier.str(),
             .location = getSourceLocation(location),
-            .borrowed = true,
             .readonly = type.array->readonly,
         });
+        borrowedArrays_.insert(symbol);
         arrayStateSlots_.push_back(initializedBits.size());
         arraysWithInitializers_.push_back(true);
         // Callers establish complete initialization for each borrowed view.
@@ -5162,11 +5032,14 @@ private:
 
   [[nodiscard]] FailureOr<StatementId>
   analyzeMeasurement(SMLoc location, const SyntaxMeasurement& measurement) {
-    MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(measurement.source));
+    SmallVector<QubitReference, 1> qubits;
+    if (failed(resolveQubitOperand(measurement.source, qubits))) {
+      return failure();
+    }
     if (!measurement.target) {
       return addStatement(location, MeasurementStatement{
                                         .targets = {},
-                                        .qubits = std::move(qubits),
+                                        .qubits = ArrayRef(qubits).vec(),
                                     });
     }
     const auto* destination = lookup(measurement.target->identifier);
@@ -5180,7 +5053,10 @@ private:
       return fail(location,
                   "measurement assignment requires a bit-register destination");
     }
-    MQT_OQ3_TRY_ASSIGN(targets, resolveBits(*measurement.target));
+    SmallVector<frontend::BitReference, 1> targets;
+    if (failed(resolveBits(*measurement.target, targets))) {
+      return failure();
+    }
     if (targets.size() != qubits.size()) {
       return fail(
           location,
@@ -5190,15 +5066,19 @@ private:
       markBitInitialized(target);
     }
     return addStatement(location, MeasurementStatement{
-                                      .targets = std::move(targets),
-                                      .qubits = std::move(qubits),
+                                      .targets = ArrayRef(targets).vec(),
+                                      .qubits = ArrayRef(qubits).vec(),
                                   });
   }
 
   [[nodiscard]] FailureOr<StatementId> analyzeReset(SMLoc location,
                                                     const SyntaxReset& reset) {
-    MQT_OQ3_TRY_ASSIGN(qubits, resolveQubitOperand(reset.operand));
-    return addStatement(location, ResetStatement{.qubits = std::move(qubits)});
+    SmallVector<QubitReference, 1> qubits;
+    if (failed(resolveQubitOperand(reset.operand, qubits))) {
+      return failure();
+    }
+    return addStatement(location,
+                        ResetStatement{.qubits = ArrayRef(qubits).vec()});
   }
 
   [[nodiscard]] FailureOr<StatementId>
@@ -5236,7 +5116,10 @@ private:
       }
     }
     for (const auto& operand : barrier.operands) {
-      MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
+      SmallVector<QubitReference, 1> selection;
+      if (failed(resolveQubitOperand(operand, selection))) {
+        return failure();
+      }
       if (failed(checkRegisterExpansion(qubits.size() + selection.size(),
                                         location))) {
         return failure();
@@ -5320,10 +5203,7 @@ private:
     const bool entryActive = activePath;
     activePath = entryActive && (!knownCondition || *knownCondition);
     reachable = entryReachable;
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto thenResult =
         analyzeBody(conditional.thenStatements, result.thenStatements,
@@ -5335,14 +5215,8 @@ private:
     const bool thenReachable =
         reachable && (!knownCondition || *knownCondition);
     leaveScope();
-    const auto afterThenBitsInitialized = initializedBits;
-    const auto afterThenInitialized = initializedScalars;
-    const auto afterThenGenerations = scalarGenerations;
-    const auto afterThenAffineScalarValues = affineScalarValues;
-
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+    const auto afterThen = snapshot();
+    restore(before);
     activePath = entryActive && (!knownCondition || !*knownCondition);
     reachable = entryReachable;
     enterScope();
@@ -5358,62 +5232,13 @@ private:
     activePath = entryActive;
     reachable = thenReachable || elseReachable;
     leaveScope();
-    const auto afterElseBitsInitialized = initializedBits;
-    const auto afterElseInitialized = initializedScalars;
-    const auto afterElseGenerations = scalarGenerations;
-    const auto afterElseAffineScalarValues = affineScalarValues;
 
-    if (!thenReachable && elseReachable) {
-      return addStatement(location, std::move(result));
-    }
-    if (thenReachable && !elseReachable) {
-      restoreStatePrefix(afterThenBitsInitialized, afterThenInitialized,
-                         afterThenGenerations);
-      restoreAffineScalarValuesPrefix(afterThenAffineScalarValues);
-      return addStatement(location, std::move(result));
-    }
-    if (knownCondition) {
-      const auto& knownBitsInitialized =
-          *knownCondition ? afterThenBitsInitialized : afterElseBitsInitialized;
-      const auto& knownInitialized =
-          *knownCondition ? afterThenInitialized : afterElseInitialized;
-      const auto& knownGenerations =
-          *knownCondition ? afterThenGenerations : afterElseGenerations;
-      const auto& knownAffineScalarValues = *knownCondition
-                                                ? afterThenAffineScalarValues
-                                                : afterElseAffineScalarValues;
-      restoreStatePrefix(knownBitsInitialized, knownInitialized,
-                         knownGenerations);
-      restoreAffineScalarValuesPrefix(knownAffineScalarValues);
-      return addStatement(location, std::move(result));
-    }
-
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
-    for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-      initializedBits[reg] = afterThenBitsInitialized[reg];
-      if (initializedBits[reg] != afterElseBitsInitialized[reg]) {
-        mutableBitInitialization(reg) &= *afterElseBitsInitialized[reg];
-      }
-    }
-    for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-      initializedScalars[scalar] =
-          afterThenInitialized[scalar] && afterElseInitialized[scalar];
-      scalarGenerations[scalar] =
-          std::max(afterThenGenerations[scalar], afterElseGenerations[scalar]);
-      if (afterThenGenerations[scalar] == beforeGenerations[scalar] &&
-          afterElseGenerations[scalar] == beforeGenerations[scalar]) {
-        continue;
-      }
-      if (afterThenAffineScalarValues[scalar] &&
-          afterElseAffineScalarValues[scalar] &&
-          sameAffineValue(*afterThenAffineScalarValues[scalar],
-                          *afterElseAffineScalarValues[scalar])) {
-        affineScalarValues[scalar] = afterThenAffineScalarValues[scalar];
-      } else {
-        affineScalarValues[scalar].reset();
-      }
+    if (knownCondition ? *knownCondition : thenReachable && !elseReachable) {
+      restore(afterThen);
+    } else if (!knownCondition && thenReachable == elseReachable) {
+      const auto afterElse = snapshot();
+      restore(afterThen);
+      joinFlow(afterElse, before.scalarGenerations);
     }
     return addStatement(location, std::move(result));
   }
@@ -5532,10 +5357,7 @@ private:
       }
     }
 
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto scalar = static_cast<ScalarId>(program.scalars.size());
     program.scalars.push_back({
@@ -5595,17 +5417,13 @@ private:
       leaveScope();
       return failure();
     }
-    const auto afterBodyBitsInitialized = initializedBits;
-    const auto afterBodyInitialized = initializedScalars;
-    mergeExitGenerations(exits, beforeGenerations.size());
-    const auto afterBodyGenerations = scalarGenerations;
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+    mergeExitGenerations(exits);
+    const auto afterBody = snapshot();
+    restore(before);
     bool rangeMayExecute = true;
     if (!loop.iterable) {
       MQT_OQ3_TRY_ASSIGN(constantStart, isConstantExpression(loop.start));
@@ -5626,24 +5444,14 @@ private:
     if (nonempty) {
       rangeMayExecute = *nonempty;
       if (*nonempty) {
-        for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-          initializedBits[reg] = afterBodyBitsInitialized[reg];
-        }
-        for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-          initializedScalars[scalar] = afterBodyInitialized[scalar];
-        }
+        initializedBits = afterBody.bits;
+        initializedScalars = afterBody.scalars;
       }
     }
     if (rangeMayExecute) {
-      for (size_t scalar = 0; scalar < beforeGenerations.size(); ++scalar) {
-        if (afterBodyGenerations[scalar] != beforeGenerations[scalar]) {
-          affineScalarValues[scalar].reset();
-        }
-        scalarGenerations[scalar] = afterBodyGenerations[scalar];
-      }
+      forgetLoopAssignments(afterBody.scalarGenerations);
       for (const auto& state : exits) {
-        intersectInitialization(state, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
+        intersectInitialization(state);
       }
     }
     return addStatement(location, std::move(result));
@@ -5656,10 +5464,7 @@ private:
         .condition = condition,
         .body = {},
     };
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
+    const auto before = snapshot();
     enterScope();
     const auto outerLoopVariantScalars = loopVariantScalars;
     llvm::DenseSet<StringRef> blockLocalScalars;
@@ -5676,30 +5481,20 @@ private:
     if (failed(bodyResult)) {
       return failure();
     }
-    mergeExitGenerations(exits, beforeGenerations.size());
+    mergeExitGenerations(exits);
     const auto afterBodyGenerations = scalarGenerations;
-    restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                       beforeGenerations);
-    restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
-    for (size_t scalar = 0; scalar < beforeGenerations.size(); ++scalar) {
-      scalarGenerations[scalar] =
-          std::max(beforeGenerations[scalar], afterBodyGenerations[scalar]);
-      if (afterBodyGenerations[scalar] != beforeGenerations[scalar]) {
-        affineScalarValues[scalar].reset();
-      }
-    }
+    restore(before);
+    forgetLoopAssignments(afterBodyGenerations);
     llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
     MQT_OQ3_TRY_ASSIGN(knownCondition, constantCondition(loop.condition));
     if (knownCondition && *knownCondition && !exits.empty()) {
-      for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
-        initializedBits[reg] = exits.front().bits[reg];
-      }
-      for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-        initializedScalars[scalar] = exits.front().scalars[scalar];
-      }
+      const auto& first = exits.front();
+      std::copy_n(first.bits.begin(), initializedBits.size(),
+                  initializedBits.begin());
+      std::copy_n(first.scalars.begin(), initializedScalars.size(),
+                  initializedScalars.begin());
       for (const auto& state : exits) {
-        intersectInitialization(state, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
+        intersectInitialization(state);
       }
     }
     return addStatement(location, std::move(result));
@@ -5720,22 +5515,12 @@ private:
     }
 
     std::set<int64_t> labels;
-    const auto beforeBitsInitialized = initializedBits;
-    const auto beforeInitialized = initializedScalars;
-    const auto beforeGenerations = scalarGenerations;
-    const auto beforeAffineScalarValues = affineScalarValues;
-    InitializationState merged{
-        .bits = beforeBitsInitialized,
-        .scalars = beforeInitialized,
-        .scalarGenerations = beforeGenerations,
-    };
-    auto mergedAffineScalarValues = beforeAffineScalarValues;
+    const auto before = snapshot();
+    auto merged = before;
     const auto analyzeBranch =
         [&](const ArrayRef<SyntaxStatementId> syntaxStatements,
             std::vector<StatementId>& statements) -> LogicalResult {
-      restoreStatePrefix(beforeBitsInitialized, beforeInitialized,
-                         beforeGenerations);
-      restoreAffineScalarValuesPrefix(beforeAffineScalarValues);
+      restore(before);
       reachable = entryReachable;
       enterScope();
       const auto branchResult =
@@ -5748,28 +5533,10 @@ private:
         return success();
       }
       if (anyFallthrough) {
-        intersectInitialization(merged, beforeBitsInitialized.size(),
-                                beforeInitialized.size());
-        for (size_t scalar = 0; scalar < beforeInitialized.size(); ++scalar) {
-          if (merged.scalarGenerations[scalar] == beforeGenerations[scalar] &&
-              scalarGenerations[scalar] == beforeGenerations[scalar]) {
-            continue;
-          }
-          const auto previous = mergedAffineScalarValues[scalar];
-          const auto current = affineScalarValues[scalar];
-          if (!previous || !current || !sameAffineValue(*previous, *current)) {
-            affineScalarValues[scalar].reset();
-          }
-        }
+        joinFlow(merged, before.scalarGenerations);
       }
       anyFallthrough = true;
-      merged.bits = initializedBits;
-      merged.scalars = initializedScalars;
-      mergedAffineScalarValues = affineScalarValues;
-      for (size_t index = 0; index < beforeGenerations.size(); ++index) {
-        merged.scalarGenerations[index] =
-            std::max(merged.scalarGenerations[index], scalarGenerations[index]);
-      }
+      merged = snapshot();
       return success();
     };
 
@@ -5813,11 +5580,10 @@ private:
       return failure();
     }
 
-    restoreStatePrefix(merged.bits, merged.scalars, merged.scalarGenerations);
-    restoreAffineScalarValuesPrefix(mergedAffineScalarValues);
+    restore(merged);
     if (!anyFallthrough) {
       // An absent fallthrough path must not constrain loop-exit initialization.
-      for (size_t reg = 0; reg < beforeBitsInitialized.size(); ++reg) {
+      for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
         mutableBitInitialization(reg).set();
       }
       llvm::fill(initializedScalars, true);
@@ -5867,7 +5633,6 @@ private:
   analyzeCondition(const SyntaxExpressionId syntaxId) {
     const auto& condition = syntax.expressions[syntaxId];
     ConditionExpression typed{};
-    typed.location = getSourceLocation(condition.location);
     MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
     if (isConstant) {
       MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
@@ -5876,7 +5641,7 @@ private:
       }
       typed.kind = ConditionKind::Literal;
       typed.literal = std::get<bool>(constant.value);
-      return addCondition(std::move(typed));
+      return addCondition(typed);
     }
     switch (condition.kind) {
     case Expr::Kind::Call: {
@@ -5921,9 +5686,16 @@ private:
         return fail(condition.location, "identifier '" + condition.identifier +
                                             "' is not bool or a classical bit");
       }
-      MQT_OQ3_TRY_ASSIGN(bits, resolveBits({.location = condition.location,
-                                            .identifier = condition.identifier,
-                                            .index = std::nullopt}));
+      SmallVector<frontend::BitReference, 1> bits;
+      if (failed(resolveBits(
+              {
+                  .location = condition.location,
+                  .identifier = condition.identifier,
+                  .index = std::nullopt,
+              },
+              bits))) {
+        return failure();
+      }
       if (bits.size() != 1) {
         return fail(condition.location,
                     "condition must select exactly one classical bit");
@@ -5948,11 +5720,17 @@ private:
             addConstant({.type = ScalarType::Bool, .value = true});
         break;
       }
-      MQT_OQ3_TRY_ASSIGN(
-          bits, resolveBits({.location = condition.location,
-                             .identifier = condition.identifier,
-                             .index = condition.lhs,
-                             .additionalIndices = condition.operands}));
+      SmallVector<frontend::BitReference, 1> bits;
+      if (failed(resolveBits(
+              {
+                  .location = condition.location,
+                  .identifier = condition.identifier,
+                  .index = condition.lhs,
+                  .additionalIndices = condition.operands,
+              },
+              bits))) {
+        return failure();
+      }
       if (bits.size() != 1) {
         return fail(condition.location,
                     "condition must select exactly one classical bit");
@@ -6029,8 +5807,8 @@ private:
         }
         llvm::APInt expectedBits;
         if (constantSyntax->kind == Expr::Kind::Int &&
-            !constantSyntax->wideInteger.empty()) {
-          expectedBits = parseWideInteger(constantSyntax->wideInteger);
+            !constantSyntax->wideInteger().empty()) {
+          expectedBits = parseWideInteger(constantSyntax->wideInteger());
         } else {
           MQT_OQ3_TRY_ASSIGN(expected, evaluateConstant(constantSyntaxId));
           if (!isInteger(expected.type) ||
@@ -6052,10 +5830,8 @@ private:
                               registerComparison == ComparisonKind::LessEqual;
           return addCondition({
               .kind = ConditionKind::Literal,
-              .location = getSourceLocation(condition.location),
               .literal = result,
               .bit = {},
-              .measurement = {},
           });
         }
         expectedBits = expectedBits.zextOrTrunc(static_cast<unsigned>(width));
@@ -6071,9 +5847,7 @@ private:
         });
         return addCondition({
             .kind = ConditionKind::BitVectorComparison,
-            .location = getSourceLocation(condition.location),
             .bit = {},
-            .measurement = {},
             .bitVectorComparisonLhs = reg,
             .bitVectorComparisonRhs = expected,
             .comparison = registerComparison,
@@ -6101,9 +5875,7 @@ private:
         }
         return addCondition({
             .kind = ConditionKind::BitVectorComparison,
-            .location = getSourceLocation(condition.location),
             .bit = {},
-            .measurement = {},
             .bitVectorComparisonLhs = *lhs,
             .bitVectorComparisonRhs = *rhs,
             .comparison = typed.comparison,
@@ -6166,7 +5938,7 @@ private:
     default:
       return fail(condition.location, "condition must have bool type");
     }
-    return addCondition(std::move(typed));
+    return addCondition(typed);
   }
 
   [[nodiscard]] LogicalResult
@@ -6347,10 +6119,13 @@ private:
       emittedOperandCount = addedControls + activeBaseOperands;
     }
 
-    SmallVector<std::vector<QubitReference>, 3> selections;
+    SmallVector<SmallVector<QubitReference, 1>, 3> selections;
     std::optional<size_t> registerWidth;
     for (const auto& operand : call.operands) {
-      MQT_OQ3_TRY_ASSIGN(selection, resolveQubitOperand(operand));
+      auto& selection = selections.emplace_back();
+      if (failed(resolveQubitOperand(operand, selection))) {
+        return failure();
+      }
       // Registers and slices are nonempty, even when they have only one lane.
       const auto& first = selection.front();
       const bool registerOperand = !operand.index &&
@@ -6363,7 +6138,6 @@ private:
         }
         registerWidth = selection.size();
       }
-      selections.push_back(std::move(selection));
     }
 
     const auto broadcastWidth = registerWidth.value_or(1);
@@ -6412,7 +6186,8 @@ private:
     if (qubits.size() == 2) {
       return proveDistinct(qubits.front(), qubits.back(), affineComparisons);
     }
-    llvm::DenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>> seen;
+    llvm::SmallDenseSet<std::tuple<QubitReferenceKind, uint32_t, uint64_t>, 8>
+        seen;
     bool hasAffineOperand = false;
     for (const auto& qubit : qubits) {
       if (qubit.provenIndex) {
@@ -6450,21 +6225,22 @@ private:
     return true;
   }
 
-  [[nodiscard]] FailureOr<std::vector<QubitReference>>
-  resolveQubitOperand(const Operand& operand) {
+  /// Appends the qubits selected by @p operand to @p selection.
+  [[nodiscard]] LogicalResult
+  resolveQubitOperand(const Operand& operand,
+                      SmallVectorImpl<QubitReference>& selection) {
     if (operand.hardwareQubit) {
       if (!activeGate_.empty()) {
         return fail(operand.location,
                     "hardware qubits are not allowed in gate definitions");
       }
       hardwareQubits.insert(*operand.hardwareQubit);
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::Hardware,
-              .index = *operand.hardwareQubit,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::Hardware,
+          .index = *operand.hardwareQubit,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     const auto* symbol = lookup(operand.identifier);
     if (!activeGate_.empty()) {
@@ -6475,13 +6251,12 @@ private:
       if (operand.index || operand.slice) {
         return fail(operand.location, "gate-local qubits cannot be indexed");
       }
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::GateArgument,
-              .symbol = symbol->id,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::GateArgument,
+          .symbol = symbol->id,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     if (symbol == nullptr || symbol->kind != SymbolKind::Register ||
         program.registers[symbol->id].kind != RegisterKind::Qubit) {
@@ -6507,18 +6282,16 @@ private:
     if (operand.slice) {
       MQT_OQ3_TRY_ASSIGN(indices, resolveSliceIndices(*operand.slice, width,
                                                       operand.location));
-      std::vector<QubitReference> selection;
       for (const auto index : indices) {
         selection.push_back(makeReference(index));
       }
-      return selection;
+      return success();
     }
     if (!operand.index) {
       if (failed(checkRegisterExpansion(width, operand.location))) {
         return failure();
       }
-      std::vector<QubitReference> selection;
-      selection.reserve(width);
+      selection.reserve(selection.size() + width);
       for (uint64_t index = 0; index < width; ++index) {
         selection.push_back({
             .kind = QubitReferenceKind::Register,
@@ -6527,7 +6300,7 @@ private:
             .provenIndex = std::nullopt,
         });
       }
-      return selection;
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(constant,
                        constantIndex(*operand.index, width, operand.location));
@@ -6536,14 +6309,13 @@ private:
         return fail(operand.location,
                     "cannot prove that qubit index is in bounds");
       }
-      return std::vector<QubitReference>{
-          {
-              .kind = QubitReferenceKind::Register,
-              .symbol = reg,
-              .index = *constant,
-              .provenIndex = std::nullopt,
-          },
-      };
+      selection.push_back({
+          .kind = QubitReferenceKind::Register,
+          .symbol = reg,
+          .index = *constant,
+          .provenIndex = std::nullopt,
+      });
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(index, analyzeExpression(*operand.index));
     if (!isInteger(program.expressions[index].type)) {
@@ -6555,7 +6327,8 @@ private:
       return fail(operand.location,
                   "cannot prove that qubit index is in bounds");
     }
-    return std::vector<QubitReference>{makeReference(*normalized)};
+    selection.push_back(makeReference(*normalized));
+    return success();
   }
 
   [[nodiscard]] LogicalResult checkBitRegisterScope(RegisterId reg,
@@ -6568,8 +6341,10 @@ private:
     return success();
   }
 
-  [[nodiscard]] FailureOr<std::vector<frontend::BitReference>>
+  /// Appends the classical bits selected by @p reference to @p bits.
+  [[nodiscard]] LogicalResult
   resolveBits(const BitReference& reference,
+              SmallVectorImpl<frontend::BitReference>& bits,
               bool collapseWholeRegisterSlice = false) {
     if (!reference.additionalIndices.empty()) {
       return fail(reference.location, "only arrays support multiple indices");
@@ -6605,23 +6380,21 @@ private:
                          resolveSliceIndices(*reference.slice, width,
                                              reference.location,
                                              collapseWholeRegisterSlice));
-      std::vector<frontend::BitReference> result;
       for (const auto index : indices) {
-        result.push_back(makeReference(index));
+        bits.push_back(makeReference(index));
       }
-      return result;
+      return success();
     }
     if (!reference.index) {
-      std::vector<frontend::BitReference> result;
-      result.reserve(width);
+      bits.reserve(bits.size() + width);
       for (uint64_t index = 0; index < width; ++index) {
-        result.push_back({
+        bits.push_back({
             .reg = reg,
             .index = index,
             .dynamicIndex = std::nullopt,
         });
       }
-      return result;
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(
         constant, constantIndex(*reference.index, width, reference.location));
@@ -6629,9 +6402,9 @@ private:
       if (*constant >= width) {
         return fail(reference.location, "classical bit index is out of bounds");
       }
-      return std::vector<frontend::BitReference>{
-          {.reg = reg, .index = *constant, .dynamicIndex = std::nullopt},
-      };
+      bits.push_back(
+          {.reg = reg, .index = *constant, .dynamicIndex = std::nullopt});
+      return success();
     }
     MQT_OQ3_TRY_ASSIGN(dynamic, analyzeExpression(*reference.index));
     if (!isInteger(program.expressions[dynamic].type)) {
@@ -6639,11 +6412,11 @@ private:
                   "classical bit index must be an integer expression");
     }
     if (const auto normalized = normalizeProvenIndex(dynamic, width)) {
-      return std::vector<frontend::BitReference>{makeReference(*normalized)};
+      bits.push_back(makeReference(*normalized));
+      return success();
     }
-    return std::vector<frontend::BitReference>{
-        {.reg = reg, .dynamicIndex = dynamic},
-    };
+    bits.push_back({.reg = reg, .dynamicIndex = dynamic});
+    return success();
   }
 
   [[nodiscard]] bool
@@ -6710,53 +6483,47 @@ private:
 
 } // namespace
 
-static SourceLocation sourcePosition(const llvm::SourceMgr& sources,
-                                     llvm::SMLoc location) {
-  if (!location.isValid()) {
+SourceLocation
+SourceLocationResolver::resolve(llvm::SMLoc location,
+                                std::optional<SyntaxIncludeContextId> context) {
+  const auto bufferId =
+      location.isValid() ? sources_.FindBufferContainingLoc(location) : 0;
+  if (bufferId == 0 && !context) {
     return {};
   }
-  const auto bufferId = sources.FindBufferContainingLoc(location);
-  if (bufferId == 0) {
-    return {};
-  }
-  const auto [line, column] = sources.getLineAndColumn(location, bufferId);
-  const auto* buffer = sources.getMemoryBuffer(bufferId);
-  return {
-      .filename = buffer->getBufferIdentifier().str(),
-      .line = line,
-      .column = column,
-      .includeStack = {},
-  };
-}
-
-SourceLocation sourceLocation(const llvm::SourceMgr& sources,
-                              const llvm::SMLoc location) {
-  if (!location.isValid()) {
-    return {};
-  }
-  auto result = sourcePosition(sources, location);
-  const auto bufferId = sources.FindBufferContainingLoc(location);
-  if (bufferId == 0) {
-    return result;
-  }
-  auto parent = sources.getParentIncludeLoc(bufferId);
-  while (parent.isValid()) {
-    const auto parentBufferId = sources.FindBufferContainingLoc(parent);
-    if (parentBufferId == 0) {
-      break;
-    }
-    const auto [parentLine, parentColumn] =
-        sources.getLineAndColumn(parent, parentBufferId);
-    result.includeStack.push_back({
-        .filename = sources.getMemoryBuffer(parentBufferId)
-                        ->getBufferIdentifier()
-                        .str(),
-        .line = parentLine,
-        .column = parentColumn,
-    });
-    parent = sources.getParentIncludeLoc(parentBufferId);
+  SourceLocation result{.file = getFile(bufferId, context)};
+  if (bufferId != 0) {
+    std::tie(result.line, result.column) =
+        sources_.getLineAndColumn(location, bufferId);
   }
   return result;
+}
+
+std::shared_ptr<const SourceFile>
+SourceLocationResolver::getFile(unsigned bufferId,
+                                std::optional<SyntaxIncludeContextId> context) {
+  const auto key = std::pair(
+      context.value_or(std::numeric_limits<SyntaxIncludeContextId>::max()),
+      bufferId);
+  if (const auto it = files_.find(key); it != files_.end()) {
+    return it->second;
+  }
+  auto file = std::make_shared<SourceFile>();
+  file->name =
+      bufferId == 0
+          ? "<input>"
+          : sources_.getMemoryBuffer(bufferId)->getBufferIdentifier().str();
+  if (context) {
+    // A textual include expands a shared buffer once per include site.
+    const auto& include = includeContexts_[*context];
+    file->includedFrom = resolve(include.location, include.parent);
+  } else if (bufferId != 0) {
+    if (auto site = resolve(sources_.getParentIncludeLoc(bufferId));
+        site.file) {
+      file->includedFrom = std::move(site);
+    }
+  }
+  return files_[key] = std::move(file);
 }
 
 AnalysisResult analyzeSyntaxProgram(const SyntaxProgram& syntax,

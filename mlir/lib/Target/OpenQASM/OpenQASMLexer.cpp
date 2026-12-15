@@ -18,12 +18,12 @@
 #include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Error.h"
 
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -165,9 +165,7 @@ std::optional<uint64_t> Token::exactUnsignedValue() const {
   }
   // Binary128 represents every uint64_t exactly, including integer-valued
   // decimal or scientific literals that lose precision in binary64.
-  llvm::SmallString<32> digits;
-  llvm::copy_if(spelling, std::back_inserter(digits),
-                [](char ch) { return ch != '_'; });
+  const auto digits = withoutDigitSeparators(spelling);
   APFloat number(APFloat::IEEEquad());
   const auto status = llvm::expectedToOptional(
       number.convertFromString(digits, APFloat::rmNearestTiesToEven));
@@ -294,7 +292,7 @@ Token Lexer::lexIdentifierOrKeyword(const char* start) {
 
 /// Convert decimal floating-point digits without separators, correctly
 /// rounded. Return false if `digits` is not a complete decimal literal.
-static bool parseDecimalFloat(llvm::SmallString<32>& digits, double& value) {
+static bool parseDecimalFloat(llvm::SmallString<64>& digits, double& value) {
 // libc++ never defines __cpp_lib_to_chars and ships floating-point from_chars
 // in its dylib only from LLVM 20 (macOS 26), as its availability macro reports.
 #if (defined(_LIBCPP_VERSION) &&                                               \
@@ -333,8 +331,7 @@ Token Lexer::lexNumber(const char* start) {
                                              : 16;
     cur += 2;
     digits = cur;
-    while (!atEnd() && ((std::isalnum(static_cast<unsigned char>(*cur)) != 0) ||
-                        isSeparator(*cur))) {
+    while (!atEnd() && (llvm::isAlnum(*cur) || isSeparator(*cur))) {
       ++cur;
     }
   } else {
@@ -363,14 +360,12 @@ Token Lexer::lexNumber(const char* start) {
   token.loc = SMLoc::getFromPointer(start);
   token.spelling = StringRef(start, static_cast<size_t>(cur - start));
   const StringRef digitText(digits, static_cast<size_t>(cur - digits));
-  llvm::SmallString<32> normalized;
-  bool invalidDigits = digitText.empty();
-  for (const char value : digitText) {
-    if (!isSeparator(value)) {
-      normalized.push_back(value);
-      invalidDigits |= !isFloat && !isDigitForRadix(value, radix);
-    }
-  }
+  auto normalized = withoutDigitSeparators(digitText);
+  const bool invalidDigits =
+      digitText.empty() ||
+      (!isFloat && !llvm::all_of(normalized, [radix](const char value) {
+        return isDigitForRadix(value, radix);
+      }));
   const bool invalidSeparators =
       !hasValidSeparators(digitText, [radix](const char value) {
         return isDigitForRadix(value, radix);
@@ -467,7 +462,6 @@ Token Lexer::next() {
     return lexIdentifierOrKeyword(start);
   }
   const auto remaining = static_cast<size_t>(end - cur);
-  size_t unsupportedHashKeywordWidth = 0;
   if (c == '#' && remaining >= 4 && StringRef(cur, 4) == "#dim" &&
       (remaining == 4 || !canContinueIdentifier(cur[4]))) {
     cur += 4;
@@ -477,12 +471,9 @@ Token Lexer::next() {
   }
   if (c == '#' && remaining >= 7 && StringRef(cur, 7) == "#pragma" &&
       (remaining == 7 || !canContinueIdentifier(cur[7]))) {
-    unsupportedHashKeywordWidth = 7;
-  }
-  if (unsupportedHashKeywordWidth != 0) {
-    cur += unsupportedHashKeywordWidth;
+    cur += 7;
     token.kind = TokenKind::UnsupportedKeyword;
-    token.spelling = StringRef(start, unsupportedHashKeywordWidth);
+    token.spelling = StringRef(start, 7);
     return token;
   }
   if (static_cast<unsigned char>(c) >= 0x80) {

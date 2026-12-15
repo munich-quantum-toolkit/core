@@ -103,8 +103,6 @@ TEST_F(CNTest, ComplexNumberCreation) {
   llvm::outs() << ComplexValue{1., 1.} << "\n";
   llvm::outs() << ComplexValue{1., -1.} << "\n";
   llvm::outs() << ComplexValue{1., -0.5} << "\n";
-  ut.print();
-  llvm::outs() << ut.getStats();
 }
 
 TEST_F(CNTest, NearZeroLookup) {
@@ -143,7 +141,6 @@ TEST_F(CNTest, ReusesLargeFiniteValues) {
 
 TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
   const auto initialBuckets = ut.getTable().size();
-  auto* half = ut.lookup(0.5);
   std::vector<RealNumber*> retained;
   for (size_t i = 0; i <= initialBuckets; ++i) {
     auto* entry = ut.lookup(2. + (static_cast<fp>(i) / 1024.));
@@ -153,28 +150,26 @@ TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
     }
   }
   ASSERT_GT(ut.getTable().size(), initialBuckets);
-  EXPECT_TRUE(RealNumber::isImmortal(half));
   const auto before = ut.getStats().numEntries;
   for (auto* entry : retained) {
     EXPECT_TRUE(RealNumber::isMarked(entry));
     EXPECT_EQ(ut.lookup(entry->value), entry);
   }
-  EXPECT_EQ(ut.garbageCollect(true), before - retained.size() - 1);
-  EXPECT_EQ(ut.getStats().numEntries, retained.size() + 1);
-  EXPECT_EQ(ut.lookup(0.5), half);
+  EXPECT_EQ(ut.garbageCollect(true), before - retained.size());
+  EXPECT_EQ(ut.getStats().numEntries, retained.size());
   for (auto* entry : retained) {
     EXPECT_EQ(ut.lookup(entry->value), entry);
     RealNumber::unmark(entry);
   }
   EXPECT_EQ(ut.garbageCollect(true), retained.size());
-  EXPECT_EQ(ut.getStats().numEntries, 1U);
+  EXPECT_EQ(ut.getStats().numEntries, 0U);
   ut.clear();
   mm.reset();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
   EXPECT_EQ(ut.lookup(0.25)->value, 0.25);
 }
 
-TEST_F(CNTest, CollectsSingleEntryWithoutDynamicImmortals) {
+TEST_F(CNTest, CollectsSingleEntry) {
   ut.clear();
   mm.reset();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
@@ -253,42 +248,6 @@ TEST(DDComplexTest, LowestFractions) {
               ::testing::Pair(1, 1));
 }
 
-TEST(DDComplexTest, ParsesFiniteSerializedComponents) {
-  for (const auto& [real, imaginary, expected] :
-       std::to_array<std::tuple<const char*, const char*, ComplexValue>>({
-           {"", "", {}},
-           {"+1.25", "", {1.25}},
-           {"-2.5e-3", "", {-0.0025}},
-           {"", "i", {0., 1.}},
-           {"", "I", {0., 1.}},
-           {"", "+i", {0., 1.}},
-           {"", "+I", {0., 1.}},
-           {"", "-i", {0., -1.}},
-           {"", "-I", {0., -1.}},
-           {"0.5", "+i", {0.5, 1.}},
-           {"0.5", "-I", {0.5, -1.}},
-           {"0.5", "", {0.5, 0.}},
-           {"", "-2.5e+3i", {0., -2500.}},
-           {"-0", " - 0i", {-0., -0.}},
-           {"1.25", " - 2.5e-3i", {1.25, -0.0025}},
-           {"0e-400", "", {}},
-           {
-               "4.9406564584124654e-324",
-               "",
-               {std::numeric_limits<fp>::denorm_min()},
-           },
-       })) {
-    SCOPED_TRACE(::testing::Message() << real << ": " << imaginary);
-    ComplexValue parsed;
-    MQT_ASSERT_SUCCESS(parsed.fromString(real, imaginary));
-    EXPECT_DOUBLE_EQ(parsed.r, expected.r);
-    EXPECT_DOUBLE_EQ(parsed.i, expected.i);
-    EXPECT_EQ(std::fpclassify(parsed.r), std::fpclassify(expected.r));
-    EXPECT_EQ(std::signbit(parsed.r), std::signbit(expected.r));
-    EXPECT_EQ(std::signbit(parsed.i), std::signbit(expected.i));
-  }
-}
-
 TEST_F(CNTest, NumberPrintingToString) {
   auto const imag = cn.lookup(0., 1.);
   auto const imagStr = imag.toString(false);
@@ -344,37 +303,6 @@ TEST(DDComplexTest, NumberPrintingFormatted) {
     ComplexValue::printFormatted(ss, value, true);
     EXPECT_STREQ(ss.str().c_str(), imaginary);
   }
-}
-
-TEST_F(CNTest, ComplexTableAllocation) {
-  auto mem = MemoryManager::create<RealNumber>();
-  const auto allocs = mem.getStats().numAllocated;
-  std::vector<RealNumber*> nums{allocs};
-  // get all the numbers that are pre-allocated
-  for (auto i = 0U; i < allocs; ++i) {
-    nums[i] = mem.get<RealNumber>();
-  }
-
-  // trigger new allocation
-  const auto* num = mem.get<RealNumber>();
-  ASSERT_NE(num, nullptr);
-  EXPECT_EQ(mem.getStats().numAllocated,
-            (1. + MemoryManager::GROWTH_FACTOR) * static_cast<fp>(allocs));
-
-  // clearing the complex table should reduce the allocated size to the original
-  // size
-  mem.reset();
-  EXPECT_EQ(mem.getStats().numAllocated, allocs);
-
-  EXPECT_EQ(mem.getStats().numAvailableForReuse, 0U);
-  // obtain entry
-  auto* entry = mem.get<RealNumber>();
-  // immediately return entry
-  mem.returnEntry(*entry);
-  EXPECT_EQ(mem.getStats().numAvailableForReuse, 1U);
-  // obtain the same entry again, but this time from the available stack
-  auto* entry2 = mem.get<RealNumber>();
-  EXPECT_EQ(entry, entry2);
 }
 
 TEST_F(CNTest, DoubleHitInFindOrInsert) {
@@ -490,36 +418,29 @@ TEST(RealNumberTest, CollectionLeavesSharedConstantsUnmarked) {
 TEST(DDComplexTest, PreservesFlagsWhenRelinkingNumbers) {
   RealNumber entry{};
   RealNumber neighbor{};
-  RealNumber::immortalize(&entry);
   RealNumber::mark(&entry);
   entry.setNext(&neighbor);
   EXPECT_EQ(entry.next(), &neighbor);
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
   EXPECT_TRUE(RealNumber::isMarked(&entry));
   entry.setNext(nullptr);
   EXPECT_EQ(entry.next(), nullptr);
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
   EXPECT_TRUE(RealNumber::isMarked(&entry));
   RealNumber::unmark(&entry);
   EXPECT_FALSE(RealNumber::isMarked(&entry));
-  EXPECT_TRUE(RealNumber::isImmortal(&entry));
 }
 
 TEST_F(CNTest, ClearsFlagsWhenReusingNumbers) {
   auto* entry = mm.get<RealNumber>();
   RealNumber::mark(entry);
-  RealNumber::immortalize(entry);
   mm.returnEntry(*entry);
   auto* reused = ut.lookup(0.123);
   ASSERT_EQ(reused, entry);
   EXPECT_FALSE(RealNumber::isMarked(reused));
-  EXPECT_FALSE(RealNumber::isImmortal(reused));
 
   ut.clear();
   mm.reset();
   reused = ut.lookup(0.321);
   EXPECT_FALSE(RealNumber::isMarked(reused));
-  EXPECT_FALSE(RealNumber::isImmortal(reused));
 }
 
 TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {
@@ -534,41 +455,7 @@ TEST(DDComplexTest, ScalarComplexDivisorsPreserveRange) {
   EXPECT_EQ(mixed / ComplexValue{1.}, mixed);
 }
 
-TEST(DDComplexTest, ComplexTextRejectsUnrepresentableValues) {
-  ComplexValue value;
-  for (const auto* real : {"invalid", "nan", "inf"}) {
-    SCOPED_TRACE(real);
-    EXPECT_EQ(errorCode([&] { return value.fromString(real, ""); }),
-              std::errc::invalid_argument);
-  }
-  for (const auto* real : {"1e-400", "1e400"}) {
-    SCOPED_TRACE(real);
-    EXPECT_EQ(errorCode([&] { return value.fromString(real, ""); }),
-              std::errc::result_out_of_range);
-  }
-  EXPECT_EQ(errorCode([&] { return value.fromString("", "1e400i"); }),
-            std::errc::result_out_of_range);
-}
-
-TEST(DDComplexTest, ParsesFiniteSerializedNumbers) {
-  for (const auto value : {
-           std::numeric_limits<fp>::denorm_min(),
-           std::numeric_limits<fp>::min(),
-           std::numeric_limits<fp>::max(),
-           -1e-310,
-       }) {
-    SCOPED_TRACE(value);
-    ComplexValue parsed;
-    MQT_ASSERT_SUCCESS(parsed.fromString(
-        ComplexValue::toString(value, 0., false,
-                               std::numeric_limits<fp>::max_digits10),
-        ""));
-    EXPECT_EQ(parsed.r, value);
-    EXPECT_EQ(parsed.i, 0.);
-  }
-}
-
-TEST(DDComplexTest, SerializedNumbersIgnoreNumericLocale) {
+TEST(DDComplexTest, PrintedNumbersIgnoreNumericLocale) {
   const auto originalLocale = std::string(std::setlocale(LC_NUMERIC, nullptr));
   const llvm::scope_exit restoreLocale(
       [&] { std::setlocale(LC_NUMERIC, originalLocale.c_str()); });
@@ -577,8 +464,4 @@ TEST(DDComplexTest, SerializedNumbersIgnoreNumericLocale) {
     GTEST_SKIP() << "A comma-decimal numeric locale is unavailable";
   }
   EXPECT_EQ(ComplexValue::toString(0.125, -0.375, false), "0.125-0.375i");
-  ComplexValue parsed;
-  MQT_ASSERT_SUCCESS(parsed.fromString("0.125", "-0.375i"));
-  EXPECT_EQ(parsed.r, 0.125);
-  EXPECT_EQ(parsed.i, -0.375);
 }

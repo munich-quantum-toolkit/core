@@ -18,6 +18,7 @@
 #include "dd/Node.hpp"
 #include "dd/RealNumber.hpp"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -25,6 +26,7 @@
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/Path.h"
+#include "llvm/Support/Process.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -38,8 +40,6 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 using llvm::createStringError;
 using llvm::Error;
@@ -76,6 +76,7 @@ Error renderDotToSvg(llvm::StringRef dotFilename) {
   return Error::success();
 }
 
+namespace {
 std::string colorFromPhase(const Complex& a) {
   auto phase = ComplexNumbers::arg(a) / (2 * PI);
   if (phase < 0) {
@@ -86,6 +87,8 @@ std::string colorFromPhase(const Complex& a) {
 fp thicknessFromMagnitude(const Complex& a) {
   return 3.0 * std::max(ComplexNumbers::mag(a), 0.10);
 }
+} // namespace
+
 void printPhaseFormatted(raw_ostream& os, fp r) {
   const auto tol = RealNumber::eps;
 
@@ -199,6 +202,100 @@ std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
 
   return result;
 }
+namespace {
+template <class Node>
+raw_ostream& header(const Edge<Node>& e, raw_ostream& os, bool edgeLabels,
+                    bool formatAsPolar) {
+  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
+  os << "root [label=\"\",shape=point,style=invis]\n";
+  os << "t [label=<<font "
+        "point-size=\"20\">1</"
+        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
+  os << "root->" << (e.isTerminal() ? "t" : "0");
+  os << "[penwidth=\"" << thicknessFromMagnitude(e.w) << "\",tooltip=\""
+     << conditionalFormat(e.w, formatAsPolar) << "\"";
+  if (!e.w.exactlyOne()) {
+    os << ",style=dashed";
+  }
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;"
+       << conditionalFormat(e.w, formatAsPolar) << "</font>>";
+  }
+
+  os << "]\n";
+
+  return os;
+}
+template <class Node>
+raw_ostream& coloredHeader(const Edge<Node>& e, raw_ostream& os,
+                           bool edgeLabels, bool formatAsPolar = true) {
+  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
+  os << "root [label=\"\",shape=point,style=invis]\n";
+  os << "t [label=<<font "
+        "point-size=\"20\">1</"
+        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
+
+  const auto mag = thicknessFromMagnitude(e.w);
+  const auto color = colorFromPhase(e.w);
+  os << "root->" << (e.isTerminal() ? "t" : "0");
+  os << "[penwidth=\"" << mag << "\",tooltip=\""
+     << conditionalFormat(e.w, formatAsPolar) << "\",color=\"" << color << "\"";
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;"
+       << conditionalFormat(e.w, formatAsPolar) << "</font>>";
+  }
+  os << "]\n";
+  return os;
+}
+template <class Node>
+raw_ostream& memoryHeader(const Edge<Node>& e, raw_ostream& os,
+                          bool edgeLabels) {
+  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
+  os << "root [label=\"\",shape=point,style=invis]\n";
+  os << "t [label=<<font "
+        "point-size=\"20\">1</"
+        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
+
+  const auto mag = thicknessFromMagnitude(e.w);
+  const auto color = colorFromPhase(e.w);
+  os << "root->" << (e.isTerminal() ? "t" : "0");
+  os << "[penwidth=\"" << mag << "\",tooltip=\"" << e.w.toString(false, 4)
+     << "\" color=\"" << color << "\"";
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;[";
+    if (e.w.exactlyZero()) {
+      os << "0";
+    } else if (e.w.exactlyOne()) {
+      os << "1";
+    } else {
+      if (RealNumber::exactlyZero(e.w.r)) {
+        os << "0";
+      } else if (RealNumber::exactlySqrt2over2(e.w.r)) {
+        os << "\xe2\x88\x9a\xc2\xbd";
+      } else if (RealNumber::exactlyOne(e.w.r)) {
+        os << "1";
+      } else {
+        os << llvm::format_hex_no_prefix(
+            reinterpret_cast<std::uintptr_t>(e.w.r), 1);
+      }
+      os << " ";
+      if (RealNumber::exactlyZero(e.w.i)) {
+        os << "0";
+      } else if (RealNumber::exactlySqrt2over2(e.w.i)) {
+        os << "\xe2\x88\x9a\xc2\xbd";
+      } else if (RealNumber::exactlyOne(e.w.i)) {
+        os << "1";
+      } else {
+        os << llvm::format_hex_no_prefix(
+            reinterpret_cast<std::uintptr_t>(e.w.i), 1);
+      }
+    }
+    os << "]</font>>";
+  }
+  os << "]\n";
+  return os;
+}
+
 raw_ostream& modernNode(const mEdge& e, const size_t nodeId, raw_ostream& os,
                         const bool formatAsPolar) {
   os << nodeId << "[label=<";
@@ -340,7 +437,81 @@ raw_ostream& classicNode(const vEdge& e, const size_t nodeId, raw_ostream& os,
      << "\"]\n";
   return os;
 }
-namespace {
+template <class Node>
+raw_ostream& memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
+  constexpr std::size_t n = std::tuple_size_v<decltype(e.p->e)>;
+  os << nodeId << "[label=<";
+  os << R"(<font point-size="10"><table border="1" cellspacing="0" cellpadding="2" style="rounded">)";
+  os << R"(<tr><td colspan=")" << n << R"(" border="1" sides="B">)"
+     << llvm::format_hex_no_prefix(reinterpret_cast<std::uintptr_t>(e.p), 1)
+     << "</td></tr>";
+  os << "<tr>";
+  for (std::size_t i = 0; i < n; ++i) {
+    os << "<td port=\"" << i << R"(" href="javascript:;" border="0" tooltip=")"
+       << e.p->e[i].w.toString(false, 4) << "\">";
+    if (e.p->e[i].isZeroTerminal()) {
+      os << "&nbsp;0 "
+            "";
+    } else {
+      os << "<font color=\"white\">&nbsp;0 </font>";
+    }
+    os << "</td>";
+  }
+  os << "</tr>";
+  os << "</table></font>>,tooltip=\""
+     << llvm::format_hex_no_prefix(reinterpret_cast<std::uintptr_t>(e.p), 1)
+     << "\"]\n";
+  return os;
+}
+
+template <class Node>
+raw_ostream& memoryEdge(const Edge<Node>& to, size_t fromId, size_t toId,
+                        std::uint16_t idx, raw_ostream& os, bool edgeLabels) {
+  os << fromId << ":" << idx << ":s->";
+  if (to.isTerminal()) {
+    os << "t";
+  } else {
+    os << toId;
+  }
+
+  const auto mag = thicknessFromMagnitude(to.w);
+  const auto color = colorFromPhase(to.w);
+  os << "[penwidth=\"" << mag << "\",tooltip=\"" << to.w.toString(false, 4)
+     << "\" color=\"" << color << "\"";
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;[";
+    if (to.w.exactlyOne()) {
+      os << "1";
+    } else {
+      if (RealNumber::exactlyZero(to.w.r)) {
+        os << "0";
+      } else if (RealNumber::exactlySqrt2over2(to.w.r)) {
+        os << "\xe2\x88\x9a\xc2\xbd";
+      } else if (RealNumber::exactlyOne(to.w.r)) {
+        os << "1";
+      } else {
+        os << llvm::format_hex_no_prefix(
+            reinterpret_cast<std::uintptr_t>(to.w.r), 1);
+      }
+      os << " ";
+      if (RealNumber::exactlyZero(to.w.i)) {
+        os << "0";
+      } else if (RealNumber::exactlySqrt2over2(to.w.i)) {
+        os << "\xe2\x88\x9a\xc2\xbd";
+      } else if (RealNumber::exactlyOne(to.w.i)) {
+        os << "1";
+      } else {
+        os << llvm::format_hex_no_prefix(
+            reinterpret_cast<std::uintptr_t>(to.w.i), 1);
+      }
+    }
+    os << "]</font>>";
+  }
+  os << "]\n";
+
+  return os;
+}
+
 template <class Node>
 raw_ostream& renderEdge(const Edge<Node>& to, const size_t fromId,
                         const size_t toId, const std::uint16_t idx,
@@ -392,34 +563,6 @@ raw_ostream& renderEdge(const Edge<Node>& to, const size_t fromId,
 }
 } // namespace
 
-raw_ostream& bwEdge(const mEdge& to, const size_t fromId, const size_t toId,
-                    const std::uint16_t idx, raw_ostream& os,
-                    const bool edgeLabels, const bool classic,
-                    const bool formatAsPolar) {
-  return renderEdge(to, fromId, toId, idx, os, false, edgeLabels, classic,
-                    formatAsPolar);
-}
-raw_ostream& bwEdge(const vEdge& to, const size_t fromId, const size_t toId,
-                    const std::uint16_t idx, raw_ostream& os,
-                    const bool edgeLabels, const bool classic,
-                    const bool formatAsPolar) {
-  return renderEdge(to, fromId, toId, idx, os, false, edgeLabels, classic,
-                    formatAsPolar);
-}
-raw_ostream& coloredEdge(const mEdge& to, const size_t fromId,
-                         const size_t toId, const std::uint16_t idx,
-                         raw_ostream& os, const bool edgeLabels,
-                         const bool classic, const bool formatAsPolar) {
-  return renderEdge(to, fromId, toId, idx, os, true, edgeLabels, classic,
-                    formatAsPolar);
-}
-raw_ostream& coloredEdge(const vEdge& to, const size_t fromId,
-                         const size_t toId, const std::uint16_t idx,
-                         raw_ostream& os, const bool edgeLabels,
-                         const bool classic, const bool formatAsPolar) {
-  return renderEdge(to, fromId, toId, idx, os, true, edgeLabels, classic,
-                    formatAsPolar);
-}
 template <class Node>
 void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
            bool classic, bool memory, bool formatAsPolar) {
@@ -481,76 +624,61 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
       if (memory) {
         memoryEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
                    edgeLabels);
-      } else if (colored) {
-        coloredEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
-                    edgeLabels, classic, formatAsPolar);
       } else {
-        bwEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
-               edgeLabels, classic, formatAsPolar);
+        renderEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
+                   colored, edgeLabels, classic, formatAsPolar);
       }
     }
   }
   os << "}\n";
 }
 
-template <typename Node>
-void exportEdgeWeights(const Edge<Node>& edge, raw_ostream& stream) {
-  struct Priocmp {
-    bool operator()(const Edge<Node>* left, const Edge<Node>* right) {
-      if (left->p == nullptr) {
-        return right->p != nullptr;
-      }
-      if (right->p == nullptr) {
-        return false;
-      }
-      return left->p->v < right->p->v;
-    }
-  };
-  stream << llvm::format("%+g%+gi\n", RealNumber::val(edge.w.r),
-                         RealNumber::val(edge.w.i));
-
-  std::unordered_set<decltype(edge.p)> nodes{};
-
-  std::priority_queue<const Edge<Node>*, std::vector<const Edge<Node>*>,
-                      Priocmp>
-      q;
-  q.push(&edge);
-
-  // bfs until finished
-  while (!q.empty()) {
-    auto edgePtr = q.top();
-    q.pop();
-
-    // base case
-    if (edgePtr->isTerminal()) {
-      continue;
-    }
-
-    // check if edgePtr has already been processed
-    if (const auto ret = nodes.emplace(edgePtr->p); !ret.second) {
-      continue;
-    }
-
-    // iterate over edges in reverse to guarantee correct processing order
-    for (auto i = static_cast<std::int16_t>(edgePtr->p->e.size() - 1); i >= 0;
-         --i) {
-      const auto& child = edgePtr->p->e[static_cast<std::size_t>(i)];
-      if (child.w.approximatelyZero()) {
-        // potentially add zero stubs here
-        continue;
-      }
-
-      // non-zero child to be included
-      q.push(&child);
-      stream << llvm::format("%+g%+gi\n", RealNumber::val(child.w.r),
-                             RealNumber::val(child.w.i));
-    }
+namespace {
+/// Write a file through @p write and report open, write, and close failures.
+Error writeFile(const llvm::StringRef filename, const llvm::StringRef kind,
+                const llvm::function_ref<void(raw_ostream&)> write) {
+  int descriptor = -1;
+  auto error = llvm::sys::fs::openFileForWrite(filename, descriptor);
+  if (error) {
+    return createStringError(std::errc::io_error, "Cannot open %s file: %s",
+                             kind.str().c_str(), error.message().c_str());
   }
+  llvm::raw_fd_ostream output(descriptor, false);
+  write(output);
+  output.flush();
+  error = output.error();
+  output.clear_error();
+  if (const auto closeError =
+          llvm::sys::Process::SafelyCloseFileDescriptor(descriptor);
+      !error) {
+    error = closeError;
+  }
+  if (error) {
+    return createStringError(std::errc::io_error, "Cannot write %s file: %s",
+                             kind.str().c_str(), error.message().c_str());
+  }
+  return Error::success();
+}
+} // namespace
+
+template <class Node>
+Error exportToDot(const Edge<Node>& basic, const llvm::StringRef outputFilename,
+                  const bool colored, const bool edgeLabels, const bool classic,
+                  const bool memory, const bool show,
+                  const bool formatAsPolar) {
+  if (auto error = writeFile(outputFilename, "DOT", [&](raw_ostream& os) {
+        toDot(basic, os, colored, edgeLabels, classic, memory, formatAsPolar);
+      })) {
+    return error;
+  }
+  return show ? renderDotToSvg(outputFilename) : Error::success();
 }
 
 template void toDot(const vEdge&, raw_ostream&, bool, bool, bool, bool, bool);
+template Error exportToDot(const vEdge&, llvm::StringRef, bool, bool, bool,
+                           bool, bool, bool);
+template Error exportToDot(const mEdge&, llvm::StringRef, bool, bool, bool,
+                           bool, bool, bool);
 template void toDot(const mEdge&, raw_ostream&, bool, bool, bool, bool, bool);
-template void exportEdgeWeights(const vEdge&, raw_ostream&);
-template void exportEdgeWeights(const mEdge&, raw_ostream&);
 
 } // namespace dd

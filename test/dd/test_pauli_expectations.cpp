@@ -14,6 +14,7 @@
 #include "dd/Pauli.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -63,9 +64,9 @@ fp densePauliExpectation(const CVec& state, const llvm::StringRef paulis) {
 
 TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
   // A tiny memo also exercises contraction without caching every node pair.
-  auto packageOwner =
-      mqt::test::value(Package::create(3, {.ctVecInnerProdNumBucket = 1}));
+  auto packageOwner = mqt::test::value(Package::create(3));
   auto& package = *packageOwner;
+  mqt::test::value(PackageInternals::vectorInnerProduct(package).resize(1));
   CVec amplitudes{
       {.1, .2},  {.3, -.4}, {-.2, .3}, {.4, .1},
       {.2, -.1}, {-.3, .2}, {.1, -.3}, {.4, -.2},
@@ -78,7 +79,8 @@ TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
     amplitude /= std::sqrt(norm);
   }
   const auto state = mqt::test::value(makeStateFromVector(amplitudes, package));
-  const auto roots = package.getRootSet<vNode>();
+  const auto referenced = package.numReferencedDDs<vNode>();
+  const auto references = package.referenceCount(state);
   std::vector<PauliObservable> observables;
   constexpr std::string_view alphabet = "IXYZ";
   for (size_t label = 0; label < 64; ++label) {
@@ -106,20 +108,22 @@ TEST(PauliExpectations, AllThreeQubitStringsAgainstDenseOracle) {
             (.125 * densePauliExpectation(amplitudes, "III")),
         1e-12);
   }
-  EXPECT_EQ(package.getRootSet<vNode>(), roots);
-  EXPECT_TRUE(package.getRootSet<mNode>().empty());
+  EXPECT_EQ(package.numReferencedDDs<vNode>(), referenced);
+  EXPECT_EQ(package.referenceCount(state), references);
+  EXPECT_TRUE(package.numReferencedDDs<mNode>() == 0U);
   package.garbageCollect(true);
   EXPECT_EQ(mqt::test::value(package.expectationValues(state, observables)),
             values);
   package.decRef(state);
-  EXPECT_TRUE(package.getRootSet<vNode>().empty());
+  EXPECT_TRUE(package.numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(PauliExpectations, InvalidInputsLeaveBorrowedStateLive) {
   auto packageOwner = mqt::test::value(Package::create(2));
   auto& package = *packageOwner;
   const auto state = mqt::test::value(makeZeroState(2, package));
-  const auto roots = package.getRootSet<vNode>();
+  const auto referenced = package.numReferencedDDs<vNode>();
+  const auto references = package.referenceCount(state);
   const std::array<PauliObservable, 1> valid{
       PauliObservable{{.paulis = "II", .coefficient = 1.}},
   };
@@ -141,8 +145,9 @@ TEST(PauliExpectations, InvalidInputsLeaveBorrowedStateLive) {
   EXPECT_EQ(mqt::test::errorCode(
                 [&] { return other.expectationValues(state, valid); }),
             std::make_error_code(std::errc::invalid_argument));
-  EXPECT_EQ(package.getRootSet<vNode>(), roots);
-  EXPECT_TRUE(package.getRootSet<mNode>().empty());
+  EXPECT_EQ(package.numReferencedDDs<vNode>(), referenced);
+  EXPECT_EQ(package.referenceCount(state), references);
+  EXPECT_TRUE(package.numReferencedDDs<mNode>() == 0U);
   package.decRef(state);
   EXPECT_EQ(mqt::test::errorCode(
                 [&] { return package.expectationValues(state, valid); }),

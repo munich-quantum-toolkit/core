@@ -18,7 +18,7 @@
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
-#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
+#include "mqt/Target/OpenQASM/Detail/NativeOpaqueGates.h"
 #include "qdmi/common/Diagnostics.hpp"
 
 #include "NativeCommands.h"
@@ -96,10 +96,9 @@ struct Execution {
       qdmi::diagnostics::error("{0}", llvm::toString(qcProgram.takeError()));
       return false;
     }
-    if (nativeOpenQASM2 &&
-        llvm::failed(mlir::qc::detail::defineNativeOpenQASM2OpaqueGates(
-            qcProgram->module(), qdmi::dd::supportsFixedOperation))) {
-      return false;
+    if (nativeOpenQASM2) {
+      mlir::qc::detail::defineNativeOpenQASM2OpaqueGates(
+          qcProgram->module(), qdmi::dd::supportsFixedOperation);
     }
     auto qcoProgram = std::move(*qcProgram).intoQCO();
     if (llvm::failed(qcoProgram)) {
@@ -398,7 +397,7 @@ qdmi::dd::WorkerResponse execute(const qdmi::dd::WorkerRequest& request,
       response.qubits =
           root.isTerminal() ? 0 : static_cast<uint32_t>(root.p->v) + 1;
       raw_string_ostream bytes(response.state.emplace());
-      dd::serialize(root, bytes, true);
+      dd::serialize(root, bytes);
     }
   }
   return response;

@@ -26,6 +26,7 @@
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/DDHandle.hpp"
 #include "dd/Dense.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
@@ -977,20 +978,26 @@ buildQCOFunctionality(const mlir::QCOProgram& program, dd::Package& ddPackage) {
       [&] { return mlir::qco::buildFunctionality(func, ddPackage); });
 }
 
-[[nodiscard]] static dd::VectorDD simulateQCO(const mlir::QCOProgram& program,
-                                              const dd::VectorDD& initialState,
-                                              dd::Package& ddPackage,
-                                              std::optional<uint32_t> seed) {
-  if (dd::VectorDD::trackingRequired(initialState) &&
-      !ddPackage.getRootSet<dd::vNode>().contains(initialState)) {
-    throw nb::value_error(
-        "initial_state must have a live reference in dd_package");
-  }
+[[nodiscard]] static MatrixDDHandle
+buildQCOFunctionalityDD(const mlir::QCOProgram& program,
+                        dd::Package& ddPackage) {
+  return MatrixDDHandle::adopt(ddPackage,
+                               buildQCOFunctionality(program, ddPackage));
+}
+
+[[nodiscard]] static VectorDDHandle
+simulateQCO(const mlir::QCOProgram& program, const VectorDDHandle& initialState,
+            dd::Package& ddPackage, std::optional<uint32_t> seed) {
+  const auto& in = initialState.edgeIn(ddPackage);
   auto func = entryFunc(program);
   std::mt19937_64 rng(seed ? *seed : std::random_device{}());
-  return withDiagnostics(
-      func.getContext(), "cannot simulate this QCO program",
-      [&] { return mlir::qco::simulate(func, initialState, ddPackage, rng); });
+  // Simulation consumes one reference to its input, also on failure.
+  ddPackage.incRef(in);
+  return VectorDDHandle::adopt(
+      ddPackage,
+      withDiagnostics(
+          func.getContext(), "cannot simulate this QCO program",
+          [&] { return mlir::qco::simulate(func, in, ddPackage, rng); }));
 }
 
 [[nodiscard]] static std::map<std::string, size_t>
@@ -2723,11 +2730,9 @@ Args:
     path: Destination file.
     copy: Preserve the source program by exporting a copy.)pb");
 
-  qcoProgram.def(
-      "build_functionality", &buildQCOFunctionality, "dd_package"_a,
-      // Keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 2>(),
-      R"pb(Build a matrix DD for a static unitary QCO program.
+  qcoProgram.def("build_functionality", &buildQCOFunctionalityDD,
+                 "dd_package"_a,
+                 R"pb(Build a matrix DD for a static unitary QCO program.
 
 Args:
     dd_package: DD package with enough qubits for the program.
@@ -2738,18 +2743,14 @@ Returns:
 Raises:
     ValueError: When the program is unsupported for functionality construction.)pb");
 
-  qcoProgram.def(
-      "simulate", &simulateQCO, "initial_state"_a, "dd_package"_a,
-      "seed"_a = nb::none(),
-      // Keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 3>(),
-      R"pb(Simulate a QCO program on a DD state.
+  qcoProgram.def("simulate", &simulateQCO, "initial_state"_a, "dd_package"_a,
+                 "seed"_a = nb::none(),
+                 R"pb(Simulate a QCO program on a DD state.
 
 Args:
     initial_state: State covering the program's qubit arguments and static sites.
         Allocations append new zero qubits above the input wires. Use
         ``dd_package.zero_state(0)`` when the program allocates all its qubits.
-        Simulation consumes one live input reference from ``dd_package``.
     dd_package: DD package that grows as needed.
     seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
@@ -2757,7 +2758,7 @@ Returns:
     Output state DD.
 
 Raises:
-    ValueError: When ``initial_state`` has no live reference in ``dd_package``,
+    ValueError: When ``initial_state`` belongs to a different DD package,
         has too few qubits, or the program is unsupported for simulation.)pb");
 
   qcoProgram.def(

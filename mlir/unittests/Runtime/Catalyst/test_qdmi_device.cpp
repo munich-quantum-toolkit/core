@@ -382,6 +382,9 @@ TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   EXPECT_THROW(runtime->NamedOperation(
                    "RY", {std::numeric_limits<double>::quiet_NaN()}, wires),
                std::runtime_error);
+  EXPECT_THROW(
+      runtime->NamedOperation("PauliX", {}, wires, false, wires, {true}),
+      std::runtime_error);
   runtime->ReleaseQubits(wires);
   const auto replacement = runtime->AllocateQubits(1);
   EXPECT_THROW(runtime->NamedOperation("PauliX", {}, wires),

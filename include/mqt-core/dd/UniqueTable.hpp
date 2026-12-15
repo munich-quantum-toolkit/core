@@ -16,19 +16,15 @@
 #include "dd/Edge.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/statistics/UniqueTableStatistics.hpp"
+#include "dd/statistics/TableStatistics.hpp"
 
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/Format.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <optional>
-#include <ranges>
 #include <type_traits>
 #include <vector>
 
@@ -138,7 +134,7 @@ public:
     }
     p->setNext(tables[v][key]);
     tables[v][key] = p;
-    stats[v].trackInsert();
+    ++stats[v].numEntries;
     ++entryCount_;
 
     return p;
@@ -157,60 +153,25 @@ public:
   ///
   /// @param idx The level index.
   /// Returns an error if idx does not name an allocated level.
-  [[nodiscard]] llvm::Expected<const UniqueTableStatistics&>
+  [[nodiscard]] llvm::Expected<const TableStatistics&>
   getStats(std::size_t idx) const;
 
   /// Get the total number of entries
   [[nodiscard]] std::size_t getNumEntries() const noexcept;
 
-  /// Count the number of marked entries
-  [[nodiscard]] std::size_t countMarkedEntries() const noexcept;
-
   /// Determine whether the table possibly requires garbage collection.
   [[nodiscard]] bool possiblyNeedsCollection() const;
 
+  /// Remove unmarked nodes and clear the marks of the nodes that remain.
+  ///
+  /// @param force Sweep even if the collection limit is not reached.
+  /// @returns The number of removed nodes.
   std::size_t garbageCollect(bool force = false);
 
   void clear();
 
   /// Restart ID assignment after the associated memory manager has reset.
   void resetIds() noexcept { nextId_ = 0U; }
-
-  template <class Node> void print() const {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    auto q = cfg.nVars - 1U;
-    for (const auto& table : std::ranges::reverse_view(tables)) {
-      llvm::outs() << "\tq" << q << ":" << "\n";
-      for (std::size_t key = 0; key < table.size(); ++key) {
-        const auto* p = static_cast<Node*>(table[key]);
-        if (p != nullptr) {
-          llvm::outs() << "\tkey=" << key << ": ";
-        }
-
-        while (p != nullptr) {
-          llvm::outs() << "\t\t"
-                       << llvm::format_hex_no_prefix(
-                              reinterpret_cast<std::uintptr_t>(p), 0);
-          for (const auto& e : p->e) {
-            llvm::outs() << " p"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.p), 0)
-                         << "(r"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.r), 0)
-                         << " i"
-                         << llvm::format_hex_no_prefix(
-                                reinterpret_cast<std::uintptr_t>(e.w.i), 0)
-                         << ")";
-          }
-          llvm::outs() << "\n";
-          p = p->next();
-        }
-      }
-      --q;
-    }
-  }
 
 private:
   friend class Package;
@@ -239,7 +200,7 @@ private:
   std::vector<Table> tables;
 
   /// A collection of statistics
-  std::vector<UniqueTableStatistics> stats;
+  std::vector<TableStatistics> stats;
 
   /// Total entries across all levels, used by per-operation collection checks.
   std::size_t entryCount_ = 0U;
@@ -281,10 +242,8 @@ private:
           // put node pointed to by p on available chain
           memoryManager->returnEntry(p);
         }
-        ++stats[v].hits;
         return bucket;
       }
-      ++stats[v].collisions;
       bucket = bucket->next();
     }
 

@@ -8,7 +8,7 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"

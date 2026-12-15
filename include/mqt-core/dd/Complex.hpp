@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/RealNumber.hpp"
 
@@ -28,7 +29,6 @@
 namespace dd {
 
 struct RealNumber;
-struct ComplexValue;
 
 /// A complex number represented by two pointers to compute table entries.
 struct Complex {
@@ -78,20 +78,25 @@ struct Complex {
   /// @returns True if the complex number is approximately equal to the given
   /// complex number, false otherwise.
   /// @see RealNumber::approximatelyEquals
-  [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept;
+  [[nodiscard]] bool approximatelyEquals(const Complex& c) const noexcept {
+    return RealNumber::approximatelyEquals(r, c.r) &&
+           RealNumber::approximatelyEquals(i, c.i);
+  }
 
   /// Check whether the complex number is approximately equal to zero.
   ///
   /// @returns True if the complex number is approximately equal to zero, false
   /// otherwise.
   /// @see RealNumber::approximatelyZero
-  [[nodiscard]] bool approximatelyZero() const noexcept;
+  [[nodiscard]] bool approximatelyZero() const noexcept {
+    return RealNumber::approximatelyZero(r) && RealNumber::approximatelyZero(i);
+  }
 
   /// Mark the complex number as used.
-  void mark() const noexcept;
-
-  /// Unmark the complex number.
-  void unmark() const noexcept;
+  void mark() const noexcept {
+    RealNumber::mark(r);
+    RealNumber::mark(i);
+  }
 
   /// Convert the complex number to a string.
   ///
@@ -111,12 +116,16 @@ struct Complex {
   /// Convert the Complex number to an std::complex<fp>.
   ///
   /// @returns The std::complex<fp> representation of the Complex number.
-  [[nodiscard]] explicit operator std::complex<fp>() const noexcept;
+  [[nodiscard]] explicit operator std::complex<fp>() const noexcept {
+    return {RealNumber::val(r), RealNumber::val(i)};
+  }
 
   /// Convert the Complex number to a ComplexValue.
   ///
   /// @returns The ComplexValue representation of the Complex number.
-  [[nodiscard]] explicit operator ComplexValue() const noexcept;
+  [[nodiscard]] explicit operator ComplexValue() const noexcept {
+    return ComplexValue{RealNumber::val(r), RealNumber::val(i)};
+  }
 };
 
 /// Print a complex number to a stream.
@@ -126,16 +135,34 @@ struct Complex {
 /// @returns The output stream.
 llvm::raw_ostream& operator<<(llvm::raw_ostream& os, const Complex& c);
 
-ComplexValue operator*(const Complex& c1, const ComplexValue& c2);
-ComplexValue operator*(const ComplexValue& c1, const Complex& c2);
-ComplexValue operator*(const Complex& c1, const Complex& c2);
-ComplexValue operator*(const Complex& c1, fp real);
-ComplexValue operator*(fp real, const Complex& c1);
+inline ComplexValue operator*(const Complex& c1, const ComplexValue& c2) {
+  return static_cast<ComplexValue>(c1) * c2;
+}
+inline ComplexValue operator*(const ComplexValue& c1, const Complex& c2) {
+  return c1 * static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator*(const Complex& c1, const Complex& c2) {
+  return static_cast<ComplexValue>(c1) * static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator*(const Complex& c1, const fp real) {
+  return static_cast<ComplexValue>(c1) * real;
+}
+inline ComplexValue operator*(const fp real, const Complex& c1) {
+  return c1 * real;
+}
 
-ComplexValue operator/(const Complex& c1, const ComplexValue& c2);
-ComplexValue operator/(const ComplexValue& c1, const Complex& c2);
-ComplexValue operator/(const Complex& c1, const Complex& c2);
-ComplexValue operator/(const Complex& c1, fp real);
+inline ComplexValue operator/(const Complex& c1, const ComplexValue& c2) {
+  return static_cast<ComplexValue>(c1) / c2;
+}
+inline ComplexValue operator/(const ComplexValue& c1, const Complex& c2) {
+  return c1 / static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator/(const Complex& c1, const Complex& c2) {
+  return static_cast<ComplexValue>(c1) / static_cast<ComplexValue>(c2);
+}
+inline ComplexValue operator/(const Complex& c1, const fp real) {
+  return static_cast<ComplexValue>(c1) / real;
+}
 
 } // namespace dd
 

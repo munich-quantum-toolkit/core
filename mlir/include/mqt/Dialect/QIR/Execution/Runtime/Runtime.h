@@ -155,7 +155,7 @@ private:
   std::vector<std::pair<std::string, std::string>> metadata;
 
   llvm::Error enlargeState(size_t maxQubit);
-  llvm::Expected<bool> measureQubit(dd::Qubit target);
+  llvm::Expected<bool> measureQubit(dd::Qubit target, bool reset = false);
   llvm::Error configureStaticResources(std::optional<size_t> qubits,
                                        std::optional<size_t> results);
   llvm::Error

@@ -13,9 +13,10 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "OpenQASMTestUtils.h"
@@ -42,6 +43,8 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -65,7 +68,7 @@ using namespace mlir::openqasm::test;
 
 namespace {
 
-TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesWithinTheEmissionBudget) {
+TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesCompact) {
   constexpr llvm::StringLiteral source =
       "OPENQASM 3.1; bit[50000] a = 0; bit[50000] b = a[:]; b[:] = a;";
   auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
@@ -74,10 +77,14 @@ TEST(OpenQASMTargetTest, KeepsWholeRegisterSlicesWithinTheEmissionBudget) {
   // emission.
   EXPECT_LT(analyzed.program->expressions.size(), 16);
   MLIRContext context;
-  auto moduleOp =
-      qc::translateOpenQASMToQC(source, &context, {.maxOperations = 16});
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  size_t operations = 0;
+  moduleOp->walk([&](Operation* operation) {
+    operations += static_cast<size_t>(!isa<ModuleOp>(operation));
+  });
+  EXPECT_LE(operations, 16);
 }
 
 TEST(OpenQASMTargetTest, ResolvesNamedDurationsInTheirLexicalScope) {
@@ -165,7 +172,7 @@ TEST(OpenQASMTargetTest, RangeCopiesReuseScratchOutsideLoops) {
   auto moduleOp = qc::translateOpenQASMToQC(
       "OPENQASM 3.0; array[int, 4] a = {1, 2, 3, 4}; "
       "for int i in [0:2] { a[i+1:] = a[:2-i]; } a[1:] = a[:2];",
-      &context, {.maxOperations = 256});
+      &context);
   ASSERT_TRUE(moduleOp);
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
   size_t allocations = 0;
@@ -1999,10 +2006,15 @@ TEST(OpenQASMTargetTest, ImportsLargeQuantumAndClassicalRegisters) {
       "c[1999999] = measure q[2000000]; "
       "output bit result; result = c[1999999];";
   MLIRContext context;
-  auto moduleOp =
-      qc::translateOpenQASMToQC(source, &context, {.maxOperations = 32});
+  auto moduleOp = qc::translateOpenQASMToQC(source, &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  // Emission must not scale with the register width.
+  size_t operations = 0;
+  moduleOp->walk([&](Operation* operation) {
+    operations += static_cast<size_t>(!isa<ModuleOp>(operation));
+  });
+  EXPECT_LE(operations, 32);
   size_t quantumRegisters = 0;
   moduleOp->walk([&](memref::AllocOp alloc) {
     if (isa<qc::QubitType>(alloc.getType().getElementType())) {
@@ -2937,59 +2949,71 @@ TEST(OpenQASMTargetTest, PreservesImportedWhileBehavior) {
   }
 }
 
-TEST(OpenQASMTargetTest, StopsEmissionAtEveryOperationBudgetBoundary) {
-  constexpr std::array sources{
-      R"qasm(OPENQASM 3.1; array[int, 4] a; int n = 1; output uint result; result = sizeof(a[:sizeof(a[:n])]);)qasm",
-      R"qasm(OPENQASM 3.1; array[int, 4] a = {0, 1, 2, 3}; int n = 1; a = a[n:] ++ a[:n-1];)qasm",
-      R"qasm(OPENQASM 3.1; output int result; int x = 2; result = (x + x) ** 3;)qasm",
-      R"qasm(OPENQASM 3.1; output bool result; int x = 2; result = !(x == 1) && (x < 3 || x > 4);)qasm",
-      R"qasm(OPENQASM 3.1; bit[4] c = "0000"; int i = 1; c[i] = true; output bool result; result = c[i];)qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { result += i; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { if (i == 1) { continue; } result += i; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; while (result < 2) { result += 1; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; while (result < 2) { result += 1; if (result == 1) { continue; } break; })qasm",
-      R"qasm(OPENQASM 3.1; output int result; int i = 1; switch(i) { case 1, 2 { result = i + 1; } default { result = 0; } })qasm",
-      R"qasm(OPENQASM 3.1; output int result; result = 0; for int i in [0:2] { switch(i) { case 0 { result = 1; break; } case 1, 2 { result = 2; break; } case 3 { result = 3; break; } default { result = 4; break; } } })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; for int i in [0:2] { x q[i]; })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; for int i in [0:2] { x q[i]; if (i == 1) { break; } })qasm",
-      R"qasm(OPENQASM 3.1; qubit[3] q; negctrl(2) @ x q[0], q[1], q[2]; bit[3] c = measure q;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[8] q; barrier q; reset q;)qasm",
-      R"qasm(OPENQASM 3.1; gate custom(a) q { inv @ U(a, 0.2, 0.3) q; } qubit[2] q; ctrl @ pow(2) @ custom(0.1) q[0], q[1];)qasm",
-      R"qasm(OPENQASM 3.1; gate repeated(a) q { for int i in [0:2] { rx(a) q; } } qubit q; repeated(0.1) q;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[4] q; for int i in [0:3] { x q[-i * 1 + 3]; })qasm",
-      R"qasm(OPENQASM 3.1; bit[8] c = "00000001"; int n = 1; c = (~c & c) | (c ^ c); c = (c << uint(n + 1)) >> uint(n); c = rotl(~c, n + 1); c = rotr(c, 2);)qasm",
-      R"qasm(OPENQASM 3.1; output uint[8] result; uint[8] n = 1; result = (~n & n) | (n ^ n); result = (result << uint(n + 1)) >> n; result = uint[8](-int(sin(float(n + 1))));)qasm",
-      R"qasm(OPENQASM 3.1; bit[6] b = "110101"; bit[3] a = b[5:-2:0]; b[1:3] = a;)qasm",
-      R"qasm(OPENQASM 3.1; qubit[4] q; bit[4] b = 0; for int i in [0:3] { x q[i:i]; b[i:i] = measure q[i:i]; })qasm",
-  };
+TEST(OpenQASMTargetTest, ImportsHardwareQubitFirstUsedInWhileBody) {
   MLIRContext context;
-  for (const auto* source : sources) {
-    SCOPED_TRACE(source);
-    bool succeededOnce = false;
-    for (size_t limit = 0; limit <= 256; ++limit) {
-      SCOPED_TRACE(limit);
-      size_t diagnostics = 0;
-      ScopedDiagnosticHandler handler(&context, [&](Diagnostic&) {
-        ++diagnostics;
-        return success();
-      });
-      auto moduleOp =
-          qc::translateOpenQASMToQC(source, &context, {.maxOperations = limit});
-      if (moduleOp) {
-        EXPECT_TRUE(succeeded(verify(*moduleOp)));
-        EXPECT_EQ(diagnostics, 0);
-        size_t operations = 0;
-        moduleOp->walk([&](Operation* operation) {
-          operations += static_cast<size_t>(!isa<ModuleOp>(operation));
-        });
-        EXPECT_LE(operations, limit);
-        succeededOnce = true;
-        break;
-      }
-      EXPECT_EQ(diagnostics, 1);
-    }
-    EXPECT_TRUE(succeededOnce);
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.0; include \"stdgates.inc\"; bit c; "
+      "while (c) { x $0; c = measure $0; }",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+}
+
+TEST(OpenQASMTargetTest, AssignsBitSlicesWiderThanAWord) {
+  // The leftmost character is the most significant bit, so `d[k]` is
+  // character `71 - k`. Uneven runs expose swapped halves and off-by-one
+  // shifts in the 70-bit selection.
+  const std::string bits = "001011001110001111000011111000001111110000000111111"
+                           "110000000001111111101";
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; bit[72] d = \"" + bits +
+          "\"; output bit[72] c; c = 0; c[1:70] = ~d[2:71];",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager manager(&context);
+  manager.addPass(mlir::mqt::createPromoteClassicalMemory());
+  manager.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
+
+  std::string expected(bits.size(), '0');
+  for (size_t index = 1; index <= 70; ++index) {
+    expected[index] = bits[71 - (index + 1)] == '0' ? '1' : '0';
   }
+  std::string stored(bits.size(), '0');
+  moduleOp->walk([&](cbit::StoreOp store) {
+    APInt index;
+    APInt value;
+    ASSERT_TRUE(matchPattern(store.getIndex(), m_ConstantInt(&index)));
+    ASSERT_TRUE(matchPattern(store.getValue(), m_ConstantInt(&value)));
+    stored[index.getZExtValue()] = value.isOne() ? '1' : '0';
+  });
+  EXPECT_EQ(stored, expected);
+}
+
+TEST(OpenQASMTargetTest, ConvertsConstantsToTheirDeclaredType) {
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; output uint[8] wrapped; output float rounded; "
+      "wrapped = 300; rounded = 9007199254740993;",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  PassManager canonicalizer(&context);
+  canonicalizer.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(canonicalizer.run(*moduleOp)));
+  func::ReturnOp result;
+  moduleOp->walk([&](func::ReturnOp operation) { result = operation; });
+  ASSERT_TRUE(result);
+  ASSERT_EQ(result.getNumOperands(), 2);
+  APInt wrapped;
+  ASSERT_TRUE(matchPattern(result.getOperand(0), m_ConstantInt(&wrapped)));
+  EXPECT_EQ(wrapped, APInt(8, 44));
+  APFloat rounded(0.0);
+  ASSERT_TRUE(matchPattern(result.getOperand(1), m_ConstantFloat(&rounded)));
+  // The literal lies halfway between two doubles and rounds to even.
+  EXPECT_EQ(rounded.convertToDouble(), 9007199254740992.0);
 }
 
 TEST(OpenQASMTargetTest, DynamicStoresDoNotChargeForEveryRegisterBit) {

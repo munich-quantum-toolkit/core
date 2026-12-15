@@ -18,9 +18,7 @@ auto fromFile = mlir::QCProgram::fromOpenQASMFile("program.qasm");
 
 The lower-level `mlir::qc::translateOpenQASMToQC` importer accepts
 `OpenQASMImportOptions`. Its `gatePolicy` field selects strict or MQT
-compatibility mode, and `maxOperations` limits the number of inserted QC
-operations (1,000,000,000 by default). Exceeding the limit emits a diagnostic
-and returns no program.
+compatibility mode.
 
 Python provides the corresponding constructors:
 
@@ -432,7 +430,7 @@ with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
 export preparation in place. The preparation pass inlines helpers that cannot
 become gate or subroutine definitions and folds array views. It preserves global
 phases. The emitter borrows the prepared module, so you can emit it again. It
-writes to the stream only after translating the complete program.
+returns the complete source, or a failure after reporting diagnostics.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -440,16 +438,14 @@ writes to the stream only after translating the complete program.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/PassManager.h"
 
-mlir::LogicalResult writeOpenQASM3(mlir::ModuleOp moduleOp,
-                                   llvm::raw_ostream& output) {
+mlir::FailureOr<std::string> toOpenQASM3(mlir::ModuleOp moduleOp) {
   mlir::PassManager pm(moduleOp.getContext());
   pm.addPass(mlir::mqt::createPromoteClassicalMemory());
   pm.addPass(mlir::qc::createPrepareOpenQASMExport());
   if (mlir::failed(pm.run(moduleOp))) {
     return mlir::failure();
   }
-  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3,
-                                output);
+  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3);
 }
 ```
 
@@ -755,12 +751,11 @@ Inline expressions, including those in gate functions, have a nesting limit of
 256 and an expansion budget of 4,096 values per expression. The total width of
 classical registers, including wide snapshots, is limited to 1,048,576 bits.
 Import limits affine proofs to 256 levels and 4,096 distinct expressions per
-proof and QC emission to 1,000,000,000 inserted operations. Textual expansion is
-limited to 100,000,000 statements and 1,000,000 file-include expansions,
-including empty files. Standard-library includes count as statements. Include
-nesting is limited to 64 levels. Each expanded register operand or barrier is
-limited to 100,000,000 references, checked before allocation. Exceeding any
-bound produces a diagnostic and no program.
+proof. Textual expansion is limited to 100,000,000 statements and 1,000,000
+file-include expansions, including empty files. Standard-library includes count
+as statements. Include nesting is limited to 64 levels. Each expanded register
+operand or barrier is limited to 100,000,000 references, checked before
+allocation. Exceeding any bound produces a diagnostic and no program.
 
 The exporter rejects runtime assertions (`cf.assert`) and undefined values
 (`poison`) that are still used by the program. Programs with supported qubit

@@ -465,6 +465,60 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
+  using Capability = CompilerTarget::OperationCapability;
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          4,
+          CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("rz", 1, 1)),
+              llvm::cantFail(Capability::create("sx", 1, 0)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  // The parity trees span calls. Inlining makes the three rotations visible
+  // together before simplification cancels the intervening basis changes.
+  constexpr auto prefix = R"qasm(OPENQASM 3; include "stdgates.inc";
+    gate parity(t) a, b, c, d {
+      cx a,b; cx b,c; cx c,d; rz(t) d; cx c,d; cx b,c; cx a,b;
+    }
+    qubit[4] q;
+  )qasm";
+  for (const auto& [rotations, limit] : {
+           // Sharing saves six CZs on the line.
+           std::pair{R"qasm(
+             h q[1]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[1]; h q[3];
+             h q[2]; h q[3]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[2]; h q[3];
+           )qasm",
+                     10U},
+           // Routing the shared circuit costs more than the ordinary route.
+           std::pair{R"qasm(
+             h q[0]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[0]; h q[3];
+             h q[1]; h q[2]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[1]; h q[2];
+           )qasm",
+                     12U},
+       }) {
+    SCOPED_TRACE(rotations);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(prefix) + rotations +
+        "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    EXPECT_LE(program->numTwoQubitGates(), limit);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 4U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
 TEST_F(CompilerPipelineTest, SwapElisionFollowsTargetTopology) {
   constexpr llvm::StringLiteral qft = R"qasm(
 h q[0]; cp(pi/2) q[1], q[0]; cp(pi/4) q[2], q[0];
@@ -504,6 +558,13 @@ h q[1]; cp(pi/2) q[2], q[1]; h q[2];)qasm";
       ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(gates, 4, counts[i]));
     }
     EXPECT_EQ(counts[0], counts[1]);
+    // Relabeling the middle SWAP leaves a path on three wires. Keeping it
+    // would require a third interaction even on a line.
+    size_t pathGates = 0;
+    ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(
+        "cx q[0],q[2]; swap q[0],q[1]; rz(0.3) q[0]; cx q[0],q[2];", 3,
+        pathGates));
+    EXPECT_EQ(pathGates, 2U);
     // A terminal SWAP only relabels outputs on every topology.
     std::array<size_t, 2> qftGates{};
     ASSERT_NO_FATAL_FAILURE(countTwoQubitGates(qft.str(), 3, qftGates[0]));
@@ -764,6 +825,139 @@ static CompilerTarget cliffordTarget(StringRef mode) {
           llvm::cantFail(
               Capability::create("measure", 1, 0, std::move(readout))),
       })));
+}
+
+TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("cz", 2, 0)),
+          llvm::cantFail(Capability::create("gphase", 0, 1)),
+      })));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  struct Example {
+    const char* gates;
+    size_t budget;
+    size_t trials = 1;
+  };
+  for (const auto& [gates, budget, trials] : {
+           // Four logical CXs need a SWAP. The original five already fit.
+           Example{
+               R"qasm(
+             cx q[1], q[2]; h q[1]; cx q[0], q[1]; cx q[2], q[1];
+             cx q[3], q[2]; cx q[2], q[1];)qasm",
+               5U,
+           },
+           // Clifford followed by phase synthesis exposes a two-edge path.
+           Example{
+               R"qasm(
+             cx q[0], q[1]; cx q[1], q[2]; cx q[0], q[1]; cx q[1], q[2];
+             cx q[2], q[3];)qasm",
+               2U,
+           },
+           // Cancel on the original wires before the tableau changes them.
+           Example{
+               R"qasm(
+             cx q[0], q[1]; cx q[2], q[1]; cx q[0], q[1]; cx q[0], q[2];
+             rz(0.29) q[1];)qasm",
+               2U,
+           },
+           // The controlled phase separates two Clifford regions. Rewriting
+           // just one of them saves two CZs over rewriting both or neither.
+           Example{
+               R"qasm(
+             cx q[1], q[3]; cx q[3], q[2]; cx q[0], q[2]; rz(0.4) q[2];
+             cx q[0], q[2]; cx q[3], q[2]; cx q[3], q[0]; cx q[2], q[0];
+             cp(0.56) q[3], q[0];
+             cx q[1], q[3]; cx q[0], q[1]; cx q[2], q[1]; rz(0.4) q[1];
+             cx q[2], q[1]; cx q[0], q[1]; cx q[1], q[2]; cx q[1], q[3];)qasm",
+               14U,
+           },
+           // Only the Clifford candidate can absorb this CZ-basis SWAP.
+           // Its output permutation must accompany the selected circuit.
+           Example{
+               R"qasm(
+             x q[0]; h q[3]; h q[2]; cz q[1], q[2]; h q[2];
+             h q[1]; cz q[2], q[1]; h q[1];
+             h q[2]; cz q[1], q[2]; h q[2];)qasm",
+               0U,
+           },
+           // Native cleanup reverses the order of two close routes.
+           Example{
+               R"qasm(
+             cz q[2], q[1]; cx q[3], q[2]; cx q[2], q[1]; cz q[1], q[3];
+             cp(0.3) q[0], q[1]; cx q[0], q[1]; cz q[0], q[3]; cz q[1], q[2];
+             cx q[1], q[2]; cz q[1], q[2]; cx q[1], q[3]; cp(0.3) q[0], q[2];)qasm",
+               15U,
+               4U,
+           },
+       }) {
+    SCOPED_TRACE(gates);
+    const CompilationOptions options{.seed = 11, .mapping = {.trials = trials}};
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(
+            R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q;)qasm") +
+        gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    EXPECT_LE(program->numTwoQubitGates(), budget);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 4U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
+TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(6,
+                             CompilerTarget::Connectivity::fromCouplings(
+                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+                             CompilerTarget::NativeOperations::fromOperations(
+                                 cliffordTarget("all-to-all").operations())));
+  const TargetEnvironment environment(target, makePayloadSpecification());
+  const CompilationOptions options{
+      .seed = 11,
+      .mapping = {.trials = 1, .iterations = 0},
+  };
+  // Two arms of length two and three need three and five CX gates.
+  for (const auto& [gates, budget] : {
+           std::pair{"cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
+                     "cx q[3], q[5]; cx q[4], q[5];",
+                     8U},
+           std::pair{"cx q[5], q[0]; cx q[5], q[1]; cx q[5], q[2]; "
+                     "cx q[5], q[3]; cx q[5], q[4];",
+                     8U},
+           // A preceding interaction shares two wires with the fan.
+           std::pair{"cx q[0], q[1]; h q[1]; cx q[0], q[5]; cx q[1], q[5]; "
+                     "cx q[2], q[5]; cx q[3], q[5]; cx q[4], q[5];",
+                     9U},
+       }) {
+    SCOPED_TRACE(gates);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(
+            R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;)qasm") +
+        gates);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    EXPECT_LE(program->numTwoQubitGates(), budget);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 6U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
 }
 
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {

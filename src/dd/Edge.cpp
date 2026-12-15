@@ -21,7 +21,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/Format.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
@@ -45,10 +44,8 @@ using llvm::Expected;
 namespace dd {
 namespace {
 
-void traverseVectorImpl(
-    const vEdge& edge, const std::complex<fp>& amp, const size_t i,
-    llvm::function_ref<void(size_t, const std::complex<fp>&)> f,
-    const fp threshold) {
+void traverseVectorImpl(const vEdge& edge, const std::complex<fp>& amp,
+                        const size_t i, AmplitudeFunc f, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (threshold > 0. && std::abs(c) < threshold) {
@@ -70,9 +67,8 @@ void traverseVectorImpl(
 }
 
 void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
-                        const size_t i, const size_t j,
-                        const MatrixEntryFunc& f, const size_t level,
-                        const fp threshold) {
+                        const size_t i, const size_t j, MatrixEntryFunc f,
+                        const size_t level, const fp threshold) {
   const auto c = amp * static_cast<std::complex<fp>>(edge.w);
 
   if (c == 0. || (threshold > 0. && std::abs(c) < threshold)) {
@@ -199,17 +195,6 @@ template <class Node> void Edge<Node>::mark() const noexcept {
   }
 }
 
-template <class Node> void Edge<Node>::unmark() const noexcept {
-  w.unmark();
-  if (isTerminal() || !p->isMarked()) {
-    return;
-  }
-  p->unmark();
-  for (const Edge<Node>& e : p->e) {
-    e.unmark();
-  }
-}
-
 //-----------------------------------------------------------------------------
 //                      \n Methods for vector DDs \n
 //-----------------------------------------------------------------------------
@@ -318,91 +303,13 @@ Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
   return vec;
 }
 
-Expected<SparseCVec> getSparseVector(const vEdge& edge, const fp threshold) {
-  if (edge.isTerminal()) {
-    return SparseCVec{{0, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto vec = SparseCVec{};
-  if (auto error = traverseVector(
-          edge,
-          [&vec](const size_t i, const std::complex<fp>& c) { vec[i] = c; },
-          threshold)) {
-    return error;
-  }
-  return vec;
-}
-
-Error traverseVector(const vEdge& edge, const AmplitudeFunc& f,
-                     const fp threshold) {
+Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
   if (!edge.isTerminal() && edge.p->v >= std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Vector basis indices do not fit in size_t.");
   }
   traverseVectorImpl(edge, 1., 0, f, threshold);
-  return Error::success();
-}
-
-Error printVector(const vEdge& edge) {
-  if (!edge.isTerminal() &&
-      edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (edge.isTerminal()) {
-    output << "0: "
-           << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << (edge.p->v + 1U);
-  for (size_t i = 0; i < element; ++i) {
-    const auto amplitude = llvm::cantFail(getValueByIndex(edge, i));
-    const auto n = static_cast<size_t>(edge.p->v) + 1U;
-    for (auto j = n; j > 0; --j) {
-      output << ((i >> (j - 1)) & 1ULL);
-    }
-    output << ": "
-           << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-           << "\n";
-  }
-  output.flush();
-  return Error::success();
-}
-
-Error addToVector(const vEdge& edge, CVec& amplitudes) {
-  if (edge.isTerminal()) {
-    if (amplitudes.empty()) {
-      return createStringError(
-          std::make_error_code(std::errc::result_out_of_range),
-          "Destination vector is too small.");
-    }
-    amplitudes[0] += static_cast<std::complex<fp>>(edge.w);
-    return Error::success();
-  }
-  if (edge.p->v >= std::numeric_limits<size_t>::digits - 1U) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Vector dimension does not fit in size_t.");
-  }
-  if (amplitudes.size() < (size_t{1} << (edge.p->v + 1U))) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Destination vector is too small.");
-  }
-
-  traverseVectorImpl(
-      edge, 1., 0,
-      [&amplitudes](const size_t i, const std::complex<fp>& c) {
-        amplitudes[i] += c;
-      },
-      0.);
   return Error::success();
 }
 
@@ -550,66 +457,9 @@ Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
   return mat;
 }
 
-Expected<SparseCMat> getSparseMatrix(const mEdge& edge, const size_t numQubits,
-                                     const fp threshold) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits == 0U) {
-    return SparseCMat{{{0U, 0U}, static_cast<std::complex<fp>>(edge.w)}};
-  }
-
-  auto mat = SparseCMat{};
-  if (auto error = traverseMatrix(
-          edge, 1, 0ULL, 0ULL,
-          [&mat](const size_t i, const size_t j, const std::complex<fp>& c) {
-            mat[{i, j}] = c;
-          },
-          numQubits, threshold)) {
-    return error;
-  }
-
-  return mat;
-}
-
-Error printMatrix(const mEdge& edge, const size_t numQubits) {
-  if (auto error = edge.checkWidth(numQubits)) {
-    return error;
-  }
-  if (numQubits >= std::numeric_limits<size_t>::digits) {
-    return createStringError(
-        std::make_error_code(std::errc::result_out_of_range),
-        "Matrix dimension does not fit in size_t.");
-  }
-  auto& output = llvm::outs();
-
-  if (numQubits == 0U) {
-    output << llvm::format("(%.3g,%.3g)", RealNumber::val(edge.w.r),
-                           RealNumber::val(edge.w.i))
-           << "\n";
-    output.flush();
-    return Error::success();
-  }
-  const size_t element = size_t{1} << numQubits;
-  for (size_t i = 0; i < element; ++i) {
-    for (size_t j = 0; j < element; ++j) {
-      const auto amplitude =
-          llvm::cantFail(getValueByIndex(edge, numQubits, i, j));
-      output << llvm::format("(%.3g,%.3g)", amplitude.real(), amplitude.imag())
-             << " ";
-    }
-    output << "\n";
-  }
-  output.flush();
-  return Error::success();
-}
-
 Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
-                     const size_t i, const size_t j,
-                     // Keep one callback copy at the public traversal boundary.
-                     // NOLINTNEXTLINE(performance-unnecessary-value-param)
-                     MatrixEntryFunc f, const size_t level,
-                     const fp threshold) {
+                     const size_t i, const size_t j, MatrixEntryFunc f,
+                     const size_t level, const fp threshold) {
   if (level > std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),

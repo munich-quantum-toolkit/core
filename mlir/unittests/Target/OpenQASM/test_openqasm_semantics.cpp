@@ -9,8 +9,8 @@
  */
 
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 
 #include "OpenQASMTestUtils.h"
 
@@ -736,7 +736,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidClassicalArrays) {
   }
   EXPECT_FALSE(
       openqasm::frontend::analyzeOpenQASM("OPENQASM 2.0; array[int, 1] a;"));
-  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.0; output array[int, 1] a = {1};"));
 }
 
@@ -782,10 +782,7 @@ TEST(OpenQASMFrontendTest, LoopExitsPreserveDefiniteInitialization) {
 }
 
 TEST(OpenQASMFrontendTest, SemanticAnalysisIsIndependentOfMLIR) {
-  auto parsed = openqasm::frontend::parseOpenQASM(BROADCAST_PROGRAM);
-  ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
-
-  auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(BROADCAST_PROGRAM);
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->registers.size(), 2);
   EXPECT_EQ(analyzed.program->body.size(), 5);
@@ -1280,10 +1277,10 @@ TEST(OpenQASMFrontendTest, RequiresGateDefinitionScopes) {
 OPENQASM 3.1;
 gate unbraced q x q;
 )qasm";
-  auto parsed = openqasm::frontend::parseOpenQASM(source);
-  ASSERT_FALSE(parsed);
-  ASSERT_FALSE(parsed.diagnostics.empty());
-  EXPECT_NE(parsed.diagnostics.front().message.find("expected '{'"),
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+  ASSERT_FALSE(analyzed);
+  ASSERT_FALSE(analyzed.diagnostics.empty());
+  EXPECT_NE(analyzed.diagnostics.front().message.find("expected '{'"),
             std::string::npos);
 }
 
@@ -1519,9 +1516,7 @@ TEST(OpenQASMFrontendTest, RejectsMutableGlobalCapturesInGateBodies) {
       });
   for (const auto& [name, source] : fixtures) {
     SCOPED_TRACE(name.str());
-    auto parsed = openqasm::frontend::parseOpenQASM(source);
-    ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
   }
@@ -1591,9 +1586,9 @@ if (rotr(value, 1)) { x q; }
       readBeforeWrite, openqasm::frontend::GatePolicy::Strict));
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(readBeforeWrite));
 
-  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; bit[2] value; value = rotl(value);"));
-  EXPECT_FALSE(openqasm::frontend::parseOpenQASM(
+  EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(
       "OPENQASM 3.1; bit[2] value; uint n = popcount(value, 1);"));
 }
 
@@ -1708,7 +1703,7 @@ TEST(OpenQASMFrontendTest, RejectsBoolMeasurementTargetsInAllSourceModes) {
   auto located = openqasm::frontend::analyzeOpenQASM(sourceManager);
   ASSERT_FALSE(located);
   ASSERT_FALSE(located.diagnostics.empty());
-  EXPECT_EQ(located.diagnostics.front().location.filename,
+  EXPECT_EQ(located.diagnostics.front().location.filename(),
             "bool-measurement.qasm");
   EXPECT_EQ(located.diagnostics.front().location.line, 4);
   EXPECT_EQ(located.diagnostics.front().location.column, 1);
@@ -1777,7 +1772,7 @@ TEST(OpenQASMFrontendTest, BoundsRegisterWidthsByTheirRepresentation) {
   ASSERT_FALSE(analyzedQubits.diagnostics.empty());
   EXPECT_NE(analyzedQubits.diagnostics.front().message.find("limit"),
             std::string::npos);
-  EXPECT_EQ(analyzedQubits.diagnostics.front().location.filename, "<input>");
+  EXPECT_EQ(analyzedQubits.diagnostics.front().location.filename(), "<input>");
   EXPECT_EQ(analyzedQubits.diagnostics.front().location.line, 1);
 }
 
@@ -1828,7 +1823,7 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
   nestedExpression += '1';
   nestedExpression.append(257, ')');
   nestedExpression += ';';
-  auto nested = openqasm::frontend::parseOpenQASM(nestedExpression);
+  auto nested = openqasm::frontend::analyzeOpenQASM(nestedExpression);
   ASSERT_FALSE(nested);
   ASSERT_FALSE(nested.diagnostics.empty());
   EXPECT_NE(nested.diagnostics.front().message.find("expression nesting"),
@@ -1840,7 +1835,7 @@ TEST(OpenQASMFrontendTest, BoundsExpressionAndBlockDepth) {
   }
   nestedBlocks += "int value = 0;";
   nestedBlocks.append(65, '}');
-  auto blocks = openqasm::frontend::parseOpenQASM(nestedBlocks);
+  auto blocks = openqasm::frontend::analyzeOpenQASM(nestedBlocks);
   ASSERT_FALSE(blocks);
   ASSERT_FALSE(blocks.diagnostics.empty());
   EXPECT_NE(blocks.diagnostics.front().message.find("block depth"),
@@ -1853,10 +1848,10 @@ TEST(OpenQASMFrontendTest, BoundsModifierDepth) {
     modifiers += "ctrl @ ";
   }
   modifiers += "x q;";
-  auto parsed = openqasm::frontend::parseOpenQASM(modifiers);
-  ASSERT_FALSE(parsed);
-  ASSERT_FALSE(parsed.diagnostics.empty());
-  EXPECT_NE(parsed.diagnostics.front().message.find("modifier depth"),
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(modifiers);
+  ASSERT_FALSE(analyzed);
+  ASSERT_FALSE(analyzed.diagnostics.empty());
+  EXPECT_NE(analyzed.diagnostics.front().message.find("modifier depth"),
             std::string::npos);
 }
 
@@ -1976,11 +1971,11 @@ OPENQASM 3.1;
 qubit ;
 bit ;
 )qasm";
-  auto parsed = openqasm::frontend::parseOpenQASM(source);
-  ASSERT_FALSE(parsed);
-  EXPECT_EQ(parsed.diagnostics.size(), 2);
-  EXPECT_EQ(parsed.diagnostics[0].location.line, 3);
-  EXPECT_EQ(parsed.diagnostics[1].location.line, 4);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+  ASSERT_FALSE(analyzed);
+  EXPECT_EQ(analyzed.diagnostics.size(), 2);
+  EXPECT_EQ(analyzed.diagnostics[0].location.line, 3);
+  EXPECT_EQ(analyzed.diagnostics[1].location.line, 4);
 }
 
 TEST(OpenQASMFrontendTest, FoldsTypedConstantExpressionFamilies) {
@@ -2554,9 +2549,7 @@ TEST(OpenQASMFrontendTest, RejectsInvalidProgramsAcrossSemanticFamilies) {
 
   for (const auto& fixture : fixtures) {
     SCOPED_TRACE(fixture.name.str());
-    auto parsed = openqasm::frontend::parseOpenQASM(fixture.source);
-    ASSERT_TRUE(parsed) << parsed.diagnostics.front().message;
-    auto analyzed = openqasm::frontend::analyzeOpenQASM(*parsed.program);
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(fixture.source);
     ASSERT_FALSE(analyzed);
     ASSERT_FALSE(analyzed.diagnostics.empty());
     EXPECT_FALSE(analyzed.diagnostics.front().message.empty());
@@ -2686,6 +2679,7 @@ TEST(OpenQASMFrontendTest, ConstantEvaluationShortCircuitsLogicalOperands) {
 OPENQASM 3.1;
 bool andValue = false && (1 / 0 == 0);
 bool orValue = true || (1 / 0 == 0);
+const bool castValue = false && bool(1 / 0);
 )qasm");
   ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
   ASSERT_EQ(analyzed.program->scalars.size(), 2);
@@ -2706,6 +2700,16 @@ bool orValue = true || (1 / 0 == 0);
             std::string::npos);
   EXPECT_EQ(invalid.diagnostics.front().message.find("division by zero"),
             std::string::npos);
+
+  // Skipped operands follow the same type rules as evaluated operands.
+  auto illTyped = openqasm::frontend::analyzeOpenQASM(
+      "OPENQASM 3.1; const angle a = pi; const bool value = false && (a < 1);");
+  ASSERT_FALSE(illTyped);
+  ASSERT_FALSE(illTyped.diagnostics.empty());
+  EXPECT_NE(illTyped.diagnostics.front().message.find(
+                "angles can only be compared with angles or finite float "
+                "constants"),
+            std::string::npos);
 }
 
 TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {
@@ -2716,9 +2720,9 @@ TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {
       "OPENQASM 3.1; qubit q; bit value; value += measure q;",
   });
   for (const auto source : sources) {
-    auto parsed = openqasm::frontend::parseOpenQASM(source);
-    ASSERT_FALSE(parsed) << source.str();
-    ASSERT_FALSE(parsed.diagnostics.empty());
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    ASSERT_FALSE(analyzed) << source.str();
+    ASSERT_FALSE(analyzed.diagnostics.empty());
   }
 }
 

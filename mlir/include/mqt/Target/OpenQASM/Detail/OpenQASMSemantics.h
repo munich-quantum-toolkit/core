@@ -10,12 +10,17 @@
 
 #pragma once
 
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/OpenQASMSyntax.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include <cstdint>
+#include <memory>
+#include <optional>
+#include <utility>
 
 namespace mlir::openqasm::frontend::detail {
 
@@ -34,7 +39,30 @@ struct StaticArraySlice {
 analyzeSyntaxProgram(const SyntaxProgram& syntax,
                      const llvm::SourceMgr& sources, GatePolicy gatePolicy);
 
-[[nodiscard]] SourceLocation sourceLocation(const llvm::SourceMgr& sources,
-                                            llvm::SMLoc location);
+/// Resolve source-manager locations, sharing one file record per buffer and
+/// include expansion.
+class SourceLocationResolver {
+public:
+  /// `includeContexts` resolves the include sites of textually expanded
+  /// statements; without a context, include sites come from `sources`.
+  explicit SourceLocationResolver(
+      const llvm::SourceMgr& sources,
+      llvm::ArrayRef<SyntaxIncludeContext> includeContexts = {})
+      : sources_(sources), includeContexts_(includeContexts) {}
+
+  [[nodiscard]] SourceLocation
+  resolve(llvm::SMLoc location,
+          std::optional<SyntaxIncludeContextId> context = std::nullopt);
+
+private:
+  [[nodiscard]] std::shared_ptr<const SourceFile>
+  getFile(unsigned bufferId, std::optional<SyntaxIncludeContextId> context);
+
+  const llvm::SourceMgr& sources_;
+  llvm::ArrayRef<SyntaxIncludeContext> includeContexts_;
+  llvm::DenseMap<std::pair<SyntaxIncludeContextId, unsigned>,
+                 std::shared_ptr<const SourceFile>>
+      files_;
+};
 
 } // namespace mlir::openqasm::frontend::detail
