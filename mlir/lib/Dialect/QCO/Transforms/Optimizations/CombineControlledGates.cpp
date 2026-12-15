@@ -554,6 +554,11 @@ static void combine(CtrlOp op, IRRewriter& rewriter,
       }
     }
   }
+  if (isCX(first) && isCX(op)) {
+    rewriter.replaceOp(op, first->getOperands());
+    rewriter.eraseOp(first);
+    return;
+  }
   rewriter.moveOpBefore(first, op);
   auto* yield = first.getBody()->getTerminator();
   rewriter.inlineBlockBefore(op.getBody(), yield, yield->getOperands());
@@ -608,7 +613,8 @@ protected:
         return;
       }
       hasControls = true;
-      if (uniform && !isa<UnitaryOpInterface>(block->getParentOp())) {
+      const bool inGate = isa<UnitaryOpInterface>(block->getParentOp());
+      if (uniform && !inGate) {
         if (!block->getOps<ResetOp>().empty()) {
           simplifyResetControls(*block, rewriter, target);
         }
@@ -617,8 +623,16 @@ protected:
       if (reduce && isa<func::FuncOp>(block->getParentOp())) {
         reduceToffoliControls(*block, rewriter, routing);
       }
-      for (auto op : llvm::make_early_inc_range(block->getOps<CtrlOp>())) {
-        combine(op, rewriter, target, nativeToffoli);
+      for (auto& op : llvm::make_early_inc_range(*block)) {
+        if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+          combine(ctrl, rewriter, target, nativeToffoli);
+        } else if (!inGate && isa<POp, RZOp, RXOp, RYOp>(op)) {
+          // Expose adjacent controls before the general simplifier runs.
+          auto gate = cast<UnitaryOpInterface>(&op);
+          if (mqt::valueToDouble(gate.getParameter(0)) == 0.) {
+            rewriter.replaceOp(&op, gate.getInputQubit(0));
+          }
+        }
       }
     });
     if (!hasControls) {

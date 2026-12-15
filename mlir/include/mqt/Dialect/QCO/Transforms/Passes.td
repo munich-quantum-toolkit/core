@@ -70,9 +70,13 @@ def CombineControlledGates
     second operation, retaining dominance of captured parameters. Bodies stay
     within their block; the pass does not combine across loop iterations.
 
-    The pass concatenates bodies in order. Quantum simplification or rotation fusion
-    can simplify the combined body. Target pipelines preserve native control
-    groups and their bodies, including fixed-parameter operations. They retain
+    In blocks with controls outside gate bodies, the pass removes P, RX,
+    RY and RZ gates with an exactly zero constant angle. This can expose
+    adjacent controls. When two combinable CX gates act on the same ordered
+    wires, the pair cancels. Otherwise the pass concatenates the bodies in
+    order for later simplification or rotation fusion. Target pipelines
+    preserve native control groups and their bodies, including fixed-parameter
+    operations. They retain
     native controlled U fusion, then unroll surviving composites before routing
     and native synthesis. Combining is a separate pass so canonicalization does
     not recreate composite target operations. Set `use-target=true` to use this
