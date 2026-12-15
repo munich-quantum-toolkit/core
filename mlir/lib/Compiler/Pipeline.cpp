@@ -23,9 +23,7 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
-#include "mqt/Target/IQM/Export.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
-#include "mqt/Target/QIR/Export.h"
 
 #include "ActionTrace.h"
 #include "Diagnostics.h"
@@ -46,10 +44,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
@@ -135,21 +130,6 @@ static FailureOr<T> exportAs(QCProgram qc, ProgramFormat output) {
 
 FailureOr<OpenQASMProgram> QCProgram::intoOpenQASM3() && {
   return exportAs<OpenQASMProgram>(std::move(*this), ProgramFormat::OpenQASM3);
-}
-
-static FailureOr<IQMJSONProgram> exportIQMJSON(QIRProgram& qir,
-                                               const CompilerTarget& target) {
-  llvm::LLVMContext context;
-  auto llvmModule = qir::translateQIRToLLVM(qir.module(), context);
-  if (!llvmModule) {
-    return failure();
-  }
-  auto source = qir::exportIQMJSON(*llvmModule, target);
-  if (!source) {
-    qir.module().emitError() << llvm::toString(source.takeError());
-    return failure();
-  }
-  return IQMJSONProgram(std::move(*source));
 }
 
 FailureOr<IQMJSONProgram>
@@ -374,37 +354,6 @@ LogicalResult QIRProgram::cleanup() {
 
 QIRProfile QIRProgram::profile() const noexcept { return profile_; }
 
-FailureOr<std::string> QIRProgram::intoLLVMIR() && {
-  auto storage = std::move(*this).releaseStorage();
-  std::string result;
-  llvm::raw_string_ostream stream(result);
-  if (failed(qir::translateQIRToLLVMIR(std::move(storage.mod), stream))) {
-    return failure();
-  }
-  return result;
-}
-
-FailureOr<std::vector<std::byte>> QIRProgram::intoBitcode() && {
-  SmallVector<char> buffer;
-  llvm::raw_svector_ostream stream(buffer);
-  if (failed(std::move(*this).intoBitcode(stream))) {
-    return failure();
-  }
-  std::vector<std::byte> result(buffer.size());
-  std::memcpy(result.data(), buffer.data(), buffer.size());
-  return result;
-}
-
-LogicalResult QIRProgram::intoBitcode(llvm::raw_ostream& output) && {
-  auto storage = std::move(*this).releaseStorage();
-  return qir::translateQIRToBitcode(std::move(storage.mod), output);
-}
-
-LogicalResult QIRProgram::writeBitcode(const std::filesystem::path& path) && {
-  auto storage = std::move(*this).releaseStorage();
-  return qir::writeQIRBitcode(std::move(storage.mod), path.string());
-}
-
 //===----------------------------------------------------------------------===//
 // Pipeline
 //===----------------------------------------------------------------------===//
@@ -503,7 +452,7 @@ finishExport(ProgramAccess::Storage storage, ProgramFormat output,
   if (environment == nullptr) {
     return qir.module().emitError("IQM JSON requires a target environment");
   }
-  auto source = exportIQMJSON(qir, environment->target());
+  auto source = exportIQMJSON(qir.module(), environment->target());
   if (failed(source)) {
     return failure();
   }
