@@ -2826,6 +2826,18 @@ uint[8] s = x << 7;
   EXPECT_EQ(widths, (std::vector<unsigned>{64, 8}));
 }
 
+TEST(OpenQASMFrontendTest, NegativeShiftDistancesReportAlike) {
+  const std::string measured = "OPENQASM 3.1; qubit[8] q; bit[8] m = measure "
+                               "q; uint[8] v = uint[8](m); ";
+  expectFirstDiagnostic(
+      "OPENQASM 3.1; const uint[8] v = 3; const uint[8] r = v << -1;",
+      "shift distance must be a nonnegative integer");
+  expectFirstDiagnostic(measured + "uint[8] r = v << -1;",
+                        "shift distance must be a nonnegative integer");
+  expectFirstDiagnostic(measured + "int[8] i = int[8](m); uint[8] r = v << i;",
+                        "runtime shift distance must be unsigned");
+}
+
 TEST(OpenQASMFrontendTest, NumericOperatorsReportBoolOperandsAlike) {
   for (const auto* prefix : {"const bool b = true;", "bool b = true;"}) {
     expectFirstDiagnostic(std::string("OPENQASM 3.1; ") + prefix +

@@ -2832,11 +2832,16 @@ private:
         return fail(expression.location,
                     "bitwise operands require matching explicitly sized uint");
       }
-      if (shift && *rhsType == ScalarType::Int &&
-          (program.expressions[*rhs].kind != ExpressionKind::Constant ||
-           std::get<int64_t>(program.expressions[*rhs].constant) < 0)) {
-        return fail(expression.location,
-                    "runtime shift distance must be unsigned");
+      if (shift && *rhsType == ScalarType::Int) {
+        const auto& distance = program.expressions[*rhs];
+        if (distance.kind != ExpressionKind::Constant) {
+          return fail(expression.location,
+                      "runtime shift distance must be unsigned");
+        }
+        if (std::get<int64_t>(distance.constant) < 0) {
+          return fail(expression.location,
+                      "shift distance must be a nonnegative integer");
+        }
       }
       return addExpression({
           .kind = kind,
