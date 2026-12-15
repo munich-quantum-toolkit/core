@@ -24,6 +24,7 @@
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -53,11 +54,22 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
-/// Build an alternative for routing after inlining, before simplification.
+/// Return the interaction count if one block can be placed before readout.
+[[nodiscard]] size_t placementSize(Block& block);
+
+/// Logical circuits compete first. Extra routes must preserve both depths.
+struct RoutingCandidates {
+  SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
+  OwningOpRef<ModuleOp> pauli;
+  bool direct = false;
+};
+
+/// Plan rotations before simplification separates the CNOTs.
 ///
-/// Keep the original circuit for comparison. Clone only on the first rewrite.
-[[nodiscard]] OwningOpRef<ModuleOp>
-createPauliRotationCandidate(ModuleOp moduleOp);
+/// Supply the target for routed circuits. A direct sweep rewrites the
+/// input in place instead of returning alternative circuits.
+[[nodiscard]] RoutingCandidates
+prepareRotations(ModuleOp moduleOp, const CompilerTarget* target = nullptr);
 
 /// Keep logical rewrites for comparison after routing. Direct placement
 /// still updates the input. The output must outlive the module pass.
@@ -84,11 +96,12 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///
 /// Minimize two-qubit count, two-qubit depth, total count and wire depth in
-/// order. The logical pass can require nonincreasing wire depth. Return
-/// whether the circuit changed.
+/// order. Guarded alternatives must preserve both depths of the best
+/// ordinary circuit. The logical pass can also limit total depth.
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth);
+                   bool preserveDepth,
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);

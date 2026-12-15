@@ -171,7 +171,7 @@ static unsigned relativePhase(size_t width, ArrayRef<Gate> source,
 }
 
 // Only choose sites for a block spanning every interaction before readout.
-static size_t placementSize(Block& block) {
+size_t placementSize(Block& block) {
   size_t count = 0;
   bool measured = false;
   for (auto& op : block) {

@@ -377,6 +377,33 @@ It computes the remaining parity along a chain to limit the number of partners
 per qubit. Both circuits use the same mapping settings and the native cost
 comparison described below.
 
+### Diagonal rotations
+
+The compiler groups commuting phases by qubit pair before simplification. RZZ
+and a CNOT pair around a diagonal gate such as RZ or P on the target can share a
+parity while retaining each gate's phase convention.
+
+For each connected component, the compiler compares two CNOTs per distinct pair
+with a sweep costing one per possible pair plus one per wire except the last.
+For example, five pairs on four wires need ten CNOTs separately or nine in a
+sweep. Sparse components can share controls over common targets. If no component
+benefits, reordering commuting pairs can shorten routing distances.
+
+When no site can reach all other wires in one hop, the compiler tries a path
+sweep. It reverses all but one wire and can reuse the path across local gates.
+If two adjacent sites might cover the component, the compiler also tries the
+shorter sweep. Each alternative gets up to three starting layouts alongside the
+original circuit's full search.
+
+On a line or ring with uniform CX or CZ support and no native RZZ, the compiler
+can instead use one starting layout for complete layers on the same $n \geq 5$
+wires. They must cover all interactions, with a basis change (H, SX or its
+adjoint) on every wire between layers and a final reversal that can stay in the
+layout. Each pair's combined angle must be constant and away from Clifford
+angles. The compiler takes this shortcut only if the sweep's $n(n-1)$ gates in
+$4n-6$ layers match or beat the estimated depth of separate pairs in each layer.
+This estimate can miss cancellations during later optimization.
+
 ### Clifford resynthesis
 
 Before gate fusion, the compiler looks for
@@ -439,18 +466,24 @@ gets this opportunity. If a separate Clifford rewrite exists and the source
 exceeds the 64-qubit parity window, only the fully rewritten circuit undergoes
 phase synthesis and the separate cancellation trial is skipped.
 
-The compiler uses the same mapping settings for each circuit. On an explicit
-graph it can discard a rewrite before native synthesis if another route has both
-lower estimated two-qubit depth and a native two-qubit count lower by more than
-the cost of two SWAPs. This margin allows for one SWAP fusing differently in
-each circuit. The compiler always keeps the original and routes without
-estimates. Cleanup can still change the ranking outside that margin.
+On an explicit graph the compiler can discard an ordinary rewrite before native
+synthesis if another ordinary route has both lower estimated two-qubit depth and
+a native two-qubit count lower by more than the cost of two SWAPs. This margin
+allows for one SWAP fusing differently in each circuit. During this comparison,
+the compiler keeps the original and all routes without estimates. Cleanup can
+still change the ranking outside that margin.
 
-After native synthesis and cleanup, the compiler selects the circuit with the
-fewest two-qubit gates, even if this increases depth or requires more
-single-qubit gates. It breaks ties by two-qubit depth, then total gate count,
-then total wire depth. An exact tie keeps the earlier circuit. The selected
-circuit keeps its layout.
+After native synthesis and cleanup, the compiler first selects the best ordinary
+circuit, including logical Clifford, CNOT-phase, Pauli and permutation rewrites.
+It minimizes two-qubit count, then two-qubit depth, total gate count and total
+wire depth. An exact tie keeps the earlier circuit. The selected circuit keeps
+its layout.
+
+On an explicit graph the compiler explores a diagonal route only when its
+eligible blocks cover at least half the two-qubit interactions. The compiler
+compares diagonal rotations against the ordinary winner. Each alternative must
+improve the same cost and fit both of the winner's depth limits. A shallower
+alternative does not tighten the limits for the remaining alternatives.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
