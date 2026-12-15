@@ -10,11 +10,8 @@
 
 #include "dd/Edge.hpp"
 
-#include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
-#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -23,7 +20,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -31,7 +27,6 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -199,15 +194,6 @@ template <class Node> void Edge<Node>::mark() const noexcept {
 //                      \n Methods for vector DDs \n
 //-----------------------------------------------------------------------------
 
-Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  // Share the normalization of computed results, so equal states built either
-  // way get equal nodes.
-  return cn.lookup(normalize(
-      p, std::array{vCachedEdge{e[0].p, e[0].w}, vCachedEdge{e[1].p, e[1].w}},
-      mm, cn));
-}
-
 Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
   const auto numQubits =
       edge.isTerminal() ? 0U : static_cast<size_t>(edge.p->v) + 1U;
@@ -261,85 +247,6 @@ Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
 //-----------------------------------------------------------------------------
 //                      \n Methods for matrix DDs \n
 //-----------------------------------------------------------------------------
-Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{
-      e[0].w.exactlyZero(),
-      e[1].w.exactlyZero(),
-      e[2].w.exactlyZero(),
-      e[3].w.exactlyZero(),
-  };
-
-  if (std::ranges::all_of(zero, [](auto b) { return b; })) {
-    mm.returnEntry(*p);
-    return mEdge::zero();
-  }
-
-  auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-      static_cast<ComplexValue>(e[2].w),
-      static_cast<ComplexValue>(e[3].w),
-  };
-
-  // The incoming scale does not affect normalized coefficients. Remove it
-  // before squared magnitudes and complex division can overflow or underflow.
-  fp maxComponent = 0.;
-  for (const auto& w : weights) {
-    maxComponent = std::max({maxComponent, std::abs(w.r), std::abs(w.i)});
-  }
-  if (maxComponent < 1. || maxComponent >= 2.) {
-    const auto scale = std::scalbn(1., std::ilogb(maxComponent));
-    for (auto& w : weights) {
-      w = w / scale;
-    }
-  }
-
-  std::optional<size_t> argMax = std::nullopt;
-  fp maxMag2 = 0.;
-  auto maxVal = Complex::one();
-  // determine max amplitude
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      p->e[i] = mEdge::zero();
-      continue;
-    }
-    const auto& w = weights[i];
-    if (!argMax.has_value()) {
-      argMax = i;
-      maxMag2 = w.mag2();
-      maxVal = e[i].w;
-    } else {
-      if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 >
-          ComplexNumbers::tolerance() * std::max(mag2, maxMag2)) {
-        argMax = i;
-        maxMag2 = mag2;
-        maxVal = e[i].w;
-      }
-    }
-  }
-  assert(argMax.has_value() && "argMax should have been set by now");
-
-  const auto argMaxValue = *argMax;
-  const auto argMaxWeight = weights[argMaxValue];
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      continue;
-    }
-    if (i == argMaxValue) {
-      p->e[i] = {.p = e[i].p, .w = Complex::one()};
-      continue;
-    }
-    p->e[i] = {.p = e[i].p, .w = cn.lookup(weights[i] / argMaxWeight)};
-    if (p->e[i].w.exactlyZero()) {
-      p->e[i].p = mNode::getTerminal();
-    }
-  }
-  return mEdge{.p = p, .w = maxVal};
-}
-
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
                                            const size_t numQubits,
                                            const size_t i, const size_t j) {

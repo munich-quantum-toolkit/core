@@ -1649,9 +1649,7 @@ TEST(DDPackageTest, NearZeroNormalize) {
     edge.w = dd->cn.lookup(nearZero);
     edge.p->e = {vEdge::one(), vEdge::one()};
   }
-  auto const veNormalized = dd::normalize(
-      ve.p, edges2, PackageInternals::vMemoryManager(*dd), dd->cn);
-  EXPECT_TRUE(veNormalized.isZeroTerminal());
+  EXPECT_TRUE(dd->makeDDNode(1, edges2).isZeroTerminal());
 
   mEdge me{};
   me.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
@@ -1668,7 +1666,6 @@ TEST(DDPackageTest, NearZeroNormalize) {
       me.p, edges3, PackageInternals::mMemoryManager(*dd), dd->cn);
   EXPECT_EQ(meNormalizedCached, mCachedEdge::zero());
 
-  me.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
   std::array<mEdge, 4> edges4{};
   for (auto& edge : edges4) {
     edge.p = PackageInternals::mMemoryManager(*dd).get<mNode>();
@@ -1676,9 +1673,7 @@ TEST(DDPackageTest, NearZeroNormalize) {
     edge.w = dd->cn.lookup(nearZero, 0.);
     edge.p->e = {mEdge::one(), mEdge::one(), mEdge::one(), mEdge::one()};
   }
-  auto const meNormalized = dd::normalize(
-      me.p, edges4, PackageInternals::mMemoryManager(*dd), dd->cn);
-  EXPECT_TRUE(meNormalized.isZeroTerminal());
+  EXPECT_TRUE(dd->makeDDNode(1, edges4).isZeroTerminal());
 }
 
 TEST(DDPackageTest, DestructiveMeasurementAll) {

@@ -371,7 +371,9 @@ public:
   /// Create a normalized DD node and return an edge pointing to it.
   ///
   /// Reuses the unique-table entry for an existing normalized node and omits
-  /// matrix nodes that represent an identity level.
+  /// matrix nodes that represent an identity level. Interned edges take the
+  /// same normalization as computed ones, so equal DDs built either way share
+  /// nodes; the result then interns its weight.
   ///
   /// @tparam Node The type of the node.
   /// @tparam EdgeType The type of the edge.
@@ -384,34 +386,44 @@ public:
   makeDDNode(const Qubit var,
              const std::array<EdgeType<Node>,
                               std::tuple_size_v<decltype(Node::e)>>& edges) {
-    auto& memoryManager = getMemoryManager<Node>();
-    auto* p = memoryManager.template get<Node>();
+    if constexpr (std::is_same_v<EdgeType<Node>, Edge<Node>>) {
+      std::array<CachedEdge<Node>, std::tuple_size_v<decltype(Node::e)>>
+          computed{};
+      std::ranges::transform(edges, computed.begin(),
+                             [](const Edge<Node>& edge) {
+                               return CachedEdge<Node>{edge.p, edge.w};
+                             });
+      return cn.lookup(makeDDNode(var, computed));
+    } else {
+      auto& memoryManager = getMemoryManager<Node>();
+      auto* p = memoryManager.template get<Node>();
 
-    p->v = var;
-    if constexpr (IsMatrix<Node>) {
-      p->flags = 0;
-    }
+      p->v = var;
+      if constexpr (IsMatrix<Node>) {
+        p->flags = 0;
+      }
 
-    auto e = dd::normalize(p, edges, memoryManager, cn);
-    if constexpr (IsMatrix<Node>) {
-      if (!e.isTerminal()) {
-        const auto& es = e.p->e;
-        // Check if node resembles the identity. If so, skip it.
-        if ((es[0].p == es[3].p) &&
-            (es[0].w.exactlyOne() && es[1].w.exactlyZero() &&
-             es[2].w.exactlyZero() && es[3].w.exactlyOne())) {
-          auto* ptr = es[0].p;
-          memoryManager.returnEntry(*e.p);
-          return EdgeType<Node>{ptr, e.w};
+      auto e = dd::normalize(p, edges, memoryManager, cn);
+      if constexpr (IsMatrix<Node>) {
+        if (!e.isTerminal()) {
+          const auto& es = e.p->e;
+          // Check if node resembles the identity. If so, skip it.
+          if ((es[0].p == es[3].p) &&
+              (es[0].w.exactlyOne() && es[1].w.exactlyZero() &&
+               es[2].w.exactlyZero() && es[3].w.exactlyOne())) {
+            auto* ptr = es[0].p;
+            memoryManager.returnEntry(*e.p);
+            return EdgeType<Node>{ptr, e.w};
+          }
         }
       }
+
+      // look it up in the unique tables
+      auto& uniqueTable = getUniqueTable<Node>();
+      auto* l = uniqueTable.lookup(e.p);
+
+      return EdgeType<Node>{l, e.w};
     }
-
-    // look it up in the unique tables
-    auto& uniqueTable = getUniqueTable<Node>();
-    auto* l = uniqueTable.lookup(e.p);
-
-    return EdgeType<Node>{l, e.w};
   }
 
   //
