@@ -1025,6 +1025,7 @@ TEST_F(CompilerPipelineTest,
 TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
   const auto check = [](const char* gates, size_t width, size_t maxCZs,
                         std::optional<size_t> maxGates = std::nullopt) {
+    SCOPED_TRACE(gates);
     auto source = QCProgram::fromOpenQASMString(
         std::string(R"(OPENQASM 3.0; include "stdgates.inc";)") + gates);
     MQT_ASSERT_SUCCESS(source);
@@ -1063,19 +1064,19 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
     cy q[0],q[1]; rz(0) q[1]; cy q[0],q[1]; cx q[0],q[1]; t q[0];
   )",
         2, 1, 4);
-  // Keeping the existing run saves a gate here.
-  check(R"(qubit[2] q;
-    x q[0]; ch q[1],q[0]; p(0) q[0]; ch q[1],q[0]; cx q[1],q[0]; ry(0.32) q[1];
-  )",
-        2, 1, 4);
 
-  // The shared parity network also needs the original control grouping.
-  check(R"(qubit[4] q;
-    rzz(0.25) q[0],q[1]; rzz(0.25) q[1],q[2]; rzz(0.375) q[0],q[2];
-    cx q[3],q[2]; cx q[2],q[1]; rzz(0) q[2],q[1];
-    cx q[2],q[1]; ctrl @ t q[2],q[1];
+  // Keeping the run lets synthesis absorb the H into the controlled T.
+  check(R"(qubit[2] q;
+    h q[0]; cx q[1],q[0]; p(0) q[0]; cx q[1],q[0]; ctrl @ t q[1],q[0];
   )",
-        4, 8, 21);
+        2, 2, 7);
+
+  // With shared parities, the same CY pair before CH favors the original run.
+  check(R"(qubit[3] q;
+    rzz(0.25) q[0],q[1]; rzz(0.25) q[1],q[2]; rzz(0.375) q[0],q[2];
+    cy q[2],q[1]; rzz(0) q[2],q[1]; cy q[2],q[1]; ch q[2],q[1];
+  )",
+        3, 6, 17);
 
   // The outer CXs commute with the middle one. Resynthesizing the whole
   // phase network hides the pair and costs an extra CZ.
