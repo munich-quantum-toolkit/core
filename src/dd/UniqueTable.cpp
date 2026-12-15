@@ -81,7 +81,7 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
   // Few nodes survive most collections, so rebuild the buckets from a linear
   // walk over node memory instead of unlinking dead nodes chain by chain.
   for (auto& table : tables) {
-    std::ranges::fill(table, nullptr);
+    std::ranges::fill(table, Bucket{});
   }
   for (auto& stat : stats) {
     stat.numEntries = 0U;
@@ -92,9 +92,7 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
       return false;
     }
     p.unmark();
-    auto& bucket = tables[p.v][hash(p)];
-    p.setNext(bucket);
-    bucket = &p;
+    link(p, fullHash(p));
     ++stats[p.v].numEntries;
     ++entryCount_;
     return true;
@@ -114,9 +112,7 @@ template std::size_t UniqueTable::garbageCollect<mNode>(bool);
 
 void UniqueTable::clear() {
   for (auto& table : tables) {
-    for (auto& bucket : table) {
-      bucket = nullptr;
-    }
+    std::ranges::fill(table, Bucket{});
   }
   gcLimit = cfg.initialGCLimit;
   entryCount_ = 0U;

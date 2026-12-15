@@ -88,10 +88,14 @@ std::uint64_t ComplexTable::cell(const fp val) const noexcept {
   return bits;
 }
 
-std::size_t ComplexTable::bucket(const std::uint64_t reCell,
-                                 const std::uint64_t imCell) const noexcept {
-  return murmur64(reCell ^ (imCell * 0x9e3779b97f4a7c15ULL)) &
-         (table.size() - 1U);
+std::uint64_t ComplexTable::cellHash(const std::uint64_t reCell,
+                                     const std::uint64_t imCell) noexcept {
+  return murmur64(reCell ^ (imCell * 0x9e3779b97f4a7c15ULL));
+}
+
+std::uint64_t ComplexTable::cellHash(const ComplexEntry& entry) const noexcept {
+  return cellHash(entry.re == 0. ? 0U : cell(entry.re),
+                  entry.im == 0. ? 0U : cell(entry.im));
 }
 
 Complex ComplexTable::lookup(const fp re, const fp im) {
@@ -174,8 +178,14 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
   const auto tolIm = exactIm ? 0. : eps;
   ComplexEntry* best = nullptr;
   fp distance = 0.;
-  const auto scan = [&](const std::size_t key) {
-    for (auto* entry = table[key]; entry != nullptr; entry = entry->next()) {
+  // An entry within tolerance lies in a scanned cell and is in the bucket of
+  // that cell, so a bucket without the cell's fingerprint can be skipped.
+  const auto scan = [&](const std::uint64_t hash) {
+    const auto& head = bucket(hash);
+    if (!head.mayContain(Bucket::filterBit(hash))) {
+      return;
+    }
+    for (auto* entry = head.head(); entry != nullptr; entry = entry->next()) {
       const auto dRe = std::abs(entry->re - re);
       const auto dIm = std::abs(entry->im - im);
       if (dRe > tolRe || dIm > tolIm) {
@@ -196,8 +206,8 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
   // Real and imaginary numbers are common; zero is always in cell zero.
   const auto reCell = re == 0. ? 0U : cell(re);
   const auto imCell = im == 0. ? 0U : cell(im);
-  auto key = bucket(reCell, imCell);
-  scan(key);
+  const auto hash = cellHash(reCell, imCell);
+  scan(hash);
   if (best == nullptr || distance != 0.) {
     // A cell spans at least eight tolerances, so the tolerance square reaches
     // at most one adjacent cell per axis. Cell bounds are multiples of the
@@ -215,39 +225,36 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
     const auto reOther = exactRe ? reCell : adjacent(re, reCell);
     const auto imOther = exactIm ? imCell : adjacent(im, imCell);
     if (reOther != reCell) {
-      scan(bucket(reOther, imCell));
+      scan(cellHash(reOther, imCell));
     }
     if (imOther != imCell) {
-      scan(bucket(reCell, imOther));
+      scan(cellHash(reCell, imOther));
       if (reOther != reCell) {
-        scan(bucket(reOther, imOther));
+        scan(cellHash(reOther, imOther));
       }
     }
   }
   if (best != nullptr) {
     return best;
   }
-  if (stats.numEntries - exactRoots.size() >= table.size() &&
+  if (stats.numEntries - exactRoots.size() >= Bucket::MAX_LOAD * table.size() &&
       table.size() < MAX_BUCKETS) {
     rehash(2 * table.size());
-    key = bucket(reCell, imCell);
   }
   auto* entry = newEntry(re, im);
-  entry->LLBase::setNext(table[key]);
-  table[key] = entry;
+  link(*entry, hash);
   return entry;
 }
 
 void ComplexTable::rehash(const std::size_t size) {
   Table next(size);
   table.swap(next);
-  for (auto* head : next) {
-    for (auto* p = head; p != nullptr;) {
+  for (const auto& head : next) {
+    for (auto* p = head.head(); p != nullptr;) {
       auto* saved = p->next();
-      const auto key = bucket(p->re == 0. ? 0U : cell(p->re),
-                              p->im == 0. ? 0U : cell(p->im));
-      p->setNext(table[key]);
-      table[key] = p;
+      const auto hash = cellHash(*p);
+      // Keep the mark, which growth must preserve.
+      p->setNext(bucket(hash).push(p, Bucket::filterBit(hash)));
       p = saved;
     }
   }
@@ -292,16 +299,13 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
   });
   // Survivors are few after most collections, so rebuilding the buckets from a
   // linear walk over memory beats unlinking dead entries chain by chain.
-  std::ranges::fill(table, nullptr);
+  std::ranges::fill(table, Bucket{});
   std::size_t live = 0U;
   memoryManager->sweep<ComplexEntry>([&](ComplexEntry& entry) {
     if (!ComplexEntry::isMarked(&entry)) {
       return false;
     }
-    const auto key = bucket(entry.re == 0. ? 0U : cell(entry.re),
-                            entry.im == 0. ? 0U : cell(entry.im));
-    entry.LLBase::setNext(table[key]);
-    table[key] = &entry;
+    link(entry, cellHash(entry));
     ++live;
     return true;
   });
@@ -320,7 +324,7 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 
 void ComplexTable::clear() noexcept {
   exactRoots.clear();
-  std::ranges::fill(table, nullptr);
+  std::ranges::fill(table, Bucket{});
   gcLimit = initialGCLimit;
   stats.numEntries = 0U;
 }

@@ -14,6 +14,7 @@
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Export.hpp"
+#include "dd/FilteredBucket.hpp"
 #include "dd/MemoryManager.hpp"
 
 #include "support/TestSupport.hpp"
@@ -58,8 +59,8 @@ protected:
   [[nodiscard]] ComplexEntry* entryOf(const Complex& c) const {
     const auto re = std::abs(c.real());
     const auto im = std::abs(c.imag());
-    for (auto* head : ut.getTable()) {
-      for (auto* entry = head; entry != nullptr; entry = entry->next()) {
+    for (const auto& head : ut.getTable()) {
+      for (auto* entry = head.head(); entry != nullptr; entry = entry->next()) {
         if (entry->re == re && entry->im == im) {
           return entry;
         }
@@ -237,7 +238,9 @@ TEST_F(CNTest, ReusesLargeFiniteValues) {
 TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
   const auto initialBuckets = ut.getTable().size();
   std::vector<Complex> retained;
-  for (size_t i = 0; i <= initialBuckets; ++i) {
+  const auto growthSize =
+      FilteredBucket<ComplexEntry>::MAX_LOAD * initialBuckets;
+  for (size_t i = 0; i <= growthSize; ++i) {
     const auto value = 2. + (static_cast<fp>(i) / 1024.);
     const auto entry = cn.lookup(value, value / 2.);
     if (i % 1024 == 0) {
@@ -323,8 +326,8 @@ TEST_F(CNTest, ToleranceChangesPreserveNearestLookup) {
         }
         const ComplexEntry* expected = nullptr;
         auto distance = tolerance;
-        for (const auto* head : ut.getTable()) {
-          for (const auto* entry = head; entry != nullptr;
+        for (const auto& head : ut.getTable()) {
+          for (const auto* entry = head.head(); entry != nullptr;
                entry = entry->next()) {
             if (entry->im != im) {
               continue;

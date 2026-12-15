@@ -15,6 +15,7 @@
 
 #include "dd/Complex.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/FilteredBucket.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/statistics/TableStatistics.hpp"
 
@@ -105,7 +106,7 @@ public:
   void clear() noexcept;
 
 private:
-  using Bucket = ComplexEntry*;
+  using Bucket = FilteredBucket<ComplexEntry>;
   using Table = std::vector<Bucket>;
 
   struct PairHash {
@@ -141,8 +142,19 @@ private:
 
   /// Return the tolerance cell of a non-negative value as masked bits.
   [[nodiscard]] std::uint64_t cell(fp val) const noexcept;
-  [[nodiscard]] std::size_t bucket(std::uint64_t reCell,
-                                   std::uint64_t imCell) const noexcept;
+  /// Hash a cell pair; the low bits select the bucket, the top bits filter.
+  [[nodiscard]] static std::uint64_t cellHash(std::uint64_t reCell,
+                                              std::uint64_t imCell) noexcept;
+  /// Hash the cell pair of a stored entry.
+  [[nodiscard]] std::uint64_t
+  cellHash(const ComplexEntry& entry) const noexcept;
+  [[nodiscard]] Bucket& bucket(std::uint64_t hash) noexcept {
+    return table[hash & (table.size() - 1U)];
+  }
+  /// Link @p entry in front of the bucket of its cell hash and clear its mark.
+  void link(ComplexEntry& entry, std::uint64_t hash) noexcept {
+    entry.LLBase::setNext(bucket(hash).push(&entry, Bucket::filterBit(hash)));
+  }
   void rehash(std::size_t size);
   void updateTolerance();
 

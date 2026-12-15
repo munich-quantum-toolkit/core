@@ -14,6 +14,7 @@
 #pragma once
 
 #include "dd/Edge.hpp"
+#include "dd/FilteredBucket.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/statistics/TableStatistics.hpp"
@@ -73,26 +74,6 @@ public:
   /// levels.
   [[nodiscard]] llvm::Error resize(std::size_t nVars);
 
-  /// The hash function for the hash table.
-  ///
-  /// The hash function just combines the hashes of the edges of the
-  /// node. The hash value is masked to ensure that it is in the range
-  /// [0, number of buckets at p.v - 1].
-  /// @pre p.v names an allocated level.
-  /// @param p The node to hash.
-  /// @returns The hash value of the node.
-  template <class Node> [[nodiscard]] std::size_t hash(const Node& p) const {
-    static_assert(std::is_base_of_v<NodeBase, Node>,
-                  "Node must be derived from NodeBase");
-    const auto mask = tables[p.v].size() - 1;
-    std::size_t key = 0U;
-    for (const auto& succ : p.e) {
-      hashCombine(key, std::hash<Edge<Node>>{}(succ));
-    }
-    key &= mask;
-    return key;
-  }
-
   template <class Node>
   [[nodiscard]] static bool nodesAreEqual(const Node& p, const Node& q) {
     // Child weights are interned, so equal weights share one handle.
@@ -111,22 +92,21 @@ public:
       return p;
     }
 
-    auto key = hash(*p);
+    const auto full = fullHash(*p);
     const auto v = p->v;
     ++stats[v].lookups;
 
     // search bucket in table corresponding to hashed value for the given node
     // and return it if found.
-    if (auto* hashedNode = searchTable(*p, key);
+    if (auto* hashedNode = searchTable(*p, full);
         !Node::isTerminal(hashedNode)) {
       return hashedNode;
     }
 
     // Grow only this populated level; node addresses and roots stay valid.
-    if (stats[v].numEntries >= tables[v].size() &&
+    if (stats[v].numEntries >= Bucket::MAX_LOAD * tables[v].size() &&
         tables[v].size() < cfg.maxBuckets) {
       grow<Node>(v);
-      key = hash(*p);
     }
 
     // if node not found → add it to front of unique table bucket
@@ -136,8 +116,7 @@ public:
       }
       p->id = ++nextId_;
     }
-    p->setNext(tables[v][key]);
-    tables[v][key] = p;
+    link(*p, full);
     ++stats[v].numEntries;
     ++entryCount_;
 
@@ -188,7 +167,7 @@ private:
                                                  size_t maximum);
 
   /// Typedef for a bucket in the table
-  using Bucket = NodeBase*;
+  using Bucket = FilteredBucket<NodeBase>;
   /// Typedef for the table
   using Table = std::vector<Bucket>;
 
@@ -219,30 +198,56 @@ private:
   template <class Node> void grow(const size_t v) {
     Table old(tables[v].size() * 2U);
     tables[v].swap(old);
-    for (auto* bucket : old) {
-      auto* node = static_cast<Node*>(bucket);
+    for (const auto& bucket : old) {
+      auto* node = static_cast<Node*>(bucket.head());
       while (node != nullptr) {
         auto* next = node->next();
-        const auto key = hash(*node);
-        node->setNext(tables[v][key]);
-        tables[v][key] = node;
+        link(*node, fullHash(*node));
         node = next;
       }
     }
     stats[v].numBuckets = tables[v].size();
   }
 
-  /// Search for a node in the hash table with the given key.
+  /// Combine the hashes of the child edges of a node.
+  template <class Node>
+  [[nodiscard]] static std::size_t fullHash(const Node& p) noexcept {
+    std::size_t key = 0U;
+    for (const auto& succ : p.e) {
+      hashCombine(key, std::hash<Edge<Node>>{}(succ));
+    }
+    return key;
+  }
+
+  /// Return the filter bit of a combined hash.
+  ///
+  /// The multiplication moves the low bits, which differ most between nodes,
+  /// into the top bits that select the filter bit.
+  [[nodiscard]] static std::uint64_t
+  filterBit(const std::size_t full) noexcept {
+    return Bucket::filterBit(full * 0x9e3779b97f4a7c15ULL);
+  }
+
+  /// Link a node in front of the bucket of its combined hash @p full.
+  void link(NodeBase& p, const std::size_t full) noexcept {
+    auto& bucket = tables[p.v][full & (tables[p.v].size() - 1)];
+    p.setNext(bucket.push(&p, filterBit(full)));
+  }
+
+  /// Search for a node in the bucket of its combined hash.
   ///
   /// @param p The node to search for.
-  /// @param key The hashed value used to search the table.
+  /// @param full The combined hash of the node.
   /// @returns A pointer to the node if found or Node::getTerminal() otherwise.
   template <class Node>
-  [[nodiscard]] Node* searchTable(Node& p, const std::size_t& key) {
+  [[nodiscard]] Node* searchTable(Node& p, const std::size_t full) {
     static_assert(std::is_base_of_v<NodeBase, Node>,
                   "Node must be derived from NodeBase");
-    const auto v = p.v;
-    Node* bucket = static_cast<Node*>(tables[v][key]);
+    const auto& head = tables[p.v][full & (tables[p.v].size() - 1)];
+    if (!head.mayContain(filterBit(full))) {
+      return Node::getTerminal();
+    }
+    Node* bucket = static_cast<Node*>(head.head());
     while (bucket != nullptr) {
       if (nodesAreEqual(p, *bucket)) {
         // Match found
