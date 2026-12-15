@@ -3775,7 +3775,8 @@ private:
 
   [[nodiscard]] FailureOr<ScalarId>
   bindScalar(SMLoc location, StringRef identifier, ScalarType type,
-             unsigned integerWidth, bool initialized) {
+             unsigned integerWidth, bool initialized,
+             SymbolKind kind = SymbolKind::Scalar, unsigned angleBits = 0) {
     const auto id = static_cast<ScalarId>(program.scalars.size());
     program.scalars.push_back({
         .type = type,
@@ -3789,11 +3790,12 @@ private:
     affineScalarValues.emplace_back();
     if (failed(declare(location, identifier,
                        {
-                           .kind = SymbolKind::Scalar,
+                           .kind = kind,
                            .type = type,
                            .id = id,
                            .constant = std::nullopt,
                            .integerWidth = integerWidth,
+                           .angleWidth = angleBits,
                        }))) {
       return failure();
     }
@@ -3866,17 +3868,9 @@ private:
       MQT_OQ3_TRY_ASSIGN(constant,
                          promoteConstInitializer(initializer, type, location));
       if (integerWidth != 0) {
-        const auto bits =
-            type == ScalarType::Int
-                ? static_cast<uint64_t>(std::get<int64_t>(constant.value))
-                : std::get<uint64_t>(constant.value);
-        const auto narrowed = llvm::APInt(64, bits).trunc(integerWidth);
-        if (type == ScalarType::Int) {
-          constant.value = narrowed.getSExtValue();
-        } else {
-          constant.value = narrowed.getZExtValue();
-        }
-        constant.integerWidth = integerWidth;
+        MQT_OQ3_TRY_ASSIGN(narrowed,
+                           foldCast(constant, type, integerWidth, location));
+        constant = narrowed;
       }
       return declare(location, declaration.identifier,
                      {
@@ -3911,14 +3905,9 @@ private:
                            analyzeBoolValue(*declaration.initializer));
         typed.conditionInitializer = conditionInitializer;
       } else {
-        MQT_OQ3_TRY_ASSIGN(initializer,
-                           analyzeExpression(*declaration.initializer));
         MQT_OQ3_TRY_ASSIGN(
             convertedInitializer,
-            castExpression(
-                initializer, type,
-                syntax.expressions[*declaration.initializer].location,
-                integerWidth));
+            analyzeElementValue(type, integerWidth, *declaration.initializer));
         typed.initializer = convertedInitializer;
         if (buildAffineForm(convertedInitializer)) {
           affineScalarValues[scalarStateSlots_[id]] =
@@ -4482,7 +4471,7 @@ private:
       return fail(location, "array access requires an element index");
     }
     const auto& shape = program.arrays[array].shape;
-    const auto count = index ? additional.size() + 1 : 0;
+    const auto count = additional.size() + 1;
     if (count != shape.size()) {
       return fail(location,
                   "array element access requires one index per dimension");
@@ -4615,12 +4604,10 @@ private:
                                                assignment.value));
         typed.value = value;
       } else {
-        MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(assignment.value));
-        MQT_OQ3_TRY_ASSIGN(
-            convertedValue,
-            castExpression(value, symbol->type,
-                           syntax.expressions[assignment.value].location,
-                           symbol->integerWidth));
+        MQT_OQ3_TRY_ASSIGN(convertedValue,
+                           analyzeElementValue(symbol->type,
+                                               symbol->integerWidth,
+                                               assignment.value));
         typed.value = convertedValue;
         affineScalarValues[scalarStateSlots_[symbol->id]] =
             buildAffineForm(convertedValue)
@@ -5166,6 +5153,7 @@ private:
         .location = getSourceLocation(location),
     };
     enterScope();
+    auto scopeGuard = llvm::scope_exit([&] { leaveScope(); });
     for (const auto [index, parameter] :
          llvm::enumerate(declaration.parameters)) {
       if (failed(declare(location, parameter,
@@ -5176,7 +5164,6 @@ private:
                              .id = static_cast<uint32_t>(index),
                              .constant = std::nullopt,
                          }))) {
-        leaveScope();
         return failure();
       }
     }
@@ -5187,7 +5174,6 @@ private:
                              .id = static_cast<uint32_t>(index),
                              .constant = std::nullopt,
                          }))) {
-        leaveScope();
         return failure();
       }
     }
@@ -5195,7 +5181,6 @@ private:
     const auto bodyResult =
         analyzeBody(declaration.body, definition.body, /*global=*/false);
     activeGate_ = {};
-    leaveScope();
     if (failed(bodyResult)) {
       return failure();
     }
@@ -5381,13 +5366,12 @@ private:
     const auto thenResult =
         analyzeBody(conditional.thenStatements, result.thenStatements,
                     /*global=*/false);
+    leaveScope();
     if (failed(thenResult)) {
-      leaveScope();
       return failure();
     }
     const bool thenReachable =
         reachable && (!knownCondition || *knownCondition);
-    leaveScope();
     const auto afterThen = snapshot();
     restore(before);
     activePath = entryActive && (!knownCondition || !*knownCondition);
@@ -5396,15 +5380,14 @@ private:
     const auto elseResult =
         analyzeBody(conditional.elseStatements, result.elseStatements,
                     /*global=*/false);
+    leaveScope();
     if (failed(elseResult)) {
-      leaveScope();
       return failure();
     }
     const bool elseReachable =
         reachable && (!knownCondition || !*knownCondition);
     activePath = entryActive;
     reachable = thenReachable || elseReachable;
-    leaveScope();
 
     if (knownCondition ? *knownCondition : thenReachable && !elseReachable) {
       restore(afterThen);
@@ -5532,31 +5515,16 @@ private:
 
     const auto before = snapshot();
     enterScope();
-    const auto scalar = static_cast<ScalarId>(program.scalars.size());
-    program.scalars.push_back({
-        .type = type,
-        .integerWidth = integerWidth,
-        .name = loop.inductionVariable.str(),
-        .location = {},
-    });
-    scalarStateSlots_.push_back(initializedScalars.size());
-    initializedScalars.push_back(true);
-    scalarGenerations.push_back(0);
-    affineScalarValues.emplace_back();
-    if (failed(declare(location, loop.inductionVariable,
-                       {
-                           .kind = !activeGate_.empty()
-                                       ? SymbolKind::GateLocalScalar
-                                       : SymbolKind::Scalar,
-                           .type = type,
-                           .id = scalar,
-                           .constant = std::nullopt,
-                           .integerWidth = integerWidth,
-                           .angleWidth = angleBits,
-                       }))) {
+    const auto bound = bindScalar(
+        location, loop.inductionVariable, type, integerWidth,
+        /*initialized=*/true,
+        activeGate_.empty() ? SymbolKind::Scalar : SymbolKind::GateLocalScalar,
+        angleBits);
+    if (failed(bound)) {
       leaveScope();
       return failure();
     }
+    const auto scalar = *bound;
     result.inductionVariable = scalar;
     const auto outerDomain = affineDomain;
     const auto outerLoopVariantScalars = loopVariantScalars;
@@ -5583,17 +5551,13 @@ private:
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
-    if (failed(bodyResult)) {
-      activeInductions.erase(scalar);
-      affineDomain = outerDomain;
-      loopVariantScalars = outerLoopVariantScalars;
-      leaveScope();
-      return failure();
-    }
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
+    if (failed(bodyResult)) {
+      return failure();
+    }
     mergeExitGenerations(exits);
     const auto afterBody = snapshot();
     restore(before);
