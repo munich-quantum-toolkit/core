@@ -316,6 +316,13 @@ belongsToStdGates(const GateAvailability availability) {
   return std::get<int64_t>(constant.value);
 }
 
+/// Return the two's-complement bits of an int or uint constant.
+[[nodiscard]] static uint64_t unsignedBits(const Constant& constant) {
+  return constant.type == ScalarType::Uint
+             ? std::get<uint64_t>(constant.value)
+             : static_cast<uint64_t>(std::get<int64_t>(constant.value));
+}
+
 /// Qiskit emits untyped integer literals in otherwise typed bitwise
 /// expressions.
 ///
@@ -332,10 +339,7 @@ static bool coerceUnsignedConstant(Constant& constant, unsigned width) {
       constant.integerWidth != width) {
     return false;
   }
-  const auto bits =
-      constant.type == ScalarType::Uint
-          ? std::get<uint64_t>(constant.value)
-          : static_cast<uint64_t>(std::get<int64_t>(constant.value));
+  const auto bits = unsignedBits(constant);
   if (!llvm::isUIntN(width, bits)) {
     return false;
   }
@@ -411,15 +415,8 @@ static void promoteIntegerConstant(Constant& value) {
                  std::get<FixedAngle>(rhs.value).bits);
   case ScalarType::Float:
     return order(asDouble(lhs), asDouble(rhs));
-  case ScalarType::Uint: {
-    const auto asUnsigned = [](const Constant& constant) {
-      if (constant.type == ScalarType::Uint) {
-        return std::get<uint64_t>(constant.value);
-      }
-      return static_cast<uint64_t>(std::get<int64_t>(constant.value));
-    };
-    return order(asUnsigned(lhs), asUnsigned(rhs));
-  }
+  case ScalarType::Uint:
+    return order(unsignedBits(lhs), unsignedBits(rhs));
   case ScalarType::Int:
     return order(std::get<int64_t>(lhs.value), std::get<int64_t>(rhs.value));
   }
@@ -1904,12 +1901,6 @@ private:
     return Constant{.type = ScalarType::Float, .value = result};
   }
 
-  [[nodiscard]] static uint64_t unsignedBits(const Constant& constant) {
-    return constant.type == ScalarType::Uint
-               ? std::get<uint64_t>(constant.value)
-               : static_cast<uint64_t>(std::get<int64_t>(constant.value));
-  }
-
   /// Fold a bitwise operator on uints of `width`; a shift distance may be an
   /// int.
   [[nodiscard]] FailureOr<Constant>
@@ -2011,9 +2002,7 @@ private:
       }
       result = 1;
       auto base = left;
-      auto exponent = rhs.type == ScalarType::Uint
-                          ? std::get<uint64_t>(rhs.value)
-                          : static_cast<uint64_t>(std::get<int64_t>(rhs.value));
+      auto exponent = unsignedBits(rhs);
       while (exponent != 0 && !overflow) {
         if ((exponent & 1U) != 0) {
           overflow = llvm::MulOverflow(result, base, result) != 0;
@@ -3351,10 +3340,7 @@ private:
     if (!isInteger(constant.type)) {
       return fail(location, description + " must be an integer expression");
     }
-    const auto value =
-        constant.type == ScalarType::Uint
-            ? std::get<uint64_t>(constant.value)
-            : static_cast<uint64_t>(std::get<int64_t>(constant.value));
+    const auto value = unsignedBits(constant);
     if ((!allowEmpty && value == 0) ||
         (constant.type == ScalarType::Int &&
          std::get<int64_t>(constant.value) < 0)) {
@@ -6031,11 +6017,7 @@ private:
                 condition.location,
                 "classical register conditions require an unsigned integer");
           }
-          const auto expectedValue =
-              expected.type == ScalarType::Uint
-                  ? std::get<uint64_t>(expected.value)
-                  : static_cast<uint64_t>(std::get<int64_t>(expected.value));
-          expectedBits = llvm::APInt(/*numBits=*/64, expectedValue);
+          expectedBits = llvm::APInt(/*numBits=*/64, unsignedBits(expected));
         }
         if (expectedBits.getActiveBits() > width) {
           const bool result = registerComparison == ComparisonKind::NotEqual ||
