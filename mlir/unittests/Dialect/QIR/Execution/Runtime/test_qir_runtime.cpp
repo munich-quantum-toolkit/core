@@ -393,23 +393,14 @@ static void expectEntryPointMatchesMatrix(auto entry) {
 
   std::array<double, Params> parameters{};
   std::copy_n(angles.begin(), Params, parameters.begin());
-  const auto matrix =
-      mlir::qco::getStandardGateMatrix<GateOp>(parameters).entries();
-  constexpr size_t dim = size_t{1} << Targets;
-  std::vector<std::complex<dd::fp>> adjoint(dim * dim);
-  for (size_t row = 0; row < dim; ++row) {
-    for (size_t column = 0; column < dim; ++column) {
-      adjoint[(column * dim) + row] = std::conj(matrix[(row * dim) + column]);
-    }
-  }
+  const auto adjoint =
+      mlir::qco::getStandardGateMatrix<GateOp>(parameters).adjoint();
   const std::span<Qubit* const> all(qubits);
   ASSERT_FALSE(
       runtime.apply(adjoint, all.first<Controls>(), all.last<Targets>()));
   prepare(-1.);
   const auto state = value(runtime.takeState());
-  const auto vector = value(dd::getVector(state.edge));
-  ASSERT_FALSE(vector.empty());
-  EXPECT_NEAR(std::abs(vector[0]), 1., 1e-9);
+  EXPECT_NEAR(std::abs(value(dd::getValueByIndex(state.edge, 0))), 1., 1e-9);
 }
 
 /// Call a generic controlled specialization with arguments in body order.
