@@ -287,18 +287,12 @@ struct ArrayAssignments {
       if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
         return HyperrectangularSlice(view);
       }
-      Builder builder(value.getContext());
-      auto type = cast<MemRefType>(value.getType());
-      SmallVector<OpFoldResult> offsets(type.getRank(),
-                                        builder.getIndexAttr(0));
-      if (auto allocation = value.getDefiningOp<memref::AllocaOp>()) {
-        return HyperrectangularSlice(offsets, allocation.getMixedSizes());
-      }
-      SmallVector<OpFoldResult> sizes;
-      for (const auto extent : type.getShape()) {
-        sizes.push_back(builder.getIndexAttr(extent));
-      }
-      return HyperrectangularSlice(offsets, sizes);
+      // Copy runs only ever slice their alloca root or views of it.
+      auto allocation = cast<memref::AllocaOp>(value.getDefiningOp());
+      SmallVector<OpFoldResult> offsets(
+          allocation.getType().getRank(),
+          Builder(value.getContext()).getIndexAttr(0));
+      return HyperrectangularSlice(offsets, allocation.getMixedSizes());
     };
     const auto root = [](Value value) {
       while (auto view = value.getDefiningOp<memref::SubViewOp>()) {
@@ -945,6 +939,7 @@ private:
   DenseSet<Value> qubitReferenceStorage_;
   SmallVector<Value> resourceOrder;
   DenseMap<Value, std::string> valueNames;
+  DenseMap<FloatAttr, std::string> floatTexts_;
   DenseSet<Value> returnedRegisters;
   SmallVector<ProgramOutput> outputs;
   ExportFunctions functions_;
@@ -1182,6 +1177,28 @@ private:
     return subroutineNames_.contains(target) ? target : nullptr;
   }
 
+  [[nodiscard]] LogicalResult collectCallees() {
+    if (failed(functions_.collect(CallGraph(moduleOp), function, version2_))) {
+      return failure();
+    }
+    for (auto [current, kind] : functions_.definitions) {
+      const auto requested = current.getName();
+      const bool isSubroutine = kind == ExportFunctions::Kind::Subroutine;
+      const bool preserveName =
+          isValidIdentifier(requested) &&
+          openqasm::frontend::lookupGate(requested) == nullptr &&
+          (!isSubroutine ||
+           !openqasm::frontend::detail::getMathFunctionKind(requested)) &&
+          usedNames.insert(requested).second;
+      auto& names = isSubroutine ? subroutineNames_ : gateNames_;
+      names.try_emplace(
+          current, preserveName
+                       ? requested.str()
+                       : uniqueName(isSubroutine ? "def" : "gate", nextHelper));
+    }
+    return success();
+  }
+
   [[nodiscard]] LogicalResult preflight() {
     if (moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
       const TargetEnvironmentAnalysis environment(moduleOp);
@@ -1240,9 +1257,6 @@ private:
       gateNames_.try_emplace(declaration, name.str());
       usedNames.insert(name);
     }
-    if (failed(functions_.collect(CallGraph(moduleOp), function, version2_))) {
-      return failure();
-    }
     for (const auto [index, argument] :
          llvm::enumerate(function.getArguments())) {
       const auto name = function.getArgAttrOfType<StringAttr>(
@@ -1256,21 +1270,7 @@ private:
       }
       valueNames.try_emplace(argument, name.str());
     }
-    for (auto [current, kind] : functions_.definitions) {
-      const auto requested = current.getName();
-      const bool isSubroutine = kind == ExportFunctions::Kind::Subroutine;
-      const bool preserveName =
-          isValidIdentifier(requested) &&
-          openqasm::frontend::lookupGate(requested) == nullptr &&
-          (!isSubroutine ||
-           !openqasm::frontend::detail::getMathFunctionKind(requested)) &&
-          usedNames.insert(requested).second;
-      auto& names = isSubroutine ? subroutineNames_ : gateNames_;
-      names.try_emplace(
-          current, preserveName
-                       ? requested.str()
-                       : uniqueName(isSubroutine ? "def" : "gate", nextHelper));
-    }
+    bool collectedCalls = false;
     const auto hasUnsupportedBody = [&](func::FuncOp current) {
       return current
           .walk([&](Operation* operation) {
@@ -1282,6 +1282,13 @@ private:
               }
             }
             if (isa<func::CallOp, qc::CallOp>(operation)) {
+              // Build the call graph only when the entry point calls a helper.
+              if (!collectedCalls) {
+                if (failed(collectCallees())) {
+                  return WalkResult::interrupt();
+                }
+                collectedCalls = true;
+              }
               auto callee = functions_.resolveCallee(operation);
               if (auto call = dyn_cast<func::CallOp>(operation);
                   call && subroutineNames_.contains(callee) &&
@@ -1362,14 +1369,25 @@ private:
   [[nodiscard]] LogicalResult collectProgramShape(bool entryPoint = true) {
     // Debug names must yield to declared registers, regardless of operation
     // order.
+    auto& entry = function.getBody().front();
+    SmallVector<cbit::AllocOp> localBits;
+    SmallVector<bufferization::MaterializeInDestinationOp> initializations;
     function.walk([&](Operation* operation) {
       if (const auto name = operation->getAttrOfType<StringAttr>(
               mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
         declaredRegisterNames.insert(name.getValue());
       }
+      if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
+        if (alloc->getBlock() != &entry) {
+          localBits.push_back(alloc);
+        }
+      } else if (auto init =
+                     dyn_cast<bufferization::MaterializeInDestinationOp>(
+                         operation)) {
+        initializations.push_back(init);
+      }
     });
-    auto returnOp =
-        dyn_cast<func::ReturnOp>(function.getBody().front().getTerminator());
+    auto returnOp = dyn_cast<func::ReturnOp>(entry.getTerminator());
     if (!returnOp) {
       return fail(function, "entry block must end in func.return");
     }
@@ -1380,12 +1398,9 @@ private:
           return fail(returnOp, "repeated register results are not supported");
         }
       }
-    }
-
-    if (entryPoint) {
       functions_.assignments.collect(function);
     }
-    for (Operation& operation : function.getBody().front().getOperations()) {
+    for (Operation& operation : entry.getOperations()) {
       if (auto alloc = dyn_cast<qc::AllocOp>(&operation)) {
         const auto name = qubitRegisterName(registerNameHint(alloc.getLoc()));
         Resource resource{
@@ -1505,45 +1520,26 @@ private:
       resourceOrder.push_back(alloc.getResult());
     }
 
-    DominanceInfo dominance(function);
-    // Nested registers are named after every initializer has been checked.
-    SmallVector<cbit::AllocOp> localBits;
-    if (function
-            .walk([&](Operation* operation) -> WalkResult {
-              if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
-                if (alloc->getBlock() != &function.getBody().front()) {
-                  localBits.push_back(alloc);
-                }
-                return WalkResult::advance();
-              }
-              auto init = dyn_cast<bufferization::MaterializeInDestinationOp>(
-                  operation);
-              if (!init) {
-                return WalkResult::advance();
-              }
-              auto constant =
-                  init.getSource().getDefiningOp<arith::ConstantOp>();
-              auto data = constant
-                              ? dyn_cast<DenseElementsAttr>(constant.getValue())
-                              : DenseElementsAttr{};
-              if (!data || !resources.contains(init.getDest()) ||
-                  resources.at(init.getDest()).kind != ResourceKind::Array ||
-                  init->getBlock() != &function.getBody().front() ||
-                  llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
-                    return user != init &&
-                           !dominance.properlyDominates(init, user);
-                  })) {
-                return fail(init,
-                            "constant array initialization must precede every "
+    if (!initializations.empty()) {
+      DominanceInfo dominance(function);
+      for (auto init : initializations) {
+        auto constant = init.getSource().getDefiningOp<arith::ConstantOp>();
+        auto data = constant ? dyn_cast<DenseElementsAttr>(constant.getValue())
+                             : DenseElementsAttr{};
+        const auto resource = resources.find(init.getDest());
+        if (!data || resource == resources.end() ||
+            resource->second.kind != ResourceKind::Array ||
+            init->getBlock() != &entry ||
+            llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
+              return user != init && !dominance.properlyDominates(init, user);
+            })) {
+          return fail(init, "constant array initialization must precede every "
                             "use of an entry-block allocation");
-              }
-              arrayInitializers_.try_emplace(init.getDest(), data);
-              return WalkResult::advance();
-            })
-            .wasInterrupted()) {
-      return failure();
+        }
+        arrayInitializers_.try_emplace(init.getDest(), data);
+      }
     }
-
+    // Nested registers are named after every initializer has been checked.
     for (auto alloc : localBits) {
       if (failed(collectClassicalResource(alloc))) {
         return failure();
@@ -1627,8 +1623,12 @@ private:
     std::string kind;
     llvm::raw_string_ostream stream(kind);
     stream << "array[" << scalarKind(type.getElementType());
-    for (auto extent : type.getShape()) {
-      stream << ", " << extent;
+    if (!type.hasStaticShape()) {
+      stream << ", #dim = " << type.getRank();
+    } else {
+      for (auto extent : type.getShape()) {
+        stream << ", " << extent;
+      }
     }
     stream << ']';
     return kind;
@@ -1782,29 +1782,25 @@ private:
     definitionOutput << "def " << subroutineNames_.at(helper) << '(';
     llvm::SaveAndRestore resourcesGuard(resources, DenseMap<Value, Resource>{});
     llvm::SaveAndRestore orderGuard(resourceOrder, SmallVector<Value>{});
-    SmallVector<std::string> parameters;
+    llvm::ListSeparator separator;
     for (Value argument : helper.getArguments()) {
       auto name = uniqueName("arg", nextScalar);
+      definitionOutput << separator;
       if (auto array = dyn_cast<MemRefType>(argument.getType())) {
-        std::string type = functions_.readonlyArguments.contains(argument)
-                               ? "readonly "
-                               : "mutable ";
-        type += array.hasStaticShape()
-                    ? arrayKind(array)
-                    : "array[" + scalarKind(array.getElementType()) +
-                          ", #dim = " + std::to_string(array.getRank()) + "]";
-        type += " " + name;
-        parameters.push_back(std::move(type));
+        definitionOutput << (functions_.readonlyArguments.contains(argument)
+                                 ? "readonly "
+                                 : "mutable ")
+                         << arrayKind(array) << ' ' << name;
         resources.try_emplace(argument, Resource{
                                             .kind = ResourceKind::Array,
                                             .name = std::move(name),
                                         });
         continue;
       }
-      parameters.push_back(subroutineType(argument.getType()) + " " + name);
+      definitionOutput << subroutineType(argument.getType()) << ' ' << name;
       valueNames[argument] = std::move(name);
     }
-    definitionOutput << llvm::join(parameters, ", ") << ')';
+    definitionOutput << ')';
     if (helper.getNumResults() != 0) {
       definitionOutput << " -> " << subroutineType(helper.getResultTypes()[0]);
     }
@@ -1900,7 +1896,8 @@ private:
       }
       return emitGateStatement(*call, &operation, *output);
     }
-    if (functions_.assignments.elided.contains(&operation)) {
+    if (isa<arith::ConstantOp>(&operation) ||
+        functions_.assignments.elided.contains(&operation)) {
       return success();
     }
     if (auto store = dyn_cast<memref::StoreOp>(&operation);
@@ -1917,20 +1914,20 @@ private:
       return fail(&operation,
                   "operation requires lowering before OpenQASM 2 export");
     }
-    const auto resultType =
-        operation.getNumResults() == 1
-            ? dyn_cast<IntegerType>(operation.getResult(0).getType())
-            : IntegerType{};
-    const bool wideBridge =
-        resultType && resultType.getWidth() > 64 &&
-        (isa<arith::ExtUIOp>(&operation) ||
-         operation.getName().getStringRef() == "math.ctpop");
-    if (!version2_ && !gateNames_.contains(function) &&
-        isInlineExpressionOperation(operation) &&
-        !isa<arith::ConstantOp>(&operation) && operation.getNumResults() == 1 &&
-        !wideBridge && !operation.getResult(0).use_empty() &&
-        inlineConsumer(operation) == nullptr) {
-      return materialize(operation.getResult(0));
+    if (isInlineExpressionOperation(operation)) {
+      if (version2_ || gateNames_.contains(function) ||
+          operation.getNumResults() != 1 || operation.use_empty()) {
+        return success();
+      }
+      auto result = operation.getResult(0);
+      auto type = dyn_cast<IntegerType>(result.getType());
+      const bool wideBridge =
+          type && type.getWidth() > 64 &&
+          (isa<arith::ExtUIOp>(&operation) ||
+           operation.getName().getStringRef() == "math.ctpop");
+      return wideBridge || inlineConsumer(operation) != nullptr
+                 ? success()
+                 : materialize(result);
     }
     if (auto alloc = dyn_cast<cbit::AllocOp>(&operation);
         alloc && operation.getBlock() != &function.getBody().front()) {
@@ -1950,14 +1947,10 @@ private:
     if (auto extract = dyn_cast<tensor::ExtractOp>(&operation)) {
       return emitTableLookup(extract);
     }
-    if (isa<arith::ConstantOp, bufferization::MaterializeInDestinationOp,
-            cbit::LoadOp, cbit::ReadOp, cbit::AllocOp, memref::LoadOp,
-            memref::AllocaOp, memref::SubViewOp, memref::CastOp,
+    if (isa<bufferization::MaterializeInDestinationOp, cbit::AllocOp,
+            memref::LoadOp, memref::AllocaOp, memref::SubViewOp, memref::CastOp,
             memref::ReinterpretCastOp, memref::AllocOp, memref::DeallocOp,
             qc::AllocOp, qc::DeallocOp, qc::StaticOp>(&operation)) {
-      return success();
-    }
-    if (isInlineExpressionOperation(operation)) {
       return success();
     }
     if (isa<ub::PoisonOp>(&operation)) {
@@ -2451,7 +2444,15 @@ private:
     if (const auto found = valueNames.find(value); found != valueNames.end()) {
       return found->second;
     }
-    if (auto dimension = value.getDefiningOp<memref::DimOp>()) {
+    auto* operation = value.getDefiningOp();
+    if (operation == nullptr) {
+      return failExpression(value, "unmapped block argument");
+    }
+    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
+      return emitConstant(constant.getValue(), constant.getLoc(),
+                          context != ExpressionContext::Scalar);
+    }
+    if (auto dimension = dyn_cast<memref::DimOp>(operation)) {
       auto array = emitArraySelection(dimension.getSource());
       auto index = getConstantIntValue(dimension.getIndex());
       if (failed(array) || !index) {
@@ -2459,7 +2460,7 @@ private:
       }
       return "sizeof(" + *array + ", " + std::to_string(*index) + ")";
     }
-    if (auto load = value.getDefiningOp<memref::LoadOp>()) {
+    if (auto load = dyn_cast<memref::LoadOp>(operation)) {
       if (load.getOperation() != expressionConsumer &&
           inlineConsumer(*load.getOperation()) != expressionConsumer) {
         return failExpression(
@@ -2467,7 +2468,7 @@ private:
       }
       return emitArrayElement(load.getMemRef(), load.getIndices());
     }
-    if (auto load = value.getDefiningOp<cbit::LoadOp>()) {
+    if (auto load = dyn_cast<cbit::LoadOp>(operation)) {
       if (load.getOperation() != expressionConsumer &&
           inlineConsumer(*load.getOperation()) != expressionConsumer) {
         return failExpression(value,
@@ -2475,7 +2476,7 @@ private:
       }
       return emitBitReference(load.getReg(), load.getIndex());
     }
-    if (auto read = value.getDefiningOp<cbit::ReadOp>()) {
+    if (auto read = dyn_cast<cbit::ReadOp>(operation)) {
       if (read.getOperation() != expressionConsumer &&
           inlineConsumer(*read.getOperation()) != expressionConsumer) {
         return failExpression(
@@ -2490,14 +2491,6 @@ private:
       return context == ExpressionContext::Scalar && type.isInteger(1)
                  ? resource->second.name + "[0]"
                  : resource->second.name;
-    }
-    auto* operation = value.getDefiningOp();
-    if (operation == nullptr) {
-      return failExpression(value, "unmapped block argument");
-    }
-    if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-      return emitConstant(constant.getValue(), constant.getLoc(),
-                          context != ExpressionContext::Scalar);
     }
     if (isa<ub::PoisonOp>(operation)) {
       return failExpression(value, "poison values are not supported");
@@ -2806,7 +2799,7 @@ private:
                           "unsupported expression operation '" + name + "'");
   }
 
-  [[nodiscard]] static FailureOr<std::string>
+  [[nodiscard]] FailureOr<std::string>
   emitConstant(Attribute attribute, Location location,
                const bool bitVectorContext = false) {
     if (auto integer = dyn_cast<IntegerAttr>(attribute)) {
@@ -2822,21 +2815,25 @@ private:
       return text.str().str();
     }
     if (auto floating = dyn_cast<FloatAttr>(attribute)) {
-      const auto& value = floating.getValue();
-      if (!value.isFinite()) {
-        emitError(location)
-            << "OpenQASM emission error: non-finite floating-point "
-               "constants are not supported";
-        return failure();
+      // Parametric circuits often reuse the same angles across gates.
+      auto [it, inserted] = floatTexts_.try_emplace(floating);
+      if (inserted) {
+        const auto& value = floating.getValue();
+        if (!value.isFinite()) {
+          floatTexts_.erase(it);
+          emitError(location)
+              << "OpenQASM emission error: non-finite floating-point "
+                 "constants are not supported";
+          return failure();
+        }
+        llvm::SmallString<32> text;
+        value.toString(text);
+        if (text.find_first_of(".eE") == StringRef::npos) {
+          text.append(".0");
+        }
+        it->second = text.str();
       }
-      llvm::SmallString<32> text;
-      value.toString(text);
-      const StringRef textRef(text);
-      if (!textRef.contains('.') && !textRef.contains('e') &&
-          !textRef.contains('E')) {
-        text.append(".0");
-      }
-      return text.str().str();
+      return it->second;
     }
     emitError(location)
         << "OpenQASM emission error: unsupported constant attribute";
@@ -3561,14 +3558,17 @@ private:
   }
 
   [[nodiscard]] FailureOr<std::string> emitGateParameter(Value value) {
-    if (version2_ && !gateNames_.contains(function)) {
-      if (auto constant = mqt::valueToConstantAttr(value, constantValues_)) {
-        return emitConstant(constant, value.getLoc());
-      }
+    if (!version2_) {
+      return emitExpression(value);
+    }
+    auto literal = value.getDefiningOp<arith::ConstantOp>();
+    auto constant = literal ? literal.getValue()
+                            : mqt::valueToConstantAttr(value, constantValues_);
+    if (!constant) {
       return failExpression(
           value, "OpenQASM 2 requires bound constant gate parameters");
     }
-    return emitExpression(value);
+    return emitConstant(constant, value.getLoc());
   }
 
   [[nodiscard]] FailureOr<GateCall> emitFunctionCall(Operation* operation,

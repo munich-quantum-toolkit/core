@@ -2082,12 +2082,8 @@ if (a > b && b < a && a == 7.0 * pi / 8.0) { x q; }
       const auto& parameter =
           analyzed.program->expressions.at(application->parameters.front());
       ASSERT_EQ(parameter.type, openqasm::frontend::ScalarType::Angle);
-      const auto& value =
-          parameter.kind == openqasm::frontend::ExpressionKind::Cast
-              ? analyzed.program->expressions.at(parameter.lhs)
-              : parameter;
-      ASSERT_EQ(value.kind, openqasm::frontend::ExpressionKind::Constant);
-      EXPECT_DOUBLE_EQ(std::get<double>(value.constant),
+      ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Constant);
+      EXPECT_DOUBLE_EQ(std::get<double>(parameter.constant),
                        expectedParameters[parameterIndex]);
       ++parameterIndex;
     }
@@ -2690,26 +2686,83 @@ const bool castValue = false && bool(1 / 0);
   EXPECT_EQ(analyzed.program->conditions[1].kind,
             openqasm::frontend::ConditionKind::Literal);
   EXPECT_TRUE(analyzed.program->conditions[1].literal);
+}
 
-  auto invalid = openqasm::frontend::analyzeOpenQASM(
-      "OPENQASM 3.1; const bool value = false && (1 / 0);");
-  ASSERT_FALSE(invalid);
-  ASSERT_FALSE(invalid.diagnostics.empty());
-  EXPECT_NE(invalid.diagnostics.front().message.find(
-                "logical operators require bool operands"),
-            std::string::npos);
-  EXPECT_EQ(invalid.diagnostics.front().message.find("division by zero"),
-            std::string::npos);
+TEST(OpenQASMFrontendTest, ChecksSkippedOperandTypesAndTracksDefiniteWrites) {
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(
+      R"qasm(
+OPENQASM 3.1;
+bool x;
+uint[8] v;
+bit[8] bits;
+array[bool, 2] flags;
+output bool ok;
+int a;
+if (1 == int(!(false && (int[8](300.0) == 0 || x)))) { a = 1; }
+int b;
+while ((true || (1 / 0 == 0 && flags[0])) == true) { b = a; break; }
+if (int[1](true || x) < 0 && bool(uint[8](true || x))) { ok = b == 1; }
+bool left = false && ((v << -1) == 0 || (v & 300) == 0);
+bool right = true || ((bits << -1) == 0 || (bits | 300) == 0);
+const bool skipped = false && (int(1e30) == 0);
+)qasm",
+      openqasm::frontend::GatePolicy::Strict);
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+}
 
-  // Skipped operands follow the same type rules as evaluated operands.
-  auto illTyped = openqasm::frontend::analyzeOpenQASM(
-      "OPENQASM 3.1; const angle a = pi; const bool value = false && (a < 1);");
-  ASSERT_FALSE(illTyped);
-  ASSERT_FALSE(illTyped.diagnostics.empty());
-  EXPECT_NE(illTyped.diagnostics.front().message.find(
-                "angles can only be compared with angles or finite float "
-                "constants"),
-            std::string::npos);
+TEST(OpenQASMFrontendTest, ReportsScalarOperandErrors) {
+  const auto reject = [](const std::string& source,
+                         llvm::StringRef diagnostic) {
+    SCOPED_TRACE(source);
+    auto analyzed =
+        openqasm::frontend::analyzeOpenQASM("OPENQASM 3.1; " + source);
+    ASSERT_FALSE(analyzed);
+    ASSERT_FALSE(analyzed.diagnostics.empty());
+    const auto& message = analyzed.diagnostics.front().message;
+    EXPECT_TRUE(llvm::StringRef(message).contains(diagnostic)) << message;
+  };
+
+  constexpr llvm::StringLiteral bitwise =
+      "bitwise operands require matching explicitly sized uint";
+  for (const std::string prefix : {"const ", ""}) {
+    const auto value = prefix + "uint[8] v = 3; ";
+    reject(value + "uint r = v << -1;",
+           "shift distance must be a nonnegative integer");
+    reject(value + "uint r = 300 & v;", bitwise);
+    reject(value + "uint r = v & uint[16](1);", bitwise);
+    reject(value + "bool b = false && ((v & uint[16](1)) == 0);", bitwise);
+    reject(prefix + "bool b = true; uint r = ~b;", bitwise);
+    reject(prefix + "bool b = true; int r = -b;",
+           "numeric negation requires a numeric operand");
+    reject(prefix + "bool b = true; float r = sin(b);",
+           "math functions require numeric operands");
+    reject(prefix + "int n = 2; bool r = !n;",
+           "logical negation requires a bool operand");
+    reject(prefix + "float f = 1.0; bool r = f && true;",
+           "logical operators require bool operands");
+  }
+  reject("bool x; bool y = true && x;", "uninitialized");
+  reject("qubit q; bit x = measure q; output bool y; if (int(x || false) == 1) "
+         "{ y = true; }",
+         "is not initialized");
+  reject("const uint c = -1 & 3;", bitwise);
+  reject("const uint c = true & 1;", bitwise);
+  reject("uint[8] v = 3; int i = 1; uint r = v << i;",
+         "runtime shift distance must be unsigned");
+  reject("const bool r = false && (1 / 0);",
+         "logical operators require bool operands");
+  reject("bool x = true; bool r = false && (1 || x);",
+         "logical operators require bool operands");
+  reject("const angle a = pi; const bool r = false && (a < 1);",
+         "angles can only be compared with angles or finite float constants");
+  for (const auto* source : {
+           "const int i = int(1e30);",
+           "const uint u = uint(-1.0);",
+           "const int[8] i = int[8](128.0);",
+       }) {
+    reject(source, "integer conversion requires a finite float value within "
+                   "the integer range");
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {
@@ -3141,11 +3194,7 @@ TEST(OpenQASMFrontendTest, RoundsDecimalFloatLiteralsCorrectly) {
     ASSERT_NE(application, nullptr);
     const auto& parameter =
         analyzed.program->expressions.at(application->parameters.front());
-    const auto& value =
-        parameter.kind == openqasm::frontend::ExpressionKind::Cast
-            ? analyzed.program->expressions.at(parameter.lhs)
-            : parameter;
-    ASSERT_EQ(value.kind, openqasm::frontend::ExpressionKind::Constant);
-    EXPECT_EQ(std::get<double>(value.constant), literal.value);
+    ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Constant);
+    EXPECT_EQ(std::get<double>(parameter.constant), literal.value);
   }
 }

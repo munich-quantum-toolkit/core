@@ -1028,12 +1028,10 @@ private:
     SmallVector<Type> argumentTypes;
     for (const auto& parameter : subroutine.parameters) {
       if (parameter.type.array) {
-        auto shape = llvm::to_vector(parameter.type.array->shape);
-        for (auto& extent : shape) {
-          if (extent < 0) {
-            extent = ShapedType::kDynamic;
-          }
-        }
+        auto shape = llvm::map_to_vector(
+            parameter.type.array->shape, [](int64_t extent) {
+              return extent < 0 ? ShapedType::kDynamic : extent;
+            });
         argumentTypes.push_back(MemRefType::get(
             shape, scalarType(parameter.type.scalar, parameter.type.width),
             StridedLayoutAttr::get(
@@ -2052,14 +2050,9 @@ private:
   }
 
   void emitArrayCopy(const frontend::ArrayCopyStatement& statement) {
-    if (statement.sources.size() > 1) {
-      emitArrayConcatenation(statement);
-      return;
-    }
     const auto& input = statement.sources.front();
-    if (isEmptyArraySource(input)) {
-      emitEmptySelection(input.indices);
-      emitEmptySelection(statement.targetIndices);
+    if (statement.sources.size() > 1 || isEmptyArraySource(input)) {
+      emitArrayConcatenation(statement);
       return;
     }
     auto source = emitArrayView(input.array, input.indices);
