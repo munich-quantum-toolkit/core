@@ -468,11 +468,12 @@ mapping. If a separate Clifford rewrite exists and the source exceeds the
 synthesis and the separate cancellation trial is skipped.
 
 The compiler uses the same mapping settings for each circuit. On an explicit
-graph it can discard a rewrite before native synthesis if another route has both
-lower estimated two-qubit depth and a native two-qubit count lower by more than
-the cost of two SWAPs. This margin allows for one SWAP fusing differently in
-each circuit. The compiler always keeps the original and routes without
-estimates. Cleanup can still change the ranking outside that margin.
+graph it always keeps the original circuit and routes without cost estimates. It
+can discard a rewrite before native synthesis if another route saves more than
+the estimated cost of two SWAPs and either has lower two-qubit depth or uses
+fewer than half as many two-qubit gates. The SWAP margin allows one SWAP to fuse
+differently in each circuit. Cleanup can still change the ranking outside that
+margin.
 
 After native synthesis and cleanup, the compiler selects the circuit with the
 fewest two-qubit gates, even if this increases depth or requires more

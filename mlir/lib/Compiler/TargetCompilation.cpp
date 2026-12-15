@@ -1138,15 +1138,19 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     if (pauli.diagonal) {
       takeRoutes(diagonal);
     }
-    // Cleanup can change a route's cost. Always finish the original and
-    // retain ties, tradeoffs and routes with no usable estimate.
+    // Keep the original and routes without estimates. A depth advantage
+    // protects an alternative unless it needs over twice as many entanglers.
+    // Even then, retain the margin for fusion during native synthesis.
     for (auto [i, candidate] : llvm::enumerate(candidates)) {
       const auto& route = estimates[i + 1];
       if (route && llvm::any_of(estimates, [&](const auto& other) {
-            return other &&
-                   other->twoQubitGates + route->fusionMargin <
-                       route->twoQubitGates &&
-                   other->twoQubitDepth < route->twoQubitDepth;
+            if (!other || other->twoQubitGates >= route->twoQubitGates) {
+              return false;
+            }
+            const auto extra = route->twoQubitGates - other->twoQubitGates;
+            return extra > route->fusionMargin &&
+                   (other->twoQubitDepth < route->twoQubitDepth ||
+                    extra > other->twoQubitGates);
           })) {
         candidate = {};
       }
