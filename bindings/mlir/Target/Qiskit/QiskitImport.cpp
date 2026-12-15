@@ -101,22 +101,62 @@ struct ScopedParameter {
 } // namespace
 using LocalParameters = llvm::StringMap<ScopedParameter>;
 using GlobalParameters = llvm::StringMap<ScopedParameter>;
-using ParameterIdentities = llvm::StringMap<std::optional<std::string>>;
+
+constexpr size_t MAX_DEFINITION_DEPTH = 64U;
+constexpr size_t MAX_CONTROL_FLOW_DEPTH = 64U;
+constexpr size_t MAX_EXPANDED_OPERATIONS = 10'000'000U;
 
 namespace {
+/// Count shared gate bodies once and inline definitions at every call.
+struct ExpansionBudget {
+  struct Summary {
+    size_t operations = 0;
+    size_t definitionDepth = 0;
+    size_t controlFlowDepth = 0;
+
+    void add(size_t count, size_t repetitions = 1) {
+      if (count != 0 &&
+          repetitions > (MAX_EXPANDED_OPERATIONS - operations) / count) {
+        throw std::runtime_error(
+            "Qiskit instruction expansion exceeds 10000000 operations");
+      }
+      operations += count * repetitions;
+    }
+  };
+
+  struct Definition {
+    // No summary yet means the definition is on the recursion stack.
+    std::optional<Summary> summary;
+    bool materialized = false;
+  };
+
+  Summary root;
+  bool duplicatesBody = false;
+  llvm::DenseMap<const CircuitReader*, Definition> definitions;
+
+  void definition(Summary& parent, const CircuitReader& body, bool gate,
+                  size_t depth, size_t controlDepth);
+  void controlFlow(Summary& parent, const ControlFlowReader& flow, bool native,
+                   size_t depth, size_t controlDepth);
+  Summary circuit(const CircuitReader& body, bool native, size_t depth,
+                  size_t controlDepth, size_t start = 0);
+};
+
 struct GateImportState {
+  ExpansionBudget budget;
+  ParameterGroupRegistry parameterGroups;
   bool native = false;
   /// Whether translation emitted structured control flow.
   bool translatedControlFlow = false;
   /// Parameter and register names with their input IDs (none for registers).
-  ParameterIdentities parameterNames;
+  llvm::StringMap<std::optional<std::string>> parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
   // Equal bodies may share a function while binding different source symbols.
   struct Gate {
     mlir::func::FuncOp function;
     std::vector<Parameter> parameters;
   };
-  llvm::DenseMap<uintptr_t, Gate> gates;
+  llvm::DenseMap<const CircuitReader*, Gate> gates;
   llvm::DenseMap<std::pair<mlir::StringAttr, size_t>,
                  llvm::SmallVector<mlir::func::FuncOp, 1>>
       gateBodies;
@@ -125,6 +165,26 @@ struct GateImportState {
       permutations;
   llvm::StringSet<> functionNames;
   llvm::StringMap<size_t> nextFunctionSuffix;
+
+  void declareParameter(const Parameter& parameter, bool loop) {
+    const auto* symbol = parameter.getSymbol();
+    if (symbol == nullptr || symbol->name.empty()) {
+      throw std::runtime_error("Qiskit parameter has invalid symbol metadata");
+    }
+    const auto [known, inserted] =
+        parameterNames.try_emplace(symbol->name, symbol->identity);
+    if (!inserted && (!loop || known->second != symbol->identity)) {
+      throw std::runtime_error(
+          known->second
+              ? "Qiskit circuit contains distinct parameters with the "
+                "same name"
+              : "Qiskit circuit requires unique parameter and register "
+                "names");
+    }
+    if (symbol->group) {
+      parameterGroups.add(*symbol->group);
+    }
+  }
 
   std::string uniqueName(llvm::StringRef name) {
     if (functionNames.insert(name).second) {
@@ -199,17 +259,12 @@ struct GateImportState {
 };
 } // namespace
 
-constexpr size_t MAX_DEFINITION_DEPTH = 64U;
-constexpr size_t MAX_CONTROL_FLOW_DEPTH = 64U;
-constexpr size_t MAX_EXPANDED_OPERATIONS = 10'000'000U;
-
 [[nodiscard]] static mlir::DictionaryAttr
 parameterGroupAttribute(mlir::Builder& builder, const ParameterGroup& group) {
   if (group.index >
-          static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ||
-      group.size > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
     throw std::runtime_error(
-        "Qiskit parameter-vector metadata cannot be represented by MLIR");
+        "Qiskit parameter-vector index cannot be represented by MLIR");
   }
   return builder.getDictionaryAttr({
       builder.getNamedAttr("identity", builder.getStringAttr(group.identity)),
@@ -345,6 +400,184 @@ modifierControlCount(const Instruction& instruction) {
     controls += modifier.numControls;
   }
   return controls;
+}
+
+[[nodiscard]] static const CircuitReader&
+checkedDefinition(const CircuitReader& circuit, size_t index,
+                  const Instruction& instruction, size_t depth,
+                  bool preflight = false) {
+  if (depth >= MAX_DEFINITION_DEPTH) {
+    throw std::runtime_error(
+        "Qiskit instruction definitions exceed the nesting limit of 64");
+  }
+  if (instruction.kind == OperationKind::Gate && instruction.name.empty()) {
+    throw std::runtime_error("Qiskit Gate has an empty name");
+  }
+  const auto& body = circuit.definition(index, instruction, preflight);
+  if (body.numQubits() + modifierControlCount(instruction) !=
+          instruction.qubits.size() ||
+      body.numClbits() != instruction.clbits.size()) {
+    throw std::runtime_error("Qiskit instruction '" + instruction.name +
+                             "' does not match its definition arity");
+  }
+  return body;
+}
+
+void ExpansionBudget::definition(Summary& parent, const CircuitReader& body,
+                                 bool gate, size_t depth, size_t controlDepth) {
+  auto [entry, inserted] = definitions.try_emplace(&body);
+  if (inserted) {
+    auto result = circuit(body, false, depth + 1U, controlDepth);
+    // Recursion may have grown the map.
+    entry = definitions.find(&body);
+    entry->second.summary = result;
+  } else if (!entry->second.summary) {
+    throw std::runtime_error("Qiskit instruction definitions contain a cycle");
+  }
+  const auto& summary = *entry->second.summary;
+  if (summary.definitionDepth >= MAX_DEFINITION_DEPTH - depth) {
+    throw std::runtime_error(
+        "Qiskit instruction definitions exceed the nesting limit of 64");
+  }
+  if (summary.controlFlowDepth > MAX_CONTROL_FLOW_DEPTH - controlDepth) {
+    throw std::runtime_error(
+        "Qiskit control flow exceeds the nesting limit of 64");
+  }
+  parent.definitionDepth =
+      std::max(parent.definitionDepth, summary.definitionDepth + 1U);
+  parent.controlFlowDepth =
+      std::max(parent.controlFlowDepth, summary.controlFlowDepth);
+  if (!gate) {
+    duplicatesBody = true;
+    parent.add(summary.operations);
+  } else if (!std::exchange(entry->second.materialized, true)) {
+    // Gate bodies are emitted once, even inside repeated blocks.
+    root.add(summary.operations);
+  }
+}
+
+[[nodiscard]] static bool containsLoopJump(const CircuitReader& circuit) {
+  const auto count = circuit.numInstructions();
+  for (size_t index = 0; index < count; ++index) {
+    if (circuit.instructionKind(index) != OperationKind::ControlFlow) {
+      continue;
+    }
+    auto control = circuit.controlFlow(index);
+    if (control->kind() == ControlFlowKind::Break ||
+        control->kind() == ControlFlowKind::Continue) {
+      return true;
+    }
+    if (control->kind() == ControlFlowKind::For ||
+        control->kind() == ControlFlowKind::While) {
+      continue;
+    }
+    for (size_t block = 0; block < control->numBlocks(); ++block) {
+      if (containsLoopJump(*control->block(block))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Budget and emit the same loop, including lists that form a range.
+static void normalizeLoopRange(Loop& result, bool jumps) {
+  // A list loop with jumps needs constant cases for Qiskit export.
+  if (!result.isRange && !jumps) {
+    int64_t step = 1;
+    int64_t stop = 0;
+    bool progression =
+        result.values.size() < 2U ||
+        (llvm::SubOverflow(result.values[1], result.values[0], step) == 0);
+    progression &= step != 0;
+    for (size_t i = 2; progression && i < result.values.size(); ++i) {
+      int64_t difference = 0;
+      progression = (llvm::SubOverflow(result.values[i], result.values[i - 1],
+                                       difference) == 0) &&
+                    difference == step;
+    }
+    if (progression &&
+        (result.values.empty() ||
+         (llvm::AddOverflow(result.values.back(), step, stop) == 0))) {
+      constexpr auto maxExactInteger = static_cast<int64_t>(1ULL << 53U);
+      const auto bound = stop - (step > 0 ? 1 : -1);
+      if (result.parameter && !result.values.empty() &&
+          (bound < -maxExactInteger || bound > maxExactInteger)) {
+        return;
+      }
+      result.isRange = true;
+      result.start = result.values.empty() ? 0 : result.values.front();
+      result.stop = stop;
+      result.step = step;
+      result.values.clear();
+    }
+  }
+}
+
+void ExpansionBudget::controlFlow(Summary& parent,
+                                  const ControlFlowReader& flow, bool native,
+                                  size_t depth, size_t controlDepth) {
+  if (controlDepth >= MAX_CONTROL_FLOW_DEPTH) {
+    throw std::runtime_error(
+        "Qiskit control flow exceeds the nesting limit of 64");
+  }
+  const auto cases = flow.kind() == ControlFlowKind::Switch
+                         ? flow.switchCases()
+                         : std::vector<SwitchCase>{};
+  for (size_t index = 0; index < flow.numBlocks(); ++index) {
+    const auto body = flow.block(index);
+    const auto block = circuit(*body, native, depth, controlDepth + 1U);
+    size_t repetitions = 1U;
+    if (flow.kind() == ControlFlowKind::For) {
+      auto loop = flow.loop();
+      if (!loop.isRange) {
+        const bool jumps = containsLoopJump(*body);
+        normalizeLoopRange(loop, jumps);
+        if (!loop.isRange && (!jumps || loop.parameter)) {
+          repetitions = loop.values.size();
+        }
+      }
+    }
+    parent.definitionDepth =
+        std::max(parent.definitionDepth, block.definitionDepth);
+    parent.controlFlowDepth =
+        std::max(parent.controlFlowDepth, block.controlFlowDepth + 1U);
+    if (!cases.empty()) {
+      repetitions = std::max(size_t{1}, cases.at(index).labels.size());
+    }
+    duplicatesBody |= repetitions > 1U;
+    parent.add(block.operations + 4U, repetitions);
+  }
+}
+
+ExpansionBudget::Summary ExpansionBudget::circuit(const CircuitReader& body,
+                                                  bool native, size_t depth,
+                                                  size_t controlDepth,
+                                                  size_t start) {
+  Summary result;
+  const auto count = body.numInstructions();
+  // The root instruction count was charged when opening the circuit.
+  if (depth != 0 || controlDepth != 0) {
+    result.add(count);
+  }
+  for (size_t index = start; index < count; ++index) {
+    const auto kind = body.instructionKind(index);
+    if (kind == OperationKind::ControlFlow) {
+      controlFlow(result, *body.controlFlow(index), native, depth,
+                  controlDepth);
+    } else if (!native && kind == OperationKind::Unknown) {
+      const auto instruction = body.instruction(index);
+      const bool gate = instruction.kind == OperationKind::Gate &&
+                        !instruction.standardGate && !instruction.permutation;
+      if (gate || instruction.kind == OperationKind::Unknown) {
+        definition(result,
+                   checkedDefinition(body, index, instruction, depth,
+                                     /*preflight=*/true),
+                   gate, depth, controlDepth);
+      }
+    }
+  }
+  return result;
 }
 
 [[nodiscard]] static ModifiedQubitArity
@@ -1214,64 +1447,10 @@ loopParameterValue(mlir::qc::QCProgramBuilder& builder, mlir::Value iteration,
       .getResult();
 }
 
-[[nodiscard]] static bool containsLoopJump(const CircuitReader& circuit) {
-  for (size_t index = 0; index < circuit.numInstructions(); ++index) {
-    if (circuit.instructionKind(index) != OperationKind::ControlFlow) {
-      continue;
-    }
-    auto control = circuit.controlFlow(index);
-    if (control->kind() == ControlFlowKind::Break ||
-        control->kind() == ControlFlowKind::Continue) {
-      return true;
-    }
-    if (control->kind() == ControlFlowKind::For ||
-        control->kind() == ControlFlowKind::While) {
-      continue;
-    }
-    for (size_t block = 0; block < control->numBlocks(); ++block) {
-      if (containsLoopJump(*control->block(block))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static void normalizeLoopRange(Loop& result) {
-  if (!result.isRange) {
-    int64_t step = 1;
-    int64_t stop = 0;
-    bool progression =
-        result.values.size() < 2U ||
-        (llvm::SubOverflow(result.values[1], result.values[0], step) == 0);
-    progression &= step != 0;
-    for (size_t i = 2; progression && i < result.values.size(); ++i) {
-      int64_t difference = 0;
-      progression = (llvm::SubOverflow(result.values[i], result.values[i - 1],
-                                       difference) == 0) &&
-                    difference == step;
-    }
-    if (progression &&
-        (result.values.empty() ||
-         (llvm::AddOverflow(result.values.back(), step, stop) == 0))) {
-      constexpr auto maxExactInteger = static_cast<int64_t>(1ULL << 53U);
-      const auto bound = stop - (step > 0 ? 1 : -1);
-      if (result.parameter && !result.values.empty() &&
-          (bound < -maxExactInteger || bound > maxExactInteger)) {
-        return;
-      }
-      result.isRange = true;
-      result.start = result.values.empty() ? 0 : result.values.front();
-      result.stop = stop;
-      result.step = step;
-      result.values.clear();
-    }
-  }
-}
-
 static void validateCondition(const ClassicalTarget& condition,
                               uint32_t rootClbits);
-static void validateLoop(const Loop& loop, ParameterIdentities& names);
+[[nodiscard]] static int64_t validateLoop(const Loop& loop,
+                                          GateImportState& state);
 static void validateSwitch(const std::vector<SwitchCase>& cases,
                            size_t blockCount, const ClassicalTarget& target,
                            uint32_t rootClbits);
@@ -1500,13 +1679,30 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     if (controlFlow.numBlocks() != 1U) {
       throw std::runtime_error("Qiskit for loop has an invalid block count");
     }
-    auto loop = controlFlow.loop();
-    validateLoop(loop, gateState.parameterNames);
     const auto body = controlFlow.block(0);
-    if (containsLoopJump(*body)) {
-      const auto count = loop.isRange
-                             ? rangeLength(loop)
-                             : static_cast<int64_t>(loop.values.size());
+    const bool jumps = containsLoopJump(*body);
+    auto loop = controlFlow.loop();
+    normalizeLoopRange(loop, jumps);
+    const auto count = validateLoop(loop, gateState);
+    const auto* symbol = loop.parameter ? loop.parameter->getSymbol() : nullptr;
+    const auto translateIteration =
+        [&](std::variant<mlir::Value, int64_t> iteration) {
+          if (symbol == nullptr) {
+            translateBlock(*body, localParameters);
+            return;
+          }
+          const auto* counter = std::get_if<mlir::Value>(&iteration);
+          auto value =
+              counter != nullptr
+                  ? loopParameterValue(builder, *counter, loop)
+                  : mlir::mqt::constantFromScalar(
+                        builder, builder.getLoc(),
+                        static_cast<double>(std::get<int64_t>(iteration)));
+          auto parameters = localParameters;
+          parameters[symbol->name] = {value, symbol};
+          translateBlock(*body, parameters);
+        };
+    if (jumps) {
       auto limit = mlir::arith::ConstantIntOp::create(builder, count, 64);
       translateLoopWithJumps(
           mlir::arith::ConstantIntOp::create(builder, 0, 64),
@@ -1517,18 +1713,7 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
           },
           [&](mlir::Value counter) {
             if (loop.isRange || !loop.parameter) {
-              auto parameters = localParameters;
-              if (loop.parameter) {
-                requireExactLoopParameter(loop.start);
-                requireExactLoopParameter(loop.step > 0 ? loop.stop - 1
-                                                        : loop.stop + 1);
-                const auto* symbol = loop.parameter->getSymbol();
-                parameters[symbol->name] = {
-                    loopParameterValue(builder, counter, loop),
-                    symbol,
-                };
-              }
-              translateBlock(*body, parameters);
+              translateIteration(counter);
             } else {
               const auto emitElements = [&](auto&& self, size_t begin,
                                             size_t end) -> void {
@@ -1536,16 +1721,7 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                   return;
                 }
                 if (end - begin == 1U) {
-                  requireExactLoopParameter(loop.values[begin]);
-                  auto parameters = localParameters;
-                  const auto* symbol = loop.parameter->getSymbol();
-                  parameters[symbol->name] = {
-                      mlir::mqt::constantFromScalar(
-                          builder, builder.getLoc(),
-                          static_cast<double>(loop.values[begin])),
-                      symbol,
-                  };
-                  translateBlock(*body, parameters);
+                  translateIteration(loop.values[begin]);
                   return;
                 }
                 const auto middle = begin + (end - begin) / 2U;
@@ -1563,29 +1739,13 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
           count > 0);
       return;
     }
-    normalizeLoopRange(loop);
     llvm::SaveAndRestore<mlir::qc::QCProgramBuilder::LoopBuilder*> loopScope(
         variables.loop, nullptr);
     if (!loop.isRange) {
       for (const auto value : loop.values) {
-        auto parameters = localParameters;
-        if (loop.parameter) {
-          requireExactLoopParameter(value);
-          const auto* symbol = loop.parameter->getSymbol();
-          parameters[symbol->name] = {
-              mlir::mqt::constantFromScalar(builder, builder.getLoc(),
-                                            static_cast<double>(value)),
-              symbol,
-          };
-        }
-        translateBlock(*body, parameters);
+        translateIteration(value);
       }
       return;
-    }
-    const auto count = rangeLength(loop);
-    if (loop.parameter && count != 0) {
-      requireExactLoopParameter(loop.start);
-      requireExactLoopParameter(loop.step > 0 ? loop.stop - 1 : loop.stop + 1);
     }
     const auto keys = variables.slots();
     const auto saved = variables.variables;
@@ -1602,28 +1762,17 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
       }
       builder.setInsertionPointToEnd(block);
       variables.assign(keys, forOp.getRegionIterArgs());
-      auto parameters = localParameters;
-      if (loop.parameter) {
-        const auto* symbol = loop.parameter->getSymbol();
-        parameters[symbol->name] = {
-            loopParameterValue(builder, forOp.getInductionVar(), loop),
-            symbol,
-        };
-      }
-      translateBlock(*body, parameters);
+      translateIteration(forOp.getInductionVar());
       mlir::scf::YieldOp::create(builder, variables.values(keys));
     }
     if (count == 0) {
       variables.variables = saved;
     }
     variables.assign(keys, forOp.getResults());
-    if (loop.parameter) {
-      const auto* symbol = loop.parameter->getSymbol();
-      if (symbol != nullptr && symbol->group) {
-        forOp->setAttr(
-            mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(),
-            parameterGroupAttribute(builder, *symbol->group));
-      }
+    if (symbol != nullptr && symbol->group) {
+      forOp->setAttr(
+          mlir::mqt::MQTDialect::ParameterGroupAttrHelper::getNameStr(),
+          parameterGroupAttribute(builder, *symbol->group));
     }
     return;
   }
@@ -1816,13 +1965,19 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     }
     return clbitMap[local];
   };
-  const auto translateDefinition = [&](const size_t index,
+  bool checkExpansion = definitionDepth == 0U && controlFlowDepth == 0U;
+  // Before the first inline expansion, budget the rest of the circuit too.
+  // This catches combined blowups before any repeated bodies are emitted.
+  auto& budget = gateState.budget;
+  const auto checkSuffix = [&](size_t start) {
+    budget.root.add(
+        budget.circuit(circuit, gateState.native, 0, 0, start).operations);
+    checkExpansion = false;
+  };
+  const auto translateDefinition = [&](size_t index,
                                        const Instruction& instruction) {
-    if (definitionDepth >= MAX_DEFINITION_DEPTH) {
-      throw std::runtime_error(
-          "Qiskit instruction definitions exceed the nesting limit of 64");
-    }
-    auto definition = circuit.definition(index, instruction);
+    const auto& definition =
+        checkedDefinition(circuit, index, instruction, definitionDepth);
     llvm::SmallVector<uint32_t> definitionQubits;
     definitionQubits.reserve(instruction.qubits.size());
     for (const auto qubit : instruction.qubits) {
@@ -1837,29 +1992,28 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     for (const auto clbit : instruction.clbits) {
       definitionClbits.push_back(getClbit(clbit));
     }
-    translateCircuit(builder, *definition, definitionQubits, definitionClbits,
+    translateCircuit(builder, definition, definitionQubits, definitionClbits,
                      definitionQubits, definitionClbits, allQubits,
                      classicalBits, localParameters, globalParameters,
                      gateState, definitionDepth + 1U, controlFlowDepth,
                      variables);
   };
   const auto translateGate = [&](size_t index, const Instruction& instruction) {
-    if (definitionDepth >= MAX_DEFINITION_DEPTH) {
-      throw std::runtime_error(
-          "Qiskit instruction definitions exceed the nesting limit of 64");
-    }
-    const auto identity = circuit.definitionIdentity(index, instruction);
-    auto known = gateState.gates.find(identity);
+    const auto& definition =
+        checkedDefinition(circuit, index, instruction, definitionDepth);
+    auto known = gateState.gates.find(&definition);
     if (known == gateState.gates.end()) {
-      auto definition = circuit.definition(index, instruction);
-      if (definition->numClbits() != 0U) {
+      if (checkExpansion) {
+        budget.definition(budget.root, definition, true, 0, 0);
+      }
+      if (definition.numClbits() != 0U) {
         throw std::runtime_error(
             "Qiskit Gate definitions must not contain classical bits");
       }
-      auto definitionParameters = definition->parameters();
+      auto definitionParameters = definition.parameters();
       llvm::SmallVector<mlir::Type> argumentTypes(definitionParameters.size(),
                                                   builder.getF64Type());
-      argumentTypes.append(definition->numQubits(),
+      argumentTypes.append(definition.numQubits(),
                            mlir::qc::QubitType::get(builder.getContext()));
       const auto symbol = gateState.uniqueName(instruction.name);
       auto function = builder.createUnitaryFunction(
@@ -1884,7 +2038,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                 definitionQubits.size());
             std::iota(definitionQubitMap.begin(), definitionQubitMap.end(), 0U);
             ImportedVariables gateVariables;
-            translateCircuit(builder, *definition, definitionQubitMap, {},
+            translateCircuit(builder, definition, definitionQubitMap, {},
                              definitionQubitMap, {}, definitionQubits, {},
                              formalParameters, {}, gateState,
                              definitionDepth + 1U, controlFlowDepth,
@@ -1895,10 +2049,11 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
         function->setAttr(
             mlir::mqt::MQTDialect::SourceNameAttrHelper::getNameStr(), name);
       }
-      known = gateState.gates
-                  .try_emplace(identity, gateState.internGate(function, name),
-                               std::move(definitionParameters))
-                  .first;
+      known =
+          gateState.gates
+              .try_emplace(&definition, gateState.internGate(function, name),
+                           std::move(definitionParameters))
+              .first;
     }
 
     auto& [function, definitionParameters] = known->second;
@@ -2052,6 +2207,12 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     }
     case OperationKind::ControlFlow: {
       const auto controlFlow = circuit.controlFlow(index);
+      if (checkExpansion) {
+        budget.controlFlow(budget.root, *controlFlow, gateState.native, 0, 0);
+        if (budget.duplicatesBody) {
+          checkSuffix(index + 1U);
+        }
+      }
       translateControlFlow(builder, *controlFlow, allQubits, classicalBits,
                            rootQubitMap, rootClbitMap, localParameters,
                            globalParameters, gateState, definitionDepth,
@@ -2072,162 +2233,13 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       break;
     }
     case OperationKind::Unknown:
+      if (checkExpansion) {
+        checkSuffix(index);
+      }
       translateDefinition(index, instruction);
       break;
     }
   }
-}
-
-namespace {
-struct ExpansionSummary {
-  size_t operations = 0U;
-  size_t definitionDepth = 0U;
-  size_t controlFlowDepth = 0U;
-};
-
-struct ExpansionCountState {
-  bool native = false;
-  struct Definition {
-    uint32_t qubits = 0;
-    uint32_t clbits = 0;
-    // A definition without a summary is still on the recursion stack.
-    std::optional<ExpansionSummary> summary;
-    bool materialized = false;
-  };
-  llvm::DenseMap<uintptr_t, Definition> definitions;
-  size_t materializedDefinitionOperations = 0U;
-};
-} // namespace
-
-static void addExpandedOperations(size_t& total, const size_t additional) {
-  if (additional > MAX_EXPANDED_OPERATIONS - total) {
-    throw std::runtime_error(
-        "Qiskit instruction expansion exceeds 10000000 operations");
-  }
-  total += additional;
-}
-
-[[nodiscard]] static size_t repeatedOperations(const size_t operations,
-                                               const size_t repetitions) {
-  if (repetitions != 0U && operations > MAX_EXPANDED_OPERATIONS / repetitions) {
-    throw std::runtime_error(
-        "Qiskit instruction expansion exceeds 10000000 operations");
-  }
-  return operations * repetitions;
-}
-
-[[nodiscard]] static ExpansionSummary
-expansionSummary(const CircuitReader& circuit, ExpansionCountState& state,
-                 const size_t definitionDepth = 0U,
-                 const size_t controlFlowDepth = 0U) {
-  ExpansionSummary result;
-  const auto instructionCount = circuit.numInstructions();
-  addExpandedOperations(result.operations, instructionCount);
-  for (size_t index = 0; index < instructionCount; ++index) {
-    const auto kind = circuit.instructionKind(index);
-    // Native import never expands definitions. Only control flow can grow.
-    if (kind == OperationKind::Unknown && !state.native) {
-      const auto instruction = circuit.instruction(index);
-      const bool customGate = instruction.kind == OperationKind::Gate &&
-                              !instruction.standardGate &&
-                              !instruction.permutation;
-      if (!customGate && instruction.kind != OperationKind::Unknown) {
-        continue;
-      }
-      const auto identity = circuit.definitionIdentity(index, instruction);
-      auto [entry, inserted] = state.definitions.try_emplace(identity);
-      if (!inserted && !entry->second.summary) {
-        throw std::runtime_error(
-            "Qiskit instruction definitions contain a cycle");
-      }
-      if (definitionDepth >= MAX_DEFINITION_DEPTH) {
-        throw std::runtime_error(
-            "Qiskit instruction definitions exceed the nesting limit of 64");
-      }
-      std::unique_ptr<CircuitReader> definition;
-      if (inserted) {
-        definition = circuit.definition(index, instruction);
-        entry->second.qubits = definition->numQubits();
-        entry->second.clbits = definition->numClbits();
-      }
-      const auto controls = customGate ? modifierControlCount(instruction) : 0U;
-      if (entry->second.qubits + controls != instruction.qubits.size() ||
-          entry->second.clbits != instruction.clbits.size()) {
-        throw std::runtime_error("Qiskit instruction '" + instruction.name +
-                                 "' does not match its definition arity");
-      }
-      if (customGate && instruction.name.empty()) {
-        throw std::runtime_error("Qiskit Gate has an empty name");
-      }
-      if (inserted) {
-        const auto summary = expansionSummary(
-            *definition, state, definitionDepth + 1U, controlFlowDepth);
-        // Recursion may have grown the map.
-        entry = state.definitions.find(identity);
-        entry->second.summary = summary;
-      }
-      const auto& definitionSummary = *entry->second.summary;
-      if (definitionSummary.definitionDepth >=
-          MAX_DEFINITION_DEPTH - definitionDepth) {
-        throw std::runtime_error(
-            "Qiskit instruction definitions exceed the nesting limit of 64");
-      }
-      result.definitionDepth = std::max(result.definitionDepth,
-                                        definitionSummary.definitionDepth + 1U);
-      if (definitionSummary.controlFlowDepth >
-          MAX_CONTROL_FLOW_DEPTH - controlFlowDepth) {
-        throw std::runtime_error(
-            "Qiskit control flow exceeds the nesting limit of 64");
-      }
-      result.controlFlowDepth =
-          std::max(result.controlFlowDepth, definitionSummary.controlFlowDepth);
-      if (customGate) {
-        if (!std::exchange(entry->second.materialized, true)) {
-          addExpandedOperations(state.materializedDefinitionOperations,
-                                definitionSummary.operations);
-        }
-      } else {
-        addExpandedOperations(result.operations, definitionSummary.operations);
-      }
-      continue;
-    }
-    if (kind != OperationKind::ControlFlow) {
-      continue;
-    }
-    if (controlFlowDepth >= MAX_CONTROL_FLOW_DEPTH) {
-      throw std::runtime_error(
-          "Qiskit control flow exceeds the nesting limit of 64");
-    }
-    const auto controlFlow = circuit.controlFlow(index);
-    size_t repetitions = 1U;
-    if (controlFlow->kind() == ControlFlowKind::For) {
-      const auto loop = controlFlow->loop();
-      if (!loop.isRange) {
-        repetitions = loop.values.size();
-      }
-    }
-    const auto cases = controlFlow->kind() == ControlFlowKind::Switch
-                           ? controlFlow->switchCases()
-                           : std::vector<SwitchCase>{};
-    for (size_t blockIndex = 0; blockIndex < controlFlow->numBlocks();
-         ++blockIndex) {
-      const auto blockSummary =
-          expansionSummary(*controlFlow->block(blockIndex), state,
-                           definitionDepth, controlFlowDepth + 1U);
-      result.definitionDepth =
-          std::max(result.definitionDepth, blockSummary.definitionDepth);
-      result.controlFlowDepth =
-          std::max(result.controlFlowDepth, blockSummary.controlFlowDepth + 1U);
-      addExpandedOperations(
-          result.operations,
-          repeatedOperations(
-              blockSummary.operations + 4U,
-              cases.empty()
-                  ? repetitions
-                  : std::max(size_t{1}, cases.at(blockIndex).labels.size())));
-    }
-  }
-  return result;
 }
 
 static void validateExpression(const Expression& expression,
@@ -2416,36 +2428,23 @@ static void validateCondition(const ClassicalTarget& condition,
   }
 }
 
-static void validateLoop(const Loop& loop, ParameterIdentities& names) {
-  if (loop.isRange) {
-    const auto count = rangeLength(loop);
-    if (loop.parameter && count != 0) {
-      requireExactLoopParameter(loop.start);
-      requireExactLoopParameter(loop.step > 0 ? loop.stop - 1 : loop.stop + 1);
-    }
-  } else if (loop.parameter) {
+[[nodiscard]] static int64_t validateLoop(const Loop& loop,
+                                          GateImportState& state) {
+  const auto count = loop.isRange ? rangeLength(loop)
+                                  : static_cast<int64_t>(loop.values.size());
+  if (!loop.parameter) {
+    return count;
+  }
+  if (loop.isRange && count != 0) {
+    requireExactLoopParameter(loop.start);
+    requireExactLoopParameter(loop.step > 0 ? loop.stop - 1 : loop.stop + 1);
+  } else {
     for (const auto value : loop.values) {
       requireExactLoopParameter(value);
     }
   }
-  if (!loop.parameter) {
-    return;
-  }
-  const auto* symbol = loop.parameter->getSymbol();
-  if (symbol == nullptr || symbol->name.empty()) {
-    throw std::runtime_error(
-        "Qiskit for-loop parameter has invalid symbol metadata");
-  }
-  const auto [known, inserted] =
-      names.try_emplace(symbol->name, symbol->identity);
-  if (!inserted && known->second != symbol->identity) {
-    // Registers carry no input ID.
-    throw std::runtime_error(
-        known->second ? "Qiskit circuit contains distinct parameters with the "
-                        "same name"
-                      : "Qiskit circuit requires unique parameter and register "
-                        "names");
-  }
+  state.declareParameter(*loop.parameter, /*loop=*/true);
+  return count;
 }
 
 static void validateSwitch(const std::vector<SwitchCase>& cases,
@@ -2652,41 +2651,18 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   auto translation = selectTranslation();
   auto view = translation->openCircuit(circuit);
   const auto freeParameters = view->parameters();
-  ParameterIdentities parameterNames;
-  ParameterGroupRegistry parameterGroups;
+  GateImportState gateState;
+  gateState.native = native;
+  gateState.budget.root.add(view->numInstructions());
   for (const auto& parameter : freeParameters) {
-    const auto* symbol = parameter.getSymbol();
-    if (symbol == nullptr || symbol->name.empty()) {
-      throw std::runtime_error(
-          "Qiskit circuit returned an invalid free parameter");
-    }
-    if (!parameterNames.try_emplace(symbol->name, symbol->identity).second) {
-      throw std::runtime_error(
-          "Qiskit circuit contains distinct parameters with the same name");
-    }
-    if (symbol->group) {
-      const auto& group = *symbol->group;
-      if (group.index >
-          static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-        throw std::runtime_error(
-            "Qiskit parameter-vector index cannot be represented by MLIR");
-      }
-      parameterGroups.add(group);
-    }
+    gateState.declareParameter(parameter, /*loop=*/false);
   }
 
-  {
-    ExpansionCountState expansion;
-    expansion.native = native;
-    auto expanded = expansionSummary(*view, expansion);
-    addExpandedOperations(expanded.operations,
-                          expansion.materializedDefinitionOperations);
-  }
   const auto quantumRegisters = view->quantumRegisters();
   const auto classicalRegisters = view->classicalRegisters();
   for (const auto& reg :
        llvm::concat<const Register>(quantumRegisters, classicalRegisters)) {
-    if (!parameterNames.try_emplace(reg.name, std::nullopt).second) {
+    if (!gateState.parameterNames.try_emplace(reg.name, std::nullopt).second) {
       throw std::runtime_error(
           "Qiskit circuit requires unique parameter and register names");
     }
@@ -2784,9 +2760,6 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   std::iota(qubitMap.begin(), qubitMap.end(), 0U);
   std::iota(clbitMap.begin(), clbitMap.end(), 0U);
   ImportedVariables variables;
-  GateImportState gateState;
-  gateState.native = native;
-  gateState.parameterNames = std::move(parameterNames);
   gateState.functionNames.insert(function.getName());
   translateCircuit(builder, *view, qubitMap, clbitMap, qubitMap, clbitMap,
                    qubits, classicalBits, {}, globalParameters, gateState, 0U,

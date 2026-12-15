@@ -1958,14 +1958,29 @@ def test_custom_gate_in_value_list_loop_is_reused() -> None:
     """Reuse one custom Gate across a statically unrolled value-list loop."""
     leaf_definition = QuantumCircuit(1)
     leaf_definition.h(0)
-    nested = Gate("leaf", 1, [])
-    nested.definition = leaf_definition
+    reads = 0
+
+    class Leaf(Gate):
+        @property
+        @override
+        def definition(self) -> QuantumCircuit:
+            nonlocal reads
+            reads += 1
+            return leaf_definition
+
+        @definition.setter
+        @override
+        def definition(self, value: QuantumCircuit | None) -> None:
+            pass
+
+    nested = Leaf("leaf", 1, [])
     circuit = QuantumCircuit(1)
     with circuit.for_loop([0, 2, 5, 9], None, None, None, None, label=None):
         circuit.append(nested, [0])
 
     program = QCProgram.from_qiskit(circuit)
 
+    assert reads == 1
     assert program.ir.count("mqt.unitary") == 1
     assert program.ir.count("qc.call @leaf") == 4
 
@@ -3673,6 +3688,18 @@ def test_parameter_vector_uses_must_match_their_declaration() -> None:
             QCProgram.from_qiskit(circuit)
 
 
+def test_loop_parameters_share_the_vector_registry() -> None:
+    """A bound parameter must agree with declarations outside its loop."""
+    vector = ParameterVector("theta", 2)
+    circuit = QuantumCircuit(1)
+    circuit.rx(vector[0], 0)
+    other = ParameterVector("theta", 3, uuid=vector.uuid)[1]
+    with circuit.for_loop(range(2), other, None, None, None, label=None):
+        circuit.ry(other, 0)
+    with pytest.raises(RuntimeError, match="one Qiskit parameter group has conflicting metadata"):
+        QCProgram.from_qiskit(circuit)
+
+
 def test_standalone_bracket_parameter_names_remain_standalone() -> None:
     """Do not infer an input group from a standalone parameter's name."""
     theta_ten = Parameter("theta[10]")
@@ -5104,15 +5131,20 @@ def test_native_import_never_reads_gate_definitions(width: int) -> None:
 
 
 def test_native_import_bounds_control_flow_expansion() -> None:
-    """Reject explosive loop duplication before materializing native QC."""
-    body = QuantumCircuit(1)
-    body.x(0)
-    for _ in range(4):
-        outer = QuantumCircuit(1)
-        outer.for_loop([0, 2, *range(3, 41)], None, body, [0], [])
-        body = outer
+    """Only irregular lists expand each iteration into a separate body."""
+
+    def nested(values: list[int]) -> QuantumCircuit:
+        body = QuantumCircuit(1)
+        body.x(0)
+        for _ in range(4):
+            outer = QuantumCircuit(1)
+            outer.for_loop(values, None, body, [0], [])
+            body = outer
+        return body
+
+    assert QCProgram.from_qiskit(nested(list(range(40))), native=True).is_valid
     with pytest.raises(RuntimeError, match="instruction expansion exceeds"):
-        QCProgram.from_qiskit(body, native=True)
+        QCProgram.from_qiskit(nested([0, 2, *range(3, 41)]), native=True)
 
 
 def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:

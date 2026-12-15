@@ -250,9 +250,9 @@ struct DelayDuration {
 struct Instruction {
   OperationKind kind = OperationKind::Unknown;
   std::string name;
-  std::vector<uint32_t> qubits;
-  std::vector<uint32_t> clbits;
-  std::vector<Parameter> parameters;
+  llvm::SmallVector<uint32_t, 4> qubits;
+  llvm::SmallVector<uint32_t, 4> clbits;
+  llvm::SmallVector<Parameter, 1> parameters;
   llvm::SmallVector<GateModifier, 1> modifiers;
   std::optional<StandardGateMapping> standardGate;
   /// Output position i carries input position permutation[i].
@@ -408,10 +408,10 @@ public:
   unitary(size_t index, nb::handle terminal, size_t dimension) const = 0;
   [[nodiscard]] virtual std::unique_ptr<ControlFlowReader>
   controlFlow(size_t index) const = 0;
-  [[nodiscard]] virtual std::unique_ptr<CircuitReader>
-  definition(size_t index, const Instruction& instruction) const = 0;
-  [[nodiscard]] virtual uintptr_t
-  definitionIdentity(size_t index, const Instruction& instruction) const = 0;
+  /// The translation owns one reader per gate name and definition circuit.
+  [[nodiscard]] virtual const CircuitReader&
+  definition(size_t index, const Instruction& instruction,
+             bool preflight) const = 0;
 };
 
 class ControlFlowReader {
@@ -486,7 +486,7 @@ public:
   virtual ~VersionedTranslation() = default;
 
   [[nodiscard]] virtual std::unique_ptr<CircuitReader>
-  openCircuit(nb::handle circuit) const = 0;
+  openCircuit(nb::handle circuit) = 0;
   [[nodiscard]] virtual bool supportsGate(StandardGateMapping gate) const = 0;
   [[nodiscard]] virtual std::optional<std::string>
   nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
