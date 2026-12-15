@@ -181,11 +181,10 @@ def MergeSingleQubitRotationGates
     Either outer RZ may be absent. H/RZ pairs in either order also use direct
     angles via Hadamard conjugation.
 
-    When no direct identity applies, the pass leaves runs that depend on a
-    named `f64` input, a unitary function parameter, or a loop index intact.
-    Qiskit cannot bind the comparisons and conditional expressions used to
-    extract Euler angles from a quaternion. Other runtime values can use
-    quaternion composition.
+    For other dynamic runs, the pass extracts Euler angles from a quaternion.
+    With `mqt.preserve_symbolic_angles` on the module, the pass leaves these
+    runs intact because Qiskit cannot bind the comparisons and conditional
+    expressions used in that extraction.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -235,10 +234,10 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    When no direct identity applies to a symbolic run, the pass lowers each
-    gate separately in the requested basis. This can produce more gates than
-    binding the parameters before fusion. Other runtime values can use
-    Euler-angle extraction.
+    Other dynamic runs use runtime Euler-angle extraction. With
+    `mqt.preserve_symbolic_angles` on the module, the pass instead lowers
+    each gate separately in the requested basis. This can produce more gates
+    than binding the parameters before fusion.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable

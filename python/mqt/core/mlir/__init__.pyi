@@ -1116,6 +1116,18 @@ class QCProgram(Program):
         """
 
     @property
+    def preserve_symbolic_angles(self) -> bool:
+        """Restrict single-qubit fusion to direct identities for symbolic angles.
+
+        Qiskit import enables this setting. Other inputs default to False unless
+        the module already requests it. Set it before optimization. Disabling it
+        allows more merges but may require binding the angles before Qiskit export.
+        Copies and conversions between QC and QCO retain the setting.
+        """
+
+    @preserve_symbolic_angles.setter
+    def preserve_symbolic_angles(self, arg: bool, /) -> None: ...
+    @property
     def parameters(self) -> list[str]:
         """Named f64 scalar and fixed-length array inputs in function argument order."""
 
@@ -1313,6 +1325,18 @@ class QCOProgram(Program):
         such as ``scf.yield`` are excluded.
         """
 
+    @property
+    def preserve_symbolic_angles(self) -> bool:
+        """Restrict single-qubit fusion to direct identities for symbolic angles.
+
+        Qiskit import enables this setting. Other inputs default to False unless
+        the module already requests it. Set it before optimization. Disabling it
+        allows more merges but may require binding the angles before Qiskit export.
+        Copies and conversions between QC and QCO retain the setting.
+        """
+
+    @preserve_symbolic_angles.setter
+    def preserve_symbolic_angles(self, arg: bool, /) -> None: ...
     @property
     def parameters(self) -> list[str]:
         """Named f64 scalar and fixed-length array inputs in function argument order."""
@@ -2013,7 +2037,8 @@ def compile_program(
     for :func:`submit_program`. Otherwise, each input retains its format family:
     OpenQASM source returns :class:`OpenQASMProgram`,
     QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-    QCO inputs return optimized QCO.
+    QCO inputs return optimized QCO. Qiskit and QPY output enable
+    ``preserve_symbolic_angles`` for the compilation.
 
     A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.
     It preserves program-qubit order and idle qubits, including terminal permutations,

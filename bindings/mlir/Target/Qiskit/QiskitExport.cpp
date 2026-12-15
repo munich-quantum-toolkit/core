@@ -45,8 +45,10 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Matchers.h"
@@ -3072,6 +3074,29 @@ collectGateDefinition(mlir::func::FuncOp function,
   };
 }
 
+// Synthesis can expand a single gate under a power. Lower only the
+// identity and inverse powers that Qiskit accepts for standard gates.
+static void lowerCompositePowers(mlir::ModuleOp moduleOp) {
+  llvm::SmallVector<mlir::Operation*> powers;
+  moduleOp.walk([&](mlir::qc::PowOp op) {
+    const auto exponent = op.getExponentValue();
+    if ((exponent == 1. || exponent == -1.) && op.getNumBodyUnitaries() > 1) {
+      powers.push_back(op);
+    }
+  });
+  if (powers.empty()) {
+    return;
+  }
+  mlir::RewritePatternSet lowering(moduleOp.getContext());
+  mlir::qc::PowOp::getLoweringPatterns(lowering, moduleOp.getContext());
+  mlir::GreedyRewriteConfig config;
+  config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
+  if (mlir::failed(
+          mlir::applyOpPatternsGreedily(powers, std::move(lowering), config))) {
+    throw std::runtime_error("failed to lower composite powers for Qiskit");
+  }
+}
+
 [[nodiscard]] static nb::object
 exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                   const mlir::PayloadSpecification* const payload,
@@ -3093,13 +3118,21 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   mlir::scf::WhileOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
   // Fold scalar control flow without applying resource or snapshot rewrites.
-  // Gates and constants have neither folders nor matching patterns, so only
-  // the remaining operations need a visit.
+  // Folding can erase whole regions. Record which modifiers may need
+  // expansion without keeping pointers to them across the rewrite.
   llvm::SmallVector<mlir::Operation*> scalarOperations;
+  bool hasCompositeModifier = false;
+  bool hasCompositePower = false;
   moduleOp.walk([&](mlir::Operation* operation) {
-    if (operation != moduleOp &&
-        !llvm::isa<mlir::qc::UnitaryOpInterface, mlir::arith::ConstantOp>(
-            operation)) {
+    if (llvm::isa<mlir::qc::UnitaryOpInterface>(operation)) {
+      // Only modifiers have regions. A single gate and its yield need no work.
+      if (operation->getNumRegions() != 0 &&
+          llvm::hasNItemsOrMore(operation->getRegion(0).front(), 3)) {
+        hasCompositeModifier = true;
+        hasCompositePower |= llvm::isa<mlir::qc::PowOp>(operation);
+      }
+    } else if (operation != moduleOp &&
+               !llvm::isa<mlir::arith::ConstantOp>(operation)) {
       scalarOperations.push_back(operation);
     }
   });
@@ -3107,32 +3140,17 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  // Synthesis can expand a single gate under a power. Lower only the
-  // identity and inverse powers that Qiskit accepts for standard gates.
-  llvm::SmallVector<mlir::Operation*> powers;
-  moduleOp.walk([&](mlir::qc::PowOp op) {
-    const auto exponent = op.getExponentValue();
-    if ((exponent == 1. || exponent == -1.) && op.getNumBodyUnitaries() > 1) {
-      powers.push_back(op);
-    }
-  });
-  if (!powers.empty()) {
-    mlir::RewritePatternSet lowering(moduleOp.getContext());
-    mlir::qc::PowOp::getLoweringPatterns(lowering, moduleOp.getContext());
-    mlir::GreedyRewriteConfig config;
-    config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
-    if (mlir::failed(mlir::applyOpPatternsGreedily(powers, std::move(lowering),
-                                                   config))) {
-      throw std::runtime_error("failed to lower composite powers for Qiskit");
-    }
+  if (hasCompositePower) {
+    lowerCompositePowers(moduleOp);
   }
-  // Fusion and control grouping can leave several gates under one modifier.
-  mlir::mqt::unrollModifiers(moduleOp, [](mlir::Operation* op) {
-    if (auto control = llvm::dyn_cast<mlir::qc::CtrlOp>(op)) {
-      return !isControlledU(control);
-    }
-    return llvm::isa<mlir::qc::InvOp>(op);
-  });
+  if (hasCompositeModifier) {
+    mlir::mqt::unrollModifiers(moduleOp, [](mlir::Operation* op) {
+      if (auto control = llvm::dyn_cast<mlir::qc::CtrlOp>(op)) {
+        return !isControlledU(control);
+      }
+      return llvm::isa<mlir::qc::InvOp>(op);
+    });
+  }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
     throw std::runtime_error(

@@ -3665,6 +3665,48 @@ def test_symbolic_controlled_rotations_round_trip(pipeline: str) -> None:
     )
 
 
+@pytest.mark.parametrize("pipeline", ["mqt-qco-default", "fuse-single-qubit-unitary-runs{basis=u}"])
+def test_symbolic_angle_policy_controls_fusion(pipeline: str) -> None:
+    """Allow a smaller circuit when the caller can bind before export."""
+    theta = Parameter("theta")
+    circuit = QuantumCircuit(1)
+    circuit.rx(theta, 0)
+    circuit.ry(0.2, 0)
+    qc = QCProgram.from_qiskit(circuit)
+    assert qc.preserve_symbolic_angles
+    program = QCProgram.from_mlir_str(qc.ir).to_qco()
+    compact = program.copy()
+    compact.preserve_symbolic_angles = False
+    assert program.preserve_symbolic_angles
+
+    program.run_pass_pipeline(pipeline)
+    compact.run_pass_pipeline(pipeline)
+    bound = compact.bind_parameters({"theta": 0.37}).to_qiskit()
+    assert len(bound.data) == 1
+    np.testing.assert_allclose(
+        Operator(bound).data,
+        Operator(program.to_qiskit().assign_parameters({theta: 0.37})).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
+def test_symbolic_angles_for_explicit_qiskit_output() -> None:
+    """Request bindable output from a program that normally uses full fusion."""
+    program = _single_qubit_program(
+        ["qc.rx(%theta) %q : !qc.qubit", "qc.ry(%theta) %q : !qc.qubit"],
+        arguments='%theta: f64 {mqt.input_name = "theta"}',
+    )
+    assert not program.preserve_symbolic_angles
+    circuit = compile_program(program, output=OutputFormat.QISKIT, copy=True)
+    assert circuit.num_parameters == 1
+    assert not program.preserve_symbolic_angles
+    program.preserve_symbolic_angles = True
+    qco = program.to_qco()
+    qco.merge_single_qubit_rotation_gates()
+    assert qco.to_qiskit().num_parameters == 1
+
+
 def test_mixed_rotations_with_local_parameters_round_trip() -> None:
     """Preserve both the loop parameter and a custom gate's local parameter."""
     angle = Parameter("angle")

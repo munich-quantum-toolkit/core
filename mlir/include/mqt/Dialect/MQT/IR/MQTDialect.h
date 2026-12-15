@@ -24,6 +24,15 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h.inc" // IWYU pragma: export
 
 namespace mlir::mqt {
+/// Return whether single-qubit fusion must avoid runtime Euler extraction.
+[[nodiscard]] inline bool preservesSymbolicAngles(ModuleOp moduleOp) {
+  return moduleOp->hasAttr(
+      MQTDialect::PreserveSymbolicAnglesAttrHelper::getNameStr());
+}
+
+/// Choose whether to restrict future symbolic merges to direct identities.
+void setPreserveSymbolicAngles(ModuleOp moduleOp, bool preserve);
+
 /// Return whether an operation is the program entry point.
 [[nodiscard]] inline bool isEntryPoint(Operation* operation) {
   return operation != nullptr &&

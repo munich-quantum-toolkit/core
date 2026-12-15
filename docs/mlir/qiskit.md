@@ -180,6 +180,18 @@ dictionary that includes removed parameters, use
 `assign_parameters(values, strict=False)`. Custom gate definitions must use
 every formal parameter.
 
+Qiskit import enables `program.preserve_symbolic_angles`. With this setting,
+single-qubit fusion uses direct identities and keeps gates separate when a merge
+would require conditional expressions. This can leave more gates in the circuit.
+Copies and conversions between QC and QCO retain the setting.
+{py:func}`~mqt.core.mlir.compile_program` also enables it when producing Qiskit
+or QPY output from other inputs.
+
+If you plan to bind the angles in Core, you can set
+`program.preserve_symbolic_angles = False` before optimization to allow more
+merges. The resulting expressions may require binding before export.
+Alternatively, run fusion again after binding to simplify the numeric circuit.
+
 Free symbols become named {code}`f64` program inputs. Parameter-vector elements
 retain their grouping and index, preserving vector order and positional binding
 across a round trip; similarly named standalone parameters remain standalone.

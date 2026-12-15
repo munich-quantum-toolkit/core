@@ -29,8 +29,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
@@ -931,38 +929,6 @@ struct MergeSingleQubitRotationGatesPattern final
     return success();
   }
 
-  /// Trace angle expressions to their symbolic inputs.
-  static bool usesSymbolicParameter(ArrayRef<UnitaryOpInterface> chain) {
-    llvm::SmallSetVector<Value, 8> values;
-    for (auto gate : chain) {
-      values.insert_range(gate.getParameters());
-    }
-    for (size_t i = 0; i < values.size(); ++i) {
-      Value value = values[i];
-      if (auto* op = value.getDefiningOp()) {
-        if (isa_and_present<arith::ArithDialect, math::MathDialect>(
-                op->getDialect())) {
-          values.insert_range(op->getOperands());
-        }
-        continue;
-      }
-      if (scf::getForInductionVarOwner(value)) {
-        return true;
-      }
-      auto argument = cast<BlockArgument>(value);
-      auto* block = argument.getOwner();
-      auto function = dyn_cast<func::FuncOp>(block->getParentOp());
-      if (function && block->isEntryBlock() && value.getType().isF64() &&
-          (mqt::isUnitaryFunction(function) ||
-           function.getArgAttr(
-               argument.getArgNumber(),
-               mqt::MQTDialect::InputNameAttrHelper::getNameStr()))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /// Merge a dynamic or mixed-angle chain through scalar SSA operations.
   ///
   /// Fusion mode emits the requested basis directly.
@@ -978,22 +944,25 @@ struct MergeSingleQubitRotationGatesPattern final
     if (succeeded(tryMergeDirectChain(chain, rewriter, synthesisBasis))) {
       return success();
     }
-    // Qiskit parameter expressions cannot represent the quadrant and pole
-    // choices in quaternion extraction. Keep these gates bindable.
-    if (usesSymbolicParameter(chain)) {
-      return failure();
-    }
-    // OpenQASM supports direct Euler identities, but not the scalar expressions
-    // used for quaternion extraction. Distribute these controlled bodies later.
-    if (target != nullptr && chain.front()->getParentOfType<CtrlOp>()) {
-      if (auto moduleOp = chain.front()->getParentOfType<ModuleOp>()) {
+    // Qiskit cannot bind the quadrant and pole choices in Euler extraction.
+    if (auto moduleOp = chain.front()->getParentOfType<ModuleOp>()) {
+      if (mqt::preservesSymbolicAngles(moduleOp)) {
+        return failure();
+      }
+      // Distribute controlled bodies when the payload cannot encode these
+      // scalar expressions.
+      if (target != nullptr && chain.front()->getParentOfType<CtrlOp>()) {
         const auto environment = moduleOp->getAttrOfType<mqt::TargetEnvAttr>(
             mqt::TargetEnvAttr::name);
-        if (environment && environment.getPayloadSpecification()
-                                   .getFormat()
-                                   .getId()
-                                   .getValue() == mqt::OPENQASM_FORMAT_ID) {
-          return failure();
+        if (environment) {
+          const auto format = environment.getPayloadSpecification()
+                                  .getFormat()
+                                  .getId()
+                                  .getValue();
+          if (format == mqt::OPENQASM_FORMAT_ID ||
+              format == mqt::QPY_FORMAT_ID) {
+            return failure();
+          }
         }
       }
     }
