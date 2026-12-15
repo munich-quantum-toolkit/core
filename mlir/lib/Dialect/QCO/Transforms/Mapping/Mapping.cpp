@@ -612,6 +612,7 @@ private:
   };
 
   struct BlockPlan {
+    size_t interactions = 0;
     std::vector<Section> sections;
     SmallVector<std::pair<Operation*, QubitIndex>> readout;
 
@@ -639,6 +640,8 @@ private:
     QubitIndex numProgramQubits;
     std::unique_ptr<const NativeCostTable> nativeCosts;
     std::optional<size_t> nativeSwapCost;
+    // A* scores each trial against the same distance estimates.
+    SmallVector<float, 0> swapEstimates;
     Streams streams;
     BlockPlan plan;
     std::deque<Matrix2x2> singles;
@@ -697,16 +700,28 @@ private:
   /// initialization.
   class DistanceMatrix {
   public:
-    explicit DistanceMatrix(const CompilerTarget& target)
-        : distances_(target.distanceMatrix()), size_(target.numSites()) {}
+    explicit DistanceMatrix(const CompilerTarget& target,
+                            ArrayRef<float> estimates = {})
+        : distances_(target.distanceMatrix()), size_(target.numSites()),
+          estimates_(estimates) {}
 
     [[nodiscard]] size_t operator()(size_t source, size_t target) const {
       return distances_[source * size_ + target];
     }
 
+    [[nodiscard]] static float swapEstimate(size_t hops) {
+      return hops == 0 ? 0.F : static_cast<float>(hops - 1);
+    }
+
+    [[nodiscard]] float estimatedSwaps(size_t source, size_t target) const {
+      const auto i = source * size_ + target;
+      return estimates_.empty() ? swapEstimate(distances_[i]) : estimates_[i];
+    }
+
   private:
     ArrayRef<size_t> distances_;
     size_t size_;
+    ArrayRef<float> estimates_;
   };
 
   // Route the leading pair, a complete ready layer, or just the pairs in
@@ -899,8 +914,8 @@ private:
       }
       float remaining = 0;
       for (const auto& [first, second, decay] : projected) {
-        const auto hops = distances(positions[first], positions[second]);
-        remaining += decay * static_cast<float>(hops - 1);
+        remaining += decay * distances.estimatedSwaps(positions[first],
+                                                      positions[second]);
       }
       // Fix the rounding order. Even the last bit can break a priority tie.
       const float priority = std::fma(static_cast<float>(standalone), remaining,
@@ -1711,6 +1726,7 @@ private:
         } else {
           const auto a = wires[0];
           const auto b = wires[1];
+          ++plan.interactions;
           append(a, {&op, b});
           append(b, {&op, a, 1});
           auto gate = cast<UnitaryOpInterface>(op);
@@ -2233,6 +2249,19 @@ private:
       return std::move(trials.front());
     }
 
+    // Share the conversion across trials when the table fits the budget
+    // of one search and has at most one entry per two-qubit interaction.
+    const auto sites = env.target.numSites();
+    const auto limit =
+        std::min(env.plan.interactions, searchMemoryLimit / sizeof(float));
+    if (sites != 0 && sites <= limit / sites) {
+      auto distances = env.target.distanceMatrix();
+      env.swapEstimates.reserve(distances.size());
+      for (auto distance : distances) {
+        env.swapEstimates.push_back(DistanceMatrix::swapEstimate(distance));
+      }
+    }
+
     std::mutex endsMutex;
     std::map<SmallVector<QubitIndex>, const Trial*> ends;
     const auto refine = [&, this](Trial& t, Focus focus,
@@ -2450,7 +2479,7 @@ private:
     Node* root = arena.allocate();
     assert(root != nullptr && "expected root allocation to succeed");
 
-    const DistanceMatrix distances(env.target);
+    const DistanceMatrix distances(env.target, env.swapEstimates);
     const auto [first, second] = state.layout.getHardwareIndices(
         interactions.front().first, interactions.front().second);
     if (distances(first, second) == 1) {
