@@ -1014,22 +1014,36 @@ private:
     Lookahead lookahead;
 
     /// Resume at the blocked pairs in physical site order.
-    void preview(const Traversal& live, const Layout<QubitIndex>& layout) {
+    template <WireDirection Direction>
+    void preview(const Traversal& live, RoutingState& state,
+                 const Environment& env, size_t limit) {
+      const auto site = [&](QubitIndex q) {
+        return state.layout.getHardwareIndex(q);
+      };
+      lookahead.window.clear();
+      // Each blocked pair meets at its later site. When this layer fills
+      // the window, only the first limit + 1 pairs can affect the search.
+      if (live.deferred.size() > limit) {
+        active.resize(limit + 1);
+        std::ranges::partial_sort_copy(live.deferred, active, {}, site, site);
+        for (const auto q : active) {
+          lookahead.window.emplace_back(
+              std::minmax(q, live.positions[q]->other));
+        }
+        return;
+      }
       positions = live.positions;
       pending = live.pending;
       active = live.deferred;
-      const auto site = [&](QubitIndex q) {
-        return layout.getHardwareIndex(q);
-      };
       std::ranges::sort(active, {}, site);
       barriers = live.barriers;
       for (auto& [op, wires] : barriers) {
         std::ranges::sort(wires, {}, site);
       }
       deferred.clear();
-      lookahead.window.clear();
       lookahead.previous.clear();
       lookahead.current.clear();
+      walk<Direction, RoutingMode::Lookahead>(state, env, limit);
     }
 
     template <WireDirection Direction, RoutingMode Mode>
@@ -1133,10 +1147,16 @@ private:
     }
   };
 
+  struct Partner {
+    QubitIndex wire;
+    bool ready;
+  };
+
   /// Workspace shared by all searches and regions in one routing trial.
   struct Arena {
     Traversal live;
     Traversal ahead;
+    SmallVector<SmallVector<Partner, 4>, 0> partners;
     // A single cursor replays searches in traversal order. Branch convergence
     // and loop restoration use the resulting layouts and add to the count.
     Route& route;
@@ -2341,16 +2361,13 @@ private:
   /// Otherwise the normal search guarantees progress on the leading pair.
   [[nodiscard]] static Window routeLayer(ArrayRef<QubitIndexPair> pairs,
                                          size_t frontSize,
-                                         Layout<QubitIndex> layout,
+                                         Layout<QubitIndex>& layout,
                                          const CompilerTarget& target,
-                                         size_t limit) {
+                                         size_t limit, Arena& arena) {
     // Each candidate moves just two program qubits. Visit only the
     // interactions incident to those qubits, including any repeated pairs.
-    struct Partner {
-      QubitIndex wire;
-      bool ready;
-    };
-    SmallVector<SmallVector<Partner, 4>, 0> partners(layout.nProgramQubits());
+    auto& partners = arena.partners;
+    partners.resize(layout.nProgramQubits());
     for (const auto& [i, pair] : enumerate(pairs)) {
       partners[pair.first].push_back(
           {.wire = pair.second, .ready = i < frontSize});
@@ -2381,6 +2398,7 @@ private:
     };
 
     Window swaps;
+    bool finished = false;
     while (swaps.size() < limit) {
       std::pair<int, int> bestGain{};
       QubitIndexPair best;
@@ -2404,10 +2422,22 @@ private:
             return distance(layout.getHardwareIndex(pair.first),
                             layout.getHardwareIndex(pair.second)) == 1;
           })) {
-        return swaps;
+        finished = true;
+        break;
       }
     }
-    return {};
+    // Undo tentative moves before the caller applies the chosen route.
+    for (const auto& [a, b] : llvm::reverse(swaps)) {
+      layout.swap(a, b);
+    }
+    for (const auto& [a, b] : pairs) {
+      partners[a].clear();
+      partners[b].clear();
+    }
+    if (!finished) {
+      swaps.clear();
+    }
+    return swaps;
   }
 
   /// Route the leading interaction with bounded A* node storage.
@@ -2889,21 +2919,30 @@ private:
         insertSWAPs<Mode>(swaps, state, arena, rewriter);
       } else {
         auto& ahead = arena.ahead;
-        ahead.preview(live, state.layout);
         const size_t extra = live.deferred.size() - 1;
         size_t limit = nlookahead;
-        if (state.focus == Focus::Layer) {
+        // A SWAP can save at most one hop for any blocked pair.
+        const bool attemptLayer =
+            state.focus != Focus::Pair &&
+            llvm::any_of(live.deferred, [&](QubitIndex wire) {
+              const auto a = state.layout.getHardwareIndex(wire);
+              const auto b =
+                  state.layout.getHardwareIndex(live.positions[wire]->other);
+              return env.target.distanceBetween(a, b) - 1 <= limit;
+            });
+        if (attemptLayer && state.focus == Focus::Layer) {
           limit = extra + std::min<size_t>(limit, env.numProgramQubits - extra);
-        } else if (state.extended && state.focus == Focus::Window) {
+        } else if (attemptLayer && state.extended &&
+                   state.focus == Focus::Window) {
           limit = env.numProgramQubits;
         }
-        ahead.walk<Direction, RoutingMode::Lookahead>(state, env, limit);
+        ahead.preview<Direction>(live, state, env, limit);
         const ArrayRef<QubitIndexPair> window = ahead.lookahead.window;
         Window swaps;
-        if (state.focus != Focus::Pair) {
+        if (attemptLayer) {
           const auto ready = std::min(window.size(), live.deferred.size());
-          swaps =
-              routeLayer(window, ready, state.layout, env.target, nlookahead);
+          swaps = routeLayer(window, ready, state.layout, env.target,
+                             nlookahead, arena);
         }
         if (swaps.empty()) {
           const auto size = 1 + std::min<size_t>(window.size() - 1, nlookahead);
