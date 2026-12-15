@@ -75,15 +75,13 @@ LogicalResult validateCapabilities(ModuleOp moduleOp,
         }
         continue;
       }
-      const auto* const feature =
-          llvm::find_if(::qir::MODULE_FLAGS,
-                        [&](const auto& entry) { return key == entry.key; });
-      if (feature != ::qir::MODULE_FLAGS.end() &&
-          !feature->capability.empty() &&
-          failed(requireCapability(
-              feature->capability,
-              feature->capability == ProgramCapability::MULTIWAY_BRANCHING))) {
-        return failure();
+      for (const auto& feature : ::qir::MODULE_FLAGS) {
+        if (feature.key == key && !feature.capability.empty() &&
+            failed(requireCapability(
+                feature.capability,
+                feature.capability == ProgramCapability::MULTIWAY_BRANCHING))) {
+          return failure();
+        }
       }
     }
   }
