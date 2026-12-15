@@ -323,21 +323,21 @@ belongsToStdGates(const GateAvailability availability) {
              : static_cast<uint64_t>(std::get<int64_t>(constant.value));
 }
 
-/// Read a folded integer from a typed expression.
-[[nodiscard]] static Constant integerConstant(const ScalarExpression& node) {
-  assert(node.kind == ExpressionKind::Constant && isInteger(node.type));
-  if (node.type == ScalarType::Uint) {
-    return {
-        .type = node.type,
-        .integerWidth = node.integerWidth,
-        .value = std::get<uint64_t>(node.constant),
-    };
-  }
-  return {
-      .type = node.type,
-      .integerWidth = node.integerWidth,
-      .value = std::get<int64_t>(node.constant),
-  };
+/// Recover a folded scalar from a typed expression.
+///
+/// Typed angles store radians and no longer carry their fixed-point bits.
+[[nodiscard]] static Constant scalarConstant(const ScalarExpression& node) {
+  assert(node.kind == ExpressionKind::Constant &&
+         node.type != ScalarType::Angle);
+  return std::visit(
+      [&](auto value) {
+        return Constant{
+            .type = node.type,
+            .integerWidth = node.integerWidth,
+            .value = value,
+        };
+      },
+      node.constant);
 }
 
 /// Check a folded or typed integer before using it as an unsigned operand.
@@ -1276,7 +1276,7 @@ private:
     if (isInteger(value.type) && value.integerWidth > 0 &&
         value.integerWidth < 64) {
       if (value.kind == ExpressionKind::Constant) {
-        auto constant = integerConstant(value);
+        auto constant = scalarConstant(value);
         promoteIntegerConstant(constant);
         constant.integerWidth = 0;
         return addConstant(constant);
@@ -1414,16 +1414,16 @@ private:
     if (expressionProducesBool(syntaxId)) {
       return analyzeCondition(syntaxId);
     }
-    MQT_OQ3_TRY_ASSIGN(constant, constantValue(syntaxId));
-    if (constant) {
+    MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
+    const auto& expression = program.expressions[value];
+    if (expression.kind == ExpressionKind::Constant) {
       return addCondition({
           .kind = ConditionKind::Literal,
-          .literal = asDouble(*constant) != 0.0,
+          .literal =
+              std::visit([](auto v) { return v != 0; }, expression.constant),
           .bit = {},
       });
     }
-    MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
-    const auto& expression = program.expressions[value];
     const auto zero =
         addConstant(zeroConstant(expression.type, expression.integerWidth));
     return addCondition({
@@ -2468,15 +2468,6 @@ private:
                     "only arrays support multiple indices");
       }
     }
-    if (expression.kind == Expr::Kind::FloatCast) {
-      MQT_OQ3_TRY_ASSIGN(
-          width, bitVectorCastWidth(expression.lhs, expression.location));
-      if (width != 64) {
-        return fail(expression.location, "float casts support only width 64");
-      }
-      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs));
-      return castExpression(operand, ScalarType::Float, expression.location);
-    }
     if (expression.kind == Expr::Kind::PopCount) {
       MQT_OQ3_TRY_ASSIGN(bitVector,
                          analyzeBitVectorExpression(*expression.lhs));
@@ -2486,20 +2477,12 @@ private:
           .bitVector = bitVector,
       });
     }
-    if (expression.kind == Expr::Kind::BoolCast) {
-      if (expression.lhs) {
-        return fail(expression.location, "bool casts do not have a width");
-      }
-      MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(*expression.rhs));
-      return addExpression({
-          .kind = ExpressionKind::Condition,
-          .type = ScalarType::Bool,
-          .condition = condition,
-      });
-    }
     if (expression.kind == Expr::Kind::IntCast ||
-        expression.kind == Expr::Kind::UintCast) {
-      const auto bitVectorOperand = isBitVectorExpression(*expression.rhs);
+        expression.kind == Expr::Kind::UintCast ||
+        expression.kind == Expr::Kind::FloatCast) {
+      const bool toFloat = expression.kind == Expr::Kind::FloatCast;
+      const bool bitVectorOperand =
+          !toFloat && isBitVectorExpression(*expression.rhs);
       // Wide bit-register views must be narrowed by the enclosing integer cast.
       const auto maxWidth = allowWideBitVectorCast && bitVectorOperand
                                 ? IntegerType::kMaxWidth
@@ -2507,7 +2490,11 @@ private:
       MQT_OQ3_TRY_ASSIGN(
           width,
           bitVectorCastWidth(expression.lhs, expression.location, maxWidth));
-      const auto target = expression.kind == Expr::Kind::IntCast
+      if (toFloat && width != 64) {
+        return fail(expression.location, "float casts support only width 64");
+      }
+      const auto target = toFloat ? ScalarType::Float
+                          : expression.kind == Expr::Kind::IntCast
                               ? ScalarType::Int
                               : ScalarType::Uint;
       if (bitVectorOperand) {
@@ -2525,16 +2512,29 @@ private:
             .integerWidth = static_cast<unsigned>(width),
         });
       }
-      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs, true));
-      if (isRuntimeAngle(operand)) {
+      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs, !toFloat));
+      if (!toFloat && isRuntimeAngle(operand)) {
         return fail(expression.location,
                     "cast runtime angles to float before integer conversion");
+      }
+      const auto integerWidth =
+          !toFloat && expression.lhs ? static_cast<unsigned>(width) : 0;
+      const auto& value = program.expressions[operand];
+      if (value.type == target && value.integerWidth == integerWidth) {
+        return operand;
+      }
+      // A short-circuit expression can become constant during analysis.
+      if (value.kind == ExpressionKind::Constant &&
+          value.type != ScalarType::Angle) {
+        MQT_OQ3_TRY_ASSIGN(folded, foldCast(scalarConstant(value), target,
+                                            integerWidth, expression.location));
+        return addConstant(folded);
       }
       return addExpression({
           .kind = ExpressionKind::Cast,
           .type = target,
           .lhs = operand,
-          .integerWidth = expression.lhs ? static_cast<unsigned>(width) : 0,
+          .integerWidth = integerWidth,
       });
     }
     if (expressionProducesBool(syntaxId)) {
@@ -5302,8 +5302,8 @@ private:
           stride.kind == ExpressionKind::Constant) {
         const auto type =
             unsignedEndpoints ? ScalarType::Uint : ScalarType::Int;
-        const auto order = compareConstants(type, integerConstant(first),
-                                            integerConstant(last));
+        const auto order =
+            compareConstants(type, scalarConstant(first), scalarConstant(last));
         const bool positive = stride.type == ScalarType::Uint ||
                               std::get<int64_t>(stride.constant) > 0;
         nonempty = positive ? order <= 0 : order >= 0;
@@ -5814,17 +5814,12 @@ private:
       }
       MQT_OQ3_TRY_ASSIGN(
           type, comparisonType(typed.comparison, lhs, rhs, condition.location));
-      if (type == ScalarType::Bool) {
-        // A short-circuit expression can become literal during analysis.
-        if (lhs.kind == ExpressionKind::Constant &&
-            rhs.kind == ExpressionKind::Constant) {
-          typed.kind = ConditionKind::Literal;
-          const bool equal =
-              std::get<bool>(lhs.constant) == std::get<bool>(rhs.constant);
-          typed.literal =
-              typed.comparison == ComparisonKind::Equal ? equal : !equal;
-        }
-      } else {
+      if (type != ScalarType::Angle && lhs.kind == ExpressionKind::Constant &&
+          rhs.kind == ExpressionKind::Constant) {
+        typed.kind = ConditionKind::Literal;
+        typed.literal = foldCompare(typed.comparison, type, scalarConstant(lhs),
+                                    scalarConstant(rhs));
+      } else if (type != ScalarType::Bool) {
         MQT_OQ3_TRY_ASSIGN(
             convertedLhs,
             castExpression(typed.comparisonLhs, type,

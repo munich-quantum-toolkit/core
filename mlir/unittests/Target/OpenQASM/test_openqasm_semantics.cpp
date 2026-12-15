@@ -2698,10 +2698,10 @@ bit[8] bits;
 array[bool, 2] flags;
 output bool ok;
 int a;
-if (!(false && (int[8](300.0) == 0 || x))) { a = 1; }
+if (1 == int(!(false && (int[8](300.0) == 0 || x)))) { a = 1; }
 int b;
 while ((true || (1 / 0 == 0 && flags[0])) == true) { b = a; break; }
-ok = b == 1;
+if (int[1](true || x) < 0 && bool(uint[8](true || x))) { ok = b == 1; }
 bool left = false && ((v << -1) == 0 || (v & 300) == 0);
 bool right = true || ((bits << -1) == 0 || (bits | 300) == 0);
 const bool skipped = false && (int(1e30) == 0);
@@ -2742,6 +2742,9 @@ TEST(OpenQASMFrontendTest, ReportsScalarOperandErrors) {
            "logical operators require bool operands");
   }
   reject("bool x; bool y = true && x;", "uninitialized");
+  reject("qubit q; bit x = measure q; output bool y; if (int(x || false) == 1) "
+         "{ y = true; }",
+         "is not initialized");
   reject("const uint c = -1 & 3;", bitwise);
   reject("const uint c = true & 1;", bitwise);
   reject("uint[8] v = 3; int i = 1; uint r = v << i;",
