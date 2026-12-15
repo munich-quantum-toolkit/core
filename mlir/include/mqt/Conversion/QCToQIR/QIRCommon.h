@@ -53,6 +53,12 @@ void visitForwardedCBitRegisters(Operation* op,
 
 /// State object for tracking lowering information during QIR conversion
 struct LoweringState {
+  /// Selected QIR profile.
+  QIRProfile profile = QIRProfile::Base;
+
+  /// The runtime cannot mix static and dynamic qubit management.
+  bool dynamicQubits = false;
+
   std::optional<CompilerTarget> nativeTarget;
 
   /// Whether the target confirms support for classical result writes.
@@ -72,11 +78,14 @@ struct LoweringState {
   /// CBit accesses whose register is backed by a result array.
   DenseSet<Operation*> returnedCBitAccesses;
 
-  /// Cache static qubit pointers for reuse
+  /// Pointers for explicit qc.static IDs, which cannot mix with allocations.
   DenseMap<int64_t, Value> staticQubits;
 
-  /// Canonical Base-profile pointers for constant qubit-register elements.
-  DenseMap<std::pair<Value, int64_t>, Value> staticRegisterQubits;
+  /// Next ID for a scalar allocation or a register element.
+  int64_t nextQubit = 0;
+
+  /// One pointer per used element of each constant-index register.
+  DenseMap<Value, DenseMap<int64_t, Value>> registerQubits;
 
   /// Cache qubit register sizes for reuse
   DenseMap<Value, Value> qregSizes;
@@ -197,9 +206,9 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 
 /// Record entry-function outputs in return order, independently of ownership.
 ///
-/// Measurement registers use result-array recording; computed registers use
-/// an array record followed by Boolean records. Scalar results and repeated
-/// references retain their positions in the output stream.
+/// Static and computed registers record an array header and one element per
+/// bit. Array-backed Results use a single record. Repeated outputs retain
+/// their positions in the output stream.
 [[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
                                                MLIRContext* ctx,
                                                LoweringState& state);

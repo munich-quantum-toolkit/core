@@ -354,15 +354,8 @@ roundTripThroughOptimizedJeff(const qasm::OpenQASMProgram& source,
   return matchesEntry(*restored, "restored QC");
 }
 
-namespace {
-
-enum class OutputRecordingShape : std::uint8_t { AdaptiveArrays, BaseArrays };
-
-} // namespace
-
 static void expectQIRArtifacts(QIRProgram program, const llvm::StringRef name,
-                               const ArrayRef<std::string> sourceResultTypes,
-                               const OutputRecordingShape outputShape) {
+                               const ArrayRef<std::string> sourceResultTypes) {
   const auto entry = inspectEntry(program.str());
   ASSERT_TRUE(entry) << name.str() << ": QIR entry inspection";
   ASSERT_EQ(entry->resultTypes.size(), 1) << name.str() << ": QIR main result";
@@ -373,15 +366,10 @@ static void expectQIRArtifacts(QIRProgram program, const llvm::StringRef name,
         << name.str() << ": QIR output recording";
   }
   if (name == "broadcast-custom-gate") {
-    std::vector<std::string> expected;
-    if (outputShape == OutputRecordingShape::AdaptiveArrays) {
-      expected.assign(2, QIR_RESULT_ARRAY_RECORD_OUTPUT);
-    } else {
-      expected = {
-          QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,       QIR_RECORD_OUTPUT,
-          QIR_RECORD_OUTPUT,       QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,
-      };
-    }
+    const std::vector<std::string> expected{
+        QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,       QIR_RECORD_OUTPUT,
+        QIR_RECORD_OUTPUT,       QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,
+    };
     EXPECT_EQ(entry->outputRecordings, expected)
         << name.str() << ": QIR multi-output recording order";
   }
@@ -693,8 +681,7 @@ TEST_P(OpenQASMCompilerPipelineTest, TraversesTheExplicitStandardPipeline) {
   auto qir = std::move(*restoredQC).intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(mlir::succeeded(qir))
       << source.name.str() << ": QC to Adaptive QIR";
-  expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
 TEST_P(OpenQASMCompilerPipelineTest, TraversesTheDefaultAdaptivePipeline) {
@@ -710,8 +697,7 @@ TEST_P(OpenQASMCompilerPipelineTest, TraversesTheDefaultAdaptivePipeline) {
       << source.name.str() << ": default Adaptive pipeline";
   auto* qir = std::get_if<QIRProgram>(&*output);
   ASSERT_NE(qir, nullptr) << source.name.str() << ": default output format";
-  expectQIRArtifacts(std::move(*qir), source.name, inputEntry->resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, inputEntry->resultTypes);
 }
 
 TEST_P(OpenQASMJeffPipelineTest, TraversesTheExplicitJeffRoundTrip) {
@@ -722,8 +708,7 @@ TEST_P(OpenQASMJeffPipelineTest, TraversesTheExplicitJeffRoundTrip) {
   auto qir = std::move(*restoredQC).intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(mlir::succeeded(qir))
       << source.name.str() << ": QC to Adaptive QIR";
-  expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
 TEST_P(OpenQASMBasePipelineTest, ReachesBaseAndAdaptiveQIR) {
@@ -735,10 +720,7 @@ TEST_P(OpenQASMBasePipelineTest, ReachesBaseAndAdaptiveQIR) {
     auto input = restoredQC->copy();
     auto qir = std::move(input).intoQIR(profile);
     ASSERT_TRUE(mlir::succeeded(qir)) << source.name.str() << ": QC to QIR";
-    expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                       profile == QIRProfile::Base
-                           ? OutputRecordingShape::BaseArrays
-                           : OutputRecordingShape::AdaptiveArrays);
+    expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
   }
 }
 

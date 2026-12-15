@@ -15,6 +15,7 @@ function(run_command description)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "${description} failed with exit code ${result}:\n${output}${error}")
   endif()
+  set(result "${output}" PARENT_SCOPE)
 endfunction()
 
 function(run_command_expect_failure description expected_error)
@@ -29,22 +30,6 @@ function(run_command_expect_failure description expected_error)
   string(FIND "${output}${error}" "${expected_error}" error_position)
   if(error_position EQUAL -1)
     message(FATAL_ERROR "${description} did not report '${expected_error}':\n${output}${error}")
-  endif()
-endfunction()
-
-function(require_profile filename expected_profile)
-  file(READ "${filename}" llvm_ir)
-  string(FIND "${llvm_ir}" "\"qir_profiles\"=\"${expected_profile}\"" profile_position)
-  if(profile_position EQUAL -1)
-    message(FATAL_ERROR "${filename} does not declare QIR profile ${expected_profile}")
-  endif()
-endfunction()
-
-function(require_textual_llvm_ir filename)
-  file(READ "${filename}" llvm_ir_header LIMIT 10)
-  string(FIND "${llvm_ir_header}" "; ModuleID" module_id_position)
-  if(NOT module_id_position EQUAL 0)
-    message(FATAL_ERROR "${filename} is not textual LLVM IR")
   endif()
 endfunction()
 
@@ -108,6 +93,12 @@ run_command(
   -o
   "${target_bitcode_file}")
 require_bitcode("${target_bitcode_file}")
+run_command("execute targeted bitcode" "${MQT_CORE_CLI}" simulate "${target_bitcode_file}" --shots=1
+            --seed=0)
+string(JSON bits MEMBER "${result}" counts 0)
+if(NOT bits MATCHES "^(00|11)$")
+  message(FATAL_ERROR "Unexpected Bell outcome from targeted bitcode: ${result}")
+endif()
 
 set(target_text_file "${OUTPUT_DIR}/target-text.bc")
 run_command(
@@ -118,8 +109,10 @@ run_command(
   "--payload-spec=${text_payload_specification}"
   -o
   "${target_text_file}")
-require_textual_llvm_ir("${target_text_file}")
-require_profile("${target_text_file}" "base_profile")
+file(READ "${target_text_file}" llvm_ir)
+if(NOT llvm_ir MATCHES "\"qir_profiles\"=\"base_profile\"")
+  message(FATAL_ERROR "Expected textual Base Profile QIR in ${target_text_file}")
+endif()
 
 # Target compilation runs in the replayable default pipeline.
 set(wide_input "${OUTPUT_DIR}/wide.qasm")

@@ -9,6 +9,7 @@
  */
 
 #include "dd/Edge.hpp"
+#include "dd/Package.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -170,11 +171,69 @@ TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
   }
 }
 
+TEST(QIRExecution, KeepsSparseRegistersCompactAlongsideRuntimeIndices) {
+  auto qc = value(mlir::QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %cond = qc.alloc : !qc.qubit
+      %sparse = memref.alloc() : memref<2x!qc.qubit>
+      %indexed = memref.alloc() : memref<2x!qc.qubit>
+      %bit = qc.measure %cond : !qc.qubit -> i1
+      %i = arith.select %bit, %c0, %c1 : index
+      %a = memref.load %sparse[%c1] : memref<2x!qc.qubit>
+      %b = memref.load %indexed[%i] : memref<2x!qc.qubit>
+      qc.x %a : !qc.qubit
+      %r = qc.measure %a : !qc.qubit -> i1
+      %s = qc.measure %b : !qc.qubit -> i1
+      return %r, %s : i1, i1
+    }
+  })mlir"));
+  auto program = value(std::move(qc).intoQIR(mlir::QIRProfile::Adaptive));
+  auto session = value(qir::JitSession::create(
+      value(std::move(program).intoLLVMIR()), "sparse",
+      qir::Execution::Sampling, 42, nullptr, /*maxQubits=*/4));
+  std::vector<std::string> shots;
+  ASSERT_EQ(value(session->sample(1, shots)), 0);
+  EXPECT_EQ(shots, std::vector<std::string>{"10"});
+}
+
+TEST(QIRExecution, RecyclesOnlyDuringSampling) {
+  auto qc = value(mlir::QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %a = qc.alloc : !qc.qubit
+      qc.x %a : !qc.qubit
+      %r = qc.measure %a : !qc.qubit -> i1
+      qc.dealloc %a : !qc.qubit
+      %b = qc.alloc : !qc.qubit
+      %s = qc.measure %b : !qc.qubit -> i1
+      qc.dealloc %b : !qc.qubit
+      return %r, %s : i1, i1
+    }
+  })mlir"));
+  auto program = value(std::move(qc).intoQIR(mlir::QIRProfile::Adaptive));
+  const auto ir = value(std::move(program).intoLLVMIR());
+  auto sampling = value(qir::JitSession::create(
+      ir, "reuse", qir::Execution::Sampling, 42, nullptr, /*maxQubits=*/1));
+  std::vector<std::string> shots;
+  ASSERT_EQ(value(sampling->sample(1, shots)), 0);
+  EXPECT_EQ(shots, std::vector<std::string>{"10"});
+
+  // Extraction retains the released wire and adds a fresh zero wire.
+  auto extraction = value(qir::JitSession::create(
+      ir, "reuse", qir::Execution::StateExtraction, 42));
+  ASSERT_EQ(value(extraction->run()), 0);
+  auto state = value(extraction->runtime().takeState());
+  EXPECT_EQ(state.numQubits, 2U);
+  EXPECT_EQ(value(dd::getValueByIndex(state.edge, 1)), 1.);
+  state.dd->decRef(state.edge);
+}
+
 TEST(QIRBatchSampling, TerminalArraysPreserveProjectionAndState) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(
 OPENQASM 3.0; include "stdgates.inc";
 qubit[2] q; bit[3] c;
-h q[0]; rz(0.6) q[0]; x q[1];
+x q[1]; h q[0]; rz(0.6) q[0];
 c[0] = measure q[1];
 c[1] = measure q[0];
 c[2] = measure q[0];

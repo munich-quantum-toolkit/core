@@ -591,7 +591,7 @@ def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
     for block, bit in zip(output.split("START\n")[1:], shots, strict=True):
         expected = "-7" if bit == "1" else "42"
         records = [line.split("\t")[1:3] for line in block.splitlines() if line.startswith("OUTPUT\t")]
-        assert records == [["INT", expected], ["RESULT_ARRAY", bit], ["INT", expected]]
+        assert records == [["INT", expected], ["ARRAY", "1"], ["RESULT", bit], ["INT", expected]]
         assert block.endswith("END\t0\n")
 
 
@@ -670,11 +670,7 @@ def test_qir_results(ddsim_device: Device, program_format: ProgramFormat, *, cap
         assert recorded_shots == shots
     else:
         assert output is None
-    if not capture or program_format in {ProgramFormat.QIR_BASE_STRING, ProgramFormat.QIR_BASE_MODULE}:
-        assert job.get_dense_statevector() == pytest.approx([2**-0.5, 2**-0.5, 0, 0])
-    else:
-        with pytest.raises(RuntimeError, match="Not supported"):
-            job.get_dense_statevector()
+    assert job.get_dense_statevector() == pytest.approx([2**-0.5, 2**-0.5, 0, 0])
 
 
 @pytest.mark.parametrize(("program_format", "shots"), [(ProgramFormat.QASM3, 1), (ProgramFormat.QIR_BASE_MODULE, 0)])

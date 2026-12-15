@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
 
@@ -58,6 +59,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -375,19 +377,63 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   EXPECT_TRUE(succeeded(verify(*module)));
 }
 
+TEST_F(QCToQIRAdaptiveNativeTest, MixesQubitsWithRuntimeSizedRegisters) {
+  // Static qubit IDs and runtime-sized registers cannot share the runtime.
+  auto module = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() -> (i1, i1, i1) attributes {mqt.entry_point} {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      %a = qc.alloc : !qc.qubit
+      %e = qc.alloc : !qc.qubit
+      qc.x %a : !qc.qubit
+      %b = qc.measure %a : !qc.qubit -> i1
+      %n = arith.select %b, %c2, %c1 : index
+      %reg = memref.alloc(%n) : memref<?x!qc.qubit>
+      %q0 = memref.load %reg[%c0] : memref<?x!qc.qubit>
+      %r = qc.measure %q0 : !qc.qubit -> i1
+      %s = qc.measure %a : !qc.qubit -> i1
+      %t = qc.measure %e : !qc.qubit -> i1
+      memref.dealloc %reg : memref<?x!qc.qubit>
+      qc.dealloc %a : !qc.qubit
+      qc.dealloc %e : !qc.qubit
+      return %r, %s, %t : i1, i1, i1
+    }
+  })mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
+  ASSERT_TRUE(succeeded(verify(*module)));
+  const auto ir = ::mqt::test::translateToLLVMIR(*module);
+  ASSERT_FALSE(ir.empty());
+  auto session = ::qir::JitSession::create(
+      ir, "mixed-qubits", ::qir::Execution::Sampling, 42, nullptr);
+  ASSERT_TRUE(static_cast<bool>(session))
+      << llvm::toString(session.takeError());
+  std::map<std::string, size_t> counts;
+  auto exitCode = (*session)->sampleCounts(16, counts);
+  ASSERT_TRUE(static_cast<bool>(exitCode))
+      << llvm::toString(exitCode.takeError());
+  EXPECT_EQ(*exitCode, 0);
+  EXPECT_EQ(counts, (std::map<std::string, size_t>{{"010", 16}}));
+}
+
 TEST_F(QCToQIRAdaptiveNativeTest, PreservesConditionalReleases) {
+  // A runtime-sized register makes every qubit a runtime allocation.
   auto module = parseSourceString<ModuleOp>(R"mlir(module {
     func.func private @condition() -> i1
+    func.func private @size() -> index
     func.func @main() attributes {mqt.entry_point} {
       %q = qc.alloc : !qc.qubit
-      %reg = memref.alloc() : memref<1x!qc.qubit>
+      %size = func.call @size() : () -> index
+      %reg = memref.alloc(%size) : memref<?x!qc.qubit>
       %condition = func.call @condition() : () -> i1
       scf.if %condition {
         qc.dealloc %q : !qc.qubit
-        memref.dealloc %reg : memref<1x!qc.qubit>
+        memref.dealloc %reg : memref<?x!qc.qubit>
       } else {
         qc.dealloc %q : !qc.qubit
-        memref.dealloc %reg : memref<1x!qc.qubit>
+        memref.dealloc %reg : memref<?x!qc.qubit>
       }
       return
     }
@@ -560,9 +606,9 @@ TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*moduleOp)));
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   DenseSet<int64_t> results;
-  moduleOp->walk([&](LLVM::StoreOp store) {
-    if (store->hasAttr(mlir::qir::QIR_RESULT_STORE_ATTR)) {
-      auto pointer = store.getValue().getDefiningOp<LLVM::IntToPtrOp>();
+  moduleOp->walk([&](LLVM::CallOp call) {
+    if (call.getCallee() == mlir::qir::QIR_RECORD_OUTPUT) {
+      auto pointer = call.getArgOperands()[0].getDefiningOp<LLVM::IntToPtrOp>();
       ASSERT_TRUE(pointer);
       const auto index = getConstantIntValue(pointer.getArg());
       ASSERT_TRUE(index);

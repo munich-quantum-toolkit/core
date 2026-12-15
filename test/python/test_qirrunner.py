@@ -137,17 +137,26 @@ bit[4] c = measure q;
     assert _recorded_bitstrings(output, width=4) == [expected]
 
 
-def test_ddsim_and_qirrunner_record_equivalent_outputs() -> None:
+@pytest.mark.parametrize(
+    ("output_format", "program_format"),
+    [
+        (OutputFormat.QIR_BASE, ProgramFormat.QIR_BASE_MODULE),
+        (OutputFormat.QIR_ADAPTIVE, ProgramFormat.QIR_ADAPTIVE_MODULE),
+    ],
+)
+def test_ddsim_and_qirrunner_record_equivalent_outputs(
+    output_format: OutputFormat, program_format: ProgramFormat
+) -> None:
     """Both runtimes preserve labels, record order, and deterministic outcomes."""
-    qir = _compile(
+    qir = compile_program(
         'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[0]; bit[2] result = measure q;',
+        output=output_format,
     )
+    assert isinstance(qir, QIRProgram)
     bitcode = qir.to_bitcode()
     reference = _run(bitcode, shots=3)
     device = open_ddsim_device(2)
-    job = device.submit_job(
-        bitcode, ProgramFormat.QIR_BASE_MODULE, 3, custom_parameters=ddsim.job_parameters(capture_qir_output=True)
-    )
+    job = device.submit_job(bitcode, program_format, 3, custom_parameters=ddsim.job_parameters(capture_qir_output=True))
     assert job.wait()
     output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     assert isinstance(output, str)

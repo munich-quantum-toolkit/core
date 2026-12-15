@@ -224,11 +224,13 @@ struct ClassicalRegister {
   bool record = true;
   /// Adaptive Profile: a fixed-size computed register uses i1 storage.
   bool booleanStorage = false;
+  /// Each bit uses a static Result pointer in `results` without storage.
+  bool staticResults = false;
   /// Number of bits in the register.
   int64_t size = 0;
-  /// Adaptive Profile: first static result ID for a returned register.
+  /// First static result ID of a register with static or array-backed Results.
   int64_t resultOffset = 0;
-  /// Base Profile: Pre-allocated result pointer for each bit.
+  /// Static Result pointer of each bit if `staticResults` is set.
   SmallVector<Value> results;
   /// Adaptive Profile: The backing array of Result pointers or i1 values.
   Value array;

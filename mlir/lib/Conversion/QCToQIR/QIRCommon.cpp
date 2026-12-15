@@ -16,7 +16,6 @@
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -81,7 +80,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/VersionTuple.h"
 
 #include <algorithm>
 #include <cassert>
@@ -169,18 +167,6 @@ prepareQIRTarget(ModuleOp moduleOp, QIRProfile profile, LoweringState& state,
       (adaptive ? ProgramFormat::QIRAdaptive : ProgramFormat::QIRBase)) {
     return std::optional<PayloadSpecification>{};
   }
-  const auto permits = [&](StringRef id) {
-    return llvm::any_of(attachedPayload.capabilities(),
-                        [&](const auto& capability) {
-                          return capability.id == id && capability.value == 0 &&
-                                 capability.constraints.empty();
-                        });
-  };
-  // Returned result registers use the QIR 2.1 array output function.
-  state.useWritableResults =
-      adaptive && attachedPayload.optionalCapabilitiesKnown() &&
-      attachedPayload.versionRange()->contains(llvm::VersionTuple(2, 1)) &&
-      permits("qir.writable-results") && permits("qir.arrays");
   auto payload = attachedPayload;
   if (adaptive &&
       llvm::any_of(payload.capabilities(), [](const auto& capability) {
@@ -731,10 +717,6 @@ Value getResultPtr(LoweringState& state, Operation* op,
   rewriter.setInsertionPoint(state.entryBlock->getTerminator());
   const auto index = state.staticRegisterResults +
                      static_cast<int64_t>(state.numScalarResults++);
-  if (auto it = state.measuredResults.find(op);
-      it != state.measuredResults.end()) {
-    it->second.label = "__unnamed__" + std::to_string(index);
-  }
   return createPointerFromIndex(rewriter, op->getLoc(), index);
 }
 
@@ -1048,6 +1030,12 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     if (operation->getDiscardableAttr(QIR_FUSED_STORE_ATTR)) {
       operation->removeDiscardableAttr(QIR_FUSED_STORE_ATTR);
     }
+    if (!allowComputedOutputs &&
+        isa<cbit::LoadOp, cbit::ReadOp, cbit::WriteOp>(operation)) {
+      operation->emitError(
+          "QIR Base Profile does not support classical-register accesses");
+      hasInvalidMemory = true;
+    }
     if (isa<cbit::AllocOp, MeasureOp>(operation) &&
         operation->getParentOfType<func::FuncOp>() != funcOp) {
       operation->emitError("QIR conversion requires measurements and CBit "
@@ -1297,6 +1285,12 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       storeOp.emitError(
           "QIR conversion does not support non-measurement stores to "
           "returned CBit registers");
+      hasInvalidMemory = true;
+      return;
+    }
+    if (!allowComputedOutputs && !getConstantIntValue(storeOp.getIndex())) {
+      measureOp.emitError("QIR Base Profile requires constant "
+                          "classical-register measurement indices");
       hasInvalidMemory = true;
       return;
     }
