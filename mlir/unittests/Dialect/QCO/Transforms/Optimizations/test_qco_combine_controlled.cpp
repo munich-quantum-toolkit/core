@@ -453,6 +453,31 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, CancelsControlsAcrossZeroRotations) {
+  for (const auto& [angle, parity, controls] : {
+           std::tuple{-.31, .31, 2U},
+           std::tuple{-.31, 1.e-16, 2U},
+           std::tuple{-.31, 0., 0U},
+           std::tuple{0., 0., 0U},
+       }) {
+    SCOPED_TRACE(parity);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [x, y] = b.cx(b.p(angle, b.staticQubit(0)), b.staticQubit(1));
+          x = b.rx(0., b.rz(-0., x));
+          std::tie(x, y) = b.cx(x, b.ry(0., b.p(parity, y)));
+          b.sink(x);
+          b.sink(b.p(angle, y));
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
+    EXPECT_EQ(countControls(*moduleOp), controls);
+  }
+}
+
 TEST_F(CombineControlledGatesTest, PreservesControlFanoutBeforeRouting) {
   using Connectivity = CompilerTarget::Connectivity;
   using Capability = CompilerTarget::OperationCapability;
