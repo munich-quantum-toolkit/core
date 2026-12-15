@@ -3095,23 +3095,37 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
     }
     std::rotate(order.begin() + 1, order.begin() + 2, order.end());
   }
-  const auto target = withNativeBasis(getSquareGridTarget(7), "cz");
-  // Exercise both the fallback and bounded A* search with nine spare sites.
-  for (const size_t budget : {1U, 64U * 1024U}) {
-    SCOPED_TRACE(budget);
-    auto moduleOp = makeRoutingBasisProgram(context.get(), false, false, basis,
-                                            interactions, width);
-    ASSERT_TRUE(succeeded(runMapping(
-        *moduleOp, target,
-        MappingPassOptions{
-            .niterations = 1, .ntrials = 2, .searchMemoryLimit = budget})));
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
-    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
-    ASSERT_TRUE(succeeded(actual));
-    ASSERT_EQ(actual->size(), 1U);
-    EXPECT_EQ(actual->begin()->first, expected.to_string());
+  // A shortcut after a long chain tests routes that change spectator
+  // order after several exchanges between consecutive sites.
+  constexpr size_t sites = width + 2;
+  std::vector<CompilerTarget::Coupling> edges;
+  for (size_t i = 1; i < sites; ++i) {
+    edges.emplace_back(i - 1, i);
+  }
+  edges.emplace_back(width / 4, 3 * width / 4);
+  const auto chain = llvm::cantFail(
+      CompilerTarget::create(sites, Connectivity::fromCouplings(edges),
+                             NativeOperations::unrestricted()));
+  for (const auto& topology : {getSquareGridTarget(7), chain}) {
+    SCOPED_TRACE(topology.numSites());
+    const auto target = withNativeBasis(topology, "cz");
+    // Exercise both the fallback and bounded A* search with spare sites.
+    for (const size_t budget : {1U, 64U * 1024U}) {
+      SCOPED_TRACE(budget);
+      auto moduleOp = makeRoutingBasisProgram(context.get(), false, false,
+                                              basis, interactions, width);
+      ASSERT_TRUE(succeeded(runMapping(
+          *moduleOp, target,
+          MappingPassOptions{
+              .niterations = 1, .ntrials = 2, .searchMemoryLimit = budget})));
+      ASSERT_TRUE(succeeded(verify(*moduleOp)));
+      ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+      EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+      const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+      ASSERT_TRUE(succeeded(actual));
+      ASSERT_EQ(actual->size(), 1U);
+      EXPECT_EQ(actual->begin()->first, expected.to_string());
+    }
   }
 }
 

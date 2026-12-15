@@ -747,16 +747,34 @@ private:
     /// Spectators are distinct, spare sites are interchangeable.
     mutable SmallVector<QubitIndex> hardwareToProgram;
     QubitIndexPair swap;
+    /// Sites of the two leading qubits, in window order.
+    QubitIndexPair front;
     Node* parent = nullptr;
     int64_t cost = 0;
     size_t layoutHash = 0;
-    float f = 0;
     bool superseded = false;
+    /// True if every exchange so far joined consecutive sites.
+    bool ordered = true;
 
     /// Cache the inverse for expansion or an exact layout comparison.
     ArrayRef<QubitIndex> layout() const {
       if (hardwareToProgram.empty() && parent != nullptr) {
-        hardwareToProgram = parent->hardwareToProgram;
+        // A run of consecutive exchanges can leave several layouts
+        // implicit. Replay only the missing prefix, without recursion.
+        const auto* base = parent;
+        if (base->hardwareToProgram.empty()) {
+          SmallVector<QubitIndexPair> prefix;
+          do {
+            prefix.push_back(base->swap);
+            base = base->parent;
+          } while (base->hardwareToProgram.empty());
+          hardwareToProgram = base->hardwareToProgram;
+          for (auto [a, b] : llvm::reverse(prefix)) {
+            std::swap(hardwareToProgram[a], hardwareToProgram[b]);
+          }
+        } else {
+          hardwareToProgram = base->hardwareToProgram;
+        }
         std::swap(hardwareToProgram[swap.first],
                   hardwareToProgram[swap.second]);
       }
@@ -820,27 +838,47 @@ private:
       while (weights.size() < active) {
         weights.push_back(llvm::hash_value(weights.size()));
       }
+      root->front = {root->programToHardware[0], root->programToHardware[1]};
+      start = std::minmax(root->front.first, root->front.second);
+      rootLabels = labels;
       best.insert(LayoutKey(root));
     }
 
     /// Retain a candidate only if it improves the cost of its layout.
-    [[nodiscard]] bool push(Node* node, Node* parent, QubitIndexPair swap,
-                            int64_t cost, size_t standalone, float alpha,
-                            const DistanceMatrix& distances) {
+    [[nodiscard]] bool push(Node* node, Node* parent, QubitIndex from,
+                            QubitIndex to, int64_t cost, size_t standalone,
+                            float alpha, const DistanceMatrix& distances) {
       node->parent = parent;
-      node->swap = swap;
+      node->swap = std::minmax(from, to);
       node->cost = cost;
       node->hardwareToProgram.clear();
-      const auto [a, b] = swap;
-      const auto& before = parent->hardwareToProgram;
+      node->ordered =
+          parent->ordered && node->swap.first + 1 == node->swap.second;
+      const auto [x, y] = parent->front;
+      const QubitIndex moving = x == from ? 0 : 1;
+      node->front = moving == 0 ? QubitIndexPair{to, y} : QubitIndexPair{x, to};
+      // Each SWAP moves one of the leading qubits. On consecutive
+      // sites, the other labels keep their relative order, including
+      // spares. Find the displaced label by its rank among those sites,
+      // skipping the two leading qubits in the original layout.
+      const auto displaced = [&] {
+        if (!parent->ordered) {
+          return parent->hardwareToProgram[to];
+        }
+        auto rank = static_cast<size_t>(to) - (to > x) - (to > y);
+        rank += rank >= start.first;
+        rank += rank >= start.second;
+        return rootLabels[rank];
+      }();
       // Hash the sum of each program weight times its physical site.
       // A transposition changes exactly two terms. Unsigned arithmetic
       // wraps, and a hash match still requires exact layout equality.
       const auto weight = [&](QubitIndex program) {
         return program == Node::SPARE ? size_t{0} : weights[program];
       };
-      node->layoutHash = parent->layoutHash +
-                         (weight(before[a]) - weight(before[b])) * (b - a);
+      node->layoutHash =
+          parent->layoutHash + (weight(moving) - weight(displaced)) *
+                                   (static_cast<size_t>(to) - from);
       auto [it, inserted] = best.insert(LayoutKey(node));
       if (!inserted) {
         if (node->cost >= it->node->cost) {
@@ -855,30 +893,26 @@ private:
       // is expanded, leaving the inverse lazy until then.
       auto& positions = node->programToHardware;
       positions = parent->programToHardware;
-      const auto move = [&](QubitIndex from, QubitIndex to) {
-        const auto program = parent->hardwareToProgram[from];
-        if (program < positions.size()) {
-          positions[program] = to;
-        }
-      };
-      move(swap.first, swap.second);
-      move(swap.second, swap.first);
+      positions[moving] = to;
+      if (displaced < positions.size()) {
+        positions[displaced] = from;
+      }
       float remaining = 0;
       for (const auto& [first, second, decay] : projected) {
         const auto hops = distances(positions[first], positions[second]);
         remaining += decay * static_cast<float>(hops - 1);
       }
       // Fix the rounding order. Even the last bit can break a priority tie.
-      node->f = std::fma(static_cast<float>(standalone), remaining,
-                         alpha * static_cast<float>(cost));
-      queue.push(node);
+      const float priority = std::fma(static_cast<float>(standalone), remaining,
+                                      alpha * static_cast<float>(cost));
+      queue.push({.node = node, .priority = priority});
       return true;
     }
 
     /// Pop a node from the frontier.
     [[nodiscard]] Node* pop() {
       while (!queue.empty()) {
-        Node* node = queue.top();
+        Node* node = queue.top().node;
         queue.pop();
 
         // Descendants can still refer to the replaced path.
@@ -892,14 +926,16 @@ private:
     }
 
   private:
-    struct CompareNodePointer {
-      bool operator()(const Node* lhs, const Node* rhs) const {
-        return lhs->f > rhs->f;
+    struct Entry {
+      Node* node;
+      float priority;
+      bool operator<(const Entry& other) const {
+        return priority > other.priority;
       }
     };
 
-    /// Priority queue of node pointers managed by the caller.
-    llvm::PriorityQueue<Node*, std::vector<Node*>, CompareNodePointer> queue;
+    // Heap comparisons only need the priority, not the layout.
+    llvm::PriorityQueue<Entry> queue;
 
     // Keep the hash beside the pointer so that probing an occupied bucket
     // need not fetch a search node and its layout.
@@ -916,9 +952,16 @@ private:
       }
 
       static bool isEqual(const LayoutKey& lhs, const LayoutKey& rhs) {
-        return lhs.hash == rhs.hash &&
-               (lhs.node == rhs.node ||
-                lhs.node->layout() == rhs.node->layout());
+        if (lhs.hash != rhs.hash) {
+          return false;
+        }
+        if (lhs.node == rhs.node) {
+          return true;
+        }
+        if (lhs.node->ordered && rhs.node->ordered) {
+          return lhs.node->front == rhs.node->front;
+        }
+        return lhs.node->layout() == rhs.node->layout();
       }
     };
 
@@ -930,6 +973,8 @@ private:
     };
     SmallVector<Interaction> projected;
     SmallVector<size_t> weights;
+    QubitIndexPair start;
+    ArrayRef<QubitIndex> rootLabels;
   };
 
   /// Consecutive layers of the same pair contribute one interaction.
@@ -2396,7 +2441,9 @@ private:
         continue;
       }
 
-      std::ignore = curr->layout();
+      if (!curr->ordered) {
+        std::ignore = curr->layout();
+      }
       // The nonadjacent front sites have disjoint sets of incident edges.
       for (const auto hw0 : {sites[0], sites[1]}) {
         for (const QubitIndex hw1 : env.target.explicitNeighbours(hw0)) {
@@ -2420,7 +2467,7 @@ private:
                   : 0;
           const auto cost =
               curr->cost + static_cast<int64_t>(standalone) + prefix;
-          if (!frontier.push(child, curr, indices, cost, standalone, alpha,
+          if (!frontier.push(child, curr, hw0, hw1, cost, standalone, alpha,
                              distances)) {
             arena.discardLast();
           }
