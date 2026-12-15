@@ -250,7 +250,7 @@ struct Instruction {
   /// Output position i carries input position permutation[i].
   std::optional<std::vector<uint32_t>> permutation = std::nullopt;
   std::optional<std::string> barrierLabel = std::nullopt;
-  std::unique_ptr<DelayDuration> delay;
+  std::optional<DelayDuration> delay;
 };
 
 enum class ClassicalType : uint8_t {

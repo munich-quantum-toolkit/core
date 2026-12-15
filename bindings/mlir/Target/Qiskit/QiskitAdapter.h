@@ -1044,6 +1044,25 @@ public:
   [[nodiscard]] Instruction
   instruction(const size_t index, const bool opaque = false) const override {
     const auto kind = instructionKind(index);
+    // The expansion pre-pass and translation both decode the Python-space
+    // instructions of this circuit; keep the first decode for the second
+    // request. Definition and block readers are recreated for each pass.
+    if (kind == OperationKind::Unknown && !opaque) {
+      if (auto cached = decoded_.find(index); cached != decoded_.end()) {
+        auto result = std::move(cached->second);
+        decoded_.erase(cached);
+        return result;
+      }
+      auto result = decode(index, kind, false);
+      decoded_.try_emplace(index, result);
+      return result;
+    }
+    return decode(index, kind, opaque);
+  }
+
+private:
+  [[nodiscard]] Instruction decode(const size_t index, const OperationKind kind,
+                                   const bool opaque) const {
 #if QISKIT_VERSION_MINOR >= 6
     if (kind == OperationKind::Delay) {
       if (auto native = nativeDelay(index)) {
@@ -1089,7 +1108,7 @@ public:
           .kind = kind,
           .name = "delay",
           .qubits = pythonInstructionBits(index, "qubits"),
-          .delay = std::make_unique<DelayDuration>(duration),
+          .delay = duration,
       };
     }
     if (kind == OperationKind::ControlFlow) {
@@ -1099,7 +1118,7 @@ public:
       const auto operation = pythonOperation(index);
       if (nb::isinstance(operation, definitions_->python->controlledGate) &&
           canUnwrapControl(operation)) {
-        return instruction(index, false);
+        return decode(index, kind, false);
       }
       if (nb::isinstance(operation, definitions_->python->gate)) {
         if (nb::cast<size_t>(operation.attr("num_qubits")) == 0U) {
@@ -1264,6 +1283,7 @@ public:
     return result;
   }
 
+public:
   [[nodiscard]] std::vector<std::complex<double>>
   unitary(const size_t index,
           const Instruction& instructionData) const override {
@@ -1455,7 +1475,7 @@ private:
     Instruction result{
         .kind = OperationKind::Delay,
         .name = "delay",
-        .delay = std::make_unique<DelayDuration>(duration),
+        .delay = duration,
     };
     result.qubits.assign(view.qubits, view.qubits + view.num_qubits);
     return result;
@@ -1503,6 +1523,7 @@ private:
   std::shared_ptr<DefinitionRegistry> definitions_;
   mutable std::unordered_map<size_t, const DefinitionRegistry::Definition*>
       definitionEntries_;
+  mutable llvm::DenseMap<size_t, Instruction> decoded_;
 };
 } // namespace
 
