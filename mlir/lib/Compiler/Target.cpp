@@ -476,7 +476,13 @@ CompilerTarget::OperationCapability::OperationCapability(
       fixedParameters_(std::move(fixedParameters)),
       parameterBounds_(std::move(parameterBounds)),
       siteTuples_(std::move(siteTuples)), duration_(duration),
-      fidelity_(fidelity) {}
+      fidelity_(fidelity) {
+  // Emitters query the alias for every gate they write.
+  nativeAlias_ = nativeGateAlias(canonicalOperationName(name_));
+  if (nativeAlias_ && nativeAlias_->canonicalName != canonicalName_) {
+    nativeAlias_.reset();
+  }
+}
 
 ArrayRef<std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
 CompilerTarget::OperationCapability::parameterBounds() const noexcept {
@@ -510,8 +516,7 @@ StringRef CompilerTarget::OperationCapability::canonicalName() const noexcept {
 
 std::optional<NativeGateAlias>
 CompilerTarget::OperationCapability::nativeAlias() const {
-  auto alias = nativeGateAlias(canonicalOperationName(name_));
-  return alias && alias->canonicalName == canonicalName_ ? alias : std::nullopt;
+  return nativeAlias_;
 }
 
 CompilerTarget::OperationCapability::Arity

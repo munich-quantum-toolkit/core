@@ -289,6 +289,7 @@ public:
     std::vector<SiteTuple> siteTuples_;
     std::optional<uint64_t> duration_;
     std::optional<double> fidelity_;
+    std::optional<NativeGateAlias> nativeAlias_;
   };
 
   /// Native-operation support. Each canonical operation with the same arity,
