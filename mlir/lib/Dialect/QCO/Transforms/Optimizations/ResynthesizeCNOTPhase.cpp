@@ -39,6 +39,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -444,6 +445,49 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
                           earlyCancellation);
 }
 
+bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
+                           ArrayRef<OwningOpRef<ModuleOp>> variants,
+                           size_t width) {
+  SmallVector<std::optional<CircuitCost>, 4> costs(variants.size() + 2);
+  parallelFor(original.getContext(), 0, costs.size(), [&](size_t i) {
+    if (i < 2) {
+      costs[i] = circuitCost(i == 0 ? rewritten : original);
+    } else if (variants[i - 2]) {
+      costs[i] = circuitCost(*variants[i - 2]);
+    }
+  });
+  const auto& candidate = costs.front();
+  const size_t window = ResynthesizeCNOTPhaseOptions{}.maxGates;
+  // Reserve the shorter search for long networks. If a phase or
+  // cancellation rewrite closes half the gap, the device can easily
+  // change the ranking. Keep those alternatives in the full search.
+  const auto& input = costs[1];
+  if (!candidate || !input || width == 0 ||
+      candidate->twoQubitGates / width < window) {
+    return false;
+  }
+  const auto ahead = [window](size_t best, size_t baseline, size_t other) {
+    return other >= best + window && other > std::midpoint(best, baseline);
+  };
+  return llvm::all_of(llvm::drop_begin(costs), [&](const auto& cost) {
+    return cost && cost->depth > candidate->depth &&
+           ahead(candidate->twoQubitGates, input->twoQubitGates,
+                 cost->twoQubitGates) &&
+           ahead(candidate->twoQubitDepth, input->twoQubitDepth,
+                 cost->twoQubitDepth);
+  });
+}
+
+void exchangeCircuits(ModuleOp first, ModuleOp second) {
+  Region prior;
+  prior.takeBody(first.getBodyRegion());
+  auto attributes = first->getAttrDictionary();
+  first->setAttrs(second->getAttrDictionary());
+  first.getBodyRegion().takeBody(second.getBodyRegion());
+  second->setAttrs(attributes);
+  second.getBodyRegion().takeBody(prior);
+}
+
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth, bool preserveTwoQubitDepth) {
@@ -482,13 +526,7 @@ bool selectCircuit(ModuleOp moduleOp,
     return false;
   }
   // Retire the former body with the other discarded circuits.
-  Region prior;
-  prior.takeBody(moduleOp.getBodyRegion());
-  auto attributes = moduleOp->getAttrDictionary();
-  moduleOp->setAttrs(winner->getAttrDictionary());
-  moduleOp.getBodyRegion().takeBody(winner.getBodyRegion());
-  winner->setAttrs(attributes);
-  winner.getBodyRegion().takeBody(prior);
+  exchangeCircuits(moduleOp, winner);
   return true;
 }
 

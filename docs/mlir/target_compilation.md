@@ -467,13 +467,31 @@ mapping. If a separate Clifford rewrite exists and the source exceeds the
 64-qubit parity window, only the fully rewritten circuit undergoes phase
 synthesis and the separate cancellation trial is skipped.
 
-The compiler uses the same mapping settings for each circuit. On an explicit
-graph it always keeps the original circuit and routes without cost estimates. It
-can discard a rewrite before native synthesis if another route saves more than
-the estimated cost of two SWAPs and either has lower two-qubit depth or uses
-fewer than half as many two-qubit gates. The SWAP margin allows one SWAP to fuse
-differently in each circuit. Cleanup can still change the ranking outside that
-margin.
+On explicit coupling graphs, the compiler normally gives each network the
+requested mapping budget. One exception is a long circuit with repeated CNOT
+fans that exceed the maximum number of neighbors of any site. The compiler can
+focus the search on a single Clifford rewrite when it breaks up at least one
+such fan per program qubit on average. The rewrite must still contain at least
+512 two-qubit gates per program qubit on average. It must shorten the circuit
+and save at least 512 two-qubit gates and 512 two-qubit layers compared with the
+original and each of its alternatives. If a phase or cancellation alternative
+closes at least half the gap in either two-qubit metric, the compiler keeps the
+full search.
+
+In the shorter search, the compiler routes the original from up to two starting
+layouts without refinement. Only the rewritten network and its alternatives get
+the full budget. This requires uniform operation support, at least two requested
+starts and at least one refinement round. It does not apply when a Pauli
+rotation or directly connected candidate also competes.
+
+The original route remains the reference unless the prioritized rewrite wins on
+both estimated two-qubit count and depth after mapping and saves more than the
+cost of two SWAPs. The compiler keeps routes without estimates. It can discard
+other routes before native synthesis if a competitor saves more than the cost of
+two SWAPs and either has lower two-qubit depth or uses fewer than half as many
+two-qubit gates. The margin allows one SWAP to fuse differently in each circuit.
+These search limits can miss a better route, and cleanup can still change the
+ranking.
 
 After native synthesis and cleanup, the compiler selects the circuit with the
 fewest two-qubit gates, even if this increases depth or requires more

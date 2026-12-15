@@ -473,6 +473,7 @@ struct CircuitFeatures {
   bool loops = false;
   bool delay = false;
   bool tensor = false;
+  bool prioritizeRewrite = false;
 };
 
 /// Prepare an explicit pipeline or compile for the attached environment.
@@ -906,6 +907,21 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       auto input = index == 0 ? moduleOp : *candidates[index - 1];
       variants[i] = qco::createCNOTPhaseCandidates(input, expand);
     });
+    // A fan that exceeds the maximum site degree needs routing. Limit the
+    // extra search only if these fans recur across a long network and
+    // the rewrite beats every alternative before routing.
+    if (networks == 1 && expand && width && width.getInt() > 0 &&
+        std::cmp_greater_equal(clifford.oversizedFans, width.getInt()) &&
+        !pauli.circuit && !clifford.connected &&
+        target.hasUniformOperationSupport() && trials >= 2 && iterations != 0 &&
+        qco::preferCliffordRewrite(moduleOp, *candidates.front(),
+                                   variants.front(),
+                                   static_cast<size_t>(width.getInt()))) {
+      features.prioritizeRewrite = true;
+      parallelForEach(moduleOp.getContext(), variants.front(),
+                      [](auto& variant) { variant = {}; });
+      variants.front().clear();
+    }
     for (auto& group : variants) {
       for (auto& variant : group) {
         candidates.push_back(std::move(variant));
@@ -1068,8 +1084,15 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   if (hasConnected) {
     candidates.push_back(std::move(clifford.connected));
   }
-  // Limit only the extra diagonal network to the greedy, identity and
-  // one alternative start. Keep the requested budget for every other route.
+  auto originalMapping = mapping;
+  if (features.prioritizeRewrite) {
+    // Two starts score the placement and an independent alternative
+    // without backward refinement. Keep unscored direct embeddings.
+    originalMapping.trials = 2;
+    originalMapping.iterations = 0;
+  }
+  // Limit the extra diagonal network to the greedy, identity and one
+  // alternative start.
   auto sharedMapping = mapping;
   constexpr size_t diagonalTrials = 3;
   if (pauli.diagonal && trials > diagonalTrials) {
@@ -1131,9 +1154,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
         if (input == permuted) {
           pm.addPass(qco::createElidePermutations());
         }
-        populateTargetMapping(
-            pm, target, input == shared ? sharedMapping : mapping, pipeline,
-            routed ? &estimates[i] : nullptr, unroll || input == shared);
+        const auto& options = input == shared ? sharedMapping : mapping;
+        populateTargetMapping(pm, target, i == 0 ? originalMapping : options,
+                              pipeline, routed ? &estimates[i] : nullptr,
+                              unroll || input == shared);
         if (!routed) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }
@@ -1176,8 +1200,18 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     if (pauli.diagonal) {
       takeRoutes(diagonal);
     }
+    // Change the incumbent only when both routes succeeded and the
+    // rewritten circuit still saves entanglers and depth after mapping.
+    // Keep near ties and routes with unknown costs for native synthesis.
+    if (features.prioritizeRewrite && estimates[0] && estimates[1] &&
+        estimates[0]->twoQubitGates >
+            estimates[1]->twoQubitGates + estimates[0]->fusionMargin &&
+        estimates[0]->twoQubitDepth > estimates[1]->twoQubitDepth) {
+      qco::exchangeCircuits(moduleOp, *candidates.front());
+      std::swap(estimates[0], estimates[1]);
+    }
     discarded.resize(candidates.size());
-    // Keep the original and routes without estimates. A depth advantage
+    // Keep the incumbent and routes without estimates. A depth advantage
     // protects an alternative unless it needs over twice as many entanglers.
     // Even then, retain the margin for fusion during native synthesis.
     for (auto [i, candidate] : llvm::enumerate(candidates)) {

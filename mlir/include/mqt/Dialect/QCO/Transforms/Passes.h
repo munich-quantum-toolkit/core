@@ -24,6 +24,7 @@
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -79,6 +80,8 @@ createPauliRotationCandidate(ModuleOp moduleOp, bool routed);
 struct CliffordCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical;
   OwningOpRef<ModuleOp> connected;
+  /// Number of rewritten CNOT fans that exceed the maximum device degree.
+  size_t oversizedFans = 0;
 };
 
 /// The output must outlive the module pass.
@@ -101,6 +104,15 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 /// Build shorter CNOT-phase networks and early cancellations before mapping.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
+
+/// Check whether the Clifford rewrite saves a full synthesis window over
+/// the original network and all its phase and cancellation alternatives.
+[[nodiscard]] bool
+preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
+                      ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
+
+/// Exchange the bodies of two circuits together with their layout attributes.
+void exchangeCircuits(ModuleOp first, ModuleOp second);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

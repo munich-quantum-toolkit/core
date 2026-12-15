@@ -691,7 +691,7 @@ struct ResynthesizeCliffordPass final
   using Base::Base;
 
   SmallVectorImpl<OwningOpRef<ModuleOp>>* alternatives = nullptr;
-  OwningOpRef<ModuleOp>* connected = nullptr;
+  CliffordCandidates* routing = nullptr;
 
 protected:
   void runOnOperation() override {
@@ -748,6 +748,7 @@ protected:
       }
     }
     OwningOpRef<ModuleOp> original;
+    size_t oversizedFans = 0;
     bool changed = false;
     const bool prepared = entry && entry.getBody().hasOneBlock() &&
                           moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
@@ -800,11 +801,11 @@ protected:
         // Only a dense Clifford spanning all two-qubit interactions can use
         // the connected plan. Check coverage at most once, even if the
         // program has many small Clifford blocks.
-        if (connected && calibrated && top && prepared && !changed &&
+        if (routing && calibrated && top && prepared && !changed &&
             region.rotations.empty() &&
             region.entanglers > 3 * region.inputs.size()) {
           if (placementSize(*block) == region.entanglers) {
-            *connected =
+            routing->connected =
                 region.connectedCopy(moduleOp, *calibrated, preservePhase);
           }
           calibrated = nullptr;
@@ -812,9 +813,10 @@ protected:
         const auto* graph = count == region.entanglers ? topology : nullptr;
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
-        if ((compare && permutationTarget &&
-             region.planFan(*permutationTarget)) ||
-            region.plan(graph, !top || preservePhase)) {
+        const bool fan =
+            compare && permutationTarget && region.planFan(*permutationTarget);
+        if (fan || region.plan(graph, !top || preservePhase)) {
+          oversizedFans += static_cast<size_t>(fan);
           if (((!changed && !original) || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
             return WalkResult::interrupt();
@@ -874,6 +876,9 @@ protected:
       return signalPassFailure();
     }
     if (original) {
+      if (routing != nullptr) {
+        routing->oversizedFans = oversizedFans;
+      }
       // Terminal SWAPs can change the output layout. Keep each circuit's
       // attributes with its body and the original program as the incumbent.
       auto& full = alternatives->emplace_back(moduleOp.cloneWithoutRegions());
@@ -890,11 +895,11 @@ protected:
 
 static std::unique_ptr<Pass>
 createForRouting(SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives,
-                 OwningOpRef<ModuleOp>* connected) {
+                 CliffordCandidates* routing) {
   auto pass = std::make_unique<ResynthesizeCliffordPass>(
       ResynthesizeCliffordOptions{.useTarget = true});
   pass->alternatives = &alternatives;
-  pass->connected = connected;
+  pass->routing = routing;
   return pass;
 }
 
@@ -905,6 +910,6 @@ std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
 
 std::unique_ptr<Pass>
 createResynthesizeCliffordForRouting(CliffordCandidates& candidates) {
-  return createForRouting(candidates.logical, &candidates.connected);
+  return createForRouting(candidates.logical, &candidates);
 }
 } // namespace mlir::qco
