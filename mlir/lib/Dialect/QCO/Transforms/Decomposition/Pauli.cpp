@@ -835,6 +835,11 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                            basis, reverse);
 }
 
+bool isNearClifford(double angle) {
+  const double delta = mqt::reduceAngle(angle, std::numbers::pi / 2.);
+  return traceToFidelity(4. * std::cos(delta / 2.)) >= WEYL_DEFAULT_FIDELITY;
+}
+
 std::optional<PauliRotationCounts>
 countPauliRotations(const PauliRotationSequence& sequence) {
   PauliRotationCounts result;
@@ -846,11 +851,7 @@ countPauliRotations(const PauliRotationSequence& sequence) {
     ++result.entangling;
     if (angle) {
       ++result.constant;
-      const double value = *angle * term.angleScale;
-      // Let the Weyl planner shorten near-Clifford rotations using its
-      // fidelity policy, including negligible entangling angles.
-      const double delta = mqt::reduceAngle(value, std::numbers::pi / 2.);
-      if (traceToFidelity(4. * std::cos(delta / 2.)) >= WEYL_DEFAULT_FIDELITY) {
+      if (isNearClifford(*angle * term.angleScale)) {
         return std::nullopt;
       }
     }
