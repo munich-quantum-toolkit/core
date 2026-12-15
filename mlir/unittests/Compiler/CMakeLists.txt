@@ -45,12 +45,11 @@ target_link_libraries(
     MLIRQCOpenQASMTranslation
     MLIRQASMPrograms
     MLIRQCProgramBuilder
-    MLIRQIRProgramBuilder
     MLIRParser
     MLIRSupportMQT
     MLIRQCPrograms
     MLIRQCOPrograms
-    MLIRQIRPrograms)
+    MLIRQIRExecutionTest)
 
 mqt_copy_qdmi_runtime(mqt-core-mlir-unittests-compiler MQT::CoreQDMIScDevice
                       MQT::CoreQDMI_DDSIM_Device)

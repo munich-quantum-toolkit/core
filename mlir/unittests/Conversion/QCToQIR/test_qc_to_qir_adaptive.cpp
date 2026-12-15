@@ -18,14 +18,12 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
 
 #include "Conversion/QCToQIR/QIRConversionCases.h"
 #include "TestCaseUtils.h"
 #include "qc_programs.h"
-#include "qir_programs.h"
 
 #include "gtest/gtest.h"
 
@@ -55,7 +53,6 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
@@ -402,8 +399,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesConditionalReleases) {
   ASSERT_TRUE(succeeded(verify(*module)));
   SmallVector<LLVM::CallOp> releases;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_QUBIT_RELEASE ||
-        call.getCallee() == qir::QIR_QUBIT_ARRAY_RELEASE) {
+    if (call.getCallee() == mlir::qir::QIR_QUBIT_RELEASE ||
+        call.getCallee() == mlir::qir::QIR_QUBIT_ARRAY_RELEASE) {
       releases.push_back(call);
     }
   });
@@ -475,7 +472,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   EXPECT_TRUE(succeeded(verify(*converted)));
   LLVM::CallOp measurementCall;
   converted->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_MEASURE) {
+    if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurementCall = call;
     }
   });
@@ -488,9 +485,9 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_EQ(resultSlot.getDynamicIndices().size(), 1U);
   EXPECT_TRUE(isa<BlockArgument>(resultSlot.getDynamicIndices().front()));
   EXPECT_TRUE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
-      qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
-  EXPECT_FALSE(
-      converted->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_BOOL_RECORD_OUTPUT));
+      mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
+  EXPECT_FALSE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
+      mlir::qir::QIR_BOOL_RECORD_OUTPUT));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest,
@@ -564,7 +561,7 @@ TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   DenseSet<int64_t> results;
   moduleOp->walk([&](LLVM::StoreOp store) {
-    if (store->hasAttr(qir::QIR_RESULT_STORE_ATTR)) {
+    if (store->hasAttr(mlir::qir::QIR_RESULT_STORE_ATTR)) {
       auto pointer = store.getValue().getDefiningOp<LLVM::IntToPtrOp>();
       ASSERT_TRUE(pointer);
       const auto index = getConstantIntValue(pointer.getArg());
@@ -574,8 +571,8 @@ TEST_F(QCToQIRAdaptiveNativeTest, AssignsStaticResultIdsToArrays) {
   });
   EXPECT_EQ(results, (DenseSet<int64_t>{0, 1, 2}));
   moduleOp->walk([&](LLVM::CallOp call) {
-    EXPECT_NE(call.getCallee(), qir::QIR_RESULT_ARRAY_ALLOC);
-    EXPECT_NE(call.getCallee(), qir::QIR_RESULT_ARRAY_RELEASE);
+    EXPECT_NE(call.getCallee(), mlir::qir::QIR_RESULT_ARRAY_ALLOC);
+    EXPECT_NE(call.getCallee(), mlir::qir::QIR_RESULT_ARRAY_RELEASE);
   });
 
   auto main = moduleOp->lookupSymbol<LLVM::LLVMFuncOp>("main");
@@ -701,11 +698,12 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersUnreturnedClassicalControlRegister) {
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversion(*module)));
   EXPECT_TRUE(succeeded(verify(*module)));
 
-  EXPECT_FALSE(
-      module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_RESULT_ARRAY_ALLOC));
-  EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_READ_RESULT));
   EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(
-      qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
+      mlir::qir::QIR_RESULT_ARRAY_ALLOC));
+  EXPECT_TRUE(
+      module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_READ_RESULT));
+  EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(
+      mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest,
@@ -721,9 +719,10 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversion(*module)));
   EXPECT_TRUE(succeeded(verify(*module)));
 
+  EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(
+      mlir::qir::QIR_RESULT_ARRAY_ALLOC));
   EXPECT_FALSE(
-      module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_RESULT_ARRAY_ALLOC));
-  EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_READ_RESULT));
+      module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_READ_RESULT));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, LowersClassicalRegisterComparison) {
@@ -935,7 +934,7 @@ TEST_F(QCToQIRAdaptiveNativeTest, LowersReturnedRegisterMerge) {
   EXPECT_TRUE(succeeded(verify(*module)));
   size_t resultReads = 0;
   module->walk([&](LLVM::CallOp call) {
-    resultReads += call.getCallee() == qir::QIR_READ_RESULT;
+    resultReads += call.getCallee() == mlir::qir::QIR_READ_RESULT;
   });
   EXPECT_EQ(resultReads, 3);
 }
@@ -982,7 +981,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     attachTargetEnvironment(*module, TargetEnvironment(target, payload));
     ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
     EXPECT_TRUE(succeeded(verify(*module)));
-    EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_WRITE_RESULT));
+    EXPECT_TRUE(
+        module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_WRITE_RESULT));
   }
 }
 
@@ -1097,7 +1097,7 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
 
   SmallVector<Value> measurements;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_MEASURE) {
+    if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurements.push_back(call.getOperand(1));
     }
   });
@@ -1106,11 +1106,11 @@ TEST_F(QCToQIRAdaptiveNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
   SmallVector<size_t> containerPositions;
   DenseSet<StringRef> labels;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_RECORD_OUTPUT) {
+    if (call.getCallee() == mlir::qir::QIR_RECORD_OUTPUT) {
       recorded.push_back(call.getOperand(0));
-    } else if (call.getCallee() == qir::QIR_ARRAY_RECORD_OUTPUT) {
+    } else if (call.getCallee() == mlir::qir::QIR_ARRAY_RECORD_OUTPUT) {
       containerPositions.push_back(recorded.size());
-    } else if (call.getCallee() == qir::QIR_RESULT_ARRAY_RECORD_OUTPUT) {
+    } else if (call.getCallee() == mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT) {
       containerPositions.push_back(recorded.size());
       bool found = false;
       for (auto measurement : measurements) {
@@ -1303,20 +1303,20 @@ TEST_F(QCToQIRAdaptiveNativeTest, RecordsComputedStoreAfterMeasurement) {
 
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
   ASSERT_TRUE(succeeded(verify(*module)));
-  EXPECT_TRUE(
-      module->lookupSymbol<LLVM::LLVMFuncOp>(qir::QIR_BOOL_RECORD_OUTPUT));
+  EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(
+      mlir::qir::QIR_BOOL_RECORD_OUTPUT));
   SmallVector<LLVM::CallOp> measurements;
   SmallVector<LLVM::CallOp> reads;
   SmallVector<Value> allocated;
   SmallVector<Value> released;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_MEASURE) {
+    if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurements.push_back(call);
-    } else if (call.getCallee() == qir::QIR_READ_RESULT) {
+    } else if (call.getCallee() == mlir::qir::QIR_READ_RESULT) {
       reads.push_back(call);
-    } else if (call.getCallee() == qir::QIR_RESULT_ALLOC) {
+    } else if (call.getCallee() == mlir::qir::QIR_RESULT_ALLOC) {
       allocated.push_back(call.getResult());
-    } else if (call.getCallee() == qir::QIR_RESULT_RELEASE) {
+    } else if (call.getCallee() == mlir::qir::QIR_RESULT_RELEASE) {
       released.push_back(call.getOperand(0));
     }
   });
@@ -1372,114 +1372,51 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsClassicalMemrefOutput) {
                           runQCToQIRAdaptiveConversion);
 }
 
-TEST_P(QCToQIRAdaptiveTest, ProgramEquivalence) {
-  const auto& [name, programBuilder, referenceBuilder] = GetParam();
-  SCOPED_TRACE(name);
-
-  auto program = ::mqt::test::buildMLIRProgram(context.get(), programBuilder);
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Original QC IR"));
-
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Canonicalized QC IR"));
-
-  PassManager modifierLowering(context.get());
-  modifierLowering.addPass(mlir::mqt::createLowerQuantumModifiers());
-  ASSERT_TRUE(succeeded(modifierLowering.run(*program)));
-  ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversion(program.get())));
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Converted QIR"));
-
-  auto reference = ::mqt::test::buildMLIRProgram(
-      context.get(), referenceBuilder,
-      qir::QIRProgramBuilder::Profile::Adaptive, true);
-  ASSERT_TRUE(reference);
-  // The converter reserves IDs for returned arrays before scalar results.
-  llvm::SmallSetVector<Value, 4> resultPointers;
-  reference->walk([&](LLVM::StoreOp store) {
-    if (store->hasAttr(qir::QIR_RESULT_STORE_ATTR)) {
-      resultPointers.insert(store.getValue());
-    }
-  });
-  reference->walk([&](LLVM::IntToPtrOp pointer) {
-    if (llvm::any_of(pointer->getUsers(), [&](Operation* user) {
-          auto call = dyn_cast<LLVM::CallOp>(user);
-          return call && ((call.getCallee() == qir::QIR_MEASURE &&
-                           call.getOperand(1) == pointer) ||
-                          ((call.getCallee() == qir::QIR_RECORD_OUTPUT ||
-                            call.getCallee() == qir::QIR_READ_RESULT) &&
-                           call.getOperand(0) == pointer));
-        })) {
-      resultPointers.insert(pointer);
-    }
-  });
-  for (auto [index, result] : llvm::enumerate(resultPointers)) {
-    auto pointer = result.getDefiningOp<LLVM::IntToPtrOp>();
-    ASSERT_TRUE(pointer);
-    auto constant = pointer.getArg().getDefiningOp<LLVM::ConstantOp>();
-    ASSERT_TRUE(constant);
-    constant.setValueAttr(
-        IntegerAttr::get(constant.getType(), static_cast<int64_t>(index)));
-  }
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*reference, "Reference QIR IR"));
-
-  ASSERT_TRUE(
-      runQIRCleanupPipeline(reference.get(), QIRProfile::Adaptive).succeeded());
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(
-      *reference, "Canonicalized Reference QIR IR"));
-
-  ::mqt::test::expectEquivalentQIR(*program, *reference);
+TEST_P(QCToQIRAdaptiveTest, ConvertsFaithfully) {
+  ::mqt::test::expectFaithfulQIR(context.get(), GetParam(),
+                                 runQCToQIRAdaptiveConversion);
 }
 
 namespace {
 constexpr auto ADAPTIVE_ONLY_CASES = std::to_array<QIRConversionCase>({
-    ::mqt::test::qirCase("HWithoutRegister", qc::hWithoutRegister,
-                         qir::hWithoutRegister),
-    ::mqt::test::qirCase("RepeatedMeasurementToSameBit",
-                         qc::repeatedMeasurementToSameBit,
-                         qir::repeatedMeasurementToSameBit),
-    ::mqt::test::qirCase("RepeatedMeasurementToDifferentBits",
-                         qc::repeatedMeasurementToDifferentBits,
-                         qir::repeatedMeasurementToDifferentBits),
+    ::mqt::test::qirCase("HWithoutRegister", qc::hWithoutRegister),
+    ::mqt::test::measurementDependentCase("RepeatedMeasurementToSameBit",
+                                          qc::repeatedMeasurementToSameBit),
+    ::mqt::test::measurementDependentCase(
+        "RepeatedMeasurementToDifferentBits",
+        qc::repeatedMeasurementToDifferentBits),
     ::mqt::test::qirCase("MeasurementWithoutRegisters",
-                         qc::measurementWithoutRegisters,
-                         qir::measurementWithoutRegisters),
-    ::mqt::test::qirCase("ResetQubitWithoutOp", qc::resetQubitWithoutOp,
-                         qir::resetQubitWithoutOp<true>),
-    ::mqt::test::qirCase("ResetMultipleQubitsWithoutOp",
-                         qc::resetMultipleQubitsWithoutOp,
-                         qir::resetMultipleQubitsWithoutOp<true>),
-    ::mqt::test::qirCase("RepeatedResetWithoutOp", qc::repeatedResetWithoutOp,
-                         qir::repeatedResetWithoutOp<true>),
-    ::mqt::test::qirCase("ResetQubitAfterSingleOp", qc::resetQubitAfterSingleOp,
-                         qir::resetQubitAfterSingleOp<true>),
-    ::mqt::test::qirCase("ResetMultipleQubitsAfterSingleOp",
-                         qc::resetMultipleQubitsAfterSingleOp,
-                         qir::resetMultipleQubitsAfterSingleOp<true>),
-    ::mqt::test::qirCase("RepeatedResetAfterSingleOp",
-                         qc::repeatedResetAfterSingleOp,
-                         qir::repeatedResetAfterSingleOp<true>),
-    ::mqt::test::qirCase("SimpleIfOp", qc::simpleIf, qir::simpleIf),
-    ::mqt::test::qirCase("IfTwoQubits", qc::ifTwoQubits, qir::ifTwoQubits),
-    ::mqt::test::qirCase("IfElse", qc::ifElse, qir::ifElse),
-    ::mqt::test::qirCase("IfWithCreg", qc::ifWithCreg, qir::ifWithCreg),
-    ::mqt::test::qirCase("NestedIfOpForLoop", qc::nestedIfOpForLoop,
-                         qir::nestedIfOpForLoop<true>),
-    ::mqt::test::qirCase("SimpleWhile", qc::simpleWhileReset,
-                         qir::simpleWhileReset<true>),
-    ::mqt::test::qirCase("SimpleDoWhile", qc::simpleDoWhileReset,
-                         qir::simpleDoWhileReset<true>),
-    ::mqt::test::qirCase("SimpleForLoop", qc::simpleForLoop,
-                         qir::simpleForLoop<true>),
-    ::mqt::test::qirCase("NestedForLoopIfOp", qc::nestedForLoopIfOp,
-                         qir::nestedForLoopIfOp<true>),
-    ::mqt::test::qirCase("NestedForLoopWhileOp", qc::nestedForLoopWhileOp,
-                         qir::nestedForLoopWhileOp<true>),
+                         qc::measurementWithoutRegisters),
+    ::mqt::test::measurementDependentCase("ResetQubitWithoutOp",
+                                          qc::resetQubitWithoutOp),
+    ::mqt::test::measurementDependentCase("ResetMultipleQubitsWithoutOp",
+                                          qc::resetMultipleQubitsWithoutOp),
+    ::mqt::test::measurementDependentCase("RepeatedResetWithoutOp",
+                                          qc::repeatedResetWithoutOp),
+    ::mqt::test::measurementDependentCase("ResetQubitAfterSingleOp",
+                                          qc::resetQubitAfterSingleOp),
+    ::mqt::test::measurementDependentCase("ResetMultipleQubitsAfterSingleOp",
+                                          qc::resetMultipleQubitsAfterSingleOp),
+    ::mqt::test::measurementDependentCase("RepeatedResetAfterSingleOp",
+                                          qc::repeatedResetAfterSingleOp),
+    ::mqt::test::measurementDependentCase("SimpleIfOp", qc::simpleIf),
+    ::mqt::test::measurementDependentCase("IfTwoQubits", qc::ifTwoQubits),
+    ::mqt::test::measurementDependentCase("IfElse", qc::ifElse),
+    ::mqt::test::measurementDependentCase("IfWithCreg", qc::ifWithCreg),
+    ::mqt::test::measurementDependentCase("NestedIfOpForLoop",
+                                          qc::nestedIfOpForLoop),
+    ::mqt::test::measurementDependentCase("SimpleWhile", qc::simpleWhileReset),
+    ::mqt::test::measurementDependentCase("SimpleDoWhile",
+                                          qc::simpleDoWhileReset),
+    ::mqt::test::qirCase("SimpleForLoop", qc::simpleForLoop),
+    ::mqt::test::measurementDependentCase("NestedForLoopIfOp",
+                                          qc::nestedForLoopIfOp),
+    ::mqt::test::measurementDependentCase("NestedForLoopWhileOp",
+                                          qc::nestedForLoopWhileOp),
     ::mqt::test::qirCase("NestedForLoopCtrlOpWithSeparateQubit",
-                         qc::nestedForLoopCtrlOpWithSeparateQubit,
-                         qir::nestedForLoopCtrlOpWithSeparateQubit<true>),
+                         qc::nestedForLoopCtrlOpWithSeparateQubit),
     ::mqt::test::qirCase("NestedForLoopCtrlOpWithExtractedQubit",
-                         qc::nestedForLoopCtrlOpWithExtractedQubit,
-                         qir::nestedForLoopCtrlOpWithExtractedQubit<true>),
+                         qc::nestedForLoopCtrlOpWithExtractedQubit),
 });
 } // namespace
 

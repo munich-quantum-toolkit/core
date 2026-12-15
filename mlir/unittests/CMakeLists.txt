@@ -54,6 +54,19 @@ target_sources(
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
     FILES ExactUnitaryTest.h)
 
+add_library(MLIRQIRExecutionTest INTERFACE)
+target_link_libraries(
+  MLIRQIRExecutionTest
+  INTERFACE
+    GTest::gtest MLIRFuncDialect MLIRQCODDFunctionality MQT::CoreDD MQT::CoreQIRJIT
+    MQT::CoreQIRRuntime)
+target_sources(
+  MLIRQIRExecutionTest
+  INTERFACE
+  FILE_SET HEADERS
+    BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
+    FILES QIRExecutionTest.h)
+
 function(mqt_mlir_configure_unittest_target target_name)
   cmake_parse_arguments(PARSE_ARGV 1 arg "REQUIRES_EH;UNITY_GROUP_BY_DIRECTORY" "SHARDS" "")
   target_include_directories(

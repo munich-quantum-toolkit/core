@@ -15,14 +15,12 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
 
 #include "Conversion/QCToQIR/QIRConversionCases.h"
 #include "TestCaseUtils.h"
 #include "qc_programs.h"
-#include "qir_programs.h"
 
 #include "gtest/gtest.h"
 
@@ -106,8 +104,8 @@ static void expectFollowingXIsUncontrolled(
   size_t xCalls = 0;
   size_t controlledXCalls = 0;
   moduleOp->walk([&](LLVM::CallOp call) {
-    xCalls += call.getCallee() == qir::QIR_X;
-    controlledXCalls += call.getCallee() == qir::QIR_CX;
+    xCalls += call.getCallee() == mlir::qir::QIR_X;
+    controlledXCalls += call.getCallee() == mlir::qir::QIR_CX;
   });
   EXPECT_EQ(xCalls, 1);
   EXPECT_EQ(controlledXCalls, 0);
@@ -175,8 +173,8 @@ TEST_F(QCToQIRBaseNativeTest, CtrlBodyCardinalityIgnoresClassicalOps) {
     size_t xCalls = 0;
     size_t controlledXCalls = 0;
     moduleOp->walk([&](LLVM::CallOp call) {
-      xCalls += call.getCallee() == qir::QIR_X;
-      controlledXCalls += call.getCallee() == qir::QIR_CX;
+      xCalls += call.getCallee() == mlir::qir::QIR_X;
+      controlledXCalls += call.getCallee() == mlir::qir::QIR_CX;
     });
     EXPECT_EQ(xCalls, 1U);
     EXPECT_EQ(controlledXCalls, numUnitaries);
@@ -376,9 +374,9 @@ TEST_F(QCToQIRBaseNativeTest, RegisterLoadsPreserveQubitIdentity) {
   Value gateQubit;
   Value measuredQubit;
   moduleOp->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_X) {
+    if (call.getCallee() == mlir::qir::QIR_X) {
       gateQubit = call.getOperand(0);
-    } else if (call.getCallee() == qir::QIR_MEASURE) {
+    } else if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measuredQubit = call.getOperand(0);
     }
   });
@@ -401,15 +399,16 @@ TEST_F(QCToQIRBaseNativeTest, AllowsGateAfterMeasurementOnIndependentQubit) {
 
   SmallVector<LLVM::CallOp> quantumCalls;
   moduleOp->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_X || call.getCallee() == qir::QIR_CCRX ||
-        call.getCallee() == qir::QIR_MEASURE) {
+    if (call.getCallee() == mlir::qir::QIR_X ||
+        call.getCallee() == mlir::qir::QIR_CCRX ||
+        call.getCallee() == mlir::qir::QIR_MEASURE) {
       quantumCalls.push_back(call);
     }
   });
   ASSERT_EQ(quantumCalls.size(), 3);
-  EXPECT_EQ(quantumCalls[0].getCallee(), qir::QIR_X);
-  EXPECT_EQ(quantumCalls[1].getCallee(), qir::QIR_CCRX);
-  EXPECT_EQ(quantumCalls[2].getCallee(), qir::QIR_MEASURE);
+  EXPECT_EQ(quantumCalls[0].getCallee(), mlir::qir::QIR_X);
+  EXPECT_EQ(quantumCalls[1].getCallee(), mlir::qir::QIR_CCRX);
+  EXPECT_EQ(quantumCalls[2].getCallee(), mlir::qir::QIR_MEASURE);
   EXPECT_NE(quantumCalls[0].getOperand(0), quantumCalls[2].getOperand(0));
 }
 
@@ -544,7 +543,7 @@ TEST_F(QCToQIRBaseNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
 
   SmallVector<Value> measurements;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_MEASURE) {
+    if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurements.push_back(call.getOperand(1));
     }
   });
@@ -554,9 +553,9 @@ TEST_F(QCToQIRBaseNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
   DenseSet<StringRef> labels;
   SmallVector<StringRef> containerLabels;
   module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == qir::QIR_RECORD_OUTPUT) {
+    if (call.getCallee() == mlir::qir::QIR_RECORD_OUTPUT) {
       recorded.push_back(call.getOperand(0));
-    } else if (call.getCallee() == qir::QIR_ARRAY_RECORD_OUTPUT) {
+    } else if (call.getCallee() == mlir::qir::QIR_ARRAY_RECORD_OUTPUT) {
       containerPositions.push_back(recorded.size());
     } else {
       return;
@@ -567,7 +566,7 @@ TEST_F(QCToQIRBaseNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
     ASSERT_TRUE(global);
     auto label = global->getAttrOfType<StringAttr>("value");
     ASSERT_TRUE(label);
-    if (call.getCallee() != qir::QIR_RECORD_OUTPUT) {
+    if (call.getCallee() != mlir::qir::QIR_RECORD_OUTPUT) {
       containerLabels.push_back(label.getValue().split('\0').first);
     }
     EXPECT_TRUE(labels.insert(label.getValue()).second)
@@ -671,43 +670,16 @@ TEST_F(QCToQIRBaseNativeTest, RejectsDynamicClassicalRegisterIndex) {
       runQCToQIRBaseConversion);
 }
 
-TEST_P(QCToQIRBaseTest, ProgramEquivalence) {
-  const auto& [name, programBuilder, referenceBuilder] = GetParam();
-  SCOPED_TRACE(name);
-
-  auto program = ::mqt::test::buildMLIRProgram(context.get(), programBuilder);
-  ASSERT_TRUE(program);
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Original QC IR"));
-
-  ASSERT_TRUE(runQCCleanupPipeline(program.get()).succeeded());
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Canonicalized QC IR"));
-
-  PassManager modifierLowering(context.get());
-  modifierLowering.addPass(mlir::mqt::createLowerQuantumModifiers());
-  ASSERT_TRUE(succeeded(modifierLowering.run(*program)));
-  ASSERT_TRUE(succeeded(runQCToQIRBaseConversion(program.get())));
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*program, "Converted QIR"));
-
-  auto reference = ::mqt::test::buildMLIRProgram(
-      context.get(), referenceBuilder, qir::QIRProgramBuilder::Profile::Base);
-  ASSERT_TRUE(reference);
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(*reference, "Reference QIR IR"));
-
-  ASSERT_TRUE(
-      runQIRCleanupPipeline(reference.get(), QIRProfile::Base).succeeded());
-  ASSERT_TRUE(::mqt::test::verifyQIRTestStage(
-      *reference, "Canonicalized Reference QIR IR"));
-
-  ::mqt::test::expectEquivalentQIR(*program, *reference);
+TEST_P(QCToQIRBaseTest, ConvertsFaithfully) {
+  ::mqt::test::expectFaithfulQIR(context.get(), GetParam(),
+                                 runQCToQIRBaseConversion);
 }
 
 namespace {
 constexpr auto BASE_ONLY_CASES = std::to_array<QIRConversionCase>({
-    ::mqt::test::qirCase("HWithoutRegister", qc::hWithoutRegister,
-                         qir::hWithoutRegisterBase),
+    ::mqt::test::qirCase("HWithoutRegister", qc::hWithoutRegister),
     ::mqt::test::qirCase("MeasurementWithoutRegisters",
-                         qc::measurementWithoutRegisters,
-                         qir::measurementWithoutRegistersBase),
+                         qc::measurementWithoutRegisters),
 });
 } // namespace
 
