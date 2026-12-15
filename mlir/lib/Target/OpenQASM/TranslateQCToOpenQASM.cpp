@@ -1362,10 +1362,21 @@ private:
   [[nodiscard]] LogicalResult collectProgramShape(bool entryPoint = true) {
     // Debug names must yield to declared registers, regardless of operation
     // order.
+    SmallVector<cbit::AllocOp> localBits;
+    SmallVector<bufferization::MaterializeInDestinationOp> initializations;
     function.walk([&](Operation* operation) {
       if (const auto name = operation->getAttrOfType<StringAttr>(
               mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
         declaredRegisterNames.insert(name.getValue());
+      }
+      if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
+        if (alloc->getBlock() != &function.getBody().front()) {
+          localBits.push_back(alloc);
+        }
+      } else if (auto init =
+                     dyn_cast<bufferization::MaterializeInDestinationOp>(
+                         operation)) {
+        initializations.push_back(init);
       }
     });
     auto returnOp =
@@ -1503,44 +1514,23 @@ private:
     }
 
     DominanceInfo dominance(function);
-    // Nested registers are named after every initializer has been checked.
-    SmallVector<cbit::AllocOp> localBits;
-    if (function
-            .walk([&](Operation* operation) -> WalkResult {
-              if (auto alloc = dyn_cast<cbit::AllocOp>(operation)) {
-                if (alloc->getBlock() != &function.getBody().front()) {
-                  localBits.push_back(alloc);
-                }
-                return WalkResult::advance();
-              }
-              auto init = dyn_cast<bufferization::MaterializeInDestinationOp>(
-                  operation);
-              if (!init) {
-                return WalkResult::advance();
-              }
-              auto constant =
-                  init.getSource().getDefiningOp<arith::ConstantOp>();
-              auto data = constant
-                              ? dyn_cast<DenseElementsAttr>(constant.getValue())
-                              : DenseElementsAttr{};
-              if (!data || !resources.contains(init.getDest()) ||
-                  resources.at(init.getDest()).kind != ResourceKind::Array ||
-                  init->getBlock() != &function.getBody().front() ||
-                  llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
-                    return user != init &&
-                           !dominance.properlyDominates(init, user);
-                  })) {
-                return fail(init,
-                            "constant array initialization must precede every "
-                            "use of an entry-block allocation");
-              }
-              arrayInitializers_.try_emplace(init.getDest(), data);
-              return WalkResult::advance();
-            })
-            .wasInterrupted()) {
-      return failure();
+    for (auto init : initializations) {
+      auto constant = init.getSource().getDefiningOp<arith::ConstantOp>();
+      auto data = constant ? dyn_cast<DenseElementsAttr>(constant.getValue())
+                           : DenseElementsAttr{};
+      const auto resource = resources.find(init.getDest());
+      if (!data || resource == resources.end() ||
+          resource->second.kind != ResourceKind::Array ||
+          init->getBlock() != &function.getBody().front() ||
+          llvm::any_of(init.getDest().getUsers(), [&](Operation* user) {
+            return user != init && !dominance.properlyDominates(init, user);
+          })) {
+        return fail(init, "constant array initialization must precede every "
+                          "use of an entry-block allocation");
+      }
+      arrayInitializers_.try_emplace(init.getDest(), data);
     }
-
+    // Nested registers are named after every initializer has been checked.
     for (auto alloc : localBits) {
       if (failed(collectClassicalResource(alloc))) {
         return failure();
