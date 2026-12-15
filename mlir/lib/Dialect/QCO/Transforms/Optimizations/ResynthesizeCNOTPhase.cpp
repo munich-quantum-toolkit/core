@@ -444,9 +444,9 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
 
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth, ArrayRef<OwningOpRef<ModuleOp>> guarded,
-                   ModuleOp regrouped) {
-  if (candidates.empty() && guarded.empty() && !regrouped) {
+                   bool preserveDepth,
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded) {
+  if (candidates.empty() && guarded.empty()) {
     return false;
   }
   auto best = circuitCost(moduleOp);
@@ -472,21 +472,6 @@ bool selectCircuit(ModuleOp moduleOp,
   };
   consider(candidates, false);
   consider(guarded, true);
-  if (regrouped) {
-    // Include explicit global phases in the public gate counts.
-    const auto counts = [](ModuleOp module, const CircuitCost& cost) {
-      auto phases = mqt::getEntryPoint(module).front().getOps<GPhaseOp>();
-      return std::pair{cost.twoQubitGates,
-                       cost.gates + llvm::range_size(phases)};
-    };
-    if (const auto cost = circuitCost(regrouped)) {
-      const auto before = counts(winner ? winner : moduleOp, *best);
-      const auto after = counts(regrouped, *cost);
-      if (after < before && after.second <= before.second) {
-        winner = regrouped;
-      }
-    }
-  }
   if (!winner) {
     return false;
   }

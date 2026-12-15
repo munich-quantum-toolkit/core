@@ -538,35 +538,34 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
 // Remove exact identities. Only fold inverse pairs between controls to
 // preserve surrounding rotations for fusion.
 static void simplifyInput(Operation& op, IRRewriter& rewriter,
-                          llvm::SmallPtrSetImpl<Operation*>& exposed) {
+                          llvm::SmallPtrSetImpl<Operation*>* exposed) {
   const auto angle = getLiteralRotationAngle(&op);
   if (!angle && (op.getNumOperands() != 1 || op.getNumResults() != 1)) {
     return;
   }
-  const auto wires = op.getOperands().take_front(op.getNumResults());
-  const auto replace = [&](ValueRange inputs) {
-    for (auto* user : op.getUsers()) {
-      if (isa<CtrlOp>(user)) {
-        exposed.insert(user);
-      }
+  auto* first = &op;
+  if (angle != 0.) {
+    const auto wires = op.getOperands().take_front(op.getNumResults());
+    first = wires.front().getDefiningOp();
+    if (first == nullptr || first->getBlock() != op.getBlock() ||
+        !llvm::equal(first->getResults(), wires)) {
+      return;
     }
-    rewriter.replaceOp(&op, inputs);
-  };
-  if (angle == 0.) {
-    return replace(wires);
+    const bool inverse =
+        angle ? first->getName() == op.getName() &&
+                    getLiteralRotationAngle(first) == -*angle
+              : getFixedGateInverseType(first) == op.getName().getTypeID();
+    if (!inverse || !first->getOperand(0).getDefiningOp<CtrlOp>() ||
+        llvm::none_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
+      return;
+    }
   }
-  auto* first = wires.front().getDefiningOp();
-  if (first == nullptr || first->getBlock() != op.getBlock() ||
-      !llvm::equal(first->getResults(), wires)) {
-    return;
+  if (exposed != nullptr) {
+    exposed->insert_range(
+        llvm::make_filter_range(op.getUsers(), llvm::IsaPred<CtrlOp>));
   }
-  const bool inverse =
-      angle ? first->getName() == op.getName() &&
-                  getLiteralRotationAngle(first) == -*angle
-            : getFixedGateInverseType(first) == op.getName().getTypeID();
-  if (inverse && first->getOperand(0).getDefiningOp<CtrlOp>() &&
-      llvm::any_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
-    replace(first->getOperands().take_front(wires.size()));
+  rewriter.replaceOp(&op, first->getOperands().take_front(op.getNumResults()));
+  if (angle != 0.) {
     rewriter.eraseOp(first);
   }
 }
@@ -611,7 +610,12 @@ protected:
     // in decomposition before we can change their arity.
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
-    IRRewriter rewriter(&getContext());
+    // Each rewrite erases at least one operation.
+    struct Changes final : RewriterBase::Listener {
+      bool changed = false;
+      void notifyOperationErased(Operation*) override { changed = true; }
+    } changes;
+    IRRewriter rewriter(&getContext(), &changes);
     llvm::SmallPtrSet<Operation*, 8> exposed;
     std::pair<TypeID, size_t> lastInverse;
     const auto combine = [&](CtrlOp op) {
@@ -637,7 +641,7 @@ protected:
           (target->supports(first) || target->supports(op))) {
         return;
       }
-      if (alternative_ && exposed.contains(op)) {
+      if (alternative_ != nullptr && exposed.contains(op)) {
         // Only a competing group can change an isolated inverse cancellation.
         auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
         if (!inverse || (next && next.getNumControls() == controls &&
@@ -661,7 +665,6 @@ protected:
       rewriter.replaceOp(op, first.getResults());
     };
 
-    bool hasControls = false;
     getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
       if (block->getOps<CtrlOp>().empty() ||
           mayBeGraphRegion(*block->getParent())) {
@@ -675,7 +678,7 @@ protected:
           return;
         }
       }
-      hasControls = true;
+
       const bool inGate = isa<UnitaryOpInterface>(block->getParentOp());
       // Every six-CX Toffoli contains Tdg. A reset can expose nested controls.
       if (!inGate && llvm::any_of(*block, [](Operation& op) {
@@ -698,12 +701,13 @@ protected:
       for (auto& op : llvm::make_early_inc_range(*block)) {
         if (auto ctrl = dyn_cast<CtrlOp>(op)) {
           combine(ctrl);
-        } else if (!inGate && (!alternative_ || !*alternative_)) {
-          simplifyInput(op, rewriter, exposed);
+        } else if (!inGate && (alternative_ == nullptr || !*alternative_)) {
+          simplifyInput(op, rewriter,
+                        alternative_ != nullptr ? &exposed : nullptr);
         }
       }
     });
-    if (!hasControls) {
+    if (!changes.changed) {
       markAllAnalysesPreserved();
     }
   }

@@ -1004,8 +1004,8 @@ static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
   return first;
 }
 
-LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
-                                const CompilerTarget* target) {
+FailureOr<bool> elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                                  const CompilerTarget* target) {
   auto entry = mqt::getEntryPoint(moduleOp);
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   // Only the terminal permutation leaves interactions and resets in place.
@@ -1018,11 +1018,11 @@ LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
   }
   if (terminalOnly) {
     if (firstEligibleSwap == nullptr) {
-      return success();
+      return false;
     }
   } else if (!moduleOp.walk([](SWAPOp) { return WalkResult::interrupt(); })
                   .wasInterrupted()) {
-    return success();
+    return false;
   }
   // Valid QCO continues region and call operands positionally, so a region
   // needs special handling only when it contains a SWAP, observes its inputs,
@@ -1058,7 +1058,7 @@ LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
     return WalkResult::advance();
   });
   if (scan.wasInterrupted()) {
-    return success();
+    return true;
   }
   SmallVector<int64_t> output;
   IRRewriter rewriter(moduleOp.getContext());
@@ -1078,12 +1078,12 @@ LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
     tracker.run();
     tracker.finishFunction(track ? &output : nullptr);
   }
-  if (llvm::any_of(llvm::enumerate(output), [](auto entry) {
-        return static_cast<int64_t>(entry.index()) != entry.value();
-      })) {
-    return recordOutputPermutation(moduleOp, output);
+  if (!llvm::equal(
+          output, llvm::seq<int64_t>(0, static_cast<int64_t>(output.size()))) &&
+      failed(recordOutputPermutation(moduleOp, output))) {
+    return failure();
   }
-  return success();
+  return true;
 }
 
 namespace {
@@ -1095,10 +1095,13 @@ struct ElidePermutations final
 protected:
   void runOnOperation() override {
     const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
-    if (failed(elidePermutations(getOperation(), terminalOnly,
-                                 analysis ? &analysis.environment().target()
-                                          : nullptr))) {
+    const auto changed = elidePermutations(
+        getOperation(), terminalOnly,
+        analysis ? &analysis.environment().target() : nullptr);
+    if (failed(changed)) {
       signalPassFailure();
+    } else if (!*changed) {
+      markAllAnalysesPreserved();
     }
   }
 };

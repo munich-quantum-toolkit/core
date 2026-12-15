@@ -90,7 +90,8 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
                                                 const CompilerTarget& target);
 
 /// Track explicit SWAPs and recover decompositions when gates can move.
-[[nodiscard]] LogicalResult
+/// Return false if there was no permutation to process.
+[[nodiscard]] FailureOr<bool>
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
@@ -106,8 +107,7 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth,
-                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {},
-                   ModuleOp regrouped = {});
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);

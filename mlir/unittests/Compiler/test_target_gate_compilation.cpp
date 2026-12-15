@@ -946,6 +946,25 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ComparesControlGroupingsInsideBranches) {
+  auto source = QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+bit b;
+h q[0];
+b = measure q[0];
+if (b) { h q[0]; cy q[0],q[1]; ry(0) q[1]; cy q[0],q[1]; ch q[0],q[1]; }
+)");
+  MQT_ASSERT_SUCCESS(source);
+  auto program = std::move(*source).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+      makeCZTarget({{"u", 3}, {"gphase", 1}}), makePayloadSpecification()))));
+  // H and measurement outside the branch, then at most four gates inside.
+  EXPECT_EQ(program->numTwoQubitGates(), 1U);
+  EXPECT_LE(program->numGates(), 6U);
+}
+
 TEST_F(CompilerPipelineTest,
        TargetCompilationCancelsInteractionsBeforeRouting) {
   using Capability = CompilerTarget::OperationCapability;
