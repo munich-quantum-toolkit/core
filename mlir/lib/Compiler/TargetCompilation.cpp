@@ -1072,6 +1072,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       if (!route) {
         continue;
       }
+      if (route->compact) {
+        guarded.push_back(std::move(route->compact));
+      }
       if (i != 0 && i < originalCount &&
           llvm::any_of(
               ordinary,

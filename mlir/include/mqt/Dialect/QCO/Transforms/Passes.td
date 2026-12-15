@@ -598,6 +598,17 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     to one interaction per program qubit for joint routing. The search
     storage and round limits still apply to each refinement.
 
+    For straight-line target compilation the mapper can also try one
+    forward route from a compact placement. It orders the interaction
+    and device graphs with Cuthill–McKee, breaking degree ties by index,
+    and matches active wires to the first sites in the device order.
+    If an interaction spans more than two hops, the new placement must
+    shorten the longest interaction and reduce the sum of squared distances
+    weighted by interaction frequency. The mapper reports a route only
+    when it lowers the estimated native two-qubit count without increasing
+    estimated two-qubit depth. The compiler checks both depths again after
+    native synthesis.
+
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
     Disabling multithreading runs the same trials sequentially. Set both

@@ -1789,6 +1789,11 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
 TEST_F(TargetSynthesisTest, ColdCostHandlesNegativeSwapMarginalsAndRegions) {
   const auto target = makeUCxTarget();
   mlir::qco::NativeCostTracker costs(target, 2023);
+  // A backward refinement still needs the local saving from a second SWAP.
+  costs.reset(mlir::qco::WireDirection::Backward, /*trackTotals=*/false);
+  costs.appendSwap(0, 1);
+  EXPECT_EQ(costs.swapCostAdjustment(0, 1, 3), -6);
+  EXPECT_FALSE(costs.score());
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,

@@ -481,9 +481,10 @@ its layout.
 
 On an explicit graph the compiler explores a diagonal route only when its
 eligible blocks cover at least half the two-qubit interactions. The compiler
-compares diagonal rotations against the ordinary winner. Each alternative must
-improve the same cost and fit both of the winner's depth limits. A shallower
-alternative does not tighten the limits for the remaining alternatives.
+compares diagonal rotations and compact placement against the ordinary winner.
+Each alternative must improve the same cost and fit both of the winner's depth
+limits. A shallower alternative does not tighten the limits for the remaining
+alternatives.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
@@ -570,6 +571,15 @@ tries keeping the window fixed as the ready layer grows. With the default decay
 it can refine the placement with more weight on later interactions. The compiler
 carries distinct routes within the same two-SWAP margin through native
 synthesis, since cleanup can reverse their estimated order.
+
+When an interaction spans more than two hops in the winning placement, the
+mapper can try one additional forward route. It orders active wires and device
+sites with Cuthill–McKee and pairs the wires with the first sites in that order.
+This can move a wire to a spare site. The mapper tries the route only if it
+shortens the longest interaction and reduces the sum of squared distances
+weighted by interaction frequency. It keeps the route for native comparison only
+if the estimated two-qubit count decreases and estimated two-qubit depth does
+not increase.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
