@@ -712,13 +712,13 @@ static void plan(Rotation& row) {
   }
 }
 
-static size_t countInteractions(ModuleOp moduleOp) {
+size_t countInteractions(ModuleOp moduleOp) {
   return static_cast<size_t>(llvm::count_if(
       mqt::getEntryPoint(moduleOp).front().getOps<UnitaryOpInterface>(),
       [](auto op) { return op.isTwoQubit(); }));
 }
 
-static OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp) {
+OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp) {
   OwningOpRef<ModuleOp> candidate = moduleOp.cloneWithoutRegions();
   candidate->getBodyRegion().takeBody(moduleOp.getBodyRegion());
   IRMapping mapping;
