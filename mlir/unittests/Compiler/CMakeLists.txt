@@ -18,6 +18,7 @@ add_executable(
   test_program_export.cpp
   test_program_inspection.cpp
   test_programs.cpp
+  test_qir_execution.cpp
   test_qir_output.cpp
   test_quake_import.cpp
   test_resonator_routing.cpp

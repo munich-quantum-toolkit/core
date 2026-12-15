@@ -1,0 +1,205 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "dd/Edge.hpp"
+#include "mqt/Compiler/Programs.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QIR/Execution/JIT/Session.h"
+#include "mqt/Dialect/QIR/Execution/Runtime/Runtime.h"
+#include "mqt/Dialect/QIR/Utils/QIRProfile.h"
+
+#include "support/TestSupport.hpp"
+
+#include "gtest/gtest.h"
+
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <map>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+using mqt::test::value;
+
+static void expectOpenQASMSampling(std::string_view source,
+                                   std::string_view expected) {
+  auto qc = mlir::QCProgram::fromOpenQASMString(source);
+  MQT_ASSERT_SUCCESS(qc);
+  auto qco = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(qco);
+  auto sampled =
+      mlir::qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
+  MQT_ASSERT_SUCCESS(sampled);
+  ASSERT_EQ(sampled->size(), 1);
+  EXPECT_EQ(sampled->begin()->first, expected);
+  auto restored = std::move(*qco).intoQC();
+  MQT_ASSERT_SUCCESS(restored);
+  auto qir = std::move(*restored).intoQIR(mlir::QIRProfile::Adaptive);
+  MQT_ASSERT_SUCCESS(qir);
+  const auto ir = std::move(*qir).intoLLVMIR();
+  MQT_ASSERT_SUCCESS(ir);
+  auto sessionOwner = value(qir::JitSession::create(
+      *ir, "openqasm-slices", qir::Execution::Sampling, 42));
+  auto& session = *sessionOwner;
+  session.runtime().disableOutput();
+  std::vector<std::string> shots;
+  ASSERT_EQ(value(session.sample(1, shots)), 0);
+  // The JIT exposes recording order; DD strings put output bit zero on the
+  // right.
+  EXPECT_EQ(shots, std::vector<std::string>(
+                       1, std::string(expected.rbegin(), expected.rend())));
+}
+
+TEST(OpenQASMExecutionTest, ExecutesAffineQuantumSlices) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit[4] q;
+qubit[4] r;
+reset q;
+reset r;
+x q[0:2:2];
+for int i in [0:1] { cx q[2*i:2*i+1], r[2*i:2*i+1]; }
+output bit[4] result;
+result = measure r;
+)qasm",
+                         "0101");
+}
+
+TEST(OpenQASMExecutionTest, ExecutesMeasurementDependentArithmetic) {
+  auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+qubit q;
+h q;
+bit feedback = measure q;
+int[64] limit = 10000;
+if (feedback) { limit = 20000; }
+int[64] sum = 0;
+for int i in [0:limit-1] { sum += i; }
+if (sum == 199990000) { x q; }
+output bit result;
+result = measure q;
+)qasm");
+  MQT_ASSERT_SUCCESS(qc);
+  auto qir = std::move(*qc).intoQIR(mlir::QIRProfile::Adaptive);
+  MQT_ASSERT_SUCCESS(qir);
+  const auto ir = std::move(*qir).intoLLVMIR();
+  MQT_ASSERT_SUCCESS(ir);
+  auto sessionOwner = value(qir::JitSession::create(
+      *ir, "feedback-arithmetic", qir::Execution::Sampling, 42));
+  auto& session = *sessionOwner;
+  session.runtime().disableOutput();
+  EXPECT_FALSE(session.canSampleTerminal());
+  ASSERT_TRUE(session.canSampleBranches());
+  std::map<std::string, size_t> counts;
+  ASSERT_EQ(value(session.sampleCounts(100000, counts)), 0);
+  EXPECT_EQ(counts, (std::map<std::string, size_t>{{"0", 100000}}));
+}
+
+TEST(OpenQASMExecutionTest, PreservesBitstringAndSliceOrder) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+output bit[6] literal;
+output bit[3] selected;
+output bit[6] copied;
+literal = "00_1101";
+selected = literal[3:-1:1];
+copied = literal;
+for int i in [0:1] {
+  int next = uint[64](i) + uint[64](1);
+  copied[next:next+1] = copied[i:i+1];
+}
+)qasm",
+                         "000111011001101");
+}
+
+TEST(OpenQASMExecutionTest, ExecutesClassicalSliceExpressions) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+int n = 2;
+bit[6] b = "110101";
+bit[3] a = b[0:n];
+bit[4] partial;
+partial[0:1] = "10";
+output bit[3] result;
+result[0] = (a == "101") && (~b[0:n] == "010") &&
+    ((b[0:n] << uint(1)) == "010") &&
+    (rotl(b[0:n], int[8](-1)) == "110") &&
+    (rotr(b[0:n], -1) == "011") &&
+    (popcount(b[0:n]) == 2) && (uint[3](b[0:n]) == 5) && bool(b[0:n]);
+result[1] = (partial[0:1] == "10") && ((~0 ^ b[0:n]) == "010") &&
+    ((b[0:n] & ~0) == "101");
+b[n:-1:0] = "011";
+result[2] = b[0:2] == "110";
+b[0:n] = (~0 >> uint(n)) | rotl(1, n);
+result[2] = result[2] && (b[0:2] == "101");
+)qasm",
+                         "111");
+}
+
+TEST(OpenQASMExecutionTest, ExecutesInclusiveRangeBoundaries) {
+  const auto cases =
+      std::to_array<std::tuple<std::string_view, std::string_view, int>>({
+          {"[hi-1:hi]", "", 2},
+          {"[lo:hi:hi]", "", 3},
+          {"[hi-1+delta:hi]", "continue;", 2},
+          {"[lo+1+delta:-1:lo]", "", 2},
+          {"[uint(-2)+uint(delta):uint(-1)]", "", 2},
+          {"[int(-1)+delta:-1:uint(-3)]", "if (count == 2) { break; }", 2},
+          {"[2+delta:1]", "", 0},
+      });
+  for (const auto& [range, tail, count] : cases) {
+    SCOPED_TRACE(range);
+    const auto source =
+        "OPENQASM 3.1; qubit q; reset q; bit zero = measure q; "
+        "int delta = int(zero); const int hi = 9223372036854775807; "
+        "const int lo = -9223372036854775807 - 1; int count = 0; "
+        "for int i in " +
+        std::string(range) + " { count += 1; " + std::string(tail) +
+        " } "
+        "output bit ok; ok = count == " +
+        std::to_string(count) + ";";
+    expectOpenQASMSampling(source, "1");
+  }
+}
+
+TEST(QIRBatchSampling, TerminalArraysPreserveProjectionAndState) {
+  auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(
+OPENQASM 3.0; include "stdgates.inc";
+qubit[2] q; bit[3] c;
+h q[0]; rz(0.6) q[0]; x q[1];
+c[0] = measure q[1];
+c[1] = measure q[0];
+c[2] = measure q[0];
+)qasm");
+  MQT_ASSERT_SUCCESS(qc);
+  auto qir = std::move(*qc).intoQIR(mlir::QIRProfile::Adaptive);
+  MQT_ASSERT_SUCCESS(qir);
+  auto ir = std::move(*qir).intoLLVMIR();
+  MQT_ASSERT_SUCCESS(ir);
+  auto sessionOwner = value(qir::JitSession::create(
+      *ir, "terminal-arrays", qir::Execution::Sampling, 17, nullptr));
+  auto& session = *sessionOwner;
+  std::map<std::string, size_t> counts;
+  bool retained = false;
+  ASSERT_EQ(value(session.sampleCounts(32768, counts, &retained)), 0);
+  ASSERT_TRUE(retained);
+  ASSERT_EQ(counts.size(), 2);
+  EXPECT_EQ(counts.at("100") + counts.at("111"), 32768);
+  EXPECT_NEAR(static_cast<double>(counts.at("100")), 16384., 550.);
+  auto state = value(session.runtime().takeState());
+  const auto vector = value(dd::getVector(state.edge));
+  ASSERT_EQ(vector.size(), 4);
+  EXPECT_NEAR(std::abs(vector[2] - std::polar(std::sqrt(0.5), -0.3)), 0.,
+              1e-12);
+  EXPECT_NEAR(std::abs(vector[3] - std::polar(std::sqrt(0.5), 0.3)), 0., 1e-12);
+  EXPECT_NEAR(std::abs(vector[0]) + std::abs(vector[1]), 0., 1e-12);
+  state.dd->decRef(state.edge);
+}
