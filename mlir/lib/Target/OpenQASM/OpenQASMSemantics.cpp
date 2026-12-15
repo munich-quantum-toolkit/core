@@ -5956,9 +5956,19 @@ private:
       typed.kind = condition.kind == Expr::Kind::And ? ConditionKind::And
                                                      : ConditionKind::Or;
       MQT_OQ3_TRY_ASSIGN(lhs, analyzeCondition(*condition.lhs, &condition));
-      MQT_OQ3_TRY_ASSIGN(rhs, analyzeCondition(*condition.rhs, &condition));
+      const auto& left = program.conditions[lhs];
+      const bool skipped = left.kind == ConditionKind::Literal &&
+                           left.literal == (condition.kind == Expr::Kind::Or);
+      {
+        const llvm::SaveAndRestore typeCheckOnly(typeCheckOnly_,
+                                                 typeCheckOnly_ || skipped);
+        MQT_OQ3_TRY_ASSIGN(rhs, analyzeCondition(*condition.rhs, &condition));
+        typed.rhs = rhs;
+      }
+      if (skipped) {
+        return lhs;
+      }
       typed.lhs = lhs;
-      typed.rhs = rhs;
       break;
     }
     case Expr::Kind::Equal:

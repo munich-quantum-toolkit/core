@@ -2744,6 +2744,23 @@ const bool castValue = false && bool(1 / 0);
             std::string::npos);
 }
 
+TEST(OpenQASMFrontendTest, SkippedOperandsWithRuntimeValuesAreTypeChecked) {
+  for (const auto* condition : {
+           "false && (int[8](300.0) == 0 || x)",
+           "false && ((1 / 0 == 0) || x)",
+           "true || (int[8](300.0) == 0 && x)",
+       }) {
+    const auto source =
+        std::string("OPENQASM 3.1; bool x = true; bool r = ") + condition + ";";
+    auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+    EXPECT_TRUE(analyzed) << source << ": "
+                          << analyzed.diagnostics.front().message;
+  }
+  expectFirstDiagnostic(
+      "OPENQASM 3.1; bool x = true; bool r = false && (1 || x);",
+      "logical operators require bool operands");
+}
+
 TEST(OpenQASMFrontendTest, ConstantBitwiseOperandsTakeTheSizedWidth) {
   // The runtime result of ~(3 & a) with uint[8] a = 5 is 254.
   auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
