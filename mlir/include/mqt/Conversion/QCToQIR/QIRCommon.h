@@ -105,7 +105,7 @@ struct LoweringState {
       returnedOutputs;
 
   /// Result pointers for returned measurements, resolved during conversion.
-  DenseMap<Operation*, qir::OutputRecord> measuredResults;
+  DenseMap<Operation*, Value> measuredResults;
 
   /// Number of static results assigned after the reserved register IDs.
   size_t numScalarResults = 0;

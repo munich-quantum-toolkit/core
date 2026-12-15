@@ -44,7 +44,6 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -516,89 +515,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnsupportedEntryOutputs) {
     expectConversionFailure(*module, expected, runQCToQIRBaseConversion);
     EXPECT_TRUE(succeeded(verify(*module)));
   }
-}
-
-TEST_F(QCToQIRBaseNativeTest, PreservesOutputOrderMultiplicityAndLabels) {
-  qc::QCProgramBuilder builder(&context);
-  builder.initialize();
-  SmallVector<Value> registers;
-  SmallVector<Value> bits;
-  for (StringRef name : {"c", "c_0", "named_result"}) {
-    auto qubit = builder.allocQubit();
-    auto reg = builder.allocClassicalBitRegister(1, name.str());
-    registers.push_back(reg);
-    bits.push_back(builder.measure(qubit, reg, 0));
-  }
-  bits.push_back(builder.measure(builder.allocQubit()));
-  SmallVector<Value> outputs{
-      registers[0], registers[1], bits[3], bits[0],
-      registers[2], bits[1],      bits[3], registers[1],
-  };
-
-  auto module = builder.finalize(outputs);
-  ASSERT_TRUE(module);
-  ASSERT_TRUE(succeeded(verify(*module)));
-  ASSERT_TRUE(succeeded(runQCToQIRBaseConversion(*module)));
-  ASSERT_TRUE(succeeded(verify(*module)));
-
-  SmallVector<Value> measurements;
-  module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == mlir::qir::QIR_MEASURE) {
-      measurements.push_back(call.getOperand(1));
-    }
-  });
-  ASSERT_EQ(measurements.size(), 4U);
-  SmallVector<Value> recorded;
-  SmallVector<size_t> containerPositions;
-  DenseSet<StringRef> labels;
-  SmallVector<StringRef> containerLabels;
-  module->walk([&](LLVM::CallOp call) {
-    if (call.getCallee() == mlir::qir::QIR_RECORD_OUTPUT) {
-      recorded.push_back(call.getOperand(0));
-    } else if (call.getCallee() == mlir::qir::QIR_ARRAY_RECORD_OUTPUT) {
-      containerPositions.push_back(recorded.size());
-    } else {
-      return;
-    }
-    auto address = call.getOperands().back().getDefiningOp<LLVM::AddressOfOp>();
-    ASSERT_TRUE(address);
-    auto global = module->lookupSymbol<LLVM::GlobalOp>(address.getGlobalName());
-    ASSERT_TRUE(global);
-    auto label = global->getAttrOfType<StringAttr>("value");
-    ASSERT_TRUE(label);
-    if (call.getCallee() != mlir::qir::QIR_RECORD_OUTPUT) {
-      containerLabels.push_back(label.getValue().split('\0').first);
-    }
-    EXPECT_TRUE(labels.insert(label.getValue()).second)
-        << label.getValue().str();
-  });
-  EXPECT_EQ(recorded, (SmallVector<Value>{measurements[0], measurements[1],
-                                          measurements[3], measurements[0],
-                                          measurements[2], measurements[1],
-                                          measurements[3], measurements[1]}));
-  EXPECT_EQ(containerPositions, (SmallVector<size_t>{0, 1, 4, 7}));
-  ASSERT_EQ(containerLabels.size(), 4U);
-  EXPECT_EQ(containerLabels[0], "c");
-  EXPECT_EQ(containerLabels[1], "c_0");
-  EXPECT_EQ(containerLabels[2], "named_result");
-  EXPECT_TRUE(
-      module->lookupSymbol<LLVM::GlobalOp>("qir.result_label_named_result"));
-  auto main = module->lookupSymbol<LLVM::LLVMFuncOp>("main");
-  ASSERT_TRUE(main);
-  for (const StringRef key : {"required_num_qubits", "required_num_results"}) {
-    EXPECT_TRUE(llvm::is_contained(main.getPassthroughAttr(),
-                                   builder.getStrArrayAttr({key, "4"})));
-  }
-  EXPECT_TRUE(llvm::is_contained(
-      main.getPassthroughAttr(),
-      builder.getStrArrayAttr({"qir_profiles", "base_profile"})));
-  EXPECT_TRUE(main.getFunctionType().getReturnType().isInteger(64));
-  main.walk([&](LLVM::ReturnOp op) {
-    ASSERT_EQ(op.getNumOperands(), 1U);
-    auto code = op.getOperand(0).getDefiningOp<LLVM::ConstantOp>();
-    ASSERT_TRUE(code);
-    EXPECT_EQ(cast<IntegerAttr>(code.getValue()).getInt(), 0);
-  });
 }
 
 TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementClassicalStore) {

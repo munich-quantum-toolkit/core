@@ -661,30 +661,23 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   auto returned = returnOp.getOperand(0);
   SmallVector<qir::OutputRecord> outputs;
   outputs.reserve(state.returnedOutputs.size());
-  for (const auto& output : state.returnedOutputs) {
+  for (auto [position, output] : llvm::enumerate(state.returnedOutputs)) {
+    auto& record = outputs.emplace_back();
     if (const auto* index = std::get_if<int64_t>(&output)) {
-      auto value = builder.createOrFold<LLVM::ExtractValueOp>(
+      record.value = builder.createOrFold<LLVM::ExtractValueOp>(
           returnOp.getLoc(), returned, ArrayRef<int64_t>{*index});
-      outputs.push_back({
-          .label = "__unnamed__" + std::to_string(outputs.size()),
-          .value = value,
-      });
-      continue;
-    }
-    if (const auto* array = std::get_if<qir::ArrayOutput>(&output)) {
-      outputs.push_back({
-          .label = "__unnamed__" + std::to_string(outputs.size()),
-          .value = array,
-      });
-      continue;
-    }
-    auto* operation = std::get<Operation*>(output);
-    if (auto* const it = state.cregs.find(operation); it != state.cregs.end()) {
-      const auto& reg = it->second;
-      outputs.push_back({.label = reg.label, .value = &reg});
+    } else if (const auto* array = std::get_if<qir::ArrayOutput>(&output)) {
+      record.value = array;
     } else {
-      outputs.push_back(state.measuredResults.at(operation));
+      auto* operation = std::get<Operation*>(output);
+      if (auto* const it = state.cregs.find(operation);
+          it != state.cregs.end()) {
+        record = {.label = it->second.label, .value = &it->second};
+        continue;
+      }
+      record.value = state.measuredResults.at(operation);
     }
+    record.label = "__unnamed__" + std::to_string(position);
   }
   if (isa<LLVM::LLVMStructType>(returned.getType())) {
     auto status = builder.createOrFold<LLVM::ExtractValueOp>(
@@ -1171,12 +1164,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
     auto* definition = operand.getDefiningOp();
     if (isa_and_nonnull<MeasureOp>(definition)) {
-      state.measuredResults.try_emplace(
-          definition, qir::OutputRecord{
-                          .label = "__unnamed__" +
-                                   std::to_string(state.returnedOutputs.size()),
-                          .value = Value{},
-                      });
+      state.measuredResults.try_emplace(definition);
       state.returnedOutputs.push_back(definition);
     } else if (auto* const it = state.cregs.find(definition);
                it != state.cregs.end()) {

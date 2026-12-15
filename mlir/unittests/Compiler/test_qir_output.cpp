@@ -402,6 +402,70 @@ TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
   }
 }
 
+TEST_F(CompilerPipelineTest, PreservesRepeatedQIROutputsAndLabels) {
+  // Together the two shots distinguish all four measurement sources.
+  for (const unsigned mask : {1U, 2U}) {
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    SmallVector<Value> registers;
+    SmallVector<Value> bits;
+    for (StringRef name : {"c", "c_0", "named_result"}) {
+      auto qubit = builder.allocQubit();
+      if ((bits.size() & mask) != 0) {
+        builder.x(qubit);
+      }
+      auto reg = builder.allocClassicalBitRegister(1, name.str());
+      registers.push_back(reg);
+      bits.push_back(builder.measure(qubit, reg, 0));
+    }
+    auto last = builder.allocQubit();
+    builder.x(last);
+    auto bit = builder.measure(last);
+    SmallVector<Value> outputs{
+        registers[0], registers[1], bit, bits[0],
+        registers[2], bits[1],      bit, registers[1],
+    };
+    auto input =
+        value(QCProgram::fromModule(context, builder.finalize(outputs)));
+    for (auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
+      auto program = value(input.copy().intoQIR(profile));
+      const auto ir = value(std::move(program).intoLLVMIR());
+      EXPECT_TRUE(StringRef(ir).contains("\"required_num_qubits\"=\"4\""));
+      EXPECT_TRUE(StringRef(ir).contains("\"required_num_results\"=\"4\""));
+      std::string recorded;
+      llvm::raw_string_ostream sink(recorded);
+      auto session = value(::qir::JitSession::create(
+          ir, "repeated", ::qir::Execution::Sampling, 42, &sink));
+      std::vector<std::string> shots;
+      ASSERT_EQ(value(session->sample(1, shots)), 0);
+      EXPECT_EQ(shots,
+                std::vector<std::string>{mask == 1 ? "01100111" : "00101010"});
+
+      SmallVector<StringRef> lines;
+      StringRef(recorded).split(lines, '\n');
+      SmallVector<StringRef> labels;
+      SmallVector<size_t> arrays;
+      for (auto line : lines) {
+        if (line.consume_front("OUTPUT\t")) {
+          if (line.starts_with("ARRAY\t")) {
+            arrays.push_back(labels.size());
+          }
+          labels.push_back(line.rsplit('\t').second);
+        }
+      }
+      EXPECT_EQ(arrays, (SmallVector<size_t>{0, 2, 6, 10}));
+      ASSERT_EQ(labels.size(), 12U) << recorded;
+      EXPECT_EQ(std::set<StringRef>(labels.begin(), labels.end()).size(),
+                labels.size());
+      EXPECT_EQ(labels[0], "c");
+      EXPECT_EQ(labels[2], "c_0");
+      EXPECT_EQ(labels[6], "named_result");
+      EXPECT_EQ(labels[4], "__unnamed__2");
+      EXPECT_EQ(labels[9], "__unnamed__6");
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, QIRCleanupPromotesClassicalStorage) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
 qubit q;

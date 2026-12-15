@@ -579,7 +579,7 @@ struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
     }
 
     if (returnedResult != state.measuredResults.end()) {
-      returnedResult->second.value = result;
+      returnedResult->second = result;
     }
 
     auto fnSig = LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});

@@ -306,61 +306,36 @@ LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
   return function;
 }
 
-static LLVM::AddressOfOp createResultLabel(OpBuilder& builder, Operation* op,
-                                           StringRef label,
-                                           StringRef symbolPrefix,
+static LLVM::AddressOfOp createResultLabel(OpBuilder& builder,
+                                           LLVM::LLVMFuncOp main, Location loc,
                                            SymbolTable& symbols,
-                                           LLVM::LLVMFuncOp main) {
+                                           StringAttr name, StringRef label) {
   const OpBuilder::InsertionGuard guard(builder);
-  auto moduleOp = cast<ModuleOp>(symbols.getOp());
-
-  auto symbolName = builder.getStringAttr((symbolPrefix + "_" + label).str());
-
-  auto global = symbols.lookup<LLVM::GlobalOp>(symbolName);
+  auto moduleOp = main->getParentOfType<ModuleOp>();
+  auto global = symbols.lookup<LLVM::GlobalOp>(name);
   auto initializer = builder.getStringAttr(label.str() + '\0');
   if (!global || !global.getConstant() || global.getAddrSpace() != 0 ||
       global.getValueAttr() != initializer) {
-    const auto llvmArrayType =
-        LLVM::LLVMArrayType::get(builder.getIntegerType(8), label.size() + 1);
-
-    // Create the declaration at the start of the module
     builder.setInsertionPointToStart(moduleOp.getBody());
-
-    auto globalOp = LLVM::GlobalOp::create(
-        builder, op->getLoc(), llvmArrayType, /*isConstant=*/true,
-        LLVM::Linkage::Internal, symbolName, initializer);
-    globalOp->setAttr("addr_space", builder.getI32IntegerAttr(0));
-    globalOp->setAttr("dso_local", builder.getUnitAttr());
-    symbolName = symbols.insert(globalOp);
+    global = LLVM::GlobalOp::create(
+        builder, loc,
+        LLVM::LLVMArrayType::get(builder.getI8Type(), label.size() + 1),
+        /*isConstant=*/true, LLVM::Linkage::Internal, name, initializer);
+    symbols.insert(global);
   }
-
-  // Create AddressOfOp
-  // Shall be added to the first block of the `main` function in the module
-  if (!main) {
-    llvm::reportFatalInternalError("Main function not found");
-  }
-  auto& firstBlock = *main.getBlocks().begin();
-  builder.setInsertionPointToStart(&firstBlock);
-
-  auto addressOfOp = LLVM::AddressOfOp::create(
-      builder, op->getLoc(), LLVM::LLVMPointerType::get(builder.getContext()),
-      symbolName);
-
-  return addressOfOp;
+  builder.setInsertionPointToStart(&main.front());
+  return LLVM::AddressOfOp::create(builder, loc, global);
 }
 
 LLVM::AddressOfOp createResultLabel(OpBuilder& builder, Operation* op,
                                     StringRef label, StringRef symbolPrefix) {
-  auto moduleOp = dyn_cast<ModuleOp>(op);
-  if (!moduleOp) {
-    moduleOp = op->getParentOfType<ModuleOp>();
+  auto main = getMainFunction(op);
+  if (!main) {
+    llvm::reportFatalInternalError("Main function not found");
   }
-  if (!moduleOp) {
-    llvm::reportFatalInternalError("Module not found");
-  }
-  SymbolTable symbols(moduleOp);
-  return createResultLabel(builder, op, label, symbolPrefix, symbols,
-                           getMainFunction(op));
+  SymbolTable symbols(main->getParentOfType<ModuleOp>());
+  auto name = builder.getStringAttr((symbolPrefix + "_" + label).str());
+  return createResultLabel(builder, main, op->getLoc(), symbols, name, label);
 }
 
 Value createPointerFromIndex(OpBuilder& builder, const Location loc,
@@ -400,8 +375,9 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
       label = base.str() + "_" + std::to_string(++suffix);
       topLevel = false;
     }
-    return createResultLabel(builder, anchor, label, "qir.result_label",
-                             symbols, main)
+    // Keep the full label only in the string data, once per output.
+    auto name = builder.getStringAttr("l" + std::to_string(labels.size()));
+    return createResultLabel(builder, main, loc, symbols, name, label)
         .getResult();
   };
 
@@ -496,31 +472,23 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
     if (failed(record(QIR_ARRAY_RECORD_OUTPUT, {size, label}))) {
       return failure();
     }
-    if (reg.booleanStorage) {
-      for (int64_t index = 0; index < reg.size; ++index) {
-        Value bit;
-        {
-          // QIR requires output recording to follow all computation.
-          OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPoint(firstRecord);
-          auto position = LLVM::ConstantOp::create(
-              builder, loc, builder.getI64IntegerAttr(index));
-          auto address =
-              LLVM::GEPOp::create(builder, loc, ptrType, builder.getI1Type(),
-                                  reg.array, ValueRange{position});
-          bit =
-              LLVM::LoadOp::create(builder, loc, builder.getI1Type(), address);
-        }
-        auto bitLabel = createLabel(output.label + "_" + std::to_string(index));
-        if (failed(recordScalar(bit, bitLabel))) {
-          return failure();
-        }
+    for (int64_t index = 0; index < reg.size; ++index) {
+      Value bit;
+      if (reg.booleanStorage) {
+        // QIR requires output recording to follow all computation.
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPoint(firstRecord);
+        auto position = LLVM::ConstantOp::create(
+            builder, loc, builder.getI64IntegerAttr(index));
+        auto address =
+            LLVM::GEPOp::create(builder, loc, ptrType, builder.getI1Type(),
+                                reg.array, ValueRange{position});
+        bit = LLVM::LoadOp::create(builder, loc, builder.getI1Type(), address);
+      } else {
+        bit = reg.results[static_cast<size_t>(index)];
       }
-      continue;
-    }
-    for (auto [index, ptr] : llvm::enumerate(reg.results)) {
       auto bitLabel = createLabel(output.label + "_" + std::to_string(index));
-      if (failed(recordScalar(ptr, bitLabel))) {
+      if (failed(recordScalar(bit, bitLabel))) {
         return failure();
       }
     }
