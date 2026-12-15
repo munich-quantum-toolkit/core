@@ -13,6 +13,7 @@
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/LinkedListBase.hpp"
 #include "dd/MemoryManager.hpp"
 
 #include <algorithm>
@@ -138,12 +139,17 @@ Complex ComplexTable::lookupRoot(const fp re, const fp im) {
   if (classIm != NOT_STATIC) {
     absIm = STATIC_PARTS[classIm];
   }
-  auto [it, inserted] = exactRoots.try_emplace({absRe, absIm}, nullptr);
+  // Roots live outside the memory manager, so its sweep sees bucket entries
+  // only. Map values keep their addresses across rehashing.
+  auto [it, inserted] = exactRoots.try_emplace({absRe, absIm});
   if (inserted) {
-    it->second = newEntry(absRe, absIm);
+    it->second.re = absRe;
+    it->second.im = absIm;
+    it->second.hash = ComplexEntry::hashOf(absRe, absIm);
+    ++stats.numEntries;
     stats.numBuckets = table.size() + exactRoots.bucket_count();
   }
-  return Complex::tagged(it->second, tags);
+  return Complex::tagged(&it->second, tags);
 }
 
 ComplexEntry* ComplexTable::newEntry(const fp re, const fp im) {
@@ -275,36 +281,31 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 
   const auto reachedLimit = possiblyNeedsCollection();
   const auto before = stats.numEntries;
-  std::erase_if(exactRoots, [&](const auto& item) {
-    auto* entry = item.second;
+  std::erase_if(exactRoots, [&](auto& item) {
+    auto* entry = &item.second;
     if (ComplexEntry::isMarked(entry)) {
       ComplexEntry::unmark(entry);
       return false;
     }
-    memoryManager->returnEntry(*entry);
     --stats.numEntries;
     return true;
   });
-  for (auto& head : table) {
-    ComplexEntry* curr = head;
-    ComplexEntry* prev = nullptr;
-    while (curr != nullptr) {
-      ComplexEntry* next = curr->next();
-      if (ComplexEntry::isMarked(curr)) {
-        ComplexEntry::unmark(curr);
-        prev = curr;
-      } else {
-        if (prev == nullptr) {
-          head = next;
-        } else {
-          prev->setNext(next);
-        }
-        memoryManager->returnEntry(*curr);
-        --stats.numEntries;
-      }
-      curr = next;
+  // Survivors are few after most collections, so rebuilding the buckets from a
+  // linear walk over memory beats unlinking dead entries chain by chain.
+  std::ranges::fill(table, nullptr);
+  std::size_t live = 0U;
+  memoryManager->sweep<ComplexEntry>([&](ComplexEntry& entry) {
+    if (!ComplexEntry::isMarked(&entry)) {
+      return false;
     }
-  }
+    const auto key = bucket(entry.re == 0. ? 0U : cell(entry.re),
+                            entry.im == 0. ? 0U : cell(entry.im));
+    entry.LLBase::setNext(table[key]);
+    table[key] = &entry;
+    ++live;
+    return true;
+  });
+  stats.numEntries = live + exactRoots.size();
 
   // Adapt the threshold to live entries so a mostly full table does not
   // trigger a complete scan on every subsequent collection request.

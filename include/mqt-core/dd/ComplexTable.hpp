@@ -91,18 +91,17 @@ public:
 
   /// Perform garbage collection.
   ///
-  /// If collection is forced or the limit is reached, return all unmarked
-  /// entries to the memory manager and clear the marks of the kept entries.
-  /// Based on how many entries remain, the garbage collection limit is
-  /// adjusted.
+  /// If collection is forced or the limit is reached, remove all unmarked
+  /// entries and clear the marks of the kept entries. Based on how many
+  /// entries remain, the garbage collection limit is adjusted.
   /// @param force Whether to force garbage collection.
-  /// @returns The number of entries returned to the available list.
+  /// @returns The number of removed entries.
   std::size_t garbageCollect(bool force = false) noexcept;
 
   /// Clear the table.
   ///
-  /// Discards bucket heads and resets counters and the collection limit.
-  /// Entry storage remains owned by the memory manager.
+  /// Discards bucket heads and matrix root weights, and resets counters and
+  /// the collection limit. Entry storage remains owned by the memory manager.
   void clear() noexcept;
 
 private:
@@ -117,11 +116,11 @@ private:
 
   /// Intrusive bucket chains; rehashing preserves entry addresses and flags.
   Table table = Table(NBUCKET);
-  /// Matrix root weights share the memory manager and mark/sweep ownership.
+  /// Matrix root weights, stored by value outside the memory manager.
   ///
   /// Exact keys keep lookup independent of tolerance and avoid tiny-value
   /// chains.
-  std::unordered_map<std::pair<fp, fp>, ComplexEntry*, PairHash> exactRoots;
+  std::unordered_map<std::pair<fp, fp>, ComplexEntry, PairHash> exactRoots;
 
   /// A power-of-two cell width between eight and sixteen times the tolerance
   /// keeps each tolerance interval within the central and one adjacent cell.
