@@ -193,8 +193,8 @@ template <typename OpType> struct EraseOp final : OpConversionPattern<OpType> {
 /// @param main The main LLVM function
 /// @param ctx The MLIR context
 /// @param state The lowering state
-void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                   LoweringState& state);
+[[nodiscard]] LogicalResult
+addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx, LoweringState& state);
 
 /// Populates common conversion patterns for QC-to-QIR lowering.
 ///

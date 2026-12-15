@@ -158,6 +158,7 @@ inline StringRef selectQISFunctionName(const StringRef body,
 /// the first argument is an array of controls and the second is either the
 /// single target or a tuple containing parameters followed by targets.
 /// Qubit stores carry a role attribute for resource counting after lowering.
+/// Returns null after diagnosing a symbol conflict.
 LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor, Location loc,
                          ValueRange parameters, ValueRange controls,
                          ValueRange targets, StringRef fnName);
@@ -184,7 +185,7 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 /// @param op The operation requesting the function (for context)
 /// @param fnName The name of the QIR function
 /// @param fnType The LLVM function type signature
-/// @return The LLVM function declaration
+/// @return The declaration, or null after diagnosing a symbol conflict.
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType);

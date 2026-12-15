@@ -1079,8 +1079,13 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, RejectsConflictingOutputRecorders) {
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsConflictingQIRSymbols) {
   for (const auto* conflict : {
+           "llvm.func @__quantum__qis__mz__body()",
+           "func.func private @__quantum__qis__x__body(%q: !qc.qubit) { return "
+           "}",
+           "llvm.mlir.global internal constant @__quantum__qis__x__body(0 : "
+           "i64) : i64",
            "func.func private @__quantum__rt__int_record_output(%n: i64, "
            "%label: !llvm.ptr) { return }",
            "llvm.func @__quantum__rt__int_record_output(i32, !llvm.ptr)",
@@ -1092,13 +1097,16 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsConflictingOutputRecorders) {
     auto moduleOp = parseSourceString<ModuleOp>(std::string("module { ") +
                                                     conflict + R"mlir(
           func.func @main() -> i64 attributes {mqt.entry_point} {
+            %q = qc.alloc : !qc.qubit
+            qc.x %q : !qc.qubit
+            %m = qc.measure %q : !qc.qubit -> i1
             %n = arith.constant 7 : i64
             return %n : i64
           }
         })mlir",
                                                 &context);
     ASSERT_TRUE(moduleOp);
-    expectConversionFailure(*moduleOp, "conflicting QIR output recorder",
+    expectConversionFailure(*moduleOp, "conflicting QIR",
                             runQCToQIRAdaptiveConversionSimple);
   }
 }

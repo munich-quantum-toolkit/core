@@ -111,7 +111,9 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
         voidType, llvm::to_vector(ValueRange(operands).getTypes()));
     auto declaration =
         getOrCreateFunctionDeclaration(builder, anchor, fnName, signature);
-    return LLVM::CallOp::create(builder, loc, declaration, operands);
+    return declaration
+               ? LLVM::CallOp::create(builder, loc, declaration, operands)
+               : LLVM::CallOp{};
   }
   assert(!controls.empty() &&
          "generic controlled specialization requires controls");
@@ -128,6 +130,9 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
       LLVM::LLVMFunctionType::get(ptrType, {i32Type, i64Type});
   auto arrayCreate = getOrCreateFunctionDeclaration(
       builder, anchor, QIR_ARRAY_CREATE, arrayCreateType);
+  if (!arrayCreate) {
+    return {};
+  }
   auto elementSize =
       LLVM::ConstantOp::create(
           builder, loc,
@@ -147,6 +152,9 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
       LLVM::LLVMFunctionType::get(ptrType, {ptrType, i64Type});
   auto arrayElement = getOrCreateFunctionDeclaration(
       builder, anchor, QIR_ARRAY_ELEMENT, arrayElementType);
+  if (!arrayElement) {
+    return {};
+  }
   for (const auto& [index, control] : llvm::enumerate(controls)) {
     auto indexValue = LLVM::ConstantOp::create(builder, loc,
                                                builder.getI64IntegerAttr(
@@ -177,6 +185,9 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
     const auto tupleCreateType = LLVM::LLVMFunctionType::get(ptrType, i64Type);
     auto tupleCreate = getOrCreateFunctionDeclaration(
         builder, anchor, QIR_TUPLE_CREATE, tupleCreateType);
+    if (!tupleCreate) {
+      return {};
+    }
     auto sizeValue =
         LLVM::ConstantOp::create(builder, loc,
                                  builder.getI64IntegerAttr(static_cast<int64_t>(
@@ -204,6 +215,9 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
       LLVM::LLVMFunctionType::get(voidType, {ptrType, ptrType});
   auto controlled =
       getOrCreateFunctionDeclaration(builder, anchor, fnName, controlledType);
+  if (!controlled) {
+    return {};
+  }
   auto call = LLVM::CallOp::create(builder, loc, controlled,
                                    ValueRange{controlArray, gateArgs});
 
@@ -215,11 +229,17 @@ LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor,
   if (usesTuple) {
     auto tupleRelease = getOrCreateFunctionDeclaration(
         builder, anchor, QIR_TUPLE_RELEASE, releaseType);
+    if (!tupleRelease) {
+      return {};
+    }
     LLVM::CallOp::create(builder, loc, tupleRelease,
                          ValueRange{gateArgs, decrement});
   }
   auto arrayRelease = getOrCreateFunctionDeclaration(
       builder, anchor, QIR_ARRAY_RELEASE, releaseType);
+  if (!arrayRelease) {
+    return {};
+  }
   LLVM::CallOp::create(builder, loc, arrayRelease,
                        ValueRange{controlArray, decrement});
   return call;
@@ -253,28 +273,20 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op) {
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType) {
-  // Check if the function already exists
-  auto* fnDecl =
-      SymbolTable::lookupNearestSymbolFrom(op, builder.getStringAttr(fnName));
-
-  if (fnDecl == nullptr) {
-
-    const OpBuilder::InsertionGuard guard(builder);
-
-    // Create the declaration at the end of the module
-    auto moduleOp = dyn_cast<ModuleOp>(op);
-    if (!moduleOp) {
-      moduleOp = op->getParentOfType<ModuleOp>();
-    }
-    if (!moduleOp) {
-      llvm::reportFatalInternalError("Module not found");
-    }
-    builder.setInsertionPointToEnd(moduleOp.getBody());
-
-    fnDecl = LLVM::LLVMFuncOp::create(builder, op->getLoc(), fnName, fnType);
+  auto moduleOp = dyn_cast<ModuleOp>(op);
+  if (!moduleOp) {
+    moduleOp = op->getParentOfType<ModuleOp>();
   }
-
-  auto function = cast<LLVM::LLVMFuncOp>(fnDecl);
+  auto type = cast<LLVM::LLVMFunctionType>(fnType);
+  auto declaration =
+      LLVM::lookupOrCreateFn(builder, moduleOp, fnName, type.getParams(),
+                             type.getReturnType(), type.isVarArg());
+  if (failed(declaration) || !declaration->isExternal() ||
+      declaration->getCConv() != LLVM::CConv::C) {
+    op->emitError("conflicting QIR declaration: ") << fnName;
+    return {};
+  }
+  auto function = *declaration;
   // Rebuilding argument attributes on every call dominates measurement-heavy
   // lowering, so set them only when they are missing.
   const auto ensureArgAttr = [&](unsigned index, StringRef name) {
@@ -358,7 +370,6 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
   auto ptrType = LLVM::LLVMPointerType::get(ctx);
   auto voidType = LLVM::LLVMVoidType::get(ctx);
   assert(main && "output recording requires the entry function");
-  Operation* anchor = main;
   auto loc = main.getLoc();
   SymbolTable symbols(main->getParentOfType<ModuleOp>());
   llvm::StringSet<> outputLabels;
@@ -387,14 +398,12 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
                           ValueRange operands) -> LogicalResult {
     auto& declaration = declarations[name];
     if (!declaration) {
-      auto function = LLVM::lookupOrCreateFn(
-          builder, symbols.getOp(), name, llvm::to_vector(operands.getTypes()),
-          voidType);
-      if (failed(function) || !function->isExternal() ||
-          function->getCConv() != LLVM::CConv::C) {
-        return anchor->emitError("conflicting QIR output recorder: ") << name;
+      auto type = LLVM::LLVMFunctionType::get(
+          voidType, llvm::to_vector(operands.getTypes()));
+      declaration = getOrCreateFunctionDeclaration(builder, main, name, type);
+      if (!declaration) {
+        return failure();
       }
-      declaration = *function;
     }
     auto call = LLVM::CallOp::create(builder, loc, declaration, operands);
     if (!firstRecord) {
@@ -416,7 +425,7 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
     if (type == ptrType) {
       return record(QIR_RECORD_OUTPUT, {value, label});
     }
-    return anchor->emitError("unsupported QIR output type: ") << type;
+    return main.emitError("unsupported QIR output type: ") << type;
   };
   for (const auto& output : outputs) {
     auto label = createLabel(output.label, true);
@@ -468,6 +477,10 @@ LogicalResult emitOutputRecording(OpBuilder& builder, LLVM::LLVMFuncOp main,
       continue;
     }
 
+    if (!reg.booleanStorage &&
+        reg.results.size() != static_cast<size_t>(reg.size)) {
+      return main.emitError("QIR result count does not match register size");
+    }
     // Record the array header, then each Result or Boolean element.
     if (failed(record(QIR_ARRAY_RECORD_OUTPUT, {size, label}))) {
       return failure();

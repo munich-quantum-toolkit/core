@@ -397,9 +397,9 @@ LogicalResult LoweringState::nameNativeCall(LLVM::CallOp call, StringRef name,
 }
 
 /// Emit a global phase if the target keeps global phases.
-static void emitNativePhase(ConversionPatternRewriter& rewriter,
-                            Operation* anchor, double phase,
-                            const LoweringState& state) {
+static LogicalResult emitNativePhase(ConversionPatternRewriter& rewriter,
+                                     Operation* anchor, double phase,
+                                     const LoweringState& state) {
   const std::optional<double> parameter = phase;
   const auto* capability =
       state.nativeTarget
@@ -407,14 +407,18 @@ static void emitNativePhase(ConversionPatternRewriter& rewriter,
                           ArrayRef<CompilerTarget::SiteId>{})
           .capability;
   if (capability == nullptr) {
-    return;
+    return success();
   }
   Value value = LLVM::ConstantOp::create(rewriter, anchor->getLoc(),
                                          rewriter.getF64FloatAttr(phase));
   auto call = qir::emitQISCall(rewriter, anchor, anchor->getLoc(), value, {},
                                {}, QIR_GPHASE);
+  if (!call) {
+    return failure();
+  }
   call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
                 rewriter.getStringAttr(nativeQISName(capability->name())));
+  return success();
 }
 
 /// Helper to convert a QC operation to a LLVM CallOp
@@ -466,8 +470,9 @@ static LogicalResult convertUnitaryToCallOp(
         }
       }
       nativeDeclaration = true;
-      if (alias->globalPhase != 0.) {
-        emitNativePhase(rewriter, op, -alias->globalPhase, state);
+      if (alias->globalPhase != 0. &&
+          failed(emitNativePhase(rewriter, op, -alias->globalPhase, state))) {
+        return failure();
       }
     }
     if (!genericControls && !controls.empty() && fnName == genericName) {
@@ -479,6 +484,9 @@ static LogicalResult convertUnitaryToCallOp(
   }
   auto call = qir::emitQISCall(rewriter, op, op.getLoc(), callParameters,
                                controls, targets, fnName);
+  if (!call) {
+    return failure();
+  }
   if (!nativeName.empty()) {
     call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
                   rewriter.getStringAttr(nativeName));
@@ -638,8 +646,8 @@ struct ConvertQCCtrlOp final : StatefulOpConversionPattern<CtrlOp> {
 
 } // namespace
 
-void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                   LoweringState& state) {
+LogicalResult addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
+                            LoweringState& state) {
   OpBuilder builder(ctx);
   auto ptrType = LLVM::LLVMPointerType::get(ctx);
   auto voidType = LLVM::LLVMVoidType::get(ctx);
@@ -649,8 +657,12 @@ void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   auto initSig = LLVM::LLVMFunctionType::get(voidType, ptrType);
   auto initDec =
       getOrCreateFunctionDeclaration(builder, main, QIR_INITIALIZE, initSig);
+  if (!initDec) {
+    return failure();
+  }
   auto zero = LLVM::ZeroOp::create(builder, main->getLoc(), ptrType);
   LLVM::CallOp::create(builder, main->getLoc(), initDec, zero.getResult());
+  return success();
 }
 
 LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
