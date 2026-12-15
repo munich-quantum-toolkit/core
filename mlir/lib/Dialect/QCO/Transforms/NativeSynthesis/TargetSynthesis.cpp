@@ -55,6 +55,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Rewrite/PatternApplicator.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/TypeID.h"
@@ -1540,6 +1541,57 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   return true;
 }
 
+// A numeric run can only fuse at its head. Collect the inputs before
+// rewriting so other circuits can use the greedy driver unchanged.
+static bool composeNumericRuns(ModuleOp moduleOp,
+                               const FrozenRewritePatternSet& patterns) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      !llvm::hasSingleElement(moduleOp.getBody()->getOperations())) {
+    return false;
+  }
+  const auto member = [](UnitaryOpInterface gate) {
+    return gate && gate.isSingleQubit() && !isa<BarrierOp>(gate.getOperation());
+  };
+  SmallVector<Value> inputs;
+  for (auto& op : entry.front()) {
+    if (op.getNumRegions() != 0) {
+      auto* body = getSingleTargetGate(dyn_cast<CtrlOp>(op));
+      if (body == nullptr || body->getNumRegions() != 0) {
+        return false;
+      }
+    }
+    auto gate = dyn_cast<UnitaryOpInterface>(op);
+    if (!member(gate)) {
+      continue;
+    }
+    // Equatorial half turns also have a pair rewrite inside a run.
+    if (isa<ROp>(op) || !gate.hasCompileTimeKnownUnitaryMatrix()) {
+      return false;
+    }
+    auto input = gate.getInputQubit(0);
+    if (!member(input.getDefiningOp<UnitaryOpInterface>()) &&
+        member(uniqueUnitaryUser(gate.getOutputQubit(0)))) {
+      inputs.push_back(input);
+    }
+  }
+  PatternApplicator applicator(patterns);
+  applicator.applyDefaultCostModel();
+  PatternRewriter rewriter(moduleOp.getContext());
+  for (auto input : inputs) {
+    // The input survives replacement. A shorter run can now absorb
+    // a Z rotation across the preceding entangler.
+    while (member(uniqueUnitaryUser(input))) {
+      auto* head = *input.user_begin();
+      rewriter.setInsertionPoint(head);
+      if (failed(applicator.matchAndRewrite(head, rewriter))) {
+        break;
+      }
+    }
+  }
+  return true;
+}
+
 /// Compose native runs from their candidate operations.
 static LogicalResult
 composeNativeSingleQubitRuns(ModuleOp moduleOp,
@@ -1789,7 +1841,9 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
-    if (cleanup_ && !cleanupWires(moduleOp, /*beforeSynthesis=*/true)) {
+    const bool wiresOnly =
+        cleanup_ && cleanupWires(moduleOp, /*beforeSynthesis=*/true);
+    if (cleanup_ && !wiresOnly) {
       OpPassManager pm(ModuleOp::getOperationName());
       pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
           .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
@@ -1985,9 +2039,12 @@ protected:
       decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
           patterns, *targetBasis, &target, &phases);
       auto config = compositionConfig;
-      if (failed(composeNativeSingleQubitRuns(
-              moduleOp, std::move(patterns),
-              config.setListener(emissionListener)))) {
+      FrozenRewritePatternSet frozen(std::move(patterns));
+      const bool composed =
+          wiresOnly && uniform && composeNumericRuns(moduleOp, frozen);
+      if (!composed &&
+          failed(composeNativeSingleQubitRuns(
+              moduleOp, frozen, config.setListener(emissionListener)))) {
         signalPassFailure();
         return;
       }

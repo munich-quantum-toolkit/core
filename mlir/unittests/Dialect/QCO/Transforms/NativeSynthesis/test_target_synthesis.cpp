@@ -902,6 +902,30 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
     return llvm::SmallVector<Value>{};
   });
   check(acrossCz, 1);
+
+  // Lowering CX to CZ introduces a Hadamard on either side. The first
+  // combines with Ry to give Z. The second shortens the following run,
+  // which can then absorb that Z across the CZ.
+  auto framed = build([](QCOProgramBuilder& builder) {
+    auto control = builder.staticQubit(0);
+    auto input = builder.ry(std::numbers::pi / 2., builder.staticQubit(1));
+    auto [first, second] = builder.cx(control, input);
+    builder.sink(first);
+    builder.sink(
+        builder.u(std::numbers::pi / 2. + .61, 0., std::numbers::pi, second));
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> compiled = framed->clone();
+  attachTestEnvironment(*compiled, target);
+  mlir::PassManager manager(context.get());
+  mlir::qco::populateTargetNativeSynthesisPipeline(manager);
+  ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*compiled)));
+  expectEquivalent(framed, compiled);
+  EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
+  EXPECT_LE(countOps<mlir::qco::SXOp>(*compiled) + countOps<XOp>(*compiled),
+            2U);
+  EXPECT_LE(countOps<RZOp>(*compiled), 1U);
 }
 
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
