@@ -488,22 +488,22 @@ Removing a virtual CZ can force the resonator scheduler to insert extra MOVEs.
 
 ### Routing trials
 
-On an explicit coupling graph, the mapper first tries to place interacting
-qubits on adjacent sites. A complete placement can avoid routing trials. If only
-the most frequent interactions fit, the mapper can use that placement as a
-starting layout and route the remaining gates.
+On an explicit coupling graph, the mapper looks for a placement that puts
+interacting qubits on adjacent sites. One placement can cover all branches and
+loop bodies, even when the number of iterations is unknown. For example, if one
+branch uses qubits 0 and 2 and the other uses 1 and 2, placing them in the order
+0, 2, 1 on a line makes both interactions adjacent.
 
-The mapper records the operations on each wire of a straight-line circuit. When
-routing requires repeated traversals, it can also record individual branches and
-loop bodies. For example, a loop inside a conditional can reuse its wire records
-while the mapper follows the program graph around the loop. The mapper also uses
-the graph when it cannot record a complete block.
+A complete placement can avoid routing trials. When the mapper knows how often
+each pair interacts, it can also start by placing the most frequent interactions
+and route the remaining gates. It does not assume how often a branch runs.
 
-Layout trials and final SWAP insertion use the same records. A barrier releases
-its wires together when the last one arrives. After each search the mapper
-retries blocked interactions and keeps track of wires waiting for their
-partners. Lookahead stays within each block. Branches still converge on a common
-layout and loop iterations restore the entry layout.
+The mapper records the operations on each program wire once. Layout trials and
+final SWAP insertion use the same records, including the gates before, inside
+and after a branch or loop. Lookahead stops at each control-flow operation that
+carries qubits. A barrier releases its wires together when the last one arrives.
+After each search the mapper retries blocked interactions and keeps track of
+wires waiting for their partners.
 
 The mapper prefers layouts for which it can estimate the native two-qubit gate
 count. It ranks them by that count and then by estimated depth. It ranks the
@@ -514,20 +514,22 @@ across commuting gates, can change the final count.
 
 Trials can share numeric gate matrices even when native support varies by site.
 On targets with uniform support, they can also reuse the native cost of each
-recorded two-qubit gate. The mapper evaluates gate fusion in each layout. On
-recorded wires, two trials that reach the same layout would take the same route
-backwards. If the earlier trial reached that layout on its first forward route,
-the later trial can skip the remaining rounds. The earlier trial has at least as
-many rounds left and wins ties.
+recorded two-qubit gate. The mapper evaluates gate fusion in each layout. Two
+trials that reach the same layout would take the same route backwards. If the
+earlier trial reached that layout on its first forward route, the later trial
+can skip the remaining rounds. The earlier trial has at least as many rounds
+left and wins ties.
 
-On straight-line circuits the mapper records the best SWAP sequences for each
-trial, so it can insert the winning sequence without repeating the search. The
-extra storage scales with the number of recorded SWAPs.
+The mapper saves the SWAP sequences found by each trial and replays the winner
+without repeating the searches. Branches still need a common exit layout, and a
+loop must restore its entry layout for the next iteration. The extra storage
+scales with the wire records and saved SWAPs.
 
-When several layouts compete and the winner still needs SWAPs, the mapper can
-refine that layout using the same round limit. It favors moves that bring ready
-pairs closer together, using later interactions to break ties. This requires a
-native cost estimate, nonzero lookahead, refinement rounds and search storage.
+For straight-line circuits, the mapper can refine the winning layout if several
+layouts compete and the winner still needs SWAPs. It uses the same round limit
+and favors moves that bring ready pairs closer together, using later
+interactions to break ties. This requires a native cost estimate, nonzero
+lookahead, refinement rounds and search storage.
 
 When the lookahead can cover a full layer of disjoint pairs, the mapper also
 tries keeping the window fixed as the ready layer grows. With the default decay

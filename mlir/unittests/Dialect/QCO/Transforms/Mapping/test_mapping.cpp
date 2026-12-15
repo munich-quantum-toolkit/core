@@ -3424,7 +3424,7 @@ TEST_F(MappingPassFixture, PlaceCountedLoopInteractionsWithoutRouting) {
   }
 }
 
-TEST_F(MappingPassFixture, KeepFallbackForUnsupportedLoopInteractions) {
+TEST_F(MappingPassFixture, EmbedNestedInteractionsWithoutKnownTripCounts) {
   const auto target = getSquareGridTarget(2);
   for (const StringRef mode :
        {"permuted", "unknown", "branch", "zero", "overflow"}) {
@@ -3508,12 +3508,10 @@ TEST_F(MappingPassFixture, KeepFallbackForUnsupportedLoopInteractions) {
     EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     size_t swaps = 0;
     moduleOp->walk([&](SWAPOp) { ++swaps; });
-    if (mode == "overflow") {
-      EXPECT_EQ(swaps, 0U);
-    } else {
-      // The fallback's identity start cannot embed the 0-1-2 path.
-      EXPECT_GT(swaps, 0U);
-    }
+    // The path fits the square in a different order, even when execution
+    // frequencies are unknown. A zero-trip body must still be executable.
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), target));
+    EXPECT_EQ(swaps, 0U);
   }
 }
 
@@ -4573,6 +4571,8 @@ TEST_F(MappingPassFixture, RouteMeasuredBranchesOnReorderedWires) {
       builder.sink(builder.measure(qubit, bits, static_cast<int64_t>(i)).first);
     }
     auto moduleOp = builder.finalize(bits);
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     ASSERT_TRUE(succeeded(runMapping(
         *moduleOp, target,
         MappingPassOptions{.niterations = 1, .ntrials = 3, .seed = 42})));

@@ -451,20 +451,15 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     and inserts `qco.swap` operations to ensure that all two-qubit operations
     are executable on the target architecture, a process known as routing.
 
-    The mapper records each wire in a straight-line circuit once. For repeated
-    traversals it also records complete bodies of `qco.if`, `qco.index_switch`,
-    `scf.for` and `scf.while` independently. Records follow the order of the
-    qubit arguments. Each trial maps those arguments to program qubits at
-    region entry and uses its current layout to locate them after SWAPs.
+    The mapper records operations on each program wire in block order.
+    Region arguments inherit the program qubits of their corresponding
+    inputs, even when the region uses a subset of wires in a different order.
     Layout trials and final SWAP insertion advance through the same records.
     A barrier waits for all its wires. After each search the mapper retries
     the blocked pairs and retains unmatched arrivals. Lookahead uses a copy
     of this frontier in physical site order.
-
-    In blocks with nested qubit control flow or incomplete wire traversals,
-    the mapper follows the program graph. Virtual SWAPs then exchange cursors
-    at their two physical sites. Both traversal directions stop at region
-    boundaries, including on topology-only targets. Child blocks start from
+    Both traversal directions stop at control-flow operations that carry
+    qubits, including on topology-only targets. Child blocks start from
     the entry layout, branches converge, and loop bodies restore their entry
     layout. For `scf.while`, the before-region exit places the after region
     and loop results; the after region restores the loop-entry layout.
@@ -526,12 +521,13 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     layouts, and native-cost tracking use additional memory. Concurrent trials
     share precomputed Weyl coordinates and eligible two-qubit matrices.
     A uniform target also allows reuse of individual two-qubit gate costs.
-    The mapper stores numeric single-qubit matrices with the wire records
-    for repeated traversals. Each trial tracks fusion in its own layout.
+    For repeated traversals the mapper saves numeric single-qubit matrices
+    with the wire records. Each trial tracks fusion in its own layout.
 
-    For straight-line scalar interactions and scalar `scf.for` loops with
-    positive static trip counts, the pass first checks the identity layout.
-    Nested loops contribute interaction weights according to their trip counts.
+    The identity layout must cover all branches and loops to skip routing.
+    Every retained body must be executable, even for a zero-trip loop.
+    Positive static `scf.for` trip counts weight the interactions in each
+    body, including nested loops.
     For disjoint paths and isolated program qubits, the pass also tries to
     embed all paths along a single walk on the target. The walk prefers
     neighbors with fewer unused edges. A bounded embedding search also tries the
@@ -556,8 +552,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     gates alone do not separate runs. If the selected layout needs no SWAPs,
     only control flow that carries qubits needs a final routing traversal.
     When no complete embedding is available, the greedy layout places
-    frequently interacting qubits near each other. Other control flow and
-    zero or unknown trip counts use identity and random starts.
+    frequently interacting qubits near each other if the weights are known.
+    With branches, `scf.while`, or zero or unknown trip counts, the mapper
+    can use a common embedding that needs no ranking. Otherwise it keeps
+    identity and random starts without guessing execution frequencies.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
@@ -572,16 +570,18 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     It refines each distinct starting layout once. Each trial performs up to
     `niterations` rounds of forward and backward routing, stopping when
     a forward traversal needs no SWAPs or a round returns to its starting
-    layout. On recorded wire streams, a trial can also stop if an earlier
-    trial reached the same end layout in its first forward traversal. Both
-    would refine the same layout, and the earlier trial wins ties. With zero
-    rounds the starting layouts are compared directly.
+    layout. A trial can also stop if an earlier trial reached the same end
+    layout in its first forward traversal. Both would refine the same
+    layout, and the earlier trial wins ties. With zero rounds the starting
+    layouts are compared directly.
 
-    On straight-line circuits the mapper records each trial's best SWAP
-    sequence and replays the winning sequence when it rewrites the circuit.
-    If several layouts were scored and the winner still needs SWAPs, the
-    mapper can refine that layout for up to `niterations` rounds. This requires
-    a native cost estimate, enabled refinement, lookahead and search storage.
+    The mapper records the SWAPs found by each search and replays the
+    winning searches in traversal order across all regions. It reconciles
+    branch layouts and restores loop layouts at the same boundaries.
+    For straight-line circuits, the mapper can refine the winning layout for
+    up to `niterations` rounds if several layouts were scored and the winner
+    still needs SWAPs. This requires a native cost estimate, enabled
+    refinement, lookahead and search storage.
 
     The extra refinement prefers SWAPs that shorten the sum of distances
     between ready pairs. It breaks ties by the distance saved on later
