@@ -23,9 +23,9 @@
 #include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <type_traits>
 #include <vector>
@@ -211,29 +211,24 @@ private:
     stats[v].numBuckets = tables[v].size();
   }
 
-  /// Combine the hashes of the child edges of a node.
+  // Rotate between children to preserve their order. Shift the stable node
+  // ID past the two sign bits in the weight.
+  // Mix once per node for both the bucket index and its fingerprint.
   template <class Node>
   [[nodiscard]] static std::size_t fullHash(const Node& p) noexcept {
     std::size_t key = 0U;
     for (const auto& succ : p.e) {
-      hashCombine(key, std::hash<Edge<Node>>{}(succ));
+      const auto id = succ.p == nullptr ? 0U : succ.p->id;
+      key =
+          std::rotl(key, 29) ^ succ.w.key() ^ (static_cast<uint64_t>(id) << 2U);
     }
-    return key;
-  }
-
-  /// Return the filter bit of a combined hash.
-  ///
-  /// The multiplication moves the low bits, which differ most between nodes,
-  /// into the top bits that select the filter bit.
-  [[nodiscard]] static std::uint64_t
-  filterBit(const std::size_t full) noexcept {
-    return Bucket::filterBit(full * 0x9e3779b97f4a7c15ULL);
+    return murmur64(key);
   }
 
   /// Link a node in front of the bucket of its combined hash @p full.
   void link(NodeBase& p, const std::size_t full) noexcept {
     auto& bucket = tables[p.v][full & (tables[p.v].size() - 1)];
-    p.setNext(bucket.push(&p, filterBit(full)));
+    p.setNext(bucket.push(&p, Bucket::filterBit(full)));
   }
 
   /// Search for a node in the bucket of its combined hash.
@@ -246,7 +241,7 @@ private:
     static_assert(std::is_base_of_v<NodeBase, Node>,
                   "Node must be derived from NodeBase");
     const auto& head = tables[p.v][full & (tables[p.v].size() - 1)];
-    if (!head.mayContain(filterBit(full))) {
+    if (!head.mayContain(Bucket::filterBit(full))) {
       return Node::getTerminal();
     }
     Node* bucket = static_cast<Node*>(head.head());

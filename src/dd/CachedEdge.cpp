@@ -69,9 +69,10 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
   auto weights = std::array{e[0].w, e[1].w};
   fp scale = 1.;
   auto mag2 = std::array{weights[0].mag2(), weights[1].mag2()};
-  // The coefficients can be representable even when their squares are not.
-  // Remove a common binary scale for the norm and complex division only.
-  if (!std::isnormal(mag2[0] + mag2[1])) [[unlikely]] {
+  // A finite norm can still lose the smaller ratio when complex division
+  // forms products at the requested tolerance. Scale only at the extremes.
+  const auto sum = mag2[0] + mag2[1];
+  if (!std::isnormal(sum * ComplexNumbers::tolerance())) [[unlikely]] {
     const auto largest = std::max({
         std::abs(weights[0].r),
         std::abs(weights[0].i),

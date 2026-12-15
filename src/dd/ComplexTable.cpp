@@ -15,7 +15,6 @@
 #include "dd/DDDefinitions.hpp"
 
 #include <algorithm>
-#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -32,22 +31,9 @@ ComplexTable::ComplexTable(const size_t initialGCLim)
 
 fp ComplexTable::cell(const fp val) const noexcept {
   assert(val >= 0.);
-  static_assert(std::numeric_limits<fp>::is_iec559 &&
-                std::numeric_limits<fp>::digits == 53 &&
-                std::numeric_limits<fp>::max_exponent == 1024);
-  // Mask mantissa bits instead of converting val / cellWidth to an integer:
-  // that quotient can overflow for large finite values or tiny tolerances.
-  const auto bits = std::bit_cast<std::uint64_t>(val);
-  const auto exponent = static_cast<int>((bits >> 52U) & 2047U);
-  const auto shift = cellExponent + 1075 - std::max(1, exponent);
-  if (shift > 52) {
-    return 0;
-  }
-  if (shift > 0) {
-    return std::bit_cast<fp>(
-        bits & (~std::uint64_t{0} << static_cast<unsigned>(shift)));
-  }
-  return val;
+  // If the quotient overflows, adjacent values are already farther apart
+  // than the cell width, so the value is its own lower endpoint.
+  return std::min(val, std::floor(val * inverseWidth) * cellWidth);
 }
 
 template <bool RootWeight>
@@ -141,15 +127,12 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
       }
     }
   };
-  // Real and imaginary numbers are common; zero is always in cell zero.
-  const auto reCell = re == 0. ? 0. : cell(re);
-  const auto imCell = im == 0. ? 0. : cell(im);
-  const auto hash = ComplexEntry::hashOf(reCell, imCell);
+  const auto reCell = cell(re);
+  const auto imCell = cell(im);
+  const auto hash = cellHash(reCell, imCell);
   scan(hash);
   if (distance != 0.) {
-    // A cell spans at least eight tolerances, so the tolerance square reaches
-    // at most one adjacent cell per axis. Cell bounds are multiples of the
-    // cell width, so their bits identify their cells.
+    // The tolerance interval can reach only one neighboring cell per axis.
     const auto adjacent = [&](const fp value, const fp lower) {
       if (value - eps < lower) {
         return lower - cellWidth;
@@ -160,12 +143,12 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
     const auto reOther = exactRe ? reCell : adjacent(re, reCell);
     const auto imOther = exactIm ? imCell : adjacent(im, imCell);
     if (reOther != reCell) {
-      scan(ComplexEntry::hashOf(reOther, imCell));
+      scan(cellHash(reOther, imCell));
     }
     if (imOther != imCell) {
-      scan(ComplexEntry::hashOf(reCell, imOther));
+      scan(cellHash(reCell, imOther));
       if (reOther != reCell) {
-        scan(ComplexEntry::hashOf(reOther, imOther));
+        scan(cellHash(reOther, imOther));
       }
     }
   }
@@ -201,10 +184,13 @@ void ComplexTable::rehash(const std::size_t size) {
 void ComplexTable::updateTolerance() {
   assert(std::isnormal(ComplexNumbers::tolerance()) &&
          ComplexNumbers::tolerance() > 0.);
-  // Eight to sixteen tolerances per cell keeps clustered chains short.
-  const auto exponent = std::ilogb(ComplexNumbers::tolerance()) + 4;
-  cellWidth = std::ldexp(1., exponent);
-  if (std::exchange(cellExponent, exponent) != exponent &&
+  // Use 32 to 64 tolerances per cell to limit neighbor probes. Cap the
+  // width at the largest finite power of two for extreme tolerances.
+  const auto exponent = std::ilogb(ComplexNumbers::tolerance()) + 6;
+  const auto width = std::ldexp(
+      1., std::min(exponent, std::numeric_limits<fp>::max_exponent - 1));
+  inverseWidth = 1. / width;
+  if (std::exchange(cellWidth, width) != width &&
       memoryManager.getStats().numUsed != 0U) {
     rehash(table.size());
   }
@@ -216,13 +202,10 @@ bool ComplexTable::possiblyNeedsCollection() const noexcept {
 }
 
 std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
-  // nothing to be done if garbage collection is not forced, and the limit has
-  // not been reached, or the current count is minimal.
   if ((!force && !possiblyNeedsCollection()) || stats.numEntries == 0) {
     return 0;
   }
 
-  const auto reachedLimit = possiblyNeedsCollection();
   const auto before = stats.numEntries;
   std::erase_if(exactRoots, [](const Root& root) {
     if (!ComplexEntry::isMarked(&root.entry)) {
@@ -243,14 +226,9 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
   });
   stats.numEntries = memoryManager.getStats().numUsed + exactRoots.size();
 
-  // Adapt the threshold to live entries so a mostly full table does not
-  // trigger a complete scan on every subsequent collection request.
-  if (stats.numEntries > gcLimit / 10 * 9) {
-    gcLimit = stats.numEntries + initialGCLimit;
-  } else if (reachedLimit && stats.numEntries < gcLimit / 128) {
-    // Only a sweep that this limit triggered says that the limit is too high.
-    gcLimit /= 2;
-  }
+  // Leave room for a quarter of the surviving weights to amortize the
+  // next sweep. Small diagrams get at least the initial allowance.
+  gcLimit = stats.numEntries + std::max(initialGCLimit, stats.numEntries / 4U);
   return before - stats.numEntries;
 }
 

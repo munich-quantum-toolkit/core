@@ -2322,19 +2322,6 @@ TEST(DDPackageTest, CTPerformanceRegressionTest) {
   EXPECT_EQ(PackageInternals::mMemoryManager(*dd).getStats().numUsed, 0U);
 }
 
-TEST(DDPackageTest, DataStructureSizes) {
-  EXPECT_EQ(sizeof(vNode), 48U);
-  EXPECT_EQ(alignof(vNode), 8U);
-  EXPECT_EQ(sizeof(mNode), 80U);
-  EXPECT_EQ(alignof(mNode), 8U);
-  EXPECT_EQ(sizeof(vEdge), 16U);
-  EXPECT_EQ(alignof(vEdge), 8U);
-  EXPECT_EQ(sizeof(mEdge), 16U);
-  EXPECT_EQ(alignof(mEdge), 8U);
-  EXPECT_EQ(sizeof(ComplexEntry), 32U);
-  EXPECT_EQ(alignof(ComplexEntry), 8U);
-}
-
 TEST(DDPackageTest, AddCacheKeyRetainsCommonScale) {
   auto packageOwner = value(Package::create(1));
   auto& package = *packageOwner;

@@ -246,6 +246,19 @@ TEST(StateGenerationTest, FromVector) {
   EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
+TEST(StateGenerationTest, SmallVectorPreservesRelativePhase) {
+  const auto tolerance = ComplexNumbers::tolerance();
+  const llvm::scope_exit restore(
+      [&] { value(ComplexNumbers::setTolerance(tolerance)); });
+  value(ComplexNumbers::setTolerance(1e-300));
+  auto dd = value(Package::create(1));
+  // The norm is representable, but products in the complex quotient underflow.
+  const CVec input{{1e-100, 1e-100}, {1e-230, -1e-230}};
+  const auto output = value(getVector(value(makeStateFromVector(input, *dd))));
+  EXPECT_NEAR(output[1].real() / input[1].real(), 1., 1e-14);
+  EXPECT_NEAR(output[1].imag() / input[1].imag(), 1., 1e-14);
+}
+
 TEST(StateGenerationTest, MakeZeroInvalidArguments) {
 
   // Test: Misconfigured package (# of qubits).

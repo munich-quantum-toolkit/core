@@ -34,10 +34,8 @@ struct ComplexValue;
 class ComplexNumbers {
 
 public:
-  /// Default constructor.
-  explicit ComplexNumbers(ComplexTable& table) : uniqueTable(&table) {};
-  /// Default destructor.
-  ~ComplexNumbers() = default;
+  /// Intern weights in the given table.
+  explicit ComplexNumbers(ComplexTable& table) : uniqueTable(&table) {}
 
   /// Set the numerical tolerance for comparisons of floats.
   ///
@@ -61,7 +59,7 @@ public:
   /// @param a The complex number.
   /// @returns The squared magnitude.
   [[nodiscard]] static fp mag2(const Complex& a) noexcept {
-    return static_cast<ComplexValue>(a).mag2();
+    return a.magnitudes().mag2();
   }
 
   /// Compute the magnitude of a complex number.
@@ -69,7 +67,7 @@ public:
   /// @param a The complex number.
   /// @returns The magnitude.
   [[nodiscard]] static fp mag(const Complex& a) noexcept {
-    return static_cast<ComplexValue>(a).mag();
+    return a.magnitudes().mag();
   }
 
   /// Compute the argument of a complex number.

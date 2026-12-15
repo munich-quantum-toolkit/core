@@ -39,18 +39,15 @@ struct ComplexEntry final : LLBase {
   fp re{};
   /// The magnitude of the imaginary part.
   fp im{};
-  /// The hash of (re, im), independent of the entry address.
-  std::size_t hash{};
 
   ComplexEntry() = default;
-  constexpr ComplexEntry(fp real, fp imag) noexcept
-      : re(real), im(imag), hash(hashOf(real, imag)) {}
+  constexpr ComplexEntry(fp real, fp imag) noexcept : re(real), im(imag) {}
 
-  /// Compute the hash of the magnitudes of a complex number.
-  [[nodiscard]] static constexpr std::size_t hashOf(const fp re,
-                                                    const fp im) noexcept {
-    return murmur64(std::bit_cast<std::uint64_t>(re) ^
-                    (std::bit_cast<std::uint64_t>(im) * 0x9e3779b97f4a7c15ULL));
+  /// Combine the magnitude bits before mixing a weight, cell or node hash.
+  [[nodiscard]] static constexpr uint64_t keyOf(const fp re,
+                                                const fp im) noexcept {
+    return std::bit_cast<uint64_t>(re) ^
+           (std::bit_cast<uint64_t>(im) * 0x9e3779b97f4a7c15ULL);
   }
 
   /// Read the next pointer without the collection flag.
@@ -98,8 +95,8 @@ private:
   static constexpr std::uintptr_t MARK_FLAG = 0b1U;
 };
 
-static_assert(sizeof(ComplexEntry) == 32);
-static_assert(alignof(ComplexEntry) >= 4);
+static_assert(sizeof(ComplexEntry) == 24);
+static_assert(alignof(ComplexEntry) == 8);
 
 namespace constants {
 /// The number of complex numbers whose parts are each 0, 1/sqrt(2), or 1 in
@@ -192,8 +189,7 @@ public:
   /// otherwise.
   /// @see ComplexValue::approximatelyZero
   [[nodiscard]] bool approximatelyZero() const noexcept {
-    return exactlyZero() ||
-           static_cast<ComplexValue>(*this).approximatelyZero();
+    return exactlyZero() || magnitudes().approximatelyZero();
   }
 
   /// Get the real part.
@@ -235,6 +231,7 @@ public:
   }
 
 private:
+  friend class UniqueTable;
   friend class ComplexNumbers;
   friend class ComplexTable;
   friend class Package;
@@ -259,6 +256,14 @@ private:
   }
   [[nodiscard]] std::uintptr_t tag() const noexcept {
     return reinterpret_cast<std::uintptr_t>(tagged_) & TAGS;
+  }
+
+  [[nodiscard]] ComplexValue magnitudes() const noexcept {
+    return {entry()->re, entry()->im};
+  }
+
+  [[nodiscard]] uint64_t key() const noexcept {
+    return ComplexEntry::keyOf(entry()->re, entry()->im) ^ tag();
   }
 
   /// The entry address with the quadrant tags.
@@ -307,13 +312,8 @@ inline ComplexValue operator/(const Complex& c1, const fp real) {
 
 /// Hash function for complex numbers.
 template <> struct std::hash<dd::Complex> {
-  /// Compute the hash value for a complex number.
-  ///
-  /// Combines the stored hash of the magnitudes with the canonical quadrant
-  /// tags, so the result depends on the value only.
-  /// @param c The complex number to compute the hash value for.
-  /// @returns The hash value.
-  std::size_t operator()(dd::Complex const& c) const noexcept {
-    return c.entry()->hash ^ (c.tag() * 0x9e3779b97f4a7c15ULL);
+  /// Hash the signed value independently of the entry address.
+  std::size_t operator()(const dd::Complex& c) const noexcept {
+    return dd::murmur64(c.key());
   }
 };

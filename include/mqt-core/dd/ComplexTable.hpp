@@ -39,16 +39,11 @@ namespace dd {
 /// must be positive and normal.
 class ComplexTable {
   /// Initial power-of-two bucket count.
-  static constexpr std::size_t NBUCKET = 16384U;
+  static constexpr std::size_t NBUCKET = 8192U;
   static constexpr std::size_t MAX_BUCKETS = 4194304U;
 
-  /// The initial garbage collection limit.
-  ///
-  /// The initial garbage collection limit is the number of entries that
-  /// must be present in the table before garbage collection is triggered.
-  /// Increasing this number reduces the number of garbage collections, but
-  /// increases the memory usage.
-  static constexpr std::size_t INITIAL_GC_LIMIT = 32768U;
+  /// Minimum number of new weights between collections.
+  static constexpr std::size_t INITIAL_GC_LIMIT = 16384U;
 
 public:
   /// Create an empty table.
@@ -105,7 +100,7 @@ private:
   };
   struct RootHash {
     size_t operator()(const Root& root) const noexcept {
-      return root.entry.hash;
+      return murmur64(ComplexEntry::keyOf(root.entry.re, root.entry.im));
     }
   };
 
@@ -114,9 +109,8 @@ private:
   /// Set elements keep their addresses across rehashes.
   std::unordered_set<Root, RootHash> exactRoots;
 
-  /// A power-of-two cell width between eight and sixteen times the tolerance
-  /// keeps each tolerance interval within the central and one adjacent cell.
-  int cellExponent = -1074;
+  // Power-of-two scaling preserves cell boundaries exactly.
+  fp inverseWidth = 0.;
   fp cellWidth = 0.;
   fp indexedTolerance = -1.;
 
@@ -131,8 +125,11 @@ private:
   template <bool RootWeight> Complex lookupImpl(fp re, fp im);
   /// Lower endpoint of the tolerance cell containing a non-negative value.
   [[nodiscard]] fp cell(fp val) const noexcept;
+  [[nodiscard]] static size_t cellHash(fp re, fp im) noexcept {
+    return murmur64(ComplexEntry::keyOf(re, im));
+  }
   [[nodiscard]] size_t cellHash(const ComplexEntry& entry) const noexcept {
-    return ComplexEntry::hashOf(cell(entry.re), cell(entry.im));
+    return cellHash(cell(entry.re), cell(entry.im));
   }
   [[nodiscard]] Bucket& bucket(std::uint64_t hash) noexcept {
     return table[hash & (table.size() - 1U)];
