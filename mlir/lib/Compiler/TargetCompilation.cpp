@@ -1110,6 +1110,7 @@ void registerTargetCompilationPasses() {
     PassRegistration<FinalizeStagedTargetCompilationPass>();
     PassRegistration<CompileForTargetPass>();
     registerPass(createLowerResonatorCZPass);
+    registerPass(createMapResonatorQubitsPass);
     return true;
   }();
   static_cast<void>(REGISTERED);

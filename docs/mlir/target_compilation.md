@@ -714,23 +714,67 @@ move(a, r); cz(r, b); move(a, r)
 Placement considers sites with both MOVE and CZ first. Sites that support only
 one of the two operations remain available for wider circuits and fixed inputs.
 
-On a single resonator, MQT Core can keep a state there for several CZs when each
-virtual CZ supports moving either endpoint. For example, `cz(a, b)` and
-`cz(a, c)` then need only two MOVEs, one to load `a` and one to return it. MQT
-Core uses the two-pass heuristic of Hopf, Burgholzer, and Wille
-{cite:p}`hopfQuantumCircuitCompilation2026`. The first pass groups commuting CZs
-while preserving their order relative to R rotations on either endpoint. Within
-each group, the second pass favors qubits that participate in many CZs. A qubit
-can stay in the resonator across a rotation on another site if the next group
-uses it. MQT Core returns the state before measurements, barriers, direct CZs,
-or other instructions outside the schedule.
+The `mqt-lower-resonator-cz` pass lets CZs share a visit to a resonator. For
+example, `cz(a, b)` and `cz(a, c)` need only two MOVEs if both CZs can use the
+same resonator with either endpoint as the resident. MQT Core moves `a` into the
+resonator, applies both CZs, then returns `a`.
 
-The default pipeline schedules within function body blocks after
+On a single resonator, MQT Core groups commuting CZs into patches and favors
+qubits that participate in many CZs, following Hopf, Burgholzer, and Wille
+{cite:p}`hopfQuantumCircuitCompilation2026`. With multiple resonators or a mix
+of direct and virtual CZs, MQT Core scans the circuit backward to group CZs by
+resident and common resonator. It then emits the visits in forward order. Each
+resonator holds at most one state. A direct CZ requires both operands at home.
+Other qubits can stay in their resonators during the gate.
+
+CZs retain their order relative to rotations on either endpoint. A rotation on
+another qubit can occur during a visit. The default pipeline schedules within
+function body blocks after
 [control-flow legalization](#control-flow-supported-by-the-output-format).
-Virtual CZs in retained loops or branches use a closed MOVE/CZ/MOVE sequence.
-The same lowering applies to asymmetric CZ routes and targets with multiple
-routing resonators. Every native CZ follows the target's advertised operand
-order.
+Virtual CZs in retained loops or branches and those with asymmetric routes use a
+separate MOVE/CZ/MOVE sequence. Every native CZ follows the target's advertised
+operand order.
+
+### Placing qubits on a resonator target
+
+The default pipeline keeps its usual placement stage. To choose a layout based
+on the cost of resonator visits, attach a target with at least one virtual CZ
+and run the following passes on the unplaced QC module.
+
+```text
+builtin.module(mqt-map-resonator-qubits,mqt-lower-resonator-cz)
+```
+
+The optional mapper accepts a single-block entry point with locally allocated
+qubits, R and CZ gates, and optional terminal readout. Register accesses need
+constant indices. The mapper uses placeable sites that support arbitrary R
+rotations and, for circuits with readout, measurement. It connects sites that
+support a direct CZ or a virtual CZ through a resonator. A direct CZ takes
+precedence. On an already placed circuit, run only `mqt-lower-resonator-cz`.
+
+The mapper tries initial layouts near the center of the connectivity graph. It
+favors short paths between frequent CZ partners. If no candidate realizes all
+interactions, a bounded search tries SWAPs from either end of a blocked CZ and
+looks ahead up to 20 CZs. Mapping can fail if the search finds no route. The
+mapper can reorder commuting CZs and change the position and orientation of
+routing SWAPs. It expands each SWAP into three CZs and six R rotations and
+records the permutation in the circuit layout. Preserve layout metadata when
+running the passes separately.
+
+The mapper ranks candidates by estimated critical path length times weighted
+work. A shorter critical path breaks ties. The following relative costs guide
+the search independently of gate durations, fidelities and coherence times.
+
+| Gate               | Layers | Work |
+| ------------------ | -----: | ---: |
+| R                  |      1 |    1 |
+| MOVE               |      2 |    8 |
+| Qubit–resonator CZ |      2 |   16 |
+| Direct CZ          |      2 |    8 |
+
+Each idle layer between gates adds one unit of work for a state at home or four
+for a state in a resonator. The score excludes terminal readout and waiting
+before first use or after last use.
 
 MQT Core inserts MOVEs automatically when producing a native circuit, including
 after custom target stages. QCO and jeff compiler checkpoints retain virtual
