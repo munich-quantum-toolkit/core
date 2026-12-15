@@ -86,7 +86,7 @@ struct Rotation {
         ++i;
         continue;
       }
-      if (auto cx = dyn_cast<CtrlOp>(a); isCX(cx)) {
+      if (auto cx = dyn_cast<CtrlOp>(a); f.axis == Axis::Z && isCX(cx)) {
         auto undo = dyn_cast<CtrlOp>(b);
         if (!isCX(undo) || cx.getOutputTarget(0) != f.input->get() ||
             undo.getInputTarget(0) != f.output ||
@@ -98,12 +98,15 @@ struct Rotation {
         f.output = undo.getOutputTarget(0);
         factors.push_back({&a->getOpOperand(0), undo.getOutputControl(0)});
       } else {
-        ++i;
-        if (isa<HOp>(a) && isa<HOp>(b)) {
+        if (f.axis == Axis::Z && isa<HOp>(a) && isa<HOp>(b)) {
+          // Revisit this wire to match an outer S-dagger and S for Y.
           f.axis = Axis::X;
-        } else if (isa<SXOp>(a) && isa<SXdgOp>(b)) {
+        } else if ((f.axis == Axis::Z && isa<SXOp>(a) && isa<SXdgOp>(b)) ||
+                   (f.axis == Axis::X && isa<SdgOp>(a) && isa<SOp>(b))) {
           f.axis = Axis::Y;
+          ++i;
         } else {
+          ++i;
           continue;
         }
         f.input = &a->getOpOperand(0);
