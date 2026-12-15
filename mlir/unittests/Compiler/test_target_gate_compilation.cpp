@@ -557,12 +557,12 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
           auto b = builder.staticQubit(1);
           auto c = builder.staticQubit(2);
           auto d = builder.staticQubit(3);
-          // Alternate XYZX and YXZY. Operations on the two branches
-          // can appear in either order around the RZ.
+          // Alternate XYZX and YXZY using both Y basis changes. The two
+          // branches can appear in either order around the RZ.
           const auto rotate = [&](double theta, bool alternate) {
-            a = alternate ? builder.sx(a) : builder.h(a);
+            a = alternate ? builder.h(builder.sdg(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sx(b);
-            d = alternate ? builder.sx(d) : builder.h(d);
+            d = alternate ? builder.h(builder.sdg(d)) : builder.h(d);
             std::tie(a, b) = builder.cx(a, b);
             std::tie(c, d) = builder.cx(c, d);
             std::tie(b, d) = builder.cx(b, d);
@@ -570,9 +570,9 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
             std::tie(b, d) = builder.cx(b, d);
             std::tie(a, b) = builder.cx(a, b);
             std::tie(c, d) = builder.cx(c, d);
-            a = alternate ? builder.sxdg(a) : builder.h(a);
+            a = alternate ? builder.s(builder.h(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sxdg(b);
-            d = alternate ? builder.sxdg(d) : builder.h(d);
+            d = alternate ? builder.s(builder.h(d)) : builder.h(d);
           };
           rotate(0.37, false);
           rotate(-0.61, true);
