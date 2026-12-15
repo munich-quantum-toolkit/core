@@ -525,11 +525,9 @@ rounded(0.5) q;
           analyzed.program->statements[analyzed.program->body[2]].data);
   const auto& parameter =
       analyzed.program->expressions.at(constantApplication.parameters.front());
-  ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Cast);
+  ASSERT_EQ(parameter.kind, openqasm::frontend::ExpressionKind::Constant);
   EXPECT_EQ(parameter.type, openqasm::frontend::ScalarType::Angle);
-  const auto& constant = analyzed.program->expressions.at(parameter.lhs);
-  ASSERT_EQ(constant.kind, openqasm::frontend::ExpressionKind::Constant);
-  EXPECT_DOUBLE_EQ(std::get<double>(constant.constant), 0.0);
+  EXPECT_DOUBLE_EQ(std::get<double>(parameter.constant), 0.0);
 
   MLIRContext context;
   auto moduleOp = qc::translateOpenQASMToQC(source, &context);
