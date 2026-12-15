@@ -212,41 +212,16 @@ parameterGroupAttribute(mlir::Builder& builder, const ParameterGroup& group) {
   });
 }
 
-[[noreturn]] static void throwImportedParameterExpressionSizeError() {
-  throw std::runtime_error(
-      "Qiskit parameter expression exceeds the supported " +
-      std::to_string(MAX_PARAMETER_EXPRESSION_NODES) + "-node size");
-}
-
-[[noreturn]] static void throwImportedParameterExpressionDepthError() {
-  throw std::runtime_error(
-      "Qiskit parameter expression exceeds the supported " +
-      std::to_string(MAX_PARAMETER_EXPRESSION_DEPTH) + "-level nesting depth");
-}
-
+/// Emit a parameter tree. The reader already bounded its size and depth and
+/// rejected non-finite numbers and empty names.
 [[nodiscard]] static ParameterValue
-parameterValueImpl(mlir::qc::QCProgramBuilder& builder,
-                   const Parameter& parameter,
-                   const LocalParameters& localParameters,
-                   const GlobalParameters& globalParameters, const size_t depth,
-                   size_t& nodes) {
-  if (depth > MAX_PARAMETER_EXPRESSION_DEPTH) {
-    throwImportedParameterExpressionDepthError();
-  }
-  if (++nodes > MAX_PARAMETER_EXPRESSION_NODES) {
-    throwImportedParameterExpressionSizeError();
-  }
+parameterValue(mlir::qc::QCProgramBuilder& builder, const Parameter& parameter,
+               const LocalParameters& localParameters,
+               const GlobalParameters& globalParameters) {
   if (const auto* number = parameter.getNumber()) {
-    if (!std::isfinite(number->value)) {
-      throw std::runtime_error("Qiskit returned a non-finite parameter");
-    }
     return number->value;
   }
   if (const auto* symbol = parameter.getSymbol()) {
-    if (symbol->name.empty()) {
-      throw std::runtime_error(
-          "Qiskit returned a parameter with invalid symbol metadata");
-    }
     auto found = localParameters.find(symbol->name);
     if (found == localParameters.end()) {
       found = globalParameters.find(symbol->name);
@@ -261,13 +236,13 @@ parameterValueImpl(mlir::qc::QCProgramBuilder& builder,
   if (const auto* unary = parameter.getUnary()) {
     if (unary->operation == UnaryParameterKind::Conjugate) {
       // QC scalar parameters are real-valued, so conjugation is the identity.
-      return parameterValueImpl(builder, *unary->operand, localParameters,
-                                globalParameters, depth + 1U, nodes);
+      return parameterValue(builder, *unary->operand, localParameters,
+                            globalParameters);
     }
-    const FloatExpression operand(
-        builder, builder.getLoc(),
-        parameterValueImpl(builder, *unary->operand, localParameters,
-                           globalParameters, depth + 1U, nodes));
+    const FloatExpression operand(builder, builder.getLoc(),
+                                  parameterValue(builder, *unary->operand,
+                                                 localParameters,
+                                                 globalParameters));
     switch (unary->operation) {
     case UnaryParameterKind::Negate:
       return (-operand).getValue();
@@ -295,14 +270,14 @@ parameterValueImpl(mlir::qc::QCProgramBuilder& builder,
   }
 
   if (const auto* binary = parameter.getBinary()) {
-    const FloatExpression left(
-        builder, builder.getLoc(),
-        parameterValueImpl(builder, *binary->left, localParameters,
-                           globalParameters, depth + 1U, nodes));
-    const FloatExpression right(
-        builder, builder.getLoc(),
-        parameterValueImpl(builder, *binary->right, localParameters,
-                           globalParameters, depth + 1U, nodes));
+    const FloatExpression left(builder, builder.getLoc(),
+                               parameterValue(builder, *binary->left,
+                                              localParameters,
+                                              globalParameters));
+    const FloatExpression right(builder, builder.getLoc(),
+                                parameterValue(builder, *binary->right,
+                                               localParameters,
+                                               globalParameters));
     switch (binary->operation) {
     case BinaryParameterKind::Add:
       return (left + right).getValue();
@@ -317,15 +292,6 @@ parameterValueImpl(mlir::qc::QCProgramBuilder& builder,
     }
   }
   throw std::runtime_error("unknown normalized Qiskit parameter expression");
-}
-
-[[nodiscard]] static ParameterValue
-parameterValue(mlir::qc::QCProgramBuilder& builder, const Parameter& parameter,
-               const LocalParameters& localParameters,
-               const GlobalParameters& globalParameters) {
-  size_t nodes = 0U;
-  return parameterValueImpl(builder, parameter, localParameters,
-                            globalParameters, 1U, nodes);
 }
 
 static void requireArity(const Instruction& instruction, const size_t qubits,
@@ -404,6 +370,14 @@ gateArity(const Instruction& instruction) {
                    descriptor.parameterCount};
 }
 
+/// Whether native import keeps a gate as an opaque device call. A compound
+/// standard gate (CU) has no QC operation of its own.
+[[nodiscard]] static bool isOpaqueNativeGate(const Instruction& instruction) {
+  return !instruction.standardGate ||
+         mlir::qc::getStandardGateDescriptor(instruction.standardGate->gate)
+             .operationName.empty();
+}
+
 static void emitBaseGate(mlir::qc::QCProgramBuilder& builder,
                          const mlir::qc::StandardGate gate,
                          mlir::ValueRange qubits,
@@ -479,19 +453,11 @@ static void emitModifiedGate(mlir::qc::QCProgramBuilder& builder,
                              const llvm::ArrayRef<ParameterValue> parameters,
                              const LocalParameters& localParameters,
                              const GlobalParameters& globalParameters) {
-  const auto arity = gateArity(instruction);
-  if (!arity) {
-    throw std::runtime_error("unsupported modified Qiskit standard gate '" +
-                             instruction.name + "'");
-  }
-  if (instruction.parameters.size() != arity->second) {
-    throw std::runtime_error("Qiskit instruction '" + instruction.name +
-                             "' has an unsupported modified operand arity");
-  }
+  // validateInstruction checked the arity of this standard gate.
   emitModifiedOperation(
       builder, instruction, qubits,
-      modifiedQubitArity(instruction, arity->first), localParameters,
-      globalParameters, [&](mlir::ValueRange targetArguments) {
+      modifiedQubitArity(instruction, gateArity(instruction)->first),
+      localParameters, globalParameters, [&](mlir::ValueRange targetArguments) {
         emitStandardGate(builder, instruction, targetArguments, parameters);
       });
 }
@@ -499,15 +465,7 @@ static void emitModifiedGate(mlir::qc::QCProgramBuilder& builder,
 void emitStandardGate(mlir::qc::QCProgramBuilder& builder,
                       const Instruction& instruction, mlir::ValueRange qubits,
                       const llvm::ArrayRef<ParameterValue> parameters) {
-  const auto& name = instruction.name;
-  const auto arity = gateArity(instruction);
-  if (!arity || !instruction.standardGate) {
-    throw std::runtime_error("unsupported Qiskit standard gate '" + name + "'");
-  }
-  if (qubits.size() != arity->first || parameters.size() != arity->second) {
-    throw std::runtime_error("Qiskit instruction '" + name +
-                             "' has an unsupported operand arity");
-  }
+  // validateInstruction checked the arity of this standard gate.
   const auto mapping = *instruction.standardGate;
   builder.withGateModifiers(
       qubits.take_front(mapping.controls), qubits.drop_front(mapping.controls),
@@ -1338,6 +1296,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                                  const size_t definitionDepth,
                                  const size_t controlFlowDepth,
                                  ImportedVariables& variables) {
+  // The pre-pass reads definitions separately, and a Python definition
+  // property can return another circuit, so translation keeps its own bounds.
   if (controlFlowDepth >= MAX_CONTROL_FLOW_DEPTH) {
     throw std::runtime_error(
         "Qiskit control flow exceeds the nesting limit of 64");
@@ -1965,9 +1925,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       // A compound standard gate (CU) expands during logical import. Native
       // submission must retain the device instruction and its relative phase.
       if (gateState.native && !instruction.qubits.empty() &&
-          (!instruction.standardGate ||
-           mlir::qc::getStandardGateDescriptor(instruction.standardGate->gate)
-               .operationName.empty())) {
+          isOpaqueNativeGate(instruction)) {
         llvm::SmallVector<mlir::Value> operands;
         for (const auto& parameter : instruction.parameters) {
           operands.push_back(mlir::mqt::variantToValue(
@@ -2163,12 +2121,6 @@ expansionSummary(const CircuitReader& circuit, ExpansionCountState& state,
                               !instruction.permutation;
       if (!customGate && instruction.kind != OperationKind::Unknown) {
         continue;
-      }
-      if (instruction.kind == OperationKind::Unknown &&
-          !instruction.modifiers.empty()) {
-        throw std::runtime_error(
-            "Qiskit circuit import does not support modifiers on custom "
-            "instructions");
       }
       const auto identity = circuit.definitionIdentity(index);
       auto [entry, inserted] = state.definitions.try_emplace(identity);
@@ -2609,7 +2561,9 @@ static void validateInstruction(const Instruction& instruction,
     if (!instruction.clbits.empty()) {
       throw std::runtime_error("Opaque gates cannot have classical operands");
     }
-    return;
+    if (isOpaqueNativeGate(instruction)) {
+      return;
+    }
   }
   switch (instruction.kind) {
   case OperationKind::Gate:
