@@ -75,19 +75,13 @@ void removeUnusedDeclarations(ModuleOp moduleOp, StringRef prefix) {
 }
 
 void normalizeQIRModuleFlags(llvm::Module& moduleOp) {
-  for (const StringRef key : {
-           "dynamic_qubit_management",
-           "dynamic_result_management",
-           "writable_results",
-           "arrays",
-           "ir_functions",
-           "multiple_target_branching",
-           "multiple_return_points",
-           "backwards_branching",
-       }) {
+  // MLIR exports integer flags as i32; QIR specifies narrower types.
+  for (const auto& [key, bitWidth, capability] : ::qir::MODULE_FLAGS) {
+    if (bitWidth == 0 || bitWidth == 32) {
+      continue;
+    }
     if (auto* flag = moduleOp.getModuleFlag(key)) {
       const auto* integer = llvm::mdconst::dyn_extract<llvm::ConstantInt>(flag);
-      const uint32_t bitWidth = key == "backwards_branching" ? 2 : 1;
       moduleOp.setModuleFlag(
           llvm::Module::Error, key,
           llvm::ConstantInt::get(

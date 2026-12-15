@@ -9,7 +9,6 @@
 add_mlir_library(
   MLIRQIRTranslation
   EXCLUDE_FROM_LIBMLIR
-  Capabilities.cpp
   Export.cpp
   LINK_LIBS
   LLVMBitWriter
@@ -26,5 +25,4 @@ target_sources(
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/Export.h
-          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/Capabilities.h)
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Target/QIR/Export.h)
