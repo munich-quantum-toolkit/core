@@ -1072,9 +1072,13 @@ protected:
     RewritePatternSet patterns(ctx);
     patterns.add<MergeSingleQubitRotationGatesPattern>(op);
 
+    // Structured regions keep one block; region DCE would only walk the IR.
     if (failed(applyPatternsGreedily(
             op, std::move(patterns),
-            GreedyRewriteConfig{}.setUseTopDownTraversal())) ||
+            GreedyRewriteConfig{}
+                .setUseTopDownTraversal()
+                .setRegionSimplificationLevel(
+                    GreedySimplifyRegionLevel::Disabled))) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }

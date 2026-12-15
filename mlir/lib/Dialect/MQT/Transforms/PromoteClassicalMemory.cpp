@@ -96,7 +96,9 @@ protected:
     }
     // Control-flow cleanup can expose static indices required by promotion.
     OpPassManager normalization(ModuleOp::getOperationName());
-    normalization.addPass(createCanonicalizerPass());
+    normalization.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+        .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+    }));
     if (failed(runPipeline(normalization, getOperation()))) {
       return signalPassFailure();
     }
@@ -112,8 +114,10 @@ protected:
       RewritePatternSet comparisons(&getContext());
       cbit::populateRegisterComparisonPatterns(comparisons,
                                                /*forPromotion=*/true);
-      if (failed(
-              applyPatternsGreedily(getOperation(), std::move(comparisons)))) {
+      if (failed(applyPatternsGreedily(
+              getOperation(), std::move(comparisons),
+              GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                  GreedySimplifyRegionLevel::Disabled)))) {
         return signalPassFailure();
       }
     }
