@@ -184,6 +184,19 @@ static double interactionInfidelity(double a, double b, double c) {
 uint8_t TwoQubitBasisDecomposer::numBasisGates(
     std::array<double, 3> coordinates) const {
   const auto [a, b, c] = coordinates;
+  // With a perfect supercontrolled basis the first exact count wins.
+  if (isSuperControlled && basisFidelity == 1.) {
+    constexpr double eps = WEYL_DIAGONALIZATION_TOLERANCE;
+    if (std::abs(a) <= eps && std::abs(b) <= eps && std::abs(c) <= eps) {
+      return 0;
+    }
+    if (std::abs(a - basisWeyl.a()) <= eps &&
+        std::abs(b - basisWeyl.b()) <= eps &&
+        std::abs(c - basisWeyl.c()) <= eps) {
+      return 1;
+    }
+    return std::abs(c) <= eps ? 2 : 3;
+  }
   const std::array infidelities{
       interactionInfidelity(a, b, c),
       interactionInfidelity(a - basisWeyl.a(), b - basisWeyl.b(),
