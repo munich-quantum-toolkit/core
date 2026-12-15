@@ -59,6 +59,11 @@ void sharePauliRotations(ModuleOp moduleOp);
 [[nodiscard]] OwningOpRef<ModuleOp>
 createPauliRotationCandidate(ModuleOp moduleOp);
 
+/// Keep logical rewrites for comparison after routing. Direct placement
+/// still updates the input. The output must outlive the module pass.
+[[nodiscard]] std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
+    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);
@@ -74,7 +79,7 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 
 /// Build shorter CNOT-phase networks and early cancellations before mapping.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
-createCNOTPhaseCandidates(ModuleOp moduleOp);
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

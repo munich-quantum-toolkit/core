@@ -185,14 +185,9 @@ private:
   static constexpr size_t CACHE_SIZE = 64;
   uint64_t seed_;
   const NativeCostTable* shared_;
-  std::vector<NativeCostTable::Entry> coordinates_;
-  std::vector<uint64_t> coordinateHashes_;
-  size_t nextCoordinates_ = 0;
-  std::optional<NativeCostTable::Entry> lastCoordinates_;
-  std::vector<DecompositionEntry> decompositions_;
-  std::vector<uint64_t> decompositionHashes_;
-  size_t nextDecomposition_ = 0;
-  size_t lastDecomposition_ = 0;
+  // Allocate on first use. A hash selects a slot, never a recipe.
+  std::vector<std::optional<NativeCostTable::Entry>> coordinates_;
+  std::vector<std::optional<DecompositionEntry>> decompositions_;
 };
 
 /// Estimate a routed block without building IR.
