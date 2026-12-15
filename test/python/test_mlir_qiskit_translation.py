@@ -4601,7 +4601,7 @@ def test_attached_target_preserves_imported_qiskit_layout(*, native: bool) -> No
     [(True, "u", True), (True, "fixed_rx", False), (False, "u", False), (False, "fixed_rx", True)],
 )
 def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, disabled_site: bool) -> None:
-    """Qiskit removes initial placement and routing, including workspace swaps."""
+    """Qiskit recovers the logical wire order after placement and routing."""
     operations = (
         [CompilerTarget.OperationCapability("u", 1, 3), CompilerTarget.OperationCapability("cz", 2, 0)]
         if basis == "u"
@@ -4631,6 +4631,7 @@ def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, 
     circuit.cx(0, 2)
     circuit.rz(0.27, 2)
     circuit.cx(0, 1)
+    circuit.cx(1, 2)  # A triangle cannot be placed on a line without routing.
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.compile_for_target(_test_target_environment(target))
     exported = program.to_qiskit(target=target, copy=True)

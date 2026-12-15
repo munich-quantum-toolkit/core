@@ -356,11 +356,13 @@ def test_backend_supports_multicontrolled_gates(ddsim_backend: QDMIBackend) -> N
     qc = QuantumCircuit(6)
     qc.x(range(5))
     qc.mcx([0, 1, 2, 3, 4], 5)
-    qc.mcp(1.5708, [0, 1], 2)
+    qc.h(2)
+    qc.mcp(np.pi, [0, 1], 2)
+    qc.h(2)
     qc.measure_all()
 
-    counts = ddsim_backend.run(qc, shots=100).result().get_counts()
-    assert counts == {"111111": 100}
+    counts = ddsim_backend.run(qc, shots=8).result().get_counts()
+    assert counts == {"111011": 8}
 
 
 def test_backend_qasm3_reconstructs_classical_bits(ddsim_backend: QDMIBackend) -> None:
