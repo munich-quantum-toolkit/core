@@ -177,8 +177,10 @@ free parameters that are valid OpenQASM identifiers, but does not preserve
 Qiskit identities or vector grouping. QIR does not preserve those identities.
 Unused entry parameters are omitted from Qiskit output. When binding a
 dictionary that includes removed parameters, use
-`assign_parameters(values, strict=False)`. Custom gate definitions must use
-every formal parameter.
+`assign_parameters(values, strict=False)`. Export keeps the positional arguments
+of a custom gate call even if optimization removes all uses of a parameter from
+the gate body. On import, each distinct free symbol becomes one argument, even
+if it occurs in several expressions.
 
 Qiskit import enables `program.preserve_symbolic_angles`. Copies and conversions
 between QC and QCO retain the setting. Single-qubit fusion combines adjacent
@@ -190,8 +192,9 @@ QPY and OpenQASM output. Individual passes also apply it while a target
 environment with one of these formats is attached, regardless of the input.
 Otherwise, you can set `program.preserve_symbolic_angles = False` before
 optimization to allow more merges. The resulting expressions may require binding
-before export. Alternatively, run fusion again after binding to simplify the
-numeric circuit.
+before export. To reuse the symbolic program, call
+`program.bind_parameters(values, copy=True)` and run single-qubit fusion again
+on the bound copy. Binding alone does not combine the remaining gates.
 
 Free symbols become named {code}`f64` program inputs. Parameter-vector elements
 retain their grouping and index, preserving vector order and positional binding
@@ -224,8 +227,8 @@ with `QCProgram.from_openqasm_str(source).to_qiskit()`.
 Import expands general `Instruction` definitions at each use. It rejects missing
 definitions, cycles, operand count mismatches, nesting beyond 64 levels, and
 more than 10 million expanded operations. Each separately supplied gate
-definition counts once per gate name, even when it shares a function with
-another copy.
+definition counts once per gate name and ordered set of free arguments, even
+when it shares a function with another copy.
 
 Permutation patterns lower directly to SWAPs, including inside nested
 definitions and gate modifiers. The circuit definition captures the effect of

@@ -253,9 +253,8 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
   return exportParameterImpl(value, parameters, 1U, nodes);
 }
 
-static void validateExportParameterImpl(const Parameter& parameter,
-                                        const size_t depth, size_t& nodes,
-                                        llvm::StringSet<>& names) {
+static void validateExportParameter(const Parameter& parameter,
+                                    const size_t depth, size_t& nodes) {
   if (depth > MAX_PARAMETER_EXPRESSION_DEPTH) {
     throwExportedParameterExpressionDepthError();
   }
@@ -273,25 +272,18 @@ static void validateExportParameterImpl(const Parameter& parameter,
       throw std::runtime_error(
           "QC parameter symbol name contains a null character");
     }
-    names.insert(symbol->name);
     return;
   }
   if (const auto* unary = parameter.getUnary()) {
-    validateExportParameterImpl(*unary->operand, depth + 1U, nodes, names);
+    validateExportParameter(*unary->operand, depth + 1U, nodes);
     return;
   }
   if (const auto* binary = parameter.getBinary()) {
-    validateExportParameterImpl(*binary->left, depth + 1U, nodes, names);
-    validateExportParameterImpl(*binary->right, depth + 1U, nodes, names);
+    validateExportParameter(*binary->left, depth + 1U, nodes);
+    validateExportParameter(*binary->right, depth + 1U, nodes);
     return;
   }
   throw std::runtime_error("unknown QC parameter expression");
-}
-
-static void validateExportParameter(const Parameter& parameter,
-                                    llvm::StringSet<>& names) {
-  size_t nodes = 0U;
-  validateExportParameterImpl(parameter, 1U, nodes, names);
 }
 
 [[nodiscard]] static uint32_t checkedIndex(const int64_t index,
@@ -449,10 +441,10 @@ circuitUsesParameterName(const ExportedCircuit& circuit,
   return false;
 }
 
-static void validateExportParameters(const ExportedCircuit& circuit,
-                                     llvm::StringSet<>& usedNames) {
-  const auto validate = [&](const Parameter& parameter) {
-    validateExportParameter(parameter, usedNames);
+static void validateExportParameters(const ExportedCircuit& circuit) {
+  const auto validate = [](const Parameter& parameter) {
+    size_t nodes = 0U;
+    validateExportParameter(parameter, 1U, nodes);
   };
   validate(circuit.globalPhase);
   for (const auto& instruction : circuit.instructions) {
@@ -466,25 +458,7 @@ static void validateExportParameters(const ExportedCircuit& circuit,
       validate(*instruction.controlFlow->loop.parameter);
     }
     for (const auto& block : instruction.controlFlow->blocks) {
-      validateExportParameters(block, usedNames);
-    }
-  }
-}
-
-static void validateExportParameters(const ExportedCircuit& circuit,
-                                     const std::vector<Parameter>& inputs) {
-  llvm::StringSet<> usedNames;
-  validateExportParameters(circuit, usedNames);
-  for (const auto& input : inputs) {
-    const auto* symbol = input.getSymbol();
-    if (symbol == nullptr) {
-      throw std::runtime_error("QC program input is not a parameter symbol");
-    }
-    if (!usedNames.contains(symbol->name)) {
-      throw std::runtime_error(
-          "Qiskit circuit export cannot preserve unused named f64 program "
-          "input '" +
-          symbol->name + "'");
+      validateExportParameters(block);
     }
   }
 }
@@ -3041,13 +3015,11 @@ collectGateDefinition(mlir::func::FuncOp function,
                       const PayloadControlSupport* controlSupport) {
   const auto numParameters = gateParameterCount(function);
   ExportState state(controlSupport);
-  std::vector<Parameter> inputParameters;
-  inputParameters.reserve(numParameters);
+  std::vector<std::string> formalParameters;
+  formalParameters.reserve(numParameters);
   for (auto argument : function.getArguments().take_front(numParameters)) {
-    auto parameter =
-        Parameter::symbol("p" + std::to_string(argument.getArgNumber()));
-    state.parameters[argument] = parameter;
-    inputParameters.push_back(std::move(parameter));
+    formalParameters.push_back("p" + std::to_string(argument.getArgNumber()));
+    state.parameters[argument] = Parameter::symbol(formalParameters.back());
   }
   const auto numQubits = function.getNumArguments() - numParameters;
   state.numQubits = checkedIndex(static_cast<uint64_t>(numQubits), "qubit");
@@ -3057,12 +3029,7 @@ collectGateDefinition(mlir::func::FuncOp function,
         checkedIndex(static_cast<uint64_t>(index), "qubit");
   }
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
-  validateExportParameters(circuit, inputParameters);
-  std::vector<std::string> formalParameters;
-  formalParameters.reserve(inputParameters.size());
-  for (const auto& parameter : inputParameters) {
-    formalParameters.push_back(parameter.getSymbol()->name);
-  }
+  validateExportParameters(circuit);
   auto sourceName = function->getAttrOfType<mlir::StringAttr>(
       mlir::mqt::MQTDialect::SourceNameAttrHelper::getNameStr());
   return {
@@ -3143,8 +3110,7 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   target = collectResources(function, state, target, use);
   indexWrites(function.getBody().front(), state.writes);
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
-  llvm::StringSet<> usedNames;
-  validateExportParameters(circuit, usedNames);
+  validateExportParameters(circuit);
   const auto looseQubits = state.quantumRegisters.empty()
                                ? state.numQubits
                                : state.quantumRegisters.front().start;

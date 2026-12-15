@@ -83,8 +83,6 @@ void simplifyRotationAngles(SmallVectorImpl<RotationAngleTerm>& angles);
 /// Sum commuting rotation angles with logarithmic expression depth.
 ///
 /// Cancel inverse SSA terms before reducing each surviving angle modulo 4*pi.
-/// In unitary functions that preserve symbolic angles, keep inverse terms
-/// because Qiskit custom gates require a use of every positional parameter.
 [[nodiscard]] Value sumRotationAngles(OpBuilder& builder, Location loc,
                                       ArrayRef<Value> angles);
 

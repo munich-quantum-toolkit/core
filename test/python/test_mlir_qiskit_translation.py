@@ -1907,6 +1907,30 @@ def test_float_castable_custom_gate_argument_keeps_its_symbol(*, cleanup: bool) 
     assert program.ir == source_ir
 
 
+def test_shared_gate_body_keeps_each_calls_free_parameters() -> None:
+    """Keep distinct arguments when two calls share the same optimized definition."""
+    x, y, z = ParameterVector("angles", 3)
+    definition = QuantumCircuit(1)
+    definition.ry(y, 0)
+    circuit = QuantumCircuit(1)
+    for args in ([x, y], [z, y], [x + z, y]):
+        gate = Gate("shared", 1, args)
+        gate.definition = definition
+        circuit.append(gate, [0], copy=False)
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    assert restored.data[0].operation.params == [x, y]
+    assert restored.data[1].operation.params == [z, y]
+    assert set(restored.data[2].operation.params) == {x, y, z}
+    values = {x: 0.1, y: 0.2, z: 0.3}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
 def test_distinct_custom_gate_specializations_round_trip() -> None:
     """Preserve same-named numeric and symbolic specializations."""
     theta = Parameter("theta")
@@ -3723,8 +3747,9 @@ def test_symbolic_angles_for_qiskit_output() -> None:
 
 @pytest.mark.parametrize("tail", [None, library.RXGate, library.RYGate])
 def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate | library.RYGate] | None) -> None:
-    """Keep the caller's arguments valid when a pair inside the gate cancels."""
-    theta, phi = ParameterVector("angles", 2)
+    """Keep positional arguments bindable through QPY and a second import after cancellation."""
+    # The second argument shares a name with the first local parameter.
+    theta, phi = Parameter("a"), Parameter("p0")
     definition = QuantumCircuit(1)
     definition.rx(theta, 0)
     definition.rx(-theta, 0)
@@ -3736,11 +3761,34 @@ def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate
     circuit.append(definition.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.merge_single_qubit_rotation_gates()
+    stream = BytesIO()
+    qpy.dump(program.to_qiskit(), stream, version=17)
+    stream.seek(0)
+    (loaded,) = qpy.load(stream)
+    expected = Operator(circuit.assign_parameters(values)).data
+    for restored in (loaded, QCProgram.from_qiskit(loaded).to_qiskit()):
+        assert restored.parameters == circuit.parameters
+        assert restored.data[0].operation.params == circuit.data[0].operation.params
+        assert restored.data[0].operation.definition.size() == (0 if tail is None else 1)
+        np.testing.assert_allclose(Operator(restored.assign_parameters(values)).data, expected, atol=1e-12, rtol=0)
+
+
+def test_fusion_cancels_rotations_with_reused_custom_gate_parameter() -> None:
+    """Cancel opposite RX gates before synthesizing the remaining RY in the ZYZ basis."""
+    theta = Parameter("theta")
+    definition = QuantumCircuit(1)
+    definition.rx(theta, 0)
+    definition.rx(-theta, 0)
+    definition.ry(theta, 0)
+    circuit = QuantumCircuit(1)
+    circuit.append(definition.to_gate(), [0])
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.fuse_single_qubit_unitary_runs(basis="zyz")
     restored = program.to_qiskit()
-    assert restored.parameters == circuit.parameters
+    assert restored.data[0].operation.definition.size() == 1
     np.testing.assert_allclose(
-        Operator(restored.assign_parameters(values)).data,
-        Operator(circuit.assign_parameters(values)).data,
+        Operator(restored.assign_parameters({theta: 0.37})).data,
+        Operator(library.RYGate(0.37)).data,
         atol=1e-12,
         rtol=0,
     )

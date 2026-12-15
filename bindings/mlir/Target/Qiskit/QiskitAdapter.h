@@ -794,8 +794,6 @@ standardGateMapping(const std::string_view name) {
 
 namespace {
 class NativeControlFlowReader;
-class NativeCircuitReader;
-
 struct DefinitionRegistry {
   explicit DefinitionRegistry(const PythonTypes& python) : python(python) {}
 
@@ -803,18 +801,20 @@ struct DefinitionRegistry {
   // Keep the exact definition checked during preflight for all later uses.
   llvm::DenseMap<std::pair<PyObject*, size_t>, const CircuitReader*> calls;
   // Entries must stay at stable addresses while nested definitions are read.
-  llvm::StringMap<std::unordered_map<PyObject*, NativeCircuitReader>> circuits;
+  nb::dict indices;
+  std::vector<std::unique_ptr<CircuitReader>> circuits;
 };
 
 class NativeCircuitReader final : public CircuitReader {
 public:
-  NativeCircuitReader(nb::handle circuit, DefinitionRegistry& definitions)
+  NativeCircuitReader(nb::handle circuit, DefinitionRegistry& definitions,
+                      nb::object gateParameters = {})
       : pythonCircuit_(nb::borrow<nb::object>(circuit)),
         data_(pythonAttribute(
             circuit, "_data",
             "expected a Qiskit QuantumCircuit with native CircuitData")),
         circuit_(qk_circuit_borrow_from_python(data_.ptr())),
-        definitions_(definitions) {
+        definitions_(definitions), gateParameters_(std::move(gateParameters)) {
     if (circuit_ == nullptr) {
       throwPythonError("Qiskit rejected QuantumCircuit._data");
     }
@@ -876,12 +876,16 @@ public:
 
   [[nodiscard]] std::vector<Parameter> parameters() const override {
     std::vector<Parameter> result;
-    if (qk_circuit_num_param_symbols(circuit_) == 0U) {
+    if (!gateParameters_.is_valid() &&
+        qk_circuit_num_param_symbols(circuit_) == 0U) {
       return result;
     }
     const auto parameters =
-        pythonAttribute(pythonCircuit_, "parameters",
-                        "Qiskit circuit does not expose its free parameters");
+        gateParameters_.is_valid()
+            ? gateParameters_
+            : pythonAttribute(
+                  pythonCircuit_, "parameters",
+                  "Qiskit circuit does not expose its free parameters");
     try {
       result.reserve(nb::len(parameters));
       for (const nb::handle parameter : nb::iter(parameters)) {
@@ -1226,10 +1230,42 @@ public:
       throw std::runtime_error("Qiskit instruction '" + instruction.name +
                                "' has no circuit definition");
     }
-    const auto& body =
-        definitions_.circuits[instruction.name]
-            .try_emplace(definition.ptr(), definition, definitions_)
-            .first->second;
+    // A gate can share its body with calls that have different unused
+    // arguments. Keep free symbols in call order even if the body is empty.
+    nb::dict symbols;
+    if (nb::isinstance(operation, definitions_.python.gate)) {
+      for (nb::handle arg : nb::iter(operation.attr("params"))) {
+        if (nb::isinstance(arg, definitions_.python.parameter)) {
+          symbols[arg] = nb::none();
+        } else if (nb::isinstance(arg,
+                                  definitions_.python.parameterExpression)) {
+          // The definition already includes the expression. Its free symbols
+          // form an unordered set, so give them a stable order.
+          auto ordered = nb::builtins()["sorted"](
+              arg.attr("parameters"), nb::arg("key") = nb::builtins()["str"]);
+          for (nb::handle symbol : nb::iter(ordered)) {
+            symbols[symbol] = nb::none();
+          }
+        }
+      }
+    }
+    auto signature = nb::make_tuple(
+        instruction.name, nb::builtins()["id"](definition), nb::tuple(symbols));
+    auto& circuits = definitions_.circuits;
+    const auto id = nb::cast<size_t>(
+        definitions_.indices.attr("setdefault")(signature, circuits.size()));
+    if (id == circuits.size()) {
+      nb::object parameters;
+      if (!symbols.empty()) {
+        for (nb::handle symbol : nb::iter(definition.attr("parameters"))) {
+          symbols[symbol] = nb::none();
+        }
+        parameters = symbols.keys();
+      }
+      circuits.push_back(std::make_unique<NativeCircuitReader>(
+          definition, definitions_, std::move(parameters)));
+    }
+    const auto& body = *circuits[id];
     if (preflight) {
       definitions_.calls.try_emplace(key, &body);
     }
@@ -1333,6 +1369,7 @@ private:
   const QkCircuit* circuit_ = nullptr;
   const QkControlFlowInstruction* parent_ = nullptr;
   DefinitionRegistry& definitions_;
+  nb::object gateParameters_;
 };
 } // namespace
 
@@ -2548,8 +2585,10 @@ public:
         parameterMap[formalParameters[index]] =
             pythonParameter(parameters[index]);
       }
-      auto bound =
-          operation.attr("definition").attr("assign_parameters")(parameterMap);
+      // The gate keeps every argument, but its optimized body may use a subset.
+      auto bound = operation.attr("definition")
+                       .attr("assign_parameters")(parameterMap,
+                                                  nb::arg("strict") = false);
       operation =
           python_->gate(operation.attr("name"), operation.attr("num_qubits"),
                         parameterMap.attr("values")());
@@ -3104,8 +3143,9 @@ public:
   [[nodiscard]] std::unique_ptr<CircuitWriter>
   createCircuit(const uint32_t looseQubits,
                 const mlir::CompilerTarget* target) const override {
-    return std::make_unique<NativeCircuitWriter>(looseQubits, python_,
-                                                 parameters_, gates_, target);
+    return std::make_unique<NativeCircuitWriter>(
+        looseQubits, python_, std::make_shared<OutputParameters>(), gates_,
+        target);
   }
 
   void registerNativeGate(std::string_view symbol,
@@ -3125,10 +3165,9 @@ public:
     nb::list parameters;
     try {
       for (const auto& parameter : formalParameters) {
-        parameters.append(pythonAttribute(
-            circuit, "get_parameter",
-            "Qiskit custom definition cannot resolve a formal parameter")(
-            parameter));
+        auto formal = circuit.attr("get_parameter")(parameter, nb::none());
+        parameters.append(formal.is_none() ? python_->parameter(parameter)
+                                           : formal);
       }
     } catch (const nb::python_error& error) {
       throwPythonError(
@@ -3175,8 +3214,6 @@ public:
 private:
   SharedPythonTypes python_ = std::make_shared<const PythonTypes>();
   DefinitionRegistry definitions_{*python_};
-  std::shared_ptr<OutputParameters> parameters_ =
-      std::make_shared<OutputParameters>();
   std::shared_ptr<NativeGateRegistry> gates_ =
       std::make_shared<NativeGateRegistry>();
 };
