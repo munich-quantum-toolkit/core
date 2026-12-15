@@ -243,7 +243,7 @@ parameterValue(mlir::qc::QCProgramBuilder& builder, const Parameter& parameter,
     // Qiskit can merge a scalar and a vector element with the same name and
     // UUID. Element equality distinguishes them but ignores the vector size.
     const auto& element = symbol->vectorElement;
-    if (element.is_valid() != declaration.group.has_value() ||
+    if (element.is_valid() != (declaration.group != nullptr) ||
         (element.is_valid() && (!element.equal(declaration.vectorElement) ||
                                 nb::len(nb::object(element.attr("vector"))) !=
                                     declaration.group->size))) {

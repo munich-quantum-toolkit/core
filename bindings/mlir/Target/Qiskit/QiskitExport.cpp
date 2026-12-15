@@ -166,13 +166,11 @@ struct ExportedControlFlow {
 }
 
 /// The parameter-expression node of a scalar operation, if it has one.
-[[nodiscard]] static std::variant<std::monostate, UnaryParameterKind,
-                                  BinaryParameterKind>
+[[nodiscard]] static ParameterOperation
 parameterOperation(mlir::Operation& operation) {
   using Unary = UnaryParameterKind;
   using Binary = BinaryParameterKind;
-  using Result = std::variant<std::monostate, Unary, Binary>;
-  return llvm::TypeSwitch<mlir::Operation*, Result>(&operation)
+  return llvm::TypeSwitch<mlir::Operation*, ParameterOperation>(&operation)
       .Case([](mlir::arith::AddFOp) { return Binary::Add; })
       .Case([](mlir::arith::SubFOp) { return Binary::Subtract; })
       .Case([](mlir::arith::MulFOp) { return Binary::Multiply; })

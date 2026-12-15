@@ -429,81 +429,38 @@ static void finishParameterSum(ParsedParameter& parameter) {
   return opcode;
 }
 
-[[nodiscard]] static bool
-isUnaryParameterOpcode(const std::string_view opcode) {
-  return opcode == "NEG" || opcode == "SIN" || opcode == "COS" ||
-         opcode == "TAN" || opcode == "ASIN" || opcode == "ACOS" ||
-         opcode == "ATAN" || opcode == "EXP" || opcode == "LOG" ||
-         opcode == "ABS" || opcode == "CONJ" || opcode == "CONJUGATE";
-}
-
-[[nodiscard]] static UnaryParameterKind
-unaryParameterKind(const std::string_view opcode) {
-  if (opcode == "NEG") {
-    return UnaryParameterKind::Negate;
-  }
-  if (opcode == "SIN") {
-    return UnaryParameterKind::Sin;
-  }
-  if (opcode == "COS") {
-    return UnaryParameterKind::Cos;
-  }
-  if (opcode == "TAN") {
-    return UnaryParameterKind::Tan;
-  }
-  if (opcode == "ASIN") {
-    return UnaryParameterKind::ArcSin;
-  }
-  if (opcode == "ACOS") {
-    return UnaryParameterKind::ArcCos;
-  }
-  if (opcode == "ATAN") {
-    return UnaryParameterKind::ArcTan;
-  }
-  if (opcode == "EXP") {
-    return UnaryParameterKind::Exp;
-  }
-  if (opcode == "LOG") {
-    return UnaryParameterKind::Log;
-  }
-  if (opcode == "ABS") {
-    return UnaryParameterKind::Abs;
-  }
-  return UnaryParameterKind::Conjugate;
-}
-
-[[nodiscard]] static bool
-isBinaryParameterOpcode(const std::string_view opcode) {
-  return opcode == "ADD" || opcode == "SUB" || opcode == "MUL" ||
-         opcode == "DIV" || opcode == "POW" || opcode == "RSUB" ||
-         opcode == "RDIV" || opcode == "RPOW";
-}
-
-[[nodiscard]] static BinaryParameterKind
-binaryParameterKind(const std::string_view opcode) {
-  if (opcode == "ADD") {
-    return BinaryParameterKind::Add;
-  }
-  if (opcode == "SUB" || opcode == "RSUB") {
-    return BinaryParameterKind::Subtract;
-  }
-  if (opcode == "MUL") {
-    return BinaryParameterKind::Multiply;
-  }
-  if (opcode == "DIV" || opcode == "RDIV") {
-    return BinaryParameterKind::Divide;
-  }
-  return BinaryParameterKind::Power;
+[[nodiscard]] static ParameterOperation
+parameterOperation(llvm::StringRef opcode) {
+  using Unary = UnaryParameterKind;
+  using Binary = BinaryParameterKind;
+  return llvm::StringSwitch<ParameterOperation>(opcode)
+      .Case("NEG", Unary::Negate)
+      .Case("SIN", Unary::Sin)
+      .Case("COS", Unary::Cos)
+      .Case("TAN", Unary::Tan)
+      .Case("ASIN", Unary::ArcSin)
+      .Case("ACOS", Unary::ArcCos)
+      .Case("ATAN", Unary::ArcTan)
+      .Case("EXP", Unary::Exp)
+      .Case("LOG", Unary::Log)
+      .Case("ABS", Unary::Abs)
+      .Cases({"CONJ", "CONJUGATE"}, Unary::Conjugate)
+      .Case("ADD", Binary::Add)
+      .Cases({"SUB", "RSUB"}, Binary::Subtract)
+      .Case("MUL", Binary::Multiply)
+      .Cases({"DIV", "RDIV"}, Binary::Divide)
+      .Cases({"POW", "RPOW"}, Binary::Power)
+      .Default(std::monostate{});
 }
 
 [[nodiscard]] static Parameter
 normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
                          const bool identity = false) {
-  if (!nb::isinstance(parameter, types.parameterExpression) ||
-      nb::isinstance(parameter, types.parameter) ||
-      nb::len(pythonAttribute(
-          parameter, "parameters",
-          "Qiskit parameter expression has no tracked-symbol set")) == 0U) {
+  if (nb::isinstance(parameter, types.parameter) ||
+      !nb::isinstance(parameter, types.parameterExpression) ||
+      pythonUnsignedAttribute(
+          parameter, "num_parameters",
+          "Qiskit parameter expression has no parameter count") == 0U) {
     return normalizePythonParameterLeaf(types, parameter, identity);
   }
 
@@ -529,7 +486,8 @@ normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
   try {
     for (const nb::handle replayEntry : nb::iter(replay)) {
       const auto opcode = parameterOpcode(replayEntry);
-      if (opcode == "SIGN" || opcode == "GRAD" || opcode == "SUBSTITUTE") {
+      const auto kind = parameterOperation(opcode);
+      if (std::holds_alternative<std::monostate>(kind)) {
         throw std::runtime_error("Qiskit parameter expression operation '" +
                                  opcode + "' is not supported");
       }
@@ -539,7 +497,7 @@ normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
       const auto rhs =
           pythonAttribute(replayEntry, "rhs",
                           "Qiskit parameter replay entry has no right operand");
-      if (isUnaryParameterOpcode(opcode)) {
+      if (const auto* unary = std::get_if<UnaryParameterKind>(&kind)) {
         if (!rhs.is_none()) {
           throw std::runtime_error(
               "Qiskit unary parameter replay entry has a right operand");
@@ -552,23 +510,20 @@ normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
         if (operand.depth > MAX_PARAMETER_EXPRESSION_DEPTH) {
           throwParameterExpressionDepthError();
         }
-        operand.value = Parameter::unary(unaryParameterKind(opcode),
-                                         std::move(operand.value));
+        operand.value = Parameter::unary(*unary, std::move(operand.value));
         stack.push_back(std::move(operand));
         continue;
       }
-      if (!isBinaryParameterOpcode(opcode)) {
-        throw std::runtime_error("Qiskit parameter expression operation '" +
-                                 opcode + "' is not supported");
-      }
+      const auto binary = std::get<BinaryParameterKind>(kind);
       auto right = takeParameterExpressionOperand(types, rhs, stack, nodeCount);
       auto left = takeParameterExpressionOperand(types, lhs, stack, nodeCount);
-      if (opcode == "RSUB" || opcode == "RDIV" || opcode == "RPOW") {
+      if (opcode.starts_with('R')) {
         std::swap(left, right);
       }
       countParameterExpressionNode(nodeCount);
-      if (opcode == "ADD" || opcode == "SUB" || opcode == "RSUB") {
-        const auto subtract = opcode != "ADD";
+      if (binary == BinaryParameterKind::Add ||
+          binary == BinaryParameterKind::Subtract) {
+        const auto subtract = binary == BinaryParameterKind::Subtract;
         if (left.sumTerms.empty()) {
           left.sumTerms.emplace_back(std::move(left.value), left.depth, false);
         }
@@ -591,9 +546,8 @@ normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
         throwParameterExpressionDepthError();
       }
       stack.push_back({
-          .value =
-              Parameter::binary(binaryParameterKind(opcode),
-                                std::move(left.value), std::move(right.value)),
+          .value = Parameter::binary(binary, std::move(left.value),
+                                     std::move(right.value)),
           .depth = depth,
       });
     }

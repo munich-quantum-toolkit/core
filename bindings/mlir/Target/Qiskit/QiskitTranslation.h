@@ -118,6 +118,9 @@ enum class BinaryParameterKind : uint8_t {
   Power,
 };
 
+using ParameterOperation =
+    std::variant<std::monostate, UnaryParameterKind, BinaryParameterKind>;
+
 /// One normalized scalar parameter-expression tree.
 class Parameter {
 public:
@@ -127,7 +130,7 @@ public:
 
   struct Symbol {
     std::string name;
-    std::optional<ParameterGroup> group;
+    std::shared_ptr<const ParameterGroup> group;
     /// Hexadecimal input ID.
     ///
     /// String storage keeps expression moves noexcept.
@@ -159,7 +162,9 @@ public:
          nb::object vectorElement = {}) {
     return Parameter(Symbol{
         .name = std::move(name),
-        .group = std::move(group),
+        .group = group
+                     ? std::make_shared<const ParameterGroup>(std::move(*group))
+                     : nullptr,
         .identity = std::move(identity),
         .vectorElement = std::move(vectorElement),
     });
