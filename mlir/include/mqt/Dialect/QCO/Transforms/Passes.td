@@ -567,7 +567,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     It refines each distinct starting layout once. Each trial performs up to
     `niterations` rounds of forward and backward routing, stopping when
     a forward traversal needs no SWAPs or a round returns to its starting
-    layout. With zero rounds the starting layouts are compared directly.
+    layout. On recorded wire streams, a trial can also stop if an earlier
+    trial reached the same end layout in its first forward traversal. Both
+    would refine the same layout, and the earlier trial wins ties. With zero
+    rounds the starting layouts are compared directly.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

@@ -8,7 +8,9 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -18,8 +20,10 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -32,6 +36,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <utility>
 
 namespace mlir::qco {
@@ -219,7 +224,7 @@ struct Run {
 
 // Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
 // Keep the original RZ, including its SSA angle, and close frames inside out.
-static void emitRotation(Rotation& row) {
+static void emitRotation(Rotation& row, bool routed) {
   auto loc = row.angle.getLoc();
   OpBuilder builder(row.angle);
   const auto cx = [&](Value& a, Value& b) {
@@ -273,16 +278,20 @@ static void emitRotation(Rotation& row) {
     }
   };
   basis(false);
-  // A common target lets the basis changes of consecutive CZs cancel.
+  // A common target allows basis changes to cancel. A chain limits
+  // the number of partners per wire when routing is necessary.
   auto& pivot = live.begin()->wire;
-  for (auto& f : llvm::reverse(llvm::drop_begin(live))) {
-    cx(f.wire, pivot);
+  const auto step = [&](auto it) {
+    cx(it->wire, routed ? std::prev(it)->wire : pivot);
+  };
+  for (auto it = live.end(); --it != live.begin();) {
+    step(it);
   }
   row.angle.getQubitInMutable().set(pivot);
   pivot = row.angle.getQubitOut();
   builder.setInsertionPointAfter(row.angle);
-  for (auto& f : llvm::drop_begin(live)) {
-    cx(f.wire, pivot);
+  for (auto it = std::next(live.begin()); it != live.end(); ++it) {
+    step(it);
   }
   basis(true);
   for (const auto& frame : llvm::reverse(row.stop)) {
@@ -324,7 +333,18 @@ static void plan(Rotation& row) {
   }
 }
 
-static void share(Block& block) {
+static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
+  OwningOpRef<ModuleOp> candidate;
+  const auto preserveOriginal = [&] {
+    if (routed && !candidate) {
+      // The plan points into the original body. Move it to the alternative
+      // and leave a copy for ordinary compilation.
+      candidate = routed.cloneWithoutRegions();
+      candidate->getBodyRegion().takeBody(routed.getBodyRegion());
+      IRMapping mapping;
+      candidate->getBodyRegion().cloneInto(&routed.getBodyRegion(), mapping);
+    }
+  };
   SmallVector<Rotation, 0> rows;
   DenseSet<Operation*> claimed;
   for (auto angle : llvm::make_early_inc_range(block.getOps<RZOp>())) {
@@ -336,13 +356,14 @@ static void share(Block& block) {
     if (!row.read(claimed)) {
       rows.pop_back();
     } else if (rows.size() > 1 && row.cancels(rows[rows.size() - 2])) {
+      preserveOriginal();
       row.replace(/*cancel=*/true);
       rows[rows.size() - 2].replace(/*cancel=*/true);
       rows.pop_back_n(2);
     }
   }
   if (rows.size() < 2) {
-    return;
+    return candidate;
   }
   // Link consecutive uses only after the rows have stable addresses.
   DenseMap<Value, Factor*> following;
@@ -368,9 +389,11 @@ static void share(Block& block) {
     }
     if (llvm::any_of(row.factors,
                      [](const Factor& f) { return f.axis == Axis::I; })) {
-      emitRotation(row);
+      preserveOriginal();
+      emitRotation(row, routed != nullptr);
     }
   }
+  return candidate;
 }
 
 void sharePauliRotations(ModuleOp moduleOp) {
@@ -379,5 +402,18 @@ void sharePauliRotations(ModuleOp moduleOp) {
       share(func.front());
     }
   }
+}
+
+OwningOpRef<ModuleOp> createPauliRotationCandidate(ModuleOp moduleOp) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      llvm::any_of(entry.front(), [](Operation& op) {
+        // Native cost covers one block. Static sites cannot be rerouted.
+        return isa<StaticOp>(op) ||
+               (op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op));
+      })) {
+    return {};
+  }
+  return share(entry.front(), moduleOp);
 }
 } // namespace mlir::qco

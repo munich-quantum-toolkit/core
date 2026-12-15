@@ -465,6 +465,60 @@ TEST_F(CompilerPipelineTest, ChoosesCNOTPhaseNetworkAfterNativeLowering) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
+  using Capability = CompilerTarget::OperationCapability;
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          4,
+          CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("rz", 1, 1)),
+              llvm::cantFail(Capability::create("sx", 1, 0)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  // The parity trees span calls. Inlining makes the three rotations visible
+  // together before simplification cancels the intervening basis changes.
+  constexpr auto prefix = R"qasm(OPENQASM 3; include "stdgates.inc";
+    gate parity(t) a, b, c, d {
+      cx a,b; cx b,c; cx c,d; rz(t) d; cx c,d; cx b,c; cx a,b;
+    }
+    qubit[4] q;
+  )qasm";
+  for (const auto& [rotations, limit] : {
+           // Sharing saves six CZs on the line.
+           std::pair{R"qasm(
+             h q[1]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[1]; h q[3];
+             h q[2]; h q[3]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[2]; h q[3];
+           )qasm",
+                     10U},
+           // Routing the shared circuit costs more than the ordinary route.
+           std::pair{R"qasm(
+             h q[0]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[0]; h q[3];
+             h q[1]; h q[2]; parity(-0.61) q[0],q[1],q[2],q[3]; h q[1]; h q[2];
+           )qasm",
+                     12U},
+       }) {
+    SCOPED_TRACE(rotations);
+    auto qc = QCProgram::fromOpenQASMString(
+        std::string(prefix) + rotations +
+        "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];");
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    ASSERT_TRUE(succeeded(program));
+    auto expected = program->copy();
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
+    EXPECT_LE(program->numTwoQubitGates(), limit);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), 4U);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  }
+}
+
 TEST_F(CompilerPipelineTest, SwapElisionFollowsTargetTopology) {
   constexpr llvm::StringLiteral qft = R"qasm(
 h q[0]; cp(pi/2) q[1], q[0]; cp(pi/4) q[2], q[0];

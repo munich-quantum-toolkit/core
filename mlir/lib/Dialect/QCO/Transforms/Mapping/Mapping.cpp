@@ -79,7 +79,9 @@
 #include <deque>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -1950,6 +1952,8 @@ private:
     }
 
     Block& block = func.getFunctionBody().front();
+    std::mutex endsMutex;
+    std::map<SmallVector<QubitIndex>, const Trial*> ends;
     parallelForEach(&getContext(), trials, [&, this](Trial& t) {
       Arena arena(env.target.numSites(), searchMemoryLimit);
       auto state = RoutingState::fromLayout(wires, t.layout, env);
@@ -1965,6 +1969,19 @@ private:
         }
         if (i == niterations || stats.nswaps == 0) {
           break;
+        }
+        // On fixed streams the end layout determines the backward route.
+        // An earlier trial at that layout on its first round explores the
+        // same suffix with at least as many rounds left and wins any tie.
+        if (!env.streams.empty() && trials.size() > 1) {
+          auto end = llvm::to_vector(state.layout.getProgramToHardware());
+          std::scoped_lock lock(endsMutex);
+          if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
+            break;
+          }
+          if (i == 0) {
+            ends[std::move(end)] = &t;
+          }
         }
         route<WireDirection::Backward>(block, state, arena, env);
         // Back at the roots each wire occupies its layout entry.
