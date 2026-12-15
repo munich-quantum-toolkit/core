@@ -910,7 +910,8 @@ NativeCostTracker::NativeCostTracker(const CompilerTarget& target,
       partners_(target.numSites(), target.numSites()),
       depths_(target.numSites()) {}
 
-void NativeCostTracker::reset(WireDirection direction) {
+void NativeCostTracker::reset(WireDirection direction, bool trackTotals) {
+  trackTotals_ = trackTotals;
   direction_ = direction;
   std::ranges::fill(partners_, partners_.size());
   std::ranges::fill(depths_, 0);
@@ -957,7 +958,9 @@ void NativeCostTracker::flush(size_t vertex) {
   }
   const size_t partner = partners_[vertex];
   const auto [a, b] = std::minmax(vertex, partner);
-  charge(pendingCost(a, b), a, b);
+  if (trackTotals_) {
+    charge(pendingCost(a, b), a, b);
+  }
   partners_[a] = partners_[b] = partners_.size();
 }
 
@@ -1123,7 +1126,9 @@ void NativeCostTracker::append(Operation* operation,
       trailingGates_[a].reset();
       trailingGates_[b].reset();
     }
-    charge(*cost, a, b);
+    if (trackTotals_) {
+      charge(*cost, a, b);
+    }
   }
 }
 
@@ -1153,11 +1158,13 @@ void NativeCostTracker::merge(NativeCostTracker& child) {
   count_ += child.count_;
   depth_ = std::max(depth_, child.depth_);
   available_ = available_ && child.available_;
+  trackTotals_ = trackTotals_ && child.trackTotals_;
 }
 
 std::optional<std::pair<size_t, size_t>> NativeCostTracker::score() {
   flush();
-  return available_ ? std::optional(std::pair{count_, depth_}) : std::nullopt;
+  return available_ && trackTotals_ ? std::optional(std::pair{count_, depth_})
+                                    : std::nullopt;
 }
 
 int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,

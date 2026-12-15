@@ -31,6 +31,8 @@ struct RouteEstimate {
   // Allow for one SWAP fusing differently on each side of a comparison.
   size_t fusionMargin;
   llvm::SmallVector<OwningOpRef<ModuleOp>, 0> alternatives;
+  // Compare compact placement against the native winner after cleanup.
+  OwningOpRef<ModuleOp> compact;
 };
 
 /// Report the winning estimate when available. The output must outlive

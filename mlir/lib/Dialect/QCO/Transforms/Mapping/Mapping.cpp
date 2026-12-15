@@ -78,7 +78,6 @@
 #include <deque>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -1300,7 +1299,9 @@ protected:
       return signalPassFailure();
     }
     SmallVector<Trial, 0> runners;
-    auto winner = generateLayout(std::move(*starts), func, env, runners);
+    std::optional<Trial> compact;
+    auto winner =
+        generateLayout(std::move(*starts), func, env, runners, compact);
     if (estimate_ != nullptr && winner.score && !env.plan.hasControlFlow() &&
         winner.score->first != std::numeric_limits<size_t>::max()) {
       auto& result = estimate_->emplace(RouteEstimate{
@@ -1311,6 +1312,12 @@ protected:
       });
       // Replay close, distinct routes before changing the operations
       // referenced by the shared wire streams.
+      const auto replay = [&](Trial& trial, OwningOpRef<ModuleOp>& copy) {
+        copy = moduleOp.clone();
+        auto program = discoverComputation(mqt::getEntryPoint(*copy));
+        return failed(program) ? failure()
+                               : applyRoute(*copy, trial, *program, env);
+      };
       SmallVector<const Trial*> seen{&winner};
       for (auto& trial : runners) {
         if (trial.score->first - result.twoQubitGates > result.fusionMargin ||
@@ -1321,12 +1328,14 @@ protected:
           continue;
         }
         seen.push_back(&trial);
-        auto& copy = result.alternatives.emplace_back(moduleOp.clone());
-        auto program = discoverComputation(mqt::getEntryPoint(*copy));
-        if (failed(program) ||
-            failed(applyRoute(*copy, trial, *program, env))) {
+        if (failed(replay(trial, result.alternatives.emplace_back()))) {
           return signalPassFailure();
         }
+      }
+      // A compact route can save many SWAPs and still lose on depth.
+      // Keep the ordinary estimates and close routes intact.
+      if (compact && failed(replay(*compact, result.compact))) {
+        return signalPassFailure();
       }
     }
     if (failed(applyRoute(moduleOp, winner, *computation, env))) {
@@ -1350,13 +1359,12 @@ private:
     }
 
     Block& block = entry.getFunctionBody().front();
-    RoutingState state(std::move(*wires), layout, env);
+    bool score = true;
 #ifdef NDEBUG
     // Only a new search or the consistency assertion needs native costs.
-    if (!chosen.swaps.empty() || adjacent) {
-      state.costs.reset();
-    }
+    score = chosen.swaps.empty() && !adjacent;
 #endif
+    RoutingState state(std::move(*wires), layout, env, score);
     // Even a SWAP-free route threads physical wires through regions.
     if (!adjacent || env.plan.hasControlFlow()) {
       Arena arena(target.numSites(), searchMemoryLimit, chosen);
@@ -1652,10 +1660,13 @@ private:
     }
   };
 
+  using InteractionGraph = SmallVector<SmallVector<Interaction>>;
+
   struct InitialLayouts {
     std::optional<Trial> primary;
     std::optional<Trial> alternative;
     bool rankAdjacent = false;
+    InteractionGraph graph;
   };
 
   // The neighbors of a vertex must all have the opposite color.
@@ -1704,7 +1715,67 @@ private:
     return Trial{Layout<QubitIndex>::fromMapping(mapping), adjacent};
   }
 
-  /// Release the temporary interaction graph before running layout trials.
+  /// Use one forward trial when the new placement shortens the longest
+  /// interaction and reduces the frequency-weighted sum of squared distances.
+  [[nodiscard]] std::optional<Trial>
+  compactRoute(const Trial& winner, ArrayRef<SmallVector<Interaction>> graph,
+               const Environment& env) {
+    if (graph.empty() || winner.adjacent) {
+      return std::nullopt;
+    }
+    const auto& target = env.target;
+    const DistanceMatrix distances(target);
+    const auto cost = [&](const Layout<QubitIndex>& layout) {
+      size_t longest = 0;
+      double squared = 0;
+      auto mapping = layout.getProgramToHardware();
+      for (const auto& [u, adjacent] : llvm::enumerate(graph)) {
+        for (const auto& [v, weight] : adjacent) {
+          if (v > u) {
+            const auto span = distances(mapping[u], mapping[v]);
+            longest = std::max(longest, span);
+            const auto d = static_cast<double>(span);
+            squared += static_cast<double>(weight) * d * d;
+          }
+        }
+      }
+      return std::pair{longest, squared};
+    };
+    const auto before = cost(winner.layout);
+    if (before.first <= 2) {
+      return std::nullopt;
+    }
+    auto wires = cuthillMcKeeOrder(graph.size(), [&](size_t wire) {
+      return graph[wire] | std::views::transform(&Interaction::neighbor);
+    });
+    llvm::erase_if(wires, [&](size_t wire) { return graph[wire].empty(); });
+    const auto sites = cuthillMcKeeOrder(target.numSites(), [&](size_t site) {
+      return target.explicitNeighbours(site);
+    });
+
+    auto layout = winner.layout;
+    for (auto [wire, site] : llvm::zip(wires, sites)) {
+      layout.swap(layout.getHardwareIndex(wire), site);
+    }
+    const auto after = cost(layout);
+    if (after.first >= before.first || after.second >= before.second) {
+      return std::nullopt;
+    }
+    Trial trial{std::move(layout)};
+    Arena arena(env.target.numSites(), searchMemoryLimit, trial.route);
+    RoutingState state({}, trial.layout, env);
+    route<WireDirection::Forward>(env.plan, state, arena, env);
+    const auto score = state.score(arena.swaps);
+    if (score.first < winner.score->first &&
+        score.second <= winner.score->second) {
+      trial.adjacent = arena.swaps == 0;
+      trial.score = score;
+      return trial;
+    }
+    return std::nullopt;
+  }
+
+  /// Record the circuit and prepare the starting layouts.
   FailureOr<InitialLayouts> prepareRouting(func::FuncOp func, ValueRange wires,
                                            Environment& env) {
     // Bound both sums over neighbors and their distance-weighted costs.
@@ -1757,12 +1828,13 @@ private:
           Trial{Layout<QubitIndex>::identity(env.target.numSites()), true},
           std::nullopt,
           rankAdjacent,
+          {},
       };
     }
 
     const size_t nprogram = env.numProgramQubits;
     const size_t nhardware = env.target.numSites();
-    SmallVector<SmallVector<Interaction>> neighbours(nprogram);
+    InteractionGraph neighbours(nprogram);
     size_t minimum = std::numeric_limits<size_t>::max();
     size_t totalWeight = 0;
     size_t lightWeight = 0;
@@ -1846,6 +1918,7 @@ private:
               Trial{Layout<QubitIndex>::fromMapping(mapping), true},
               std::nullopt,
               rankAdjacent,
+              {},
           };
         }
       }
@@ -1858,7 +1931,7 @@ private:
       alternative =
           embedInteractions(neighbours, env.target, tryRepeated ? minimum : 0);
       if (alternative && alternative->adjacent && !rankAdjacent) {
-        return {std::move(alternative), std::nullopt, false};
+        return {std::move(alternative), std::nullopt, false, {}};
       }
     }
 
@@ -1969,7 +2042,18 @@ private:
         alternative = Trial{Layout<QubitIndex>::fromMapping(mapping)};
       }
     }
-    return {Trial{std::move(greedy)}, std::move(alternative), rankAdjacent};
+    // When every pair interacts on a full device, every layout spans
+    // the diameter. No placement can shorten the longest interaction.
+    const bool compare = estimate_ != nullptr && env.canScoreNative() &&
+                         !env.plan.hasControlFlow() &&
+                         (nprogram < nhardware ||
+                          weights.size() < nprogram * (nprogram - 1) / 2);
+    return {
+        Trial{std::move(greedy)},
+        std::move(alternative),
+        rankAdjacent,
+        compare ? std::move(neighbours) : InteractionGraph{},
+    };
   }
 
   /// Refine greedy, identity, and random starts with forward/backward routing.
@@ -1977,8 +2061,10 @@ private:
   /// Score each candidate with a forward traversal, preserving its start
   /// layout.
   Trial generateLayout(InitialLayouts initialLayouts, func::FuncOp func,
-                       Environment& env, SmallVectorImpl<Trial>& runners) {
-    auto [primary, alternative, rankAdjacent] = std::move(initialLayouts);
+                       Environment& env, SmallVectorImpl<Trial>& runners,
+                       std::optional<Trial>& compact) {
+    auto [primary, alternative, rankAdjacent, graph] =
+        std::move(initialLayouts);
     if (primary && primary->adjacent && !rankAdjacent) {
       return std::move(*primary);
     }
@@ -2028,7 +2114,7 @@ private:
     }
 
     std::mutex endsMutex;
-    std::map<SmallVector<QubitIndex>, const Trial*> ends;
+    DenseMap<SmallVector<QubitIndex>, const Trial*> ends;
     const auto refine = [&, this](Trial& t, Focus focus,
                                   bool extended = false) {
       Route path;
@@ -2107,6 +2193,7 @@ private:
     const size_t width = env.numProgramQubits;
     if (width / 2 > nlookahead) {
       refine(best, Focus::Layer);
+      compact = compactRoute(best, graph, env);
       return best;
     }
     const bool extend = lambda == MappingPassOptions{}.lambda;
@@ -2143,6 +2230,7 @@ private:
     if (distant.route.swaps.size() <= swaps) {
       consider(distant);
     }
+    compact = compactRoute(best, graph, env);
     return best;
   }
 
@@ -2735,7 +2823,7 @@ private:
   void route(const BlockPlan& plan, RoutingState& state, Arena& arena,
              const Environment& env, IRRewriter* rewriter = nullptr) {
     if (state.costs) {
-      state.costs->reset(Direction);
+      state.costs->reset(Direction, Direction == WireDirection::Forward);
     }
     // Sibling control-flow operations reuse child layouts and native cost
     // buffers. Each recursive call resets the tracker for its own block.

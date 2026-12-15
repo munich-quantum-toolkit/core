@@ -198,7 +198,10 @@ public:
                     std::optional<size_t> uniformSwapCost = std::nullopt);
 
   /// Start a traversal with empty accounting state, retaining numerical caches.
-  void reset(WireDirection direction);
+  ///
+  /// Refinement only needs pending runs for local SWAP decisions. Disable
+  /// totals when the traversal will not query the final score.
+  void reset(WireDirection direction, bool trackTotals = true);
 
   /// Observe one original operation in traversal order, with vertices in its
   /// operand order.
@@ -214,7 +217,7 @@ public:
   void flush();
   /// Include a finished nested block once, without execution-frequency weights.
   void merge(NativeCostTracker& child);
-  /// Finish pending runs and return count/depth, or unavailable lowering.
+  /// Return count and depth if lowering is available and totals are enabled.
   std::optional<std::pair<size_t, size_t>> score();
   /// Signed first-SWAP adjustment: extended run minus current and standalone
   /// costs.
@@ -258,6 +261,7 @@ private:
   size_t count_ = 0;
   size_t depth_ = 0;
   bool available_ = true;
+  bool trackTotals_ = true;
 };
 
 } // namespace mlir::qco
