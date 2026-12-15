@@ -21,7 +21,9 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -30,8 +32,10 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Casting.h"
 
 #include <algorithm>
 #include <array>
@@ -367,7 +371,8 @@ static void findReduction(Toffoli& first, unsigned i, bool sameTarget,
       if (op->getBlock() != first.anchor()->getBlock()) {
         return;
       }
-      if (!isa<CtrlOp, RZZOp>(op) && !isDiagonalSingleQubitGate(op)) {
+      if (!isa<CtrlOp, RZZOp>(op) && !isDiagonalSingleQubitGate(op) &&
+          getLiteralRotationAngle(op) != 0.) {
         // An unchanged wire can leave unless its parity is the missing
         // XOR on the first target. If it returns it gets a fresh bit.
         if (w.tail == shared || w.before != w.after) {
@@ -401,6 +406,10 @@ static void findReduction(Toffoli& first, unsigned i, bool sameTarget,
     const auto outputs =
         isToffoli ? ValueRange(match->out) : ValueRange(next->getResults());
     auto* body = ctrl && !isToffoli ? getSingleTargetGate(ctrl) : next;
+    if (!ctrl && getLiteralRotationAngle(next) == 0.) {
+      advance(inputs, outputs);
+      continue;
+    }
     if (isDiagonalSingleQubitGate(body) || isa<RZZOp>(next)) {
       auto phase = cast<UnitaryOpInterface>(body);
       const bool changed =
@@ -531,31 +540,75 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
   foldCXChains(matches, rewriter);
 }
 
-/// Append a body once, at the point where its parameters are available.
+// Remove exact identities. Only fold inverse pairs between controls to
+// preserve surrounding rotations for fusion.
+static void simplifyInput(Operation& op, IRRewriter& rewriter) {
+  const auto angle = getLiteralRotationAngle(&op);
+  if (!angle && (op.getNumOperands() != 1 || op.getNumResults() != 1)) {
+    return;
+  }
+  auto wires = op.getOperands().take_front(op.getNumResults());
+  if (angle == 0.) {
+    rewriter.replaceOp(&op, wires);
+    return;
+  }
+  auto* first = wires.front().getDefiningOp();
+  if (first == nullptr || first->getBlock() != op.getBlock() ||
+      !llvm::equal(first->getResults(), wires)) {
+    return;
+  }
+  const bool inverse =
+      angle ? first->getName() == op.getName() &&
+                  getLiteralRotationAngle(first) == -*angle
+            : getFixedGateInverseType(first) == op.getName().getTypeID();
+  if (inverse && first->getOperand(0).getDefiningOp<CtrlOp>() &&
+      llvm::any_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
+    rewriter.replaceOp(&op, first->getOperands().take_front(wires.size()));
+    rewriter.eraseOp(first);
+  }
+}
+
+using NonNativePairs = llvm::SmallDenseSet<std::pair<OperationName, size_t>>;
+
+/// Cancel fixed inverses or append a body where its parameters are available.
 static void combine(CtrlOp op, IRRewriter& rewriter,
-                    const CompilerTarget* target, bool nativeToffoli) {
-  if (op.getNumControls() == 0) {
+                    const CompilerTarget* target, bool nativeToffoli,
+                    NonNativePairs& nonNative, bool foldInputs) {
+  if (op->getNumOperands() == 0) {
     return;
   }
-  auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
+  auto first = op->getOperand(0).getDefiningOp<CtrlOp>();
   if (!first || first->getBlock() != op->getBlock() ||
-      first.getNumControls() != op.getNumControls() ||
-      !llvm::equal(first.getOutputQubits(), op.getInputQubits()) ||
-      (nativeToffoli && op.getNumControls() == 2 &&
-       (isControlledX(first) || isControlledX(op))) ||
-      (target != nullptr && target->supports(first))) {
+      !llvm::equal(first.getResults(), op.getOperands())) {
     return;
   }
-  if (target != nullptr) {
-    for (auto unitary = cast<UnitaryOpInterface>(op.getOperation()); unitary;
-         unitary = unitary->getParentOfType<UnitaryOpInterface>()) {
-      if (target->supports(unitary)) {
-        return;
-      }
+  const auto controls = op.getNumControls();
+  if (controls == 0 || (!foldInputs && controls != 1) ||
+      first.getNumControls() != controls ||
+      (nativeToffoli && controls == 2 &&
+       (isControlledX(first) || isControlledX(op)))) {
+    return;
+  }
+  auto* lhs = getSingleTargetGate(first);
+  auto* rhs = getSingleTargetGate(op);
+  const bool inverse =
+      lhs != nullptr && rhs != nullptr &&
+      getFixedGateInverseType(lhs) == rhs->getName().getTypeID();
+  if (foldInputs && controls == 1 && !inverse) {
+    return;
+  }
+  // The left gate and control count determine a fixed inverse pair.
+  if (target != nullptr &&
+      (!inverse || !nonNative.contains({lhs->getName(), controls}))) {
+    if (target->supports(first) || target->supports(op)) {
+      return;
+    }
+    if (inverse) {
+      nonNative.insert({lhs->getName(), controls});
     }
   }
-  if (isCX(first) && isCX(op)) {
-    rewriter.replaceOp(op, first->getOperands());
+  if (inverse) {
+    rewriter.replaceOp(op, first.getOperands());
     rewriter.eraseOp(first);
     return;
   }
@@ -606,31 +659,47 @@ protected:
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
     IRRewriter rewriter(&getContext());
+    NonNativePairs nonNative;
     bool hasControls = false;
     getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
-      if (mayBeGraphRegion(*block->getParent()) ||
-          block->getOps<CtrlOp>().empty()) {
+      if (block->getOps<CtrlOp>().empty() ||
+          mayBeGraphRegion(*block->getParent())) {
         return;
+      }
+      for (auto parent =
+               block->getParent()->getParentOfType<UnitaryOpInterface>();
+           target != nullptr && parent;
+           parent = parent->getParentOfType<UnitaryOpInterface>()) {
+        if (target->supports(parent)) {
+          return;
+        }
       }
       hasControls = true;
       const bool inGate = isa<UnitaryOpInterface>(block->getParentOp());
-      if (uniform && !inGate) {
-        if (!block->getOps<ResetOp>().empty()) {
-          simplifyResetControls(*block, rewriter, target);
+      // Every six-CX Toffoli contains Tdg. A reset can expose nested controls.
+      if (!inGate && llvm::any_of(*block, [](Operation& op) {
+            return isa<ResetOp, TdgOp>(op) ||
+                   (isa<CtrlOp>(op) && op.getNumOperands() > 2);
+          })) {
+        if (uniform) {
+          if (!block->getOps<ResetOp>().empty()) {
+            simplifyResetControls(*block, rewriter, target);
+          }
+          cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
         }
-        cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
+        if (reduce && isa<func::FuncOp>(block->getParentOp())) {
+          reduceToffoliControls(*block, rewriter, routing);
+        }
       }
-      if (reduce && isa<func::FuncOp>(block->getParentOp())) {
-        reduceToffoliControls(*block, rewriter, routing);
-      }
-      for (auto& op : llvm::make_early_inc_range(*block)) {
-        if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-          combine(ctrl, rewriter, target, nativeToffoli);
-        } else if (!inGate && isa<POp, RZOp, RXOp, RYOp>(op)) {
-          // Expose adjacent controls before the general simplifier runs.
-          auto gate = cast<UnitaryOpInterface>(&op);
-          if (mqt::valueToDouble(gate.getParameter(0)) == 0.) {
-            rewriter.replaceOp(&op, gate.getInputQubit(0));
+      // Preserve existing single-control runs for joint two-qubit synthesis.
+      // Across a removed identity, only cancel inverses on those wires.
+      for (const bool foldInputs : {false, true}) {
+        for (auto& op : llvm::make_early_inc_range(*block)) {
+          if (auto ctrl = dyn_cast<CtrlOp>(op)) {
+            combine(ctrl, rewriter, target, nativeToffoli, nonNative,
+                    foldInputs);
+          } else if (foldInputs && !inGate) {
+            simplifyInput(op, rewriter);
           }
         }
       }

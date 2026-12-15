@@ -26,6 +26,14 @@ def CombineControlledGates
   let summary =
       "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Reset propagation and Toffoli reduction look through identity gates
+    and exact zero-angle P, RX, RY, RZ, RXX, RYY, RZX and RZZ operations.
+    Outside gate bodies, the pass groups existing single-control runs
+    before removing these identities. This preserves longer runs for
+    joint synthesis. Adjacent fixed single-qubit inverses or rotations
+    of the same kind with exactly opposite literal angles also cancel
+    on the same ordered wires between controlled operations.
+
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
@@ -70,18 +78,16 @@ def CombineControlledGates
     second operation, retaining dominance of captured parameters. Bodies stay
     within their block; the pass does not combine across loop iterations.
 
-    In blocks with controls outside gate bodies, the pass removes P, RX,
-    RY and RZ gates with an exactly zero constant angle. This can expose
-    adjacent controls. When two combinable CX gates act on the same ordered
-    wires, the pair cancels. Otherwise the pass concatenates the bodies in
-    order for later simplification or rotation fusion. Target pipelines
-    preserve native control groups and their bodies, including fixed-parameter
-    operations. They retain
-    native controlled U fusion, then unroll surviving composites before routing
-    and native synthesis. Combining is a separate pass so canonicalization does
-    not recreate composite target operations. Set `use-target=true` to use this
-    target-aware behavior with the attached `mqt.target_env`; the default
-    combines gates independently of target metadata.
+    If each body contains just one fixed single-qubit gate and the gates
+    are inverses, the controls cancel. Single-control pairs exposed by
+    removing identities stay separate unless they cancel. Other matching
+    bodies are concatenated in order for later simplification. Target
+    pipelines preserve native control groups and their bodies, including
+    fixed-parameter operations. They retain native controlled U fusion,
+    then unroll surviving composites before routing and native synthesis.
+    Keeping this pass separate prevents canonicalization from recreating
+    composite target operations. Set `use-target=true` to use the attached
+    `mqt.target_env`. The default ignores target metadata.
   }];
 }
 

@@ -1004,7 +1004,8 @@ TEST_F(CompilerPipelineTest,
 }
 
 TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
-  const auto check = [](const char* gates, size_t width, size_t maxCZs) {
+  const auto check = [](const char* gates, size_t width, size_t maxCZs,
+                        std::optional<size_t> maxGates = std::nullopt) {
     auto source = QCProgram::fromOpenQASMString(
         std::string(R"(OPENQASM 3.0; include "stdgates.inc";)") + gates);
     MQT_ASSERT_SUCCESS(source);
@@ -1022,8 +1023,18 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
     EXPECT_LE(program->numTwoQubitGates(), maxCZs);
+    if (maxGates) {
+      EXPECT_LE(program->numGates(), *maxGates);
+    }
     expectFullUnitaryEqual(reference.module(), program->module(), width);
   };
+
+  // Cancelling the CX pair first hides a joint synthesis of the second
+  // CX and CH. The whole run needs only one CZ and three other gates.
+  check(R"(qubit[2] q;
+    h q[0]; cx q[1],q[0]; rz(0) q[0]; cx q[1],q[0]; ch q[1],q[0]; h q[0];
+  )",
+        2, 1, 4);
 
   // The outer CXs commute with the middle one. Resynthesizing the whole
   // phase network hides the pair and costs an extra CZ.
