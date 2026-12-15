@@ -176,8 +176,8 @@ bool Package::garbageCollect(const bool force) {
   // tables replaces a second traversal of the live diagrams.
   markRoots();
   const bool invC = cUniqueTable.garbageCollect(true) > 0;
-  const bool invV = vUniqueTable.garbageCollect(true) > 0;
-  const bool invM = mUniqueTable.garbageCollect(true) > 0;
+  const bool invV = vUniqueTable.garbageCollect<vNode>(true) > 0;
+  const bool invM = mUniqueTable.garbageCollect<mNode>(true) > 0;
 
   // invalidate all compute tables involving vectors if any vector node has
   // been collected

@@ -15,6 +15,7 @@
 
 #include "llvm/Support/Error.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <system_error>
@@ -70,39 +71,34 @@ bool UniqueTable::possiblyNeedsCollection() const {
   return getNumEntries() >= gcLimit;
 }
 
+template <class Node>
 std::size_t UniqueTable::garbageCollect(const bool force) {
   const std::size_t numEntriesBefore = getNumEntries();
   if ((!force && numEntriesBefore < gcLimit) || numEntriesBefore == 0U) {
     return 0U;
   }
 
-  std::size_t v = 0U;
+  // Few nodes survive most collections, so rebuild the buckets from a linear
+  // walk over node memory instead of unlinking dead nodes chain by chain.
   for (auto& table : tables) {
-    auto& stat = stats[v];
-    for (auto& bucket : table) {
-      NodeBase* p = bucket;
-      NodeBase* lastp = nullptr;
-      while (p != nullptr) {
-        if (!p->isMarked()) {
-          NodeBase* next = p->next();
-          if (lastp == nullptr) {
-            bucket = next;
-          } else {
-            lastp->setNext(next);
-          }
-          memoryManager->returnEntry(*p);
-          p = next;
-          --stat.numEntries;
-          --entryCount_;
-        } else {
-          p->unmark();
-          lastp = p;
-          p = p->next();
-        }
-      }
-    }
-    ++v;
+    std::ranges::fill(table, nullptr);
   }
+  for (auto& stat : stats) {
+    stat.numEntries = 0U;
+  }
+  entryCount_ = 0U;
+  memoryManager->sweep<Node>([&](Node& p) {
+    if (!p.isMarked()) {
+      return false;
+    }
+    p.unmark();
+    auto& bucket = tables[p.v][hash(p)];
+    p.setNext(bucket);
+    bucket = &p;
+    ++stats[p.v].numEntries;
+    ++entryCount_;
+    return true;
+  });
 
   // Adapt the threshold to live entries so a mostly full table does not
   // trigger a complete scan on every subsequent collection request.
@@ -112,6 +108,9 @@ std::size_t UniqueTable::garbageCollect(const bool force) {
   }
   return numEntriesBefore - numEntries;
 }
+
+template std::size_t UniqueTable::garbageCollect<vNode>(bool);
+template std::size_t UniqueTable::garbageCollect<mNode>(bool);
 
 void UniqueTable::clear() {
   for (auto& table : tables) {

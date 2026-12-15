@@ -1122,14 +1122,14 @@ TEST(DDPackageTest, UniqueTableEntryCountControlsCollection) {
   EXPECT_EQ(errorCode([&] { return table.getStats(2); }),
             std::errc::result_out_of_range);
   low->mark();
-  EXPECT_EQ(table.garbageCollect(), 1);
+  EXPECT_EQ(table.garbageCollect<vNode>(), 1);
   EXPECT_FALSE(low->isMarked());
   EXPECT_EQ(table.getNumEntries(), 1);
   EXPECT_FALSE(table.possiblyNeedsCollection());
   value(table.resize(4));
   EXPECT_EQ(table.getNumEntries(), 1);
   low->unmark();
-  EXPECT_EQ(table.garbageCollect(true), 1);
+  EXPECT_EQ(table.garbageCollect<vNode>(true), 1);
   EXPECT_EQ(table.getNumEntries(), 0);
 
   auto* fresh = manager.get<vNode>();

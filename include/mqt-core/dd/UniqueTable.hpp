@@ -168,9 +168,13 @@ public:
 
   /// Remove unmarked nodes and clear the marks of the nodes that remain.
   ///
+  /// The collection walks the node memory and rebuilds the buckets from the
+  /// marked nodes, so every node obtained from the memory manager must be in
+  /// the table or returned to the manager.
   /// @param force Sweep even if the collection limit is not reached.
   /// @returns The number of removed nodes.
-  std::size_t garbageCollect(bool force = false);
+  /// @tparam Node The node type allocated by the table's memory manager.
+  template <class Node> std::size_t garbageCollect(bool force = false);
 
   void clear();
 
