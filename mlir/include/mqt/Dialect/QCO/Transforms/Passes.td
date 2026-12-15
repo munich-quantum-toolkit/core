@@ -79,10 +79,12 @@ def CombineControlledGates
     within their block; the pass does not combine across loop iterations.
 
     If each body contains just one fixed single-qubit gate and the gates
-    are inverses, the controls cancel. Single-control pairs exposed by
-    removing identities stay separate unless they cancel. Other matching
-    bodies are concatenated in order for later simplification. Target
-    pipelines preserve native control groups and their bodies, including
+    are inverses, the controls cancel. After identity removal, the pass
+    preserves existing single-control runs for joint synthesis. On all-to-all
+    targets with native U gates, it can also join runs when cancellation
+    exposes a controlled X, Y, Z or H for direct synthesis. It keeps the
+    runs separate if a gate feeds the control or a Pauli feeds the target.
+    Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,
     then unroll surviving composites before routing and native synthesis.
     Keeping this pass separate prevents canonicalization from recreating

@@ -43,14 +43,15 @@ namespace mlir::qco {
   return isa<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(op);
 }
 
-/// Return the literal angle of a single-angle rotation, or zero for Id.
+/// Return the finite literal angle of a single-angle rotation, or zero for Id.
 [[nodiscard]] inline std::optional<double>
 getLiteralRotationAngle(Operation* op) {
   if (isa<IdOp>(op)) {
     return 0.;
   }
   if (op->getNumOperands() >= 2 && isSingleAngleRotation(op)) {
-    return mqt::valueToDouble(op->getOperands().back());
+    const auto angle = mqt::valueToDouble(op->getOperands().back());
+    return angle && std::isfinite(*angle) ? angle : std::nullopt;
   }
   return std::nullopt;
 }

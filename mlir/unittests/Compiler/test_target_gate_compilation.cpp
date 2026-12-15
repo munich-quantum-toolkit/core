@@ -1029,10 +1029,20 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
     expectFullUnitaryEqual(reference.module(), program->module(), width);
   };
 
-  // Cancelling the CX pair first hides a joint synthesis of the second
-  // CX and CH. The whole run needs only one CZ and three other gates.
+  // Exposing the CH lets its two basis changes fuse with the outer H gates.
   check(R"(qubit[2] q;
     h q[0]; cx q[1],q[0]; rz(0) q[0]; cx q[1],q[0]; ch q[1],q[0]; h q[0];
+  )",
+        2, 1, 3);
+
+  // The surviving CX is cheaper to synthesize directly. An incoming
+  // Pauli on its target can instead favor joint synthesis.
+  check(R"(qubit[2] q;
+    cy q[0],q[1]; rz(0) q[1]; cy q[0],q[1]; cx q[0],q[1]; t q[0];
+  )",
+        2, 1, 4);
+  check(R"(qubit[2] q;
+    x q[0]; ch q[1],q[0]; p(0) q[0]; ch q[1],q[0]; cx q[1],q[0]; ry(0.32) q[1];
   )",
         2, 1, 4);
 
