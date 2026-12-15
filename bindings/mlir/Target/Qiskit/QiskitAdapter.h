@@ -239,9 +239,14 @@ struct PythonTypes {
       nb::module_::import_("qiskit.circuit.classical.types");
   nb::object uuid = nb::module_::import_("uuid").attr("UUID");
   nb::object parameter = circuit.attr("Parameter");
+  nb::object parameterExpression = circuit.attr("ParameterExpression");
   nb::object parameterVectorElement = circuit.attr("ParameterVectorElement");
   nb::object gate = circuit.attr("Gate");
   nb::object controlledGate = circuit.attr("ControlledGate");
+  nb::object annotatedOperation = circuit.attr("AnnotatedOperation");
+  nb::object inverseModifier = circuit.attr("InverseModifier");
+  nb::object controlModifier = circuit.attr("ControlModifier");
+  nb::object powerModifier = circuit.attr("PowerModifier");
   nb::object store = circuit.attr("Store");
   nb::object clbit = circuit.attr("Clbit");
   nb::object classicalRegister = circuit.attr("ClassicalRegister");
@@ -252,15 +257,11 @@ struct PythonTypes {
 using SharedPythonTypes = std::shared_ptr<const PythonTypes>;
 } // namespace
 
-/// Normalize a parameter or number.
-///
-/// Only circuit inputs need their `identity` and vector metadata; uses resolve
-/// symbols by name, which Qiskit keeps unique within a circuit.
+/// Normalize a parameter or number. Only circuit inputs need their `identity`.
 [[nodiscard]] static Parameter
 normalizePythonParameterLeaf(const PythonTypes& types,
                              const nb::handle parameter, const bool identity) {
-  if (nb::hasattr(parameter, "name") &&
-      nb::isinstance(parameter, types.parameter)) {
+  if (nb::isinstance(parameter, types.parameter)) {
     auto name = pythonStringAttribute(
         parameter, "name", "Qiskit parameter has an invalid symbol name");
     if (name.empty()) {
@@ -277,11 +278,15 @@ normalizePythonParameterLeaf(const PythonTypes& types,
               128U, "Qiskit parameter identity does not fit in 128 bits"),
           16, false);
     }
-    if (!identity || !nb::isinstance(parameter, types.parameterVectorElement)) {
+    if (!nb::isinstance(parameter, types.parameterVectorElement)) {
       return Parameter::symbol(std::move(name), std::nullopt,
                                std::move(inputId));
     }
 
+    if (!identity) {
+      return Parameter::symbol(std::move(name), std::nullopt, std::nullopt,
+                               nb::borrow<nb::object>(parameter));
+    }
     const auto vector = pythonAttribute(
         parameter, "vector", "Qiskit parameter-vector element has no vector");
     auto groupName = pythonStringAttribute(
@@ -312,7 +317,8 @@ normalizePythonParameterLeaf(const PythonTypes& types,
                                  .index = groupIndex,
                                  .size = groupSize,
                              },
-                             std::move(inputId));
+                             std::move(inputId),
+                             nb::borrow<nb::object>(parameter));
   }
 
   double number = 0.0;
@@ -493,23 +499,11 @@ binaryParameterKind(const std::string_view opcode) {
 [[nodiscard]] static Parameter
 normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
                          const bool identity = false) {
-  if (nb::hasattr(parameter, "name")) {
-    return normalizePythonParameterLeaf(types, parameter, identity);
-  }
-
-  bool hasTrackedSymbols = false;
-  if (nb::hasattr(parameter, "parameters")) {
-    const auto parameters = pythonAttribute(
-        parameter, "parameters",
-        "Qiskit parameter expression has no tracked-symbol set");
-    try {
-      hasTrackedSymbols = nb::len(parameters) != 0U;
-    } catch (const nb::python_error& error) {
-      throwPythonError(
-          "Qiskit parameter expression tracked-symbol set is not sized", error);
-    }
-  }
-  if (!hasTrackedSymbols) {
+  if (!nb::isinstance(parameter, types.parameterExpression) ||
+      nb::isinstance(parameter, types.parameter) ||
+      nb::len(pythonAttribute(
+          parameter, "parameters",
+          "Qiskit parameter expression has no tracked-symbol set")) == 0U) {
     return normalizePythonParameterLeaf(types, parameter, identity);
   }
 
@@ -615,8 +609,9 @@ normalizePythonParameter(const PythonTypes& types, const nb::handle parameter,
   return std::move(stack.back().value);
 }
 
-static void appendControlModifier(const nb::handle object,
-                                  std::vector<GateModifier>& modifiers) {
+static void
+appendControlModifier(const nb::handle object,
+                      llvm::SmallVectorImpl<GateModifier>& modifiers) {
   const auto controls = pythonUnsignedAttribute(
       object, "num_ctrl_qubits",
       "Qiskit control modifier has an invalid control count");
@@ -630,14 +625,10 @@ static void appendControlModifier(const nb::handle object,
   modifiers.push_back({
       .kind = GateModifierKind::Control,
       .numControls = static_cast<uint32_t>(controls),
-      .exponent = {},
   });
 }
 
 [[nodiscard]] static bool canUnwrapControl(const nb::handle operation) {
-  if (!nb::hasattr(operation, "base_gate")) {
-    return false;
-  }
   const auto qubits = pythonUnsignedAttribute(
       operation, "num_qubits", "Qiskit controlled gate has an invalid width");
   const auto controls = pythonUnsignedAttribute(
@@ -658,32 +649,6 @@ static void appendControlModifier(const nb::handle object,
          closedControlState(controls);
 }
 
-[[nodiscard]] static nb::object terminalPythonGate(const nb::handle operation,
-                                                   const size_t depth = 0U) {
-  if (depth >= MAX_ANNOTATED_OPERATION_DEPTH) {
-    throw std::runtime_error(
-        "Qiskit annotated operations exceed the nesting limit of 64");
-  }
-  if (nb::hasattr(operation, "base_op")) {
-    return terminalPythonGate(
-        pythonAttribute(operation, "base_op",
-                        "Qiskit annotated operation has no base"),
-        depth + 1U);
-  }
-  if (canUnwrapControl(operation)) {
-    return terminalPythonGate(
-        pythonAttribute(operation, "base_gate",
-                        "Qiskit controlled gate has no base"),
-        depth + 1U);
-  }
-  return nb::borrow<nb::object>(operation);
-}
-
-[[nodiscard]] static bool isPythonStore(const PythonTypes& types,
-                                        const nb::handle operation) {
-  return nb::isinstance(operation, types.store);
-}
-
 [[nodiscard]] static nb::object
 pythonStandardGateIdentity(nb::handle operation) {
   const auto baseClass = pythonAttribute(
@@ -692,46 +657,48 @@ pythonStandardGateIdentity(nb::handle operation) {
                          "Qiskit Gate base class has no standard identity");
 }
 
-static void normalizePythonModifier(const PythonTypes& types,
-                                    const nb::handle modifier,
-                                    std::vector<GateModifier>& modifiers) {
-  const auto type = pythonAttribute(modifier, "__class__",
-                                    "Qiskit modifier does not expose its type");
-  const auto name = pythonStringAttribute(
-      type, "__name__", "Qiskit modifier has an invalid type name");
-  if (name == "InverseModifier") {
-    modifiers.push_back({
-        .kind = GateModifierKind::Inverse,
-        .numControls = 0,
-        .exponent = {},
-    });
+static void
+normalizePythonModifier(const PythonTypes& types, const nb::handle modifier,
+                        llvm::SmallVectorImpl<GateModifier>& modifiers) {
+  if (nb::isinstance(modifier, types.inverseModifier)) {
+    modifiers.push_back({.kind = GateModifierKind::Inverse});
     return;
   }
-  if (name == "ControlModifier") {
+  if (nb::isinstance(modifier, types.controlModifier)) {
     appendControlModifier(modifier, modifiers);
     return;
   }
-  if (name == "PowerModifier") {
+  if (nb::isinstance(modifier, types.powerModifier)) {
     auto power = pythonAttribute(modifier, "power",
                                  "Qiskit power modifier has no exponent");
-    modifiers.push_back({
-        .kind = GateModifierKind::Power,
-        .exponent = normalizePythonParameter(types, power),
-    });
+    const auto exponent = normalizePythonParameter(types, power).numericValue();
+    if (!exponent) {
+      throw std::runtime_error(
+          "Qiskit Gate power must have a finite numeric exponent");
+    }
+    modifiers.push_back(
+        {.kind = GateModifierKind::Power, .exponent = *exponent});
     return;
   }
-  throw std::runtime_error("unsupported Qiskit operation modifier '" + name +
-                           "'");
+  throw std::runtime_error(
+      "unsupported Qiskit operation modifier '" +
+      pythonStringAttribute(modifier.type(), "__name__",
+                            "Qiskit modifier has an invalid type name") +
+      "'");
+}
+
+static void checkAnnotatedDepth(size_t depth) {
+  if (depth >= MAX_ANNOTATED_OPERATION_DEPTH) {
+    throw std::runtime_error(
+        "Qiskit annotated operations exceed the nesting limit of 64");
+  }
 }
 
 static void normalizePythonGate(const PythonTypes& types,
                                 const nb::handle operation, Instruction& result,
                                 const size_t depth = 0U) {
-  if (depth >= MAX_ANNOTATED_OPERATION_DEPTH) {
-    throw std::runtime_error(
-        "Qiskit annotated operations exceed the nesting limit of 64");
-  }
-  if (nb::hasattr(operation, "base_op")) {
+  checkAnnotatedDepth(depth);
+  if (nb::isinstance(operation, types.annotatedOperation)) {
     const auto base = pythonAttribute(operation, "base_op",
                                       "Qiskit annotated operation has no base");
     normalizePythonGate(types, base, result, depth + 1U);
@@ -739,6 +706,8 @@ static void normalizePythonGate(const PythonTypes& types,
         operation, "modifiers", "Qiskit annotated operation has no modifiers");
     try {
       for (const nb::handle modifier : nb::iter(modifiers)) {
+        // A flat modifier list also generates nested operations.
+        checkAnnotatedDepth(depth + result.modifiers.size() + 1U);
         normalizePythonModifier(types, modifier, result.modifiers);
       }
     } catch (const nb::python_error& error) {
@@ -747,13 +716,15 @@ static void normalizePythonGate(const PythonTypes& types,
     return;
   }
 
-  if (canUnwrapControl(operation)) {
+  if (nb::isinstance(operation, types.controlledGate) &&
+      canUnwrapControl(operation)) {
     const auto name = pythonStringAttribute(
         operation, "name", "Qiskit controlled gate has an invalid name");
     if (name == "cu") {
       // CU's fourth parameter is a phase on its controlled U decomposition;
       // flattening it to U plus a generic control would lose that parameter.
       result.name = name;
+      result.terminal = nb::borrow<nb::object>(operation);
       return;
     }
     const auto base = pythonAttribute(operation, "base_gate",
@@ -765,6 +736,7 @@ static void normalizePythonGate(const PythonTypes& types,
 
   result.name = pythonStringAttribute(operation, "name",
                                       "Qiskit operation has an invalid name");
+  result.terminal = nb::borrow<nb::object>(operation);
 }
 
 namespace {
@@ -1044,33 +1016,12 @@ public:
   [[nodiscard]] Instruction
   instruction(const size_t index, const bool opaque = false) const override {
     const auto kind = instructionKind(index);
-    // The expansion pre-pass and translation both decode the Python-space
-    // instructions of this circuit; keep the first decode for the second
-    // request. Definition and block readers are recreated for each pass.
-    if (kind == OperationKind::Unknown && !opaque) {
-      if (auto cached = decoded_.find(index); cached != decoded_.end()) {
-        auto result = std::move(cached->second);
-        decoded_.erase(cached);
-        return result;
-      }
-      auto result = decode(index, kind, false);
-      decoded_.try_emplace(index, result);
-      return result;
-    }
-    return decode(index, kind, opaque);
-  }
-
-private:
-  [[nodiscard]] Instruction decode(const size_t index, const OperationKind kind,
-                                   const bool opaque) const {
-#if QISKIT_VERSION_MINOR >= 6
     if (kind == OperationKind::Delay) {
+#if QISKIT_VERSION_MINOR >= 6
       if (auto native = nativeDelay(index)) {
         return std::move(*native);
       }
-    }
 #endif
-    if (kind == OperationKind::Delay) {
       const auto operation = pythonOperation(index);
       auto unit = nb::cast<std::string>(operation.attr("unit"));
       nb::object value = operation.attr("duration");
@@ -1114,36 +1065,14 @@ private:
     if (kind == OperationKind::ControlFlow) {
       return {.kind = kind, .name = "control_flow"};
     }
-    if (opaque && kind == OperationKind::Unknown) {
-      const auto operation = pythonOperation(index);
-      if (nb::isinstance(operation, definitions_->python->controlledGate) &&
-          canUnwrapControl(operation)) {
-        return decode(index, kind, false);
-      }
-      if (nb::isinstance(operation, definitions_->python->gate)) {
-        if (nb::cast<size_t>(operation.attr("num_qubits")) == 0U) {
-          throw std::runtime_error("Opaque gates must act on device qubits; "
-                                   "use circuit.global_phase for global phase");
-        }
-        Instruction result;
-        result.kind = OperationKind::Gate;
-        result.name = pythonStringAttribute(operation, "name",
-                                            "Qiskit gate has an invalid name");
-        result.qubits = pythonInstructionBits(index, "qubits");
-        result.clbits = pythonInstructionBits(index, "clbits");
-        for (const nb::handle parameter : nb::iter(operation.attr("params"))) {
-          result.parameters.push_back(
-              normalizePythonParameter(*definitions_->python, parameter));
-        }
-        return result;
-      }
-    }
     Instruction result;
     result.kind = kind;
 #if QISKIT_VERSION_MINOR >= 6
     QkCircuitInstructionView native{};
     qk_circuit_view_instruction(circuit_, index, &native);
-    result.name.assign(native.name, native.name_len);
+    if (kind != OperationKind::Unknown) {
+      result.name.assign(native.name, native.name_len);
+    }
     if (native.num_qubits != 0U) {
       result.qubits.resize(native.num_qubits);
       std::copy_n(native.qubits, native.num_qubits, result.qubits.begin());
@@ -1155,17 +1084,33 @@ private:
 #endif
     if (kind == OperationKind::Unknown) {
       const auto operation = pythonOperation(index);
-      if (isPythonStore(*definitions_->python, operation)) {
+      const auto& types = *definitions_->python;
+      if (nb::isinstance(operation, types.store)) {
         return {.kind = OperationKind::Store, .name = "store"};
       }
-      normalizePythonGate(*definitions_->python, operation, result);
 #if QISKIT_VERSION_MINOR < 6
       // Qiskit 2.5's instruction accessor aborts on opaque Python parameters.
       result.qubits = pythonInstructionBits(index, "qubits");
       result.clbits = pythonInstructionBits(index, "clbits");
 #endif
-      const auto terminal = terminalPythonGate(operation);
-      const auto& types = *definitions_->python;
+      if (opaque && nb::isinstance(operation, types.gate) &&
+          !(nb::isinstance(operation, types.controlledGate) &&
+            canUnwrapControl(operation))) {
+        if (result.qubits.empty()) {
+          throw std::runtime_error("Opaque gates must act on device qubits; "
+                                   "use circuit.global_phase for global phase");
+        }
+        result.kind = OperationKind::Gate;
+        result.name = pythonStringAttribute(operation, "name",
+                                            "Qiskit gate has an invalid name");
+        for (const nb::handle parameter : nb::iter(operation.attr("params"))) {
+          result.parameters.push_back(
+              normalizePythonParameter(types, parameter));
+        }
+        return result;
+      }
+      normalizePythonGate(types, operation, result);
+      const auto& terminal = result.terminal;
       if (nb::isinstance(terminal, types.unitaryGate)) {
         result.kind = OperationKind::Unitary;
         result.name = "unitary";
@@ -1188,16 +1133,6 @@ private:
             result.parameters.push_back(
                 normalizePythonParameter(*definitions_->python, parameter));
           }
-        }
-      }
-      if (result.kind == OperationKind::Unknown ||
-          (result.kind == OperationKind::Gate && !result.standardGate &&
-           !result.permutation)) {
-        // Import usually resolves the definition next; reuse the decoded
-        // operation. Failures are left to definition() so that the
-        // importer's own checks keep their precedence.
-        if (!definitionEntries_.contains(index)) {
-          static_cast<void>(tryRememberDefinition(index, terminal));
         }
       }
       return result;
@@ -1283,54 +1218,25 @@ private:
     return result;
   }
 
-public:
   [[nodiscard]] std::vector<std::complex<double>>
-  unitary(const size_t index,
-          const Instruction& instructionData) const override {
-    if (instructionData.kind != OperationKind::Unitary) {
-      throw std::runtime_error(
-          "requested unitary data for a non-unitary instruction");
-    }
-    const auto nativeKind =
-        normalizeKind(qk_circuit_instruction_kind(circuit_, index));
-    if (nativeKind == OperationKind::Unknown) {
-      size_t numControls = 0U;
-      for (const auto& modifier : instructionData.modifiers) {
-        if (modifier.kind == GateModifierKind::Control) {
-          if (modifier.numControls >
-              std::numeric_limits<size_t>::max() - numControls) {
-            throw std::runtime_error("Qiskit control count is too large");
-          }
-          numControls += modifier.numControls;
-        }
-      }
-      if (numControls >= instructionData.qubits.size()) {
-        throw std::runtime_error(
-            "Qiskit unitary instruction has an unsupported operand arity");
-      }
-      const auto numTargets = instructionData.qubits.size() - numControls;
-      if (numTargets >= std::numeric_limits<size_t>::digits / 2U) {
-        throw std::runtime_error(
-            "Qiskit unitary is too large to represent safely");
-      }
-      const auto expectedDimension = size_t{1} << numTargets;
+  unitary(size_t index, nb::handle terminal, size_t dimension) const override {
+    const auto entries = dimension * dimension;
+    if (terminal.is_valid()) {
       using Matrix =
           nb::ndarray<nb::numpy, const std::complex<double>, nb::ndim<2>>;
       try {
-        const auto terminal = terminalPythonGate(pythonOperation(index));
         const auto matrixObject =
             pythonAttribute(terminal, "to_matrix",
                             "Qiskit unitary does not expose its matrix")();
         const auto matrix = nb::cast<Matrix>(matrixObject);
-        if (matrix.shape(0) != expectedDimension ||
-            matrix.shape(1) != expectedDimension) {
+        if (matrix.shape(0) != dimension || matrix.shape(1) != dimension) {
           throw std::runtime_error(
               "Qiskit unitary matrix has an invalid dimension");
         }
         std::vector<std::complex<double>> result;
-        result.reserve(expectedDimension * expectedDimension);
-        for (size_t row = 0U; row < expectedDimension; ++row) {
-          for (size_t column = 0U; column < expectedDimension; ++column) {
+        result.reserve(entries);
+        for (size_t row = 0U; row < dimension; ++row) {
+          for (size_t column = 0U; column < dimension; ++column) {
             result.push_back(matrix(row, column));
           }
         }
@@ -1340,12 +1246,6 @@ public:
                          error);
       }
     }
-    if (instructionData.qubits.size() >=
-        std::numeric_limits<size_t>::digits / 2U) {
-      throw std::runtime_error(
-          "Qiskit unitary is too large to represent safely");
-    }
-    const auto entries = size_t{1} << (2U * instructionData.qubits.size());
     std::vector<QkComplex64> native(entries);
     qk_circuit_inst_unitary(
         // Qiskit's read-only accessor is not const-correct.
@@ -1365,60 +1265,43 @@ public:
   [[nodiscard]] ClassicalAssignment store(size_t index) const override;
 
   [[nodiscard]] std::unique_ptr<CircuitReader>
-  definition(const size_t index) const override {
-    return std::make_unique<NativeCircuitReader>(definitionEntry(index).circuit,
-                                                 definitions_);
+  definition(size_t index, const Instruction& instruction) const override {
+    return std::make_unique<NativeCircuitReader>(
+        definitionEntry(index, instruction).circuit, definitions_);
   }
 
-  [[nodiscard]] uintptr_t definitionIdentity(size_t index) const override {
-    return definitionEntry(index).identity;
+  [[nodiscard]] uintptr_t
+  definitionIdentity(size_t index,
+                     const Instruction& instruction) const override {
+    return definitionEntry(index, instruction).identity;
   }
 
 private:
   [[nodiscard]] const DefinitionRegistry::Definition&
-  definitionEntry(size_t index) const {
+  definitionEntry(size_t index, const Instruction& instruction) const {
+    if (instruction.kind == OperationKind::Unknown &&
+        !instruction.modifiers.empty()) {
+      throw std::runtime_error("Qiskit circuit import does not support "
+                               "modifiers on custom instructions");
+    }
     if (const auto found = definitionEntries_.find(index);
         found != definitionEntries_.end()) {
       return *found->second;
     }
-    const auto operation = terminalPythonGate(pythonOperation(index));
-    if (const auto* entry = rememberDefinition(index, operation)) {
-      return *entry;
-    }
-    throw std::runtime_error(
-        "Qiskit instruction '" +
-        pythonStringAttribute(operation, "name",
-                              "Qiskit instruction has no valid name") +
-        "' has no circuit definition");
-  }
-
-  /// Register the circuit definition of a terminal operation if reading it
-  /// succeeds.
-  bool tryRememberDefinition(size_t index, nb::handle operation) const {
-    try {
-      return rememberDefinition(index, operation) != nullptr;
-    } catch (const std::runtime_error&) {
-      return false;
-    } catch (const nb::python_error&) {
-      return false;
-    }
-  }
-
-  /// Register the circuit definition of a terminal operation, if it has one.
-  const DefinitionRegistry::Definition*
-  rememberDefinition(size_t index, nb::handle operation) const {
+    // Native gates without a direct QC mapping (RC3X) also use definitions.
+    const auto operation = instruction.terminal.is_valid()
+                               ? instruction.terminal
+                               : pythonOperation(index);
     const auto definition = pythonAttribute(
         operation, "definition",
         "Qiskit instruction does not expose a circuit definition");
     if (definition.is_none()) {
-      return nullptr;
+      throw std::runtime_error("Qiskit instruction '" + instruction.name +
+                               "' has no circuit definition");
     }
-    const auto& entry = definitions_->get(
-        definition,
-        pythonStringAttribute(operation, "name",
-                              "Qiskit instruction has no valid name"));
+    const auto& entry = definitions_->get(definition, instruction.name);
     definitionEntries_.emplace(index, &entry);
-    return &entry;
+    return entry;
   }
 
 #if QISKIT_VERSION_MINOR >= 6
@@ -1523,7 +1406,6 @@ private:
   std::shared_ptr<DefinitionRegistry> definitions_;
   mutable std::unordered_map<size_t, const DefinitionRegistry::Definition*>
       definitionEntries_;
-  mutable llvm::DenseMap<size_t, Instruction> decoded_;
 };
 } // namespace
 
@@ -2126,7 +2008,7 @@ std::vector<ClassicalVariable> NativeCircuitReader::variables() const {
 
 ClassicalAssignment NativeCircuitReader::store(const size_t index) const {
   const auto operation = pythonOperation(index);
-  if (!isPythonStore(*definitions_->python, operation)) {
+  if (!nb::isinstance(operation, definitions_->python->store)) {
     throw std::runtime_error(
         "requested classical assignment for a non-Store instruction");
   }
@@ -2684,7 +2566,6 @@ public:
   void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
                      const std::vector<GateModifier>& gateModifiers) override {
-    const auto circuitModule = python_->circuit;
     const auto gate = gates_->find(std::string(name));
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
@@ -2721,11 +2602,10 @@ public:
       for (const auto& parameter : parameters) {
         actualParameters.append(pythonParameter(parameter));
       }
-      auto operation =
-          alias
-              ? nativeGate(capability.name(), standardGates(), actualParameters)
-              : circuitModule.attr("Gate")(capability.name().str(),
-                                           qubits.size(), actualParameters);
+      auto operation = alias ? nativeGate(capability.name(), standardGates(),
+                                          actualParameters)
+                             : python_->gate(capability.name().str(),
+                                             qubits.size(), actualParameters);
       pythonCircuit_.attr("append")(operation, pythonQubits(qubits),
                                     nb::arg("copy") = false);
       return;
@@ -2744,9 +2624,9 @@ public:
       }
       auto bound =
           operation.attr("definition").attr("assign_parameters")(parameterMap);
-      operation = circuitModule.attr("Gate")(operation.attr("name"),
-                                             operation.attr("num_qubits"),
-                                             parameterMap.attr("values")());
+      operation =
+          python_->gate(operation.attr("name"), operation.attr("num_qubits"),
+                        parameterMap.attr("values")());
       operation.attr("definition") = std::move(bound);
     }
     if (!gateModifiers.empty()) {
@@ -2754,26 +2634,17 @@ public:
       for (const auto& modifier : gateModifiers) {
         switch (modifier.kind) {
         case GateModifierKind::Inverse:
-          modifiers.append(circuitModule.attr("InverseModifier")());
+          modifiers.append(python_->inverseModifier());
           break;
         case GateModifierKind::Control:
-          modifiers.append(
-              circuitModule.attr("ControlModifier")(modifier.numControls));
+          modifiers.append(python_->controlModifier(modifier.numControls));
           break;
-        case GateModifierKind::Power: {
-          const auto* exponent = modifier.exponent.getNumber();
-          if (exponent == nullptr) {
-            throw std::runtime_error(
-                "Qiskit custom Gate power must be numeric");
-          }
-          modifiers.append(
-              circuitModule.attr("PowerModifier")(exponent->value));
+        case GateModifierKind::Power:
+          modifiers.append(python_->powerModifier(modifier.exponent));
           break;
-        }
         }
       }
-      operation =
-          circuitModule.attr("AnnotatedOperation")(operation, modifiers);
+      operation = python_->annotatedOperation(operation, modifiers);
     }
     // Symbolic parameters always get a fresh gate above, so nothing is shared.
     pythonCircuit_.attr("append")(operation, pythonQubits(qubits),
@@ -3349,7 +3220,8 @@ public:
   nativeGateName(nb::handle operation,
                  bool selectNamedControls) const override {
     if (!nb::isinstance(operation, python_->gate) ||
-        (nb::hasattr(operation, "base_gate") && !canUnwrapControl(operation))) {
+        (nb::isinstance(operation, python_->controlledGate) &&
+         !canUnwrapControl(operation))) {
       return std::nullopt;
     }
     const auto identity = pythonStandardGateIdentity(operation);

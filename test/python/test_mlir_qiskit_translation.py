@@ -472,11 +472,11 @@ def test_excessively_nested_annotated_operation_is_rejected() -> None:
     operation: Gate | AnnotatedOperation = library.XGate()
     for _ in range(64):
         operation = AnnotatedOperation(operation, InverseModifier())
-    circuit = QuantumCircuit(1)
-    circuit.append(operation, [0])
-
-    with pytest.raises(RuntimeError, match="annotated operations exceed the nesting limit of 64"):
-        QCProgram.from_qiskit(circuit)
+    for gate in (operation, AnnotatedOperation(library.XGate(), [InverseModifier()] * 64)):
+        circuit = QuantumCircuit(1)
+        circuit.append(gate, [0])
+        with pytest.raises(RuntimeError, match="annotated operations exceed the nesting limit of 64"):
+            QCProgram.from_qiskit(circuit)
 
 
 @pytest.mark.parametrize("controls", [1, 2, 3, 4, 5])
@@ -3661,6 +3661,18 @@ def test_distinct_parameter_vectors_with_the_same_name_remain_distinct() -> None
     assert Operator(restored.assign_parameters([0.2, 0.7])).equiv(Operator(circuit.assign_parameters([0.2, 0.7])))
 
 
+def test_parameter_vector_uses_must_match_their_declaration() -> None:
+    """Qiskit accepts conflicting uses under one name and UUID."""
+    vector = ParameterVector("theta", 2)
+    element = vector[0]
+    for other in (Parameter(element.name, uuid=element.uuid), ParameterVector("theta", 3, uuid=vector.uuid)[0]):
+        circuit = QuantumCircuit(1)
+        circuit.rx(element, 0)
+        circuit.ry(other, 0)
+        with pytest.raises(RuntimeError, match="conflicting group metadata"):
+            QCProgram.from_qiskit(circuit)
+
+
 def test_standalone_bracket_parameter_names_remain_standalone() -> None:
     """Do not infer an input group from a standalone parameter's name."""
     theta_ten = Parameter("theta[10]")
@@ -5057,13 +5069,16 @@ def test_qiskit_opaque_gate_rejects_conflicting_signatures() -> None:
 @pytest.mark.parametrize("width", [0, 1])
 def test_native_import_never_reads_gate_definitions(width: int) -> None:
     """Opaque gates use their signature; unsupported zero-qubit calls fail first."""
+    reads = 0
 
     class DeviceGate(Gate):
         @property
         @override
         def definition(self) -> QuantumCircuit:
-            msg = "native import read a device gate definition"
-            raise AssertionError(msg)
+            nonlocal reads
+            reads += 1
+            msg = "device gate has no definition"
+            raise ValueError(msg)
 
         @definition.setter
         @override
@@ -5071,12 +5086,20 @@ def test_native_import_never_reads_gate_definitions(width: int) -> None:
             pass
 
     circuit = QuantumCircuit(1)
-    circuit.append(DeviceGate("device_gate", width, []), range(width))
+    gate = DeviceGate("device_gate", width, [])
+    circuit.append(gate, range(width))
     if width == 0:
         with pytest.raises(RuntimeError, match="Opaque gates must act on device qubits"):
             QCProgram.from_qiskit(circuit, native=True)
     else:
         assert "device_gate $0;" in QCProgram.from_qiskit(circuit, native=True).to_openqasm3().source
+        circuit.append(AnnotatedOperation(gate, InverseModifier()), [0])
+        with pytest.raises(RuntimeError, match="Native import requires concrete gates"):
+            QCProgram.from_qiskit(circuit, native=True)
+    assert reads == 0
+    with pytest.raises(RuntimeError, match="does not expose a circuit definition"):
+        QCProgram.from_qiskit(circuit)
+    assert reads == 1
 
 
 def test_native_import_bounds_control_flow_expansion() -> None:

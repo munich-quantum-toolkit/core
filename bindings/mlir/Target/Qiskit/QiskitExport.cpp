@@ -829,7 +829,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
             "Qiskit custom Gate power must have a finite numeric exponent");
       }
       result.modifiers.push_back(
-          {.kind = GateModifierKind::Power, .exponent = exponent});
+          {.kind = GateModifierKind::Power, .exponent = number->value});
       return result;
     }
     if (number == nullptr || (number->value != 1.0 && number->value != -1.0)) {
