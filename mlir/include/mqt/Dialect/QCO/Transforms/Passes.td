@@ -175,8 +175,10 @@ def MergeSingleQubitRotationGates
 
     Constant runs use the matrix composition and Euler synthesis shared with
     native-target synthesis. Identity runs need no gate.
-    Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly;
-    either outer RZ may be absent. H/RZ pairs in either order also use direct
+    For a symbolic run of RX, RY, or RZ gates about a single axis, the pass
+    adds the angles directly so the result stays bindable in Qiskit.
+    Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly.
+    Either outer RZ may be absent. H/RZ pairs in either order also use direct
     angles via Hadamard conjugation. Other dynamic chains use quaternion
     composition and emit `arith` / `math` expressions for runtime Euler angles.
 

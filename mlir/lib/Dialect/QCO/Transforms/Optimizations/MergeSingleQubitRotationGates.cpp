@@ -766,7 +766,7 @@ struct MergeSingleQubitRotationGatesPattern final
     return success();
   }
 
-  /// Reuse Euler angles when the chain and output share their outer axis.
+  /// Compose rotations about one axis or reuse compatible Euler angles.
   ///
   /// Either outer rotation may be absent. H/Z pairs use H RZ = RX H to align
   /// the rotation with the output basis. Normalize gate operands before adding
@@ -806,8 +806,14 @@ struct MergeSingleQubitRotationGatesPattern final
       rewriter.replaceOp(chain.front(), qubit);
       return success();
     }
+    const bool sameAxis =
+        basis == decomposition::SingleQubitBasis::U && chain.size() > 1 &&
+        isa<RXOp, RYOp, RZOp>(chain.front()) &&
+        llvm::all_of(llvm::drop_begin(chain), [&](UnitaryOpInterface op) {
+          return op->getName() == chain.front()->getName();
+        });
     const size_t middle = chain.size() > 1 && isOuter(chain.front()) ? 1 : 0;
-    if (!hadamardPair &&
+    if (!hadamardPair && !sameAxis &&
         (chain.size() <= middle || chain.size() > middle + 2 ||
          !isa<RXOp, RYOp, RZOp>(chain[middle].getOperation()) ||
          (chain.size() > 1 && isOuter(chain[middle])) ||
@@ -853,6 +859,20 @@ struct MergeSingleQubitRotationGatesPattern final
                            : rotationAngle * Val::constant(rewriter, loc, -0.5);
       } else if (isa<POp>(rotation)) {
         angles.phase = angles.phase + rotationAngle / consts.two;
+      }
+    } else if (sameAxis) {
+      // Avoid quaternion extraction so the merged angle stays bindable.
+      auto terms = llvm::map_to_vector(
+          chain, [](UnitaryOpInterface op) { return op.getParameter(0); });
+      auto sum = decomposition::sumRotationAngles(rewriter, loc, terms);
+      if (isa<RZOp>(chain.front())) {
+        angles.phi = normalizeGateAngle(Val(rewriter, loc, sum));
+      } else {
+        angles.theta = Val(rewriter, loc, sum);
+        if (isa<RXOp>(chain.front())) {
+          angles.phi = -consts.pi / consts.two;
+          angles.lambda = -angles.phi;
+        }
       }
     } else {
       angles.theta = Val(rewriter, loc, chain[middle].getParameter(0));

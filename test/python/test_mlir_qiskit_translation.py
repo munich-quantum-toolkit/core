@@ -3584,6 +3584,28 @@ def test_original_parameter_binds_after_compiler_round_trip(identity: int, pipel
     assert program.to_qiskit().parameters == {theta}
 
 
+def test_merged_symbolic_rotations_round_trip() -> None:
+    """Keep the original parameter bindable after merging adjacent rotations."""
+    theta = Parameter("theta")
+    circuit = QuantumCircuit(3)
+    for wire, rotate in enumerate((circuit.rx, circuit.ry, circuit.rz)):
+        rotate(theta, wire)
+        rotate(0.2, wire)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    restored = program.to_qiskit()
+
+    assert len(restored.data) == circuit.num_qubits
+    assert restored.parameters == {theta}
+    values = {theta: 2 * np.pi + 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
 def test_original_parameter_identity_is_shared_in_control_flow() -> None:
     """Preserve free parameter identity in sibling conditional blocks."""
     theta = Parameter("theta")
