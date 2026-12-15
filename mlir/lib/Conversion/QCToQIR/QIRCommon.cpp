@@ -362,6 +362,13 @@ QCToQIRTypeConverter::QCToQIRTypeConverter(MLIRContext* ctx)
   });
 };
 
+/// Spell the QIS function of a native operation stem.
+static std::string nativeQISName(StringRef stem, bool genericControls = false) {
+  return (Twine("__quantum__qis__") + stem +
+          (genericControls ? "__ctl" : "__body"))
+      .str();
+}
+
 CompilerTarget::OperationMatch
 LoweringState::nativeOperation(StringRef name, ValueRange qubits,
                                ValueRange parameters,
@@ -399,9 +406,7 @@ LogicalResult LoweringState::nameNativeCall(LLVM::CallOp call, StringRef name,
   }
   call->setAttr(
       qir::QIR_NATIVE_NAME_ATTR,
-      StringAttr::get(
-          call.getContext(),
-          (Twine("__quantum__qis__") + capability->name() + "__body").str()));
+      StringAttr::get(call.getContext(), nativeQISName(capability->name())));
   return success();
 }
 
@@ -422,10 +427,8 @@ static void emitNativePhase(ConversionPatternRewriter& rewriter,
                                          rewriter.getF64FloatAttr(phase));
   auto call = qir::emitQISCall(rewriter, anchor, anchor->getLoc(), value, {},
                                {}, QIR_GPHASE);
-  call->setAttr(
-      qir::QIR_NATIVE_NAME_ATTR,
-      rewriter.getStringAttr(
-          (Twine("__quantum__qis__") + capability->name() + "__body").str()));
+  call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
+                rewriter.getStringAttr(nativeQISName(capability->name())));
 }
 
 /// Helper to convert a QC operation to a LLVM CallOp
@@ -466,9 +469,7 @@ static LogicalResult convertUnitaryToCallOp(
     if (genericControls) {
       fnName = genericName;
     }
-    nativeName = (Twine("__quantum__qis__") + capability->name() +
-                  (genericControls ? "__ctl" : "__body"))
-                     .str();
+    nativeName = nativeQISName(capability->name(), genericControls);
     // A native alias call takes only the open parameters, like opaque calls.
     if (const auto alias = capability->nativeAlias()) {
       callParameters.clear();
@@ -830,7 +831,7 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
     while (controls < 2 && baseName.consume_front("c")) {
       ++controls;
     }
-    std::string symbol = (Twine("__quantum__qis__") + name + "__body").str();
+    auto symbol = nativeQISName(name);
     auto types = function.getArgumentTypes();
     const auto parameters = static_cast<size_t>(
         llvm::count_if(types, [](Type type) { return type.isF64(); }));
@@ -896,11 +897,8 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
       return call.emitError("external gate is not native for the target: ")
              << name;
     }
-    call->setAttr(
-        qir::QIR_NATIVE_NAME_ATTR,
-        StringAttr::get(
-            ctx,
-            (Twine("__quantum__qis__") + capability->name() + "__body").str()));
+    call->setAttr(qir::QIR_NATIVE_NAME_ATTR,
+                  StringAttr::get(ctx, nativeQISName(capability->name())));
 
     return success();
   };
