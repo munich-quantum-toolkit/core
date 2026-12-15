@@ -257,7 +257,8 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
                     "values must be a mapping with string keys");
               }
               // NumPy < 2.4 can coerce one-element rows to floats.
-              if (nb::cast<int>(nb::getattr(value, "ndim", nb::int_(0))) > 1) {
+              if (!PyFloat_CheckExact(value.ptr()) &&
+                  nb::cast<int>(nb::getattr(value, "ndim", nb::int_(0))) > 1) {
                 throw nb::value_error(
                     "array parameter values must be one-dimensional");
               }

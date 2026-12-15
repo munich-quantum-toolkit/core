@@ -2992,7 +2992,9 @@ private:
       case BinaryParameterKind::Subtract:
         return left - right;
       case BinaryParameterKind::Multiply:
-        return left * right;
+        // Qiskit simplifies a leading numeric coefficient more cheaply.
+        return binary->right->getNumber() != nullptr ? right * left
+                                                     : left * right;
       case BinaryParameterKind::Divide:
         return left / right;
       case BinaryParameterKind::Power:

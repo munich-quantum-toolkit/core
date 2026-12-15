@@ -36,8 +36,11 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -48,6 +51,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -552,6 +556,50 @@ static bool isMergeable(Operation* op) {
          (decomposition::canSynthesizeParameterizedUnitary1Q(op) ||
           isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
               op));
+}
+
+// On circuits without scalar computations, only gates and dead code need
+// revisiting. Keep newly created angle expressions off the greedy worklist.
+static LogicalResult mergeGates(ModuleOp moduleOp,
+                                const FrozenRewritePatternSet& patterns,
+                                bool needsFolding) {
+  GreedyRewriteConfig config;
+  if (needsFolding) {
+    config.setUseTopDownTraversal().setRegionSimplificationLevel(
+        GreedySimplifyRegionLevel::Disabled);
+    return applyPatternsGreedily(moduleOp, patterns, config);
+  }
+
+  auto& region = moduleOp.getBodyRegion();
+  config.enableFolding(false).setScope(&region).setStrictness(
+      GreedyRewriteStrictness::ExistingOps);
+  SmallVector<Operation*> gates;
+  for (auto remaining = config.getMaxIterations(); remaining > 0; --remaining) {
+    OperationFolder folder(moduleOp.getContext());
+    gates.clear();
+    region.walk([&](Operation* op) {
+      if (auto literal = dyn_cast<arith::ConstantOp>(op);
+          literal && literal->getDiscardableAttrs().empty()) {
+        if (literal->use_empty()) {
+          literal.erase();
+        } else {
+          folder.insertKnownConstant(literal, literal.getValue());
+        }
+      } else if (isMergeable(op) || isOpTriviallyDead(op)) {
+        gates.push_back(op);
+      }
+    });
+    // The greedy driver pops the last operation first.
+    std::ranges::reverse(gates);
+    bool changed = false;
+    if (failed(applyOpPatternsGreedily(gates, patterns, config, &changed))) {
+      return failure();
+    }
+    if (!changed) {
+      return success();
+    }
+  }
+  return failure();
 }
 
 namespace {
@@ -1132,8 +1180,7 @@ protected:
     RewritePatternSet patterns(ctx);
     auto merge =
         RewritePattern::create<MergeSingleQubitRotationGatesPattern>(op);
-    GreedyRewriteConfig config;
-    config.enableFolding(merge->needsFolding);
+    const bool needsFolding = merge->needsFolding;
     patterns.add(std::move(merge));
     patterns.add(mergeParameterizedRotations<RXOp, false>, /*benefit=*/0);
     patterns.add(mergeParameterizedRotations<RYOp, false>, /*benefit=*/0);
@@ -1141,10 +1188,7 @@ protected:
     patterns.add(mergeParameterizedRotations<POp, false>, /*benefit=*/0);
     patterns.add(mergeParameterizedRotations<ROp, false>, /*benefit=*/0);
 
-    // Structured regions keep one block; region DCE would only walk the IR.
-    config.setUseTopDownTraversal().setRegionSimplificationLevel(
-        GreedySimplifyRegionLevel::Disabled);
-    if (failed(applyPatternsGreedily(op, std::move(patterns), config)) ||
+    if (failed(mergeGates(op, std::move(patterns), needsFolding)) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }
