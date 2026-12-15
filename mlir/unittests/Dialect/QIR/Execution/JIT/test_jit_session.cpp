@@ -194,32 +194,34 @@ define i64 @bell_entry() #0 { ret i64 7 }
   EXPECT_EQ(value(session.run()), 7);
 }
 
-TEST_F(JitSessionTest, AcceptsFutureMinorVersionsAndRejectsOtherMajors) {
+TEST_F(JitSessionTest, AcceptsCompatibleQirVersions) {
   const std::string program = R"(
 define i64 @main() #0 { ret i64 0 }
 attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
 !llvm.module.flags = !{!0, !1}
 !0 = !{i32 1, !"qir_major_version", )";
-  for (const auto& [major, minor] : {
-           std::pair{"i32 2", "i32 99"},
-           std::pair{"i32 3", "i32 0"},
-           std::pair{"i32 -1", "i32 0"},
-           std::pair{"!\"2\"", "i32 0"},
-           std::pair{"i32 2", "i32 -1"},
-           std::pair{"i32 2", "!\"1\""},
+  for (const auto& [major, minor, accepted] : {
+           std::tuple{"i32 1", "i32 0", true},
+           std::tuple{"i32 2", "i32 99", true},
+           std::tuple{"i32 0", "i32 0", false},
+           std::tuple{"i32 3", "i32 0", false},
+           std::tuple{"i32 -1", "i32 0", false},
+           std::tuple{"!\"2\"", "i32 0", false},
+           std::tuple{"i32 2", "i32 -1", false},
+           std::tuple{"i32 2", "!\"1\"", false},
        }) {
     const std::string ir = program + major + R"(}
 !1 = !{i32 1, !"qir_minor_version", )" +
                            minor + "}\n";
     auto session = qir::JitSession::create(ir, "versions.ll");
-    if (llvm::StringRef(major) == "i32 2" &&
-        llvm::StringRef(minor) == "i32 99") {
-      ASSERT_TRUE(static_cast<bool>(session));
+    if (accepted) {
+      ASSERT_TRUE(static_cast<bool>(session))
+          << llvm::toString(session.takeError());
       EXPECT_EQ(value((*session)->run()), 0);
     } else {
       ASSERT_FALSE(static_cast<bool>(session));
-      EXPECT_NE(llvm::toString(session.takeError()).find("major version 2"),
-                std::string::npos);
+      EXPECT_THAT(llvm::toString(session.takeError()),
+                  testing::HasSubstr("major version 1 or 2"));
     }
   }
 }
@@ -1180,8 +1182,21 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
     EXPECT_EQ(values[1], 1.);
     state.dd->decRef(state.edge);
   }
-  std::vector<std::string> results;
-  EXPECT_FALSE(llvm::toString(session.sample(1, results).takeError()).empty());
+  std::vector<std::string> results{"previous"};
+  bool retained = true;
+  EXPECT_THAT(
+      llvm::toString(session.sample(results.max_size() + 1, results, &retained)
+                         .takeError()),
+      testing::HasSubstr("state-extraction"));
+  EXPECT_FALSE(retained);
+  EXPECT_THAT(results, testing::ElementsAre("previous"));
+  std::map<std::string, size_t> counts{{"previous", 1}};
+  retained = true;
+  EXPECT_THAT(
+      llvm::toString(session.sampleCounts(1, counts, &retained).takeError()),
+      testing::HasSubstr("state-extraction"));
+  EXPECT_FALSE(retained);
+  EXPECT_EQ(counts.at("previous"), 1U);
 }
 
 TEST(QIRStaticResources, RejectsQubitCapacityBeyondDDRange) {

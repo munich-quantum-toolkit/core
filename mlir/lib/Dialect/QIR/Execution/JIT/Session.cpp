@@ -476,9 +476,24 @@ Expected<int64_t> JitSession::runWithRuntime(Runtime& runtime) {
   return code;
 }
 
+/// Validate the session before modifying caller-owned shot or count buffers.
+static Error prepareSampling(Execution execution, bool* stateAvailable) {
+  if (stateAvailable != nullptr) {
+    *stateAvailable = false;
+  }
+  if (execution != Execution::Sampling) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Cannot sample a QIR state-extraction session");
+  }
+  return Error::success();
+}
+
 Expected<int64_t> JitSession::sample(size_t shots,
                                      std::vector<std::string>& results,
                                      bool* stateAvailable) {
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
+  }
   results.clear();
   results.reserve(shots);
   return sample(
@@ -496,6 +511,9 @@ Expected<int64_t> JitSession::sample(
 Expected<int64_t>
 JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
                          bool* stateAvailable) {
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
+  }
   counts.clear();
   auto& runtime = *runtime_;
   auto* output = runtime.os;
@@ -511,9 +529,6 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       runtime.deferredOutputs_ = nullptr;
     });
     if (auto code = runWithRuntime(runtime); !code || *code != 0) {
-      if (stateAvailable != nullptr) {
-        *stateAvailable = false;
-      }
       return code;
     }
     if (!runtime.invalidStateExtraction_) {
@@ -533,9 +548,6 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
     return sample(
         shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
         stateAvailable);
-  }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
   }
   return sampleBranchesWithRuntime(
       runtime, shots,
@@ -594,12 +606,8 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
   }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
-  }
-  if (execution_ != Execution::Sampling) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Cannot sample a QIR state-extraction session");
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
   }
   if (terminalOutput != nullptr) {
     terminalOutput->reset();
@@ -678,7 +686,7 @@ bool JitSession::canShareCompiledCode() const { return shareCompiledCode_; }
 
 Expected<std::unique_ptr<Runtime>>
 JitSession::makeWorkerRuntime(uint64_t seed) const {
-  if (!shareCompiledCode_ || execution_ != Execution::Sampling) {
+  if (!shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
   }
@@ -878,22 +886,32 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
           std::make_error_code(std::errc::invalid_argument),
           "Invalid QIR module: " + verification);
     }
-    // Missing version flags remain valid for existing authored programs.
+    // Runtime declarations are type-checked below, so a QIR 1 program runs
+    // when its calls match; later minor versions are assumed compatible.
     for (const auto* key : {"qir_major_version", "qir_minor_version"}) {
-      if (auto* metadata = module.getModuleFlag(key)) {
-        const auto* value =
-            llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
-        if (value == nullptr || value->getValue().isNegative() ||
-            (llvm::StringRef(key) == "qir_major_version" &&
-             value->getValue() != 2)) {
-          return createStringError(
-              std::make_error_code(std::errc::invalid_argument),
-              "QIR requires nonnegative numeric version flags and major "
-              "version 2");
-        }
+      auto* metadata = module.getModuleFlag(key);
+      if (!metadata) {
+        continue;
+      }
+      const auto* value =
+          llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
+      if (value == nullptr || value->getValue().isNegative() ||
+          (llvm::StringRef(key) == "qir_major_version" &&
+           value->getValue() != 1 && value->getValue() != 2)) {
+        return createStringError(
+            std::make_error_code(std::errc::invalid_argument),
+            "QIR requires nonnegative numeric version flags and major "
+            "version 1 or 2");
       }
     }
     for (const auto& function : module) {
+      if (!hasLoops && function.size() > 1) {
+        llvm::SmallVector<
+            std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
+            backEdges;
+        llvm::FindFunctionBackedges(function, backEdges);
+        hasLoops = !backEdges.empty();
+      }
       for (const auto& block : function) {
         for (const auto& instruction : block) {
           hasAggregateLoads |= llvm::isa<llvm::LoadInst>(instruction) &&
@@ -909,15 +927,6 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         }
       }
     }
-    hasLoops = llvm::any_of(module, [](const llvm::Function& function) {
-      llvm::SmallVector<
-          std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
-          backEdges;
-      if (!function.isDeclaration()) {
-        llvm::FindFunctionBackedges(function, backEdges);
-      }
-      return !backEdges.empty();
-    });
     // A closed module has no lifecycle hooks, mutable or external state, or
     // foreign functions such as `atexit`.
     closedModule =

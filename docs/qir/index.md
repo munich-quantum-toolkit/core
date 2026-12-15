@@ -382,11 +382,10 @@ results.
 
 MQT Core implements the QIR Base and Adaptive Profile runtime APIs. The JIT
 accepts one exact LLVM type for each runtime declaration, so unsupported or
-outdated overloads fail before execution. Present version flags must be
-nonnegative integers with major version 2. Future minor versions are accepted
-assuming existing constructs and runtime ABIs remain compatible; unsupported
-runtime calls still fail. Authored programs without version flags are accepted;
-their runtime declarations still undergo the same type checks.
+outdated overloads fail before execution. Authored QIR may omit the version
+flags. When present, `qir_major_version` must be 1 or 2 and `qir_minor_version`
+must be a nonnegative integer. The same runtime type checks apply to all
+versions, including future minor versions.
 
 Classical array copies require ranked memrefs. Fixed contiguous copies use
 [LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#user-content-supported-llvm-array-operations);
