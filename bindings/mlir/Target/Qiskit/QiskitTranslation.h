@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -84,8 +85,6 @@ struct ParameterGroup {
   std::string name;
   uint64_t index = 0U;
   uint64_t size = 0U;
-
-  [[nodiscard]] bool operator==(const ParameterGroup&) const = default;
 };
 
 class ParameterGroupRegistry {
@@ -119,6 +118,9 @@ enum class BinaryParameterKind : uint8_t {
   Power,
 };
 
+using ParameterOperation =
+    std::variant<std::monostate, UnaryParameterKind, BinaryParameterKind>;
+
 /// One normalized scalar parameter-expression tree.
 class Parameter {
 public:
@@ -128,11 +130,13 @@ public:
 
   struct Symbol {
     std::string name;
-    std::optional<ParameterGroup> group;
+    std::shared_ptr<const ParameterGroup> group;
     /// Hexadecimal input ID.
     ///
     /// String storage keeps expression moves noexcept.
     std::optional<std::string> identity;
+    /// Compare imported vector elements without rebuilding their metadata.
+    nb::object vectorElement;
   };
 
   struct Unary {
@@ -154,11 +158,15 @@ public:
 
   [[nodiscard]] static Parameter
   symbol(std::string name, std::optional<ParameterGroup> group = std::nullopt,
-         std::optional<std::string> identity = std::nullopt) {
+         std::optional<std::string> identity = std::nullopt,
+         nb::object vectorElement = {}) {
     return Parameter(Symbol{
         .name = std::move(name),
-        .group = std::move(group),
+        .group = group
+                     ? std::make_shared<const ParameterGroup>(std::move(*group))
+                     : nullptr,
         .identity = std::move(identity),
+        .vectorElement = std::move(vectorElement),
     });
   }
 
@@ -219,7 +227,7 @@ enum class GateModifierKind : uint8_t {
 struct GateModifier {
   GateModifierKind kind = GateModifierKind::Inverse;
   uint32_t numControls = 0;
-  Parameter exponent;
+  double exponent = 0.;
 };
 
 struct StandardGateMapping {
@@ -242,15 +250,17 @@ struct DelayDuration {
 struct Instruction {
   OperationKind kind = OperationKind::Unknown;
   std::string name;
-  std::vector<uint32_t> qubits;
-  std::vector<uint32_t> clbits;
-  std::vector<Parameter> parameters;
-  std::vector<GateModifier> modifiers;
+  llvm::SmallVector<uint32_t, 4> qubits;
+  llvm::SmallVector<uint32_t, 4> clbits;
+  llvm::SmallVector<Parameter, 1> parameters;
+  llvm::SmallVector<GateModifier, 1> modifiers;
   std::optional<StandardGateMapping> standardGate;
   /// Output position i carries input position permutation[i].
   std::optional<std::vector<uint32_t>> permutation = std::nullopt;
   std::optional<std::string> barrierLabel = std::nullopt;
-  std::unique_ptr<DelayDuration> delay;
+  std::optional<DelayDuration> delay;
+  /// Python operation underneath any modifiers, for its definition or matrix.
+  nb::object terminal;
 };
 
 enum class ClassicalType : uint8_t {
@@ -381,11 +391,9 @@ public:
   [[nodiscard]] virtual size_t numInstructions() const = 0;
   /// Classify native primitives without decoding their parameters.
   [[nodiscard]] virtual OperationKind instructionKind(size_t index) const = 0;
-  [[nodiscard]] virtual size_t numQuantumRegisters() const = 0;
-  [[nodiscard]] virtual size_t numClassicalRegisters() const = 0;
   [[nodiscard]] virtual std::vector<ClassicalVariable> variables() const = 0;
-  [[nodiscard]] virtual Register quantumRegister(size_t index) const = 0;
-  [[nodiscard]] virtual Register classicalRegister(size_t index) const = 0;
+  [[nodiscard]] virtual std::vector<Register> quantumRegisters() const = 0;
+  [[nodiscard]] virtual std::vector<Register> classicalRegisters() const = 0;
   /// Return the circuit's free scalar parameters in a stable order.
   [[nodiscard]] virtual std::vector<Parameter> parameters() const = 0;
   [[nodiscard]] virtual Parameter globalPhase() const = 0;
@@ -395,13 +403,15 @@ public:
   [[nodiscard]] virtual Instruction instruction(size_t index,
                                                 bool opaque = false) const = 0;
   [[nodiscard]] virtual ClassicalAssignment store(size_t index) const = 0;
+  /// Read the matrix of the validated target dimension, excluding controls.
   [[nodiscard]] virtual std::vector<std::complex<double>>
-  unitary(size_t index, const Instruction& instruction) const = 0;
+  unitary(size_t index, nb::handle terminal, size_t dimension) const = 0;
   [[nodiscard]] virtual std::unique_ptr<ControlFlowReader>
   controlFlow(size_t index) const = 0;
-  [[nodiscard]] virtual std::unique_ptr<CircuitReader>
-  definition(size_t index) const = 0;
-  [[nodiscard]] virtual uintptr_t definitionIdentity(size_t index) const = 0;
+  /// The translation owns one reader per gate name and definition circuit.
+  [[nodiscard]] virtual const CircuitReader&
+  definition(size_t index, const Instruction& instruction,
+             bool preflight) const = 0;
 };
 
 class ControlFlowReader {
@@ -476,14 +486,14 @@ public:
   virtual ~VersionedTranslation() = default;
 
   [[nodiscard]] virtual std::unique_ptr<CircuitReader>
-  openCircuit(nb::handle circuit) const = 0;
+  openCircuit(nb::handle circuit) = 0;
   [[nodiscard]] virtual bool supportsGate(StandardGateMapping gate) const = 0;
   [[nodiscard]] virtual std::optional<std::string>
   nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>
-  createCircuit(uint32_t looseQubits, uint32_t looseClbits,
+  createCircuit(uint32_t looseQubits,
                 const mlir::CompilerTarget* target = nullptr) const = 0;
   virtual void registerNativeGate(std::string_view symbol,
                                   std::string_view name) = 0;

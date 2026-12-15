@@ -68,6 +68,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 
 #include <algorithm>
@@ -164,6 +165,35 @@ struct ExportedControlFlow {
                            "-level nesting depth");
 }
 
+/// The parameter-expression node of a scalar operation, if it has one.
+[[nodiscard]] static ParameterOperation
+parameterOperation(mlir::Operation& operation) {
+  using Unary = UnaryParameterKind;
+  using Binary = BinaryParameterKind;
+  return llvm::TypeSwitch<mlir::Operation*, ParameterOperation>(&operation)
+      .Case([](mlir::arith::AddFOp) { return Binary::Add; })
+      .Case([](mlir::arith::SubFOp) { return Binary::Subtract; })
+      .Case([](mlir::arith::MulFOp) { return Binary::Multiply; })
+      .Case([](mlir::arith::DivFOp) { return Binary::Divide; })
+      .Case([](mlir::math::PowFOp) { return Binary::Power; })
+      .Case([](mlir::arith::NegFOp) { return Unary::Negate; })
+      .Case([](mlir::math::SinOp) { return Unary::Sin; })
+      .Case([](mlir::math::CosOp) { return Unary::Cos; })
+      .Case([](mlir::math::TanOp) { return Unary::Tan; })
+      .Case([](mlir::math::AsinOp) { return Unary::ArcSin; })
+      .Case([](mlir::math::AcosOp) { return Unary::ArcCos; })
+      .Case([](mlir::math::AtanOp) { return Unary::ArcTan; })
+      .Case([](mlir::math::ExpOp) { return Unary::Exp; })
+      .Case([](mlir::math::LogOp) { return Unary::Log; })
+      .Case([](mlir::math::AbsFOp) { return Unary::Abs; })
+      .Default([](mlir::Operation*) { return std::monostate{}; });
+}
+
+[[nodiscard]] static bool
+isParameterExpressionOperation(mlir::Operation& operation) {
+  return !std::holds_alternative<std::monostate>(parameterOperation(operation));
+}
+
 [[nodiscard]] static Parameter
 exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
                     const size_t depth, size_t& nodes) {
@@ -194,60 +224,17 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
         "Qiskit runtime classical gate parameters are not supported; use a "
         "constant or symbolic gate parameter");
   }
-  const auto unary = [&](const UnaryParameterKind kind) {
-    if (operation->getNumOperands() != 1U) {
-      throw std::runtime_error("QC parameter operation '" +
-                               operation->getName().getStringRef().str() +
-                               "' has invalid arity");
-    }
-    return Parameter::unary(kind,
-                            exportParameterImpl(operation->getOperand(0),
-                                                parameters, depth + 1U, nodes));
+  const auto operand = [&](const unsigned index) {
+    return exportParameterImpl(operation->getOperand(index), parameters,
+                               depth + 1U, nodes);
   };
-  const auto binary = [&](const BinaryParameterKind kind) {
-    if (operation->getNumOperands() != 2U) {
-      throw std::runtime_error("QC parameter operation '" +
-                               operation->getName().getStringRef().str() +
-                               "' has invalid arity");
-    }
-    auto left = exportParameterImpl(operation->getOperand(0), parameters,
-                                    depth + 1U, nodes);
-    auto right = exportParameterImpl(operation->getOperand(1), parameters,
-                                     depth + 1U, nodes);
-    return Parameter::binary(kind, std::move(left), std::move(right));
-  };
-
+  const auto kind = parameterOperation(*operation);
   Parameter result;
-  if (llvm::isa<mlir::arith::AddFOp>(*operation)) {
-    result = binary(BinaryParameterKind::Add);
-  } else if (llvm::isa<mlir::arith::SubFOp>(*operation)) {
-    result = binary(BinaryParameterKind::Subtract);
-  } else if (llvm::isa<mlir::arith::MulFOp>(*operation)) {
-    result = binary(BinaryParameterKind::Multiply);
-  } else if (llvm::isa<mlir::arith::DivFOp>(*operation)) {
-    result = binary(BinaryParameterKind::Divide);
-  } else if (llvm::isa<mlir::math::PowFOp>(*operation)) {
-    result = binary(BinaryParameterKind::Power);
-  } else if (llvm::isa<mlir::arith::NegFOp>(*operation)) {
-    result = unary(UnaryParameterKind::Negate);
-  } else if (llvm::isa<mlir::math::SinOp>(*operation)) {
-    result = unary(UnaryParameterKind::Sin);
-  } else if (llvm::isa<mlir::math::CosOp>(*operation)) {
-    result = unary(UnaryParameterKind::Cos);
-  } else if (llvm::isa<mlir::math::TanOp>(*operation)) {
-    result = unary(UnaryParameterKind::Tan);
-  } else if (llvm::isa<mlir::math::AsinOp>(*operation)) {
-    result = unary(UnaryParameterKind::ArcSin);
-  } else if (llvm::isa<mlir::math::AcosOp>(*operation)) {
-    result = unary(UnaryParameterKind::ArcCos);
-  } else if (llvm::isa<mlir::math::AtanOp>(*operation)) {
-    result = unary(UnaryParameterKind::ArcTan);
-  } else if (llvm::isa<mlir::math::ExpOp>(*operation)) {
-    result = unary(UnaryParameterKind::Exp);
-  } else if (llvm::isa<mlir::math::LogOp>(*operation)) {
-    result = unary(UnaryParameterKind::Log);
-  } else if (llvm::isa<mlir::math::AbsFOp>(*operation)) {
-    result = unary(UnaryParameterKind::Abs);
+  if (const auto* unary = std::get_if<UnaryParameterKind>(&kind)) {
+    result = Parameter::unary(*unary, operand(0));
+  } else if (const auto* binary = std::get_if<BinaryParameterKind>(&kind)) {
+    auto left = operand(0);
+    result = Parameter::binary(*binary, std::move(left), operand(1));
   } else {
     throw std::runtime_error(
         "Qiskit circuit export does not support scalar parameter operation '" +
@@ -302,16 +289,6 @@ static void validateExportParameter(const Parameter& parameter,
                                     llvm::StringSet<>& names) {
   size_t nodes = 0U;
   validateExportParameterImpl(parameter, 1U, nodes, names);
-}
-
-[[nodiscard]] static bool
-isParameterExpressionOperation(mlir::Operation& operation) {
-  return llvm::isa<mlir::arith::AddFOp, mlir::arith::SubFOp,
-                   mlir::arith::MulFOp, mlir::arith::DivFOp,
-                   mlir::arith::NegFOp, mlir::math::PowFOp, mlir::math::SinOp,
-                   mlir::math::CosOp, mlir::math::TanOp, mlir::math::AsinOp,
-                   mlir::math::AcosOp, mlir::math::AtanOp, mlir::math::ExpOp,
-                   mlir::math::LogOp, mlir::math::AbsFOp>(operation);
 }
 
 [[nodiscard]] static uint32_t checkedIndex(const int64_t index,
@@ -395,7 +372,6 @@ struct ExportState {
       llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation*>>;
   using WriteIndex = llvm::DenseMap<mlir::Block*, BlockWrites>;
   WriteIndex writes;
-  std::vector<Parameter> inputParameters;
   llvm::StringSet<> parameterNames;
   ParameterGroupRegistry parameterGroups;
   size_t nextLoopParameter = 0U;
@@ -633,6 +609,14 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
   return result;
 }
 
+/// Negate a parameter. Numbers stay numeric so that targets can match them.
+[[nodiscard]] static Parameter negate(Parameter parameter) {
+  if (const auto number = parameter.numericValue()) {
+    return Parameter::number(-*number);
+  }
+  return Parameter::unary(UnaryParameterKind::Negate, std::move(parameter));
+}
+
 static void invertGate(ExportedInstruction& instruction) {
   if (instruction.kind == ExportedInstruction::Kind::Unitary) {
     if (instruction.unitaryControls > instruction.qubits.size()) {
@@ -702,16 +686,16 @@ static void invertGate(ExportedInstruction& instruction) {
     if (instruction.parameters.empty()) {
       throw std::runtime_error("QC inverse modifier has invalid arity");
     }
-    instruction.parameters.front() = Parameter::unary(
-        UnaryParameterKind::Negate, std::move(instruction.parameters.front()));
+    instruction.parameters.front() =
+        negate(std::move(instruction.parameters.front()));
     return;
   }
   if (instruction.gate.gate == Gate::U && instruction.parameters.size() == 3U) {
     auto parameters = std::move(instruction.parameters);
     instruction.parameters = {
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[0])),
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[2])),
-        Parameter::unary(UnaryParameterKind::Negate, std::move(parameters[1])),
+        negate(std::move(parameters[0])),
+        negate(std::move(parameters[2])),
+        negate(std::move(parameters[1])),
     };
     return;
   }
@@ -843,7 +827,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
             "Qiskit custom Gate power must have a finite numeric exponent");
       }
       result.modifiers.push_back(
-          {.kind = GateModifierKind::Power, .exponent = exponent});
+          {.kind = GateModifierKind::Power, .exponent = number->value});
       return result;
     }
     if (number == nullptr || (number->value != 1.0 && number->value != -1.0)) {
@@ -3049,11 +3033,13 @@ collectGateDefinition(mlir::func::FuncOp function,
                       const PayloadControlSupport* controlSupport) {
   const auto numParameters = gateParameterCount(function);
   ExportState state(controlSupport);
+  std::vector<Parameter> inputParameters;
+  inputParameters.reserve(numParameters);
   for (auto argument : function.getArguments().take_front(numParameters)) {
     auto parameter =
         Parameter::symbol("p" + std::to_string(argument.getArgNumber()));
     state.parameters[argument] = parameter;
-    state.inputParameters.push_back(std::move(parameter));
+    inputParameters.push_back(std::move(parameter));
   }
   const auto numQubits = function.getNumArguments() - numParameters;
   state.numQubits = checkedIndex(static_cast<uint64_t>(numQubits), "qubit");
@@ -3063,10 +3049,10 @@ collectGateDefinition(mlir::func::FuncOp function,
         checkedIndex(static_cast<uint64_t>(index), "qubit");
   }
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
-  validateExportParameters(circuit, state.inputParameters);
+  validateExportParameters(circuit, inputParameters);
   std::vector<std::string> formalParameters;
-  formalParameters.reserve(state.inputParameters.size());
-  for (const auto& parameter : state.inputParameters) {
+  formalParameters.reserve(inputParameters.size());
+  for (const auto& parameter : inputParameters) {
     formalParameters.push_back(parameter.getSymbol()->name);
   }
   auto sourceName = function->getAttrOfType<mlir::StringAttr>(
@@ -3183,15 +3169,13 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                : external.getName().str());
   }
   for (auto& definition : gateDefinitions) {
-    auto definitionWriter =
-        translation->createCircuit(definition.numQubits, 0U);
+    auto definitionWriter = translation->createCircuit(definition.numQubits);
     emitCircuit(definition.circuit, *definitionWriter);
     translation->registerCustomGate(definition.symbol, definition.name,
                                     definition.formalParameters,
                                     std::move(definitionWriter));
   }
-  auto writer =
-      translation->createCircuit(looseQubits, /*looseClbits=*/0, target);
+  auto writer = translation->createCircuit(looseQubits, target);
   for (const auto& reg : state.quantumRegisters) {
     writer->addQuantumRegister(reg.name, reg.size);
   }

@@ -510,7 +510,12 @@ StringRef CompilerTarget::OperationCapability::canonicalName() const noexcept {
 
 std::optional<NativeGateAlias>
 CompilerTarget::OperationCapability::nativeAlias() const {
-  auto alias = nativeGateAlias(canonicalOperationName(name_));
+  // Most operations already use their standard name. Only a different
+  // spelling can denote a gate with fixed parameters and a phase correction.
+  if (name_ == canonicalName_) {
+    return std::nullopt;
+  }
+  const auto alias = nativeGateAlias(canonicalOperationName(name_));
   return alias && alias->canonicalName == canonicalName_ ? alias : std::nullopt;
 }
 
