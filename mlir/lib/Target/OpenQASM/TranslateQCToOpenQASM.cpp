@@ -1240,7 +1240,12 @@ private:
       gateNames_.try_emplace(declaration, name.str());
       usedNames.insert(name);
     }
-    if (failed(functions_.collect(CallGraph(moduleOp), function, version2_))) {
+    // Building the call graph walks the whole module; flat programs skip it.
+    const bool hasCalls =
+        function.walk([](CallOpInterface) { return WalkResult::interrupt(); })
+            .wasInterrupted();
+    if (hasCalls &&
+        failed(functions_.collect(CallGraph(moduleOp), function, version2_))) {
       return failure();
     }
     for (const auto [index, argument] :
