@@ -2792,7 +2792,9 @@ private:
       return fail(expression.location, numericOperandError(kind));
     }
     if (bitwise) {
-      const auto& rhsNode = program.expressions[rhs.value_or(lhs)];
+      // A shift has the type of its value; the distance has any width.
+      const auto& rhsNode =
+          program.expressions[shift ? lhs : rhs.value_or(lhs)];
       const auto width =
           bitwiseWidth(lhsType, program.expressions[lhs].integerWidth,
                        rhsNode.type, rhsNode.integerWidth);
@@ -3204,15 +3206,15 @@ private:
       MQT_OQ3_TRY_ASSIGN(value, constantOperand(*expression.rhs));
       rhs = value;
     }
-    const auto& other = rhs ? *rhs : lhs;
+    const bool shift =
+        kind == ExpressionKind::ShiftLeft || kind == ExpressionKind::ShiftRight;
+    const auto& other = rhs && !shift ? *rhs : lhs;
     const auto width = bitwiseWidth(lhs.type, lhs.integerWidth, other.type,
                                     other.integerWidth);
     const auto coerce = [&](Constant& operand) {
       return coerceUnsignedConstant(operand, width) ||
              zeroSkippedInteger(operand, width);
     };
-    const bool shift =
-        kind == ExpressionKind::ShiftLeft || kind == ExpressionKind::ShiftRight;
     // Without an explicitly sized operand the result stays unsized, so it
     // coerces like a literal.
     const bool sized =

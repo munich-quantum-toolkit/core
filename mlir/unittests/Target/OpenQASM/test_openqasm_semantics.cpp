@@ -2792,6 +2792,40 @@ rz(~(a & b)) q;
   }
 }
 
+TEST(OpenQASMFrontendTest, ShiftsTakeTheWidthOfTheirValue) {
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+const uint[8] a = 2;
+const uint[8] v = 3;
+rz(100 << a) q;
+rz(v << 7) q;
+)qasm");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  const auto constants = constantGateParameters(*analyzed.program);
+  ASSERT_EQ(constants.size(), 2);
+  EXPECT_EQ(std::get<uint64_t>(constants[0].constant), 400U);
+  EXPECT_EQ(std::get<uint64_t>(constants[1].constant), 128U);
+
+  analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3.1;
+uint[8] a = 2;
+uint[8] x = 3;
+output uint[64] r;
+r = 100 << a;
+uint[8] s = x << 7;
+)qasm");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  std::vector<unsigned> widths;
+  for (const auto& expression : analyzed.program->expressions) {
+    if (expression.kind == openqasm::frontend::ExpressionKind::ShiftLeft) {
+      widths.push_back(expression.integerWidth);
+    }
+  }
+  EXPECT_EQ(widths, (std::vector<unsigned>{64, 8}));
+}
+
 TEST(OpenQASMFrontendTest, NumericOperatorsReportBoolOperandsAlike) {
   for (const auto* prefix : {"const bool b = true;", "bool b = true;"}) {
     expectFirstDiagnostic(std::string("OPENQASM 3.1; ") + prefix +

@@ -279,9 +279,9 @@ language's usual integer promotion. The frontend also accepts these conditions
 in OpenQASM 2 as a compatibility extension; version-specific initialization and
 gates are unchanged.
 
-Runtime shift distances are interpreted as unsigned integers. Shifting by at
-least the operand width produces zero; constant shifts are evaluated during
-compilation.
+A shift has the type and width of its left operand. Runtime shift distances are
+interpreted as unsigned integers. Shifting by at least the operand width
+produces zero; constant shifts are evaluated during compilation.
 
 A bitwise operation takes the width of its explicitly sized `uint` operand; two
 sized operands must have the same width. For Qiskit-generated source,
