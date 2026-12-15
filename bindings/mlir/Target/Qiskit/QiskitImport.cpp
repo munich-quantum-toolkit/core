@@ -378,8 +378,6 @@ static void requireArity(const Instruction& instruction, const size_t qubits,
   }
 }
 
-using GateArity = std::pair<size_t, size_t>;
-
 namespace {
 struct ModifiedQubitArity {
   size_t controls;
@@ -389,7 +387,8 @@ struct ModifiedQubitArity {
 
 [[nodiscard]] static size_t
 modifierControlCount(const Instruction& instruction) {
-  size_t controls = 0U;
+  size_t controls =
+      instruction.standardGate ? instruction.standardGate->controls : 0U;
   for (const auto& modifier : instruction.modifiers) {
     if (modifier.kind != GateModifierKind::Control) {
       continue;
@@ -581,17 +580,6 @@ ExpansionBudget::Summary ExpansionBudget::circuit(const CircuitReader& body,
 }
 
 [[nodiscard]] static ModifiedQubitArity
-modifiedQubitArity(const Instruction& instruction, const size_t targets) {
-  const auto controls = modifierControlCount(instruction);
-  if (targets > std::numeric_limits<size_t>::max() - controls ||
-      instruction.qubits.size() != controls + targets) {
-    throw std::runtime_error("Qiskit instruction '" + instruction.name +
-                             "' has an unsupported modified operand arity");
-  }
-  return {.controls = controls, .targets = targets};
-}
-
-[[nodiscard]] static ModifiedQubitArity
 denseUnitaryArity(const Instruction& instruction) {
   if (!instruction.parameters.empty() || !instruction.clbits.empty()) {
     throw std::runtime_error(
@@ -611,18 +599,6 @@ denseUnitaryArity(const Instruction& instruction) {
   return {.controls = controls, .targets = targets};
 }
 
-[[nodiscard]] static std::optional<GateArity>
-gateArity(const Instruction& instruction) {
-  if (!instruction.standardGate) {
-    return std::nullopt;
-  }
-  const auto& descriptor =
-      mlir::qc::getStandardGateDescriptor(instruction.standardGate->gate);
-  return GateArity{instruction.standardGate->controls +
-                       descriptor.controlCount + descriptor.targetCount,
-                   descriptor.parameterCount};
-}
-
 /// Whether native import keeps a gate as an opaque device call. A compound
 /// standard gate (CU) has no QC operation of its own.
 [[nodiscard]] static bool isOpaqueNativeGate(const Instruction& instruction) {
@@ -631,29 +607,16 @@ gateArity(const Instruction& instruction) {
              .operationName.empty();
 }
 
-static void emitBaseGate(mlir::qc::QCProgramBuilder& builder,
-                         const mlir::qc::StandardGate gate,
-                         mlir::ValueRange qubits,
-                         const llvm::ArrayRef<ParameterValue> parameters) {
-  llvm::SmallVector<mlir::Value> parameterValues;
-  parameterValues.reserve(parameters.size());
-  for (const auto& parameter : parameters) {
-    parameterValues.push_back(
-        mlir::mqt::variantToValue(builder, builder.getLoc(), parameter));
-  }
-  if (failed(mlir::qc::emitStandardGate(builder, builder.getLoc(), gate,
-                                        parameterValues, qubits))) {
-    throw std::runtime_error(
-        "Qiskit instruction has an unsupported operand arity");
-  }
-}
-
 static void
 emitModifiedOperation(mlir::qc::QCProgramBuilder& builder,
                       const Instruction& instruction, mlir::ValueRange qubits,
-                      const ModifiedQubitArity arity,
                       llvm::function_ref<void(mlir::ValueRange)> emitBase) {
-  auto targets = qubits.drop_front(arity.controls);
+  const auto controls = modifierControlCount(instruction);
+  if (controls == 0U && instruction.modifiers.empty()) {
+    emitBase(qubits);
+    return;
+  }
+  auto targets = qubits.drop_front(controls);
   const auto emitModifiers = [&](auto&& self, const size_t count,
                                  mlir::ValueRange targetArguments) -> void {
     if (count == 0U) {
@@ -684,23 +647,10 @@ emitModifiedOperation(mlir::qc::QCProgramBuilder& builder,
   };
 
   builder.withGateModifiers(
-      qubits.take_front(arity.controls), targets, /*openControls=*/{},
+      qubits.take_front(controls), targets, /*openControls=*/{},
       /*adjoint=*/false, [&](mlir::ValueRange targetArguments) {
         emitModifiers(emitModifiers, instruction.modifiers.size(),
                       targetArguments);
-      });
-}
-
-static void emitStandardGate(mlir::qc::QCProgramBuilder& builder,
-                             const Instruction& instruction,
-                             mlir::ValueRange qubits,
-                             const llvm::ArrayRef<ParameterValue> parameters) {
-  // validateInstruction checked the arity of this standard gate.
-  const auto mapping = *instruction.standardGate;
-  builder.withGateModifiers(
-      qubits.take_front(mapping.controls), qubits.drop_front(mapping.controls),
-      /*openControls=*/{}, /*adjoint=*/false, [&](mlir::ValueRange targets) {
-        emitBaseGate(builder, mapping.gate, targets, parameters);
       });
 }
 
@@ -1965,6 +1915,11 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     }
     return clbitMap[local];
   };
+  const auto getParameter = [&](const Parameter& parameter) {
+    auto value =
+        parameterValue(builder, parameter, localParameters, globalParameters);
+    return mlir::mqt::variantToValue(builder, builder.getLoc(), value);
+  };
   bool checkExpansion = definitionDepth == 0U && controlFlowDepth == 0U;
   // Before the first inline expansion, budget the rest of the circuit too.
   // This catches combined blowups before any repeated bodies are emitted.
@@ -2058,20 +2013,12 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
 
     auto& [function, definitionParameters] = known->second;
     const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
-    auto operands =
-        llvm::map_to_vector(definitionParameters, [&](const auto& parameter) {
-          auto value = parameterValue(builder, parameter, localParameters,
-                                      globalParameters);
-          return mlir::mqt::variantToValue(builder, builder.getLoc(), value);
-        });
-    emitModifiedOperation(
-        builder, instruction, qubits,
-        modifiedQubitArity(instruction, function.getNumArguments() -
-                                            definitionParameters.size()),
-        [&](mlir::ValueRange targetArguments) {
-          llvm::append_range(operands, targetArguments);
-          builder.call(function, operands);
-        });
+    auto operands = llvm::map_to_vector(definitionParameters, getParameter);
+    emitModifiedOperation(builder, instruction, qubits,
+                          [&](mlir::ValueRange targetArguments) {
+                            llvm::append_range(operands, targetArguments);
+                            builder.call(function, operands);
+                          });
   };
 
   const auto instructionCount = circuit.numInstructions();
@@ -2090,13 +2037,8 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       // submission must retain the device instruction and its relative phase.
       if (gateState.native && !instruction.qubits.empty() &&
           isOpaqueNativeGate(instruction)) {
-        llvm::SmallVector<mlir::Value> operands;
-        for (const auto& parameter : instruction.parameters) {
-          operands.push_back(mlir::mqt::variantToValue(
-              builder, builder.getLoc(),
-              parameterValue(builder, parameter, localParameters,
-                             globalParameters)));
-        }
+        auto operands =
+            llvm::map_to_vector(instruction.parameters, getParameter);
         llvm::append_range(operands,
                            llvm::map_range(instruction.qubits, getQubit));
         auto function =
@@ -2139,25 +2081,20 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
         const auto operands = llvm::map_to_vector(instruction.qubits, getQubit);
         emitModifiedOperation(
             builder, instruction, operands,
-            modifiedQubitArity(instruction, pattern.size()),
             [&](mlir::ValueRange targets) { builder.call(function, targets); });
       } else if (instruction.standardGate) {
         const auto qubits = llvm::map_to_vector(instruction.qubits, getQubit);
-        const auto parameters = llvm::map_to_vector(
-            instruction.parameters, [&](const auto& parameter) {
-              return parameterValue(builder, parameter, localParameters,
-                                    globalParameters);
+        const auto parameters =
+            llvm::map_to_vector(instruction.parameters, getParameter);
+        emitModifiedOperation(
+            builder, instruction, qubits, [&](mlir::ValueRange targets) {
+              if (failed(mlir::qc::emitStandardGate(
+                      builder, builder.getLoc(), instruction.standardGate->gate,
+                      parameters, targets))) {
+                throw std::runtime_error(
+                    "Qiskit instruction has an unsupported operand arity");
+              }
             });
-        if (instruction.modifiers.empty()) {
-          emitStandardGate(builder, instruction, qubits, parameters);
-        } else {
-          emitModifiedOperation(
-              builder, instruction, qubits,
-              modifiedQubitArity(instruction, gateArity(instruction)->first),
-              [&](mlir::ValueRange targets) {
-                emitStandardGate(builder, instruction, targets, parameters);
-              });
-        }
       } else {
         translateGate(index, instruction);
       }
@@ -2194,7 +2131,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
                                           static_cast<size_t>(dimension));
       const auto matrix = mlir::DenseElementsAttr::get(
           type, llvm::ArrayRef<std::complex<double>>(values));
-      emitModifiedOperation(builder, instruction, operands, arity,
+      emitModifiedOperation(builder, instruction, operands,
                             [&](mlir::ValueRange targetArguments) {
                               builder.unitary(targetArguments, matrix);
                             });
@@ -2571,8 +2508,9 @@ static void validateInstruction(const Instruction& instruction,
   case OperationKind::Gate:
     if (instruction.permutation) {
       const auto& pattern = *instruction.permutation;
-      static_cast<void>(modifiedQubitArity(instruction, pattern.size()));
-      if (!instruction.clbits.empty() || !instruction.parameters.empty()) {
+      if (instruction.qubits.size() !=
+              pattern.size() + modifierControlCount(instruction) ||
+          !instruction.clbits.empty() || !instruction.parameters.empty()) {
         throw std::runtime_error("Qiskit permutation has an invalid arity");
       }
       llvm::SmallBitVector seen(pattern.size());
@@ -2584,13 +2522,13 @@ static void validateInstruction(const Instruction& instruction,
       }
       return;
     }
-    if (const auto arity = gateArity(instruction)) {
-      if (instruction.qubits.size() !=
-              arity->first + modifierControlCount(instruction) ||
-          instruction.parameters.size() != arity->second) {
-        throw std::runtime_error("Qiskit instruction '" + instruction.name +
-                                 "' has an unsupported operand arity");
-      }
+    if (const auto& mapping = instruction.standardGate) {
+      const auto& descriptor =
+          mlir::qc::getStandardGateDescriptor(mapping->gate);
+      requireArity(instruction,
+                   modifierControlCount(instruction) + descriptor.controlCount +
+                       descriptor.targetCount,
+                   descriptor.parameterCount);
     }
     return;
   case OperationKind::Unitary: // Arity is checked when reading the matrix.
