@@ -99,6 +99,8 @@ using ParameterIdentities = llvm::StringMap<std::optional<std::string>>;
 namespace {
 struct GateImportState {
   bool native = false;
+  /// Whether translation emitted structured control flow.
+  bool translatedControlFlow = false;
   /// Parameter and register names with their input IDs (none for registers).
   ParameterIdentities parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
@@ -1302,6 +1304,7 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
     throw std::runtime_error(
         "Qiskit control flow exceeds the nesting limit of 64");
   }
+  gateState.translatedControlFlow = true;
   const auto mapToGlobal = [](const std::vector<uint32_t>& localToRoot,
                               const llvm::ArrayRef<uint32_t> rootToGlobal,
                               const std::string_view kind) {
@@ -2799,7 +2802,10 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   if (layout) {
     (*moduleOp)->setAttr(mlir::mqt::kLayoutAttr, layout->toAttr(context.get()));
   }
-  validateGeneratedControlFlow(moduleOp->getOperation());
+  // Only translated control flow generates nested dispatch.
+  if (gateState.translatedControlFlow) {
+    validateGeneratedControlFlow(moduleOp->getOperation());
+  }
   return mlir::QCProgram::fromBuiltModule(std::move(context),
                                           std::move(moduleOp));
 }
