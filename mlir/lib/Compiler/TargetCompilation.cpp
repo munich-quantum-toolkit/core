@@ -467,6 +467,7 @@ enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
 // Inspect after inlining and refresh control flow after folding.
 struct CircuitFeatures {
   bool simple = false;
+  bool multiControlledX = false;
   bool phase = false;
   bool branches = false;
   bool loops = false;
@@ -794,6 +795,14 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
       features.delay |= isa<qco::DelayOp>(op);
       return WalkResult::advance();
     }
+    // A controlled X on scalar wires needs decomposition, but introduces
+    // neither classical memory nor control flow.
+    if (auto ctrl = dyn_cast<qco::CtrlOp>(op); allowReadout && ctrl &&
+                                               ctrl.getNumControls() >= 2 &&
+                                               qco::isControlledX(ctrl)) {
+      features.multiControlledX = true;
+      return WalkResult::advance();
+    }
     features.tensor |= isa<qtensor::AllocOp>(op);
     const bool simple =
         TypeSwitch<Operation*, bool>(op)
@@ -937,7 +946,8 @@ void CompileForTargetPass::populateOptimizations(
     pm.addPass(qco::createLegalizeControlFlow());
   }
   // Borrow before placement while allocations still prove clean states.
-  if (!features.simple && !needsSitesForDecomposition(target)) {
+  if ((!features.simple || features.multiControlledX) &&
+      !needsSitesForDecomposition(target)) {
     pm.addPass(qco::createDecomposeMultiControlled(target));
   }
   if (target.hasDeviceConstraints()) {
