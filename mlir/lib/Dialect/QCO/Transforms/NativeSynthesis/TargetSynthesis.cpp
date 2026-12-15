@@ -1163,28 +1163,39 @@ static bool canLowerSwapToCX(const CompilerTarget& target,
          target.supports(cx, std::array{(*sites)[1], (*sites)[0]});
 }
 
-/// Use CZ or CP(π) with local factors chosen for the target's Euler basis.
-static std::optional<decomposition::TwoQubitNativeDecomposition>
-czFactors(UnitaryOpInterface op, const CompilerTarget::SynthesisBasis& basis) {
+/// Number of CZ or CP(π) gates in an exact CX or SWAP recipe.
+static std::optional<uint8_t>
+czRecipeCost(Operation* op, CompilerTarget::Entangler entangler) {
   using Gate = CompilerTarget::GateKind;
-  using Basis = CompilerTarget::SingleQubitBasis;
-  if (basis.entangler->gate != Gate::CZ && basis.entangler->gate != Gate::CP) {
+  if (entangler.gate != Gate::CZ && entangler.gate != Gate::CP) {
     return std::nullopt;
   }
+  if (isa<SWAPOp>(op)) {
+    return 3;
+  }
+  if (isa_and_present<XOp>(singleControlledGate(op))) {
+    return 1;
+  }
+  return std::nullopt;
+}
+
+/// Choose the recipe's local factors for the target's Euler basis.
+static decomposition::TwoQubitNativeDecomposition
+czFactors(UnitaryOpInterface op, const CompilerTarget::SynthesisBasis& basis,
+          uint8_t count) {
+  using Gate = CompilerTarget::GateKind;
+  using Basis = CompilerTarget::SingleQubitBasis;
   const auto id = Matrix2x2::identity();
   const bool useY = llvm::is_contained(
       std::array{Basis::ZYZ, Basis::XYX, Basis::GPI}, basis.singleQubit);
   constexpr double halfPi = std::numbers::pi / 2.;
-  if (isa_and_present<XOp>(singleControlledGate(op.getOperation()))) {
+  if (count == 1) {
     // Both choices satisfy V Z V† = X.
     const auto v = useY ? RYOp::unitaryMatrix(halfPi) : HOp::getUnitaryMatrix();
     return decomposition::TwoQubitNativeDecomposition{
-        .numBasisUses = 1,
+        .numBasisUses = count,
         .singleQubitFactors = {v.adjoint(), id, v, id},
     };
-  }
-  if (!isa<SWAPOp>(op.getOperation())) {
-    return std::nullopt;
   }
 
   // (CZ (V ⊗ V))³ is SWAP for H and -SWAP for an X or Y quarter turn.
@@ -1196,7 +1207,7 @@ czFactors(UnitaryOpInterface op, const CompilerTarget::SynthesisBasis& basis) {
                  : rotateY                  ? RYOp::unitaryMatrix(angle)
                                             : RXOp::unitaryMatrix(angle);
   decomposition::TwoQubitNativeDecomposition result{
-      .numBasisUses = 3,
+      .numBasisUses = count,
       .singleQubitFactors = {v, v, v, v, v, v, id, id},
       .globalPhase = basis.xRotationViaHadamard ? 0. : std::numbers::pi,
   };
@@ -1365,6 +1376,40 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       });
     }
   }
+  const auto emitFactors =
+      [&](const decomposition::TwoQubitNativeDecomposition& native,
+          bool reverse) {
+        auto& rewriter = emit->rewriter;
+        rewriter.setInsertionPoint(operation);
+        auto input0 = op.getInputQubit(0);
+        auto input1 = op.getInputQubit(1);
+        if (reverse) {
+          std::swap(input0, input1);
+        }
+        auto synthesized = emitUnitary2QWeyl(rewriter, op.getLoc(), input0,
+                                             input1, native, *basis);
+        decomposition::emitGPhaseIfNeeded(
+            rewriter, op.getLoc(), synthesized.globalPhase, &emit->phases);
+        if (reverse) {
+          std::swap(synthesized.qubit0, synthesized.qubit1);
+        }
+        rewriter.replaceOp(operation,
+                           ValueRange{synthesized.qubit0, synthesized.qubit1});
+      };
+
+  // With a single CZ or CP(π) entangler there is no competing recipe.
+  // Both are symmetric, so legalization can order reversed edges later.
+  const bool singleEntangler = target.synthesisEntanglers().size() == 1;
+  if (singleEntangler) {
+    if (const auto count = czRecipeCost(operation, *basis->entangler);
+        count && NativeCostAnalysis::entanglerOrientation(
+                     target, *basis->entangler, sites)) {
+      if (emit != nullptr) {
+        emitFactors(czFactors(op, *basis, *count), /*reverse=*/false);
+      }
+      return *count;
+    }
+  }
   if (knownMatrix != nullptr) {
     return analysis.matrixCost(*knownMatrix, target, sites);
   }
@@ -1375,33 +1420,19 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
   if (emit == nullptr) {
     return analysis.matrixCost(*matrix, target, sites);
   }
-  auto& rewriter = emit->rewriter;
-  rewriter.setInsertionPoint(operation);
   const auto selected = analysis.decompose(*matrix, target, sites);
   if (!selected) {
     return unsupported("its unitary matrix could not be numerically decomposed "
                        "in a supported placement");
   }
   basis->entangler = selected->selection.entangler;
-  const bool reverseEntangler = selected->selection.reverse;
-  Value input0 = op.getInputQubit(0);
-  Value input1 = op.getInputQubit(1);
-  if (reverseEntangler) {
-    std::swap(input0, input1);
+  if (!singleEntangler) {
+    if (const auto count = czRecipeCost(operation, *basis->entangler)) {
+      emitFactors(czFactors(op, *basis, *count), /*reverse=*/false);
+      return *count;
+    }
   }
-  const auto compact = czFactors(op, *basis);
-  const auto synthesized =
-      emitUnitary2QWeyl(rewriter, operation->getLoc(), input0, input1,
-                        compact ? *compact : *selected->native, *basis);
-  decomposition::emitGPhaseIfNeeded(rewriter, operation->getLoc(),
-                                    synthesized.globalPhase, &emit->phases);
-  if (reverseEntangler) {
-    rewriter.replaceOp(operation,
-                       ValueRange{synthesized.qubit1, synthesized.qubit0});
-  } else {
-    rewriter.replaceOp(operation,
-                       ValueRange{synthesized.qubit0, synthesized.qubit1});
-  }
+  emitFactors(*selected->native, selected->selection.reverse);
   return selected->selection.count;
 }
 
