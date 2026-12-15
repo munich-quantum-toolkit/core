@@ -3644,14 +3644,14 @@ def test_mixed_symbolic_rotations_round_trip(pipeline: str) -> None:
     ],
 )
 def test_symbolic_controlled_rotations_round_trip(pipeline: str) -> None:
-    """Preserve relative phase and gate order under controls and inverses."""
+    """Preserve relative phase and gate order under controls, inverses and nested powers."""
     theta = Parameter("theta")
     circuit = QuantumCircuit(2)
     circuit.crx(theta, 0, 1)
     circuit.cry(0.2, 0, 1)
-    circuit.append(AnnotatedOperation(library.RXGate(theta), InverseModifier()), [0])
+    circuit.append(AnnotatedOperation(library.RXGate(theta), [InverseModifier(), PowerModifier(1.0)]), [0])
     circuit.rz(theta, 1)
-    circuit.append(AnnotatedOperation(library.RYGate(theta), PowerModifier(-1.0)), [1])
+    circuit.append(AnnotatedOperation(library.RYGate(theta), [PowerModifier(1.0), PowerModifier(-1.0)]), [1])
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.run_pass_pipeline(pipeline)
     restored = program.to_qiskit()
@@ -3721,19 +3721,23 @@ def test_symbolic_angles_for_qiskit_output() -> None:
     assert qco.to_qiskit().num_parameters == 1
 
 
-def test_mixed_rotation_merge_retains_custom_gate_parameters() -> None:
+@pytest.mark.parametrize("tail", [None, library.RXGate, library.RYGate])
+def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate | library.RYGate] | None) -> None:
     """Keep the caller's arguments valid when a pair inside the gate cancels."""
     theta, phi = ParameterVector("angles", 2)
     definition = QuantumCircuit(1)
     definition.rx(theta, 0)
     definition.rx(-theta, 0)
-    definition.ry(phi, 0)
+    values = {theta: 0.2}
+    if tail is not None:
+        definition.append(tail(phi), [0])
+        values[phi] = 0.37
     circuit = QuantumCircuit(1)
     circuit.append(definition.to_gate(), [0])
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.merge_single_qubit_rotation_gates()
     restored = program.to_qiskit()
-    values = {theta: 0.2, phi: 0.37}
+    assert restored.parameters == circuit.parameters
     np.testing.assert_allclose(
         Operator(restored.assign_parameters(values)).data,
         Operator(circuit.assign_parameters(values)).data,

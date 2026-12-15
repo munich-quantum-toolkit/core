@@ -444,31 +444,20 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
     return failure();
   }
   SmallVector<RotationOp> chain;
-  SmallVector<decomposition::RotationAngleTerm> angles;
+  SmallVector<Value> angles;
   for (auto next = op; matches(next);
        next = dyn_cast<RotationOp>(*next.getQubitOut().user_begin())) {
     chain.push_back(next);
-    angles.push_back({.value = next.getTheta()});
+    angles.push_back(next.getTheta());
   }
-  if (chain.size() < 2 || llvm::all_of(angles, [](const auto& angle) {
-        return mqt::valueToConstantDouble(angle.value).has_value();
+  if (chain.size() < 2 || llvm::all_of(angles, [](Value angle) {
+        return mqt::valueToConstantDouble(angle).has_value();
       })) {
     return failure();
   }
-  decomposition::simplifyRotationAngles(angles);
-  // Cancelling a term can leave a custom gate with an unused formal
-  // parameter. Its callers still supply that parameter by position.
-  if (angles.size() != chain.size() &&
-      mqt::isUnitaryFunction(op->template getParentOfType<func::FuncOp>())) {
-    if (auto moduleOp = op->template getParentOfType<ModuleOp>();
-        moduleOp && mqt::preservesSymbolicAngles(moduleOp)) {
-      return failure();
-    }
-  }
   auto last = chain.back();
   rewriter.setInsertionPoint(last);
-  auto sum =
-      decomposition::emitRotationAngleSum(rewriter, last.getLoc(), angles);
+  auto sum = decomposition::sumRotationAngles(rewriter, last.getLoc(), angles);
   if (mqt::valueToConstantDouble(sum) == 0.) {
     rewriter.replaceOp(last, op.getQubitIn());
   } else {

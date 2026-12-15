@@ -3074,29 +3074,6 @@ collectGateDefinition(mlir::func::FuncOp function,
   };
 }
 
-// Synthesis can expand a single gate under a power. Lower only the
-// identity and inverse powers that Qiskit accepts for standard gates.
-static void lowerCompositePowers(mlir::ModuleOp moduleOp) {
-  llvm::SmallVector<mlir::Operation*> powers;
-  moduleOp.walk([&](mlir::qc::PowOp op) {
-    const auto exponent = op.getExponentValue();
-    if ((exponent == 1. || exponent == -1.) && op.getNumBodyUnitaries() > 1) {
-      powers.push_back(op);
-    }
-  });
-  if (powers.empty()) {
-    return;
-  }
-  mlir::RewritePatternSet lowering(moduleOp.getContext());
-  mlir::qc::PowOp::getLoweringPatterns(lowering, moduleOp.getContext());
-  mlir::GreedyRewriteConfig config;
-  config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
-  if (mlir::failed(
-          mlir::applyOpPatternsGreedily(powers, std::move(lowering), config))) {
-    throw std::runtime_error("failed to lower composite powers for Qiskit");
-  }
-}
-
 [[nodiscard]] static nb::object
 exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                   const mlir::PayloadSpecification* const payload,
@@ -3122,14 +3099,12 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   // expansion without keeping pointers to them across the rewrite.
   llvm::SmallVector<mlir::Operation*> scalarOperations;
   bool hasCompositeModifier = false;
-  bool hasCompositePower = false;
   moduleOp.walk([&](mlir::Operation* operation) {
     if (llvm::isa<mlir::qc::UnitaryOpInterface>(operation)) {
       // Only modifiers have regions. A single gate and its yield need no work.
       if (operation->getNumRegions() != 0 &&
           llvm::hasNItemsOrMore(operation->getRegion(0).front(), 3)) {
         hasCompositeModifier = true;
-        hasCompositePower |= llvm::isa<mlir::qc::PowOp>(operation);
       }
     } else if (operation != moduleOp &&
                !llvm::isa<mlir::arith::ConstantOp, mlir::qc::YieldOp>(
@@ -3141,16 +3116,8 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
   }
-  if (hasCompositePower) {
-    lowerCompositePowers(moduleOp);
-  }
   if (hasCompositeModifier) {
-    mlir::mqt::unrollModifiers(moduleOp, [](mlir::Operation* op) {
-      if (auto control = llvm::dyn_cast<mlir::qc::CtrlOp>(op)) {
-        return !isControlledU(control);
-      }
-      return llvm::isa<mlir::qc::InvOp>(op);
-    });
+    mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {

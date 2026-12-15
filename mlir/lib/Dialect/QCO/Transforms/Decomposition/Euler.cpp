@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/QCO/Transforms/Decomposition/Euler.h"
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
@@ -22,9 +23,11 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
@@ -422,11 +425,34 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
               : angles.front();
 }
 
+static bool preserveGateArguments(const OpBuilder& builder) {
+  auto* block = builder.getInsertionBlock();
+  if (block == nullptr || block->getParent() == nullptr) {
+    return false;
+  }
+  auto function = block->getParent()->getParentOfType<func::FuncOp>();
+  if (!mqt::isUnitaryFunction(function)) {
+    return false;
+  }
+  auto moduleOp = function->getParentOfType<ModuleOp>();
+  return moduleOp && mqt::preservesSymbolicAngles(moduleOp);
+}
+
 Value sumRotationAngles(OpBuilder& builder, Location loc,
                         ArrayRef<Value> inputs) {
-  auto angles = llvm::map_to_vector(
-      inputs, [](Value input) { return RotationAngleTerm{.value = input}; });
+  const auto term = [](Value input) {
+    return RotationAngleTerm{.value = input};
+  };
+  auto angles = llvm::map_to_vector(inputs, term);
   simplifyRotationAngles(angles);
+  if (angles.size() != inputs.size() && preserveGateArguments(builder)) {
+    // Opposite finite angles add exactly. Keep the parameter in the sum
+    // without reducing either operand modulo 4*pi.
+    if (angles.empty() && inputs.size() == 2) {
+      return builder.createOrFold<arith::AddFOp>(loc, inputs[0], inputs[1]);
+    }
+    angles = llvm::map_to_vector(inputs, term);
+  }
   return emitRotationAngleSum(builder, loc, angles);
 }
 

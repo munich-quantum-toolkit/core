@@ -17,8 +17,10 @@
 
 namespace mlir {
 class ModuleOp;
-class Operation;
 class RewriterBase;
+namespace qc {
+class CtrlOp;
+} // namespace qc
 namespace qco {
 class CtrlOp;
 class InvOp;
@@ -28,12 +30,12 @@ class PowOp;
 
 namespace mlir::mqt {
 
-/// Split composite modifiers in verified QC or QCO without inlining calls.
+/// Split composite QC modifiers for export without inlining calls.
 ///
-/// Visit nested modifiers first. An empty predicate selects all modifiers.
-/// Only distribute integer powers over disjoint operations.
-void unrollModifiers(ModuleOp moduleOp,
-                     function_ref<bool(Operation*)> shouldUnroll = {});
+/// Keep controls accepted by @p keepControl. Expand powers of 1 and -1
+/// as the body and its inverse. Leave other powers to the exporter.
+void unrollModifiersForExport(ModuleOp moduleOp,
+                              function_ref<bool(qc::CtrlOp)> keepControl);
 
 /// Distribute a composite control in verified linear QCO IR; fail without
 /// changing IR if the body has fewer than two unitaries.
