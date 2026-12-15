@@ -1196,9 +1196,10 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" }
   session.runtime().disableOutput();
   std::vector<std::string> results;
   qir::Runtime worker(17);
-  EXPECT_FALSE(
-      llvm::toString(session.sampleWithRuntime(worker, 1, results).takeError())
-          .empty());
+  EXPECT_FALSE(llvm::toString(
+                   session.sampleWithRuntime(worker, 1, [](std::string_view) {})
+                       .takeError())
+                   .empty());
   EXPECT_EQ(value(session.sample(5, results)), 1);
   EXPECT_EQ(results.size(), 2);
   auto histogramOwner = value(qir::JitSession::create(
@@ -1276,7 +1277,10 @@ TEST(QIRBatchSampling, SharesCompiledCodeWithPrivateConcurrentRuntimes) {
     tasks[i] = std::async(std::launch::async, [&, i] {
       auto worker = value(shared.makeWorkerRuntime(21 + i));
       worker->disableOutput();
-      return value(shared.sampleWithRuntime(*worker, 128, actual[i], false));
+      return value(
+          shared.sampleWithRuntime(*worker, 128, [&](std::string_view shot) {
+            actual[i].emplace_back(shot);
+          }));
     });
   }
   for (size_t i = 0; i < tasks.size(); ++i) {

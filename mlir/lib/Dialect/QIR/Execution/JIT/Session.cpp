@@ -435,14 +435,6 @@ JitSession::JitSession(Execution execution, std::optional<uint64_t> randomSeed,
 Expected<std::unique_ptr<JitSession>>
 JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
                    Execution execution, std::optional<uint64_t> randomSeed,
-                   llvm::raw_ostream* output, std::optional<size_t> maxQubits) {
-  return create(irBytes, bufferName, execution, randomSeed, output, maxQubits,
-                {});
-}
-
-Expected<std::unique_ptr<JitSession>>
-JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
-                   Execution execution, std::optional<uint64_t> randomSeed,
                    llvm::raw_ostream* output, std::optional<size_t> maxQubits,
                    llvm::StringRef expectedProfile) {
   auto loadedModule = loadModuleFromMemory(irBytes, bufferName);
@@ -455,8 +447,8 @@ JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
     session->runtime_->maxQubits_ =
         std::min(*maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
   }
-  if (auto error = session->initialize(std::move(*loadedModule), execution,
-                                       expectedProfile)) {
+  if (auto error =
+          session->initialize(std::move(*loadedModule), expectedProfile)) {
     // A failed construction must not run program destructors.
     session->jit_.reset();
     return error;
@@ -486,18 +478,19 @@ Expected<int64_t> JitSession::runWithRuntime(Runtime& runtime) {
 
 Expected<int64_t> JitSession::sample(size_t shots,
                                      std::vector<std::string>& results,
-                                     bool* stateAvailable, bool emitHeader) {
-  return sampleWithRuntime(*runtime_, shots, results, emitHeader,
-                           stateAvailable);
+                                     bool* stateAvailable) {
+  results.clear();
+  results.reserve(shots);
+  return sample(
+      shots, [&](std::string_view shot) { results.emplace_back(shot); },
+      stateAvailable);
 }
 
-Expected<int64_t>
-JitSession::sample(size_t shots,
-                   llvm::function_ref<void(std::string_view)> emit,
-                   bool* stateAvailable, bool emitHeader,
-                   std::optional<SampledOutput>* terminalOutput) {
-  return sampleWithRuntimeImpl(*runtime_, shots, emit, emitHeader,
-                               stateAvailable, terminalOutput);
+Expected<int64_t> JitSession::sample(
+    size_t shots, llvm::function_ref<void(std::string_view)> emit,
+    bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
+  return sampleWithRuntimeImpl(*runtime_, shots, emit, stateAvailable,
+                               terminalOutput);
 }
 
 Expected<int64_t>
@@ -539,7 +532,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   if (!canSampleBranches() || shots == 0) {
     return sample(
         shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
-        stateAvailable, false);
+        stateAvailable);
   }
   if (stateAvailable != nullptr) {
     *stateAvailable = false;
@@ -588,39 +581,15 @@ Expected<int64_t> JitSession::sampleBranchesWithRuntime(
 
 Expected<int64_t>
 JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
-                              std::vector<std::string>& results,
-                              bool emitHeader, bool* stateAvailable) {
-  if (&runtime != runtime_.get() && !shareCompiledCode_) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "QIR entry point cannot be shared across workers");
-  }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
-  }
-  if (execution_ != Execution::Sampling) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Cannot sample a QIR state-extraction session");
-  }
-  results.clear();
-  results.reserve(shots);
-  return sampleWithRuntimeImpl(
-      runtime, shots,
-      [&](std::string_view shot) { results.emplace_back(shot); }, emitHeader,
-      stateAvailable, nullptr);
-}
-
-Expected<int64_t>
-JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
                               llvm::function_ref<void(std::string_view)> emit,
-                              bool emitHeader, bool* stateAvailable) {
-  return sampleWithRuntimeImpl(runtime, shots, emit, emitHeader, stateAvailable,
-                               nullptr);
+                              bool* stateAvailable) {
+  return sampleWithRuntimeImpl(runtime, shots, emit, stateAvailable, nullptr);
 }
 
 Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     Runtime& runtime, size_t shots,
-    llvm::function_ref<void(std::string_view)> emit, bool emitHeader,
-    bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
+    llvm::function_ref<void(std::string_view)> emit, bool* stateAvailable,
+    std::optional<SampledOutput>* terminalOutput) {
   if (&runtime != runtime_.get() && !shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
@@ -634,9 +603,6 @@ Expected<int64_t> JitSession::sampleWithRuntimeImpl(
   }
   if (terminalOutput != nullptr) {
     terminalOutput->reset();
-  }
-  if (emitHeader) {
-    runtime.outputProgramHeader();
   }
   const auto execute = [&] {
     if (!initializesRuntime_) {
@@ -891,8 +857,8 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
 }
 
 Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
-                             const Execution execution,
                              llvm::StringRef expectedProfile) {
+  const auto execution = execution_;
 
   std::string entryPointName;
   SelectedSymbols runtimeSymbols;
