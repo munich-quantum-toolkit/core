@@ -3095,14 +3095,16 @@ TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
     }
     std::rotate(order.begin() + 1, order.begin() + 2, order.end());
   }
-  // A shortcut after a long chain tests routes that change spectator
-  // order after several exchanges between consecutive sites.
+  // The shortcut gives the leading qubits competing paths to the same
+  // site. Shuffle the chain so adjacent sites need not have adjacent indices.
   constexpr size_t sites = width + 2;
-  std::vector<CompilerTarget::Coupling> edges;
+  auto path = llvm::to_vector(llvm::seq(sites));
+  llvm::shuffle(path.begin(), path.end(), std::mt19937_64{42});
+  SmallVector<CompilerTarget::Coupling> edges;
   for (size_t i = 1; i < sites; ++i) {
-    edges.emplace_back(i - 1, i);
+    edges.emplace_back(path[i - 1], path[i]);
   }
-  edges.emplace_back(width / 4, 3 * width / 4);
+  edges.emplace_back(path[width / 4], path[3 * width / 4]);
   const auto chain = llvm::cantFail(
       CompilerTarget::create(sites, Connectivity::fromCouplings(edges),
                              NativeOperations::unrestricted()));
