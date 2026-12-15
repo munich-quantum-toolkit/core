@@ -923,6 +923,28 @@ SmallVector<cbit::StoreOp> getFusedStores(qc::MeasureOp measure) {
   return stores;
 }
 
+/// A separately returned measurement can share a bit only if all writes
+/// to that bit store the same value. Aliases and runtime indices may
+/// overwrite any bit.
+static DenseMap<int64_t, Value> findUniqueStores(Value reg) {
+  DenseMap<int64_t, Value> values;
+  for (auto* user : reg.getUsers()) {
+    if (isa<cbit::LoadOp, func::ReturnOp>(user)) {
+      continue;
+    }
+    auto store = dyn_cast<cbit::StoreOp>(user);
+    auto index = store ? getConstantIntValue(store.getIndex()) : std::nullopt;
+    if (!index) {
+      return DenseMap<int64_t, Value>();
+    }
+    auto [it, inserted] = values.try_emplace(*index, store.getValue());
+    if (!inserted && it->second != store.getValue()) {
+      it->second = {};
+    }
+  }
+  return values;
+}
+
 /// Initialize observable bits of a zero-initialized, result-backed register.
 /// Static QIR result IDs have no specified initial value.
 static void initializeWritableRegister(cbit::AllocOp alloc,
@@ -1261,6 +1283,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   // Destination register and index of each fused measurement.
   DenseMap<Operation*, std::pair<Value, Value>> destinations;
   DenseMap<Block*, DenseSet<Operation*>> fusionCandidates;
+  DenseMap<Value, DenseMap<int64_t, Value>> uniqueStores;
   funcOp.walk([&](cbit::StoreOp storeOp) {
     auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
     if (!allocOp && allowComputedOutputs) {
@@ -1294,9 +1317,21 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       hasInvalidMemory = true;
       return;
     }
-    // Writable registers can overwrite a separately returned measurement.
-    if (state.useWritableResults && state.measuredResults.contains(measureOp)) {
-      return;
+    if (state.measuredResults.contains(measureOp)) {
+      auto [it, inserted] = uniqueStores.try_emplace(storeOp.getReg());
+      if (inserted) {
+        it->second = findUniqueStores(storeOp.getReg());
+      }
+      const auto index = getConstantIntValue(storeOp.getIndex());
+      if (!index || it->second.lookup(*index) != storeOp.getValue()) {
+        if (!preserveStore(storeOp.getReg())) {
+          measureOp.emitError("returned scalar measurement cannot share "
+                              "overwritten register storage; require distinct "
+                              "constant store indices");
+          hasInvalidMemory = true;
+        }
+        return;
+      }
     }
     bool canFuse = measureOp->getBlock() == storeOp->getBlock();
     if (canFuse && measureOp->getNextNode() != storeOp.getOperation()) {
@@ -1339,59 +1374,6 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   if (hasInvalidMemory) {
     return failure();
   }
-  DenseSet<Value> sharedRegisters;
-  for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
-    if (auto it = destinations.find(measurement); it != destinations.end()) {
-      sharedRegisters.insert(it->second.first);
-    }
-  }
-  if (!sharedRegisters.empty()) {
-    DenseMap<std::pair<Value, int64_t>, Operation*> storedMeasurements;
-    DenseSet<Value> dynamicStores;
-    for (auto store : consumedStores) {
-      auto reg = store.getReg();
-      if (!sharedRegisters.contains(reg)) {
-        continue;
-      }
-      if (const auto index = getConstantIntValue(store.getIndex())) {
-        auto* value = store.getValue().getDefiningOp();
-        const auto [it, inserted] =
-            storedMeasurements.try_emplace({reg, *index}, value);
-        if (!inserted && it->second != value) {
-          it->second = nullptr;
-        }
-      } else {
-        dynamicStores.insert(reg);
-      }
-    }
-    for (auto* measurement : llvm::make_first_range(state.measuredResults)) {
-      auto it = destinations.find(measurement);
-      if (it == destinations.end()) {
-        continue;
-      }
-      const auto& destination = it->second;
-      const auto index = getConstantIntValue(destination.second);
-      if (!index || dynamicStores.contains(destination.first) ||
-          storedMeasurements.lookup({destination.first, *index}) !=
-              measurement) {
-        if (preserveStore(destination.first)) {
-          continue;
-        }
-        measurement->emitError(
-            "returned scalar measurement cannot share overwritten register "
-            "storage; require distinct constant store indices");
-        hasInvalidMemory = true;
-      }
-    }
-    if (hasInvalidMemory) {
-      return failure();
-    }
-  }
-
-  llvm::erase_if(consumedStores, [&](cbit::StoreOp store) {
-    return state.lookupRegister(store.getReg().getDefiningOp()).booleanStorage;
-  });
-
   OpBuilder builder(returnOp);
   auto zero = arith::ConstantIntOp::create(builder, returnOp.getLoc(), 0, 64);
   scalarOutputs.insert(scalarOutputs.begin(), zero);
@@ -1405,8 +1387,11 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                            funcOp.getFunctionType().getInputs(),
                                            returnOp.getOperandTypes()));
   for (auto storeOp : consumedStores) {
-    auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
     auto allocOp = storeOp.getReg().getDefiningOp<cbit::AllocOp>();
+    if (state.lookupRegister(allocOp).booleanStorage) {
+      continue;
+    }
+    auto measureOp = storeOp.getValue().getDefiningOp<MeasureOp>();
     if (allocOp->getBlock() == measureOp->getBlock() &&
         measureOp->isBeforeInBlock(allocOp)) {
       rewriter.moveOpBefore(allocOp, measureOp);

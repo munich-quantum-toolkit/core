@@ -428,7 +428,18 @@ TEST_F(CompilerPipelineTest, PreservesRepeatedQIROutputsAndLabels) {
     auto input =
         value(QCProgram::fromModule(context, builder.finalize(outputs)));
     for (auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
-      auto program = value(input.copy().intoQIR(profile));
+      auto copy = input.copy();
+      if (profile == QIRProfile::Adaptive) {
+        // Writable results are available, but no returned bit is overwritten.
+        const auto target = llvm::cantFail(CompilerTarget::create(
+            4, CompilerTarget::Connectivity::allToAll(),
+            CompilerTarget::NativeOperations::unrestricted()));
+        auto payload = llvm::cantFail(PayloadSpecification::create(
+            {.id = "qir", .version = ">=2,<3", .profile = "adaptive"},
+            {{.id = "qir.writable-results"}, {.id = "qir.arrays"}}, true));
+        attachTargetEnvironment(copy.module(), {target, std::move(payload)});
+      }
+      auto program = value(std::move(copy).intoQIR(profile));
       const auto ir = value(std::move(program).intoLLVMIR());
       EXPECT_TRUE(StringRef(ir).contains("\"required_num_qubits\"=\"4\""));
       EXPECT_TRUE(StringRef(ir).contains("\"required_num_results\"=\"4\""));
