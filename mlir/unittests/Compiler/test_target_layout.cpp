@@ -1189,6 +1189,72 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   check({4, 0, 1, 3, 5, 2, 6}, 44, 35);
 }
 
+TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
+  const auto check = [&](size_t width, ArrayRef<CompilerTarget::Coupling> edges,
+                         size_t maxGates, size_t maxDepth, bool split = false) {
+    SCOPED_TRACE(width);
+    using Capability = CompilerTarget::OperationCapability;
+    using SiteTuple = CompilerTarget::SiteTuple;
+    std::vector<SiteTuple> placements;
+    for (auto [i, edge] : llvm::enumerate(edges)) {
+      const auto [a, b] = edge;
+      const auto fidelity = 0.985 + 0.001 * static_cast<double>(i);
+      placements.push_back(
+          llvm::cantFail(SiteTuple::create({a, b}, {}, fidelity)));
+      placements.push_back(
+          llvm::cantFail(SiteTuple::create({b, a}, {}, fidelity)));
+    }
+    const TargetEnvironment environment(
+        llvm::cantFail(CompilerTarget::create(
+            width, CompilerTarget::Connectivity::fromCouplings(edges),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("sx", 1, 0)),
+                llvm::cantFail(Capability::create("rz", 1, 1)),
+                llvm::cantFail(Capability::create("x", 1, 0)),
+                llvm::cantFail(
+                    Capability::create("cz", 2, 0, std::move(placements))),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+    std::string source;
+    llvm::raw_string_ostream stream(source);
+    stream << "OPENQASM 3.0; include \"stdgates.inc\"; qubit[" << width
+           << "] q; gphase(0.37);";
+    for (size_t i = 0; i < width; ++i) {
+      stream << "ry(0.13) q[" << i << "];";
+    }
+    for (size_t round = 0; round < (split ? 6U : 3U); ++round) {
+      if (round == 3) {
+        stream << "barrier q;";
+      }
+      for (size_t a = 0; a < width; ++a) {
+        for (size_t b = a + 1; b < width; ++b) {
+          stream << "cx q[" << a << "], q[" << b << "]; h q[" << b << "]; s q["
+                 << a << "];";
+        }
+      }
+    }
+
+    // A non-Clifford rotation still fits the tableau planner's budget.
+    if (!split && width == 4) {
+      stream << "rz(0.37) q[0];";
+    }
+    const CompilationOptions options{
+        .seed = 42,
+        .mapping = {.trials = 4, .iterations = 1},
+    };
+    checkNativeCircuit(source, environment, options, maxGates, maxDepth,
+                       /*twoQubitOnly=*/false);
+  };
+  // On the line, the connected rewrite saves a CZ and shortens the circuit.
+  check(4, {{0, 1}, {1, 2}, {2, 3}}, 13, 25);
+  // Neither block alone covers the full circuit.
+  check(4, {{0, 1}, {1, 2}, {2, 3}}, 26, 47, /*split=*/true);
+  // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
+  // extra single-qubit gates increase the full depth from 61 to 64.
+  check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 30, 61);
+}
+
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
   const auto source =
       R"(OPENQASM 3.0; include "stdgates.inc"; qubit[3] q;)" + cliffordCycle();

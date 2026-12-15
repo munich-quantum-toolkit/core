@@ -617,11 +617,12 @@ private:
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
-  static void populateOptimizations(
-      OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-      CircuitFeatures features,
-      SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford = nullptr,
-      bool direct = false);
+  static void populateOptimizations(OpPassManager& pm,
+                                    const CompilerTarget& target,
+                                    TargetPipeline pipeline,
+                                    CircuitFeatures features,
+                                    qco::RoutingCandidates* circuits = nullptr,
+                                    bool direct = false);
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        qco::RoutingCandidates& circuits,
                        CircuitFeatures features, bool routed);
@@ -828,7 +829,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const bool routed = compare && explicitGraph;
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, target, pipeline, features,
-                        routed ? &circuits.logical : nullptr, circuits.direct);
+                        routed ? &circuits : nullptr, circuits.direct);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
@@ -857,8 +858,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
 
 void CompileForTargetPass::populateOptimizations(
     OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-    CircuitFeatures features, SmallVectorImpl<OwningOpRef<ModuleOp>>* clifford,
-    bool direct) {
+    CircuitFeatures features, qco::RoutingCandidates* circuits, bool direct) {
   if (features.simple && features.phase) {
     pm.addPass(mqt::createNormalizeGlobalPhases());
   }
@@ -902,8 +902,8 @@ void CompileForTargetPass::populateOptimizations(
                            CompilerTarget::Connectivity::Kind::Explicit,
     }));
   }
-  pm.addPass(clifford != nullptr
-                 ? qco::createResynthesizeCliffordForRouting(*clifford)
+  pm.addPass(circuits != nullptr
+                 ? qco::createResynthesizeCliffordForRouting(*circuits)
                  : qco::createResynthesizeClifford({.useTarget = true}));
 }
 
@@ -1005,6 +1005,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     candidates.push_back(std::move(circuits.pauli));
   }
   const size_t originalCount = 1 + candidates.size();
+  const size_t diagonalEnd = originalCount + guarded.size();
+  if (circuits.connected) {
+    guarded.push_back(std::move(circuits.connected));
+  }
   // Give diagonal rewrites at most three starts. Keep ordinary trials intact.
   auto diagonalMapping = mapping;
   diagonalMapping.trials = std::min<size_t>(trials, 3);
@@ -1048,7 +1052,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   };
   if (failed(lower([&](OpPassManager& pm, size_t i) {
         auto input = i == 0 ? moduleOp : *at(i);
-        const bool diagonal = i >= originalCount;
+        const bool diagonal = i >= originalCount && i < diagonalEnd;
         const bool optimize = diagonal || input == shared;
         if (optimize) {
           populateOptimizations(pm, target, pipeline, features);

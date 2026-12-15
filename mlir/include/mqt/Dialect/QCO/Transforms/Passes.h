@@ -54,13 +54,19 @@ namespace mlir::qco {
 /// The resulting interactions can connect any pair of participating wires.
 void sharePauliRotations(ModuleOp moduleOp);
 
+/// Count two-qubit interactions in the unplaced entry block.
+[[nodiscard]] size_t countInteractions(ModuleOp moduleOp);
+
 /// Return the interaction count if one block can be placed before readout.
 [[nodiscard]] size_t placementSize(Block& block);
+
+/// Keep the current body for rewriting and copy it back to the original.
+[[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
 
 /// Logical circuits compete first. Extra routes must preserve both depths.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
-  OwningOpRef<ModuleOp> pauli;
+  OwningOpRef<ModuleOp> pauli, connected;
   bool direct = false;
 };
 
@@ -71,10 +77,9 @@ struct RoutingCandidates {
 [[nodiscard]] RoutingCandidates
 prepareRotations(ModuleOp moduleOp, const CompilerTarget* target = nullptr);
 
-/// Keep logical rewrites for comparison after routing. Direct placement
-/// still updates the input. The output must outlive the module pass.
-[[nodiscard]] std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
-    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives);
+/// The output must outlive the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(RoutingCandidates& candidates);
 
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.

@@ -437,6 +437,14 @@ sites after logical synthesis. The low-level pipeline skips resynthesis if the
 caller supplies a device with sites unavailable for placement. The default
 compiler first narrows the target to placeable sites.
 
+Even when direct placement is unavailable, the compiler can use the coupling
+graph to synthesize dense Clifford blocks on program wires. This applies to
+graphs with calibration data and to circuits with several blocks separated by
+barriers. The same limits on constant rotations apply. The compiler builds at
+most one such alternative for the entire circuit and lets the mapper assign
+sites. The comparison uses native gate counts and depths. It does not estimate
+fidelity from calibration data.
+
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth
 and stops when the estimated gate budget runs out. This avoids compiling a
@@ -452,8 +460,8 @@ two paths and then undoing the intermediate steps.
 
 A rewrite can introduce as many new interacting pairs as it saves gates. If
 other blocks improve without this tradeoff, the compiler also compares a circuit
-with just those improvements. It plans each block once and keeps at most one
-intermediate circuit, regardless of the number of blocks.
+with just those improvements. It keeps at most one intermediate circuit,
+regardless of the number of blocks.
 
 ### CNOT-phase resynthesis
 
@@ -461,10 +469,11 @@ After early decomposition, GraySynth looks for shared parities that save CNOTs.
 When it finds a shorter network, the compiler compares that network with the
 original. The compiler also tries canceling commuting controlled gates before
 routing. This can save SWAPs for interactions that would disappear after native
-synthesis. Clifford rewrites can expose or hide shared parities, so each network
-gets this opportunity. If a separate Clifford rewrite exists and the source
-exceeds the 64-qubit parity window, only the fully rewritten circuit undergoes
-phase synthesis and the separate cancellation trial is skipped.
+synthesis. Logical Clifford rewrites can expose or hide shared parities, so each
+logical network gets this opportunity. The connected candidate goes directly to
+mapping. If a separate Clifford rewrite exists and the source exceeds the
+64-qubit parity window, only the fully rewritten circuit undergoes phase
+synthesis and the separate cancellation trial is skipped.
 
 On an explicit graph the compiler can discard an ordinary rewrite before native
 synthesis if another ordinary route has both lower estimated two-qubit depth and
@@ -479,12 +488,15 @@ It minimizes two-qubit count, then two-qubit depth, total gate count and total
 wire depth. An exact tie keeps the earlier circuit. The selected circuit keeps
 its layout.
 
-On an explicit graph the compiler explores a diagonal route only when its
-eligible blocks cover at least half the two-qubit interactions. The compiler
-compares diagonal rotations and compact placement against the ordinary winner.
-Each alternative must improve the same cost and fit both of the winner's depth
-limits. A shallower alternative does not tighten the limits for the remaining
-alternatives.
+Exploring a rewrite requires mapping the entire circuit. The compiler tries a
+separate diagonal or connected Clifford route only when the eligible blocks
+together cover at least half the two-qubit interactions. It counts all eligible
+Clifford blocks before planning, since synthesis may find a saving in just one.
+
+The compiler compares diagonal rotations, connected Clifford synthesis and
+compact placement against the ordinary winner. Each alternative must improve the
+same cost and fit both of the winner's depth limits. A shallower alternative
+does not tighten the limits for the remaining alternatives.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
