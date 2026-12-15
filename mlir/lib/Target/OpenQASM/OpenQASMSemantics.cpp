@@ -385,38 +385,39 @@ static void promoteIntegerConstant(Constant& value) {
   return {static_cast<unsigned>(normalized.size() * 4), normalized, radix};
 }
 
-[[nodiscard]] static int compareNumericConstants(Constant lhs, Constant rhs) {
-  promoteIntegerConstant(lhs);
-  promoteIntegerConstant(rhs);
-  if (lhs.type == ScalarType::Float || lhs.type == ScalarType::Angle ||
-      rhs.type == ScalarType::Float || rhs.type == ScalarType::Angle) {
-    const auto left = asDouble(lhs);
-    const auto right = asDouble(rhs);
+/// Order two constants after converting both to the comparison type `type`.
+[[nodiscard]] static int compareConstants(ScalarType type, Constant lhs,
+                                          Constant rhs) {
+  const auto order = [](auto left, auto right) {
     if (left < right) {
       return -1;
     }
     return left > right ? 1 : 0;
-  }
-  if (lhs.type == ScalarType::Uint || rhs.type == ScalarType::Uint) {
+  };
+  promoteIntegerConstant(lhs);
+  promoteIntegerConstant(rhs);
+  switch (type) {
+  case ScalarType::Bool:
+    return std::get<bool>(lhs.value) == std::get<bool>(rhs.value) ? 0 : 1;
+  case ScalarType::Angle:
+    // The caller converts both angles to a common width.
+    return order(std::get<FixedAngle>(lhs.value).bits,
+                 std::get<FixedAngle>(rhs.value).bits);
+  case ScalarType::Float:
+    return order(asDouble(lhs), asDouble(rhs));
+  case ScalarType::Uint: {
     const auto asUnsigned = [](const Constant& constant) {
       if (constant.type == ScalarType::Uint) {
         return std::get<uint64_t>(constant.value);
       }
       return static_cast<uint64_t>(std::get<int64_t>(constant.value));
     };
-    const auto left = asUnsigned(lhs);
-    const auto right = asUnsigned(rhs);
-    if (left < right) {
-      return -1;
-    }
-    return left > right ? 1 : 0;
+    return order(asUnsigned(lhs), asUnsigned(rhs));
   }
-  const auto left = std::get<int64_t>(lhs.value);
-  const auto right = std::get<int64_t>(rhs.value);
-  if (left < right) {
-    return -1;
+  case ScalarType::Int:
+    return order(std::get<int64_t>(lhs.value), std::get<int64_t>(rhs.value));
   }
-  return left > right ? 1 : 0;
+  llvm_unreachable("unknown scalar type");
 }
 
 namespace {
@@ -1608,89 +1609,16 @@ private:
       case Expr::Kind::BitCast:
         return fail(expression.location,
                     "bit-register value is not a scalar constant");
-      case Expr::Kind::Not: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        if (operand.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical negation requires a bool operand");
-        }
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = !std::get<bool>(operand.value),
-        };
-      }
+      case Expr::Kind::Not:
       case Expr::Kind::And:
-      case Expr::Kind::Or: {
-        MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-        if (lhs.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        const auto left = std::get<bool>(lhs.value);
-        const auto shortCircuits =
-            expression.kind == Expr::Kind::And ? !left : left;
-        const llvm::SaveAndRestore skipped(typeCheckOnly_,
-                                           typeCheckOnly_ || shortCircuits);
-        MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-        if (rhs.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = shortCircuits ? left : std::get<bool>(rhs.value),
-        };
-      }
+      case Expr::Kind::Or:
       case Expr::Kind::Equal:
       case Expr::Kind::NotEqual:
       case Expr::Kind::Less:
       case Expr::Kind::LessEqual:
       case Expr::Kind::Greater:
-      case Expr::Kind::GreaterEqual: {
-        MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-        const auto kind = comparisonKind(expression.kind);
-        if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
-          if (lhs.type != ScalarType::Bool || rhs.type != ScalarType::Bool ||
-              (kind != ComparisonKind::Equal &&
-               kind != ComparisonKind::NotEqual)) {
-            return fail(
-                expression.location,
-                "bool values only support equality comparisons with bool "
-                "values");
-          }
-        } else if (lhs.type == ScalarType::Angle ||
-                   rhs.type == ScalarType::Angle) {
-          if ((lhs.type != ScalarType::Angle &&
-               lhs.type != ScalarType::Float) ||
-              (rhs.type != ScalarType::Angle &&
-               rhs.type != ScalarType::Float)) {
-            return fail(expression.location,
-                        "angles can only be compared with angles or finite "
-                        "float constants");
-          }
-          uint32_t commonWidth = 0;
-          if (lhs.type == ScalarType::Angle) {
-            commonWidth = std::get<FixedAngle>(lhs.value).bitWidth;
-          }
-          if (rhs.type == ScalarType::Angle) {
-            commonWidth =
-                std::max(commonWidth, std::get<FixedAngle>(rhs.value).bitWidth);
-          }
-          MQT_OQ3_TRY_ASSIGN(leftAngle,
-                             foldCast(lhs, ScalarType::Angle, commonWidth,
-                                      expression.location));
-          MQT_OQ3_TRY_ASSIGN(rightAngle,
-                             foldCast(rhs, ScalarType::Angle, commonWidth,
-                                      expression.location));
-          lhs = leftAngle;
-          rhs = rightAngle;
-        }
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = foldCompare(kind, lhs, rhs),
-        };
-      }
+      case Expr::Kind::GreaterEqual:
+        return foldCondition(expression);
       case Expr::Kind::Index:
       case Expr::Kind::Call:
       case Expr::Kind::Slice:
@@ -2114,19 +2042,10 @@ private:
     return Constant{.type = ScalarType::Int, .value = result};
   }
 
-  [[nodiscard]] static bool
-  foldCompare(ComparisonKind kind, const Constant& lhs, const Constant& rhs) {
-    auto ordering = 0;
-    if (lhs.type == ScalarType::Bool) {
-      ordering = std::get<bool>(lhs.value) == std::get<bool>(rhs.value) ? 0 : 1;
-    } else if (lhs.type == ScalarType::Angle) {
-      // Both angles have the same width, so their bits order them.
-      const auto left = std::get<FixedAngle>(lhs.value).bits;
-      const auto right = std::get<FixedAngle>(rhs.value).bits;
-      ordering = left < right ? -1 : (left > right ? 1 : 0);
-    } else {
-      ordering = compareNumericConstants(lhs, rhs);
-    }
+  [[nodiscard]] static bool foldCompare(ComparisonKind kind, ScalarType type,
+                                        const Constant& lhs,
+                                        const Constant& rhs) {
+    const auto ordering = compareConstants(type, lhs, rhs);
     switch (kind) {
     case ComparisonKind::Equal:
       return ordering == 0;
@@ -3111,6 +3030,110 @@ private:
     default:
       return foldArithmeticOperator(expression);
     }
+  }
+
+  /// Fold a constant logical operator or comparison with the condition
+  /// builder's rules.
+  ///
+  /// An operand that `&&` or `||` skips is only type-checked.
+  [[nodiscard]] FailureOr<Constant>
+  foldCondition(const SyntaxExpression& expression) {
+    MQT_OQ3_TRY_ASSIGN(lhs, constantOperand(*expression.lhs));
+    if (expression.kind == Expr::Kind::Not) {
+      if (lhs.type != ScalarType::Bool) {
+        return fail(expression.location,
+                    "logical negation requires a bool operand");
+      }
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = !std::get<bool>(lhs.value),
+      };
+    }
+    if (expression.kind == Expr::Kind::And ||
+        expression.kind == Expr::Kind::Or) {
+      if (lhs.type != ScalarType::Bool) {
+        return fail(expression.location,
+                    "logical operators require bool operands");
+      }
+      const auto left = std::get<bool>(lhs.value);
+      const auto shortCircuits =
+          expression.kind == Expr::Kind::And ? !left : left;
+      const llvm::SaveAndRestore skipped(typeCheckOnly_,
+                                         typeCheckOnly_ || shortCircuits);
+      MQT_OQ3_TRY_ASSIGN(rhs, constantOperand(*expression.rhs));
+      if (rhs.type != ScalarType::Bool) {
+        return fail(expression.location,
+                    "logical operators require bool operands");
+      }
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = shortCircuits ? left : std::get<bool>(rhs.value),
+      };
+    }
+    MQT_OQ3_TRY_ASSIGN(rhs, constantOperand(*expression.rhs));
+    const auto kind = comparisonKind(expression.kind);
+    MQT_OQ3_TRY_ASSIGN(type, comparisonType(kind, lhs.type, lhs.integerWidth,
+                                            rhs.type, rhs.integerWidth,
+                                            expression.location));
+    if (type == ScalarType::Angle) {
+      if ((lhs.type != ScalarType::Angle && lhs.type != ScalarType::Float) ||
+          (rhs.type != ScalarType::Angle && rhs.type != ScalarType::Float)) {
+        return fail(expression.location,
+                    "angles can only be compared with angles or finite float "
+                    "constants");
+      }
+      // A float compares with an angle after quantization to its width.
+      uint32_t commonWidth = 0;
+      if (lhs.type == ScalarType::Angle) {
+        commonWidth = std::get<FixedAngle>(lhs.value).bitWidth;
+      }
+      if (rhs.type == ScalarType::Angle) {
+        commonWidth =
+            std::max(commonWidth, std::get<FixedAngle>(rhs.value).bitWidth);
+      }
+      MQT_OQ3_TRY_ASSIGN(leftAngle, foldCast(lhs, ScalarType::Angle,
+                                             commonWidth, expression.location));
+      MQT_OQ3_TRY_ASSIGN(
+          rightAngle,
+          foldCast(rhs, ScalarType::Angle, commonWidth, expression.location));
+      lhs = leftAngle;
+      rhs = rightAngle;
+    }
+    return Constant{
+        .type = ScalarType::Bool,
+        .value = foldCompare(kind, type, lhs, rhs),
+    };
+  }
+
+  /// Return the type both operands of a comparison convert to.
+  ///
+  /// Angles take precedence over floats, and a 64-bit uint makes the
+  /// comparison unsigned. Bool values only compare for equality with bools.
+  [[nodiscard]] FailureOr<ScalarType>
+  comparisonType(ComparisonKind kind, ScalarType lhs, unsigned lhsWidth,
+                 ScalarType rhs, unsigned rhsWidth, SMLoc location) {
+    if (lhs == ScalarType::Bool || rhs == ScalarType::Bool) {
+      if (lhs != rhs ||
+          (kind != ComparisonKind::Equal && kind != ComparisonKind::NotEqual)) {
+        return fail(
+            location,
+            "bool values only support equality comparisons with bool values");
+      }
+      return ScalarType::Bool;
+    }
+    if (lhs == ScalarType::Angle || rhs == ScalarType::Angle) {
+      return ScalarType::Angle;
+    }
+    if (lhs == ScalarType::Float || rhs == ScalarType::Float) {
+      return ScalarType::Float;
+    }
+    const auto wideUnsigned = [](ScalarType type, unsigned width) {
+      return type == ScalarType::Uint && (width == 0 || width == 64);
+    };
+    if (wideUnsigned(lhs, lhsWidth) || wideUnsigned(rhs, rhsWidth)) {
+      return ScalarType::Uint;
+    }
+    return ScalarType::Int;
   }
 
   /// Fold a constant bitwise operator; the left operand's width decides.
@@ -5541,8 +5564,13 @@ private:
         promoteIntegerConstant(stepConstant);
         const bool positiveStep = stepConstant.type == ScalarType::Uint ||
                                   std::get<int64_t>(stepConstant.value) > 0;
+        MQT_OQ3_TRY_ASSIGN(
+            boundType,
+            comparisonType(ComparisonKind::LessEqual, startConstant.type,
+                           startConstant.integerWidth, stopConstant.type,
+                           stopConstant.integerWidth, location));
         const auto endpointOrder =
-            compareNumericConstants(startConstant, stopConstant);
+            compareConstants(boundType, startConstant, stopConstant);
         nonempty = positiveStep ? endpointOrder <= 0 : endpointOrder >= 0;
       }
     }
@@ -5998,35 +6026,14 @@ private:
         return fail(condition.location,
                     "cast runtime angles to float for mixed-type comparisons");
       }
-      const bool boolComparison =
-          lhsType == ScalarType::Bool || rhsType == ScalarType::Bool;
-      if (boolComparison &&
-          (lhsType != ScalarType::Bool || rhsType != ScalarType::Bool ||
-           (condition.kind != Expr::Kind::Equal &&
-            condition.kind != Expr::Kind::NotEqual))) {
-        return fail(
-            condition.location,
-            "bool values only support equality comparisons with bool values");
-      }
-      if (!boolComparison) {
-        auto comparisonType = ScalarType::Int;
-        if (lhsType == ScalarType::Angle || rhsType == ScalarType::Angle) {
-          comparisonType = ScalarType::Angle;
-        } else if (lhsType == ScalarType::Float ||
-                   rhsType == ScalarType::Float) {
-          comparisonType = ScalarType::Float;
-        } else if ((lhsType == ScalarType::Uint &&
-                    (program.expressions[typed.comparisonLhs].integerWidth ==
-                         0 ||
-                     program.expressions[typed.comparisonLhs].integerWidth ==
-                         64)) ||
-                   (rhsType == ScalarType::Uint &&
-                    (program.expressions[typed.comparisonRhs].integerWidth ==
-                         0 ||
-                     program.expressions[typed.comparisonRhs].integerWidth ==
-                         64))) {
-          comparisonType = ScalarType::Uint;
-        }
+      MQT_OQ3_TRY_ASSIGN(
+          comparisonType,
+          comparisonType(typed.comparison, lhsType,
+                         program.expressions[typed.comparisonLhs].integerWidth,
+                         rhsType,
+                         program.expressions[typed.comparisonRhs].integerWidth,
+                         condition.location));
+      if (comparisonType != ScalarType::Bool) {
         MQT_OQ3_TRY_ASSIGN(
             convertedLhs,
             castExpression(typed.comparisonLhs, comparisonType,
