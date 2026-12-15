@@ -365,7 +365,7 @@ static Quat hadamardConjugate(const Quat& q) {
 }
 
 static bool isZeroAngle(Val angle) {
-  const auto value = mqt::valueToConstantDouble(angle.getValue());
+  const auto value = mqt::valueToDouble(angle.getValue());
   return value && std::abs(*value) <= mqt::PARAMETER_COMPARISON_TOLERANCE;
 }
 
@@ -511,17 +511,16 @@ static LogicalResult mergeEquatorialHalfTurns(ROp op,
   return success();
 }
 
-/// Quaternion fusion produces basis Euler angles; synthesis owns emission.
-static Value emitRuntimeEulerAngles(RewriterBase& rewriter, Location loc,
-                                    Value qubit, RuntimeEulerAngles angles,
-                                    const CompilerTarget::SynthesisBasis& basis,
-                                    const ScalarConsts& consts) {
+/// Emit Euler angles with the phase correction for the selected basis.
+static Value
+emitRuntimeEulerAngles(RewriterBase& rewriter, Location loc, Value qubit,
+                       RuntimeEulerAngles angles,
+                       const CompilerTarget::SynthesisBasis& basis) {
   auto [theta, phi, lambda, phase] = angles;
   if (basis.singleQubit == decomposition::SingleQubitBasis::ZXZ) {
-    phi = phi + consts.pi / consts.two;
-    lambda = lambda - consts.pi / consts.two;
-  } else if (basis.singleQubit == decomposition::SingleQubitBasis::U) {
-    phase = phase - sumAngles(phi, lambda) / consts.two;
+    const auto halfPi = Val::constant(rewriter, loc, std::numbers::pi / 2.);
+    phi = phi + halfPi;
+    lambda = lambda - halfPi;
   }
   return decomposition::emitParameterizedEulerAngles(
       rewriter, loc, qubit,
@@ -833,20 +832,19 @@ struct MergeSingleQubitRotationGatesPattern final
 
     // Check the complete run before creating or replacing any operations.
     const Location loc = chain.front()->getLoc();
-    const auto consts = makeConsts(rewriter, loc);
+    const auto zero = Val::constant(rewriter, loc, 0.);
     const auto angle = [&](UnitaryOpInterface op) {
       return gateParam(op, 0, rewriter, loc);
     };
-    RuntimeEulerAngles angles{
-        .theta = consts.zero,
-        .phi = consts.zero,
-        .lambda = consts.zero,
-        .phase = consts.zero,
+    RuntimeEulerAngles angles{zero, zero, zero, zero};
+    const auto phaseCorrection = [&](Val zAngle) {
+      return zAngle * Val::constant(rewriter, loc, -0.5);
     };
+    constexpr double halfPi = std::numbers::pi / 2.;
     if (hadamardPair) {
       const auto fixed =
           basis == decomposition::SingleQubitBasis::U
-              ? decomposition::EulerAngles{.theta = std::numbers::pi / 2.,
+              ? decomposition::EulerAngles{.theta = halfPi,
                                            .lambda = std::numbers::pi,}
               : decomposition::anglesFromUnitary(
                     HOp::getUnitaryMatrix(),
@@ -863,12 +861,12 @@ struct MergeSingleQubitRotationGatesPattern final
       auto& outer = rotationFirst != outerX ? angles.lambda : angles.phi;
       outer = sumAngles(outer, rotationAngle);
       if (basis == decomposition::SingleQubitBasis::U) {
-        // P/H pairs are U directly; RZ/H pairs retain phase -a/2.
-        angles.phase = isa<POp>(rotation)
-                           ? consts.zero
-                           : rotationAngle * Val::constant(rewriter, loc, -0.5);
+        // P/H pairs are U directly. RZ/H pairs retain phase -a/2.
+        angles.phase =
+            isa<POp>(rotation) ? zero : phaseCorrection(rotationAngle);
       } else if (isa<POp>(rotation)) {
-        angles.phase = angles.phase + rotationAngle / consts.two;
+        angles.phase =
+            angles.phase + rotationAngle * Val::constant(rewriter, loc, 0.5);
       }
     } else if (sameAxis) {
       // Avoid quaternion extraction so the merged angle stays bindable.
@@ -877,12 +875,9 @@ struct MergeSingleQubitRotationGatesPattern final
       auto sum = decomposition::sumRotationAngles(rewriter, loc, terms);
       if (isa<RZOp>(chain.front())) {
         angles.phi = normalizeGateAngle(Val(rewriter, loc, sum));
+        angles.phase = phaseCorrection(angles.phi);
       } else {
         angles.theta = Val(rewriter, loc, sum);
-        if (isa<RXOp>(chain.front())) {
-          angles.phi = -consts.pi / consts.two;
-          angles.lambda = -angles.phi;
-        }
       }
     } else {
       angles.theta = Val(rewriter, loc, chain[middle].getParameter(0));
@@ -892,48 +887,48 @@ struct MergeSingleQubitRotationGatesPattern final
           mqt::valueToConstantDouble(angles.theta.getValue())) {
         angles.theta = normalizeGateAngle(angles.theta);
       }
-      if (!outerX) {
-        if (isa<RXOp>(chain[middle])) {
-          angles.phi = -consts.pi / consts.two;
-          angles.lambda = consts.pi / consts.two;
-        } else if (isa<RZOp>(chain[middle])) {
-          angles.lambda = angles.theta;
-          angles.theta = consts.zero;
-        }
-      } else if (isOuter(chain[middle])) {
-        angles.lambda = angles.theta;
-        angles.theta = consts.zero;
-      } else if (const bool middleZ = isa<RZOp>(chain[middle].getOperation());
-                 middleZ != (basis == decomposition::SingleQubitBasis::XZX)) {
-        // RX conjugation exchanges Y and Z, with opposite quarter-turns.
-        const auto halfPi = consts.pi / consts.two;
-        angles.phi = middleZ ? halfPi : -halfPi;
-        angles.lambda = -angles.phi;
-      }
       if (middle == 1) {
-        angles.lambda = sumAngles(angles.lambda, angle(chain.front()));
+        angles.lambda = angle(chain.front());
       }
       if (chain.size() == middle + 2) {
-        angles.phi = sumAngles(angles.phi, angle(chain.back()));
+        angles.phi = angle(chain.back());
+      }
+      if (isOuter(chain[middle])) {
+        angles.lambda = angles.theta;
+        angles.theta = zero;
+      }
+      if (basis == decomposition::SingleQubitBasis::U) {
+        // The two frame offsets cancel in U's phase.
+        angles.phase = phaseCorrection(sumAngles(angles.phi, angles.lambda));
+      }
+    }
+
+    const auto shift = [&](double offset) {
+      angles.phi = sumAngles(Val::constant(rewriter, loc, offset), angles.phi);
+      angles.lambda =
+          sumAngles(Val::constant(rewriter, loc, -offset), angles.lambda);
+    };
+    if (!outerX && isa<RXOp>(chain[middle])) {
+      shift(-halfPi);
+    } else if (outerX && !hadamardPair && !isOuter(chain[middle])) {
+      // RX conjugation exchanges Y and Z with opposite quarter-turns.
+      const bool middleZ = isa<RZOp>(chain[middle]);
+      if (middleZ != (basis == decomposition::SingleQubitBasis::XZX)) {
+        shift(middleZ ? halfPi : -halfPi);
       }
     }
 
     for (auto op : llvm::drop_begin(chain)) {
       rewriter.replaceOp(op, op.getInputQubit(0));
     }
-    Value qubit = hadamardPair && basis == decomposition::SingleQubitBasis::U
-                      ? decomposition::emitParameterizedEulerAngles(
-                            rewriter, loc, chain.front().getInputQubit(0),
-                            {
-                                angles.theta.getValue(),
-                                angles.phi.getValue(),
-                                angles.lambda.getValue(),
-                                angles.phase.getValue(),
-                            },
-                            synthesisBasis)
-                      : emitRuntimeEulerAngles(rewriter, loc,
-                                               chain.front().getInputQubit(0),
-                                               angles, synthesisBasis, consts);
+    if (basis == decomposition::SingleQubitBasis::U &&
+        !mqt::valueToDouble(angles.phase.getValue())) {
+      // Half the sum of at most two reduced Z angles is already in [-2π, 2π].
+      GPhaseOp::create(rewriter, loc, angles.phase.getValue());
+      angles.phase = zero;
+    }
+    Value qubit = emitRuntimeEulerAngles(
+        rewriter, loc, chain.front().getInputQubit(0), angles, synthesisBasis);
     rewriter.replaceOp(chain.front(), qubit);
     return success();
   }
@@ -988,15 +983,18 @@ struct MergeSingleQubitRotationGatesPattern final
       lambda = lambda + consts.pi;
       eulerPhase = eulerPhase + consts.pi;
     }
+    auto phase = phaseAccum + eulerPhase;
+    if (basis == decomposition::SingleQubitBasis::U) {
+      phase = phase - sumAngles(phi, lambda) / consts.two;
+    }
     const RuntimeEulerAngles angles{
         .theta = theta,
         .phi = phi,
         .lambda = lambda,
-        .phase = phaseAccum + eulerPhase,
+        .phase = phase,
     };
-    Value qubit =
-        emitRuntimeEulerAngles(rewriter, loc, chain.front().getInputQubit(0),
-                               angles, synthesisBasis, consts);
+    Value qubit = emitRuntimeEulerAngles(
+        rewriter, loc, chain.front().getInputQubit(0), angles, synthesisBasis);
     rewriter.replaceOp(chain.front(), qubit);
     return success();
   }

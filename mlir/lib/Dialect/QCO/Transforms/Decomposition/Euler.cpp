@@ -269,6 +269,11 @@ static double normalizeConstantRotationAngle(double angle) {
   return mqt::reduceAngle(angle, 4. * std::numbers::pi);
 }
 
+static mqt::FloatExpression reducedQuarterAngle(mqt::FloatExpression angle,
+                                                mqt::FloatExpression four) {
+  return (angle / four).tan().atan();
+}
+
 RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
                                              RotationParameter angle) {
   if (const auto value = mqt::parameterToConstantDouble(angle)) {
@@ -287,12 +292,12 @@ mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
   }
   const auto four =
       mqt::FloatExpression::constant(angle.getBuilder(), angle.getLoc(), 4.);
-  return (angle / four).tan().atan() * four;
+  return reducedQuarterAngle(angle, four) * four;
 }
 
 void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, Value phase) {
   const auto normalized = normalizeRotationParameter(builder, loc, phase);
-  if (const auto constant = mqt::parameterToConstantDouble(normalized)) {
+  if (const auto* constant = std::get_if<double>(&normalized)) {
     emitGPhaseIfNeeded(builder, loc, *constant);
   } else {
     GPhaseOp::create(builder, loc, std::get<Value>(normalized));
@@ -305,8 +310,9 @@ void simplifyRotationAngles(SmallVectorImpl<RotationAngleTerm>& angles) {
     return std::abs(scale) <= 1. &&
            std::frexp(std::abs(scale), &exponent) == 0.5;
   };
-  // Keep per-key storage compact.
-  DenseMap<std::pair<Value, uint64_t>, SmallVector<size_t, 1>> unmatched;
+  // Short runs usually need only two keys and one index per key.
+  llvm::SmallDenseMap<std::pair<Value, uint64_t>, SmallVector<size_t, 1>>
+      unmatched;
   for (auto [index, term] : llvm::enumerate(angles)) {
     if (term.scale == 0.) {
       continue;
@@ -371,22 +377,33 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
   if (terms.size() == 1) {
     return scaled(terms.front());
   }
+  // Sum reduced quarter angles and restore the exact factor of four once.
+  // Keep constant folding in radians so tiny literals cannot underflow.
+  const bool inputsOnly = llvm::all_of(
+      terms, [](const auto& term) { return isa<BlockArgument>(term.value); });
+  Value four = inputsOnly ? mqt::constantFromScalar(builder, loc, 4.) : Value{};
   // Share subexpressions without regrouping near-cancelling terms.
   llvm::SmallDenseMap<std::pair<Value, uint64_t>, Value> normalized;
   auto angles = llvm::map_to_vector(terms, [&](const RotationAngleTerm& term) {
     auto& angle = normalized[{term.value, std::bit_cast<uint64_t>(term.scale)}];
-    if (!angle) {
+    if (angle) {
+      return angle;
+    }
+    Value value = scaled(term);
+    if (four) {
+      angle = reducedQuarterAngle({builder, loc, value}, {builder, loc, four})
+                  .getValue();
+    } else {
       angle = mqt::variantToValue(
-          builder, loc, normalizeRotationParameter(builder, loc, scaled(term)));
+          builder, loc, normalizeRotationParameter(builder, loc, value));
     }
     return angle;
   });
   if (normalized.size() == 1) {
     // Reduce modulo 4*pi before multiplying even very large input angles.
+    const double scale = static_cast<double>(terms.size()) * (four ? 4. : 1.);
     return builder.createOrFold<arith::MulFOp>(
-        loc, angles.front(),
-        mqt::constantFromScalar(builder, loc,
-                                static_cast<double>(terms.size())));
+        loc, angles.front(), mqt::constantFromScalar(builder, loc, scale));
   }
   const bool repeated = normalized.size() < terms.size();
   llvm::SmallDenseMap<std::pair<Value, Value>, Value> sums;
@@ -401,7 +418,8 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
       angles[i] = sum;
     }
   }
-  return angles.front();
+  return four ? builder.createOrFold<arith::MulFOp>(loc, angles.front(), four)
+              : angles.front();
 }
 
 Value sumRotationAngles(OpBuilder& builder, Location loc,

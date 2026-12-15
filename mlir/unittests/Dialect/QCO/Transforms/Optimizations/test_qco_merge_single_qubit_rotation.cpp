@@ -771,14 +771,20 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   EXPECT_EQ(countOps<RYOp>(), 1);
   EXPECT_EQ(countOps<RZOp>(), 0);
 
-  for (auto program : {original.get(), module.get()}) {
-    bindLeadingArgs(program.lookupSymbol<func::FuncOp>("main"),
-                    {3 * PI, -0.37, 2 * PI + 0.41});
+  for (const auto angles : {
+           std::array{3 * PI, -0.37, 2 * PI + 0.41},
+           std::array{1.e16, 0.37, -1.e16},
+       }) {
+    SCOPED_TRACE(testing::PrintToString(angles));
+    OwningOpRef<ModuleOp> before = original->clone();
+    OwningOpRef<ModuleOp> after = module->clone();
+    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
+    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
+    PassManager pm(&context);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*after)));
+    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
   }
-  PassManager pm(&context);
-  pm.addPass(createCanonicalizerPass());
-  ASSERT_TRUE(succeeded(pm.run(*module)));
-  ::mqt::test::expectFullUnitaryEqual(*original, *module, 2);
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
