@@ -1056,7 +1056,16 @@ void CompileForTargetPass::lowerCandidates(
     return signalPassFailure();
   }
   size_t diagonalCount = pauli.diagonal ? 1 : 0;
+  size_t compactCount = 0;
   if (routed) {
+    // Compact placements must not prune a route that could set a tighter
+    // depth limit after native synthesis.
+    SmallVector<OwningOpRef<ModuleOp>, 1> compact;
+    for (auto& route : estimates) {
+      if (route && route->compact) {
+        compact.push_back(std::move(route->compact));
+      }
+    }
     // A diagonal route can lose on depth after cleanup. Keep it and its
     // alternatives out of the comparison that determines the depth limit.
     SmallVector<OwningOpRef<ModuleOp>, 1> diagonal;
@@ -1093,6 +1102,10 @@ void CompileForTargetPass::lowerCandidates(
     for (auto& alternative : diagonal) {
       candidates.push_back(std::move(alternative));
     }
+    compactCount = compact.size();
+    for (auto& alternative : compact) {
+      candidates.push_back(std::move(alternative));
+    }
     if (failed(lower([](OpPassManager& pm, size_t) {
           qco::populateTargetNativeSynthesisPipeline(pm);
         }))) {
@@ -1100,12 +1113,13 @@ void CompileForTargetPass::lowerCandidates(
     }
   }
   ArrayRef<OwningOpRef<ModuleOp>> choices = candidates;
-  qco::selectCircuit(moduleOp, choices.drop_back(diagonalCount),
+  auto ordinary = choices.drop_back(compactCount);
+  qco::selectCircuit(moduleOp, ordinary.drop_back(diagonalCount),
                      /*preserveDepth=*/false);
-  if (diagonalCount != 0) {
-    qco::selectCircuit(moduleOp, choices.take_back(diagonalCount),
-                       /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
-  }
+  qco::selectCircuit(moduleOp, ordinary.take_back(diagonalCount),
+                     /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
+  qco::selectCircuit(moduleOp, choices.take_back(compactCount),
+                     /*preserveDepth=*/true, /*preserveTwoQubitDepth=*/true);
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,

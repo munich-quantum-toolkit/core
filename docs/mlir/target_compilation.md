@@ -558,6 +558,18 @@ it can refine the placement with more weight on later interactions. The compiler
 carries distinct routes within the same two-SWAP margin through native
 synthesis, since cleanup can reverse their estimated order.
 
+For sparse circuits with repeated interactions, the mapper can also group
+interacting wires on nearby sites, including spare sites. It orders the
+interaction and device graphs with Cuthill–McKee and looks for a compact group
+of sites that overlaps the winning placement. This preserves all starting
+trials. The mapper tries at most one more forward route if the longest
+interaction distance falls by at least half and the sum of squared distances
+weighted by interaction frequency decreases. The compiler considers a compact
+route only if it reduces the estimated native two-qubit count without increasing
+estimated two-qubit depth. After native synthesis, the compiler first selects a
+circuit without compact placement. It accepts a compact route only if it
+improves the native cost without increasing total depth or two-qubit depth.
+
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
 `MappingOptions.trials` and `CompilationOptions.seed` for reproducible choices.

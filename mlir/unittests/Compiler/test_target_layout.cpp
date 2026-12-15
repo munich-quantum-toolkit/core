@@ -59,6 +59,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -67,6 +68,7 @@
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -1105,6 +1107,84 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
     ASSERT_EQ(layout->initial.size(), 6U);
     checkPlacedUnitary(expected.module(), program->module(), *layout);
   }
+}
+
+TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
+  const auto check = [&](ArrayRef<size_t> cycle, size_t maxGates,
+                         size_t maxDepth) {
+    const auto width = cycle.size();
+    SCOPED_TRACE(width);
+    std::vector<CompilerTarget::Coupling> couplings;
+    for (size_t site = 1; site < width; ++site) {
+      couplings.emplace_back(site - 1, site);
+    }
+    using Capability = CompilerTarget::OperationCapability;
+    const TargetEnvironment environment(
+        llvm::cantFail(CompilerTarget::create(
+            width, CompilerTarget::Connectivity::fromCouplings(couplings),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("rz", 1, 1)),
+                llvm::cantFail(Capability::create("sx", 1, 0)),
+                llvm::cantFail(Capability::create("cz", 2, 0)),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+
+    std::string source;
+    llvm::raw_string_ostream stream(source);
+    stream << "OPENQASM 3.1; include \"stdgates.inc\"; qubit[" << width
+           << "] q;";
+    for (size_t i = 0; i < width; ++i) {
+      stream << "ry(0.13) q[" << i << "];";
+    }
+    stream << "swap q[0], q[1];";
+    for (size_t round = 0; round < 2; ++round) {
+      for (auto [index, a] : llvm::enumerate(cycle)) {
+        const auto b = cycle[(index + 1) % width];
+        stream << "cx q[" << a << "], q[" << b << "]; ry(0.23) q[" << b << "];";
+      }
+    }
+
+    auto qc = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(qc);
+    auto program = std::move(*qc).intoQCO();
+    MQT_ASSERT_SUCCESS(program);
+    auto expected = program->copy();
+    const CompilationOptions options{
+        .seed = 42,
+        .mapping = {.trials = 2, .iterations = 1},
+    };
+    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
+    EXPECT_LE(program->numTwoQubitGates(), maxGates);
+    llvm::DenseMap<Value, size_t> levels;
+    size_t depth = 0;
+    for (auto& op : mlir::mqt::getEntryPoint(program->module()).front()) {
+      if (auto wire = dyn_cast<WireOpInterface>(op)) {
+        auto inputs = wire.getInputQubits();
+        size_t level = 0;
+        for (auto input : inputs) {
+          level = std::max(level, levels.lookup(input));
+        }
+        if (inputs.size() == 2) {
+          depth = std::max(depth, ++level);
+        }
+        for (auto output : wire.getOutputQubits()) {
+          levels[output] = level;
+        }
+      }
+    }
+    EXPECT_LE(depth, maxDepth);
+    auto layout = mlir::mqt::QubitLayout::fromAttr(
+        program->module()->getAttr("mqt.layout"),
+        [&] { return program->module().emitError(); });
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_EQ(layout->initial.size(), width);
+    checkPlacedUnitary(expected.module(), program->module(), *layout);
+  };
+  // Compact placement shortens the route around the eight-qubit cycle.
+  check({1, 0, 2, 4, 5, 6, 3, 7}, 49, 46);
+  // On the shorter cycle, saving two CZ gates would serialize more of them.
+  check({4, 0, 1, 3, 5, 2, 6}, 44, 35);
 }
 
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
