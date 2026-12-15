@@ -41,6 +41,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -106,6 +107,7 @@ using ParameterIdentities = llvm::StringMap<std::optional<std::string>>;
 namespace {
 struct GateImportState {
   bool native = false;
+  bool hasDenseUnitary = false;
   /// Parameter and register names with their input IDs (none for registers).
   ParameterIdentities parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
@@ -2095,6 +2097,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
       builder.reset(getQubit(instruction.qubits[0]));
       break;
     case OperationKind::Unitary: {
+      gateState.hasDenseUnitary = true;
       auto operands = llvm::map_to_vector(instruction.qubits, getQubit);
       const auto arity = denseUnitaryArity(instruction);
       auto targets = std::span{operands}.subspan(arity.controls);
@@ -2761,12 +2764,14 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     }
   }
 
+  size_t operations = 0;
   {
     ExpansionCountState expansion;
     expansion.native = native;
     auto expanded = expansionSummary(*view, expansion);
     addExpandedOperations(expanded.operations,
                           expansion.materializedDefinitionOperations);
+    operations = expanded.operations;
   }
   const auto quantumRegisters = circuitRegisters(*view, true);
   const auto classicalRegisters = circuitRegisters(*view, false);
@@ -2782,7 +2787,20 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   const auto looseClbits = validateRegisterLayout(
       classicalRegisters, view->numClbits(), "classical");
 
-  auto context = mlir::createCompilerContext();
+  // Loading dialects can dominate small imports. Borrow an idle context
+  // only when no live program owns it. A nested import gets its own.
+  struct Batch {
+    std::shared_ptr<mlir::MLIRContext> context;
+    size_t imports = 0;
+  };
+  static thread_local Batch idle;
+  constexpr size_t maxOperations = 4096;
+  const bool small =
+      operations + view->numQubits() + view->numClbits() <= maxOperations;
+  auto batch = small && idle.context.use_count() == 1
+                   ? std::exchange(idle, {})
+                   : Batch{mlir::createCompilerContext()};
+  auto& context = batch.context;
   const auto layout = ignoreLayout ? std::nullopt : view->layout();
   mlir::qc::QCProgramBuilder builder(context.get());
   builder.initialize();
@@ -2883,8 +2901,14 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     (*moduleOp)->setAttr(mlir::mqt::kLayoutAttr, layout->toAttr(context.get()));
   }
   validateGeneratedControlFlow(moduleOp->getOperation());
-  return mlir::QCProgram::fromBuiltModule(std::move(context),
-                                          std::move(moduleOp));
+  auto program = mlir::QCProgram::fromBuiltModule(context, std::move(moduleOp));
+  // MLIR interns attributes for the lifetime of the context. Rotate it
+  // regularly and exclude imports with potentially large dense matrices.
+  constexpr size_t maxImports = 32;
+  if (small && !gateState.hasDenseUnitary && ++batch.imports < maxImports) {
+    idle = std::move(batch);
+  }
+  return program;
 }
 
 } // namespace mqt::bindings::qiskit

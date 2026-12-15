@@ -151,13 +151,19 @@ STANDARD_GATES = (
 def test_native_api_initialization_supports_concurrent_translation() -> None:
     """Initialize and reuse the native Qiskit API from concurrent translations."""
 
-    def _round_trip(_: int) -> object:
+    def _round_trip(index: int) -> None:
         circuit = QuantumCircuit(1)
         circuit.x(0)
-        return QCProgram.from_qiskit(circuit).to_qiskit().data[0].operation.name
+        circuit.rz(index / 8, 0)
+        retained = QCProgram.from_qiskit(circuit)
+        for offset in range(40):
+            other = QuantumCircuit(1)
+            other.rx((index + offset) / 16, 0)
+            assert QCProgram.from_qiskit(other).to_qiskit() == other
+        assert retained.to_qiskit() == circuit
 
     with ThreadPoolExecutor(max_workers=8) as executor:
-        assert list(executor.map(_round_trip, range(32))) == ["x"] * 32
+        list(executor.map(_round_trip, range(8)))
 
 
 @pytest.mark.parametrize(
