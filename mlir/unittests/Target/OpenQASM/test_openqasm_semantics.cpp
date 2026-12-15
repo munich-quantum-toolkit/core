@@ -37,6 +37,38 @@
 using namespace mlir;
 using namespace mlir::openqasm::test;
 
+/// Return the constant operand of each gate parameter, in program order.
+static std::vector<openqasm::frontend::ScalarExpression>
+constantGateParameters(const openqasm::frontend::TypedProgram& program) {
+  std::vector<openqasm::frontend::ScalarExpression> constants;
+  for (const auto statement : program.body) {
+    const auto* application = std::get_if<openqasm::frontend::GateApplication>(
+        &program.statements[statement].data);
+    if (application == nullptr || application->parameters.empty()) {
+      continue;
+    }
+    const auto& parameter =
+        program.expressions[application->parameters.front()];
+    constants.push_back(parameter.kind ==
+                                openqasm::frontend::ExpressionKind::Cast
+                            ? program.expressions[parameter.lhs]
+                            : parameter);
+  }
+  return constants;
+}
+
+/// Expect that analyzing `source` fails first with `message`.
+static void expectFirstDiagnostic(const std::string& source,
+                                  llvm::StringRef message) {
+  SCOPED_TRACE(source);
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
+  ASSERT_FALSE(analyzed);
+  ASSERT_FALSE(analyzed.diagnostics.empty());
+  EXPECT_NE(analyzed.diagnostics.front().message.find(message.str()),
+            std::string::npos)
+      << analyzed.diagnostics.front().message;
+}
+
 namespace {
 
 TEST(OpenQASMFrontendTest, RejectsInvalidScalarSubroutines) {
@@ -2710,6 +2742,105 @@ const bool castValue = false && bool(1 / 0);
                 "angles can only be compared with angles or finite float "
                 "constants"),
             std::string::npos);
+}
+
+TEST(OpenQASMFrontendTest, ConstantBitwiseOperandsTakeTheSizedWidth) {
+  // The runtime result of ~(3 & a) with uint[8] a = 5 is 254.
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+const uint[8] a = 5;
+const uint b = 7;
+rz(~(3 & a)) q;
+rz(~(a & 3)) q;
+rz(~(b & a)) q;
+rz(~(a & b)) q;
+)qasm");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  const auto constants = constantGateParameters(*analyzed.program);
+  ASSERT_EQ(constants.size(), 4);
+  const std::array<uint64_t, 4> expected{254, 254, 250, 250};
+  for (size_t i = 0; i < constants.size(); ++i) {
+    ASSERT_EQ(constants[i].kind, openqasm::frontend::ExpressionKind::Constant);
+    EXPECT_EQ(std::get<uint64_t>(constants[i].constant), expected.at(i));
+  }
+
+  // The unsized constant takes the width of a runtime operand in either order.
+  for (const auto* source : {
+           "OPENQASM 3.1; uint[8] a = 5; const uint b = 7; uint[8] r = b & a;",
+           "OPENQASM 3.1; uint[8] a = 5; const uint b = 7; uint[8] r = a & b;",
+           "OPENQASM 3.1; uint[8] a = 5; uint[8] r = a ^ (~2 & 2);",
+       }) {
+    EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source)) << source;
+  }
+
+  for (const auto* source : {
+           "OPENQASM 3.1; const uint c = -1 & 3;",
+           "OPENQASM 3.1; const uint[8] a = 5; const uint c = 300 & a;",
+           "OPENQASM 3.1; const uint[8] a = 5; const uint[16] b = 3; "
+           "const uint c = a & b;",
+           "OPENQASM 3.1; uint[8] a = 5; const uint[16] b = 3; "
+           "uint[8] c = a & b;",
+           "OPENQASM 3.1; const uint c = ~true;",
+           "OPENQASM 3.1; const uint c = true & 1;",
+           "OPENQASM 3.1; bool t = true; uint c = ~t;",
+       }) {
+    expectFirstDiagnostic(source,
+                          "bitwise operands require matching explicitly sized "
+                          "uint");
+  }
+}
+
+TEST(OpenQASMFrontendTest, NumericOperatorsReportBoolOperandsAlike) {
+  for (const auto* prefix : {"const bool b = true;", "bool b = true;"}) {
+    expectFirstDiagnostic(std::string("OPENQASM 3.1; ") + prefix +
+                              " int v = -b;",
+                          "numeric negation requires a numeric operand");
+    expectFirstDiagnostic(std::string("OPENQASM 3.1; ") + prefix +
+                              " float v = sin(b);",
+                          "math functions require numeric operands");
+  }
+}
+
+TEST(OpenQASMFrontendTest, LogicalOperatorsReportNonBoolOperandsAlike) {
+  expectFirstDiagnostic("OPENQASM 3.1; const bool r = !1;",
+                        "logical negation requires a bool operand");
+  expectFirstDiagnostic("OPENQASM 3.1; int n = 2; bool r = !n;",
+                        "logical negation requires a bool operand");
+  expectFirstDiagnostic(
+      "OPENQASM 3.1; const float f = 1.0; const bool r = f && true;",
+      "logical operators require bool operands");
+  expectFirstDiagnostic("OPENQASM 3.1; float f = 1.0; bool r = f && true;",
+                        "logical operators require bool operands");
+}
+
+TEST(OpenQASMFrontendTest, ConstantIntegerCastsTruncateFloats) {
+  auto analyzed = openqasm::frontend::analyzeOpenQASM(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit q;
+const float f = -2.7;
+rz(int(f)) q;
+rz(uint(3.9)) q;
+rz(int[8](127.9)) q;
+const bool skipped = false && (int(1e30) == 0);
+)qasm");
+  ASSERT_TRUE(analyzed) << analyzed.diagnostics.front().message;
+  const auto constants = constantGateParameters(*analyzed.program);
+  ASSERT_EQ(constants.size(), 3);
+  EXPECT_EQ(std::get<int64_t>(constants[0].constant), -2);
+  EXPECT_EQ(std::get<uint64_t>(constants[1].constant), 3U);
+  EXPECT_EQ(std::get<int64_t>(constants[2].constant), 127);
+
+  for (const auto* source : {
+           "OPENQASM 3.1; const int i = int(1e30);",
+           "OPENQASM 3.1; const uint u = uint(-1.0);",
+           "OPENQASM 3.1; const int[8] i = int[8](128.0);",
+       }) {
+    expectFirstDiagnostic(source, "integer conversion requires a finite float "
+                                  "value within the integer range");
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsMeasurementsInGeneralExpressions) {

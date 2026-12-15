@@ -283,10 +283,16 @@ Runtime shift distances are interpreted as unsigned integers. Shifting by at
 least the operand width produces zero; constant shifts are evaluated during
 compilation.
 
-For Qiskit-generated source, nonnegative constant operands of typed bitwise
-expressions are accepted when they fit the unsigned operand width. Standalone
-unsized constant bitwise expressions use the 64-bit machine width. This does not
+A bitwise operation takes the width of its explicitly sized `uint` operand; two
+sized operands must have the same width. For Qiskit-generated source,
+nonnegative constant operands are accepted when they fit that width. Bitwise
+expressions without a sized operand use the 64-bit machine width. This does not
 give runtime signed integers an implicit unsigned interpretation.
+
+Constant expressions follow the same type rules as runtime expressions, so
+declaring an operand `const` does not change a result type or a diagnostic. An
+explicit integer cast of a constant float truncates toward zero; a value outside
+the target range is diagnosed.
 
 For the same compatibility reason, a whole-register assignment accepts a
 nonnegative integer constant that fits the register width. Use an exact-width
