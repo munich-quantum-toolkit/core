@@ -8,10 +8,10 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
@@ -393,8 +393,7 @@ static void expectFullyDecomposed(func::FuncOp funcOp) {
 static void expectStatesNear(dd::Package& package, const dd::VectorDD& actual,
                              const dd::VectorDD& expected) {
   auto negativeExpected = expected;
-  negativeExpected.w = package.cn.lookup(-dd::RealNumber::val(expected.w.r),
-                                         -dd::RealNumber::val(expected.w.i));
+  negativeExpected.w = dd::ComplexNumbers::neg(expected.w);
   const auto difference = package.add(actual, negativeExpected);
   package.incRef(difference);
   constexpr double tolerance = 3e-11;
@@ -443,8 +442,7 @@ static void expectOperatorColumnsNear(dd::Package& package,
     inputProjector = package.multiply(onZero, inputProjector);
   }
   auto negativeExpected = expected;
-  negativeExpected.w = package.cn.lookup(-dd::RealNumber::val(expected.w.r),
-                                         -dd::RealNumber::val(expected.w.i));
+  negativeExpected.w = dd::ComplexNumbers::neg(expected.w);
   const auto difference =
       package.multiply(package.add(actual, negativeExpected), inputProjector);
   // The unnormalized Frobenius norm bounds every column norm.

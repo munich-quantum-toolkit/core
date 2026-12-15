@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/Complex.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -16,7 +17,6 @@
 #include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 #include "dd/UniqueTable.hpp"
 
@@ -55,7 +55,7 @@ TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {
   const auto left = value(makeStateFromVector(amplitudes, first));
   const auto right = value(makeStateFromVector(amplitudes, second));
   ASSERT_NE(left.p, right.p);
-  ASSERT_NE(left.w.r, right.w.r);
+  ASSERT_NE(left.w, right.w);
   EXPECT_EQ(left.p->id, right.p->id);
   EXPECT_EQ(std::hash<Complex>{}(left.w), std::hash<Complex>{}(right.w));
   EXPECT_EQ(std::hash<vEdge>{}(left), std::hash<vEdge>{}(right));
@@ -226,7 +226,6 @@ TEST(DDTableTest, FixedCapacityUsesMatchingInitialAndMaximum) {
     node->e = bit ? std::array{vEdge::zero(), vEdge::one()}
                   : std::array{vEdge::one(), vEdge::zero()};
     EXPECT_EQ(table.lookup(node), node);
-    EXPECT_EQ(table.hash(*node), 0);
     EXPECT_EQ(value(table.getStats(0)).numBuckets, 1);
   }
   EXPECT_EQ(table.getNumEntries(), 2);
@@ -238,7 +237,7 @@ TEST(DDTableTest, DefaultPackageGrowsPopulatedLevels) {
   EXPECT_EQ(
       value(PackageInternals::vUniqueTable(package).getStats(0)).numBuckets,
       64);
-  for (size_t i = 1; i <= 65; ++i) {
+  for (size_t i = 1; i <= 129; ++i) {
     const auto angle = static_cast<double>(i) / 4096.;
     const auto state = value(
         makeStateFromVector(CVec{std::cos(angle), std::sin(angle)}, package));
@@ -370,5 +369,5 @@ TEST(DDTableTest, MemoryManagerGrowthReuseAndResetStatistics) {
   };
   check.operator()<vNode>();
   check.operator()<mNode>();
-  check.operator()<RealNumber>();
+  check.operator()<ComplexEntry>();
 }

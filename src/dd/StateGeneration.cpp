@@ -12,11 +12,11 @@
 
 #include "dd/CachedEdge.hpp"
 #include "dd/ComplexNumbers.hpp"
+#include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -65,12 +65,16 @@ Expected<VectorDD> buildBasisState(const size_t n, const size_t available,
                                  std::to_string(available));
   }
 
+  if (n == 0) {
+    return vEdge::one();
+  }
+
+  // Every nonzero vector path must visit consecutive levels down to qubit 0.
   vCachedEdge f = vCachedEdge::one();
-  for (std::size_t p = 0; p < n; ++p) {
+  for (std::size_t p = 0; p < start + n; ++p) {
     std::array<vCachedEdge, RADIX> edges{};
 
-    const auto v = static_cast<Qubit>(p + start);
-    switch (entry(p)) {
+    switch (p < start ? BasisStates::zero : entry(p - start)) {
     case BasisStates::zero:
       edges = {f, vCachedEdge::zero()};
       break;
@@ -90,7 +94,7 @@ Expected<VectorDD> buildBasisState(const size_t n, const size_t available,
       edges = {{{f.p, dd::SQRT2_2}, {f.p, {0, -dd::SQRT2_2}}}};
       break;
     }
-    f = dd.makeDDNode(v, edges);
+    f = dd.makeDDNode(static_cast<Qubit>(p), edges);
   }
   const vEdge e{.p = f.p, .w = dd.cn.lookup(f.w)};
   dd.incRef(e);
@@ -133,30 +137,16 @@ Expected<VectorDD> makeGHZState(const std::size_t n, Package& dd) {
     return vEdge::one();
   }
 
-  auto leftSubtree = vEdge::one();
-  auto rightSubtree = vEdge::one();
-
-  for (std::size_t p = 0; p < n - 1; ++p) {
-    leftSubtree = dd.makeDDNode(static_cast<Qubit>(p),
-                                std::array{leftSubtree, vEdge::zero()});
-    rightSubtree = dd.makeDDNode(static_cast<Qubit>(p),
-                                 std::array{vEdge::zero(), rightSubtree});
+  auto left = vCachedEdge::one();
+  auto right = vCachedEdge::one();
+  for (size_t p = 0; p < n - 1; ++p) {
+    const auto level = static_cast<Qubit>(p);
+    left = dd.makeDDNode(level, std::array{left, vCachedEdge::zero()});
+    right = dd.makeDDNode(level, std::array{vCachedEdge::zero(), right});
   }
-
-  const vEdge e = dd.makeDDNode(
-      static_cast<Qubit>(n - 1),
-      std::array<vEdge, RADIX>{
-          {
-              {
-                  .p = leftSubtree.p,
-                  .w = {.r = &constants::sqrt2over2, .i = &constants::zero},
-              },
-              {
-                  .p = rightSubtree.p,
-                  .w = {.r = &constants::sqrt2over2, .i = &constants::zero},
-              },
-          },
-      });
+  left.w = right.w = SQRT2_2;
+  const auto e = dd.cn.lookup(
+      dd.makeDDNode(static_cast<Qubit>(n - 1), std::array{left, right}));
   dd.incRef(e);
   return e;
 }
@@ -170,29 +160,24 @@ Expected<VectorDD> makeWState(const std::size_t n, Package& dd) {
     return vEdge::one();
   }
 
-  if ((1. / sqrt(static_cast<double>(n))) < RealNumber::eps) {
-    return createStringError(
-        std::make_error_code(std::errc::invalid_argument),
-        "Requested qubit size for generating W-state would lead to an "
-        "underflow due to 1 / sqrt(n) being smaller than the currently set "
-        "tolerance " +
-            std::to_string(RealNumber::eps) +
-            ". If you still wanna run the computation, please lower "
-            "the tolerance accordingly.");
+  const auto amplitude = 1. / std::sqrt(static_cast<fp>(n));
+  if (ComplexNumbers::approximatelyZero(amplitude)) {
+    return createStringError(std::errc::invalid_argument,
+                             "W state amplitude is within the DD tolerance.");
   }
 
-  vEdge leftSubtree = vEdge::zero();
-  vEdge rightSubtree = vEdge::terminal(dd.cn.lookup(1. / std::sqrt(n)));
+  auto left = vCachedEdge::zero();
+  auto right = vCachedEdge::terminal(ComplexValue{amplitude});
   for (size_t p = 0; p < n; ++p) {
-    leftSubtree = dd.makeDDNode(static_cast<Qubit>(p),
-                                std::array{leftSubtree, rightSubtree});
+    const auto level = static_cast<Qubit>(p);
+    left = dd.makeDDNode(level, std::array{left, right});
     if (p != n - 1U) {
-      rightSubtree = dd.makeDDNode(static_cast<Qubit>(p),
-                                   std::array{rightSubtree, vEdge::zero()});
+      right = dd.makeDDNode(level, std::array{right, vCachedEdge::zero()});
     }
   }
-  dd.incRef(leftSubtree);
-  return leftSubtree;
+  const auto state = dd.cn.lookup(left);
+  dd.incRef(state);
+  return state;
 }
 
 Expected<VectorDD> makeStateFromVector(const CVec& vec, Package& dd) {

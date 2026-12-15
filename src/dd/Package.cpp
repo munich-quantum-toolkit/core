@@ -18,11 +18,8 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/DDpackageConfig.hpp"
 #include "dd/Edge.hpp"
-#include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
 #include "dd/Pauli.hpp"
-#include "dd/RealNumber.hpp"
-#include "dd/RealNumberUniqueTable.hpp"
 #include "dd/UniqueTable.hpp"
 
 #include "llvm/ADT/DenseMap.h"
@@ -93,10 +90,9 @@ Expected<fp> measurementProbabilityZero(const vNode& node, const fp epsilon) {
   const auto p0 = ComplexNumbers::mag2(node.e[0].w);
   const auto sum = p0 + ComplexNumbers::mag2(node.e[1].w);
   if (!std::isfinite(sum) || std::abs(sum - 1) > epsilon) {
-    return createStringError(
-        std::make_error_code(std::errc::argument_out_of_domain),
-        "Added probabilities differ from 1 by " +
-            std::to_string(std::abs(sum - 1)));
+    return createStringError(std::errc::argument_out_of_domain,
+                             "Added probabilities differ from 1 by %g",
+                             std::abs(sum - 1));
   }
   return p0 / sum;
 }
@@ -145,11 +141,6 @@ void Package::reset() {
   vUniqueTable.clear();
   mUniqueTable.clear();
   cUniqueTable.clear();
-  vMemoryManager.reset();
-  mMemoryManager.reset();
-  cMemoryManager.reset();
-  vUniqueTable.resetIds();
-  mUniqueTable.resetIds();
   clearComputeTables();
   vectorAddPolicy_ = {};
   matrixAddPolicy_ = {};
@@ -178,8 +169,8 @@ bool Package::garbageCollect(const bool force) {
   // tables replaces a second traversal of the live diagrams.
   markRoots();
   const bool invC = cUniqueTable.garbageCollect(true) > 0;
-  const bool invV = vUniqueTable.garbageCollect(true) > 0;
-  const bool invM = mUniqueTable.garbageCollect(true) > 0;
+  const bool invV = vUniqueTable.garbageCollect<vNode>(true) > 0;
+  const bool invM = mUniqueTable.garbageCollect<mNode>(true) > 0;
 
   // invalidate all compute tables involving vectors if any vector node has
   // been collected
@@ -553,29 +544,30 @@ namespace {
 /// Sum the probabilities of both outcomes of a qubit in breadth-first order.
 std::pair<fp, fp> outcomeProbabilities(const vEdge& rootEdge,
                                        const Qubit index) {
+  const auto rootProbability = ComplexNumbers::mag2(rootEdge.w);
   if (rootEdge.p->v == index) {
-    const auto probability = ComplexNumbers::mag2(rootEdge.w);
-    const auto zero = static_cast<ComplexValue>(rootEdge.p->e[0].w);
-    const auto one = static_cast<ComplexValue>(rootEdge.p->e[1].w);
-    return std::pair{zero.approximatelyZero() ? 0. : probability * zero.mag2(),
-                     one.approximatelyZero() ? 0. : probability * one.mag2()};
+    const auto contribution = [&](const vEdge& edge) {
+      return edge.w.approximatelyZero()
+                 ? 0.
+                 : rootProbability * ComplexNumbers::mag2(edge.w);
+    };
+    return {contribution(rootEdge.p->e[0]), contribution(rootEdge.p->e[1])};
   }
 
   // Insertion order gives a breadth-first traversal. Every parent has
   // contributed before we read a node's probability.
   llvm::SmallMapVector<const vNode*, fp, 16> probabilities;
-  probabilities[rootEdge.p] = ComplexNumbers::mag2(rootEdge.w);
+  probabilities[rootEdge.p] = rootProbability;
   std::array<fp, RADIX> outcomes{};
   for (size_t i = 0; i < probabilities.size(); ++i) {
     // Inserting children can invalidate references into the map.
     const auto [node, probability] = probabilities.getArrayRef()[i];
     for (size_t bit = 0; bit < RADIX; ++bit) {
       const auto& edge = node->e[bit];
-      const auto weight = static_cast<ComplexValue>(edge.w);
-      if (weight.approximatelyZero()) {
+      if (edge.w.approximatelyZero()) {
         continue;
       }
-      const auto contribution = probability * weight.mag2();
+      const auto contribution = probability * ComplexNumbers::mag2(edge.w);
       if (node->v == index) {
         outcomes[bit] += contribution;
       } else {
@@ -599,12 +591,10 @@ Package::measurementProbabilities(const vEdge& state, const Qubit qubit,
   const auto sum = probabilities.first + probabilities.second;
   if (!std::isfinite(sum) || std::abs(sum - 1) > epsilon) {
     return createStringError(
-        std::make_error_code(std::errc::argument_out_of_domain),
-        "Numerical instability occurred during measurement: |alpha|^2 + "
-        "|beta|^2 = " +
-            std::to_string(probabilities.first) + " + " +
-            std::to_string(probabilities.second) + " = " + std::to_string(sum) +
-            ", but should be 1!");
+        std::errc::argument_out_of_domain,
+        "Numerical instability during measurement: probabilities %.17g + "
+        "%.17g sum to %.17g, expected 1",
+        probabilities.first, probabilities.second, sum);
   }
   return probabilities;
 }
@@ -657,8 +647,8 @@ void Package::collapse(vEdge& state, const Qubit qubit, const bool one,
     const auto projector = makeDDNode(qubit, edges);
     projected = project(state, projector.p, from, to);
   }
-  auto e = cn.lookup(projected);
-  e.w = cn.lookup(e.w / std::sqrt(probability));
+  projected.w = projected.w / std::sqrt(probability);
+  const auto e = cn.lookup(projected);
   incRef(e);
   decRef(state);
   state = e;
@@ -817,7 +807,15 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
     }
   }
 
-  auto e = makeDDNode(var, edge);
+  // Reuse an unchanged node without normalizing or interning its weights
+  // again. Only exact equality permits skipping normalization.
+  const bool unchanged =
+      !y.isTerminal() && y.p->v == var &&
+      std::ranges::equal(y.p->e, edge, [](const auto& a, const auto& b) {
+        return a.p == b.p && static_cast<ComplexValue>(a.w) == b.w;
+      });
+  auto e =
+      unchanged ? ResultEdge{y.p, ComplexValue{1.}} : makeDDNode(var, edge);
   computeTable.insertAt(key, x.p, y.p, e);
 
   e.w = e.w * rWeight;
@@ -907,7 +905,7 @@ Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   const auto yPrime = multiply(x, y);
   const ComplexValue expValue = innerProduct(y, yPrime);
 
-  assert(RealNumber::approximatelyZero(expValue.i));
+  assert(ComplexNumbers::approximatelyZero(expValue.i));
   return expValue.r;
 }
 

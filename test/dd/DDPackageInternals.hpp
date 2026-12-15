@@ -25,7 +25,6 @@ struct PackageInternals {
   static auto& vUniqueTable(Package& p) { return p.vUniqueTable; }
   static auto& mUniqueTable(Package& p) { return p.mUniqueTable; }
   static auto& cUniqueTable(Package& p) { return p.cUniqueTable; }
-  static auto& vMemoryManager(Package& p) { return p.vMemoryManager; }
   static auto& mMemoryManager(Package& p) { return p.mMemoryManager; }
   static auto& vectorAdd(Package& p) { return p.vectorAdd; }
   static auto& matrixAdd(Package& p) { return p.matrixAdd; }

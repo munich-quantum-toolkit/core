@@ -8,11 +8,11 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 
 #include "support/TestSupport.hpp"
@@ -43,6 +43,7 @@ namespace dd {
 TEST(VectorFunctionality, GetValueByPathTerminal) {
   EXPECT_EQ(value(vEdge::zero().getValueByPath(0, "0")), 0.);
   EXPECT_EQ(value(vEdge::one().getValueByPath(0, "0")), 1.);
+  EXPECT_EQ(value(vEdge::one().getValueByPath(1, "1")), 0.);
 }
 
 TEST(VectorFunctionality, GetValueByIndexTerminal) {
@@ -72,6 +73,10 @@ TEST(VectorFunctionality, WideIndices) {
       value(makeBasisState(digits, std::vector<bool>(digits, true), *dd));
   EXPECT_EQ(
       value(dd::getValueByIndex(ones, std::numeric_limits<size_t>::max())), 1.);
+  const auto shifted =
+      dd->makeDDNode(1, std::array{vEdge::one(), vEdge::zero()});
+  EXPECT_EQ(value(dd::getValueByIndex(shifted, 1)), 0.);
+  EXPECT_EQ(value(shifted.getValueByPath(2, "10")), 0.);
   const auto zero = value(makeZeroState(digits + 1U, *dd));
   EXPECT_EQ(value(dd::getValueByIndex(zero, 0)), 1.);
   EXPECT_EQ(
@@ -129,7 +134,8 @@ TEST(MatrixFunctionality, WideIndices) {
               }),
               std::errc::invalid_argument);
   }
-  EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 0, 1)),
+  EXPECT_EQ(value(dd::getValueByIndex(gate, std::numeric_limits<size_t>::max(),
+                                      0, 1)),
             std::complex<fp>(0, -1));
   EXPECT_EQ(value(dd::getValueByIndex(gate, digits + 1U, 1, 0)),
             std::complex<fp>(0, 1));
@@ -196,8 +202,8 @@ TEST(VectorFunctionality, GetVectorTolerance) {
   const auto stateDD = value(makeStateFromVector(state, *dd));
   const auto stateVec = value(dd::getVector(stateDD, std::sqrt(0.1)));
   EXPECT_EQ(stateVec, state);
-  const auto stateVec2 =
-      value(dd::getVector(stateDD, std::sqrt(0.1) + RealNumber::eps));
+  const auto stateVec2 = value(
+      dd::getVector(stateDD, std::sqrt(0.1) + ComplexNumbers::tolerance()));
   EXPECT_NE(stateVec2, state);
   EXPECT_EQ(stateVec2[0], 0.);
 }
@@ -313,8 +319,8 @@ TEST(MatrixFunctionality, GetMatrixTolerance) {
 
   const auto matDD = value(dd->makeDDFromMatrix(mat));
   const auto matVec = value(dd::getMatrix(matDD, dd->qubits(), std::sqrt(0.1)));
-  const auto matVec2 = value(
-      dd::getMatrix(matDD, dd->qubits(), std::sqrt(0.1) + RealNumber::eps));
+  const auto matVec2 = value(dd::getMatrix(
+      matDD, dd->qubits(), std::sqrt(0.1) + ComplexNumbers::tolerance()));
   EXPECT_NE(matVec2, matVec);
   EXPECT_EQ(matVec2[0][0], 0.);
   EXPECT_EQ(matVec2[1][3], 0.);
@@ -347,7 +353,7 @@ TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
   EXPECT_EQ(visit(0.).size(), 16U);
   // An entry at the threshold stays.
   EXPECT_EQ(visit(std::sqrt(0.1)).size(), 16U);
-  const auto above = visit(std::sqrt(0.1) + RealNumber::eps);
+  const auto above = visit(std::sqrt(0.1) + ComplexNumbers::tolerance());
   EXPECT_EQ(above.size(), 12U);
   for (const auto& dropped : {
            std::pair<size_t, size_t>{0, 0},

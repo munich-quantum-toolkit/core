@@ -11,11 +11,8 @@
 #include "dd/Edge.hpp"
 
 #include "dd/Complex.hpp"
-#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/MemoryManager.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -23,7 +20,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -31,7 +27,6 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -103,6 +98,35 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
   }
 }
 
+/// Multiply the weights along one path from the root down to the terminal.
+///
+/// @p successor selects a child at each level. Skipped levels represent
+/// identity wires for matrices and zero bits for vectors.
+template <class Node, class Successor>
+std::complex<fp> valueAlongPath(const Edge<Node>& edge, const size_t numQubits,
+                                const Successor& successor) {
+  auto current = edge;
+  auto amplitude = static_cast<std::complex<fp>>(current.w);
+  for (auto level = numQubits; level > 0; --level) {
+    const auto q = level - 1;
+    const size_t index = successor(q);
+    if (current.isTerminal() || current.p->v != q) {
+      if (current.isZeroTerminal() || index == 1U || index == 2U) {
+        return 0.;
+      }
+      continue;
+    }
+    current = current.p->e[index];
+    amplitude *= static_cast<std::complex<fp>>(current.w);
+  }
+  return amplitude;
+}
+
+/// Read bit @p q of an index; indices have no bits beyond their width.
+size_t indexBit(const size_t index, const size_t q) {
+  return q < std::numeric_limits<size_t>::digits ? (index >> q) & 1U : 0U;
+}
+
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -135,33 +159,9 @@ Edge<Node>::getValueByPath(const std::size_t numQubits,
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Decision path contains an invalid digit.");
   }
-  auto c = static_cast<std::complex<fp>>(w);
-  if constexpr (IsVector<Node>) {
-    if (isTerminal()) {
-      return c;
-    }
-  }
-
-  auto r = *this;
-  auto level = numQubits;
-  while (level > 0U) {
-    const auto tmp = static_cast<std::size_t>(decisions.at(level - 1U) - '0');
-
-    // node is not at the expected level (skipped node)
-    if (r.isTerminal() || r.p->v != level - 1U) {
-      if (r.isZeroTerminal() || tmp == 1U || tmp == 2U) {
-        return std::complex<fp>{0.};
-      }
-      --level;
-      continue;
-    }
-
-    // node is at the expected level
-    r = r.p->e[tmp];
-    c *= static_cast<std::complex<fp>>(r.w);
-    --level;
-  }
-  return c;
+  return valueAlongPath(*this, numQubits, [&path](const size_t q) {
+    return static_cast<size_t>(path[q] - '0');
+  });
 }
 
 template <class Node> std::size_t Edge<Node>::size() const {
@@ -199,89 +199,16 @@ template <class Node> void Edge<Node>::mark() const noexcept {
 //                      \n Methods for vector DDs \n
 //-----------------------------------------------------------------------------
 
-Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{e[0].w.exactlyZero(), e[1].w.exactlyZero()};
-
-  if (zero[0]) {
-    if (zero[1]) {
-      mm.returnEntry(*p);
-      return vEdge::zero();
-    }
-    p->e = e;
-    vEdge r{.p = p, .w = e[1].w};
-    p->e[1].w = Complex::one();
-    return r;
-  }
-
-  p->e = e;
-  if (zero[1]) {
-    vEdge r{.p = p, .w = e[0].w};
-    p->e[0].w = Complex::one();
-    return r;
-  }
-
-  const auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-  };
-
-  const auto mag2 = std::array{weights[0].mag2(), weights[1].mag2()};
-
-  // Keep the dominant phase independent of the incoming scale.
-  const auto argMax =
-      mag2[1] - mag2[0] > RealNumber::eps * std::max(mag2[0], mag2[1]) ? 1U
-                                                                       : 0U;
-  const auto& maxMag2 = mag2[argMax];
-
-  const auto argMin = 1U - argMax;
-  const auto& minMag2 = mag2[argMin];
-
-  const auto norm = std::sqrt(maxMag2 + minMag2);
-  const auto maxMag = std::sqrt(maxMag2);
-  const auto maxWeight = maxMag / norm;
-  p->e[argMax].w = cn.lookup(maxWeight);
-  // Preserve the dominant coefficient after interning its normalized weight.
-  const auto topWeight = weights[argMax] / RealNumber::val(p->e[argMax].w.r);
-  assert(!p->e[argMax].w.exactlyZero() &&
-         "Max edge weight should not be zero.");
-
-  vEdge r = {.p = p, .w = cn.lookup(topWeight)};
-  assert(!r.w.exactlyZero() && "Top edge weight should not be zero.");
-
-  // Lookup can round the top weight; normalize against the stored value.
-  const auto minWeight = weights[argMin] / r.w;
-  auto& min = p->e[argMin];
-  min.w = cn.lookup(minWeight);
-  if (min.w.exactlyZero()) {
-    assert(p->e[argMax].w.exactlyOne() &&
-           "Edge weight should be one when minWeight is zero.");
-    min.p = vNode::getTerminal();
-  }
-
-  return r;
-}
-
 Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
-  const auto numQubits =
-      edge.isTerminal() ? 0U : static_cast<size_t>(edge.p->v) + 1U;
+  const auto numQubits = edge.minWidth();
   if (numQubits < std::numeric_limits<size_t>::digits &&
       (i >> numQubits) != 0U) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Vector index is out of range.");
   }
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  while (!current.isTerminal()) {
-    const auto q = current.p->v;
-    const auto bit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    current = current.p->e[bit];
-    amplitude *= static_cast<std::complex<fp>>(current.w);
-  }
-  return amplitude;
+  return valueAlongPath(edge, numQubits,
+                        [i](const size_t q) { return indexBit(i, q); });
 }
 
 Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
@@ -316,84 +243,6 @@ Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
 //-----------------------------------------------------------------------------
 //                      \n Methods for matrix DDs \n
 //-----------------------------------------------------------------------------
-Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
-                      MemoryManager& mm, ComplexNumbers& cn) {
-  assert(p != nullptr && "Node pointer passed to normalize is null.");
-  const auto zero = std::array{
-      e[0].w.exactlyZero(),
-      e[1].w.exactlyZero(),
-      e[2].w.exactlyZero(),
-      e[3].w.exactlyZero(),
-  };
-
-  if (std::ranges::all_of(zero, [](auto b) { return b; })) {
-    mm.returnEntry(*p);
-    return mEdge::zero();
-  }
-
-  auto weights = std::array{
-      static_cast<ComplexValue>(e[0].w),
-      static_cast<ComplexValue>(e[1].w),
-      static_cast<ComplexValue>(e[2].w),
-      static_cast<ComplexValue>(e[3].w),
-  };
-
-  // The incoming scale does not affect normalized coefficients. Remove it
-  // before squared magnitudes and complex division can overflow or underflow.
-  fp maxComponent = 0.;
-  for (const auto& w : weights) {
-    maxComponent = std::max({maxComponent, std::abs(w.r), std::abs(w.i)});
-  }
-  if (maxComponent < 1. || maxComponent >= 2.) {
-    const auto scale = std::scalbn(1., std::ilogb(maxComponent));
-    for (auto& w : weights) {
-      w = w / scale;
-    }
-  }
-
-  std::optional<size_t> argMax = std::nullopt;
-  fp maxMag2 = 0.;
-  auto maxVal = Complex::one();
-  // determine max amplitude
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      p->e[i] = mEdge::zero();
-      continue;
-    }
-    const auto& w = weights[i];
-    if (!argMax.has_value()) {
-      argMax = i;
-      maxMag2 = w.mag2();
-      maxVal = e[i].w;
-    } else {
-      if (const auto mag2 = w.mag2();
-          mag2 - maxMag2 > RealNumber::eps * std::max(mag2, maxMag2)) {
-        argMax = i;
-        maxMag2 = mag2;
-        maxVal = e[i].w;
-      }
-    }
-  }
-  assert(argMax.has_value() && "argMax should have been set by now");
-
-  const auto argMaxValue = *argMax;
-  const auto argMaxWeight = weights[argMaxValue];
-  for (auto i = 0U; i < NEDGE; ++i) {
-    if (zero[i]) {
-      continue;
-    }
-    if (i == argMaxValue) {
-      p->e[i] = {.p = e[i].p, .w = Complex::one()};
-      continue;
-    }
-    p->e[i] = {.p = e[i].p, .w = cn.lookup(weights[i] / argMaxWeight)};
-    if (p->e[i].w.exactlyZero()) {
-      p->e[i].p = mNode::getTerminal();
-    }
-  }
-  return mEdge{.p = p, .w = maxVal};
-}
-
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
                                            const size_t numQubits,
                                            const size_t i, const size_t j) {
@@ -406,28 +255,15 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix index is out of range.");
   }
-  if (edge.isTerminal()) {
-    return i == j ? static_cast<std::complex<fp>>(edge.w) : 0.;
+  // The row and column must agree on every leading identity level.
+  const auto width = edge.minWidth();
+  if (width < std::numeric_limits<size_t>::digits &&
+      (i >> width) != (j >> width)) {
+    return 0.;
   }
-
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  for (auto level = numQubits; level > 0; --level) {
-    const auto q = level - 1;
-    const auto rowBit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    const auto colBit =
-        q < std::numeric_limits<size_t>::digits ? (j >> q) & 1U : 0U;
-    if (current.isTerminal() || current.p->v != q) {
-      if (current.isZeroTerminal() || rowBit != colBit) {
-        return std::complex<fp>{0.};
-      }
-    } else {
-      current = current.p->e[(2 * rowBit) + colBit];
-      amplitude *= static_cast<std::complex<fp>>(current.w);
-    }
-  }
-  return amplitude;
+  return valueAlongPath(edge, width, [i, j](const size_t q) {
+    return (2 * indexBit(i, q)) + indexBit(j, q);
+  });
 }
 
 Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,

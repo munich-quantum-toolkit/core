@@ -15,7 +15,6 @@
 
 #include "dd/Complex.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/Error.h"
@@ -79,8 +78,7 @@ template <class Node> struct Edge {
   /// @param e The edge to check.
   /// @return Whether the edge requires tracking.
   [[nodiscard]] static constexpr bool trackingRequired(const Edge& e) {
-    return !e.isTerminal() || !constants::isStaticNumber(e.w.r) ||
-           !constants::isStaticNumber(e.w.i);
+    return !e.isTerminal() || !e.w.isStatic();
   }
 
   /// Check whether this is a terminal
@@ -135,15 +133,12 @@ template <class Node> struct Edge {
   void mark() const noexcept;
 };
 
-/// Get a normalized vector DD from a fresh node and a list of edges
-///
-/// @param p the fresh node
-/// @param e the list of edges that form the successor nodes
-/// @param mm a reference to the memory manager (for returning unused nodes)
-/// @param cn a reference to the complex number manager (for adding new
-/// complex numbers)
-/// @return the normalized vector DD
-Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& e,
+/// Normalize interned vector edges and intern the resulting root weight.
+Edge<vNode> normalize(vNode* p, const std::array<Edge<vNode>, RADIX>& edges,
+                      MemoryManager& mm, ComplexNumbers& cn);
+
+/// Normalize interned matrix edges without rounding their input scale to zero.
+Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& edges,
                       MemoryManager& mm, ComplexNumbers& cn);
 
 /// Get a single element of the vector represented by the DD
@@ -173,17 +168,6 @@ getValueByIndex(const Edge<vNode>& edge, size_t i);
 /// Fails before invoking the callback if a basis index cannot fit in size_t.
 [[nodiscard]] llvm::Error traverseVector(const Edge<vNode>& edge,
                                          AmplitudeFunc f, fp threshold = 0.);
-
-/// Get a normalized matrix DD from a fresh node and a list of edges
-///
-/// @param p the fresh node
-/// @param e the list of edges that form the successor nodes
-/// @param mm a reference to the memory manager (for returning unused nodes)
-/// @param cn a reference to the complex number manager (for adding new
-/// complex numbers)
-/// @return the normalized matrix DD
-Edge<mNode> normalize(mNode* p, const std::array<Edge<mNode>, NEDGE>& e,
-                      MemoryManager& mm, ComplexNumbers& cn);
 
 /// Check whether the matrix represented by the DD is the identity
 ///
