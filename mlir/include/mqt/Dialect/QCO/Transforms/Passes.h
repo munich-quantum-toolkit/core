@@ -90,6 +90,7 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
                                                 const CompilerTarget& target);
 
 /// Track explicit SWAPs and recover decompositions when gates can move.
+///
 /// Return false if there was no permutation to process.
 [[nodiscard]] FailureOr<bool>
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
@@ -121,13 +122,18 @@ void simplifyResetControls(Block& block, IRRewriter& rewriter,
 bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target);
 
-/// Combine controls without changing target-native operations or their bodies.
+/// Keep existing runs or save a competing grouping for native comparison.
 ///
-/// If supplied, save the first alternative grouping for native comparison.
-/// The output must outlive the module pass.
+/// The optional output must outlive the module pass.
+struct ControlGrouping {
+  OwningOpRef<ModuleOp>* alternative = nullptr;
+  bool preserveRuns = false;
+};
+
+/// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>
 createCombineControlledGates(const CompilerTarget& target,
-                             OwningOpRef<ModuleOp>* alternative = nullptr);
+                             ControlGrouping grouping = {});
 
 /// Fuse single-qubit runs in the native basis without assigning physical sites.
 [[nodiscard]] std::unique_ptr<Pass>

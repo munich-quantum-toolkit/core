@@ -1069,6 +1069,14 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
   )",
         2, 1, 4);
 
+  // The shared parity network also needs the original control grouping.
+  check(R"(qubit[4] q;
+    rzz(0.25) q[0],q[1]; rzz(0.25) q[1],q[2]; rzz(0.375) q[0],q[2];
+    cx q[3],q[2]; cx q[2],q[1]; rzz(0) q[2],q[1];
+    cx q[2],q[1]; ctrl @ t q[2],q[1];
+  )",
+        4, 8, 21);
+
   // The outer CXs commute with the middle one. Resynthesizing the whole
   // phase network hides the pair and costs an extra CZ.
   check(R"(qubit[3] q;

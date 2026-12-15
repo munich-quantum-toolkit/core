@@ -578,9 +578,8 @@ struct CombineControlledGates final
 
   CombineControlledGates() = default;
 
-  CombineControlledGates(const CompilerTarget& target,
-                         OwningOpRef<ModuleOp>* alternative)
-      : target_(target), alternative_(alternative) {}
+  CombineControlledGates(const CompilerTarget& target, ControlGrouping grouping)
+      : target_(target), grouping_(grouping) {}
 
 protected:
   void runOnOperation() override {
@@ -616,6 +615,7 @@ protected:
       void notifyOperationErased(Operation*) override { changed = true; }
     } changes;
     IRRewriter rewriter(&getContext(), &changes);
+    auto [alternative, preserveRuns] = grouping_;
     llvm::SmallPtrSet<Operation*, 8> exposed;
     std::pair<TypeID, size_t> lastInverse;
     const auto combine = [&](CtrlOp op) {
@@ -641,13 +641,14 @@ protected:
           (target->supports(first) || target->supports(op))) {
         return;
       }
-      if (alternative_ != nullptr && exposed.contains(op)) {
+      if (alternative != nullptr && exposed.contains(op)) {
         // Only a competing group can change an isolated inverse cancellation.
         auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
         if (!inverse || (next && next.getNumControls() == controls &&
                          llvm::equal(op.getResults(), next.getOperands()))) {
-          if (!*alternative_) {
-            *alternative_ = getOperation().clone();
+          if (!preserveRuns) {
+            *alternative = getOperation().clone();
+            preserveRuns = true;
           }
           return;
         }
@@ -701,9 +702,9 @@ protected:
       for (auto& op : llvm::make_early_inc_range(*block)) {
         if (auto ctrl = dyn_cast<CtrlOp>(op)) {
           combine(ctrl);
-        } else if (!inGate && (alternative_ == nullptr || !*alternative_)) {
+        } else if (!inGate && !preserveRuns) {
           simplifyInput(op, rewriter,
-                        alternative_ != nullptr ? &exposed : nullptr);
+                        alternative != nullptr ? &exposed : nullptr);
         }
       }
     });
@@ -714,15 +715,14 @@ protected:
 
 private:
   std::optional<CompilerTarget> target_;
-  OwningOpRef<ModuleOp>* alternative_ = nullptr;
+  ControlGrouping grouping_;
 };
 
 } // namespace
 
-std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target,
-                             OwningOpRef<ModuleOp>* alternative) {
-  return std::make_unique<CombineControlledGates>(target, alternative);
+std::unique_ptr<Pass> createCombineControlledGates(const CompilerTarget& target,
+                                                   ControlGrouping grouping) {
+  return std::make_unique<CombineControlledGates>(target, grouping);
 }
 
 } // namespace mlir::qco

@@ -81,7 +81,8 @@ def CombineControlledGates
     are inverses, the controls cancel. When removing an identity creates
     a choice of groupings, target compilation can compare the original
     runs with one regrouped circuit after routing and native synthesis.
-    It selects the regrouped circuit only if it reduces the two-qubit or
+    Each search keeps its grouping when sharing rotations. The compiler
+    selects the regrouped circuit only if it reduces the two-qubit or
     total gate count without increasing either.
     Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,

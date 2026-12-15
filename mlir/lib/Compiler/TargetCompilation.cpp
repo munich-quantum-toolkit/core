@@ -622,10 +622,11 @@ private:
 
   void optimize(const CompilerTarget& target, TargetPipeline pipeline,
                 bool compare);
-  static void populateOptimizations(
-      OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-      CircuitFeatures features, qco::RoutingCandidates* circuits = nullptr,
-      bool direct = false, OwningOpRef<ModuleOp>* regroup = nullptr);
+  void populateOptimizations(OpPassManager& pm, const CompilerTarget& target,
+                             TargetPipeline pipeline, CircuitFeatures features,
+                             qco::ControlGrouping grouping = {},
+                             qco::RoutingCandidates* circuits = nullptr,
+                             bool direct = false) const;
   void lowerCandidates(const CompilerTarget& target, TargetPipeline pipeline,
                        qco::RoutingCandidates& circuits,
                        CircuitFeatures features, bool routed);
@@ -802,9 +803,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
                   : pipeline == TargetPipeline::PrepareOnly
                       ? CircuitFeatures{}
                       : inspectCircuit(moduleOp, /*allowReadout=*/true);
-  if (prepared_) {
-    features.phase = false; // Normalized before the grouping choice.
-  } else if (!features.simple) {
+  if (!prepared_ && !features.simple) {
     // Folding can eliminate the last branch or loop.
     OpPassManager cleanup(ModuleOp::getOperationName());
     populateQCOCleanupPipeline(cleanup, /*shrinkQubitTensors=*/false);
@@ -836,8 +835,8 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   const bool routed = compare && explicitGraph;
   OpPassManager pm(ModuleOp::getOperationName());
   populateOptimizations(pm, target, pipeline, features,
-                        routed ? &circuits : nullptr, circuits.direct,
-                        compare && !prepared_ ? &circuits.regroup : nullptr);
+                        {.alternative = compare ? &circuits.regroup : nullptr},
+                        routed ? &circuits : nullptr, circuits.direct);
   if (failed(runPipeline(pm, moduleOp))) {
     return signalPassFailure();
   }
@@ -866,12 +865,14 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
 
 void CompileForTargetPass::populateOptimizations(
     OpPassManager& pm, const CompilerTarget& target, TargetPipeline pipeline,
-    CircuitFeatures features, qco::RoutingCandidates* circuits, bool direct,
-    OwningOpRef<ModuleOp>* regroup) {
-  if (features.simple && features.phase) {
-    pm.addPass(mqt::createNormalizeGlobalPhases());
+    CircuitFeatures features, qco::ControlGrouping grouping,
+    qco::RoutingCandidates* circuits, bool direct) const {
+  if (!prepared_) {
+    if (features.simple && features.phase) {
+      pm.addPass(mqt::createNormalizeGlobalPhases());
+    }
+    pm.addPass(qco::createCombineControlledGates(target, grouping));
   }
-  pm.addPass(qco::createCombineControlledGates(target, regroup));
   pm.addPass(mqt::createSimplifyQuantum());
   // Only calls and structured control flow can transfer constants across
   // blocks. Target preparation rejects unstructured branches.
@@ -1019,12 +1020,15 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     guarded.push_back(std::move(circuits.connected));
   }
   auto& regroup = circuits.regroup;
+  // All routes in the original search must keep the same grouping.
+  const bool compareGroups = static_cast<bool>(regroup);
+  const size_t routeCount = originalCount + guarded.size();
   // Give diagonal rewrites at most three starts. Keep ordinary trials intact.
   auto diagonalMapping = mapping;
   diagonalMapping.trials = std::min<size_t>(trials, 3);
   auto* context = moduleOp.getContext();
-  SmallVector<std::optional<qco::RouteEstimate>> estimates(
-      routed ? originalCount + guarded.size() : 0);
+  SmallVector<std::optional<qco::RouteEstimate>> estimates(routed ? routeCount
+                                                                  : 0);
   const auto at = [&](size_t i) -> OwningOpRef<ModuleOp>& {
     return i <= candidates.size() ? candidates[i - 1]
                                   : guarded[i - candidates.size() - 1];
@@ -1061,7 +1065,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     return ordinary;
   };
   const auto map = [&](OpPassManager& pm, size_t i) {
-    if (i >= originalCount + guarded.size()) {
+    if (i == routeCount) {
+      // Finish the alternative grouping before planning its rotations.
+      pm.addPass(qco::createCombineControlledGates(target));
       auto pass = std::make_unique<CompileForTargetPass>(mapping, std::nullopt,
                                                          pipeline);
       pass->prepared_.emplace(target, features);
@@ -1072,7 +1078,8 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     const bool diagonal = i >= originalCount && i < diagonalEnd;
     const bool optimize = diagonal || input == shared;
     if (optimize) {
-      populateOptimizations(pm, target, pipeline, features);
+      populateOptimizations(pm, target, pipeline, features,
+                            {.preserveRuns = compareGroups});
     }
     if (input == permuted || (routed && !features.delay && diagonal)) {
       pm.addPass(qco::createElidePermutations());
@@ -1084,7 +1091,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       qco::populateTargetNativeSynthesisPipeline(pm);
     }
   };
-  if (failed(lower(map, static_cast<bool>(regroup)))) {
+  if (failed(lower(map, compareGroups))) {
     return signalPassFailure();
   }
   if (routed) {
