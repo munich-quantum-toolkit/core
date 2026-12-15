@@ -53,10 +53,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -567,15 +567,25 @@ Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
   return session->getDeviceIds();
 }
 
-static std::atomic<QPYExporter (*)()> qpyExporterProvider = nullptr;
+static std::mutex qpyMutex;
+static std::pair<QPYExporter, bool (*)()> qpyExporter;
 
-void setQPYExporterProvider(QPYExporter (*provider)()) {
-  qpyExporterProvider = provider;
+void setQPYExporter(QPYExporter exporter) {
+  setConditionalQPYExporter(exporter, nullptr);
 }
 
-[[nodiscard]] static QPYExporter qpyExporter() {
-  const auto provider = qpyExporterProvider.load();
-  return provider == nullptr ? nullptr : provider();
+void setConditionalQPYExporter(QPYExporter exporter, bool (*available)()) {
+  const std::scoped_lock lock(qpyMutex);
+  qpyExporter = {exporter, available};
+}
+
+QPYExporter getQPYExporter() {
+  // A Python callback can acquire the GIL. Release the lock before calling it.
+  std::unique_lock lock(qpyMutex);
+  const auto [exporter, available] = qpyExporter;
+  lock.unlock();
+  return exporter != nullptr && (available == nullptr || available()) ? exporter
+                                                                      : nullptr;
 }
 
 constexpr std::array PROGRAM_FORMAT_PREFERENCE{
@@ -831,22 +841,25 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!supported) {
     return supported.takeError();
   }
-  const auto canUseQPY = !requireSerializer || qpyExporter() != nullptr;
+  const auto canSerialize = [requireSerializer](QDMI_Program_Format candidate) {
+    return candidate != QDMI_PROGRAM_FORMAT_QPY || !requireSerializer ||
+           getQPYExporter() != nullptr;
+  };
   if (format) {
     if (!llvm::is_contained(*supported, *format)) {
       return createStringError(
           std::errc::invalid_argument,
           "Device does not support the requested program_format");
     }
-    if (*format == QDMI_PROGRAM_FORMAT_QPY && !canUseQPY) {
+    if (!canSerialize(*format)) {
       return createStringError(
           std::errc::not_supported,
           "QPY output requires the Python Qiskit bindings");
     }
   } else {
     for (const auto candidate : PROGRAM_FORMAT_PREFERENCE) {
-      if ((candidate != QDMI_PROGRAM_FORMAT_QPY || canUseQPY) &&
-          llvm::is_contained(*supported, candidate)) {
+      if (llvm::is_contained(*supported, candidate) &&
+          canSerialize(candidate)) {
         format = candidate;
         break;
       }
@@ -1120,7 +1133,7 @@ CompiledProgram::serializeAttached(QCProgram program,
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
-      const auto exporter = qpyExporter();
+      const auto exporter = getQPYExporter();
       if (exporter == nullptr) {
         return createStringError(
             std::make_error_code(std::errc::not_supported),

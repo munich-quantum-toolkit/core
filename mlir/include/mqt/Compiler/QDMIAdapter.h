@@ -40,12 +40,17 @@ namespace mlir {
 /// must acquire the Python GIL itself.
 using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
 
-/// Install the lookup of the optional QPY exporter.
+/// Install a QPY exporter or pass nullptr to remove it.
+void setQPYExporter(QPYExporter exporter);
+
+/// Install an exporter with a lazy availability check.
 ///
-/// The compiler calls the lookup when it selects a device format or builds a
-/// QPY payload. The lookup returns null while QPY export is unavailable and
-/// must acquire the Python GIL itself.
-void setQPYExporterProvider(QPYExporter (*provider)());
+/// The check runs only when QPY is a candidate for output. Both callbacks
+/// must acquire the Python GIL themselves if they use Python.
+void setConditionalQPYExporter(QPYExporter exporter, bool (*available)());
+
+/// Return the installed exporter, or nullptr if QPY is unavailable.
+[[nodiscard]] QPYExporter getQPYExporter();
 
 /// Snapshot a circuit-model QDMI device as an MQT compiler target.
 ///

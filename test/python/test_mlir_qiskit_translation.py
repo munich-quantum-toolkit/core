@@ -5314,16 +5314,20 @@ def test_qpy_hook_requires_supported_qiskit(version: str | None, *, supported: b
 import importlib.metadata
 import sys
 original = importlib.metadata.version
+lookups = []
 def installed(name):
     if name != 'qiskit':
         return original(name)
+    lookups.append(name)
     if {version!r} == 'not installed':
         raise importlib.metadata.PackageNotFoundError(name)
     return {version!r}
 importlib.metadata.version = installed
 from mqt.core.mlir import CompilerTarget, PayloadSpecification, QCProgram, TargetEnvironment, serialize_program
-from mqt.core.qdmi import ProgramFormat
+from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 assert 'qiskit' not in sys.modules
+TargetEnvironment.from_device(open_ddsim_device(1), program_format=ProgramFormat.QASM3)
+assert not lookups
 payload = PayloadSpecification.from_program_format(ProgramFormat.QPY)
 target = CompilerTarget(
     1, connectivity=CompilerTarget.Connectivity.all_to_all(),
