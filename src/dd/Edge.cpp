@@ -98,6 +98,37 @@ void traverseMatrixImpl(const mEdge& edge, const std::complex<fp>& amp,
   }
 }
 
+/// Multiply the weights along one path from the root down to the terminal.
+///
+/// @p successor returns the edge index to follow at a qubit level. A level
+/// without a node is an identity level: it keeps the amplitude for the
+/// diagonal indices 0 and 3 and yields zero for 1 and 2. Vector DDs have no
+/// such levels below their root.
+template <class Node, class Successor>
+std::complex<fp> valueAlongPath(const Edge<Node>& edge, const size_t numQubits,
+                                const Successor& successor) {
+  auto current = edge;
+  auto amplitude = static_cast<std::complex<fp>>(current.w);
+  for (auto level = numQubits; level > 0; --level) {
+    const auto q = level - 1;
+    const size_t index = successor(q);
+    if (current.isTerminal() || current.p->v != q) {
+      if (current.isZeroTerminal() || index == 1U || index == 2U) {
+        return 0.;
+      }
+      continue;
+    }
+    current = current.p->e[index];
+    amplitude *= static_cast<std::complex<fp>>(current.w);
+  }
+  return amplitude;
+}
+
+/// Read bit @p q of an index; indices have no bits beyond their width.
+size_t indexBit(const size_t index, const size_t q) {
+  return q < std::numeric_limits<size_t>::digits ? (index >> q) & 1U : 0U;
+}
+
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -130,33 +161,14 @@ Edge<Node>::getValueByPath(const std::size_t numQubits,
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "Decision path contains an invalid digit.");
   }
-  auto c = static_cast<std::complex<fp>>(w);
   if constexpr (IsVector<Node>) {
     if (isTerminal()) {
-      return c;
+      return static_cast<std::complex<fp>>(w);
     }
   }
-
-  auto r = *this;
-  auto level = numQubits;
-  while (level > 0U) {
-    const auto tmp = static_cast<std::size_t>(decisions.at(level - 1U) - '0');
-
-    // node is not at the expected level (skipped node)
-    if (r.isTerminal() || r.p->v != level - 1U) {
-      if (r.isZeroTerminal() || tmp == 1U || tmp == 2U) {
-        return std::complex<fp>{0.};
-      }
-      --level;
-      continue;
-    }
-
-    // node is at the expected level
-    r = r.p->e[tmp];
-    c *= static_cast<std::complex<fp>>(r.w);
-    --level;
-  }
-  return c;
+  return valueAlongPath(*this, numQubits, [&path](const size_t q) {
+    return static_cast<size_t>(path[q] - '0');
+  });
 }
 
 template <class Node> std::size_t Edge<Node>::size() const {
@@ -203,16 +215,8 @@ Expected<std::complex<fp>> getValueByIndex(const vEdge& edge, const size_t i) {
         std::make_error_code(std::errc::result_out_of_range),
         "Vector index is out of range.");
   }
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  while (!current.isTerminal()) {
-    const auto q = current.p->v;
-    const auto bit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    current = current.p->e[bit];
-    amplitude *= static_cast<std::complex<fp>>(current.w);
-  }
-  return amplitude;
+  return valueAlongPath(edge, numQubits,
+                        [i](const size_t q) { return indexBit(i, q); });
 }
 
 Expected<CVec> getVector(const vEdge& edge, const fp threshold) {
@@ -263,24 +267,9 @@ Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
     return i == j ? static_cast<std::complex<fp>>(edge.w) : 0.;
   }
 
-  auto current = edge;
-  auto amplitude = static_cast<std::complex<fp>>(current.w);
-  for (auto level = numQubits; level > 0; --level) {
-    const auto q = level - 1;
-    const auto rowBit =
-        q < std::numeric_limits<size_t>::digits ? (i >> q) & 1U : 0U;
-    const auto colBit =
-        q < std::numeric_limits<size_t>::digits ? (j >> q) & 1U : 0U;
-    if (current.isTerminal() || current.p->v != q) {
-      if (current.isZeroTerminal() || rowBit != colBit) {
-        return std::complex<fp>{0.};
-      }
-    } else {
-      current = current.p->e[(2 * rowBit) + colBit];
-      amplitude *= static_cast<std::complex<fp>>(current.w);
-    }
-  }
-  return amplitude;
+  return valueAlongPath(edge, numQubits, [i, j](const size_t q) {
+    return (2 * indexBit(i, q)) + indexBit(j, q);
+  });
 }
 
 Expected<CMat> getMatrix(const mEdge& edge, const size_t numQubits,
