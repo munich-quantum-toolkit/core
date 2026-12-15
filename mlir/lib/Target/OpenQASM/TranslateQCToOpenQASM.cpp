@@ -287,18 +287,12 @@ struct ArrayAssignments {
       if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
         return HyperrectangularSlice(view);
       }
-      Builder builder(value.getContext());
-      auto type = cast<MemRefType>(value.getType());
-      SmallVector<OpFoldResult> offsets(type.getRank(),
-                                        builder.getIndexAttr(0));
-      if (auto allocation = value.getDefiningOp<memref::AllocaOp>()) {
-        return HyperrectangularSlice(offsets, allocation.getMixedSizes());
-      }
-      SmallVector<OpFoldResult> sizes;
-      for (const auto extent : type.getShape()) {
-        sizes.push_back(builder.getIndexAttr(extent));
-      }
-      return HyperrectangularSlice(offsets, sizes);
+      // Copy runs only ever slice their alloca root or views of it.
+      auto allocation = cast<memref::AllocaOp>(value.getDefiningOp());
+      SmallVector<OpFoldResult> offsets(
+          allocation.getType().getRank(),
+          Builder(value.getContext()).getIndexAttr(0));
+      return HyperrectangularSlice(offsets, allocation.getMixedSizes());
     };
     const auto root = [](Value value) {
       while (auto view = value.getDefiningOp<memref::SubViewOp>()) {
@@ -1386,9 +1380,6 @@ private:
           return fail(returnOp, "repeated register results are not supported");
         }
       }
-    }
-
-    if (entryPoint) {
       functions_.assignments.collect(function);
     }
     for (Operation& operation : function.getBody().front().getOperations()) {
@@ -1633,8 +1624,12 @@ private:
     std::string kind;
     llvm::raw_string_ostream stream(kind);
     stream << "array[" << scalarKind(type.getElementType());
-    for (auto extent : type.getShape()) {
-      stream << ", " << extent;
+    if (!type.hasStaticShape()) {
+      stream << ", #dim = " << type.getRank();
+    } else {
+      for (auto extent : type.getShape()) {
+        stream << ", " << extent;
+      }
     }
     stream << ']';
     return kind;
@@ -1788,29 +1783,25 @@ private:
     definitionOutput << "def " << subroutineNames_.at(helper) << '(';
     llvm::SaveAndRestore resourcesGuard(resources, DenseMap<Value, Resource>{});
     llvm::SaveAndRestore orderGuard(resourceOrder, SmallVector<Value>{});
-    SmallVector<std::string> parameters;
+    llvm::ListSeparator separator;
     for (Value argument : helper.getArguments()) {
       auto name = uniqueName("arg", nextScalar);
+      definitionOutput << separator;
       if (auto array = dyn_cast<MemRefType>(argument.getType())) {
-        std::string type = functions_.readonlyArguments.contains(argument)
-                               ? "readonly "
-                               : "mutable ";
-        type += array.hasStaticShape()
-                    ? arrayKind(array)
-                    : "array[" + scalarKind(array.getElementType()) +
-                          ", #dim = " + std::to_string(array.getRank()) + "]";
-        type += " " + name;
-        parameters.push_back(std::move(type));
+        definitionOutput << (functions_.readonlyArguments.contains(argument)
+                                 ? "readonly "
+                                 : "mutable ")
+                         << arrayKind(array) << ' ' << name;
         resources.try_emplace(argument, Resource{
                                             .kind = ResourceKind::Array,
                                             .name = std::move(name),
                                         });
         continue;
       }
-      parameters.push_back(subroutineType(argument.getType()) + " " + name);
+      definitionOutput << subroutineType(argument.getType()) << ' ' << name;
       valueNames[argument] = std::move(name);
     }
-    definitionOutput << llvm::join(parameters, ", ") << ')';
+    definitionOutput << ')';
     if (helper.getNumResults() != 0) {
       definitionOutput << " -> " << subroutineType(helper.getResultTypes()[0]);
     }
