@@ -20,6 +20,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
+#include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
@@ -44,8 +45,10 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Matchers.h"
@@ -65,7 +68,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -240,7 +242,9 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
         "Qiskit circuit export does not support scalar parameter operation '" +
         operation->getName().getStringRef().str() + "'");
   }
-  parameters.try_emplace(value, result);
+  if (!value.hasOneUse()) {
+    parameters.try_emplace(value, result);
+  }
   return result;
 }
 
@@ -250,9 +254,8 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
   return exportParameterImpl(value, parameters, 1U, nodes);
 }
 
-static void validateExportParameterImpl(const Parameter& parameter,
-                                        const size_t depth, size_t& nodes,
-                                        llvm::StringSet<>& names) {
+static void validateExportParameter(const Parameter& parameter,
+                                    const size_t depth, size_t& nodes) {
   if (depth > MAX_PARAMETER_EXPRESSION_DEPTH) {
     throwExportedParameterExpressionDepthError();
   }
@@ -270,25 +273,18 @@ static void validateExportParameterImpl(const Parameter& parameter,
       throw std::runtime_error(
           "QC parameter symbol name contains a null character");
     }
-    names.insert(symbol->name);
     return;
   }
   if (const auto* unary = parameter.getUnary()) {
-    validateExportParameterImpl(*unary->operand, depth + 1U, nodes, names);
+    validateExportParameter(*unary->operand, depth + 1U, nodes);
     return;
   }
   if (const auto* binary = parameter.getBinary()) {
-    validateExportParameterImpl(*binary->left, depth + 1U, nodes, names);
-    validateExportParameterImpl(*binary->right, depth + 1U, nodes, names);
+    validateExportParameter(*binary->left, depth + 1U, nodes);
+    validateExportParameter(*binary->right, depth + 1U, nodes);
     return;
   }
   throw std::runtime_error("unknown QC parameter expression");
-}
-
-static void validateExportParameter(const Parameter& parameter,
-                                    llvm::StringSet<>& names) {
-  size_t nodes = 0U;
-  validateExportParameterImpl(parameter, 1U, nodes, names);
 }
 
 [[nodiscard]] static uint32_t checkedIndex(const int64_t index,
@@ -446,10 +442,10 @@ circuitUsesParameterName(const ExportedCircuit& circuit,
   return false;
 }
 
-static void validateExportParameters(const ExportedCircuit& circuit,
-                                     llvm::StringSet<>& usedNames) {
-  const auto validate = [&](const Parameter& parameter) {
-    validateExportParameter(parameter, usedNames);
+static void validateExportParameters(const ExportedCircuit& circuit) {
+  const auto validate = [](const Parameter& parameter) {
+    size_t nodes = 0U;
+    validateExportParameter(parameter, 1U, nodes);
   };
   validate(circuit.globalPhase);
   for (const auto& instruction : circuit.instructions) {
@@ -463,25 +459,7 @@ static void validateExportParameters(const ExportedCircuit& circuit,
       validate(*instruction.controlFlow->loop.parameter);
     }
     for (const auto& block : instruction.controlFlow->blocks) {
-      validateExportParameters(block, usedNames);
-    }
-  }
-}
-
-static void validateExportParameters(const ExportedCircuit& circuit,
-                                     const std::vector<Parameter>& inputs) {
-  llvm::StringSet<> usedNames;
-  validateExportParameters(circuit, usedNames);
-  for (const auto& input : inputs) {
-    const auto* symbol = input.getSymbol();
-    if (symbol == nullptr) {
-      throw std::runtime_error("QC program input is not a parameter symbol");
-    }
-    if (!usedNames.contains(symbol->name)) {
-      throw std::runtime_error(
-          "Qiskit circuit export cannot preserve unused named f64 program "
-          "input '" +
-          symbol->name + "'");
+      validateExportParameters(block);
     }
   }
 }
@@ -517,10 +495,10 @@ static void collectParameters(mlir::func::FuncOp function, ExportState& state) {
       }
       state.parameterGroups.add(*group);
     }
-    std::optional<std::string> identity;
+    std::optional<llvm::APInt> identity;
     if (const auto id = function.getArgAttrOfType<mlir::IntegerAttr>(
             index, mlir::mqt::MQTDialect::InputIdAttrHelper::getNameStr())) {
-      identity = llvm::toString(id.getValue(), 16, false);
+      identity = id.getValue();
     }
     state.parameters[argument] =
         Parameter::symbol(name.str(), std::move(group), std::move(identity));
@@ -573,13 +551,13 @@ collectUnitaryInstruction(mlir::Operation& operation,
                           const llvm::DenseMap<mlir::Value, uint32_t>& qubits,
                           ExportedParameters& parameters);
 
-[[nodiscard]] static std::vector<mlir::Operation*>
+[[nodiscard]] static llvm::SmallVector<mlir::Operation*>
 modifierBodyOperations(mlir::Region& region) {
   if (!llvm::hasSingleElement(region)) {
     throw std::runtime_error(
         "QC to Qiskit export requires single-block modifier regions");
   }
-  std::vector<mlir::Operation*> operations;
+  llvm::SmallVector<mlir::Operation*> operations;
   for (auto& operation : region.front()) {
     if (!llvm::isa<mlir::qc::YieldOp, mlir::arith::ConstantOp>(operation) &&
         !isParameterExpressionOperation(operation)) {
@@ -615,6 +593,15 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
     return Parameter::number(-*number);
   }
   return Parameter::unary(UnaryParameterKind::Negate, std::move(parameter));
+}
+
+// A phase followed by U under one control is a single Qiskit CU instruction.
+[[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
+  return control.getNumControls() == 1 &&
+         llvm::hasNItems(
+             control.getBody()->getOps<mlir::qc::UnitaryOpInterface>(), 2) &&
+         llvm::isa<mlir::qc::GPhaseOp>(control.getBodyUnitary(0)) &&
+         llvm::isa<mlir::qc::UOp>(control.getBodyUnitary(1));
 }
 
 static void invertGate(ExportedInstruction& instruction) {
@@ -679,7 +666,7 @@ static void invertGate(ExportedInstruction& instruction) {
   if (instruction.gate.gate == Gate::GPhase ||
       instruction.gate.gate == Gate::P || instruction.gate.gate == Gate::RX ||
       instruction.gate.gate == Gate::RY || instruction.gate.gate == Gate::RZ ||
-      instruction.gate.gate == Gate::RXX ||
+      instruction.gate.gate == Gate::R || instruction.gate.gate == Gate::RXX ||
       instruction.gate.gate == Gate::RYY ||
       instruction.gate.gate == Gate::RZZ ||
       instruction.gate.gate == Gate::RZX) {
@@ -690,13 +677,13 @@ static void invertGate(ExportedInstruction& instruction) {
         negate(std::move(instruction.parameters.front()));
     return;
   }
-  if (instruction.gate.gate == Gate::U && instruction.parameters.size() == 3U) {
-    auto parameters = std::move(instruction.parameters);
-    instruction.parameters = {
-        negate(std::move(parameters[0])),
-        negate(std::move(parameters[2])),
-        negate(std::move(parameters[1])),
-    };
+  auto& params = instruction.parameters;
+  if ((instruction.gate.gate == Gate::U && params.size() == 3U) ||
+      (instruction.gate.gate == Gate::CU && params.size() == 4U)) {
+    std::swap(params[1], params[2]);
+    for (auto& param : params) {
+      param = negate(std::move(param));
+    }
     return;
   }
   throw std::runtime_error(
@@ -743,9 +730,7 @@ collectUnitaryInstruction(mlir::Operation& operation,
     const auto controls = mapQubits(control.getControls(), qubits);
     auto nestedMap = modifierQubitMap(qubits, control.getRegion().front(),
                                       control.getTargets());
-    if (controls.size() == 1U && bodyOperations.size() == 2U &&
-        llvm::isa<mlir::qc::GPhaseOp>(*bodyOperations[0]) &&
-        llvm::isa<mlir::qc::UOp>(*bodyOperations[1])) {
+    if (bodyOperations.size() == 2U && isControlledU(control)) {
       auto phase = llvm::cast<mlir::qc::GPhaseOp>(*bodyOperations[0]);
       auto unitary = llvm::cast<mlir::qc::UOp>(*bodyOperations[1]);
       auto targets = mapQubits(unitary.getTargets(), nestedMap);
@@ -3029,17 +3014,21 @@ collectGateFunctions(mlir::ModuleOp moduleOp, mlir::func::FuncOp entryPoint) {
 }
 
 [[nodiscard]] static ExportedGateDefinition
-collectGateDefinition(mlir::func::FuncOp function,
-                      const PayloadControlSupport* controlSupport) {
+collectGateDefinition(mlir::func::FuncOp function, const ExportState& entry,
+                      size_t& nextFormal) {
   const auto numParameters = gateParameterCount(function);
-  ExportState state(controlSupport);
-  std::vector<Parameter> inputParameters;
-  inputParameters.reserve(numParameters);
+  ExportState state(entry.controlSupport);
+  std::vector<std::string> formalParameters;
+  formalParameters.reserve(numParameters);
   for (auto argument : function.getArguments().take_front(numParameters)) {
-    auto parameter =
-        Parameter::symbol("p" + std::to_string(argument.getArgNumber()));
-    state.parameters[argument] = parameter;
-    inputParameters.push_back(std::move(parameter));
+    // Qiskit substitutes one argument at a time. A formal must not share a
+    // name with a program input or a formal of an enclosing gate.
+    std::string name;
+    do {
+      name = "p" + std::to_string(nextFormal++);
+    } while (entry.parameterNames.contains(name));
+    formalParameters.push_back(std::move(name));
+    state.parameters[argument] = Parameter::symbol(formalParameters.back());
   }
   const auto numQubits = function.getNumArguments() - numParameters;
   state.numQubits = checkedIndex(static_cast<uint64_t>(numQubits), "qubit");
@@ -3049,12 +3038,7 @@ collectGateDefinition(mlir::func::FuncOp function,
         checkedIndex(static_cast<uint64_t>(index), "qubit");
   }
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
-  validateExportParameters(circuit, inputParameters);
-  std::vector<std::string> formalParameters;
-  formalParameters.reserve(inputParameters.size());
-  for (const auto& parameter : inputParameters) {
-    formalParameters.push_back(parameter.getSymbol()->name);
-  }
+  validateExportParameters(circuit);
   auto sourceName = function->getAttrOfType<mlir::StringAttr>(
       mlir::mqt::MQTDialect::SourceNameAttrHelper::getNameStr());
   return {
@@ -3087,19 +3071,29 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   mlir::scf::WhileOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
   // Fold scalar control flow without applying resource or snapshot rewrites.
-  // Gates and constants have neither folders nor matching patterns, so only
-  // the remaining operations need a visit.
+  // Folding can erase whole regions. Record which modifiers may need
+  // expansion without keeping pointers to them across the rewrite.
   llvm::SmallVector<mlir::Operation*> scalarOperations;
+  bool hasCompositeModifier = false;
   moduleOp.walk([&](mlir::Operation* operation) {
-    if (operation != moduleOp &&
-        !llvm::isa<mlir::qc::UnitaryOpInterface, mlir::arith::ConstantOp>(
-            operation)) {
+    if (llvm::isa<mlir::qc::UnitaryOpInterface>(operation)) {
+      // Only modifiers have regions. A single gate and its yield need no work.
+      if (operation->getNumRegions() != 0 &&
+          llvm::hasNItemsOrMore(operation->getRegion(0).front(), 3)) {
+        hasCompositeModifier = true;
+      }
+    } else if (operation != moduleOp &&
+               !llvm::isa<mlir::arith::ConstantOp, mlir::qc::YieldOp>(
+                   operation)) {
       scalarOperations.push_back(operation);
     }
   });
   if (mlir::failed(mlir::applyOpPatternsGreedily(scalarOperations,
                                                  std::move(patterns)))) {
     throw std::runtime_error("failed to normalize arithmetic for Qiskit");
+  }
+  if (hasCompositeModifier) {
+    mlir::mqt::unrollModifiersForExport(moduleOp, isControlledU);
   }
   if (function.getBody().empty() ||
       !llvm::hasSingleElement(function.getBody())) {
@@ -3110,23 +3104,22 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
       payload != nullptr
           ? std::optional(PayloadControlSupport::forPayload(*payload))
           : std::nullopt;
-  const auto* controlSupport = support ? &*support : nullptr;
+  ExportState state(support ? &*support : nullptr);
+  collectParameters(function, state);
   const auto gateFunctions = collectGateFunctions(moduleOp, function);
   std::vector<ExportedGateDefinition> gateDefinitions;
   gateDefinitions.reserve(gateFunctions.size());
+  size_t nextFormal = 0;
   for (auto gateFunction : gateFunctions) {
     gateDefinitions.push_back(
-        collectGateDefinition(gateFunction, controlSupport));
+        collectGateDefinition(gateFunction, state, nextFormal));
   }
-  ExportState state(controlSupport);
-  collectParameters(function, state);
   materializeBooleanResults(function);
   prepareMeasurementStores(function);
   target = collectResources(function, state, target, use);
   indexWrites(function.getBody().front(), state.writes);
   auto circuit = collectBlock(function.getBody().front(), state, 0U);
-  llvm::StringSet<> usedNames;
-  validateExportParameters(circuit, usedNames);
+  validateExportParameters(circuit);
   const auto looseQubits = state.quantumRegisters.empty()
                                ? state.numQubits
                                : state.quantumRegisters.front().start;

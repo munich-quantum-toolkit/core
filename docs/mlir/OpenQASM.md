@@ -231,6 +231,11 @@ unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
 grouping. QIR Base and Adaptive lowering require inputs to be bound first.
 
+Single-qubit fusion preserves named inputs for export. It combines rotations
+when it can express the new angles without runtime branches or unsupported
+functions such as `atan2`. Binding the inputs before fusion can reduce the gate
+count further.
+
 ### Scalar types and expressions
 
 Sized `uint[N](bits)` and `int[N](bits)` casts accept an initialized `bit[N]`

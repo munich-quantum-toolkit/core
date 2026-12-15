@@ -160,7 +160,7 @@ struct GateImportState {
   /// Whether translation emitted structured control flow.
   bool translatedControlFlow = false;
   /// Parameter and register names with their input IDs (none for registers).
-  llvm::StringMap<std::optional<std::string>> parameterNames;
+  llvm::StringMap<std::optional<llvm::APInt>> parameterNames;
   llvm::StringMap<mlir::func::FuncOp> opaqueGates;
   // Equal bodies may share a function while binding different source symbols.
   struct Gate {
@@ -2640,7 +2640,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
       argumentAttributes.push_back(builder.getNamedAttr(
           mlir::mqt::MQTDialect::InputIdAttrHelper::getNameStr(),
           builder.getIntegerAttr(builder.getIntegerType(128),
-                                 llvm::APInt(128, *symbol->identity, 16))));
+                                 *symbol->identity)));
     }
     if (symbol->group) {
       argumentAttributes.push_back(builder.getNamedAttr(

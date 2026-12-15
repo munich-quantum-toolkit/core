@@ -8,14 +8,14 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -24,6 +24,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -35,8 +36,11 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -47,6 +51,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -57,6 +62,7 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace mlir::qco {
 
@@ -84,13 +90,6 @@ struct ScalarConsts {
   Val two;
   Val eps;
   Val pi;
-};
-
-struct RuntimeEulerAngles {
-  Val theta;
-  Val phi;
-  Val lambda;
-  Val phase;
 };
 
 } // namespace
@@ -210,17 +209,11 @@ static std::optional<RotationAxis> getRotationAxis(Operation* op) {
       .Default([](auto) { return std::nullopt; });
 }
 
-/// Normalize gate angles with the synthesis SU(2) contract.
-static Val normalizeGateAngle(Val angle) {
-  const auto normalized = decomposition::normalizeRotationParameter(
-      angle.getBuilder(), angle.getLoc(), angle.getValue());
-  return {angle.getBuilder(), angle.getLoc(), normalized};
-}
-
-static Val gateParam(UnitaryOpInterface op, unsigned i, RewriterBase& rewriter,
-                     Location loc) {
-  Value p = op.getParameter(i);
-  return normalizeGateAngle(Val(rewriter, loc, p));
+static Value normalizedAngle(RewriterBase& rewriter, Location loc,
+                             Value angle) {
+  return mqt::variantToValue(
+      rewriter, loc,
+      decomposition::normalizeRotationParameter(rewriter, loc, angle));
 }
 
 /// Constant gates share the matrix contract.
@@ -246,9 +239,10 @@ quaternionFromGate(UnitaryOpInterface op, const ScalarConsts& c,
             constant(phase)};
   }
   const auto param = [&](unsigned i) {
-    auto& normalized = parameters[op.getParameter(i)];
+    auto value = op.getParameter(i);
+    auto& normalized = parameters[value];
     if (!normalized) {
-      normalized = gateParam(op, i, rewriter, loc).getValue();
+      normalized = normalizedAngle(rewriter, loc, value);
     }
     return Val(rewriter, loc, normalized);
   };
@@ -365,22 +359,29 @@ static Quat hadamardConjugate(const Quat& q) {
   return {.w = q.w, .x = q.z, .y = -q.y, .z = q.x};
 }
 
-static bool isZeroAngle(Val angle) {
-  const auto value = mqt::valueToConstantDouble(angle.getValue());
-  return value && std::abs(*value) <= mqt::PARAMETER_COMPARISON_TOLERANCE;
+// Allow the tree of a pair of reduced angles, but don't repeatedly expand
+// a synthesized expression when a greedy rewrite revisits its result.
+static bool isSimpleAngle(Value angle, unsigned depth = 8) {
+  auto* def = angle.getDefiningOp();
+  return def == nullptr ||
+         (depth != 0 && llvm::all_of(def->getOperands(), [depth](Value v) {
+            return isSimpleAngle(v, depth - 1);
+          }));
 }
 
-static Val sumAngles(Val lhs, Val rhs) {
-  if (isZeroAngle(lhs)) {
-    return rhs;
-  }
-  if (isZeroAngle(rhs)) {
-    return lhs;
-  }
-  return lhs + rhs;
+// Named inputs, gate formals and loop indices can reach symbolic exporters.
+// Only entry points with exclusively positional angles use runtime math.
+static bool hasRuntimeInputs(UnitaryOpInterface gate) {
+  auto function = gate->getParentOfType<func::FuncOp>();
+  return mqt::isEntryPoint(function) && function.getNumArguments() != 0 &&
+         llvm::all_of(function.getArguments(), [&](BlockArgument argument) {
+           return argument.getType().isF64() &&
+                  !function.getArgAttr(
+                      argument.getArgNumber(),
+                      mqt::MQTDialect::InputNameAttrHelper::getNameStr());
+         });
 }
 
-// Forward a phase into U without adding angles or losing large-angle offsets.
 static LogicalResult mergeNativePhaseFactor(UOp op, PatternRewriter& rewriter) {
   auto next = dyn_cast<UOp>(*op.getQubitOut().user_begin());
   if (!next || next->getBlock() != op->getBlock() ||
@@ -423,18 +424,45 @@ static LogicalResult mergeNativePhaseFactor(UOp op, PatternRewriter& rewriter) {
     return failure();
   }
   rewriter.setInsertionPoint(next);
+  // Qiskit evaluates exp(i(φ + λ)), so reduce both operands to avoid
+  // overflow and lost offsets. Native runtime gates multiply phases directly.
+  if (!hasRuntimeInputs(op) && mqt::valueToConstantDouble(phi) != 0. &&
+      mqt::valueToConstantDouble(lambda) != 0.) {
+    if (!isSimpleAngle(phi) || !isSimpleAngle(lambda)) {
+      return failure();
+    }
+    const bool same = phi == lambda;
+    phi = normalizedAngle(rewriter, next.getLoc(), phi);
+    lambda = same ? phi : normalizedAngle(rewriter, next.getLoc(), lambda);
+  }
   rewriter.replaceOpWithNewOp<UOp>(next, op.getQubitIn(), theta, phi, lambda);
   rewriter.eraseOp(op);
   return success();
 }
 
+static bool isNumeric(UnitaryOpInterface gate) {
+  return llvm::all_of(gate.getParameters(), [](Value value) {
+    return mqt::valueToDouble(value).has_value();
+  });
+}
+
 /// Compose a maximal run without introducing quaternion expressions.
-template <typename RotationOp>
+template <typename RotationOp, bool synthesis = true>
 static LogicalResult mergeParameterizedRotations(RotationOp op,
                                                  PatternRewriter& rewriter) {
   const auto matches = [&](RotationOp other) {
     if (!other || other->getBlock() != op->getBlock()) {
       return false;
+    }
+    // In a fixed basis a literal phase can be cheaper in its numeric run.
+    if constexpr (synthesis && std::is_same_v<RotationOp, POp>) {
+      const auto numericNeighbor = [](Operation* neighbor) {
+        auto gate = dyn_cast_or_null<UnitaryOpInterface>(neighbor);
+        return gate && gate.isSingleQubit() && isNumeric(gate);
+      };
+      return !mqt::valueToDouble(other.getTheta()) ||
+             !(numericNeighbor(other.getQubitIn().getDefiningOp()) ||
+               numericNeighbor(*other.getQubitOut().user_begin()));
     }
     if constexpr (std::is_same_v<RotationOp, ROp>) {
       return valuesMatchWithinTolerance(op.getPhi(), other.getPhi());
@@ -444,33 +472,59 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
   if (matches(op.getQubitIn().template getDefiningOp<RotationOp>())) {
     return failure();
   }
-  SmallVector<RotationOp> chain;
-  SmallVector<Value> angles;
+  SmallVector<decomposition::RotationAngleTerm> angles;
+  auto last = op;
   for (auto next = op; matches(next);
        next = dyn_cast<RotationOp>(*next.getQubitOut().user_begin())) {
-    chain.push_back(next);
-    angles.push_back(next.getTheta());
+    angles.push_back({next.getTheta()});
+    last = next;
   }
-  if (chain.size() < 2 || llvm::all_of(angles, [](Value angle) {
-        return mqt::valueToConstantDouble(angle).has_value();
+  if (last == op || llvm::all_of(angles, [](const auto& term) {
+        return mqt::valueToDouble(term.value).has_value();
       })) {
     return failure();
   }
-  auto last = chain.back();
-  rewriter.setInsertionPoint(last);
-  auto sum = decomposition::sumRotationAngles(rewriter, last.getLoc(), angles);
-  if (mqt::valueToConstantDouble(sum) == 0.) {
-    rewriter.replaceOp(last, op.getQubitIn());
-  } else {
-    // Erasing the old gates lets the driver revisit their angle producers.
-    auto merged = cast<RotationOp>(op->clone());
-    merged.getThetaMutable().assign(sum);
-    rewriter.insert(merged);
-    rewriter.replaceOp(last, merged.getQubitOut());
+  decomposition::simplifyRotationAngles(angles);
+  if (llvm::any_of(angles, [&](const auto& term) {
+        return (angles.size() > 1 || term.count > 1) &&
+               !isSimpleAngle(term.value, 2);
+      })) {
+    return failure();
   }
-  for (auto gate : llvm::reverse(llvm::drop_end(chain))) {
+  // Repeated substitutions into one large expression are expensive. Group
+  // distinct terms only after cancellation and counting repeated angles.
+  // Explicit synthesis prioritizes the native gate count.
+  const size_t maxTerms = synthesis ? angles.size() : 4;
+  rewriter.setInsertionPoint(last);
+  auto previous = last.getQubitIn().getDefiningOp();
+  auto input = op.getQubitIn();
+  ArrayRef<decomposition::RotationAngleTerm> remaining(angles);
+  while (!remaining.empty()) {
+    auto terms = remaining.take_front(maxTerms);
+    auto sum =
+        decomposition::emitRotationAngleSum(rewriter, last.getLoc(), terms);
+    remaining = remaining.drop_front(terms.size());
+    if (mqt::valueToDouble(sum) == 0.) {
+      continue;
+    }
+    // Only the tail is guaranteed to see all angle definitions.
+    auto gate =
+        remaining.empty() ? last : cast<RotationOp>(rewriter.clone(*last));
+    rewriter.modifyOpInPlace(gate, [&] {
+      gate.getQubitInMutable().assign(input);
+      gate.getThetaMutable().assign(sum);
+    });
+    input = gate.getQubitOut();
+  }
+  if (input != last.getQubitOut()) {
+    rewriter.replaceOp(last, input);
+  }
+  while (previous != op) {
+    auto gate = cast<RotationOp>(previous);
+    previous = gate.getQubitIn().getDefiningOp();
     rewriter.eraseOp(gate);
   }
+  rewriter.eraseOp(op);
   return success();
 }
 
@@ -485,13 +539,9 @@ static LogicalResult mergeEquatorialHalfTurns(ROp op,
     return failure();
   }
   rewriter.setInsertionPoint(next);
-  const auto normalized = [&](Value angle) {
-    return mqt::variantToValue(rewriter, next.getLoc(),
-                               decomposition::normalizeRotationParameter(
-                                   rewriter, next.getLoc(), angle));
-  };
   auto difference = rewriter.createOrFold<arith::SubFOp>(
-      next.getLoc(), normalized(next.getPhi()), normalized(op.getPhi()));
+      next.getLoc(), normalizedAngle(rewriter, next.getLoc(), next.getPhi()),
+      normalizedAngle(rewriter, next.getLoc(), op.getPhi()));
   auto angle = rewriter.createOrFold<arith::MulFOp>(
       next.getLoc(), difference,
       mqt::constantFromScalar(rewriter, next.getLoc(), 2.));
@@ -501,28 +551,55 @@ static LogicalResult mergeEquatorialHalfTurns(ROp op,
   return success();
 }
 
-/// Quaternion fusion produces basis Euler angles; synthesis owns emission.
-static Value emitRuntimeEulerAngles(RewriterBase& rewriter, Location loc,
-                                    Value qubit, RuntimeEulerAngles angles,
-                                    const CompilerTarget::SynthesisBasis& basis,
-                                    const ScalarConsts& consts) {
-  auto [theta, phi, lambda, phase] = angles;
-  if (basis.singleQubit == decomposition::SingleQubitBasis::ZXZ) {
-    phi = phi + consts.pi / consts.two;
-    lambda = lambda - consts.pi / consts.two;
-  } else if (basis.singleQubit == decomposition::SingleQubitBasis::U) {
-    phase = phase - sumAngles(phi, lambda) / consts.two;
-  }
-  return decomposition::emitParameterizedEulerAngles(
-      rewriter, loc, qubit,
-      {theta.getValue(), phi.getValue(), lambda.getValue(), phase.getValue()},
-      basis);
+static bool isMergeable(Operation* op) {
+  return op != nullptr &&
+         (decomposition::canSynthesizeParameterizedUnitary1Q(op) ||
+          isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
+              op));
 }
 
-static bool isMergeable(Operation* op) {
-  return decomposition::canSynthesizeParameterizedUnitary1Q(op) ||
-         isa<XOp, YOp, ZOp, HOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, IdOp>(
-             op);
+// On circuits without scalar computations, only gates and dead code need
+// revisiting. Keep newly created angle expressions off the greedy worklist.
+static LogicalResult mergeGates(ModuleOp moduleOp,
+                                const FrozenRewritePatternSet& patterns,
+                                bool needsFolding) {
+  GreedyRewriteConfig config;
+  if (needsFolding) {
+    config.setUseTopDownTraversal().setRegionSimplificationLevel(
+        GreedySimplifyRegionLevel::Disabled);
+    return applyPatternsGreedily(moduleOp, patterns, config);
+  }
+
+  auto& region = moduleOp.getBodyRegion();
+  config.enableFolding(false).setScope(&region).setStrictness(
+      GreedyRewriteStrictness::ExistingOps);
+  SmallVector<Operation*> gates;
+  for (auto remaining = config.getMaxIterations(); remaining > 0; --remaining) {
+    OperationFolder folder(moduleOp.getContext());
+    gates.clear();
+    region.walk([&](Operation* op) {
+      if (auto literal = dyn_cast<arith::ConstantOp>(op);
+          literal && literal->getDiscardableAttrs().empty()) {
+        if (literal->use_empty()) {
+          literal.erase();
+        } else {
+          folder.insertKnownConstant(literal, literal.getValue());
+        }
+      } else if (isMergeable(op) || isOpTriviallyDead(op)) {
+        gates.push_back(op);
+      }
+    });
+    // The greedy driver pops the last operation first.
+    std::ranges::reverse(gates);
+    bool changed = false;
+    if (failed(applyOpPatternsGreedily(gates, patterns, config, &changed))) {
+      return failure();
+    }
+    if (!changed) {
+      return success();
+    }
+  }
+  return failure();
 }
 
 namespace {
@@ -539,9 +616,25 @@ struct MergeSingleQubitRotationGatesPattern final
         poweredCallees.insert(callee);
       }
     };
-    moduleOp.walk([&](CallOp call) {
-      if (call->getParentOfType<PowOp>()) {
+    moduleOp.walk([&](Operation* op) {
+      // The builders fold constant terms during composition. Only reset and
+      // operations outside the circuit dialects may need another fold.
+      if (isa<ResetOp>(op) ||
+          (!isa_and_present<QCODialect, qtensor::QTensorDialect>(
+               op->getDialect()) &&
+           !isa<arith::ConstantOp, func::FuncOp, func::ReturnOp, ModuleOp>(
+               op))) {
+        needsFolding = true;
+      }
+      if (auto call = dyn_cast<CallOp>(op);
+          call && call->getParentOfType<PowOp>()) {
         addCallee(call);
+      }
+      // Each absorbed RZ can add a term to the block's global phase.
+      if (auto rz = dyn_cast<RZOp>(op); rz &&
+                                        !mqt::valueToDouble(rz.getTheta()) &&
+                                        !(isChainStart(rz) && isChainEnd(rz))) {
+        ++phaseTerms[op->getBlock()];
       }
     });
     size_t next = 0;
@@ -556,14 +649,16 @@ struct MergeSingleQubitRotationGatesPattern final
       : OpInterfaceRewritePattern(context), fusionBasis(basis), target(target) {
   }
 
+  bool needsFolding = false;
   llvm::SmallSetVector<Operation*, 4> poweredCallees;
+  llvm::SmallDenseMap<Block*, size_t> phaseTerms;
   std::optional<CompilerTarget::SynthesisBasis> fusionBasis;
   const CompilerTarget* target = nullptr;
 
   /// An isolated gate is both the start and the end of its adjacent chain.
   static bool isChainStart(UnitaryOpInterface op) {
     auto* prev = op.getInputQubit(0).getDefiningOp();
-    return prev == nullptr || !isMergeable(prev);
+    return !isMergeable(prev);
   }
 
   static bool isChainEnd(UnitaryOpInterface op) {
@@ -585,6 +680,14 @@ struct MergeSingleQubitRotationGatesPattern final
                     (axis == RotationAxis::Y && isa<YOp>(body)));
   }
 
+  static std::optional<RotationAxis> commutingAxis(UnitaryOpInterface gate) {
+    auto axis = getRotationAxis(gate);
+    return axis && llvm::all_of(gate.getParameters(),
+                                [](Value v) { return isSimpleAngle(v); })
+               ? axis
+               : std::nullopt;
+  }
+
   /// Find the next isolated rotation without preempting adjacent fusion.
   static UnitaryOpInterface acrossControls(UnitaryOpInterface rotation,
                                            RotationAxis axis,
@@ -599,11 +702,10 @@ struct MergeSingleQubitRotationGatesPattern final
           ctrl && canCross(ctrl, it.qubit(), axis)) {
         continue;
       }
-      if (getRotationAxis(op) == axis) {
-        auto other = cast<UnitaryOpInterface>(op);
-        if (forward ? isChainEnd(other) : isChainStart(other)) {
-          return other;
-        }
+      if (auto other = dyn_cast<UnitaryOpInterface>(op);
+          other && commutingAxis(other) == axis &&
+          (forward ? isChainEnd(other) : isChainStart(other))) {
+        return other;
       }
       break;
     }
@@ -613,7 +715,7 @@ struct MergeSingleQubitRotationGatesPattern final
   /// Process the entire run so opposite runtime terms can cancel.
   LogicalResult mergeAcrossControls(UnitaryOpInterface last,
                                     PatternRewriter& rewriter) const {
-    const auto axis = getRotationAxis(last);
+    const auto axis = commutingAxis(last);
     if (!axis || acrossControls(last, *axis, WireDirection::Backward)) {
       return failure();
     }
@@ -699,14 +801,6 @@ struct MergeSingleQubitRotationGatesPattern final
     return chain;
   }
 
-  static bool hasDynamicParameter(ArrayRef<UnitaryOpInterface> chain) {
-    return llvm::any_of(chain, [](UnitaryOpInterface chainOp) {
-      return llvm::any_of(chainOp.getParameters(), [](Value parameter) {
-        return !mqt::valueToConstantDouble(parameter).has_value();
-      });
-    });
-  }
-
   static size_t
   parameterizedSynthesisGateCount(const CompilerTarget::SynthesisBasis& basis) {
     switch (basis.singleQubit) {
@@ -730,7 +824,7 @@ struct MergeSingleQubitRotationGatesPattern final
   static bool
   shouldComposeForFusion(ArrayRef<UnitaryOpInterface> chain,
                          const CompilerTarget::SynthesisBasis& basis) {
-    if (!hasDynamicParameter(chain)) {
+    if (llvm::all_of(chain, isNumeric)) {
       return false;
     }
     const bool hasNonBasisGate = llvm::any_of(chain, [&basis](auto chainOp) {
@@ -741,10 +835,18 @@ struct MergeSingleQubitRotationGatesPattern final
            chain.size() > parameterizedSynthesisGateCount(basis);
   }
 
+  static LogicalResult replaceChain(ArrayRef<UnitaryOpInterface> chain,
+                                    RewriterBase& rewriter, Value output) {
+    rewriter.replaceOp(chain.back(), output);
+    for (auto gate : llvm::reverse(chain.drop_back())) {
+      rewriter.eraseOp(gate);
+    }
+    return success();
+  }
+
   /// Reuse numerical Euler synthesis for constant chains.
-  static LogicalResult
-  tryMergeStaticChain(MutableArrayRef<UnitaryOpInterface> chain,
-                      RewriterBase& rewriter) {
+  static LogicalResult tryMergeStaticChain(ArrayRef<UnitaryOpInterface> chain,
+                                           RewriterBase& rewriter) {
     auto matrix = Matrix2x2::identity();
     for (auto gate : chain) {
       const auto factor = gate.getUnitaryMatrix<Matrix2x2>();
@@ -753,189 +855,198 @@ struct MergeSingleQubitRotationGatesPattern final
       }
       matrix.premultiplyBy(*factor);
     }
+    auto head = chain.front();
     const auto result = decomposition::synthesizeUnitary1QEuler(
-        rewriter, chain.front()->getLoc(), chain.front().getInputQubit(0),
-        matrix, chain.size(), true,
-        {.singleQubit = decomposition::SingleQubitBasis::U});
+        rewriter, head->getLoc(), head.getInputQubit(0), matrix, chain.size(),
+        true, {.singleQubit = decomposition::SingleQubitBasis::U});
     decomposition::emitGPhaseIfNeeded(rewriter, chain.front()->getLoc(),
                                       result->globalPhase);
-    for (auto gate : llvm::drop_begin(chain)) {
-      rewriter.replaceOp(gate, gate.getInputQubit(0));
-    }
-    rewriter.replaceOp(chain.front(), result->qubit);
-    return success();
+    return replaceChain(chain, rewriter, result->qubit);
   }
 
-  /// Reuse Euler angles when the chain and output share their outer axis.
-  ///
-  /// Either outer rotation may be absent. H/Z pairs use H RZ = RX H to align
-  /// the rotation with the output basis. Normalize gate operands before adding
-  /// Euler offsets or computing the U phase correction.
-  static LogicalResult
-  tryMergeDirectChain(MutableArrayRef<UnitaryOpInterface> chain,
-                      RewriterBase& rewriter,
-                      const CompilerTarget::SynthesisBasis& synthesisBasis) {
-    const auto basis = synthesisBasis.singleQubit;
-    const bool outerX = basis == decomposition::SingleQubitBasis::XZX ||
-                        basis == decomposition::SingleQubitBasis::XYX;
-    const auto isOuter = [outerX](UnitaryOpInterface op) {
-      return outerX ? isa<RXOp>(op.getOperation())
-                    : isa<RZOp>(op.getOperation());
-    };
+  static bool isHadamardConjugation(ArrayRef<UnitaryOpInterface> chain) {
+    if (chain.size() != 3 || !isa<HOp>(chain.front()) ||
+        !isa<HOp>(chain.back())) {
+      return false;
+    }
+    auto middle = chain[1];
+    return isa<RZOp>(middle) ||
+           (isa<POp>(middle) && isSimpleAngle(middle.getParameter(0)));
+  }
 
-    const bool hadamardPair =
-        chain.size() == 2 &&
-        ((isa<HOp>(chain.front()) && isa<RZOp, POp>(chain.back())) ||
-         (isa<RZOp, POp>(chain.front()) && isa<HOp>(chain.back())));
-    if (chain.size() == 3 && isa<HOp>(chain.front()) &&
-        isa<RZOp, POp>(chain[1]) && isa<HOp>(chain.back())) {
-      // H RZ(a) H = RX(a); P(a) also contributes phase a/2.
-      const Location loc = chain.front()->getLoc();
-      const auto angle = gateParam(chain[1], 0, rewriter, loc);
-      Value qubit = decomposition::synthesizePauliRotation1Q(
-          rewriter, loc, chain.front().getInputQubit(0),
-          decomposition::PauliAxis::X, angle.getValue(), synthesisBasis);
-      if (isa<POp>(chain[1])) {
+  /// Add the outer rotations to a gate's known Euler angles.
+  static LogicalResult
+  tryMergeDirectChain(ArrayRef<UnitaryOpInterface> chain,
+                      RewriterBase& rewriter,
+                      const CompilerTarget::SynthesisBasis& synthesis) {
+    using Basis = decomposition::SingleQubitBasis;
+    const auto basis = synthesis.singleQubit;
+    const auto loc = chain.back()->getLoc();
+    auto head = chain.front();
+    auto input = head.getInputQubit(0);
+    if (isHadamardConjugation(chain)) {
+      // H RZ(a) H = RX(a). P(a) also contributes phase a/2.
+      auto middle = chain[1];
+      auto angle = middle.getParameter(0);
+      if (isa<POp>(middle)) {
         decomposition::emitGPhaseIfNeeded(
             rewriter, loc,
-            (angle * Val::constant(rewriter, loc, 0.5)).getValue());
+            (Val(rewriter, loc, angle) * Val::constant(rewriter, loc, 0.5))
+                .getValue());
       }
-      for (auto op : llvm::drop_begin(chain)) {
-        rewriter.replaceOp(op, op.getInputQubit(0));
-      }
-      rewriter.replaceOp(chain.front(), qubit);
-      return success();
+      return replaceChain(chain, rewriter,
+                          decomposition::synthesizePauliRotation1Q(
+                              rewriter, loc, input, decomposition::PauliAxis::X,
+                              angle, synthesis));
     }
-    const size_t middle = chain.size() > 1 && isOuter(chain.front()) ? 1 : 0;
-    if (!hadamardPair &&
-        (chain.size() <= middle || chain.size() > middle + 2 ||
-         !isa<RXOp, RYOp, RZOp>(chain[middle].getOperation()) ||
-         (chain.size() > 1 && isOuter(chain[middle])) ||
-         (chain.size() == middle + 2 && !isOuter(chain.back())))) {
+
+    // H exchanges X and Z, moving an adjacent Z rotation to the other side.
+    const bool outerX = basis == Basis::XZX || basis == Basis::XYX;
+    const bool swapSides = outerX && chain.size() == 2 &&
+                           (isa<HOp>(chain.front()) || isa<HOp>(chain.back()));
+    const auto outer = [&](UnitaryOpInterface gate) {
+      return outerX && !swapSides ? isa<RXOp>(gate) : isa<RZOp, POp>(gate);
+    };
+    const bool prefix = outer(chain.front());
+    const bool suffix = outer(chain.back());
+    auto inner = chain.drop_front(static_cast<size_t>(prefix))
+                     .drop_back(static_cast<size_t>(suffix));
+    if (!llvm::hasSingleElement(inner)) {
       return failure();
     }
-
-    // Check the complete run before creating or replacing any operations.
-    const Location loc = chain.front()->getLoc();
-    const auto consts = makeConsts(rewriter, loc);
-    const auto angle = [&](UnitaryOpInterface op) {
-      return gateParam(op, 0, rewriter, loc);
-    };
-    RuntimeEulerAngles angles{
-        .theta = consts.zero,
-        .phi = consts.zero,
-        .lambda = consts.zero,
-        .phase = consts.zero,
-    };
-    if (hadamardPair) {
-      const auto fixed =
-          basis == decomposition::SingleQubitBasis::U
-              ? decomposition::EulerAngles{.theta = std::numbers::pi / 2.,
-                                           .lambda = std::numbers::pi,}
-              : decomposition::anglesFromUnitary(
-                    HOp::getUnitaryMatrix(),
-                    outerX ? basis : decomposition::SingleQubitBasis::ZYZ);
-      angles = {
-          .theta = Val::constant(rewriter, loc, fixed.theta),
-          .phi = Val::constant(rewriter, loc, fixed.phi),
-          .lambda = Val::constant(rewriter, loc, fixed.lambda),
-          .phase = Val::constant(rewriter, loc, fixed.phase),
-      };
-      const bool rotationFirst = isa<RZOp, POp>(chain.front());
-      auto rotation = rotationFirst ? chain.front() : chain.back();
-      const auto rotationAngle = angle(rotation);
-      auto& outer = rotationFirst != outerX ? angles.lambda : angles.phi;
-      outer = sumAngles(outer, rotationAngle);
-      if (basis == decomposition::SingleQubitBasis::U) {
-        // P/H pairs are U directly; RZ/H pairs retain phase -a/2.
-        angles.phase = isa<POp>(rotation)
-                           ? consts.zero
-                           : rotationAngle * Val::constant(rewriter, loc, -0.5);
-      } else if (isa<POp>(rotation)) {
-        angles.phase = angles.phase + rotationAngle / consts.two;
+    auto center = inner.front();
+    if (outer(center) ||
+        (basis != Basis::U && !isa<RXOp, RYOp, RZOp, HOp>(center))) {
+      return failure();
+    }
+    auto angles =
+        decomposition::eulerAnglesFromOperation(rewriter, loc, center, basis);
+    if (!angles) {
+      return failure();
+    }
+    auto& [theta, phi, lambda, phase] = *angles;
+    decomposition::RotationParameter correction = 0.;
+    Value previous;
+    decomposition::RotationParameter reduced;
+    const auto absorb = [&](UnitaryOpInterface op, auto& angle) {
+      // Forward P only if it supplies the sole phase of U.
+      const bool isP = isa<POp>(op);
+      if (isP && basis == Basis::U && chain.size() == 2 &&
+          mqt::parameterToConstantDouble(phi) == 0. &&
+          mqt::parameterToConstantDouble(lambda) == 0.) {
+        angle = op.getParameter(0);
+        return;
       }
+      if (auto inputAngle = op.getParameter(0); inputAngle != previous) {
+        previous = inputAngle;
+        reduced = decomposition::normalizeRotationParameter(rewriter, loc,
+                                                            inputAngle);
+      }
+      angle =
+          decomposition::addRotationParameters(rewriter, loc, angle, reduced);
+      if (isP != (basis == Basis::U)) {
+        correction = decomposition::addRotationParameters(rewriter, loc,
+                                                          correction, reduced);
+      }
+    };
+    if (prefix) {
+      absorb(chain.front(), swapSides ? phi : lambda);
+    }
+    if (suffix) {
+      absorb(chain.back(), swapSides ? lambda : phi);
+    }
+    // Half the sum of at most two reduced angles is already in [-2π, 2π].
+    correction = mqt::scaleParameter(rewriter, loc, correction,
+                                     basis == Basis::U ? -0.5 : 0.5);
+    if (auto* value = std::get_if<Value>(&correction)) {
+      GPhaseOp::create(rewriter, loc, *value);
     } else {
-      angles.theta = Val(rewriter, loc, chain[middle].getParameter(0));
-      if (basis == decomposition::SingleQubitBasis::ZSXX ||
-          basis == decomposition::SingleQubitBasis::GPI ||
-          isOuter(chain[middle]) ||
-          mqt::valueToConstantDouble(angles.theta.getValue())) {
-        angles.theta = normalizeGateAngle(angles.theta);
-      }
-      if (!outerX) {
-        if (isa<RXOp>(chain[middle])) {
-          angles.phi = -consts.pi / consts.two;
-          angles.lambda = consts.pi / consts.two;
-        } else if (isa<RZOp>(chain[middle])) {
-          angles.lambda = angles.theta;
-          angles.theta = consts.zero;
-        }
-      } else if (isOuter(chain[middle])) {
-        angles.lambda = angles.theta;
-        angles.theta = consts.zero;
-      } else if (const bool middleZ = isa<RZOp>(chain[middle].getOperation());
-                 middleZ != (basis == decomposition::SingleQubitBasis::XZX)) {
-        // RX conjugation exchanges Y and Z, with opposite quarter-turns.
-        const auto halfPi = consts.pi / consts.two;
-        angles.phi = middleZ ? halfPi : -halfPi;
-        angles.lambda = -angles.phi;
-      }
-      if (middle == 1) {
-        angles.lambda = sumAngles(angles.lambda, angle(chain.front()));
-      }
-      if (chain.size() == middle + 2) {
-        angles.phi = sumAngles(angles.phi, angle(chain.back()));
-      }
+      phase = decomposition::addRotationParameters(rewriter, loc, phase,
+                                                   correction);
     }
-
-    for (auto op : llvm::drop_begin(chain)) {
-      rewriter.replaceOp(op, op.getInputQubit(0));
-    }
-    Value qubit = hadamardPair && basis == decomposition::SingleQubitBasis::U
-                      ? decomposition::emitParameterizedEulerAngles(
-                            rewriter, loc, chain.front().getInputQubit(0),
-                            {
-                                angles.theta.getValue(),
-                                angles.phi.getValue(),
-                                angles.lambda.getValue(),
-                                angles.phase.getValue(),
-                            },
-                            synthesisBasis)
-                      : emitRuntimeEulerAngles(rewriter, loc,
-                                               chain.front().getInputQubit(0),
-                                               angles, synthesisBasis, consts);
-    rewriter.replaceOp(chain.front(), qubit);
-    return success();
+    return replaceChain(chain, rewriter,
+                        decomposition::emitParameterizedEulerAngles(
+                            rewriter, loc, input, *angles, synthesis));
   }
 
-  /// Merges a dynamic or mixed-angle chain through scalar SSA operations.
-  //
-  /// Fusion mode emits the requested basis directly.
+  /// Absorb diagonal gates into the outer angles of a single U.
   ///
-  /// Regular merge mode emits
-  /// U and applies its intrinsic global-phase correction:
-  ///   correction = totalInputPhase - (phi + lambda) / 2
-  /// Pass-level global-phase normalization combines and normalizes the result.
+  /// P(a) changes only the corresponding angle. RZ(a) also contributes
+  /// phase -a/2. Unless U synthesis is explicit, limit that correction
+  /// to the two outer angles of one Euler rotation.
+  LogicalResult
+  mergeSymbolic(ArrayRef<UnitaryOpInterface> chain, RewriterBase& rewriter,
+                const CompilerTarget::SynthesisBasis& basis) const {
+    const bool direct =
+        fusionBasis || phaseTerms.lookup(chain.front()->getBlock()) <= 2;
+    const auto outer = [direct](UnitaryOpInterface op) {
+      return (isa<POp>(op) ||
+              (isa<RZOp>(op) &&
+               (direct || mqt::valueToDouble(op.getParameter(0))))) &&
+             isSimpleAngle(op.getParameter(0));
+    };
+    const auto repeated = [](ArrayRef<UnitaryOpInterface> gates) {
+      return gates.size() > 1 && gates[0]->getName() == gates[1]->getName() &&
+             (!isa<POp>(gates.front()) ||
+              isNumeric(gates[0]) == isNumeric(gates[1]));
+    };
+    bool changed = false;
+    while (chain.size() >= 2) {
+      auto part = chain.take_while(isNumeric);
+      const bool numeric = part.size() > 1;
+      if (!numeric) {
+        part = chain.take_front(3);
+        if (!isHadamardConjugation(part)) {
+          // Keep identical neighbors together for same-axis cancellation.
+          auto middle = !repeated(chain) && outer(chain.front())
+                            ? chain.drop_front()
+                            : chain;
+          auto center = middle.front();
+          if (repeated(middle) ||
+              (isa<UOp, U2Op, ROp>(center) &&
+               (!fusionBasis ||
+                !llvm::all_of(center.getParameters(),
+                              [](Value v) { return isSimpleAngle(v); })))) {
+            chain = middle.drop_while([&](UnitaryOpInterface g) {
+              return g->getName() == center->getName();
+            });
+            continue;
+          }
+          auto tail = middle.drop_front();
+          if (!tail.empty() && outer(tail.front()) && !repeated(tail)) {
+            tail = tail.drop_front();
+          }
+          part = chain.drop_back(tail.size());
+        }
+      }
+      if (part.size() > 1) {
+        rewriter.setInsertionPointAfter(part.back());
+        if (succeeded(numeric ? tryMergeStaticChain(part, rewriter)
+                              : tryMergeDirectChain(part, rewriter, basis))) {
+          changed = true;
+          chain = chain.drop_front(part.size());
+          continue;
+        }
+      }
+      chain = chain.drop_front();
+    }
+    return success(changed);
+  }
+
+  /// Prefer direct identities before general runtime Euler extraction.
   LogicalResult mergeDynamicChain(
-      MutableArrayRef<UnitaryOpInterface> chain, RewriterBase& rewriter,
+      ArrayRef<UnitaryOpInterface> chain, RewriterBase& rewriter,
       const CompilerTarget::SynthesisBasis& synthesisBasis) const {
     const auto basis = synthesisBasis.singleQubit;
+    const bool runtime = hasRuntimeInputs(chain.front());
+    if (!runtime && basis == decomposition::SingleQubitBasis::U) {
+      return mergeSymbolic(chain, rewriter, synthesisBasis);
+    }
     if (succeeded(tryMergeDirectChain(chain, rewriter, synthesisBasis))) {
       return success();
     }
-    // OpenQASM supports direct Euler identities, but not the scalar expressions
-    // used for quaternion extraction. Distribute these controlled bodies later.
-    if (target != nullptr && chain.front()->getParentOfType<CtrlOp>()) {
-      if (auto moduleOp = chain.front()->getParentOfType<ModuleOp>()) {
-        const auto environment = moduleOp->getAttrOfType<mqt::TargetEnvAttr>(
-            mqt::TargetEnvAttr::name);
-        if (environment && environment.getPayloadSpecification()
-                                   .getFormat()
-                                   .getId()
-                                   .getValue() == mqt::OPENQASM_FORMAT_ID) {
-          return failure();
-        }
-      }
+    if (!runtime) {
+      return failure();
     }
     const Location loc = chain.front()->getLoc();
     const auto consts = makeConsts(rewriter, loc);
@@ -951,16 +1062,13 @@ struct MergeSingleQubitRotationGatesPattern final
           decomposition::normalizeRotationParameter(phaseAccum + phase);
     }
 
-    for (auto chainOp : llvm::drop_begin(chain)) {
-      rewriter.replaceOp(chainOp, chainOp.getInputQubit(0));
-    }
-
     const bool transformed = basis == decomposition::SingleQubitBasis::XZX ||
                              basis == decomposition::SingleQubitBasis::XYX;
     auto [theta, phi, lambda, eulerPhase] =
         transformed ? anglesFromQuaternion(hadamardConjugate(*qAccum), consts)
                     : anglesFromQuaternion(*qAccum, consts);
-    if (basis == decomposition::SingleQubitBasis::XZX) {
+    if (basis == decomposition::SingleQubitBasis::XZX ||
+        basis == decomposition::SingleQubitBasis::ZXZ) {
       phi = phi + consts.pi / consts.two;
       lambda = lambda - consts.pi / consts.two;
     } else if (basis == decomposition::SingleQubitBasis::XYX) {
@@ -968,31 +1076,26 @@ struct MergeSingleQubitRotationGatesPattern final
       lambda = lambda + consts.pi;
       eulerPhase = eulerPhase + consts.pi;
     }
-    const RuntimeEulerAngles angles{
-        .theta = theta,
-        .phi = phi,
-        .lambda = lambda,
-        .phase = phaseAccum + eulerPhase,
-    };
-    Value qubit =
-        emitRuntimeEulerAngles(rewriter, loc, chain.front().getInputQubit(0),
-                               angles, synthesisBasis, consts);
-    rewriter.replaceOp(chain.front(), qubit);
-    return success();
+    auto phase = phaseAccum + eulerPhase;
+    if (basis == decomposition::SingleQubitBasis::U) {
+      phase = phase - (phi + lambda) / consts.two;
+    }
+    auto head = chain.front();
+    auto qubit = decomposition::emitParameterizedEulerAngles(
+        rewriter, loc, head.getInputQubit(0),
+        {theta.getValue(), phi.getValue(), lambda.getValue(), phase.getValue()},
+        synthesisBasis);
+    return replaceChain(chain, rewriter, qubit);
   }
 
-  /// Matches the full chain, folds its quaternions with Hamilton products, and
-  /// emits one U operation or the requested fusion basis.
-  ///
-  /// Constant chains use numerical Euler synthesis; runtime chains use
-  /// quaternion composition.
+  /// Merge a full chain when its parameters admit the requested synthesis.
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
     if (!isMergeable(op) || !isChainStart(op)) {
       return failure();
     }
-    if (!fusionBasis && isChainEnd(op)) {
-      return mergeAcrossControls(op, rewriter);
+    if (isChainEnd(op)) {
+      return fusionBasis ? failure() : mergeAcrossControls(op, rewriter);
     }
     auto control = target != nullptr ? op->getParentOfType<CtrlOp>() : CtrlOp{};
     if (control) {
@@ -1027,9 +1130,6 @@ struct MergeSingleQubitRotationGatesPattern final
     }
 
     auto chain = collectChain(op);
-    if (target != nullptr && chain.size() == 1) {
-      return failure();
-    }
     // Emit helper operations at the chain tail next to the merged output.
     OpBuilder::InsertionGuard guard(rewriter);
     rewriter.setInsertionPointAfter(chain.back().getOperation());
@@ -1045,7 +1145,15 @@ struct MergeSingleQubitRotationGatesPattern final
           })) {
         return failure();
       }
-      if (target != nullptr && !control) {
+      if (target != nullptr) {
+        // Leave room for phase reduction in the exported expression.
+        const auto deepPhase = [](UnitaryOpInterface gate) {
+          return isa<POp>(gate) && !isSimpleAngle(gate.getParameter(0));
+        };
+        if (fusionBasis->singleQubit == decomposition::SingleQubitBasis::U &&
+            (deepPhase(chain.front()) || deepPhase(chain.back()))) {
+          return failure();
+        }
         return tryMergeDirectChain(chain, rewriter, *fusionBasis);
       }
       return mergeDynamicChain(chain, rewriter, *fusionBasis);
@@ -1070,15 +1178,17 @@ protected:
     auto* ctx = &getContext();
 
     RewritePatternSet patterns(ctx);
-    patterns.add<MergeSingleQubitRotationGatesPattern>(op);
+    auto merge =
+        RewritePattern::create<MergeSingleQubitRotationGatesPattern>(op);
+    const bool needsFolding = merge->needsFolding;
+    patterns.add(std::move(merge));
+    patterns.add(mergeParameterizedRotations<RXOp, false>, /*benefit=*/0);
+    patterns.add(mergeParameterizedRotations<RYOp, false>, /*benefit=*/0);
+    patterns.add(mergeParameterizedRotations<RZOp, false>, /*benefit=*/0);
+    patterns.add(mergeParameterizedRotations<POp, false>, /*benefit=*/0);
+    patterns.add(mergeParameterizedRotations<ROp, false>, /*benefit=*/0);
 
-    // Structured regions keep one block; region DCE would only walk the IR.
-    if (failed(applyPatternsGreedily(
-            op, std::move(patterns),
-            GreedyRewriteConfig{}
-                .setUseTopDownTraversal()
-                .setRegionSimplificationLevel(
-                    GreedySimplifyRegionLevel::Disabled))) ||
+    if (failed(mergeGates(op, std::move(patterns), needsFolding)) ||
         failed(mlir::mqt::normalizeGlobalPhases(op))) {
       signalPassFailure();
     }
@@ -1091,8 +1201,9 @@ protected:
 
 namespace mlir::qco::decomposition {
 
-void populateRotationCompositionPatterns(RewritePatternSet& patterns,
-                                         const CompilerTarget* target) {
+static void populateRotationCompositionPatterns(RewritePatternSet& patterns,
+                                                const CompilerTarget* target,
+                                                bool mergeHalfTurns) {
   const auto unrestricted = [&](StringRef name, size_t parameters) {
     if (target == nullptr) {
       return true;
@@ -1115,17 +1226,32 @@ void populateRotationCompositionPatterns(RewritePatternSet& patterns,
   }
   if (unrestricted("rz", 1)) {
     patterns.add(mergeParameterizedRotations<RZOp>);
-    patterns.add(mergeEquatorialHalfTurns);
+    if (mergeHalfTurns) {
+      patterns.add(mergeEquatorialHalfTurns);
+    }
   }
   if (unrestricted("r", 2)) {
     patterns.add(mergeParameterizedRotations<ROp>);
   }
 }
 
+void populateRotationCompositionPatterns(RewritePatternSet& patterns,
+                                         const CompilerTarget* target) {
+  populateRotationCompositionPatterns(patterns, target, true);
+}
+
 void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target) {
-  populateRotationCompositionPatterns(patterns, target);
+  // Equatorial synthesis emits two half turns for RZ. Folding them back
+  // into RZ in the same greedy rewrite would repeat indefinitely.
+  populateRotationCompositionPatterns(
+      patterns, target,
+      basis.singleQubit != SingleQubitBasis::R &&
+          basis.singleQubit != SingleQubitBasis::GPI);
+  if (target == nullptr) {
+    patterns.add(mergeParameterizedRotations<POp>);
+  }
   RZOp::getOptimizationPatterns(patterns, patterns.getContext());
   if (basis.singleQubit == SingleQubitBasis::ZSXX && target != nullptr) {
     return;

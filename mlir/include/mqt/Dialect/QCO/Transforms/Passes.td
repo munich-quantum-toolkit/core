@@ -169,8 +169,8 @@ def MergeSingleQubitRotationGates
   let summary =
       "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
-    Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. These runs take precedence over merging across
+    Tries to merge each maximal run of at least two supported gates on the
+    same qubit into a single U gate. These runs take precedence over merging across
     controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
 
@@ -187,12 +187,19 @@ def MergeSingleQubitRotationGates
     In `qco.pow` bodies and their transitive callees, only adjacent gates
     merge. Rounding can change the principal value of a fractional power.
 
-    Constant runs use the matrix composition and Euler synthesis shared with
-    native-target synthesis. Identity runs need no gate.
-    Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly;
-    either outer RZ may be absent. H/RZ pairs in either order also use direct
-    angles via Hadamard conjugation. Other dynamic chains use quaternion
-    composition and emit `arith` / `math` expressions for runtime Euler angles.
+    Constant runs use matrix composition and Euler synthesis, including
+    constant subsequences in a symbolic run. Identity runs need no gate.
+    Adjacent RX, RY, RZ, P or R gates of the same kind and axis can combine
+    by adding angles or cancelling opposite terms. After counting repeated
+    terms, adjacent fusion groups up to four distinct terms per sum to limit
+    the cost of substituting independent parameters.
+
+    For named inputs and gate arguments, the pass uses direct identities
+    such as H RZ(a) H = RX(a) and P(a) RY(b) P(c) = U(b,c,a). It keeps
+    symbolic RZ rotations separate if more than two could contribute to
+    a block's global phase. The U basis of `fuse-single-qubit-unitary-runs`
+    prioritizes gate count. Entry functions with only positional runtime
+    angles can also use quaternion composition for general mixed runs.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -242,7 +249,10 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    Other dynamic chains use runtime Euler-angle extraction.
+    For named inputs and gate arguments, the pass lowers remaining gates
+    separately in the requested basis. This can produce more gates than
+    binding the parameters before fusion. Without a target, entry functions
+    with only positional runtime angles can use quaternion composition.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable
