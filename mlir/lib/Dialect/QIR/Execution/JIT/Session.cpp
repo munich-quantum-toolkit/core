@@ -301,9 +301,10 @@ template <typename T>
 using AdapterArg = std::conditional_t<std::is_same_v<T, bool>, uint8_t, T>;
 
 template <typename R, typename... Args>
-static void addSymbol(RuntimeRegistry& registry, llvm::StringLiteral name,
-                      R (*function)(Args...),
-                      R (*adapter)(AdapterArg<Args>...) = nullptr) {
+static void
+addSymbol(RuntimeRegistry& registry, llvm::StringLiteral name,
+          R (*function)(Args...),
+          std::type_identity_t<R (*)(AdapterArg<Args>...)> adapter = nullptr) {
   static constexpr std::array<AbiType, sizeof...(Args)> PARAMETERS{
       abiType<Args>()...};
   const auto address = adapter != nullptr
