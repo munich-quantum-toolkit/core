@@ -4363,7 +4363,10 @@ private:
     RewritePatternSet patterns(&getContext());
     memref::populateComposeSubViewPatterns(patterns, &getContext());
     memref::populateFoldMemRefAliasOpPatterns(patterns);
-    if (failed(applyPatternsGreedily(moduleOp, std::move(patterns)))) {
+    if (failed(applyPatternsGreedily(
+            moduleOp, std::move(patterns),
+            GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                GreedySimplifyRegionLevel::Disabled)))) {
       return moduleOp.emitError("array view folding did not converge");
     }
     // Lower the introduced affine index arithmetic like lower-affine, whose

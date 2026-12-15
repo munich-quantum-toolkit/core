@@ -22,6 +22,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/BitVector.h"
@@ -137,7 +138,9 @@ static LogicalResult bind(ModuleOp moduleOp,
   }
   auto pm = PassManager::on<func::FuncOp>(moduleOp.getContext());
   // Eliminate dead branches before verifying folded gate parameters.
-  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+  }));
   return pm.run(entry);
 }
 std::vector<std::string> QCProgram::parameters() const {

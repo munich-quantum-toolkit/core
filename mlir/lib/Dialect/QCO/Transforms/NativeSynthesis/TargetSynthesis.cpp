@@ -1760,7 +1760,9 @@ protected:
     ModuleOp moduleOp = getOperation();
     if (cleanup_ && !cleanupWires(moduleOp, /*beforeSynthesis=*/true)) {
       OpPassManager pm(ModuleOp::getOperationName());
-      pm.addPass(createCanonicalizerPass());
+      pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+          .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+      }));
       // Share classical reads before synthesis splits their uses.
       pm.addPass(createCSEPass());
       if (failed(runPipeline(pm, moduleOp))) {
