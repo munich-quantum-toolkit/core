@@ -949,7 +949,11 @@ TEST(CompilerQDMIAdapterTest,
 
   const auto restricted = llvm::cantFail(mlir::PayloadSpecification::create(
       payload.format(), {{.id = "forward-branching"}}));
-  auto input = mlir::QCProgram::fromOpenQASMString(source);
+  // A conditional register write needs Boolean storage, which requires QIR
+  // arrays.
+  auto input = mlir::QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit[2] c; "
+      "h q[0]; c[0] = measure q[0]; if (c[0]) { c[1] = measure q[1]; }");
   MQT_ASSERT_SUCCESS(input);
   std::string diagnostics;
   const auto context = input->context();

@@ -24,18 +24,15 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
-#include "llvm/CodeGen/CommandFlags.h"
-#include "llvm/ExecutionEngine/JITEventListener.h"
 #include "llvm/ExecutionEngine/JITSymbol.h"
 #include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/CoreContainers.h"
-#include "llvm/ExecutionEngine/Orc/Debugging/DebuggerSupport.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
-#include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
 #include "llvm/IR/Attributes.h"
@@ -57,7 +54,6 @@
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Casting.h"
-#include "llvm/Support/Debug.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -177,27 +173,6 @@ static auto readOutputSchema(const llvm::Function& entryPoint)
     return Runtime::OutputSchema::Ordered;
   }
   return Runtime::OutputSchema::Labeled;
-}
-
-static int mingwNoopMain() {
-  // Cygwin and MinGW insert calls from the main function to the runtime
-  // function __main. The __main function is responsible for setting up main's
-  // environment (e.g. running static constructors), however this is not needed
-  // when running under lli: the executor process will have run non-JIT ctors,
-  // and ORC will take care of running JIT'd ctors. To avoid a missing symbol
-  // error we just implement __main as a no-op.
-  return 0;
-}
-
-// Try to enable debugger support for the given instance.
-// This always returns success, but prints a warning if it's not able to enable
-// debugger support.
-static Error tryEnableDebugSupport(llvm::orc::LLJIT& jit) {
-  if (auto err = enableDebuggerSupport(jit)) {
-    [[maybe_unused]] const std::string errMsg = toString(std::move(err));
-    LLVM_DEBUG(llvm::dbgs() << DEBUG_TYPE ": " << errMsg << "\n");
-  }
-  return Error::success();
 }
 
 namespace {
@@ -460,14 +435,6 @@ JitSession::JitSession(Execution execution, std::optional<uint64_t> randomSeed,
 Expected<std::unique_ptr<JitSession>>
 JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
                    Execution execution, std::optional<uint64_t> randomSeed,
-                   llvm::raw_ostream* output, std::optional<size_t> maxQubits) {
-  return create(irBytes, bufferName, execution, randomSeed, output, maxQubits,
-                {});
-}
-
-Expected<std::unique_ptr<JitSession>>
-JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
-                   Execution execution, std::optional<uint64_t> randomSeed,
                    llvm::raw_ostream* output, std::optional<size_t> maxQubits,
                    llvm::StringRef expectedProfile) {
   auto loadedModule = loadModuleFromMemory(irBytes, bufferName);
@@ -480,8 +447,8 @@ JitSession::create(llvm::StringRef irBytes, llvm::StringRef bufferName,
     session->runtime_->maxQubits_ =
         std::min(*maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
   }
-  if (auto error = session->initialize(std::move(*loadedModule), execution,
-                                       expectedProfile)) {
+  if (auto error =
+          session->initialize(std::move(*loadedModule), expectedProfile)) {
     // A failed construction must not run program destructors.
     session->jit_.reset();
     return error;
@@ -509,25 +476,44 @@ Expected<int64_t> JitSession::runWithRuntime(Runtime& runtime) {
   return code;
 }
 
-Expected<int64_t> JitSession::sample(size_t shots,
-                                     std::vector<std::string>& results,
-                                     bool* stateAvailable, bool emitHeader) {
-  return sampleWithRuntime(*runtime_, shots, results, emitHeader,
-                           stateAvailable);
+/// Validate the session before modifying caller-owned shot or count buffers.
+static Error prepareSampling(Execution execution, bool* stateAvailable) {
+  if (stateAvailable != nullptr) {
+    *stateAvailable = false;
+  }
+  if (execution != Execution::Sampling) {
+    return createStringError(std::make_error_code(std::errc::invalid_argument),
+                             "Cannot sample a QIR state-extraction session");
+  }
+  return Error::success();
 }
 
-Expected<int64_t>
-JitSession::sample(size_t shots,
-                   llvm::function_ref<void(std::string_view)> emit,
-                   bool* stateAvailable, bool emitHeader,
-                   std::optional<SampledOutput>* terminalOutput) {
-  return sampleWithRuntimeImpl(*runtime_, shots, emit, emitHeader,
-                               stateAvailable, terminalOutput);
+Expected<int64_t> JitSession::sample(size_t shots,
+                                     std::vector<std::string>& results,
+                                     bool* stateAvailable) {
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
+  }
+  results.clear();
+  results.reserve(shots);
+  return sample(
+      shots, [&](std::string_view shot) { results.emplace_back(shot); },
+      stateAvailable);
+}
+
+Expected<int64_t> JitSession::sample(
+    size_t shots, llvm::function_ref<void(std::string_view)> emit,
+    bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
+  return sampleWithRuntimeImpl(*runtime_, shots, emit, stateAvailable,
+                               terminalOutput);
 }
 
 Expected<int64_t>
 JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
                          bool* stateAvailable) {
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
+  }
   counts.clear();
   auto& runtime = *runtime_;
   auto* output = runtime.os;
@@ -543,9 +529,6 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
       runtime.deferredOutputs_ = nullptr;
     });
     if (auto code = runWithRuntime(runtime); !code || *code != 0) {
-      if (stateAvailable != nullptr) {
-        *stateAvailable = false;
-      }
       return code;
     }
     if (!runtime.invalidStateExtraction_) {
@@ -564,10 +547,7 @@ JitSession::sampleCounts(size_t shots, std::map<std::string, size_t>& counts,
   if (!canSampleBranches() || shots == 0) {
     return sample(
         shots, [&](std::string_view shot) { ++counts[std::string(shot)]; },
-        stateAvailable, false);
-  }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
+        stateAvailable);
   }
   return sampleBranchesWithRuntime(
       runtime, shots,
@@ -613,55 +593,24 @@ Expected<int64_t> JitSession::sampleBranchesWithRuntime(
 
 Expected<int64_t>
 JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
-                              std::vector<std::string>& results,
-                              bool emitHeader, bool* stateAvailable) {
-  if (&runtime != runtime_.get() && !shareCompiledCode_) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "QIR entry point cannot be shared across workers");
-  }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
-  }
-  if (execution_ != Execution::Sampling) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Cannot sample a QIR state-extraction session");
-  }
-  results.clear();
-  results.reserve(shots);
-  return sampleWithRuntimeImpl(
-      runtime, shots,
-      [&](std::string_view shot) { results.emplace_back(shot); }, emitHeader,
-      stateAvailable, nullptr);
-}
-
-Expected<int64_t>
-JitSession::sampleWithRuntime(Runtime& runtime, size_t shots,
                               llvm::function_ref<void(std::string_view)> emit,
-                              bool emitHeader, bool* stateAvailable) {
-  return sampleWithRuntimeImpl(runtime, shots, emit, emitHeader, stateAvailable,
-                               nullptr);
+                              bool* stateAvailable) {
+  return sampleWithRuntimeImpl(runtime, shots, emit, stateAvailable, nullptr);
 }
 
 Expected<int64_t> JitSession::sampleWithRuntimeImpl(
     Runtime& runtime, size_t shots,
-    llvm::function_ref<void(std::string_view)> emit, bool emitHeader,
-    bool* stateAvailable, std::optional<SampledOutput>* terminalOutput) {
+    llvm::function_ref<void(std::string_view)> emit, bool* stateAvailable,
+    std::optional<SampledOutput>* terminalOutput) {
   if (&runtime != runtime_.get() && !shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
   }
-  if (stateAvailable != nullptr) {
-    *stateAvailable = false;
-  }
-  if (execution_ != Execution::Sampling) {
-    return createStringError(std::make_error_code(std::errc::invalid_argument),
-                             "Cannot sample a QIR state-extraction session");
+  if (auto error = prepareSampling(execution_, stateAvailable)) {
+    return error;
   }
   if (terminalOutput != nullptr) {
     terminalOutput->reset();
-  }
-  if (emitHeader) {
-    runtime.outputProgramHeader();
   }
   const auto execute = [&] {
     if (!initializesRuntime_) {
@@ -737,7 +686,7 @@ bool JitSession::canShareCompiledCode() const { return shareCompiledCode_; }
 
 Expected<std::unique_ptr<Runtime>>
 JitSession::makeWorkerRuntime(uint64_t seed) const {
-  if (!shareCompiledCode_ || execution_ != Execution::Sampling) {
+  if (!shareCompiledCode_) {
     return createStringError(std::make_error_code(std::errc::invalid_argument),
                              "QIR entry point cannot be shared across workers");
   }
@@ -755,8 +704,6 @@ JitSession::makeWorkerRuntime(uint64_t seed) const {
 void JitSession::initNativeTargets() {
   static std::once_flag flag;
   std::call_once(flag, [] {
-    static const llvm::codegen::RegisterCodeGenFlags CGF;
-
     // If we have a native target, initialize it to ensure it is linked in and
     // usable by the JIT.
     llvm::InitializeNativeTarget();
@@ -918,13 +865,15 @@ static Error normalizeNativeQISNames(llvm::Module& module) {
 }
 
 Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
-                             const Execution execution,
                              llvm::StringRef expectedProfile) {
+  const auto execution = execution_;
 
   std::string entryPointName;
   SelectedSymbols runtimeSymbols;
   bool hasAggregateLoads = false;
   bool allowTerminalSampling = false;
+  bool hasLoops = false;
+  bool closedModule = false;
   auto preparation = loadedModule.withModuleDo([&](llvm::Module& module)
                                                    -> Error {
     if (auto error = normalizeNativeQISNames(module)) {
@@ -937,22 +886,32 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
           std::make_error_code(std::errc::invalid_argument),
           "Invalid QIR module: " + verification);
     }
-    // Missing version flags remain valid for existing authored programs.
+    // Runtime declarations are type-checked below, so a QIR 1 program runs
+    // when its calls match; later minor versions are assumed compatible.
     for (const auto* key : {"qir_major_version", "qir_minor_version"}) {
-      if (auto* metadata = module.getModuleFlag(key)) {
-        const auto* value =
-            llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
-        if (value == nullptr || value->getValue().isNegative() ||
-            (llvm::StringRef(key) == "qir_major_version" &&
-             value->getValue() != 2)) {
-          return createStringError(
-              std::make_error_code(std::errc::invalid_argument),
-              "QIR requires nonnegative numeric version flags and major "
-              "version 2");
-        }
+      auto* metadata = module.getModuleFlag(key);
+      if (!metadata) {
+        continue;
+      }
+      const auto* value =
+          llvm::mdconst::dyn_extract<llvm::ConstantInt>(metadata);
+      if (value == nullptr || value->getValue().isNegative() ||
+          (llvm::StringRef(key) == "qir_major_version" &&
+           value->getValue() != 1 && value->getValue() != 2)) {
+        return createStringError(
+            std::make_error_code(std::errc::invalid_argument),
+            "QIR requires nonnegative numeric version flags and major "
+            "version 1 or 2");
       }
     }
     for (const auto& function : module) {
+      if (!hasLoops && function.size() > 1) {
+        llvm::SmallVector<
+            std::pair<const llvm::BasicBlock*, const llvm::BasicBlock*>>
+            backEdges;
+        llvm::FindFunctionBackedges(function, backEdges);
+        hasLoops = !backEdges.empty();
+      }
       for (const auto& block : function) {
         for (const auto& instruction : block) {
           hasAggregateLoads |= llvm::isa<llvm::LoadInst>(instruction) &&
@@ -968,9 +927,9 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
         }
       }
     }
-    shareCompiledCode_ =
-        execution == Execution::Sampling &&
-        // A shared entry point skips each peer runtime's lifecycle hooks.
+    // A closed module has no lifecycle hooks, mutable or external state, or
+    // foreign functions such as `atexit`.
+    closedModule =
         module.getNamedGlobal("llvm.global_ctors") == nullptr &&
         module.getNamedGlobal("llvm.global_dtors") == nullptr &&
         llvm::all_of(module.globals(),
@@ -983,6 +942,8 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
                  function.isIntrinsic() ||
                  function.getName().starts_with("__quantum__");
         });
+    // A shared entry point skips each peer runtime's lifecycle hooks.
+    shareCompiledCode_ = execution == Execution::Sampling && closedModule;
     auto selected = selectEntryPoint(module);
     if (!selected) {
       return selected.takeError();
@@ -1087,30 +1048,23 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
     }
     host->getTargetTriple() = *tt;
   }
+  // Loop-free code runs at most once per shot, mostly as runtime calls:
+  // optimized instruction selection and register allocation cost more than
+  // they save. Classical loops still benefit from them.
+  if (!hasLoops) {
+    host->setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
+  }
   builder.setJITTargetMachineBuilder(*host);
+  // The default platform compiles helper modules to run initializers and
+  // `atexit` handlers, which a closed module cannot have.
+  if (closedModule) {
+    builder.setPlatformSetUp(llvm::orc::setUpInactivePlatform);
+  }
 
   // Apply the module's explicit data layout if present.
   if (dl) {
     builder.setDataLayout(dl);
   }
-
-  // Optional architecture override from the -march codegen flag.
-  if (!llvm::codegen::getMArch().empty()) {
-    builder.getJITTargetMachineBuilder()->getTargetTriple().setArchName(
-        llvm::codegen::getMArch());
-  }
-
-  // Apply CPU, features, relocation model, and code model from codegen flags.
-  if (const auto cpu = llvm::codegen::getCPUStr(); !cpu.empty()) {
-    builder.getJITTargetMachineBuilder()->setCPU(cpu);
-  }
-  builder.getJITTargetMachineBuilder()
-      ->addFeatures(llvm::codegen::getFeatureList())
-      .setRelocationModel(llvm::codegen::getExplicitRelocModel())
-      .setCodeModel(llvm::codegen::getExplicitCodeModel());
-
-  // Enable debugging of JIT'd code (only works on JITLink for ELF and MachO).
-  builder.setPrePlatformSetup(tryEnableDebugSupport);
 
   // Build the JIT.
   auto expectedJit = builder.create();
@@ -1129,33 +1083,6 @@ Error JitSession::initialize(llvm::orc::ThreadSafeModule loadedModule,
   if (auto err =
           jd.define(llvm::orc::absoluteSymbols(std::move(hostSymbols)))) {
     return err;
-  }
-
-  // GDB listener (no error path)
-  auto* objLayer = &jit_->getObjLinkingLayer();
-  if (auto* rtDyldObjLayer =
-          dyn_cast<llvm::orc::RTDyldObjectLinkingLayer>(objLayer)) {
-    rtDyldObjLayer->registerJITEventListener(
-        *llvm::JITEventListener::createGDBRegistrationListener());
-  }
-
-  // If this is a Mingw or Cygwin executor then we need to alias __main to
-  // orc_rt_int_void_return_0.
-  if (jit_->getTargetTriple().isOSCygMing()) {
-    auto& workaroundJD = jit_->getProcessSymbolsJITDylib()
-                             ? *jit_->getProcessSymbolsJITDylib()
-                             : jit_->getMainJITDylib();
-    if (auto err = workaroundJD.define(llvm::orc::absoluteSymbols({
-            {
-                jit_->mangleAndIntern("__main"),
-                {
-                    llvm::orc::ExecutorAddr::fromPtr(mingwNoopMain),
-                    llvm::JITSymbolFlags::Exported,
-                },
-            },
-        }))) {
-      return err;
-    }
   }
 
   // Avoid optimizer startup for programs eligible for terminal sampling.

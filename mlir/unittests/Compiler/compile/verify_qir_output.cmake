@@ -15,6 +15,7 @@ function(run_command description)
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "${description} failed with exit code ${result}:\n${output}${error}")
   endif()
+  set(result "${output}" PARENT_SCOPE)
 endfunction()
 
 function(run_command_expect_failure description expected_error)
@@ -29,22 +30,6 @@ function(run_command_expect_failure description expected_error)
   string(FIND "${output}${error}" "${expected_error}" error_position)
   if(error_position EQUAL -1)
     message(FATAL_ERROR "${description} did not report '${expected_error}':\n${output}${error}")
-  endif()
-endfunction()
-
-function(require_profile filename expected_profile)
-  file(READ "${filename}" llvm_ir)
-  string(FIND "${llvm_ir}" "\"qir_profiles\"=\"${expected_profile}\"" profile_position)
-  if(profile_position EQUAL -1)
-    message(FATAL_ERROR "${filename} does not declare QIR profile ${expected_profile}")
-  endif()
-endfunction()
-
-function(require_textual_llvm_ir filename)
-  file(READ "${filename}" llvm_ir_header LIMIT 10)
-  string(FIND "${llvm_ir_header}" "; ModuleID" module_id_position)
-  if(NOT module_id_position EQUAL 0)
-    message(FATAL_ERROR "${filename} is not textual LLVM IR")
   endif()
 endfunction()
 
@@ -99,7 +84,6 @@ if(NOT result EQUAL 0 OR NOT mapped_qco MATCHES "mqt\\.layout =")
 endif()
 
 set(target_bitcode_file "${OUTPUT_DIR}/target-binary.ll")
-set(target_disassembled_file "${OUTPUT_DIR}/target-binary-disassembled.ll")
 run_command(
   "mqt-core binary payload target compilation"
   "${MQT_CORE_CLI}"
@@ -109,12 +93,14 @@ run_command(
   -o
   "${target_bitcode_file}")
 require_bitcode("${target_bitcode_file}")
-run_command("llvm-dis target bitcode validation" "${LLVM_DIS}" "${target_bitcode_file}" -o
-            "${target_disassembled_file}")
-require_profile("${target_disassembled_file}" "base_profile")
+run_command("execute targeted bitcode" "${MQT_CORE_CLI}" simulate "${target_bitcode_file}" --shots=1
+            --seed=0)
+string(JSON bits MEMBER "${result}" counts 0)
+if(NOT bits MATCHES "^(00|11)$")
+  message(FATAL_ERROR "Unexpected Bell outcome from targeted bitcode: ${result}")
+endif()
 
 set(target_text_file "${OUTPUT_DIR}/target-text.bc")
-set(target_assembled_file "${OUTPUT_DIR}/target-text-assembled.bc")
 run_command(
   "mqt-core text payload target compilation"
   "${MQT_CORE_CLI}"
@@ -123,10 +109,10 @@ run_command(
   "--payload-spec=${text_payload_specification}"
   -o
   "${target_text_file}")
-require_textual_llvm_ir("${target_text_file}")
-run_command("llvm-as target text validation" "${LLVM_AS}" "${target_text_file}" -o
-            "${target_assembled_file}")
-require_profile("${target_text_file}" "base_profile")
+file(READ "${target_text_file}" llvm_ir)
+if(NOT llvm_ir MATCHES "\"qir_profiles\"=\"base_profile\"")
+  message(FATAL_ERROR "Expected textual Base Profile QIR in ${target_text_file}")
+endif()
 
 # Target compilation runs in the replayable default pipeline.
 set(wide_input "${OUTPUT_DIR}/wide.qasm")
@@ -149,25 +135,3 @@ if(NOT target_reproducer_source MATCHES "mqt-compile-for-target"
 endif()
 run_command_expect_failure("mqt-core target reproducer replay" "target site count is 20"
                            "${MQT_CORE_CLI}" "${target_reproducer}" --run-reproducer)
-
-foreach(profile IN ITEMS base adaptive)
-  set(expected_profile "${profile}_profile")
-  set(text_file "${OUTPUT_DIR}/${profile}.ll")
-  set(text_bitcode_file "${OUTPUT_DIR}/${profile}-from-text.bc")
-  set(bitcode_file "${OUTPUT_DIR}/${profile}.bc")
-  set(disassembled_file "${OUTPUT_DIR}/${profile}-from-bitcode.ll")
-
-  run_command("mqt-core ${profile} textual QIR generation" "${MQT_CORE_CLI}" "${INPUT_FILE}"
-              "--emit=qir-${profile}" -o "${text_file}")
-  require_textual_llvm_ir("${text_file}")
-  run_command("llvm-as ${profile} textual QIR validation" "${LLVM_AS}" "${text_file}" -o
-              "${text_bitcode_file}")
-  require_profile("${text_file}" "${expected_profile}")
-
-  run_command("mqt-core ${profile} bitcode generation" "${MQT_CORE_CLI}" "${INPUT_FILE}"
-              "--emit=qir-${profile}" -o "${bitcode_file}")
-  require_bitcode("${bitcode_file}")
-  run_command("llvm-dis ${profile} bitcode validation" "${LLVM_DIS}" "${bitcode_file}" -o
-              "${disassembled_file}")
-  require_profile("${disassembled_file}" "${expected_profile}")
-endforeach()

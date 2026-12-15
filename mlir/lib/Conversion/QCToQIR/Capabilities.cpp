@@ -8,16 +8,16 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Target/QIR/Capabilities.h"
+#include "mqt/Conversion/QCToQIR/Capabilities.h"
 
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 
-#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/LogicalResult.h"
@@ -48,7 +48,6 @@ LogicalResult validateCapabilities(ModuleOp moduleOp,
     }
     return success();
   };
-  const auto optionalFeatures = llvm::ArrayRef(OPTIONAL_CAPABILITIES);
   for (auto flags : moduleOp.getOps<LLVM::ModuleFlagsOp>()) {
     for (auto attribute : flags.getFlags()) {
       const auto flag = cast<LLVM::ModuleFlagAttr>(attribute);
@@ -76,14 +75,13 @@ LogicalResult validateCapabilities(ModuleOp moduleOp,
         }
         continue;
       }
-      const auto* const feature =
-          llvm::find_if(optionalFeatures,
-                        [&](const auto& entry) { return key == entry.first; });
-      if (feature != optionalFeatures.end() &&
-          failed(requireCapability(
-              feature->second,
-              feature->second == ProgramCapability::MULTIWAY_BRANCHING))) {
-        return failure();
+      for (const auto& feature : ::qir::MODULE_FLAGS) {
+        if (feature.key == key && !feature.capability.empty() &&
+            failed(requireCapability(
+                feature.capability,
+                feature.capability == ProgramCapability::MULTIWAY_BRANCHING))) {
+          return failure();
+        }
       }
     }
   }

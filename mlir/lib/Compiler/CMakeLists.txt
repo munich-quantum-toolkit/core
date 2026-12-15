@@ -123,6 +123,7 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
+  QIRExport.cpp
   ResonatorRouting.cpp
   ResonatorScheduler.cpp
   TerminalReadout.cpp
@@ -140,7 +141,8 @@ add_mlir_library(
   MLIRQCOToQC
   MLIRQCOToJeff
   MLIRQCToQIR
-  MLIRQIRTranslation
+  LLVMBitWriter
+  MLIRTargetLLVMIRExport
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation
   MLIRJeffTranslation

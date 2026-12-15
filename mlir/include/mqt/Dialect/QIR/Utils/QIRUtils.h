@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
@@ -159,6 +158,7 @@ inline StringRef selectQISFunctionName(const StringRef body,
 /// the first argument is an array of controls and the second is either the
 /// single target or a tuple containing parameters followed by targets.
 /// Qubit stores carry a role attribute for resource counting after lowering.
+/// Returns null after diagnosing a symbol conflict.
 LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor, Location loc,
                          ValueRange parameters, ValueRange controls,
                          ValueRange targets, StringRef fnName);
@@ -185,7 +185,7 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 /// @param op The operation requesting the function (for context)
 /// @param fnName The name of the QIR function
 /// @param fnType The LLVM function type signature
-/// @return The LLVM function declaration
+/// @return The declaration, or null after diagnosing a symbol conflict.
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType);
@@ -225,22 +225,16 @@ struct ClassicalRegister {
   bool record = true;
   /// Adaptive Profile: a fixed-size computed register uses i1 storage.
   bool booleanStorage = false;
+  /// Each bit uses a static Result pointer in `results` without storage.
+  bool staticResults = false;
   /// Number of bits in the register.
-  std::variant<int64_t, Value> size = int64_t{0};
-  /// Adaptive Profile: first static result ID for a returned register.
+  int64_t size = 0;
+  /// First static result ID of a register with static or array-backed Results.
   int64_t resultOffset = 0;
-  /// Base Profile: Pre-allocated result pointer for each bit.
+  /// Static Result pointer of each bit if `staticResults` is set.
   SmallVector<Value> results;
   /// Adaptive Profile: The backing array of Result pointers or i1 values.
   Value array;
-};
-
-/// An indexed scalar result for output recording; its pointer may be dynamic.
-struct StaticResult {
-  /// The result pointer.
-  Value pointer;
-  /// Whether the result should be recorded in the output.
-  bool record = false;
 };
 
 /// Elements captured in row-major order before QIR output recording.
@@ -260,29 +254,11 @@ struct OutputRecord {
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.
 ///
-/// Call once with all outputs when finalizing the entry function. Discard the
-/// module on failure, including when a symbol conflicts with a runtime
-/// recorder.
+/// Call once with all outputs when finalizing the entry function \p main.
+/// Discard the module on failure, including when a symbol conflicts with a
+/// runtime recorder.
 [[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
-                                                Operation* anchor,
+                                                LLVM::LLVMFuncOp main,
                                                 ArrayRef<OutputRecord> outputs);
-
-/// Helper to resolve a variant of either `int64_t` type or `Value` type
-/// to a `Value`
-///
-/// Helper function to resolve a given variant to a `Value`. Creates an
-/// `LLVM::ConstantOp` from the `int64_t` value. If the variant holds a `Value`,
-/// return it directly.
-[[nodiscard]] inline Value
-resolveIntVariant(OpBuilder& builder, Location loc,
-                  const std::variant<int64_t, Value>& variant) {
-  if (const auto* value = std::get_if<Value>(&variant)) {
-    return *value;
-  }
-  return LLVM::ConstantOp::create(
-             builder, loc, builder.getI64Type(),
-             builder.getIndexAttr(std::get<int64_t>(variant)))
-      .getResult();
-}
 
 } // namespace mlir::qir
