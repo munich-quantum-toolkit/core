@@ -2483,17 +2483,8 @@ private:
       return failExpression(value, "unmapped block argument");
     }
     if (auto constant = dyn_cast<arith::ConstantOp>(operation)) {
-      // Formatting a float is costly, and circuits repeat their angles.
-      if (auto floating = dyn_cast<FloatAttr>(constant.getValue());
-          floating && floating.getValue().isFinite()) {
-        auto [text, inserted] = floatTexts_.try_emplace(floating);
-        if (inserted) {
-          text->second = *emitConstant(floating, constant.getLoc());
-        }
-        return text->second;
-      }
-      return emitConstant(constant.getValue(), constant.getLoc(),
-                          context != ExpressionContext::Scalar);
+      return emitCachedConstant(constant.getValue(), constant.getLoc(),
+                                context != ExpressionContext::Scalar);
     }
     if (isa<ub::PoisonOp>(operation)) {
       return failExpression(value, "poison values are not supported");
@@ -2800,6 +2791,21 @@ private:
     }
     return failExpression(value,
                           "unsupported expression operation '" + name + "'");
+  }
+
+  /// Formatting a float is costly, and circuits repeat their angles.
+  [[nodiscard]] FailureOr<std::string>
+  emitCachedConstant(Attribute attribute, Location location,
+                     bool bitVectorContext = false) {
+    auto floating = dyn_cast<FloatAttr>(attribute);
+    if (!floating || !floating.getValue().isFinite()) {
+      return emitConstant(attribute, location, bitVectorContext);
+    }
+    auto [text, inserted] = floatTexts_.try_emplace(floating);
+    if (inserted) {
+      text->second = *emitConstant(floating, location);
+    }
+    return text->second;
   }
 
   [[nodiscard]] static FailureOr<std::string>
@@ -3559,7 +3565,7 @@ private:
   [[nodiscard]] FailureOr<std::string> emitGateParameter(Value value) {
     if (version2_ && !gateNames_.contains(function)) {
       if (auto constant = mqt::valueToConstantAttr(value, constantValues_)) {
-        return emitConstant(constant, value.getLoc());
+        return emitCachedConstant(constant, value.getLoc());
       }
       return failExpression(
           value, "OpenQASM 2 requires bound constant gate parameters");
