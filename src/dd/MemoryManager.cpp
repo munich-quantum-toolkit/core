@@ -11,7 +11,9 @@
 #include "dd/MemoryManager.hpp"
 
 #include "dd/LinkedListBase.hpp"
+#include "dd/Node.hpp"
 
+#include "llvm/Support/Compiler.h"
 #include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
@@ -65,13 +67,20 @@ LLBase* MemoryManager::get() {
 void MemoryManager::returnEntry(LLBase& entry) noexcept {
   entry.setNext(available);
   available = &entry;
+  __asan_poison_memory_region(&entry, entrySize_);
   ++stats.numAvailableForReuse;
   --stats.numUsed;
+}
+
+void MemoryManager::returnEntry(NodeBase& node) noexcept {
+  node.unmark();
+  returnEntry(static_cast<LLBase&>(node));
 }
 
 void MemoryManager::reset() {
   const auto numAllocations = stats.numAllocations;
   chunks.resize(1U);
+  __asan_unpoison_memory_region(chunks[0].first.get(), chunks[0].second);
 
   available = nullptr;
   chunkIt = chunks[0].first.get();
@@ -91,6 +100,7 @@ LLBase* MemoryManager::getEntryFromAvailableList() noexcept {
   assert(entryAvailableForReuse());
 
   auto* entry = available;
+  __asan_unpoison_memory_region(entry, entrySize_);
   available = available->next();
   if (available != nullptr) {
 #if defined(__clang__) || defined(__GNUC__)

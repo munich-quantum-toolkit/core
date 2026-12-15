@@ -20,18 +20,24 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/TypeID.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Casting.h"
 
 #include <algorithm>
 #include <array>
@@ -50,15 +56,12 @@ namespace mlir::qco {
 #define GEN_PASS_DEF_COMBINECONTROLLEDGATES
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc"
 
-static std::optional<double> rotationAngle(UnitaryOpInterface op) {
-  if (op.getNumParams() != 0) {
-    auto angle = mqt::valueToDouble(op.getParameter(0));
-    return angle && std::isfinite(*angle) ? angle : std::nullopt;
+static std::optional<double> rotationAngle(Operation* op) {
+  if (op->getNumOperands() > 1 || isa<IdOp>(op)) {
+    return getLiteralRotationAngle(op);
   }
-  if (isa<IdOp>(op)) {
-    return 0.;
-  }
-  const auto period = mqt::getFixedGatePowerPeriod(op.getBaseSymbol());
+  const auto period =
+      mqt::getFixedGatePowerPeriod(op->getName().stripDialect());
   return (isa<SdgOp, TdgOp, SXdgOp>(op) ? -2. : 2.) * std::numbers::pi / period;
 }
 
@@ -76,7 +79,7 @@ struct Basis {
       return Basis{.tilt = half, .azimuth = 0.};
     }
     if (isa<SXOp, SXdgOp, RXOp, RYOp>(op)) {
-      if (auto angle = rotationAngle(cast<UnitaryOpInterface>(op))) {
+      if (auto angle = rotationAngle(op)) {
         const auto tilt = inverse ? -*angle : *angle;
         return Basis{.tilt = tilt, .azimuth = isa<RYOp>(op) ? 0. : -half};
       }
@@ -312,7 +315,7 @@ static Value restoredControl(Operation* first, Value shared,
       return !ctrl && to && from->matches(*to, phase) ? op->getResult(0)
                                                       : Value{};
     }
-    const auto angle = rotationAngle(cast<UnitaryOpInterface>(op));
+    const auto angle = rotationAngle(op);
     if (!angle) {
       return {};
     }
@@ -367,7 +370,8 @@ static void findReduction(Toffoli& first, unsigned i, bool sameTarget,
       if (op->getBlock() != first.anchor()->getBlock()) {
         return;
       }
-      if (!isa<CtrlOp, RZZOp>(op) && !isDiagonalSingleQubitGate(op)) {
+      if (!isa<CtrlOp, RZZOp>(op) && !isDiagonalSingleQubitGate(op) &&
+          getLiteralRotationAngle(op) != 0.) {
         // An unchanged wire can leave unless its parity is the missing
         // XOR on the first target. If it returns it gets a fresh bit.
         if (w.tail == shared || w.before != w.after) {
@@ -395,39 +399,39 @@ static void findReduction(Toffoli& first, unsigned i, bool sameTarget,
     auto* match = gates.lookup(next);
     const bool isToffoli = match != nullptr;
     const auto in = isToffoli ? match->inputs() : std::array<Value, 3>{};
-    const auto inputs =
-        isToffoli ? ValueRange(in)
-                  : ValueRange(cast<UnitaryOpInterface>(next).getInputQubits());
-    const auto outputs =
+    auto outputs =
         isToffoli ? ValueRange(match->out) : ValueRange(next->getResults());
+    // The input wires precede the angle operands of these gates.
+    auto inputs =
+        isToffoli ? ValueRange(in)
+                  : ValueRange(next->getOperands().take_front(outputs.size()));
     auto* body = ctrl && !isToffoli ? getSingleTargetGate(ctrl) : next;
-    if (isDiagonalSingleQubitGate(body) || isa<RZZOp>(next)) {
-      auto phase = cast<UnitaryOpInterface>(body);
-      const bool changed =
-          !isa<IdOp>(body) && llvm::any_of(inputs, [&](Value input) {
-            auto* w = find(input);
-            return w != wires.end() && w->before != w->after;
-          });
+    // Uncontrolled gates here are diagonal or exact identities.
+    if (!ctrl || (body != nullptr && isDiagonalSingleQubitGate(body))) {
       const bool guarded = llvm::is_contained(inputs, shared);
-      if (guarded && changed) {
+      const bool changed = llvm::any_of(inputs, [&](Value input) {
+        auto* w = find(input);
+        return w != wires.end() && w->before != w->after;
+      });
+      const auto angle = changed ? rotationAngle(body) : 0.;
+      if (guarded && angle != 0.) {
         if (!best.gates.empty()) {
           return;
         }
         keepCX = true;
       }
       // A zero target disables a controlled phase. Controlled RZ phases zero.
-      if (!changed ||
+      if (angle == 0. ||
           (ctrl && guarded && (inputs.back() != shared || !isa<RZOp>(body)))) {
         advance(inputs, outputs);
         continue;
       }
-      const auto angle = rotationAngle(phase);
       if (!angle) {
         return;
       }
       const auto c = inputs.size() == 2 ? wireFor(inputs.front()) : Wire{};
       if (inputs.size() > 2 ||
-          !phases.observe(phase, c, wireFor(inputs.back()), *angle)) {
+          !phases.observe(body, c, wireFor(inputs.back()), *angle)) {
         return;
       }
     } else if (isToffoli && (!sameTarget || in[2] == wires[1].tail)) {
@@ -531,39 +535,39 @@ static void reduceToffoliControls(Block& block, IRRewriter& rewriter,
   foldCXChains(matches, rewriter);
 }
 
-/// Append a body once, at the point where its parameters are available.
-static void combine(CtrlOp op, IRRewriter& rewriter,
-                    const CompilerTarget* target, bool nativeToffoli) {
-  if (op.getNumControls() == 0) {
+// Remove exact identities. Only fold inverse pairs between controls to
+// preserve surrounding rotations for fusion.
+static void simplifyInput(Operation& op, IRRewriter& rewriter,
+                          llvm::SmallPtrSetImpl<Operation*>* exposed) {
+  const auto angle = getLiteralRotationAngle(&op);
+  if (!angle && (op.getNumOperands() != 1 || op.getNumResults() != 1)) {
     return;
   }
-  auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
-  if (!first || first->getBlock() != op->getBlock() ||
-      first.getNumControls() != op.getNumControls() ||
-      !llvm::equal(first.getOutputQubits(), op.getInputQubits()) ||
-      (nativeToffoli && op.getNumControls() == 2 &&
-       (isControlledX(first) || isControlledX(op))) ||
-      (target != nullptr && target->supports(first))) {
-    return;
-  }
-  if (target != nullptr) {
-    for (auto unitary = cast<UnitaryOpInterface>(op.getOperation()); unitary;
-         unitary = unitary->getParentOfType<UnitaryOpInterface>()) {
-      if (target->supports(unitary)) {
-        return;
-      }
+  auto* first = &op;
+  if (angle != 0.) {
+    const auto wires = op.getOperands().take_front(op.getNumResults());
+    first = wires.front().getDefiningOp();
+    if (first == nullptr || first->getBlock() != op.getBlock() ||
+        !llvm::equal(first->getResults(), wires)) {
+      return;
+    }
+    const bool inverse =
+        angle ? first->getName() == op.getName() &&
+                    getLiteralRotationAngle(first) == -*angle
+              : getFixedGateInverseType(first) == op.getName().getTypeID();
+    if (!inverse || !first->getOperand(0).getDefiningOp<CtrlOp>() ||
+        llvm::none_of(op.getUsers(), llvm::IsaPred<CtrlOp>)) {
+      return;
     }
   }
-  if (isCX(first) && isCX(op)) {
-    rewriter.replaceOp(op, first->getOperands());
-    rewriter.eraseOp(first);
-    return;
+  if (exposed != nullptr) {
+    exposed->insert_range(
+        llvm::make_filter_range(op.getUsers(), llvm::IsaPred<CtrlOp>));
   }
-  rewriter.moveOpBefore(first, op);
-  auto* yield = first.getBody()->getTerminator();
-  rewriter.inlineBlockBefore(op.getBody(), yield, yield->getOperands());
-  rewriter.eraseOp(yield);
-  rewriter.replaceOp(op, first.getResults());
+  rewriter.replaceOp(&op, first->getOperands().take_front(op.getNumResults()));
+  if (angle != 0.) {
+    rewriter.eraseOp(first);
+  }
 }
 
 namespace {
@@ -574,8 +578,8 @@ struct CombineControlledGates final
 
   CombineControlledGates() = default;
 
-  explicit CombineControlledGates(const CompilerTarget& target)
-      : target_(target) {}
+  CombineControlledGates(const CompilerTarget& target, ControlGrouping grouping)
+      : target_(target), grouping_(grouping) {}
 
 protected:
   void runOnOperation() override {
@@ -605,50 +609,123 @@ protected:
     // in decomposition before we can change their arity.
     const bool uniform =
         target == nullptr || target->hasUniformOperationSupport();
-    IRRewriter rewriter(&getContext());
-    bool hasControls = false;
-    getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
-      if (mayBeGraphRegion(*block->getParent()) ||
-          block->getOps<CtrlOp>().empty()) {
+    // Each rewrite erases at least one operation.
+    struct Changes final : RewriterBase::Listener {
+      bool changed = false;
+      void notifyOperationErased(Operation*) override { changed = true; }
+    } changes;
+    IRRewriter rewriter(&getContext(), &changes);
+    auto [alternative, preserveRuns] = grouping_;
+    llvm::SmallPtrSet<Operation*, 8> exposed;
+    std::pair<TypeID, size_t> lastInverse;
+    const auto combine = [&](CtrlOp op) {
+      const auto controls = op.getNumControls();
+      if (controls == 0) {
         return;
       }
-      hasControls = true;
-      const bool inGate = isa<UnitaryOpInterface>(block->getParentOp());
-      if (uniform && !inGate) {
-        if (!block->getOps<ResetOp>().empty()) {
-          simplifyResetControls(*block, rewriter, target);
+      auto first = op.getInputControl(0).getDefiningOp<CtrlOp>();
+      if (!first || first->getBlock() != op->getBlock() ||
+          first.getNumControls() != controls ||
+          !llvm::equal(first.getResults(), op.getOperands()) ||
+          (nativeToffoli && controls == 2 &&
+           (isControlledX(first) || isControlledX(op)))) {
+        return;
+      }
+      auto* lhs = getSingleTargetGate(first);
+      auto& body = *op.getBody();
+      const std::pair key{body.front().getName().getTypeID(), controls};
+      const bool inverse = lhs && getSingleTargetGate(op) &&
+                           getFixedGateInverseType(lhs) == key.first;
+      // A fixed gate and control count identify the whole inverse pair.
+      if (target != nullptr && (!inverse || lastInverse != key) &&
+          (target->supports(first) || target->supports(op))) {
+        return;
+      }
+      if (alternative != nullptr && exposed.contains(op)) {
+        auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
+        if (!inverse || (next && next.getNumControls() == controls &&
+                         llvm::equal(op.getResults(), next.getOperands()))) {
+          // A, A^-1, A leaves A either way. Keep the existing run so the
+          // surviving gate stays at its original position.
+          auto* rhs = getSingleTargetGate(next);
+          if (!preserveRuns &&
+              !(inverse && rhs && lhs->getName() == rhs->getName())) {
+            *alternative = getOperation().clone();
+            preserveRuns = true;
+          }
+          return;
         }
-        cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
       }
-      if (reduce && isa<func::FuncOp>(block->getParentOp())) {
-        reduceToffoliControls(*block, rewriter, routing);
+      if (inverse) {
+        lastInverse = key;
+        rewriter.replaceOp(op, first.getOperands());
+        rewriter.eraseOp(first);
+        return;
       }
+      rewriter.moveOpBefore(first, op);
+      auto* yield = first.getBody()->getTerminator();
+      rewriter.inlineBlockBefore(&body, yield, yield->getOperands());
+      rewriter.eraseOp(yield);
+      rewriter.replaceOp(op, first.getResults());
+    };
+
+    getOperation().walk<WalkOrder::PreOrder>([&](Block* block) {
+      if (block->getOps<CtrlOp>().empty() ||
+          mayBeGraphRegion(*block->getParent())) {
+        return;
+      }
+      for (auto parent =
+               block->getParent()->getParentOfType<UnitaryOpInterface>();
+           target != nullptr && parent;
+           parent = parent->getParentOfType<UnitaryOpInterface>()) {
+        if (target->supports(parent)) {
+          return;
+        }
+      }
+
+      const bool inGate = isa<UnitaryOpInterface>(block->getParentOp());
+      // Every six-CX Toffoli contains Tdg. A reset can expose nested controls.
+      if (!inGate && llvm::any_of(*block, [](Operation& op) {
+            return isa<ResetOp, TdgOp>(op) ||
+                   (isa<CtrlOp>(op) && op.getNumOperands() > 2);
+          })) {
+        if (uniform) {
+          if (!block->getOps<ResetOp>().empty()) {
+            simplifyResetControls(*block, rewriter, target);
+          }
+          cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
+        }
+        if (reduce && isa<func::FuncOp>(block->getParentOp())) {
+          reduceToffoliControls(*block, rewriter, routing);
+        }
+      }
+      // Share the prefix up to the first competing grouping. Only the
+      // alternative continues folding across gaps after that point.
+      exposed.clear();
       for (auto& op : llvm::make_early_inc_range(*block)) {
         if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-          combine(ctrl, rewriter, target, nativeToffoli);
-        } else if (!inGate && isa<POp, RZOp, RXOp, RYOp>(op)) {
-          // Expose adjacent controls before the general simplifier runs.
-          auto gate = cast<UnitaryOpInterface>(&op);
-          if (mqt::valueToDouble(gate.getParameter(0)) == 0.) {
-            rewriter.replaceOp(&op, gate.getInputQubit(0));
-          }
+          combine(ctrl);
+        } else if (!inGate && !preserveRuns) {
+          simplifyInput(op, rewriter,
+                        alternative != nullptr ? &exposed : nullptr);
         }
       }
     });
-    if (!hasControls) {
+    if (!changes.changed) {
       markAllAnalysesPreserved();
     }
   }
 
 private:
   std::optional<CompilerTarget> target_;
+  ControlGrouping grouping_;
 };
 
 } // namespace
 
-std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target) {
-  return std::make_unique<CombineControlledGates>(target);
+std::unique_ptr<Pass> createCombineControlledGates(const CompilerTarget& target,
+                                                   ControlGrouping grouping) {
+  return std::make_unique<CombineControlledGates>(target, grouping);
 }
 
 } // namespace mlir::qco

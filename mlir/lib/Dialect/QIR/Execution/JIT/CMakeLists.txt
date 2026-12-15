@@ -27,9 +27,7 @@ if(NOT TARGET ${TARGET_NAME})
     executionengine
     irreader
     native
-    orcdebugging
     orcjit
-    orctargetprocess
     passes
     support
     targetparser

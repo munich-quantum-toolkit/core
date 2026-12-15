@@ -8,12 +8,12 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Operations.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 
 #include "DDPackageInternals.hpp"
@@ -139,8 +139,8 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   const auto vector = value(dd::getVector(phased));
 
   ASSERT_EQ(vector.size(), 2);
-  EXPECT_NEAR(vector[0].real(), 0., RealNumber::eps);
-  EXPECT_NEAR(vector[0].imag(), 1., RealNumber::eps);
+  EXPECT_NEAR(vector[0].real(), 0., ComplexNumbers::tolerance());
+  EXPECT_NEAR(vector[0].imag(), 1., ComplexNumbers::tolerance());
   EXPECT_EQ(vector[1], std::complex<fp>{});
 
   package.garbageCollect(true);
@@ -161,7 +161,7 @@ TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
   package.garbageCollect(true);
   EXPECT_NEAR(
       std::abs(value(dd::getVector(state)).front() - std::polar(1., 0.3)), 0.,
-      RealNumber::eps);
+      ComplexNumbers::tolerance());
   package.decRef(state);
   package.garbageCollect(true);
 }

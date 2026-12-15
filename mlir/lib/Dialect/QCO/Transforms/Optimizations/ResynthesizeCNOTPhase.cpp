@@ -490,38 +490,46 @@ void exchangeCircuits(ModuleOp first, ModuleOp second) {
 
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth, bool preserveTwoQubitDepth) {
-  if (llvm::none_of(candidates, [](const auto& candidate) {
-        return static_cast<bool>(candidate);
-      })) {
+                   bool preserveDepth,
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded) {
+  if (candidates.empty() && guarded.empty()) {
     return false;
   }
-  // Measure independent circuits concurrently. Compare in the original
-  // order so ties and the depth limit stay deterministic.
-  SmallVector<std::optional<CircuitCost>, 4> costs(candidates.size() + 1);
+  // Score independent circuits in parallel, then apply both depth bounds
+  // and break ties in the original order.
+  SmallVector<std::optional<CircuitCost>, 4> costs(1 + candidates.size() +
+                                                   guarded.size());
   parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
     if (i == 0) {
       costs[i] = circuitCost(moduleOp);
-    } else if (candidates[i - 1]) {
-      costs[i] = circuitCost(*candidates[i - 1]);
+    } else if (const auto& candidate =
+                   i <= candidates.size()
+                       ? candidates[i - 1]
+                       : guarded[i - 1 - candidates.size()]) {
+      costs[i] = circuitCost(*candidate);
     }
   });
   auto best = costs.front();
   if (!best) {
     return false;
   }
-  const auto original = *best;
   ModuleOp winner;
-  for (const auto& [i, candidate] : llvm::enumerate(candidates)) {
-    const auto& cost = costs[i + 1];
-    if (cost && *cost < *best &&
-        (!preserveDepth || cost->depth <= original.depth) &&
-        (!preserveTwoQubitDepth ||
-         cost->twoQubitDepth <= original.twoQubitDepth)) {
-      best = cost;
-      winner = *candidate;
+  size_t index = 0;
+  const auto consider = [&](auto choices, bool limitBoth) {
+    const auto limit = *best;
+    for (const auto& candidate : choices) {
+      const auto& cost = costs[++index];
+      if (cost && *cost < *best &&
+          (!preserveDepth || cost->depth <= best->depth) &&
+          (!limitBoth || (cost->depth <= limit.depth &&
+                          cost->twoQubitDepth <= limit.twoQubitDepth))) {
+        best = cost;
+        winner = *candidate;
+      }
     }
-  }
+  };
+  consider(candidates, false);
+  consider(guarded, true);
   if (!winner) {
     return false;
   }

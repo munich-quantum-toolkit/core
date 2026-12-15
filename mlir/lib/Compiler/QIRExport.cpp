@@ -8,10 +8,12 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Target/QIR/Export.h"
-
+#include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Target/IQM/Export.h"
+
+#include "Export.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -23,18 +25,25 @@
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
+#include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstddef>
+#include <cstring>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace mlir::qir {
 
@@ -98,9 +107,11 @@ static LogicalResult materializeNativeQISNames(ModuleOp moduleOp) {
   return success();
 }
 
-std::unique_ptr<llvm::Module> translateQIRToLLVM(ModuleOp mod,
-                                                 llvm::LLVMContext& context) {
-  auto llvmModule = translateModuleToLLVMIR(mod, context);
+static std::unique_ptr<llvm::Module>
+translateQIRToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
+  // The verification below also covers the normalized module flags.
+  auto llvmModule = translateModuleToLLVMIR(mod, context, "LLVMDialectModule",
+                                            /*disableVerification=*/true);
   if (!llvmModule) {
     mod.emitError("failed to translate QIR MLIR to LLVM IR");
     return nullptr;
@@ -126,21 +137,53 @@ translateToLLVM(ModuleOp mod, llvm::LLVMContext& context) {
   return translateQIRToLLVM(mod, context);
 }
 
-LogicalResult translateQIRToLLVMIR(OwningOpRef<ModuleOp> moduleOp,
-                                   llvm::raw_ostream& output) {
+} // namespace mlir::qir
+
+namespace mlir {
+
+FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
+                                        const CompilerTarget& target) {
   llvm::LLVMContext context;
-  auto llvmModule = translateToLLVM(*moduleOp, context);
+  auto llvmModule = qir::translateQIRToLLVM(moduleOp, context);
   if (!llvmModule) {
     return failure();
   }
-  llvmModule->print(output, nullptr);
-  return success();
+  auto source = qir::exportIQMJSON(*llvmModule, target);
+  if (!source) {
+    moduleOp.emitError() << llvm::toString(source.takeError());
+    return failure();
+  }
+  return IQMJSONProgram(std::move(*source));
 }
 
-LogicalResult translateQIRToBitcode(OwningOpRef<ModuleOp> moduleOp,
-                                    llvm::raw_ostream& output) {
+FailureOr<std::string> QIRProgram::intoLLVMIR() && {
+  auto storage = std::move(*this).releaseStorage();
   llvm::LLVMContext context;
-  auto llvmModule = translateToLLVM(*moduleOp, context);
+  auto llvmModule = qir::translateToLLVM(*storage.mod, context);
+  if (!llvmModule) {
+    return failure();
+  }
+  std::string result;
+  llvm::raw_string_ostream output(result);
+  llvmModule->print(output, nullptr);
+  return result;
+}
+
+FailureOr<std::vector<std::byte>> QIRProgram::intoBitcode() && {
+  SmallVector<char> buffer;
+  llvm::raw_svector_ostream stream(buffer);
+  if (failed(std::move(*this).intoBitcode(stream))) {
+    return failure();
+  }
+  std::vector<std::byte> result(buffer.size());
+  std::memcpy(result.data(), buffer.data(), buffer.size());
+  return result;
+}
+
+LogicalResult QIRProgram::intoBitcode(llvm::raw_ostream& output) && {
+  auto storage = std::move(*this).releaseStorage();
+  llvm::LLVMContext context;
+  auto llvmModule = qir::translateToLLVM(*storage.mod, context);
   if (!llvmModule) {
     return failure();
   }
@@ -148,10 +191,11 @@ LogicalResult translateQIRToBitcode(OwningOpRef<ModuleOp> moduleOp,
   return success();
 }
 
-LogicalResult writeQIRBitcode(OwningOpRef<ModuleOp> moduleOp,
-                              StringRef filename) {
+LogicalResult QIRProgram::writeBitcode(const std::filesystem::path& path) && {
+  auto storage = std::move(*this).releaseStorage();
+  const auto filename = path.string();
   llvm::LLVMContext context;
-  auto llvmModule = translateToLLVM(*moduleOp, context);
+  auto llvmModule = qir::translateToLLVM(*storage.mod, context);
   if (!llvmModule) {
     return failure();
   }
@@ -159,19 +203,19 @@ LogicalResult writeQIRBitcode(OwningOpRef<ModuleOp> moduleOp,
   std::error_code error;
   llvm::raw_fd_ostream stream(filename, error, llvm::sys::fs::OF_None);
   if (error) {
-    moduleOp->emitError() << "failed to open bitcode output file '" << filename
-                          << "': " << error.message();
+    storage.mod->emitError() << "failed to open bitcode output file '"
+                             << filename << "': " << error.message();
     return failure();
   }
   llvm::WriteBitcodeToFile(*llvmModule, stream);
   stream.flush();
   if (stream.has_error()) {
     stream.clear_error();
-    moduleOp->emitError() << "failed to write bitcode file '" << filename
-                          << "'";
+    storage.mod->emitError()
+        << "failed to write bitcode file '" << filename << "'";
     return failure();
   }
   return success();
 }
 
-} // namespace mlir::qir
+} // namespace mlir

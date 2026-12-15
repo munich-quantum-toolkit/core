@@ -13,7 +13,6 @@
 #include "dd/Complex.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/Support/Error.h"
 
@@ -28,8 +27,19 @@ llvm::Error ComplexNumbers::setTolerance(fp tol) {
         std::make_error_code(std::errc::invalid_argument),
         "DD tolerance must be positive and normal");
   }
-  RealNumber::eps = tol;
+  tolerance_ = tol;
   return llvm::Error::success();
+}
+
+// The tolerance comparisons stay out of line. Inlining them at every call
+// site makes IPO builds execute more instructions.
+bool ComplexNumbers::approximatelyEquals(const fp left,
+                                         const fp right) noexcept {
+  return std::abs(left - right) <= tolerance_;
+}
+
+bool ComplexNumbers::approximatelyZero(const fp value) noexcept {
+  return std::abs(value) <= tolerance_;
 }
 
 fp ComplexNumbers::arg(const Complex& a) noexcept {

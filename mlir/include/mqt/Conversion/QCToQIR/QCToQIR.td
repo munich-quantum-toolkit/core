@@ -74,8 +74,11 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     - Record nonempty static array snapshots of i1, i64 or f64 as nested
       arrays with one typed record per element in row-major order. Support
       one through seven dimensions and at most 100000 elements per output.
-    - Returned registers use Result arrays when measurement stores can fuse safely
-      and preserve returned measurement snapshots. Targets that support QIR 2.1 arrays and
+    - A returned register uses static Results when all accesses use constant
+      indices and measurements can write directly to their destinations.
+      Reads use the same Result IDs. Other measurement registers use Result
+      arrays when fusion preserves returned measurement snapshots.
+      Targets that support QIR 2.1 arrays and
       writable results can initialize and update result slots with classical values.
       Other targets use boolean storage for classical writes, including runtime-indexed
       accesses. Boolean output loads precede all output recording.
@@ -88,7 +91,12 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     - Operations from the scf dialect are lowered into the cf dialect before they
       are lowered to the LLVM dialect. Blocks between the initialization and
       epilogue blocks keep the control flow of the entry function.
-    - Quantum releases retain their original control-flow positions.
+    - Static qubits follow allocation order. Constant-index registers omit
+      unused elements and preserve the index order of the remaining elements.
+      Runtime-sized registers require dynamic qubit management. When the target
+      permits it, runtime indexing and allocation after release also use
+      dynamic qubits. Dynamic releases retain their control-flow positions.
+      Static-only targets use a local pointer array for runtime indices.
     - Local qubit-reference buffers support loads, stores, and shape casts without
       allocating qubits.
     - Measurements use static result IDs, including fixed-width returned Result

@@ -21,7 +21,9 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/APSInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
@@ -314,27 +316,37 @@ belongsToStdGates(const GateAvailability availability) {
   return std::get<int64_t>(constant.value);
 }
 
-/// Qiskit emits untyped integer literals in otherwise typed bitwise
-/// expressions.
+/// Return the two's-complement bits of an int or uint constant.
+[[nodiscard]] static uint64_t unsignedBits(const Constant& constant) {
+  return constant.type == ScalarType::Uint
+             ? std::get<uint64_t>(constant.value)
+             : static_cast<uint64_t>(std::get<int64_t>(constant.value));
+}
+
+/// Recover a folded scalar from a typed expression.
 ///
-/// Accept a nonnegative constant when its value fits the chosen unsigned width.
-static bool coerceUnsignedConstant(Constant& constant, unsigned width) {
-  if (constant.type != ScalarType::Uint && constant.type != ScalarType::Int) {
-    return false;
+/// Typed angles store radians and no longer carry their fixed-point bits.
+[[nodiscard]] static Constant scalarConstant(const ScalarExpression& node) {
+  assert(node.kind == ExpressionKind::Constant &&
+         node.type != ScalarType::Angle);
+  return std::visit(
+      [&](auto value) {
+        return Constant{
+            .type = node.type,
+            .integerWidth = node.integerWidth,
+            .value = value,
+        };
+      },
+      node.constant);
+}
+
+/// Check a folded or typed integer before using it as an unsigned operand.
+[[nodiscard]] static bool fitsUnsigned(const auto& value, unsigned width) {
+  if (const auto* integer = std::get_if<int64_t>(&value)) {
+    return *integer >= 0 &&
+           llvm::isUIntN(width, static_cast<uint64_t>(*integer));
   }
-  if (constant.type == ScalarType::Int &&
-      std::get<int64_t>(constant.value) < 0) {
-    return false;
-  }
-  const auto bits =
-      constant.type == ScalarType::Uint
-          ? std::get<uint64_t>(constant.value)
-          : static_cast<uint64_t>(std::get<int64_t>(constant.value));
-  if (!llvm::isUIntN(width, bits)) {
-    return false;
-  }
-  constant = {.type = ScalarType::Uint, .integerWidth = width, .value = bits};
-  return true;
+  return llvm::isUIntN(width, std::get<uint64_t>(value));
 }
 
 [[nodiscard]] static bool canImplicitlyPromote(const Constant& initializer,
@@ -385,38 +397,31 @@ static void promoteIntegerConstant(Constant& value) {
   return {static_cast<unsigned>(normalized.size() * 4), normalized, radix};
 }
 
-[[nodiscard]] static int compareNumericConstants(Constant lhs, Constant rhs) {
-  promoteIntegerConstant(lhs);
-  promoteIntegerConstant(rhs);
-  if (lhs.type == ScalarType::Float || lhs.type == ScalarType::Angle ||
-      rhs.type == ScalarType::Float || rhs.type == ScalarType::Angle) {
-    const auto left = asDouble(lhs);
-    const auto right = asDouble(rhs);
+/// Order two constants after converting both to the comparison type `type`.
+[[nodiscard]] static int compareConstants(ScalarType type, const Constant& lhs,
+                                          const Constant& rhs) {
+  const auto order = [](auto left, auto right) {
     if (left < right) {
       return -1;
     }
     return left > right ? 1 : 0;
+  };
+  switch (type) {
+  case ScalarType::Bool:
+    return std::get<bool>(lhs.value) == std::get<bool>(rhs.value) ? 0 : 1;
+  case ScalarType::Angle:
+    // The caller converts both angles to a common width.
+    return order(std::get<FixedAngle>(lhs.value).bits,
+                 std::get<FixedAngle>(rhs.value).bits);
+  case ScalarType::Float:
+    return order(asDouble(lhs), asDouble(rhs));
+  case ScalarType::Uint:
+    return order(unsignedBits(lhs), unsignedBits(rhs));
+  case ScalarType::Int:
+    // An unsigned operand reaches a signed comparison only when narrower.
+    return order(*asSigned(lhs), *asSigned(rhs));
   }
-  if (lhs.type == ScalarType::Uint || rhs.type == ScalarType::Uint) {
-    const auto asUnsigned = [](const Constant& constant) {
-      if (constant.type == ScalarType::Uint) {
-        return std::get<uint64_t>(constant.value);
-      }
-      return static_cast<uint64_t>(std::get<int64_t>(constant.value));
-    };
-    const auto left = asUnsigned(lhs);
-    const auto right = asUnsigned(rhs);
-    if (left < right) {
-      return -1;
-    }
-    return left > right ? 1 : 0;
-  }
-  const auto left = std::get<int64_t>(lhs.value);
-  const auto right = std::get<int64_t>(rhs.value);
-  if (left < right) {
-    return -1;
-  }
-  return left > right ? 1 : 0;
+  llvm_unreachable("unknown scalar type");
 }
 
 namespace {
@@ -586,11 +591,7 @@ private:
       presburger::PresburgerSpace::getSetSpace()};
   std::vector<ProgramOutput> implicitOutputs;
   std::vector<ProgramOutput> explicitOutputs;
-  mutable std::vector<int8_t> constantExpressionStatus;
-  // Values of constant expressions that have operands. Literals and names
-  // evaluate in constant time and most programs hold little else, so a slot
-  // per syntax expression would mostly stay unused.
-  mutable llvm::DenseMap<SyntaxExpressionId, Constant> constantValues;
+  std::vector<int8_t> constantExpressionStatus;
   // Set while evaluating an operand that `&&` or `||` skips. Such operands
   // are only type-checked; see valueFailure.
   bool typeCheckOnly_ = false;
@@ -663,19 +664,10 @@ private:
     return fail(getSourceLocation(location), message);
   }
 
-  /// Fail for an operand value, such as a zero divisor or an overflow.
-  ///
-  /// Operands that `&&` or `||` skip only need a type, so they get a zero of
-  /// the result type instead of a diagnostic.
-  [[nodiscard]] FailureOr<Constant>
-  valueFailure(const SMLoc location, const Twine& message,
-               const ScalarType type, const unsigned width = 0) const {
-    if (!typeCheckOnly_) {
-      return fail(location, message);
-    }
+  [[nodiscard]] static Constant zeroConstant(ScalarType type, unsigned width) {
     switch (type) {
     case ScalarType::Int:
-      return Constant{.type = type, .value = int64_t{0}};
+      return Constant{.type = type, .integerWidth = width, .value = int64_t{0}};
     case ScalarType::Uint:
       return Constant{
           .type = type,
@@ -687,25 +679,28 @@ private:
     case ScalarType::Angle:
       return Constant{
           .type = type,
-          .value = FixedAngle{.bits = 0, .bitWidth = width},
+          .value =
+              FixedAngle{
+                  .bitWidth = width != 0 ? width : DEFAULT_ANGLE_WIDTH,
+              },
       };
     case ScalarType::Bool:
-      break;
+      return Constant{.type = type, .value = false};
     }
-    llvm_unreachable("value failures produce numeric constants");
+    llvm_unreachable("unknown scalar type");
   }
 
-  /// Replace an integer bitwise operand that coerceUnsignedConstant rejects.
+  /// Fail for an operand value, such as a zero divisor or an overflow.
   ///
-  /// The rejection depends on the value, so operands that are only
-  /// type-checked become zero instead.
-  [[nodiscard]] bool zeroSkippedInteger(Constant& operand,
-                                        const unsigned width) const {
-    if (!typeCheckOnly_ || !isInteger(operand.type)) {
-      return false;
+  /// Operands that `&&` or `||` skip only need a type, so they get a zero of
+  /// the result type instead of a diagnostic.
+  [[nodiscard]] FailureOr<Constant>
+  valueFailure(const SMLoc location, const Twine& message,
+               const ScalarType type, const unsigned width = 0) const {
+    if (!typeCheckOnly_) {
+      return fail(location, message);
     }
-    operand = {.type = ScalarType::Uint, .integerWidth = width, .value = 0ULL};
-    return true;
+    return zeroConstant(type, width);
   }
 
   [[nodiscard]] static llvm::DynamicAPInt
@@ -1092,17 +1087,12 @@ private:
     }
   }
 
-  [[nodiscard]] FailureOr<std::optional<bool>>
-  constantCondition(const SyntaxExpressionId expression) {
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(expression));
-    if (!isConstant) {
-      return std::optional<bool>{};
+  [[nodiscard]] std::optional<bool> constantCondition(ConditionId id) const {
+    const auto& condition = program.conditions[id];
+    if (condition.kind == ConditionKind::Literal) {
+      return condition.literal;
     }
-    MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(expression));
-    if (value.type != ScalarType::Bool) {
-      return std::optional<bool>{};
-    }
-    return std::optional<bool>(std::get<bool>(value.value));
+    return std::nullopt;
   }
 
   [[nodiscard]] const Symbol* lookup(StringRef name) const {
@@ -1286,66 +1276,14 @@ private:
     if (isInteger(value.type) && value.integerWidth > 0 &&
         value.integerWidth < 64) {
       if (value.kind == ExpressionKind::Constant) {
-        return addConstant({
-            .type = ScalarType::Int,
-            .value =
-                value.type == ScalarType::Uint
-                    ? static_cast<int64_t>(std::get<uint64_t>(value.constant))
-                    : std::get<int64_t>(value.constant),
-        });
+        auto constant = scalarConstant(value);
+        promoteIntegerConstant(constant);
+        constant.integerWidth = 0;
+        return addConstant(constant);
       }
       return castExpression(expression, ScalarType::Int, location);
     }
     return expression;
-  }
-
-  [[nodiscard]] FailureOr<Constant>
-  promoteConstInitializer(const Constant& initializer,
-                          const ScalarType destination,
-                          const SMLoc location) const {
-    if (!canImplicitlyPromote(initializer, destination)) {
-      return fail(location, "constant initializer of type '" +
-                                scalarTypeName(initializer.type) +
-                                "' cannot be implicitly promoted to '" +
-                                scalarTypeName(destination) + "'");
-    }
-    if (initializer.type == destination) {
-      return initializer;
-    }
-    switch (destination) {
-    case ScalarType::Bool:
-      llvm_unreachable("only bool constants can initialize bool constants");
-    case ScalarType::Int:
-      if (initializer.type == ScalarType::Bool) {
-        return Constant{
-            .type = ScalarType::Int,
-            .value = static_cast<int64_t>(std::get<bool>(initializer.value)),
-        };
-      }
-      return Constant{
-          .type = ScalarType::Int,
-          .value = static_cast<int64_t>(std::get<uint64_t>(initializer.value)),
-      };
-    case ScalarType::Uint:
-      if (initializer.type == ScalarType::Bool) {
-        return Constant{
-            .type = ScalarType::Uint,
-            .value = static_cast<uint64_t>(std::get<bool>(initializer.value)),
-        };
-      }
-      return Constant{
-          .type = ScalarType::Uint,
-          .value = static_cast<uint64_t>(std::get<int64_t>(initializer.value)),
-      };
-    case ScalarType::Float:
-      return Constant{
-          .type = ScalarType::Float,
-          .value = asDouble(initializer),
-      };
-    case ScalarType::Angle:
-      llvm_unreachable("fixed angle initializers require an explicit width");
-    }
-    llvm_unreachable("unknown scalar type");
   }
 
   [[nodiscard]] FailureOr<uint32_t>
@@ -1356,12 +1294,10 @@ private:
     }
     // The width is part of the operand type, so it is always evaluated.
     const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  "angle width must be a constant integer expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(
+        constant,
+        requireConstant(*size, location,
+                        "angle width must be a constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location, "angle width must be an integer expression");
     }
@@ -1376,26 +1312,11 @@ private:
   [[nodiscard]] FailureOr<Constant>
   convertToFixedAngle(const Constant& source, const uint32_t bitWidth,
                       const SMLoc location) const {
-    if (source.type == ScalarType::Angle) {
-      return Constant{
-          .type = ScalarType::Angle,
-          .value = resizeAngle(std::get<FixedAngle>(source.value), bitWidth),
-      };
-    }
-    if (source.type != ScalarType::Float) {
+    if (source.type != ScalarType::Angle && source.type != ScalarType::Float) {
       return fail(location,
                   "angle conversion requires a float or angle operand");
     }
-    const auto bits = quantizeAngle(std::get<double>(source.value), bitWidth);
-    if (!bits) {
-      return valueFailure(location,
-                          "angle conversion requires a finite float value",
-                          ScalarType::Angle, bitWidth);
-    }
-    return Constant{
-        .type = ScalarType::Angle,
-        .value = FixedAngle{.bits = *bits, .bitWidth = bitWidth},
-    };
+    return foldCast(source, ScalarType::Angle, bitWidth, location);
   }
 
   [[nodiscard]] FailureOr<uint64_t>
@@ -1420,13 +1341,10 @@ private:
     }
     // The width is part of the operand type, so it is always evaluated.
     const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  "bit-register cast width must be a constant integer "
-                  "expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(constant,
+                       requireConstant(*size, location,
+                                       "bit-register cast width must be a "
+                                       "constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location,
                   "bit-register cast width must be an integer expression");
@@ -1496,29 +1414,18 @@ private:
     if (expressionProducesBool(syntaxId)) {
       return analyzeCondition(syntaxId);
     }
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
-    if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
+    MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
+    const auto& expression = program.expressions[value];
+    if (expression.kind == ExpressionKind::Constant) {
       return addCondition({
           .kind = ConditionKind::Literal,
-          .literal = asDouble(constant) != 0.0,
+          .literal =
+              std::visit([](auto v) { return v != 0; }, expression.constant),
           .bit = {},
       });
     }
-    MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
-    const auto type = program.expressions[value].type;
-    auto zeroValue = Constant{.type = ScalarType::Int, .value = int64_t{0}};
-    if (type == ScalarType::Bool) {
-      zeroValue = Constant{.type = type, .value = false};
-    } else if (type == ScalarType::Float) {
-      zeroValue = Constant{.type = type, .value = 0.0};
-    } else if (type == ScalarType::Angle) {
-      zeroValue = Constant{.type = type, .value = FixedAngle{}};
-    } else if (type == ScalarType::Uint) {
-      zeroValue = Constant{.type = ScalarType::Uint, .value = uint64_t{0}};
-    }
-    zeroValue.integerWidth = program.expressions[value].integerWidth;
-    const auto zero = addConstant(zeroValue);
+    const auto zero =
+        addConstant(zeroConstant(expression.type, expression.integerWidth));
     return addCondition({
         .kind = ConditionKind::Comparison,
         .bit = {},
@@ -1536,707 +1443,461 @@ private:
     return std::nullopt;
   }
 
+  /// Return the value of a scalar literal.
+  ///
+  /// Literals wider than 64 bits are only valid in bit-register contexts, and
+  /// literals above the signed 64-bit range are unsigned.
+  [[nodiscard]] static std::optional<Constant>
+  literalConstant(const SyntaxExpression& expression) {
+    switch (expression.kind) {
+    case Expr::Kind::Int:
+      if (!expression.wideInteger().empty()) {
+        return std::nullopt;
+      }
+      if (expression.integer <=
+          static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return Constant{
+            .type = ScalarType::Int,
+            .value = static_cast<int64_t>(expression.integer),
+        };
+      }
+      return Constant{.type = ScalarType::Uint, .value = expression.integer};
+    case Expr::Kind::Float:
+      return Constant{
+          .type = ScalarType::Float,
+          .value = expression.floatingPoint,
+      };
+    case Expr::Kind::Bool:
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = expression.integer != 0,
+      };
+    default:
+      return std::nullopt;
+    }
+  }
+
+  /// Return the value of `id` if it is a compile-time constant expression.
+  [[nodiscard]] FailureOr<std::optional<Constant>>
+  constantValue(SyntaxExpressionId id) {
+    if (const auto literal = literalConstant(syntax.expressions[id])) {
+      return literal;
+    }
+    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(id));
+    if (!isConstant) {
+      return std::optional<Constant>{};
+    }
+    MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(id));
+    return std::optional<Constant>(value);
+  }
+
+  /// Return the value of `id`, or report `notConstant` at `location` if it is
+  /// not a compile-time constant expression.
+  [[nodiscard]] FailureOr<Constant> requireConstant(SyntaxExpressionId id,
+                                                    SMLoc location,
+                                                    const Twine& notConstant) {
+    MQT_OQ3_TRY_ASSIGN(value, constantValue(id));
+    if (!value) {
+      return fail(location, notConstant);
+    }
+    return *value;
+  }
+
   [[nodiscard]] FailureOr<Constant>
   evaluateConstant(const SyntaxExpressionId id) {
     const auto& expression = syntax.expressions[id];
-    const bool hasOperands =
-        expression.lhs || expression.rhs || !expression.operands.empty();
-    if (hasOperands) {
-      if (const auto it = constantValues.find(id); it != constantValues.end()) {
-        return it->second;
-      }
+    if (const auto literal = literalConstant(expression)) {
+      return *literal;
     }
-    const auto result = [&]() -> FailureOr<Constant> {
-      switch (expression.kind) {
-      case Expr::Kind::Int:
-        if (!expression.wideInteger().empty()) {
-          return fail(expression.location,
-                      "integer literal exceeds 64-bit constant evaluation");
-        }
-        if (expression.integer <=
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-          return Constant{
-              .type = ScalarType::Int,
-              .value = static_cast<int64_t>(expression.integer),
-          };
-        }
-        return Constant{.type = ScalarType::Uint, .value = expression.integer};
-      case Expr::Kind::Float:
+    switch (expression.kind) {
+    case Expr::Kind::Int:
+      return fail(expression.location,
+                  "integer literal exceeds 64-bit constant evaluation");
+    case Expr::Kind::SizeOf: {
+      MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
+      const auto& value = program.expressions[size];
+      if (value.kind != ExpressionKind::Constant) {
+        return fail(expression.location,
+                    "sizeof requires a compile-time extent in this context");
+      }
+      return Constant{
+          .type = ScalarType::Uint,
+          .value = std::get<uint64_t>(value.constant),
+      };
+    }
+    case Expr::Kind::Identifier: {
+      if (const auto builtin = builtinConstant(expression.identifier)) {
+        return *builtin;
+      }
+      const auto* symbol = lookup(expression.identifier);
+      if (symbol == nullptr || symbol->kind != SymbolKind::Constant ||
+          !symbol->constant) {
+        return fail(expression.location,
+                    "expression is not a compile-time constant");
+      }
+      return *symbol->constant;
+    }
+    case Expr::Kind::BoolCast: {
+      if (expression.lhs) {
+        return fail(expression.location, "bool casts do not have a width");
+      }
+      MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
+      return foldCast(operand, ScalarType::Bool, 0, expression.location);
+    }
+    case Expr::Kind::BitString:
+    case Expr::Kind::BitCast:
+      return fail(expression.location,
+                  "bit-register value is not a scalar constant");
+    case Expr::Kind::Not:
+    case Expr::Kind::And:
+    case Expr::Kind::Or:
+    case Expr::Kind::Equal:
+    case Expr::Kind::NotEqual:
+    case Expr::Kind::Less:
+    case Expr::Kind::LessEqual:
+    case Expr::Kind::Greater:
+    case Expr::Kind::GreaterEqual:
+      return foldCondition(expression);
+    case Expr::Kind::Index:
+    case Expr::Kind::Call:
+    case Expr::Kind::Slice:
+    case Expr::Kind::Range:
+    case Expr::Kind::Concat:
+      return fail(expression.location,
+                  "expression is not a compile-time constant");
+    case Expr::Kind::PopCount:
+    case Expr::Kind::RotateLeft:
+    case Expr::Kind::RotateRight:
+      return fail(expression.location,
+                  "bit-register expressions are not compile-time constants");
+    case Expr::Kind::FloatCast: {
+      MQT_OQ3_TRY_ASSIGN(
+          width, bitVectorCastWidth(expression.lhs, expression.location));
+      if (width != 64) {
+        return fail(expression.location, "float casts support only width 64");
+      }
+      MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
+      return foldCast(operand, ScalarType::Float, 0, expression.location);
+    }
+    case Expr::Kind::AngleCast: {
+      MQT_OQ3_TRY_ASSIGN(width,
+                         angleWidth(expression.lhs, expression.location));
+      MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
+      return convertToFixedAngle(operand, width, expression.location);
+    }
+    case Expr::Kind::IntCast:
+    case Expr::Kind::UintCast: {
+      MQT_OQ3_TRY_ASSIGN(
+          width, bitVectorCastWidth(expression.lhs, expression.location));
+      MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
+      if (operand.type == ScalarType::Angle) {
+        return fail(expression.location,
+                    "integer casts require integer, float or bool operands");
+      }
+      return foldCast(operand,
+                      expression.kind == Expr::Kind::IntCast ? ScalarType::Int
+                                                             : ScalarType::Uint,
+                      expression.lhs ? static_cast<unsigned>(width) : 0,
+                      expression.location);
+    }
+    case Expr::Kind::BitNot:
+    case Expr::Kind::BitAnd:
+    case Expr::Kind::BitOr:
+    case Expr::Kind::BitXor:
+    case Expr::Kind::ShiftLeft:
+    case Expr::Kind::ShiftRight:
+      return foldBitwiseOperator(expression);
+    default:
+      return foldArithmeticOperator(expression);
+    }
+  }
+
+  [[nodiscard]] static ExpressionKind scalarOperatorKind(Expr::Kind kind) {
+    switch (kind) {
+    case Expr::Kind::Neg:
+      return ExpressionKind::Negate;
+    case Expr::Kind::BitNot:
+      return ExpressionKind::BitNot;
+    case Expr::Kind::Add:
+      return ExpressionKind::Add;
+    case Expr::Kind::Sub:
+      return ExpressionKind::Subtract;
+    case Expr::Kind::Mul:
+      return ExpressionKind::Multiply;
+    case Expr::Kind::Div:
+      return ExpressionKind::Divide;
+    case Expr::Kind::Mod:
+    case Expr::Kind::BuiltinMod:
+      return ExpressionKind::Modulo;
+    case Expr::Kind::Pow:
+    case Expr::Kind::BuiltinPow:
+      return ExpressionKind::Power;
+    case Expr::Kind::BitAnd:
+      return ExpressionKind::BitAnd;
+    case Expr::Kind::BitOr:
+      return ExpressionKind::BitOr;
+    case Expr::Kind::BitXor:
+      return ExpressionKind::BitXor;
+    case Expr::Kind::ShiftLeft:
+      return ExpressionKind::ShiftLeft;
+    case Expr::Kind::ShiftRight:
+      return ExpressionKind::ShiftRight;
+    case Expr::Kind::ArcCos:
+      return ExpressionKind::ArcCos;
+    case Expr::Kind::ArcSin:
+      return ExpressionKind::ArcSin;
+    case Expr::Kind::ArcTan:
+      return ExpressionKind::ArcTan;
+    case Expr::Kind::Ceiling:
+      return ExpressionKind::Ceiling;
+    case Expr::Kind::Cos:
+      return ExpressionKind::Cos;
+    case Expr::Kind::Exp:
+      return ExpressionKind::Exp;
+    case Expr::Kind::Floor:
+      return ExpressionKind::Floor;
+    case Expr::Kind::Log:
+      return ExpressionKind::Log;
+    case Expr::Kind::Sin:
+      return ExpressionKind::Sin;
+    case Expr::Kind::Sqrt:
+      return ExpressionKind::Sqrt;
+    case Expr::Kind::Tan:
+      return ExpressionKind::Tan;
+    default:
+      llvm_unreachable("not a scalar operator");
+    }
+  }
+
+  [[nodiscard]] FailureOr<Constant> foldUnary(ExpressionKind kind,
+                                              const Constant& operand,
+                                              SMLoc location) const {
+    if (kind == ExpressionKind::Negate) {
+      switch (operand.type) {
+      case ScalarType::Angle: {
+        const auto angle = std::get<FixedAngle>(operand.value);
+        return Constant{
+            .type = ScalarType::Angle,
+            .value =
+                FixedAngle{
+                    .bits =
+                        (uint64_t{0} - angle.bits) & angleMask(angle.bitWidth),
+                    .bitWidth = angle.bitWidth,
+                },
+        };
+      }
+      case ScalarType::Float:
         return Constant{
             .type = ScalarType::Float,
-            .value = expression.floatingPoint,
+            .value = -std::get<double>(operand.value),
         };
-      case Expr::Kind::Bool:
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = expression.integer != 0,
-        };
-      case Expr::Kind::SizeOf: {
-        MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
-        const auto& value = program.expressions[size];
-        if (value.kind != ExpressionKind::Constant) {
-          return fail(expression.location,
-                      "sizeof requires a compile-time extent in this context");
-        }
+      case ScalarType::Uint:
         return Constant{
             .type = ScalarType::Uint,
-            .value = std::get<uint64_t>(value.constant),
+            .value = 0ULL - std::get<uint64_t>(operand.value),
         };
-      }
-      case Expr::Kind::Identifier: {
-        if (const auto builtin = builtinConstant(expression.identifier)) {
-          return *builtin;
-        }
-        const auto* symbol = lookup(expression.identifier);
-        if (symbol == nullptr || symbol->kind != SymbolKind::Constant ||
-            !symbol->constant) {
-          return fail(expression.location,
-                      "expression is not a compile-time constant");
-        }
-        return *symbol->constant;
-      }
-      case Expr::Kind::FloatCast: {
-        MQT_OQ3_TRY_ASSIGN(
-            width, bitVectorCastWidth(expression.lhs, expression.location));
-        if (width != 64) {
-          return fail(expression.location, "float casts support only width 64");
-        }
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        return Constant{.type = ScalarType::Float, .value = asDouble(operand)};
-      }
-      case Expr::Kind::AngleCast: {
-        MQT_OQ3_TRY_ASSIGN(width,
-                           angleWidth(expression.lhs, expression.location));
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        return convertToFixedAngle(operand, width, expression.location);
-      }
-      case Expr::Kind::BoolCast: {
-        if (expression.lhs) {
-          return fail(expression.location, "bool casts do not have a width");
-        }
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = asDouble(operand) != 0,
-        };
-      }
-      case Expr::Kind::BitString:
-      case Expr::Kind::BitCast:
-        return fail(expression.location,
-                    "bit-register value is not a scalar constant");
-      case Expr::Kind::IntCast:
-      case Expr::Kind::UintCast: {
-        MQT_OQ3_TRY_ASSIGN(
-            width, bitVectorCastWidth(expression.lhs, expression.location));
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.rhs));
-        if (!isInteger(operand.type) && operand.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "integer casts require integer or bool operands");
-        }
-        const auto bits =
-            operand.type == ScalarType::Int
-                ? static_cast<uint64_t>(std::get<int64_t>(operand.value))
-            : operand.type == ScalarType::Bool
-                ? static_cast<uint64_t>(std::get<bool>(operand.value))
-                : std::get<uint64_t>(operand.value);
-        const auto narrowed =
-            llvm::APInt(64, bits).trunc(static_cast<unsigned>(width));
-        const auto resultWidth =
-            expression.lhs ? static_cast<unsigned>(width) : 0;
-        if (expression.kind == Expr::Kind::IntCast) {
-          return Constant{
-              .type = ScalarType::Int,
-              .integerWidth = resultWidth,
-              .value = narrowed.getSExtValue(),
-          };
-        }
-        return Constant{
-            .type = ScalarType::Uint,
-            .integerWidth = resultWidth,
-            .value = narrowed.getZExtValue(),
-        };
-      }
-      case Expr::Kind::Neg: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        promoteIntegerConstant(operand);
-        if (operand.type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "numeric negation requires a numeric operand");
-        }
-        if (operand.type == ScalarType::Angle) {
-          const auto angle = std::get<FixedAngle>(operand.value);
-          return Constant{
-              .type = ScalarType::Angle,
-              .value =
-                  FixedAngle{
-                      .bits = (uint64_t{0} - angle.bits) &
-                              angleMask(angle.bitWidth),
-                      .bitWidth = angle.bitWidth,
-                  },
-          };
-        }
-        if (operand.type == ScalarType::Float) {
-          return Constant{
-              .type = ScalarType::Float,
-              .value = -std::get<double>(operand.value),
-          };
-        }
-        if (operand.type == ScalarType::Uint) {
-          const auto value = std::get<uint64_t>(operand.value);
-          if (syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
-            if (value > (1ULL << 63U)) {
-              return valueFailure(expression.location,
-                                  "integer negation overflows i64",
-                                  ScalarType::Int);
-            }
-            return Constant{
-                .type = ScalarType::Int,
-                .value = std::numeric_limits<int64_t>::min(),
-            };
-          }
-          return Constant{.type = ScalarType::Uint, .value = 0ULL - value};
-        }
+      case ScalarType::Int: {
         const auto value = std::get<int64_t>(operand.value);
         if (value == std::numeric_limits<int64_t>::min()) {
-          return valueFailure(expression.location,
-                              "integer negation overflows i64",
+          return valueFailure(location, "integer negation overflows i64",
                               ScalarType::Int);
         }
         return Constant{.type = ScalarType::Int, .value = -value};
       }
-      case Expr::Kind::Not: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        if (operand.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical negation requires a bool operand");
-        }
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = !std::get<bool>(operand.value),
-        };
+      case ScalarType::Bool:
+        break;
       }
-      case Expr::Kind::BitNot:
-        return evaluateConstantBitwise(expression);
-      case Expr::Kind::And:
-      case Expr::Kind::Or: {
-        MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-        if (lhs.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        const auto left = std::get<bool>(lhs.value);
-        const auto shortCircuits =
-            expression.kind == Expr::Kind::And ? !left : left;
-        const llvm::SaveAndRestore skipped(typeCheckOnly_,
-                                           typeCheckOnly_ || shortCircuits);
-        MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-        if (rhs.type != ScalarType::Bool) {
-          return fail(expression.location,
-                      "logical operators require bool operands");
-        }
-        return Constant{
-            .type = ScalarType::Bool,
-            .value = shortCircuits ? left : std::get<bool>(rhs.value),
-        };
-      }
-      case Expr::Kind::Equal:
-      case Expr::Kind::NotEqual:
-      case Expr::Kind::Less:
-      case Expr::Kind::LessEqual:
-      case Expr::Kind::Greater:
-      case Expr::Kind::GreaterEqual: {
-        MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-        MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-        bool result = false;
-        if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
-          if (lhs.type != ScalarType::Bool || rhs.type != ScalarType::Bool ||
-              (expression.kind != Expr::Kind::Equal &&
-               expression.kind != Expr::Kind::NotEqual)) {
-            return fail(
-                expression.location,
-                "bool values only support equality comparisons with bool "
-                "values");
-          }
-          const auto equal =
-              std::get<bool>(lhs.value) == std::get<bool>(rhs.value);
-          result = expression.kind == Expr::Kind::Equal ? equal : !equal;
-        } else {
-          auto ordering = 0;
-          if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
-            if ((lhs.type != ScalarType::Angle &&
-                 lhs.type != ScalarType::Float) ||
-                (rhs.type != ScalarType::Angle &&
-                 rhs.type != ScalarType::Float)) {
-              return fail(expression.location,
-                          "angles can only be compared with angles or finite "
-                          "float constants");
-            }
-            uint32_t commonWidth = 0;
-            if (lhs.type == ScalarType::Angle) {
-              commonWidth = std::get<FixedAngle>(lhs.value).bitWidth;
-            }
-            if (rhs.type == ScalarType::Angle) {
-              commonWidth = std::max(commonWidth,
-                                     std::get<FixedAngle>(rhs.value).bitWidth);
-            }
-            MQT_OQ3_TRY_ASSIGN(
-                leftAngle,
-                convertToFixedAngle(lhs, commonWidth, expression.location));
-            MQT_OQ3_TRY_ASSIGN(
-                rightAngle,
-                convertToFixedAngle(rhs, commonWidth, expression.location));
-            const auto left =
-                resizeAngle(std::get<FixedAngle>(leftAngle.value), commonWidth);
-            const auto right = resizeAngle(
-                std::get<FixedAngle>(rightAngle.value), commonWidth);
-            if (left.bits < right.bits) {
-              ordering = -1;
-            } else if (left.bits > right.bits) {
-              ordering = 1;
-            }
-          } else {
-            ordering = compareNumericConstants(lhs, rhs);
-          }
-          switch (expression.kind) {
-          case Expr::Kind::Equal:
-            result = ordering == 0;
-            break;
-          case Expr::Kind::NotEqual:
-            result = ordering != 0;
-            break;
-          case Expr::Kind::Less:
-            result = ordering < 0;
-            break;
-          case Expr::Kind::LessEqual:
-            result = ordering <= 0;
-            break;
-          case Expr::Kind::Greater:
-            result = ordering > 0;
-            break;
-          case Expr::Kind::GreaterEqual:
-            result = ordering >= 0;
-            break;
-          default:
-            llvm_unreachable("not a comparison expression");
-          }
-        }
-        return Constant{.type = ScalarType::Bool, .value = result};
-      }
-      case Expr::Kind::ArcCos:
-      case Expr::Kind::ArcSin:
-      case Expr::Kind::ArcTan:
-      case Expr::Kind::Ceiling:
-      case Expr::Kind::Cos:
-      case Expr::Kind::Exp:
-      case Expr::Kind::Floor:
-      case Expr::Kind::Log:
-      case Expr::Kind::Sin:
-      case Expr::Kind::Sqrt:
-      case Expr::Kind::Tan: {
-        MQT_OQ3_TRY_ASSIGN(operand, evaluateConstant(*expression.lhs));
-        if (operand.type == ScalarType::Bool) {
-          return fail(expression.location,
-                      "math functions require numeric operands");
-        }
-        const bool inverseTrig = expression.kind == Expr::Kind::ArcCos ||
-                                 expression.kind == Expr::Kind::ArcSin ||
-                                 expression.kind == Expr::Kind::ArcTan;
-        const bool trig = expression.kind == Expr::Kind::Cos ||
-                          expression.kind == Expr::Kind::Sin ||
-                          expression.kind == Expr::Kind::Tan;
-        if (operand.type == ScalarType::Angle && !trig) {
-          return fail(
-              expression.location,
-              inverseTrig
-                  ? "inverse trigonometric functions require a float operand"
-                  : "this math function does not accept an angle operand");
-        }
-        const auto value = asDouble(operand);
-        double result = 0.0;
-        switch (expression.kind) {
-        case Expr::Kind::ArcCos:
-          result = std::acos(value);
-          break;
-        case Expr::Kind::ArcSin:
-          result = std::asin(value);
-          break;
-        case Expr::Kind::ArcTan:
-          result = std::atan(value);
-          break;
-        case Expr::Kind::Ceiling:
-          result = std::ceil(value);
-          break;
-        case Expr::Kind::Cos:
-          result = std::cos(value);
-          break;
-        case Expr::Kind::Exp:
-          result = std::exp(value);
-          break;
-        case Expr::Kind::Floor:
-          result = std::floor(value);
-          break;
-        case Expr::Kind::Log:
-          result = std::log(value);
-          break;
-        case Expr::Kind::Sin:
-          result = std::sin(value);
-          break;
-        case Expr::Kind::Sqrt:
-          result = std::sqrt(value);
-          break;
-        case Expr::Kind::Tan:
-          result = std::tan(value);
-          break;
-        default:
-          llvm_unreachable("not a unary math expression");
-        }
-        if (!std::isfinite(result)) {
-          return valueFailure(
-              expression.location,
-              "constant math expression has a non-finite result",
-              ScalarType::Float);
-        }
-        return Constant{.type = ScalarType::Float, .value = result};
-      }
-      case Expr::Kind::Add:
-      case Expr::Kind::Sub:
-      case Expr::Kind::Mul:
-      case Expr::Kind::Div:
-      case Expr::Kind::Mod:
-      case Expr::Kind::BuiltinMod:
-      case Expr::Kind::BuiltinPow:
-      case Expr::Kind::Pow:
-        return evaluateConstantBinary(expression);
-      case Expr::Kind::BitAnd:
-      case Expr::Kind::BitOr:
-      case Expr::Kind::BitXor:
-      case Expr::Kind::ShiftLeft:
-      case Expr::Kind::ShiftRight:
-        return evaluateConstantBitwise(expression);
-      case Expr::Kind::Index:
-      case Expr::Kind::Call:
-      case Expr::Kind::Slice:
-      case Expr::Kind::Range:
-      case Expr::Kind::Concat:
-        return fail(expression.location,
-                    "expression is not a compile-time constant");
-      case Expr::Kind::PopCount:
-      case Expr::Kind::RotateLeft:
-      case Expr::Kind::RotateRight:
-        return fail(expression.location,
-                    "bit-register expressions are not compile-time constants");
-      }
-      llvm_unreachable("unknown syntax expression kind");
-    }();
-    if (failed(result)) {
-      return failure();
+      llvm_unreachable("negation requires a numeric operand");
     }
-    // Skipped operands may hold zeros in place of failed values.
-    if (hasOperands && !typeCheckOnly_) {
-      constantValues.try_emplace(id, *result);
+    const auto value = asDouble(operand);
+    double result = 0.0;
+    switch (kind) {
+    case ExpressionKind::ArcCos:
+      result = std::acos(value);
+      break;
+    case ExpressionKind::ArcSin:
+      result = std::asin(value);
+      break;
+    case ExpressionKind::ArcTan:
+      result = std::atan(value);
+      break;
+    case ExpressionKind::Ceiling:
+      result = std::ceil(value);
+      break;
+    case ExpressionKind::Cos:
+      result = std::cos(value);
+      break;
+    case ExpressionKind::Exp:
+      result = std::exp(value);
+      break;
+    case ExpressionKind::Floor:
+      result = std::floor(value);
+      break;
+    case ExpressionKind::Log:
+      result = std::log(value);
+      break;
+    case ExpressionKind::Sin:
+      result = std::sin(value);
+      break;
+    case ExpressionKind::Sqrt:
+      result = std::sqrt(value);
+      break;
+    case ExpressionKind::Tan:
+      result = std::tan(value);
+      break;
+    default:
+      llvm_unreachable("not a unary operator");
     }
-    return *result;
+    if (!std::isfinite(result)) {
+      return valueFailure(location,
+                          "constant math expression has a non-finite result",
+                          ScalarType::Float);
+    }
+    return Constant{.type = ScalarType::Float, .value = result};
   }
 
+  // The binary fold kernels take operands that already have the result type,
+  // except for the exponent of an int power, which may be a uint, and the uint
+  // factor or divisor of a fixed angle, which is the right operand.
+
   [[nodiscard]] FailureOr<Constant>
-  evaluateConstantBitwise(const SyntaxExpression& expression) {
-    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-    const auto width = lhs.integerWidth != 0 ? lhs.integerWidth : 64;
-    if (!coerceUnsignedConstant(lhs, width) &&
-        !zeroSkippedInteger(lhs, width)) {
-      return fail(expression.location,
-                  "bitwise operands require explicitly sized uint");
+  foldAngleBinary(ExpressionKind kind, unsigned width, const Constant& lhs,
+                  const Constant& rhs, SMLoc location) const {
+    const auto angle = std::get<FixedAngle>(lhs.value);
+    if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
+      const auto left = resizeAngle(angle, width).bits;
+      const auto right =
+          resizeAngle(std::get<FixedAngle>(rhs.value), width).bits;
+      const auto bits =
+          kind == ExpressionKind::Add ? left + right : left - right;
+      return Constant{
+          .type = ScalarType::Angle,
+          .value =
+              FixedAngle{.bits = bits & angleMask(width), .bitWidth = width},
+      };
     }
-    llvm::APInt result(lhs.integerWidth, std::get<uint64_t>(lhs.value));
-    if (expression.kind == Expr::Kind::BitNot) {
-      result.flipAllBits();
-    } else {
-      MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-      const bool shift = expression.kind == Expr::Kind::ShiftLeft ||
-                         expression.kind == Expr::Kind::ShiftRight;
-      if (shift) {
-        if (!isInteger(rhs.type)) {
-          return fail(expression.location,
-                      "shift distance must be a nonnegative integer");
-        }
-        auto distance = asSigned(rhs);
-        if (rhs.type == ScalarType::Int && (!distance || *distance < 0)) {
-          return valueFailure(expression.location,
-                              "shift distance must be a nonnegative integer",
-                              ScalarType::Uint, lhs.integerWidth);
-        }
-        const auto count = rhs.type == ScalarType::Uint
-                               ? std::get<uint64_t>(rhs.value)
-                               : static_cast<uint64_t>(*distance);
-        result = count >= lhs.integerWidth ? llvm::APInt(lhs.integerWidth, 0)
-                 : expression.kind == Expr::Kind::ShiftLeft
-                     ? result.shl(count)
-                     : result.lshr(count);
-      } else {
-        if (!coerceUnsignedConstant(rhs, lhs.integerWidth) &&
-            !zeroSkippedInteger(rhs, lhs.integerWidth)) {
-          return fail(
-              expression.location,
-              "bitwise operands require matching explicitly sized uint");
-        }
-        llvm::APInt right(rhs.integerWidth, std::get<uint64_t>(rhs.value));
-        result = expression.kind == Expr::Kind::BitAnd  ? result & right
-                 : expression.kind == Expr::Kind::BitOr ? result | right
-                                                        : result ^ right;
-      }
+    const auto factor = std::get<uint64_t>(rhs.value);
+    if (kind == ExpressionKind::Multiply) {
+      return Constant{
+          .type = ScalarType::Angle,
+          .value =
+              FixedAngle{
+                  .bits = (angle.bits * factor) & angleMask(width),
+                  .bitWidth = width,
+              },
+      };
+    }
+    assert(kind == ExpressionKind::Divide && "unsupported angle operator");
+    if (factor == 0) {
+      return valueFailure(location, "division by zero", ScalarType::Angle,
+                          width);
     }
     return Constant{
-        .type = ScalarType::Uint,
-        .integerWidth = lhs.integerWidth,
-        .value = result.getZExtValue(),
+        .type = ScalarType::Angle,
+        .value = FixedAngle{.bits = angle.bits / factor, .bitWidth = width},
     };
   }
 
-  [[nodiscard]] FailureOr<Constant>
-  evaluateConstantBinary(const SyntaxExpression& expression) {
-    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
-    MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
-    promoteIntegerConstant(lhs);
-    promoteIntegerConstant(rhs);
-    if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
-      return fail(expression.location,
-                  "arithmetic operators require numeric operands");
+  [[nodiscard]] FailureOr<Constant> foldFloatBinary(ExpressionKind kind,
+                                                    double left, double right,
+                                                    SMLoc location) const {
+    double result = 0.0;
+    switch (kind) {
+    case ExpressionKind::Add:
+      result = left + right;
+      break;
+    case ExpressionKind::Subtract:
+      result = left - right;
+      break;
+    case ExpressionKind::Multiply:
+      result = left * right;
+      break;
+    case ExpressionKind::Divide:
+      if (right == 0.0) {
+        return valueFailure(location, "division by zero", ScalarType::Float);
+      }
+      result = left / right;
+      break;
+    case ExpressionKind::Modulo:
+      if (right == 0.0) {
+        return valueFailure(location, "modulo by zero", ScalarType::Float);
+      }
+      result = std::fmod(left, right);
+      break;
+    case ExpressionKind::Power:
+      result = std::pow(left, right);
+      break;
+    default:
+      llvm_unreachable("not a float operator");
     }
-    const bool builtinFloatPower = expression.kind == Expr::Kind::BuiltinPow &&
-                                   rhs.type == ScalarType::Int &&
-                                   std::get<int64_t>(rhs.value) < 0;
-    if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
-      if (expression.kind == Expr::Kind::Add ||
-          expression.kind == Expr::Kind::Sub) {
-        if (lhs.type != ScalarType::Angle || rhs.type != ScalarType::Angle) {
-          return fail(expression.location,
-                      "angle addition and subtraction require angle operands");
-        }
-        const auto lhsAngle = std::get<FixedAngle>(lhs.value);
-        const auto rhsAngle = std::get<FixedAngle>(rhs.value);
-        const auto bitWidth = std::max(lhsAngle.bitWidth, rhsAngle.bitWidth);
-        const auto left = resizeAngle(lhsAngle, bitWidth).bits;
-        const auto right = resizeAngle(rhsAngle, bitWidth).bits;
-        const auto bits =
-            expression.kind == Expr::Kind::Add ? left + right : left - right;
-        return Constant{
-            .type = ScalarType::Angle,
-            .value =
-                FixedAngle{
-                    .bits = bits & angleMask(bitWidth),
-                    .bitWidth = bitWidth,
-                },
-        };
-      }
-      if (expression.kind == Expr::Kind::Mul &&
-          (lhs.type == ScalarType::Angle) != (rhs.type == ScalarType::Angle)) {
-        const auto angle = std::get<FixedAngle>(
-            lhs.type == ScalarType::Angle ? lhs.value : rhs.value);
-        const auto literalId =
-            lhs.type == ScalarType::Angle ? *expression.rhs : *expression.lhs;
-        MQT_OQ3_TRY_ASSIGN(factor,
-                           angleIntegerLiteral(literalId, angle.bitWidth));
-        return Constant{
-            .type = ScalarType::Angle,
-            .value =
-                FixedAngle{
-                    .bits = (angle.bits * factor) & angleMask(angle.bitWidth),
-                    .bitWidth = angle.bitWidth,
-                },
-        };
-      }
-      if (expression.kind == Expr::Kind::Div && lhs.type == ScalarType::Angle &&
-          rhs.type != ScalarType::Angle) {
-        const auto angle = std::get<FixedAngle>(lhs.value);
-        MQT_OQ3_TRY_ASSIGN(
-            divisor, angleIntegerLiteral(*expression.rhs, angle.bitWidth));
-        if (divisor == 0) {
-          return valueFailure(expression.location, "division by zero",
-                              ScalarType::Angle, angle.bitWidth);
-        }
-        return Constant{
-            .type = ScalarType::Angle,
-            .value =
-                FixedAngle{
-                    .bits = angle.bits / divisor,
-                    .bitWidth = angle.bitWidth,
-                },
-        };
-      }
-      return fail(expression.location,
-                  "unsupported compile-time arithmetic on angle operands");
+    if (!std::isfinite(result)) {
+      return valueFailure(location,
+                          "constant arithmetic has a non-finite result",
+                          ScalarType::Float);
     }
-    if (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float ||
-        builtinFloatPower) {
-      if (expression.kind == Expr::Kind::Mod) {
-        return fail(expression.location,
-                    "the '%' operator requires integer operands; use mod() "
-                    "for floating-point remainder");
-      }
-      const auto left = asDouble(lhs);
-      const auto right = asDouble(rhs);
-      double result = 0.0;
-      switch (expression.kind) {
-      case Expr::Kind::Add:
-        result = left + right;
-        break;
-      case Expr::Kind::Sub:
-        result = left - right;
-        break;
-      case Expr::Kind::Mul:
-        result = left * right;
-        break;
-      case Expr::Kind::Div:
-        if (right == 0.0) {
-          return valueFailure(expression.location, "division by zero",
-                              ScalarType::Float);
-        }
-        result = left / right;
-        break;
-      case Expr::Kind::BuiltinMod:
-        if (right == 0.0) {
-          return valueFailure(expression.location, "modulo by zero",
-                              ScalarType::Float);
-        }
-        result = std::fmod(left, right);
-        break;
-      case Expr::Kind::Pow:
-      case Expr::Kind::BuiltinPow:
-        result = std::pow(left, right);
-        break;
-      default:
-        llvm_unreachable("not a binary expression");
-      }
-      if (!std::isfinite(result)) {
-        return valueFailure(expression.location,
-                            "constant arithmetic has a non-finite result",
-                            ScalarType::Float);
-      }
-      return Constant{.type = ScalarType::Float, .value = result};
-    }
+    return Constant{.type = ScalarType::Float, .value = result};
+  }
 
-    if (expression.kind == Expr::Kind::BuiltinPow &&
-        lhs.type == ScalarType::Int && rhs.type == ScalarType::Uint) {
-      auto result = int64_t{1};
-      auto base = std::get<int64_t>(lhs.value);
-      auto exponent = std::get<uint64_t>(rhs.value);
-      bool overflow = false;
-      while (exponent != 0 && !overflow) {
+  /// Fold C99 unsigned arithmetic; int operands wrap to uint.
+  [[nodiscard]] FailureOr<Constant> foldUnsignedBinary(ExpressionKind kind,
+                                                       const Constant& lhs,
+                                                       const Constant& rhs,
+                                                       SMLoc location) const {
+    const auto left = unsignedBits(lhs);
+    const auto right = unsignedBits(rhs);
+    uint64_t result = 0;
+    switch (kind) {
+    case ExpressionKind::Add:
+      result = left + right;
+      break;
+    case ExpressionKind::Subtract:
+      result = left - right;
+      break;
+    case ExpressionKind::Multiply:
+      result = left * right;
+      break;
+    case ExpressionKind::Divide:
+      if (right == 0) {
+        return valueFailure(location, "division by zero", ScalarType::Uint);
+      }
+      result = left / right;
+      break;
+    case ExpressionKind::Modulo:
+      if (right == 0) {
+        return valueFailure(location, "modulo by zero", ScalarType::Uint);
+      }
+      result = left % right;
+      break;
+    case ExpressionKind::Power:
+      result = 1;
+      for (auto base = left, exponent = right; exponent != 0;
+           exponent >>= 1U, base *= base) {
         if ((exponent & 1U) != 0) {
-          overflow = llvm::MulOverflow(result, base, result) != 0;
-        }
-        exponent >>= 1U;
-        if (exponent != 0 && !overflow) {
-          overflow = llvm::MulOverflow(base, base, base) != 0;
+          result *= base;
         }
       }
-      if (overflow) {
-        return valueFailure(expression.location,
-                            "constant integer arithmetic overflows i64",
-                            ScalarType::Int);
-      }
-      return Constant{.type = ScalarType::Int, .value = result};
+      break;
+    default:
+      llvm_unreachable("not a uint operator");
     }
+    return Constant{.type = ScalarType::Uint, .value = result};
+  }
 
-    if (lhs.type == ScalarType::Uint || rhs.type == ScalarType::Uint) {
-      const auto asUnsigned = [](const Constant& constant) {
-        return constant.type == ScalarType::Uint
-                   ? std::get<uint64_t>(constant.value)
-                   : static_cast<uint64_t>(std::get<int64_t>(constant.value));
-      };
-      const auto left = asUnsigned(lhs);
-      const auto right = asUnsigned(rhs);
-      uint64_t result = 0;
-      switch (expression.kind) {
-      case Expr::Kind::Add:
-        result = left + right;
-        break;
-      case Expr::Kind::Sub:
-        result = left - right;
-        break;
-      case Expr::Kind::Mul:
-        result = left * right;
-        break;
-      case Expr::Kind::Div:
-        if (right == 0) {
-          return valueFailure(expression.location, "division by zero",
-                              ScalarType::Uint);
-        }
-        result = left / right;
-        break;
-      case Expr::Kind::Mod:
-      case Expr::Kind::BuiltinMod:
-        if (right == 0) {
-          return valueFailure(expression.location, "modulo by zero",
-                              ScalarType::Uint);
-        }
-        result = left % right;
-        break;
-      case Expr::Kind::Pow:
-      case Expr::Kind::BuiltinPow:
-        result = 1;
-        for (auto base = left, exponent = right; exponent != 0;
-             exponent >>= 1U, base *= base) {
-          if ((exponent & 1U) != 0) {
-            result *= base;
-          }
-        }
-        break;
-      default:
-        llvm_unreachable("not a binary expression");
-      }
-      return Constant{.type = ScalarType::Uint, .value = result};
-    }
-
-    const auto left = std::get<int64_t>(lhs.value);
-    const auto right = std::get<int64_t>(rhs.value);
+  [[nodiscard]] FailureOr<Constant> foldSignedBinary(ExpressionKind kind,
+                                                     int64_t left,
+                                                     const Constant& rhs,
+                                                     SMLoc location) const {
     int64_t result = 0;
     bool overflow = false;
-    switch (expression.kind) {
-    case Expr::Kind::Add:
-      overflow = llvm::AddOverflow(left, right, result) != 0;
-      break;
-    case Expr::Kind::Sub:
-      overflow = llvm::SubOverflow(left, right, result) != 0;
-      break;
-    case Expr::Kind::Mul:
-      overflow = llvm::MulOverflow(left, right, result) != 0;
-      break;
-    case Expr::Kind::Div:
-      if (right == 0) {
-        return valueFailure(expression.location, "division by zero",
-                            ScalarType::Int);
-      }
-      if (left == std::numeric_limits<int64_t>::min() && right == -1) {
-        overflow = true;
-      } else {
-        result = left / right;
-      }
-      break;
-    case Expr::Kind::Mod:
-    case Expr::Kind::BuiltinMod:
-      if (right == 0) {
-        return valueFailure(expression.location, "modulo by zero",
-                            ScalarType::Int);
-      }
-      if (left == std::numeric_limits<int64_t>::min() && right == -1) {
-        overflow = true;
-      } else {
-        result = left % right;
-      }
-      break;
-    case Expr::Kind::Pow:
-    case Expr::Kind::BuiltinPow: {
-      if (right < 0) {
-        assert(expression.kind == Expr::Kind::Pow &&
-               "negative built-in powers use the floating overload");
-        return valueFailure(expression.location,
+    if (kind == ExpressionKind::Power) {
+      if (rhs.type == ScalarType::Int && std::get<int64_t>(rhs.value) < 0) {
+        return valueFailure(location,
                             "integer power requires a nonnegative exponent",
                             ScalarType::Int);
       }
       result = 1;
       auto base = left;
-      auto exponent = static_cast<uint64_t>(right);
+      auto exponent = unsignedBits(rhs);
       while (exponent != 0 && !overflow) {
         if ((exponent & 1U) != 0) {
           overflow = llvm::MulOverflow(result, base, result) != 0;
@@ -2246,75 +1907,191 @@ private:
           overflow = llvm::MulOverflow(base, base, base) != 0;
         }
       }
-      break;
-    }
-    default:
-      llvm_unreachable("not a binary expression");
+    } else {
+      const auto right = std::get<int64_t>(rhs.value);
+      switch (kind) {
+      case ExpressionKind::Add:
+        overflow = llvm::AddOverflow(left, right, result) != 0;
+        break;
+      case ExpressionKind::Subtract:
+        overflow = llvm::SubOverflow(left, right, result) != 0;
+        break;
+      case ExpressionKind::Multiply:
+        overflow = llvm::MulOverflow(left, right, result) != 0;
+        break;
+      case ExpressionKind::Divide:
+      case ExpressionKind::Modulo:
+        if (right == 0) {
+          return valueFailure(location,
+                              kind == ExpressionKind::Divide
+                                  ? "division by zero"
+                                  : "modulo by zero",
+                              ScalarType::Int);
+        }
+        if (left == std::numeric_limits<int64_t>::min() && right == -1) {
+          overflow = true;
+        } else {
+          result = kind == ExpressionKind::Divide ? left / right : left % right;
+        }
+        break;
+      default:
+        llvm_unreachable("not an int operator");
+      }
     }
     if (overflow) {
-      return valueFailure(expression.location,
-                          "constant integer arithmetic overflows i64",
+      return valueFailure(location, "constant integer arithmetic overflows i64",
                           ScalarType::Int);
     }
     return Constant{.type = ScalarType::Int, .value = result};
   }
 
+  [[nodiscard]] static bool foldCompare(ComparisonKind kind, ScalarType type,
+                                        const Constant& lhs,
+                                        const Constant& rhs) {
+    const auto ordering = compareConstants(type, lhs, rhs);
+    switch (kind) {
+    case ComparisonKind::Equal:
+      return ordering == 0;
+    case ComparisonKind::NotEqual:
+      return ordering != 0;
+    case ComparisonKind::Less:
+      return ordering < 0;
+    case ComparisonKind::LessEqual:
+      return ordering <= 0;
+    case ComparisonKind::Greater:
+      return ordering > 0;
+    case ComparisonKind::GreaterEqual:
+      return ordering >= 0;
+    }
+    llvm_unreachable("unknown comparison");
+  }
+
+  /// Convert a constant to `type`; `width` is the integer or angle width.
+  ///
+  /// Integer targets take int, uint, bool or float operands and fixed angles
+  /// take float or angle operands.
+  [[nodiscard]] FailureOr<Constant> foldCast(const Constant& operand,
+                                             ScalarType type, unsigned width,
+                                             SMLoc location) const {
+    if (operand.type == type && type != ScalarType::Angle &&
+        operand.integerWidth == width) {
+      return operand;
+    }
+    switch (type) {
+    case ScalarType::Bool:
+      return Constant{.type = type, .value = asDouble(operand) != 0};
+    case ScalarType::Float:
+      return Constant{.type = type, .value = asDouble(operand)};
+    case ScalarType::Angle: {
+      if (operand.type == ScalarType::Angle) {
+        return Constant{
+            .type = type,
+            .value = resizeAngle(std::get<FixedAngle>(operand.value), width),
+        };
+      }
+      const auto bits = quantizeAngle(std::get<double>(operand.value), width);
+      if (!bits) {
+        return valueFailure(location,
+                            "angle conversion requires a finite float value",
+                            ScalarType::Angle, width);
+      }
+      return Constant{
+          .type = type,
+          .value = FixedAngle{.bits = *bits, .bitWidth = width},
+      };
+    }
+    case ScalarType::Int:
+    case ScalarType::Uint: {
+      llvm::APSInt narrowed(width == 0 ? 64 : width, type == ScalarType::Uint);
+      if (operand.type == ScalarType::Float) {
+        // Truncate toward zero, as the runtime conversion does in range.
+        bool exact = false;
+        if (llvm::APFloat(std::get<double>(operand.value))
+                .convertToInteger(narrowed, llvm::APFloat::rmTowardZero,
+                                  &exact) == llvm::APFloat::opInvalidOp) {
+          return valueFailure(location,
+                              "integer conversion requires a finite float "
+                              "value within the integer range",
+                              type, width);
+        }
+      } else {
+        const auto bits =
+            operand.type == ScalarType::Bool
+                ? static_cast<uint64_t>(std::get<bool>(operand.value))
+                : unsignedBits(operand);
+        narrowed = llvm::APInt(64, bits).trunc(narrowed.getBitWidth());
+      }
+      if (type == ScalarType::Int) {
+        return Constant{
+            .type = type,
+            .integerWidth = width,
+            .value = narrowed.getSExtValue(),
+        };
+      }
+      return Constant{
+          .type = type,
+          .integerWidth = width,
+          .value = narrowed.getZExtValue(),
+      };
+    }
+    }
+    llvm_unreachable("unknown scalar type");
+  }
+
   [[nodiscard]] FailureOr<bool>
   isConstantExpression(const SyntaxExpressionId id) {
-    if (constantExpressionStatus[id] != 0) {
-      return constantExpressionStatus[id] > 0;
-    }
     const auto& expression = syntax.expressions[id];
-    const auto result = [&]() -> FailureOr<bool> {
-      switch (expression.kind) {
-      case Expr::Kind::Identifier: {
-        if (builtinConstant(expression.identifier)) {
-          return true;
-        }
-        const auto* symbol = lookup(expression.identifier);
-        if (symbol != nullptr && symbol->duration != nullptr) {
-          return fail(
-              expression.location,
-              "duration '" + expression.identifier +
-                  "' can only be used in a duration initializer or delay");
-        }
-        return symbol != nullptr && symbol->kind == SymbolKind::Constant;
-      }
-      case Expr::Kind::Int:
-      case Expr::Kind::Float:
-      case Expr::Kind::Bool:
+    switch (expression.kind) {
+    case Expr::Kind::Identifier: {
+      if (builtinConstant(expression.identifier)) {
         return true;
-      case Expr::Kind::SizeOf: {
-        MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
-        return program.expressions[size].kind == ExpressionKind::Constant;
       }
-      case Expr::Kind::Call:
-      case Expr::Kind::Index:
-      case Expr::Kind::Slice:
-      case Expr::Kind::Range:
-      case Expr::Kind::Concat:
-      case Expr::Kind::PopCount:
-      case Expr::Kind::BitString:
-      case Expr::Kind::BitCast:
-      case Expr::Kind::RotateLeft:
-      case Expr::Kind::RotateRight:
-        return false;
-      default:
-        for (const auto operand : {expression.lhs, expression.rhs}) {
-          if (operand) {
-            MQT_OQ3_TRY_ASSIGN(constant, isConstantExpression(*operand));
-            if (!constant) {
-              return false;
-            }
+      const auto* symbol = lookup(expression.identifier);
+      if (symbol != nullptr && symbol->duration != nullptr) {
+        return fail(
+            expression.location,
+            "duration '" + expression.identifier +
+                "' can only be used in a duration initializer or delay");
+      }
+      return symbol != nullptr && symbol->kind == SymbolKind::Constant;
+    }
+    case Expr::Kind::Int:
+    case Expr::Kind::Float:
+    case Expr::Kind::Bool:
+      return true;
+    case Expr::Kind::SizeOf: {
+      MQT_OQ3_TRY_ASSIGN(size, analyzeSizeOf(id));
+      return program.expressions[size].kind == ExpressionKind::Constant;
+    }
+    case Expr::Kind::Call:
+    case Expr::Kind::Index:
+    case Expr::Kind::Slice:
+    case Expr::Kind::Range:
+    case Expr::Kind::Concat:
+    case Expr::Kind::PopCount:
+    case Expr::Kind::BitString:
+    case Expr::Kind::BitCast:
+    case Expr::Kind::RotateLeft:
+    case Expr::Kind::RotateRight:
+      return false;
+    default:
+      // Memoize recursive checks so a chain with a runtime leaf stays linear.
+      auto& status = constantExpressionStatus[id];
+      if (status != 0) {
+        return status > 0;
+      }
+      for (const auto operand : {expression.lhs, expression.rhs}) {
+        if (operand) {
+          MQT_OQ3_TRY_ASSIGN(constant, isConstantExpression(*operand));
+          if (!constant) {
+            status = -1;
+            return false;
           }
         }
-        return true;
       }
-    }();
-    if (succeeded(result)) {
-      constantExpressionStatus[id] = *result ? 1 : -1;
+      status = 1;
+      return true;
     }
-    return result;
   }
 
   [[nodiscard]] LogicalResult
@@ -2509,29 +2286,21 @@ private:
       if (expression.kind == Expr::Kind::Int &&
           !expression.wideInteger().empty()) {
         const auto parsed = parseWideInteger(expression.wideInteger());
-        if (parsed.getActiveBits() > *expectedWidth) {
+        if (!typeCheckOnly_ && parsed.getActiveBits() > *expectedWidth) {
           return fail(expression.location,
                       "bit-vector constant does not fit the operand width");
         }
         value = parsed.zextOrTrunc(static_cast<unsigned>(*expectedWidth));
       } else {
         MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
-        std::optional<uint64_t> integer;
-        if (constant.type == ScalarType::Uint) {
-          integer = std::get<uint64_t>(constant.value);
-        } else if (constant.type == ScalarType::Int) {
-          const auto signedValue = std::get<int64_t>(constant.value);
-          if (signedValue >= 0) {
-            integer = static_cast<uint64_t>(signedValue);
-          }
-        }
-        if (!integer ||
-            (*expectedWidth < 64 && !llvm::isUIntN(*expectedWidth, *integer))) {
+        if (!isInteger(constant.type) ||
+            (!typeCheckOnly_ &&
+             !fitsUnsigned(constant.value, value.getBitWidth()))) {
           return fail(expression.location,
                       "bit-vector constant must be nonnegative and fit the "
                       "operand width");
         }
-        value = llvm::APInt(static_cast<unsigned>(*expectedWidth), *integer);
+        value = unsignedBits(constant);
       }
       return addBitVectorExpression({
           .kind = BitVectorExpressionKind::Constant,
@@ -2627,7 +2396,7 @@ private:
                     "bit-register shift distance must have unsigned integer "
                     "type");
       }
-      if (distanceExpression.type == ScalarType::Int &&
+      if (!typeCheckOnly_ && distanceExpression.type == ScalarType::Int &&
           std::get<int64_t>(distanceExpression.constant) < 0) {
         return fail(syntax.expressions[*expression.rhs].location,
                     "bit-register shift distance must be nonnegative");
@@ -2682,10 +2451,9 @@ private:
           .call = call,
       });
     }
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
-    if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
-      return addConstant(constant);
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(syntaxId));
+    if (constant) {
+      return addConstant(*constant);
     }
     if (expression.kind == Expr::Kind::SizeOf) {
       return analyzeSizeOf(syntaxId);
@@ -2700,15 +2468,6 @@ private:
                     "only arrays support multiple indices");
       }
     }
-    if (expression.kind == Expr::Kind::FloatCast) {
-      MQT_OQ3_TRY_ASSIGN(
-          width, bitVectorCastWidth(expression.lhs, expression.location));
-      if (width != 64) {
-        return fail(expression.location, "float casts support only width 64");
-      }
-      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs));
-      return castExpression(operand, ScalarType::Float, expression.location);
-    }
     if (expression.kind == Expr::Kind::PopCount) {
       MQT_OQ3_TRY_ASSIGN(bitVector,
                          analyzeBitVectorExpression(*expression.lhs));
@@ -2718,20 +2477,12 @@ private:
           .bitVector = bitVector,
       });
     }
-    if (expression.kind == Expr::Kind::BoolCast) {
-      if (expression.lhs) {
-        return fail(expression.location, "bool casts do not have a width");
-      }
-      MQT_OQ3_TRY_ASSIGN(condition, analyzeBoolValue(*expression.rhs));
-      return addExpression({
-          .kind = ExpressionKind::Condition,
-          .type = ScalarType::Bool,
-          .condition = condition,
-      });
-    }
     if (expression.kind == Expr::Kind::IntCast ||
-        expression.kind == Expr::Kind::UintCast) {
-      const auto bitVectorOperand = isBitVectorExpression(*expression.rhs);
+        expression.kind == Expr::Kind::UintCast ||
+        expression.kind == Expr::Kind::FloatCast) {
+      const bool toFloat = expression.kind == Expr::Kind::FloatCast;
+      const bool bitVectorOperand =
+          !toFloat && isBitVectorExpression(*expression.rhs);
       // Wide bit-register views must be narrowed by the enclosing integer cast.
       const auto maxWidth = allowWideBitVectorCast && bitVectorOperand
                                 ? IntegerType::kMaxWidth
@@ -2739,7 +2490,11 @@ private:
       MQT_OQ3_TRY_ASSIGN(
           width,
           bitVectorCastWidth(expression.lhs, expression.location, maxWidth));
-      const auto target = expression.kind == Expr::Kind::IntCast
+      if (toFloat && width != 64) {
+        return fail(expression.location, "float casts support only width 64");
+      }
+      const auto target = toFloat ? ScalarType::Float
+                          : expression.kind == Expr::Kind::IntCast
                               ? ScalarType::Int
                               : ScalarType::Uint;
       if (bitVectorOperand) {
@@ -2757,20 +2512,36 @@ private:
             .integerWidth = static_cast<unsigned>(width),
         });
       }
-      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs, true));
-      if (isRuntimeAngle(operand)) {
+      MQT_OQ3_TRY_ASSIGN(operand, analyzeExpression(*expression.rhs, !toFloat));
+      if (!toFloat && isRuntimeAngle(operand)) {
         return fail(expression.location,
                     "cast runtime angles to float before integer conversion");
+      }
+      const auto integerWidth =
+          !toFloat && expression.lhs ? static_cast<unsigned>(width) : 0;
+      const auto& value = program.expressions[operand];
+      if (value.type == target && value.integerWidth == integerWidth) {
+        return operand;
+      }
+      // A short-circuit expression can become constant during analysis.
+      if (value.kind == ExpressionKind::Constant &&
+          value.type != ScalarType::Angle) {
+        MQT_OQ3_TRY_ASSIGN(folded, foldCast(scalarConstant(value), target,
+                                            integerWidth, expression.location));
+        return addConstant(folded);
       }
       return addExpression({
           .kind = ExpressionKind::Cast,
           .type = target,
           .lhs = operand,
-          .integerWidth = expression.lhs ? static_cast<unsigned>(width) : 0,
+          .integerWidth = integerWidth,
       });
     }
     if (expressionProducesBool(syntaxId)) {
       MQT_OQ3_TRY_ASSIGN(condition, analyzeCondition(syntaxId));
+      if (auto literal = constantCondition(condition)) {
+        return addConstant({.type = ScalarType::Bool, .value = *literal});
+      }
       return addExpression({
           .kind = ExpressionKind::Condition,
           .type = ScalarType::Bool,
@@ -2796,7 +2567,8 @@ private:
                                              expression.identifier +
                                              "' is not a scalar value");
       }
-      if (!initializedScalars.at(scalarStateSlots_[symbol->id])) {
+      if (!typeCheckOnly_ &&
+          !initializedScalars.at(scalarStateSlots_[symbol->id])) {
         return fail(expression.location,
                     "scalar '" + expression.identifier + "' is uninitialized");
       }
@@ -2808,7 +2580,6 @@ private:
       });
     }
 
-    auto kind = ExpressionKind::Constant;
     switch (expression.kind) {
     case Expr::Kind::FloatCast:
     case Expr::Kind::IntCast:
@@ -2821,86 +2592,12 @@ private:
     case Expr::Kind::AngleCast:
       return fail(expression.location,
                   "runtime angle conversions are not supported");
-    case Expr::Kind::Neg:
-      kind = ExpressionKind::Negate;
-      break;
-    case Expr::Kind::BitNot:
-      kind = ExpressionKind::BitNot;
-      break;
-    case Expr::Kind::Add:
-      kind = ExpressionKind::Add;
-      break;
-    case Expr::Kind::Sub:
-      kind = ExpressionKind::Subtract;
-      break;
-    case Expr::Kind::Mul:
-      kind = ExpressionKind::Multiply;
-      break;
-    case Expr::Kind::Div:
-      kind = ExpressionKind::Divide;
-      break;
-    case Expr::Kind::Mod:
-    case Expr::Kind::BuiltinMod:
-      kind = ExpressionKind::Modulo;
-      break;
-    case Expr::Kind::Pow:
-    case Expr::Kind::BuiltinPow:
-      kind = ExpressionKind::Power;
-      break;
-    case Expr::Kind::BitAnd:
-      kind = ExpressionKind::BitAnd;
-      break;
-    case Expr::Kind::BitOr:
-      kind = ExpressionKind::BitOr;
-      break;
-    case Expr::Kind::BitXor:
-      kind = ExpressionKind::BitXor;
-      break;
-    case Expr::Kind::ShiftLeft:
-      kind = ExpressionKind::ShiftLeft;
-      break;
-    case Expr::Kind::ShiftRight:
-      kind = ExpressionKind::ShiftRight;
-      break;
     case Expr::Kind::RotateLeft:
     case Expr::Kind::RotateRight:
       return fail(expression.location,
                   "bit-register rotations require a whole-register assignment");
     case Expr::Kind::PopCount:
       llvm_unreachable("handled bit-register population count");
-    case Expr::Kind::ArcCos:
-      kind = ExpressionKind::ArcCos;
-      break;
-    case Expr::Kind::ArcSin:
-      kind = ExpressionKind::ArcSin;
-      break;
-    case Expr::Kind::ArcTan:
-      kind = ExpressionKind::ArcTan;
-      break;
-    case Expr::Kind::Ceiling:
-      kind = ExpressionKind::Ceiling;
-      break;
-    case Expr::Kind::Cos:
-      kind = ExpressionKind::Cos;
-      break;
-    case Expr::Kind::Exp:
-      kind = ExpressionKind::Exp;
-      break;
-    case Expr::Kind::Floor:
-      kind = ExpressionKind::Floor;
-      break;
-    case Expr::Kind::Log:
-      kind = ExpressionKind::Log;
-      break;
-    case Expr::Kind::Sin:
-      kind = ExpressionKind::Sin;
-      break;
-    case Expr::Kind::Sqrt:
-      kind = ExpressionKind::Sqrt;
-      break;
-    case Expr::Kind::Tan:
-      kind = ExpressionKind::Tan;
-      break;
     case Expr::Kind::Not:
     case Expr::Kind::Equal:
     case Expr::Kind::NotEqual:
@@ -2924,7 +2621,10 @@ private:
     case Expr::Kind::Range:
     case Expr::Kind::SizeOf:
       llvm_unreachable("handled expression kind");
+    default:
+      break;
     }
+    const auto kind = scalarOperatorKind(expression.kind);
     MQT_OQ3_TRY_ASSIGN(lhs, analyzeExpression(*expression.lhs));
     std::optional<ExpressionId> rhs;
     if (expression.rhs) {
@@ -2935,65 +2635,33 @@ private:
     auto rhsType =
         rhs ? std::optional<ScalarType>(program.expressions[*rhs].type)
             : std::nullopt;
-    if (lhsType == ScalarType::Bool ||
-        (rhsType && *rhsType == ScalarType::Bool)) {
-      return fail(expression.location,
-                  "arithmetic operators require numeric operands");
-    }
-
     const bool shift =
         kind == ExpressionKind::ShiftLeft || kind == ExpressionKind::ShiftRight;
     const bool bitwise = shift || kind == ExpressionKind::BitNot ||
                          kind == ExpressionKind::BitAnd ||
                          kind == ExpressionKind::BitOr ||
                          kind == ExpressionKind::BitXor;
+    if (!bitwise && (lhsType == ScalarType::Bool ||
+                     (rhsType && *rhsType == ScalarType::Bool))) {
+      return fail(expression.location, numericOperandError(kind));
+    }
     if (bitwise) {
-      const auto width = lhsType == ScalarType::Uint
-                             ? (program.expressions[lhs].integerWidth != 0
-                                    ? program.expressions[lhs].integerWidth
-                                    : 64)
-                         : rhs && *rhsType == ScalarType::Uint
-                             ? (program.expressions[*rhs].integerWidth != 0
-                                    ? program.expressions[*rhs].integerWidth
-                                    : 64)
-                             : 64;
-      const auto convertLiteral = [&](SyntaxExpressionId syntaxId,
-                                      ExpressionId& id) -> LogicalResult {
-        if (program.expressions[id].kind != ExpressionKind::Constant) {
-          return success();
-        }
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
-        if (coerceUnsignedConstant(constant, width)) {
-          id = addConstant(constant);
-        }
-        return success();
-      };
-      if (failed(convertLiteral(*expression.lhs, lhs)) ||
-          (rhs && !shift && failed(convertLiteral(*expression.rhs, *rhs)))) {
-        return failure();
-      }
-      lhsType = program.expressions[lhs].type;
-      rhsType = rhs ? std::optional<ScalarType>(program.expressions[*rhs].type)
-                    : std::nullopt;
-      if (lhsType != ScalarType::Uint || width == 0 ||
-          (rhs &&
-           ((!shift && *rhsType != ScalarType::Uint) || !isInteger(*rhsType) ||
-            (!shift && (program.expressions[*rhs].integerWidth != 0
-                            ? program.expressions[*rhs].integerWidth
-                            : 64) != width)))) {
-        return fail(expression.location,
-                    "bitwise operands require matching explicitly sized uint");
-      }
-      if (shift && *rhsType == ScalarType::Int &&
-          (program.expressions[*rhs].kind != ExpressionKind::Constant ||
-           std::get<int64_t>(program.expressions[*rhs].constant) < 0)) {
-        return fail(expression.location,
-                    "runtime shift distance must be unsigned");
+      MQT_OQ3_TRY_ASSIGN(sizedWidth,
+                         bitwiseWidth(kind, program.expressions[lhs],
+                                      program.expressions[rhs.value_or(lhs)],
+                                      expression.location));
+      const auto width = sizedWidth != 0 ? sizedWidth : 64;
+      MQT_OQ3_TRY_ASSIGN(value, castExpression(lhs, ScalarType::Uint,
+                                               expression.location, width));
+      if (rhs && !shift) {
+        MQT_OQ3_TRY_ASSIGN(other, castExpression(*rhs, ScalarType::Uint,
+                                                 expression.location, width));
+        rhs = other;
       }
       return addExpression({
           .kind = kind,
-          .type = lhsType,
-          .lhs = lhs,
+          .type = ScalarType::Uint,
+          .lhs = value,
           .rhs = rhs.value_or(0),
           .integerWidth = width,
       });
@@ -3008,23 +2676,10 @@ private:
       *rhs = promotedRhs;
       rhsType = program.expressions[*rhs].type;
     }
-    const bool inverseTrig = kind == ExpressionKind::ArcCos ||
-                             kind == ExpressionKind::ArcSin ||
-                             kind == ExpressionKind::ArcTan;
-    const bool trig = kind == ExpressionKind::Cos ||
-                      kind == ExpressionKind::Sin ||
-                      kind == ExpressionKind::Tan;
-    const bool otherMath =
-        kind == ExpressionKind::Ceiling || kind == ExpressionKind::Exp ||
-        kind == ExpressionKind::Floor || kind == ExpressionKind::Log ||
-        kind == ExpressionKind::Sqrt;
-    if (inverseTrig || trig || otherMath) {
+    if (isMathFunction(kind)) {
+      const bool trig = isTrigonometric(kind);
       if (lhsType == ScalarType::Angle && !trig) {
-        return fail(
-            expression.location,
-            inverseTrig
-                ? "inverse trigonometric functions require a float operand"
-                : "this math function does not accept an angle operand");
+        return fail(expression.location, angleMathOperandError(kind));
       }
       MQT_OQ3_TRY_ASSIGN(
           convertedLhs,
@@ -3092,52 +2747,393 @@ private:
           {.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
     }
 
-    if (expression.kind == Expr::Kind::BuiltinPow) {
-      auto type = ScalarType::Float;
-      if (lhsType == ScalarType::Int && *rhsType == ScalarType::Uint) {
-        type = ScalarType::Int;
-      } else if (lhsType == ScalarType::Int && *rhsType == ScalarType::Int &&
-                 program.expressions[*rhs].kind == ExpressionKind::Constant &&
-                 std::get<int64_t>(program.expressions[*rhs].constant) >= 0) {
-        type = ScalarType::Int;
+    const auto& exponent = program.expressions[*rhs];
+    const auto type =
+        arithmeticType(expression.kind, lhsType, *rhsType,
+                       exponent.kind == ExpressionKind::Constant &&
+                           exponent.type == ScalarType::Int &&
+                           std::get<int64_t>(exponent.constant) >= 0);
+    // An integer power converts only its exponent, and only to uint.
+    if (expression.kind == Expr::Kind::BuiltinPow &&
+        type != ScalarType::Float) {
+      if (type == ScalarType::Uint || *rhsType == ScalarType::Int) {
         MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Uint,
                                                         expression.location));
-        *rhs = convertedRhs;
-      } else if (lhsType == ScalarType::Uint &&
-                 (*rhsType == ScalarType::Uint ||
-                  (*rhsType == ScalarType::Int &&
-                   program.expressions[*rhs].kind == ExpressionKind::Constant &&
-                   std::get<int64_t>(program.expressions[*rhs].constant) >=
-                       0))) {
-        type = ScalarType::Uint;
-        MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Uint,
-                                                        expression.location));
-        *rhs = convertedRhs;
-      } else {
-        MQT_OQ3_TRY_ASSIGN(convertedLhs, castExpression(lhs, ScalarType::Float,
-                                                        expression.location));
-        MQT_OQ3_TRY_ASSIGN(convertedRhs, castExpression(*rhs, ScalarType::Float,
-                                                        expression.location));
-        lhs = convertedLhs;
         *rhs = convertedRhs;
       }
-      return addExpression(
-          {.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+    } else {
+      MQT_OQ3_TRY_ASSIGN(convertedLhs,
+                         castExpression(lhs, type, expression.location));
+      MQT_OQ3_TRY_ASSIGN(convertedRhs,
+                         castExpression(*rhs, type, expression.location));
+      lhs = convertedLhs;
+      *rhs = convertedRhs;
     }
-
-    auto type = ScalarType::Int;
-    if (lhsType == ScalarType::Float || *rhsType == ScalarType::Float) {
-      type = ScalarType::Float;
-    } else if (lhsType == ScalarType::Uint || *rhsType == ScalarType::Uint) {
-      type = ScalarType::Uint;
-    }
-    MQT_OQ3_TRY_ASSIGN(convertedLhs,
-                       castExpression(lhs, type, expression.location));
-    MQT_OQ3_TRY_ASSIGN(convertedRhs,
-                       castExpression(*rhs, type, expression.location));
-    lhs = convertedLhs;
-    *rhs = convertedRhs;
     return addExpression({.kind = kind, .type = type, .lhs = lhs, .rhs = *rhs});
+  }
+
+  [[nodiscard]] static bool isMathFunction(ExpressionKind kind) {
+    switch (kind) {
+    case ExpressionKind::ArcCos:
+    case ExpressionKind::ArcSin:
+    case ExpressionKind::ArcTan:
+    case ExpressionKind::Ceiling:
+    case ExpressionKind::Cos:
+    case ExpressionKind::Exp:
+    case ExpressionKind::Floor:
+    case ExpressionKind::Log:
+    case ExpressionKind::Sin:
+    case ExpressionKind::Sqrt:
+    case ExpressionKind::Tan:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  [[nodiscard]] static bool isTrigonometric(ExpressionKind kind) {
+    return kind == ExpressionKind::Cos || kind == ExpressionKind::Sin ||
+           kind == ExpressionKind::Tan;
+  }
+
+  /// Only trigonometric functions take an angle operand.
+  [[nodiscard]] static StringRef angleMathOperandError(ExpressionKind kind) {
+    return kind == ExpressionKind::ArcCos || kind == ExpressionKind::ArcSin ||
+                   kind == ExpressionKind::ArcTan
+               ? "inverse trigonometric functions require a float operand"
+               : "this math function does not accept an angle operand";
+  }
+
+  /// Return the diagnostic for a bool operand of a numeric operator.
+  [[nodiscard]] static StringRef numericOperandError(ExpressionKind kind) {
+    if (kind == ExpressionKind::Negate) {
+      return "numeric negation requires a numeric operand";
+    }
+    return isMathFunction(kind)
+               ? "math functions require numeric operands"
+               : "arithmetic operators require numeric operands";
+  }
+
+  /// Check bitwise operands and return the explicit uint width, if any.
+  ///
+  /// A shift distance never sets the result width. Qiskit also emits untyped
+  /// integer constants, which can take the other operand's width if they fit.
+  template <typename Operand>
+  [[nodiscard]] FailureOr<unsigned>
+  bitwiseWidth(ExpressionKind kind, const Operand& lhs, const Operand& rhs,
+               SMLoc location) const {
+    const bool shift =
+        kind == ExpressionKind::ShiftLeft || kind == ExpressionKind::ShiftRight;
+    const auto sizedWidth = [](const Operand& value) {
+      return value.type == ScalarType::Uint ? value.integerWidth : 0U;
+    };
+    const auto width =
+        sizedWidth(lhs) != 0 || shift ? sizedWidth(lhs) : sizedWidth(rhs);
+    const auto constant = [](const Operand& value) {
+      if constexpr (std::is_same_v<Operand, Constant>) {
+        return &value.value;
+      } else {
+        return value.kind == ExpressionKind::Constant ? &value.constant
+                                                      : nullptr;
+      }
+    };
+    const auto fits = [&](const Operand& value) {
+      if (sizedWidth(value) != 0) {
+        return value.integerWidth == width;
+      }
+      if (const auto operand = constant(value)) {
+        return typeCheckOnly_ ||
+               fitsUnsigned(*operand, width != 0 ? width : 64);
+      }
+      return value.type == ScalarType::Uint && (width == 0 || width == 64);
+    };
+    if (!isInteger(lhs.type) || !isInteger(rhs.type) || !fits(lhs) ||
+        (!shift && kind != ExpressionKind::BitNot && !fits(rhs))) {
+      return fail(location,
+                  "bitwise operands require matching explicitly sized uint");
+    }
+    if (shift && rhs.type == ScalarType::Int) {
+      const auto distance = constant(rhs);
+      if (!distance) {
+        return fail(location, "runtime shift distance must be unsigned");
+      }
+      if (!typeCheckOnly_ && std::get<int64_t>(*distance) < 0) {
+        return fail(location, "shift distance must be a nonnegative integer");
+      }
+    }
+    return width;
+  }
+
+  /// Return the result type of binary arithmetic on promoted numeric operands
+  /// that are not angles.
+  ///
+  /// The built-in pow keeps an integer base when the exponent is a uint or a
+  /// nonnegative int constant.
+  [[nodiscard]] static ScalarType
+  arithmeticType(Expr::Kind kind, ScalarType lhs, ScalarType rhs,
+                 bool nonnegativeConstantExponent) {
+    if (kind == Expr::Kind::BuiltinPow) {
+      return isInteger(lhs) &&
+                     (rhs == ScalarType::Uint || nonnegativeConstantExponent)
+                 ? lhs
+                 : ScalarType::Float;
+    }
+    if (lhs == ScalarType::Float || rhs == ScalarType::Float) {
+      return ScalarType::Float;
+    }
+    if (lhs == ScalarType::Uint || rhs == ScalarType::Uint) {
+      return ScalarType::Uint;
+    }
+    return ScalarType::Int;
+  }
+
+  /// Fold a constant logical operator or comparison with the condition
+  /// builder's rules.
+  ///
+  /// An operand that `&&` or `||` skips is only type-checked.
+  [[nodiscard]] FailureOr<Constant>
+  foldCondition(const SyntaxExpression& expression) {
+    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
+    const bool logical = expression.kind == Expr::Kind::Not ||
+                         expression.kind == Expr::Kind::And ||
+                         expression.kind == Expr::Kind::Or;
+    if (logical && lhs.type != ScalarType::Bool) {
+      return fail(expression.location, logicalOperandError(expression.kind));
+    }
+    if (expression.kind == Expr::Kind::Not) {
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = !std::get<bool>(lhs.value),
+      };
+    }
+    if (logical) {
+      const auto left = std::get<bool>(lhs.value);
+      const auto shortCircuits =
+          expression.kind == Expr::Kind::And ? !left : left;
+      const llvm::SaveAndRestore skipped(typeCheckOnly_,
+                                         typeCheckOnly_ || shortCircuits);
+      MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
+      if (rhs.type != ScalarType::Bool) {
+        return fail(expression.location, logicalOperandError(expression.kind));
+      }
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = shortCircuits ? left : std::get<bool>(rhs.value),
+      };
+    }
+    MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
+    const auto kind = comparisonKind(expression.kind);
+    MQT_OQ3_TRY_ASSIGN(type,
+                       comparisonType(kind, lhs, rhs, expression.location));
+    if (type == ScalarType::Angle) {
+      if ((lhs.type != ScalarType::Angle && lhs.type != ScalarType::Float) ||
+          (rhs.type != ScalarType::Angle && rhs.type != ScalarType::Float)) {
+        return fail(expression.location,
+                    "angles can only be compared with angles or finite float "
+                    "constants");
+      }
+      // A float compares with an angle after quantization to its width.
+      uint32_t commonWidth = 0;
+      if (lhs.type == ScalarType::Angle) {
+        commonWidth = std::get<FixedAngle>(lhs.value).bitWidth;
+      }
+      if (rhs.type == ScalarType::Angle) {
+        commonWidth =
+            std::max(commonWidth, std::get<FixedAngle>(rhs.value).bitWidth);
+      }
+      MQT_OQ3_TRY_ASSIGN(leftAngle, foldCast(lhs, ScalarType::Angle,
+                                             commonWidth, expression.location));
+      MQT_OQ3_TRY_ASSIGN(
+          rightAngle,
+          foldCast(rhs, ScalarType::Angle, commonWidth, expression.location));
+      lhs = leftAngle;
+      rhs = rightAngle;
+    }
+    return Constant{
+        .type = ScalarType::Bool,
+        .value = foldCompare(kind, type, lhs, rhs),
+    };
+  }
+
+  /// Return the diagnostic for a non-bool operand of `!`, `&&` or `||`.
+  [[nodiscard]] static StringRef logicalOperandError(Expr::Kind kind) {
+    return kind == Expr::Kind::Not ? "logical negation requires a bool operand"
+                                   : "logical operators require bool operands";
+  }
+
+  /// Return the type both operands of a comparison convert to.
+  ///
+  /// Angles take precedence over floats, and a 64-bit uint makes the
+  /// comparison unsigned. Bool values only compare for equality with bools.
+  [[nodiscard]] FailureOr<ScalarType> comparisonType(ComparisonKind kind,
+                                                     const auto& lhs,
+                                                     const auto& rhs,
+                                                     SMLoc location) {
+    if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
+      if (lhs.type != rhs.type ||
+          (kind != ComparisonKind::Equal && kind != ComparisonKind::NotEqual)) {
+        return fail(
+            location,
+            "bool values only support equality comparisons with bool values");
+      }
+      return ScalarType::Bool;
+    }
+    if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
+      return ScalarType::Angle;
+    }
+    if (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float) {
+      return ScalarType::Float;
+    }
+    const auto wideUnsigned = [](const auto& value) {
+      return value.type == ScalarType::Uint &&
+             (value.integerWidth == 0 || value.integerWidth == 64);
+    };
+    if (wideUnsigned(lhs) || wideUnsigned(rhs)) {
+      return ScalarType::Uint;
+    }
+    return ScalarType::Int;
+  }
+
+  /// Fold a constant bitwise operator with the builder's width rule.
+  [[nodiscard]] FailureOr<Constant>
+  foldBitwiseOperator(const SyntaxExpression& expression) {
+    const auto kind = scalarOperatorKind(expression.kind);
+    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
+    auto rhs = lhs;
+    if (expression.rhs) {
+      MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(*expression.rhs));
+      rhs = value;
+    }
+    MQT_OQ3_TRY_ASSIGN(sizedWidth,
+                       bitwiseWidth(kind, lhs, rhs, expression.location));
+    const auto width = sizedWidth != 0 ? sizedWidth : 64;
+    const auto left = unsignedBits(lhs);
+    const auto right = unsignedBits(rhs);
+    uint64_t result = 0;
+    switch (kind) {
+    case ExpressionKind::BitNot:
+      result = ~left;
+      break;
+    case ExpressionKind::BitAnd:
+      result = left & right;
+      break;
+    case ExpressionKind::BitOr:
+      result = left | right;
+      break;
+    case ExpressionKind::BitXor:
+      result = left ^ right;
+      break;
+    case ExpressionKind::ShiftLeft:
+      result = right < width ? left << right : 0;
+      break;
+    case ExpressionKind::ShiftRight:
+      result = right < width ? left >> right : 0;
+      break;
+    default:
+      llvm_unreachable("not a bitwise operator");
+    }
+    return Constant{
+        .type = ScalarType::Uint,
+        .integerWidth = sizedWidth,
+        .value = result & llvm::maxUIntN(width),
+    };
+  }
+
+  [[nodiscard]] FailureOr<Constant>
+  foldArithmeticOperator(const SyntaxExpression& expression) {
+    const auto kind = scalarOperatorKind(expression.kind);
+    MQT_OQ3_TRY_ASSIGN(lhs, evaluateConstant(*expression.lhs));
+    if (!expression.rhs) {
+      if (lhs.type == ScalarType::Bool) {
+        return fail(expression.location, numericOperandError(kind));
+      }
+      promoteIntegerConstant(lhs);
+      if (kind == ExpressionKind::Negate) {
+        return foldNegation(expression, lhs);
+      }
+      if (lhs.type == ScalarType::Angle && !isTrigonometric(kind)) {
+        return fail(expression.location, angleMathOperandError(kind));
+      }
+      return foldUnary(kind, lhs, expression.location);
+    }
+    MQT_OQ3_TRY_ASSIGN(rhs, evaluateConstant(*expression.rhs));
+    if (lhs.type == ScalarType::Bool || rhs.type == ScalarType::Bool) {
+      return fail(expression.location, numericOperandError(kind));
+    }
+    promoteIntegerConstant(lhs);
+    promoteIntegerConstant(rhs);
+    if (lhs.type == ScalarType::Angle || rhs.type == ScalarType::Angle) {
+      return foldFixedAngleBinary(expression, kind, lhs, rhs);
+    }
+    if (expression.kind == Expr::Kind::Mod &&
+        (lhs.type == ScalarType::Float || rhs.type == ScalarType::Float)) {
+      return fail(expression.location,
+                  "the '%' operator requires integer operands; use mod() for "
+                  "floating-point remainder");
+    }
+    switch (arithmeticType(expression.kind, lhs.type, rhs.type,
+                           rhs.type == ScalarType::Int &&
+                               std::get<int64_t>(rhs.value) >= 0)) {
+    case ScalarType::Float:
+      return foldFloatBinary(kind, asDouble(lhs), asDouble(rhs),
+                             expression.location);
+    case ScalarType::Uint:
+      return foldUnsignedBinary(kind, lhs, rhs, expression.location);
+    default:
+      return foldSignedBinary(kind, std::get<int64_t>(lhs.value), rhs,
+                              expression.location);
+    }
+  }
+
+  [[nodiscard]] FailureOr<Constant>
+  foldNegation(const SyntaxExpression& expression, const Constant& operand) {
+    // Only the literal 2^63 negates to the signed minimum.
+    if (operand.type == ScalarType::Uint &&
+        syntax.expressions[*expression.lhs].kind == Expr::Kind::Int) {
+      if (std::get<uint64_t>(operand.value) > (1ULL << 63U)) {
+        return valueFailure(expression.location,
+                            "integer negation overflows i64", ScalarType::Int);
+      }
+      return Constant{
+          .type = ScalarType::Int,
+          .value = std::numeric_limits<int64_t>::min(),
+      };
+    }
+    return foldUnary(ExpressionKind::Negate, operand, expression.location);
+  }
+
+  /// Fold exact fixed-angle arithmetic: angles add to angles, and only an
+  /// integer literal scales an angle.
+  [[nodiscard]] FailureOr<Constant>
+  foldFixedAngleBinary(const SyntaxExpression& expression, ExpressionKind kind,
+                       const Constant& lhs, const Constant& rhs) {
+    if (kind == ExpressionKind::Add || kind == ExpressionKind::Subtract) {
+      if (lhs.type != ScalarType::Angle || rhs.type != ScalarType::Angle) {
+        return fail(expression.location,
+                    "angle addition and subtraction require angle operands");
+      }
+      const auto bitWidth = std::max(std::get<FixedAngle>(lhs.value).bitWidth,
+                                     std::get<FixedAngle>(rhs.value).bitWidth);
+      return foldAngleBinary(kind, bitWidth, lhs, rhs, expression.location);
+    }
+    const bool scale =
+        (kind == ExpressionKind::Multiply &&
+         (lhs.type == ScalarType::Angle) != (rhs.type == ScalarType::Angle)) ||
+        (kind == ExpressionKind::Divide && lhs.type == ScalarType::Angle &&
+         rhs.type != ScalarType::Angle);
+    if (!scale) {
+      return fail(expression.location,
+                  "unsupported compile-time arithmetic on angle operands");
+    }
+    const auto& angle = lhs.type == ScalarType::Angle ? lhs : rhs;
+    const auto bitWidth = std::get<FixedAngle>(angle.value).bitWidth;
+    MQT_OQ3_TRY_ASSIGN(factor, angleIntegerLiteral(lhs.type == ScalarType::Angle
+                                                       ? *expression.rhs
+                                                       : *expression.lhs,
+                                                   bitWidth));
+    return foldAngleBinary(kind, bitWidth, angle,
+                           Constant{.type = ScalarType::Uint, .value = factor},
+                           expression.location);
   }
 
   [[nodiscard]] FailureOr<uint64_t>
@@ -3148,19 +3144,14 @@ private:
     if (!size) {
       return 1;
     }
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  description + " must be a constant integer expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(
+        constant, requireConstant(
+                      *size, location,
+                      description + " must be a constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location, description + " must be an integer expression");
     }
-    const auto value =
-        constant.type == ScalarType::Uint
-            ? std::get<uint64_t>(constant.value)
-            : static_cast<uint64_t>(std::get<int64_t>(constant.value));
+    const auto value = unsignedBits(constant);
     if ((!allowEmpty && value == 0) ||
         (constant.type == ScalarType::Int &&
          std::get<int64_t>(constant.value) < 0)) {
@@ -3178,15 +3169,14 @@ private:
   [[nodiscard]] FailureOr<std::optional<uint64_t>>
   constantIndex(const SyntaxExpressionId id, const uint64_t width,
                 SMLoc location) {
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(id));
-    if (!isConstant) {
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(id));
+    if (!constant) {
       return std::optional<uint64_t>{};
     }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(id));
-    if (!isInteger(constant.type)) {
+    if (!isInteger(constant->type)) {
       return fail(location, "index must be an integer expression");
     }
-    auto value = asSigned(constant);
+    auto value = asSigned(*constant);
     if (!value) {
       return fail(location, "unsigned value does not fit in signed i64");
     }
@@ -3263,11 +3253,10 @@ private:
     bool positive = true;
     uint64_t stride = 1;
     if (slice.step) {
+      MQT_OQ3_TRY_ASSIGN(value, constantValue(*slice.step));
       Constant constant;
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*slice.step));
-      if (isConstant) {
-        MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(*slice.step));
-        constant = value;
+      if (value) {
+        constant = *value;
       } else {
         MQT_OQ3_TRY_ASSIGN(step, analyzeExpression(*slice.step));
         const auto form = buildAffineForm(step);
@@ -3597,7 +3586,8 @@ private:
 
   [[nodiscard]] FailureOr<ScalarId>
   bindScalar(SMLoc location, StringRef identifier, ScalarType type,
-             unsigned integerWidth, bool initialized) {
+             unsigned integerWidth, bool initialized,
+             SymbolKind kind = SymbolKind::Scalar, unsigned angleBits = 0) {
     const auto id = static_cast<ScalarId>(program.scalars.size());
     program.scalars.push_back({
         .type = type,
@@ -3611,11 +3601,12 @@ private:
     affineScalarValues.emplace_back();
     if (failed(declare(location, identifier,
                        {
-                           .kind = SymbolKind::Scalar,
+                           .kind = kind,
                            .type = type,
                            .id = id,
                            .constant = std::nullopt,
                            .integerWidth = integerWidth,
+                           .angleWidth = angleBits,
                        }))) {
       return failure();
     }
@@ -3677,31 +3668,22 @@ private:
                      });
     }
     if (declaration.isConst) {
-      MQT_OQ3_TRY_ASSIGN(isConstant,
-                         declaration.initializer
-                             ? isConstantExpression(*declaration.initializer)
-                             : FailureOr<bool>(false));
-      if (!isConstant) {
+      if (!declaration.initializer) {
         return fail(location,
                     "const declaration requires a constant initializer");
       }
-      MQT_OQ3_TRY_ASSIGN(initializer,
-                         evaluateConstant(*declaration.initializer));
-      MQT_OQ3_TRY_ASSIGN(constant,
-                         promoteConstInitializer(initializer, type, location));
-      if (integerWidth != 0) {
-        const auto bits =
-            type == ScalarType::Int
-                ? static_cast<uint64_t>(std::get<int64_t>(constant.value))
-                : std::get<uint64_t>(constant.value);
-        const auto narrowed = llvm::APInt(64, bits).trunc(integerWidth);
-        if (type == ScalarType::Int) {
-          constant.value = narrowed.getSExtValue();
-        } else {
-          constant.value = narrowed.getZExtValue();
-        }
-        constant.integerWidth = integerWidth;
+      MQT_OQ3_TRY_ASSIGN(
+          initializer,
+          requireConstant(*declaration.initializer, location,
+                          "const declaration requires a constant initializer"));
+      if (!canImplicitlyPromote(initializer, type)) {
+        return fail(location, "constant initializer of type '" +
+                                  scalarTypeName(initializer.type) +
+                                  "' cannot be implicitly promoted to '" +
+                                  scalarTypeName(type) + "'");
       }
+      MQT_OQ3_TRY_ASSIGN(constant,
+                         foldCast(initializer, type, integerWidth, location));
       return declare(location, declaration.identifier,
                      {
                          .kind = SymbolKind::Constant,
@@ -3735,14 +3717,9 @@ private:
                            analyzeBoolValue(*declaration.initializer));
         typed.conditionInitializer = conditionInitializer;
       } else {
-        MQT_OQ3_TRY_ASSIGN(initializer,
-                           analyzeExpression(*declaration.initializer));
         MQT_OQ3_TRY_ASSIGN(
             convertedInitializer,
-            castExpression(
-                initializer, type,
-                syntax.expressions[*declaration.initializer].location,
-                integerWidth));
+            analyzeElementValue(type, integerWidth, *declaration.initializer));
         typed.initializer = convertedInitializer;
         if (buildAffineForm(convertedInitializer)) {
           affineScalarValues[scalarStateSlots_[id]] =
@@ -3768,11 +3745,10 @@ private:
                       SyntaxExpressionId value) {
     const auto location = syntax.expressions[value].location;
     if (type == ScalarType::Angle) {
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(value));
-      if (!isConstant) {
-        return fail(location, "angle values require compile-time values");
-      }
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(value));
+      MQT_OQ3_TRY_ASSIGN(
+          constant,
+          requireConstant(value, location,
+                          "angle values require compile-time values"));
       MQT_OQ3_TRY_ASSIGN(converted,
                          convertToFixedAngle(constant, width, location));
       return addConstant(converted);
@@ -4012,12 +3988,10 @@ private:
     }
     int64_t dimension = 0;
     if (expression.rhs) {
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*expression.rhs));
-      if (!isConstant) {
-        return fail(expression.location,
-                    "sizeof dimension must be a compile-time integer");
-      }
-      MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(*expression.rhs));
+      MQT_OQ3_TRY_ASSIGN(
+          value,
+          requireConstant(*expression.rhs, expression.location,
+                          "sizeof dimension must be a compile-time integer"));
       if (!isInteger(value.type) || !asSigned(value)) {
         return fail(expression.location,
                     "sizeof dimension must be an integer that fits in i64");
@@ -4309,7 +4283,7 @@ private:
       return fail(location, "array access requires an element index");
     }
     const auto& shape = program.arrays[array].shape;
-    const auto count = index ? additional.size() + 1 : 0;
+    const auto count = additional.size() + 1;
     if (count != shape.size()) {
       return fail(location,
                   "array element access requires one index per dimension");
@@ -4352,13 +4326,15 @@ private:
                                                     expression.operands,
                                                     expression.location));
     const auto& initialized = *initializedBits[arrayStateSlots_[array]];
-    if (const auto offset = constantArrayOffset(array, indices)) {
-      if (!initialized[*offset]) {
-        return fail(expression.location, "array element is uninitialized");
+    if (!typeCheckOnly_) {
+      if (const auto offset = constantArrayOffset(array, indices)) {
+        if (!initialized[*offset]) {
+          return fail(expression.location, "array element is uninitialized");
+        }
+      } else if (!arraysWithInitializers_[array] && !initialized.all()) {
+        return fail(expression.location,
+                    "dynamic array index may read an uninitialized element");
       }
-    } else if (!arraysWithInitializers_[array] && !initialized.all()) {
-      return fail(expression.location,
-                  "dynamic array index may read an uninitialized element");
     }
     const auto& declaration = program.arrays[array];
     return addExpression({
@@ -4442,12 +4418,10 @@ private:
                                                assignment.value));
         typed.value = value;
       } else {
-        MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(assignment.value));
-        MQT_OQ3_TRY_ASSIGN(
-            convertedValue,
-            castExpression(value, symbol->type,
-                           syntax.expressions[assignment.value].location,
-                           symbol->integerWidth));
+        MQT_OQ3_TRY_ASSIGN(convertedValue,
+                           analyzeElementValue(symbol->type,
+                                               symbol->integerWidth,
+                                               assignment.value));
         typed.value = convertedValue;
         affineScalarValues[scalarStateSlots_[symbol->id]] =
             buildAffineForm(convertedValue)
@@ -4811,7 +4785,7 @@ private:
                   "readonly array cannot bind to a mutable parameter");
     }
     const auto& initialized = *initializedBits[arrayStateSlots_[source.array]];
-    if (!initialized.all() &&
+    if (!typeCheckOnly_ && !initialized.all() &&
         !visitArraySelectionRuns(
             source.array, source.indices, [&](unsigned first, unsigned last) {
               return initialized.find_first_unset_in(first, last) == -1;
@@ -4993,6 +4967,7 @@ private:
         .location = getSourceLocation(location),
     };
     enterScope();
+    auto scopeGuard = llvm::scope_exit([&] { leaveScope(); });
     for (const auto [index, parameter] :
          llvm::enumerate(declaration.parameters)) {
       if (failed(declare(location, parameter,
@@ -5003,7 +4978,6 @@ private:
                              .id = static_cast<uint32_t>(index),
                              .constant = std::nullopt,
                          }))) {
-        leaveScope();
         return failure();
       }
     }
@@ -5014,7 +4988,6 @@ private:
                              .id = static_cast<uint32_t>(index),
                              .constant = std::nullopt,
                          }))) {
-        leaveScope();
         return failure();
       }
     }
@@ -5022,7 +4995,6 @@ private:
     const auto bodyResult =
         analyzeBody(declaration.body, definition.body, /*global=*/false);
     activeGate_ = {};
-    leaveScope();
     if (failed(bodyResult)) {
       return failure();
     }
@@ -5197,8 +5169,7 @@ private:
         .thenStatements = {},
         .elseStatements = {},
     };
-    MQT_OQ3_TRY_ASSIGN(knownCondition,
-                       constantCondition(conditional.condition));
+    const auto knownCondition = constantCondition(condition);
     const bool entryReachable = reachable;
     const bool entryActive = activePath;
     activePath = entryActive && (!knownCondition || *knownCondition);
@@ -5208,13 +5179,12 @@ private:
     const auto thenResult =
         analyzeBody(conditional.thenStatements, result.thenStatements,
                     /*global=*/false);
+    leaveScope();
     if (failed(thenResult)) {
-      leaveScope();
       return failure();
     }
     const bool thenReachable =
         reachable && (!knownCondition || *knownCondition);
-    leaveScope();
     const auto afterThen = snapshot();
     restore(before);
     activePath = entryActive && (!knownCondition || !*knownCondition);
@@ -5223,15 +5193,14 @@ private:
     const auto elseResult =
         analyzeBody(conditional.elseStatements, result.elseStatements,
                     /*global=*/false);
+    leaveScope();
     if (failed(elseResult)) {
-      leaveScope();
       return failure();
     }
     const bool elseReachable =
         reachable && (!knownCondition || !*knownCondition);
     activePath = entryActive;
     reachable = thenReachable || elseReachable;
-    leaveScope();
 
     if (knownCondition ? *knownCondition : thenReachable && !elseReachable) {
       restore(afterThen);
@@ -5323,15 +5292,28 @@ private:
                            promoteIntegerExpression(*expression, location));
         *expression = promoted;
       }
+      const auto& first = program.expressions[result.start];
+      const auto& last = program.expressions[result.stop];
+      const bool unsignedEndpoints =
+          first.type == ScalarType::Uint || last.type == ScalarType::Uint;
+      const auto& stride = program.expressions[result.step];
+      if (first.kind == ExpressionKind::Constant &&
+          last.kind == ExpressionKind::Constant &&
+          stride.kind == ExpressionKind::Constant) {
+        const auto type =
+            unsignedEndpoints ? ScalarType::Uint : ScalarType::Int;
+        const auto order =
+            compareConstants(type, scalarConstant(first), scalarConstant(last));
+        const bool positive = stride.type == ScalarType::Uint ||
+                              std::get<int64_t>(stride.constant) > 0;
+        nonempty = positive ? order <= 0 : order >= 0;
+      }
       startForm = buildAffineForm(result.start);
       const auto stepForm = buildAffineForm(result.step);
       stopForm = buildAffineForm(result.stop);
       if (stepForm && isAffineConstant(*stepForm) && stepForm->constant == 0) {
         return fail(location, "for-loop range step must not be zero");
       }
-      const bool unsignedEndpoints =
-          program.expressions[result.start].type == ScalarType::Uint ||
-          program.expressions[result.stop].type == ScalarType::Uint;
       const bool endpointValuesPreserved =
           !unsignedEndpoints ||
           (startForm && stopForm &&
@@ -5359,31 +5341,16 @@ private:
 
     const auto before = snapshot();
     enterScope();
-    const auto scalar = static_cast<ScalarId>(program.scalars.size());
-    program.scalars.push_back({
-        .type = type,
-        .integerWidth = integerWidth,
-        .name = loop.inductionVariable.str(),
-        .location = {},
-    });
-    scalarStateSlots_.push_back(initializedScalars.size());
-    initializedScalars.push_back(true);
-    scalarGenerations.push_back(0);
-    affineScalarValues.emplace_back();
-    if (failed(declare(location, loop.inductionVariable,
-                       {
-                           .kind = !activeGate_.empty()
-                                       ? SymbolKind::GateLocalScalar
-                                       : SymbolKind::Scalar,
-                           .type = type,
-                           .id = scalar,
-                           .constant = std::nullopt,
-                           .integerWidth = integerWidth,
-                           .angleWidth = angleBits,
-                       }))) {
+    const auto bound = bindScalar(
+        location, loop.inductionVariable, type, integerWidth,
+        /*initialized=*/true,
+        activeGate_.empty() ? SymbolKind::Scalar : SymbolKind::GateLocalScalar,
+        angleBits);
+    if (failed(bound)) {
       leaveScope();
       return failure();
     }
+    const auto scalar = *bound;
     result.inductionVariable = scalar;
     const auto outerDomain = affineDomain;
     const auto outerLoopVariantScalars = loopVariantScalars;
@@ -5410,37 +5377,17 @@ private:
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
-    if (failed(bodyResult)) {
-      activeInductions.erase(scalar);
-      affineDomain = outerDomain;
-      loopVariantScalars = outerLoopVariantScalars;
-      leaveScope();
-      return failure();
-    }
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;
     leaveScope();
+    if (failed(bodyResult)) {
+      return failure();
+    }
     mergeExitGenerations(exits);
     const auto afterBody = snapshot();
     restore(before);
     bool rangeMayExecute = true;
-    if (!loop.iterable) {
-      MQT_OQ3_TRY_ASSIGN(constantStart, isConstantExpression(loop.start));
-      MQT_OQ3_TRY_ASSIGN(constantStep, isConstantExpression(loop.step));
-      MQT_OQ3_TRY_ASSIGN(constantStop, isConstantExpression(loop.stop));
-      if (constantStart && constantStep && constantStop) {
-        MQT_OQ3_TRY_ASSIGN(startConstant, evaluateConstant(loop.start));
-        MQT_OQ3_TRY_ASSIGN(stepConstant, evaluateConstant(loop.step));
-        MQT_OQ3_TRY_ASSIGN(stopConstant, evaluateConstant(loop.stop));
-        promoteIntegerConstant(stepConstant);
-        const bool positiveStep = stepConstant.type == ScalarType::Uint ||
-                                  std::get<int64_t>(stepConstant.value) > 0;
-        const auto endpointOrder =
-            compareNumericConstants(startConstant, stopConstant);
-        nonempty = positiveStep ? endpointOrder <= 0 : endpointOrder >= 0;
-      }
-    }
     if (nonempty) {
       rangeMayExecute = *nonempty;
       if (*nonempty) {
@@ -5486,8 +5433,7 @@ private:
     restore(before);
     forgetLoopAssignments(afterBodyGenerations);
     llvm::erase_if(exits, [](const auto& state) { return state.continuing; });
-    MQT_OQ3_TRY_ASSIGN(knownCondition, constantCondition(loop.condition));
-    if (knownCondition && *knownCondition && !exits.empty()) {
+    if (constantCondition(condition) == true && !exits.empty()) {
       const auto& first = exits.front();
       std::copy_n(first.bits.begin(), initializedBits.size(),
                   initializedBits.begin());
@@ -5545,13 +5491,11 @@ private:
       SwitchCase switchCase;
       switchCase.labels.reserve(syntaxCase.labels.size());
       for (const auto labelExpression : syntaxCase.labels) {
-        MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(labelExpression));
-        if (!isConstant) {
-          return fail(
-              syntax.expressions[labelExpression].location,
-              "switch case labels must be constant integer expressions");
-        }
-        MQT_OQ3_TRY_ASSIGN(label, evaluateConstant(labelExpression));
+        MQT_OQ3_TRY_ASSIGN(
+            label,
+            requireConstant(
+                labelExpression, syntax.expressions[labelExpression].location,
+                "switch case labels must be constant integer expressions"));
         if (!isInteger(label.type)) {
           return fail(syntax.expressions[labelExpression].location,
                       "switch case labels must have integer type");
@@ -5629,25 +5573,34 @@ private:
     llvm_unreachable("unknown comparison");
   }
 
+  /// Analyze a condition; `logicalOperator` is the `!`, `&&` or `||` whose
+  /// operand it is, which reports a non-bool scalar operand.
   [[nodiscard]] FailureOr<ConditionId>
-  analyzeCondition(const SyntaxExpressionId syntaxId) {
+  analyzeCondition(const SyntaxExpressionId syntaxId,
+                   const SyntaxExpression* logicalOperator = nullptr) {
     const auto& condition = syntax.expressions[syntaxId];
+    const auto nonBool = [&](SMLoc location, const Twine& message) {
+      if (logicalOperator != nullptr) {
+        return fail(logicalOperator->location,
+                    logicalOperandError(logicalOperator->kind));
+      }
+      return fail(location, message);
+    };
     ConditionExpression typed{};
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
-    if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
-      if (constant.type != ScalarType::Bool) {
-        return fail(condition.location, "condition must have bool type");
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(syntaxId));
+    if (constant) {
+      if (constant->type != ScalarType::Bool) {
+        return nonBool(condition.location, "condition must have bool type");
       }
       typed.kind = ConditionKind::Literal;
-      typed.literal = std::get<bool>(constant.value);
+      typed.literal = std::get<bool>(constant->value);
       return addCondition(typed);
     }
     switch (condition.kind) {
     case Expr::Kind::Call: {
       MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
       if (program.expressions[value].type != ScalarType::Bool) {
-        return fail(condition.location, "condition must have bool type");
+        return nonBool(condition.location, "condition must have bool type");
       }
       typed.kind = ConditionKind::Comparison;
       typed.comparisonLhs = value;
@@ -5665,53 +5618,37 @@ private:
     case Expr::Kind::BitCast:
       return fail(condition.location,
                   "bit registers require an explicit comparison");
-    case Expr::Kind::Identifier: {
-      const auto* symbol = lookup(condition.identifier);
-      if (symbol == nullptr) {
-        return fail(condition.location, "unknown condition identifier '" +
-                                            condition.identifier + "'");
-      }
-      if (symbol->kind == SymbolKind::Scalar &&
-          symbol->type == ScalarType::Bool) {
-        if (!initializedScalars.at(scalarStateSlots_[symbol->id])) {
-          return fail(condition.location,
-                      "scalar '" + condition.identifier + "' is uninitialized");
-        }
-        typed.kind = ConditionKind::Scalar;
-        typed.scalar = symbol->id;
-        break;
-      }
-      if (symbol->kind != SymbolKind::Register ||
-          program.registers[symbol->id].kind != RegisterKind::Bit) {
-        return fail(condition.location, "identifier '" + condition.identifier +
-                                            "' is not bool or a classical bit");
-      }
-      SmallVector<frontend::BitReference, 1> bits;
-      if (failed(resolveBits(
-              {
-                  .location = condition.location,
-                  .identifier = condition.identifier,
-                  .index = std::nullopt,
-              },
-              bits))) {
-        return failure();
-      }
-      if (bits.size() != 1) {
-        return fail(condition.location,
-                    "condition must select exactly one classical bit");
-      }
-      if (failed(ensureBitInitialized(bits.front(), condition.location))) {
-        return failure();
-      }
-      typed.kind = ConditionKind::Bit;
-      typed.bit = bits.front();
-      break;
-    }
+    case Expr::Kind::Identifier:
     case Expr::Kind::Index: {
       const auto* symbol = lookup(condition.identifier);
-      if (symbol != nullptr && symbol->kind == SymbolKind::Array) {
+      if (condition.kind == Expr::Kind::Identifier) {
+        if (symbol == nullptr) {
+          return fail(condition.location, "unknown condition identifier '" +
+                                              condition.identifier + "'");
+        }
+        if (symbol->kind == SymbolKind::Scalar &&
+            symbol->type == ScalarType::Bool) {
+          if (!typeCheckOnly_ &&
+              !initializedScalars.at(scalarStateSlots_[symbol->id])) {
+            return fail(condition.location, "scalar '" + condition.identifier +
+                                                "' is uninitialized");
+          }
+          typed.kind = ConditionKind::Scalar;
+          typed.scalar = symbol->id;
+          break;
+        }
+        if (symbol->kind != SymbolKind::Register ||
+            program.registers[symbol->id].kind != RegisterKind::Bit) {
+          const auto message = ("identifier '" + condition.identifier +
+                                "' is not bool or a classical bit")
+                                   .str();
+          return symbol->kind == SymbolKind::Scalar
+                     ? nonBool(condition.location, message)
+                     : fail(condition.location, message);
+        }
+      } else if (symbol != nullptr && symbol->kind == SymbolKind::Array) {
         if (symbol->type != ScalarType::Bool) {
-          return fail(condition.location, "condition must have bool type");
+          return nonBool(condition.location, "condition must have bool type");
         }
         MQT_OQ3_TRY_ASSIGN(value, analyzeArrayLoad(symbol->id, condition));
         typed.kind = ConditionKind::Comparison;
@@ -5743,19 +5680,31 @@ private:
       break;
     }
     case Expr::Kind::Not: {
-      typed.kind = ConditionKind::Not;
-      MQT_OQ3_TRY_ASSIGN(lhs, analyzeCondition(*condition.lhs));
-      typed.lhs = lhs;
+      MQT_OQ3_TRY_ASSIGN(lhs, analyzeCondition(*condition.lhs, &condition));
+      if (auto literal = constantCondition(lhs)) {
+        typed.kind = ConditionKind::Literal;
+        typed.literal = !*literal;
+      } else {
+        typed.kind = ConditionKind::Not;
+        typed.lhs = lhs;
+      }
       break;
     }
     case Expr::Kind::And:
     case Expr::Kind::Or: {
       typed.kind = condition.kind == Expr::Kind::And ? ConditionKind::And
                                                      : ConditionKind::Or;
-      MQT_OQ3_TRY_ASSIGN(lhs, analyzeCondition(*condition.lhs));
-      MQT_OQ3_TRY_ASSIGN(rhs, analyzeCondition(*condition.rhs));
-      typed.lhs = lhs;
+      MQT_OQ3_TRY_ASSIGN(lhs, analyzeCondition(*condition.lhs, &condition));
+      const auto left = constantCondition(lhs);
+      const bool skipped = left == (condition.kind == Expr::Kind::Or);
+      const llvm::SaveAndRestore typeCheckOnly(typeCheckOnly_,
+                                               typeCheckOnly_ || skipped);
+      MQT_OQ3_TRY_ASSIGN(rhs, analyzeCondition(*condition.rhs, &condition));
+      if (left) {
+        return skipped ? lhs : rhs;
+      }
       typed.rhs = rhs;
+      typed.lhs = lhs;
       break;
     }
     case Expr::Kind::Equal:
@@ -5765,38 +5714,26 @@ private:
     case Expr::Kind::Greater:
     case Expr::Kind::GreaterEqual: {
       typed.comparison = comparisonKind(condition.kind);
-      const auto& lhsSyntax = syntax.expressions[*condition.lhs];
-      const auto& rhsSyntax = syntax.expressions[*condition.rhs];
-      const auto* lhsSymbol = lhsSyntax.kind == Expr::Kind::Identifier
-                                  ? lookup(lhsSyntax.identifier)
-                                  : nullptr;
-      const auto* constantSyntax = &rhsSyntax;
-      auto constantSyntaxId = *condition.rhs;
-      auto registerComparison = typed.comparison;
-      const auto* registerSymbol = lhsSymbol;
-      MQT_OQ3_TRY_ASSIGN(constantRhs, isConstantExpression(constantSyntaxId));
-      bool directRegisterComparison =
-          registerSymbol != nullptr &&
-          registerSymbol->kind == SymbolKind::Register &&
-          program.registers[registerSymbol->id].kind == RegisterKind::Bit &&
-          constantRhs;
-      if (!directRegisterComparison) {
-        const auto* rhsSymbol = rhsSyntax.kind == Expr::Kind::Identifier
-                                    ? lookup(rhsSyntax.identifier)
-                                    : nullptr;
-        MQT_OQ3_TRY_ASSIGN(constantLhs, isConstantExpression(*condition.lhs));
-        if (rhsSymbol != nullptr && rhsSymbol->kind == SymbolKind::Register &&
-            program.registers[rhsSymbol->id].kind == RegisterKind::Bit &&
-            constantLhs) {
-          constantSyntax = &lhsSyntax;
-          constantSyntaxId = *condition.lhs;
-          registerComparison = swapComparison(registerComparison);
-          registerSymbol = rhsSymbol;
-          directRegisterComparison = true;
+      for (const bool swapped : {false, true}) {
+        const auto& operand =
+            syntax.expressions[swapped ? *condition.rhs : *condition.lhs];
+        if (operand.kind != Expr::Kind::Identifier) {
+          continue;
         }
-      }
-      if (directRegisterComparison) {
-        const auto regId = static_cast<RegisterId>(registerSymbol->id);
+        const auto* symbol = lookup(operand.identifier);
+        if (symbol == nullptr || symbol->kind != SymbolKind::Register ||
+            program.registers[symbol->id].kind != RegisterKind::Bit) {
+          continue;
+        }
+        const auto other = swapped ? *condition.lhs : *condition.rhs;
+        MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(other));
+        if (!isConstant) {
+          break;
+        }
+        const auto& constantSyntax = syntax.expressions[other];
+        const auto registerComparison =
+            swapped ? swapComparison(typed.comparison) : typed.comparison;
+        const auto regId = static_cast<RegisterId>(symbol->id);
         if (failed(checkBitRegisterScope(regId, condition.location))) {
           return failure();
         }
@@ -5806,23 +5743,18 @@ private:
                       "classical condition bit has not been initialized");
         }
         llvm::APInt expectedBits;
-        if (constantSyntax->kind == Expr::Kind::Int &&
-            !constantSyntax->wideInteger().empty()) {
-          expectedBits = parseWideInteger(constantSyntax->wideInteger());
+        if (constantSyntax.kind == Expr::Kind::Int &&
+            !constantSyntax.wideInteger().empty()) {
+          expectedBits = parseWideInteger(constantSyntax.wideInteger());
         } else {
-          MQT_OQ3_TRY_ASSIGN(expected, evaluateConstant(constantSyntaxId));
+          MQT_OQ3_TRY_ASSIGN(expected, evaluateConstant(other));
           if (!isInteger(expected.type) ||
-              (expected.type == ScalarType::Int &&
-               std::get<int64_t>(expected.value) < 0)) {
+              (!typeCheckOnly_ && !fitsUnsigned(expected.value, 64))) {
             return fail(
                 condition.location,
                 "classical register conditions require an unsigned integer");
           }
-          const auto expectedValue =
-              expected.type == ScalarType::Uint
-                  ? std::get<uint64_t>(expected.value)
-                  : static_cast<uint64_t>(std::get<int64_t>(expected.value));
-          expectedBits = llvm::APInt(/*numBits=*/64, expectedValue);
+          expectedBits = llvm::APInt(/*numBits=*/64, unsignedBits(expected));
         }
         if (expectedBits.getActiveBits() > width) {
           const bool result = registerComparison == ComparisonKind::NotEqual ||
@@ -5853,82 +5785,48 @@ private:
             .comparison = registerComparison,
         });
       }
-      if (isBitVectorExpression(*condition.lhs) ||
-          isBitVectorExpression(*condition.rhs)) {
-        std::optional<BitVectorExpressionId> lhs;
-        std::optional<BitVectorExpressionId> rhs;
-        uint64_t width = 0;
-        if (isBitVectorExpression(*condition.lhs)) {
-          MQT_OQ3_TRY_ASSIGN(value, analyzeBitVectorExpression(*condition.lhs));
-          lhs = value;
-          width = program.bitVectorExpressions[*lhs].width;
-          MQT_OQ3_TRY_ASSIGN(other,
-                             analyzeBitVectorExpression(*condition.rhs, width));
-          rhs = other;
-        } else {
-          MQT_OQ3_TRY_ASSIGN(value, analyzeBitVectorExpression(*condition.rhs));
-          rhs = value;
-          width = program.bitVectorExpressions[*rhs].width;
-          MQT_OQ3_TRY_ASSIGN(other,
-                             analyzeBitVectorExpression(*condition.lhs, width));
-          lhs = other;
-        }
-        return addCondition({
-            .kind = ConditionKind::BitVectorComparison,
-            .bit = {},
-            .bitVectorComparisonLhs = *lhs,
-            .bitVectorComparisonRhs = *rhs,
-            .comparison = typed.comparison,
-        });
+      const bool leftVector = isBitVectorExpression(*condition.lhs);
+      if (leftVector || isBitVectorExpression(*condition.rhs)) {
+        // Infer the width from the vector, preserving operand order.
+        MQT_OQ3_TRY_ASSIGN(vector,
+                           analyzeBitVectorExpression(
+                               leftVector ? *condition.lhs : *condition.rhs));
+        MQT_OQ3_TRY_ASSIGN(other,
+                           analyzeBitVectorExpression(
+                               leftVector ? *condition.rhs : *condition.lhs,
+                               program.bitVectorExpressions[vector].width));
+        typed.kind = ConditionKind::BitVectorComparison;
+        typed.bitVectorComparisonLhs = leftVector ? vector : other;
+        typed.bitVectorComparisonRhs = leftVector ? other : vector;
+        break;
       }
       typed.kind = ConditionKind::Comparison;
       MQT_OQ3_TRY_ASSIGN(comparisonLhs, analyzeExpression(*condition.lhs));
       MQT_OQ3_TRY_ASSIGN(comparisonRhs, analyzeExpression(*condition.rhs));
       typed.comparisonLhs = comparisonLhs;
       typed.comparisonRhs = comparisonRhs;
-      const auto lhsType = program.expressions[typed.comparisonLhs].type;
-      const auto rhsType = program.expressions[typed.comparisonRhs].type;
-      if ((isRuntimeAngle(comparisonLhs) && rhsType != ScalarType::Angle) ||
-          (isRuntimeAngle(comparisonRhs) && lhsType != ScalarType::Angle)) {
+      const auto& lhs = program.expressions[comparisonLhs];
+      const auto& rhs = program.expressions[comparisonRhs];
+      if ((isRuntimeAngle(comparisonLhs) && rhs.type != ScalarType::Angle) ||
+          (isRuntimeAngle(comparisonRhs) && lhs.type != ScalarType::Angle)) {
         return fail(condition.location,
                     "cast runtime angles to float for mixed-type comparisons");
       }
-      const bool boolComparison =
-          lhsType == ScalarType::Bool || rhsType == ScalarType::Bool;
-      if (boolComparison &&
-          (lhsType != ScalarType::Bool || rhsType != ScalarType::Bool ||
-           (condition.kind != Expr::Kind::Equal &&
-            condition.kind != Expr::Kind::NotEqual))) {
-        return fail(
-            condition.location,
-            "bool values only support equality comparisons with bool values");
-      }
-      if (!boolComparison) {
-        auto comparisonType = ScalarType::Int;
-        if (lhsType == ScalarType::Angle || rhsType == ScalarType::Angle) {
-          comparisonType = ScalarType::Angle;
-        } else if (lhsType == ScalarType::Float ||
-                   rhsType == ScalarType::Float) {
-          comparisonType = ScalarType::Float;
-        } else if ((lhsType == ScalarType::Uint &&
-                    (program.expressions[typed.comparisonLhs].integerWidth ==
-                         0 ||
-                     program.expressions[typed.comparisonLhs].integerWidth ==
-                         64)) ||
-                   (rhsType == ScalarType::Uint &&
-                    (program.expressions[typed.comparisonRhs].integerWidth ==
-                         0 ||
-                     program.expressions[typed.comparisonRhs].integerWidth ==
-                         64))) {
-          comparisonType = ScalarType::Uint;
-        }
+      MQT_OQ3_TRY_ASSIGN(
+          type, comparisonType(typed.comparison, lhs, rhs, condition.location));
+      if (type != ScalarType::Angle && lhs.kind == ExpressionKind::Constant &&
+          rhs.kind == ExpressionKind::Constant) {
+        typed.kind = ConditionKind::Literal;
+        typed.literal = foldCompare(typed.comparison, type, scalarConstant(lhs),
+                                    scalarConstant(rhs));
+      } else if (type != ScalarType::Bool) {
         MQT_OQ3_TRY_ASSIGN(
             convertedLhs,
-            castExpression(typed.comparisonLhs, comparisonType,
+            castExpression(typed.comparisonLhs, type,
                            syntax.expressions[*condition.lhs].location));
         MQT_OQ3_TRY_ASSIGN(
             convertedRhs,
-            castExpression(typed.comparisonRhs, comparisonType,
+            castExpression(typed.comparisonRhs, type,
                            syntax.expressions[*condition.rhs].location));
         typed.comparisonLhs = convertedLhs;
         typed.comparisonRhs = convertedRhs;
@@ -5936,7 +5834,7 @@ private:
       break;
     }
     default:
-      return fail(condition.location, "condition must have bool type");
+      return nonBool(condition.location, "condition must have bool type");
     }
     return addCondition(typed);
   }
@@ -5988,15 +5886,23 @@ private:
     parameters.reserve(call.parameters.size());
     for (const auto expression : call.parameters) {
       MQT_OQ3_TRY_ASSIGN(parameter, analyzeExpression(expression));
-      if (program.expressions[parameter].type == ScalarType::Bool) {
+      auto& value = program.expressions[parameter];
+      if (value.type == ScalarType::Bool) {
         return fail(call.location,
                     "gate parameters require numeric expressions");
       }
+      const auto target =
+          program.openQASM2 ? ScalarType::Float : ScalarType::Angle;
+      // A folded float already holds the gate angle in radians.
+      if (value.kind == ExpressionKind::Constant &&
+          value.type == ScalarType::Float) {
+        value.type = target;
+        parameters.push_back(parameter);
+        continue;
+      }
       MQT_OQ3_TRY_ASSIGN(
           convertedParameter,
-          castExpression(parameter,
-                         program.openQASM2 ? ScalarType::Float
-                                           : ScalarType::Angle,
+          castExpression(parameter, target,
                          syntax.expressions[expression].location));
       parameters.push_back(convertedParameter);
     }
@@ -6034,13 +5940,10 @@ private:
         uint64_t count = 1;
         std::optional<ExpressionId> operand;
         if (modifier.argument) {
-          MQT_OQ3_TRY_ASSIGN(isConstant,
-                             isConstantExpression(*modifier.argument));
-          if (!isConstant) {
-            return fail(call.location,
-                        "gate control count must be a constant integer");
-          }
-          MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*modifier.argument));
+          MQT_OQ3_TRY_ASSIGN(
+              constant,
+              requireConstant(*modifier.argument, call.location,
+                              "gate control count must be a constant integer"));
           const auto signedCount =
               isInteger(constant.type) ? asSigned(constant) : std::nullopt;
           if (!signedCount || *signedCount <= 0) {
@@ -6424,7 +6327,7 @@ private:
                         std::optional<uint64_t> index = std::nullopt) {
     auto& declaration = program.registers[reg];
     const auto& written = *initializedBits[registerStateSlots_[reg]];
-    if (declaration.zeroInitialize ||
+    if (typeCheckOnly_ || declaration.zeroInitialize ||
         (index ? written[*index] : written.all())) {
       return true;
     }

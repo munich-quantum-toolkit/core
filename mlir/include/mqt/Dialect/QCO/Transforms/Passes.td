@@ -26,6 +26,13 @@ def CombineControlledGates
   let summary =
       "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Reset propagation and Toffoli reduction look through identity gates
+    and exact zero-angle P, RX, RY, RZ, RXX, RYY, RZX and RZZ operations.
+    Outside gate bodies, the pass removes these identities to expose
+    adjacent controls. Adjacent fixed single-qubit inverses or rotations
+    of the same kind with exactly opposite literal angles also cancel
+    on the same ordered wires between controlled operations.
+
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
@@ -70,18 +77,21 @@ def CombineControlledGates
     second operation, retaining dominance of captured parameters. Bodies stay
     within their block; the pass does not combine across loop iterations.
 
-    In blocks with controls outside gate bodies, the pass removes P, RX,
-    RY and RZ gates with an exactly zero constant angle. This can expose
-    adjacent controls. When two combinable CX gates act on the same ordered
-    wires, the pair cancels. Otherwise the pass concatenates the bodies in
-    order for later simplification or rotation fusion. Target pipelines
-    preserve native control groups and their bodies, including fixed-parameter
-    operations. They retain
-    native controlled U fusion, then unroll surviving composites before routing
-    and native synthesis. Combining is a separate pass so canonicalization does
-    not recreate composite target operations. Set `use-target=true` to use this
-    target-aware behavior with the attached `mqt.target_env`; the default
-    combines gates independently of target metadata.
+    If each body contains just one fixed single-qubit gate and the gates
+    are inverses, the controls cancel. When removing an identity creates
+    a choice of groupings, target compilation can compare the original
+    runs with one regrouped circuit after routing and native synthesis.
+    If either cancellation leaves the same fixed gate, the existing
+    run takes precedence. Both groupings use the same rotation plans
+    when available. The compiler selects the regrouped circuit only
+    if it reduces the two-qubit or total gate count without increasing
+    either.
+    Target pipelines preserve native control groups and their bodies, including
+    fixed-parameter operations. They retain native controlled U fusion,
+    then unroll surviving composites before routing and native synthesis.
+    Keeping this pass separate prevents canonicalization from recreating
+    composite target operations. Set `use-target=true` to use the attached
+    `mqt.target_env`. The default ignores target metadata.
   }];
 }
 
@@ -159,8 +169,8 @@ def MergeSingleQubitRotationGates
   let summary =
       "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
-    Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. These runs take precedence over merging across
+    Tries to merge each maximal run of at least two supported gates on the
+    same qubit into a single U gate. These runs take precedence over merging across
     controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
 
@@ -177,12 +187,19 @@ def MergeSingleQubitRotationGates
     In `qco.pow` bodies and their transitive callees, only adjacent gates
     merge. Rounding can change the principal value of a fractional power.
 
-    Constant runs use the matrix composition and Euler synthesis shared with
-    native-target synthesis. Identity runs need no gate.
-    Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly;
-    either outer RZ may be absent. H/RZ pairs in either order also use direct
-    angles via Hadamard conjugation. Other dynamic chains use quaternion
-    composition and emit `arith` / `math` expressions for runtime Euler angles.
+    Constant runs use matrix composition and Euler synthesis, including
+    constant subsequences in a symbolic run. Identity runs need no gate.
+    Adjacent RX, RY, RZ, P or R gates of the same kind and axis can combine
+    by adding angles or cancelling opposite terms. After counting repeated
+    terms, adjacent fusion groups up to four distinct terms per sum to limit
+    the cost of substituting independent parameters.
+
+    For named inputs and gate arguments, the pass uses direct identities
+    such as H RZ(a) H = RX(a) and P(a) RY(b) P(c) = U(b,c,a). It keeps
+    symbolic RZ rotations separate if more than two could contribute to
+    a block's global phase. The U basis of `fuse-single-qubit-unitary-runs`
+    prioritizes gate count. Entry functions with only positional runtime
+    angles can also use quaternion composition for general mixed runs.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -232,7 +249,10 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    Other dynamic chains use runtime Euler-angle extraction.
+    For named inputs and gate arguments, the pass lowers remaining gates
+    separately in the requested basis. This can produce more gates than
+    binding the parameters before fusion. Without a target, entry functions
+    with only positional runtime angles can use quaternion composition.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable
@@ -602,27 +622,16 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     to one interaction per program qubit for joint routing. The search
     storage and round limits still apply to each refinement.
 
-    During target compilation with default lookahead and decay, the mapper
-    can also compact the winning placement in one forward traversal.
-    A straight-line circuit must average at least two interactions per
-    distinct pair and fewer than 20 distinct partners per wire. The longest
-    interaction must span more hops than the maximum degree of the interaction graph.
-
-    The mapper orders the interaction and device graphs with Cuthill–McKee,
-    breaking degree ties by vertex index. It matches wires involved in
-    two-qubit interactions to a window of the same size in the device order.
-    It tries the earliest window retaining the most active sites from the
-    winner. If the prefix also overlaps those sites, it considers the prefix
-    because it is connected. A window must at least halve the longest
-    interaction distance and reduce the sum of squared distances weighted
-    by interaction frequency. The mapper routes only the placement with
-    the shortest maximum distance, then the lowest weighted sum, preferring
-    the window with more retained sites on ties.
-
-    The mapper reports a compact alternative only if the estimated native
-    two-qubit count decreases and estimated two-qubit depth does not increase.
-    The compiler checks both total and two-qubit depth after native synthesis
-    against the winner without compact placement.
+    For straight-line target compilation the mapper can also try one
+    forward route from a compact placement. It orders the interaction
+    and device graphs with Cuthill–McKee, breaking degree ties by index,
+    and matches active wires to the first sites in the device order.
+    If an interaction spans more than two hops, the new placement must
+    shorten the longest interaction and reduce the sum of squared distances
+    weighted by interaction frequency. The mapper reports a route only
+    when it lowers the estimated native two-qubit count without increasing
+    estimated two-qubit depth. The compiler checks both depths again after
+    native synthesis.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

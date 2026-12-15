@@ -13,7 +13,11 @@
 
 #pragma once
 
+#include "dd/LinkedListBase.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
+
+#include "llvm/Support/Compiler.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
 #include <concepts>
@@ -24,8 +28,7 @@
 
 namespace dd {
 
-// forward declarations
-struct LLBase;
+struct NodeBase;
 
 /// Allocate and reuse objects of one type derived from `LLBase`.
 ///
@@ -83,6 +86,55 @@ public:
   /// must not be used after it has been returned to the manager.
   /// @param entry A reference to an entry that is no longer in use.
   void returnEntry(LLBase& entry) noexcept;
+  /// Clear the mark so a later sweep cannot retain a returned node.
+  void returnEntry(NodeBase& node) noexcept;
+
+  /// Rebuild the list of available entries from a linear walk over memory.
+  ///
+  /// Visits every entry handed out so far, including those already
+  /// available, in address order. Entries for which @p keep returns false
+  /// become available, so later allocations reuse memory front to back.
+  /// @pre Every entry obtained from get() and not returned is in the table
+  /// of the caller, which decides about it through @p keep.
+  /// @param keep Called with each entry; returns whether it stays in use.
+  template <class T, class Keep>
+    requires std::derived_from<T, LLBase>
+  void sweep(Keep&& keep) {
+    if (sizeof(T) != entrySize_) {
+      llvm::report_fatal_error("Cannot sweep entries of a different size.");
+    }
+    LLBase head;
+    LLBase* tail = &head;
+    std::size_t used = 0U;
+    std::size_t free = 0U;
+    for (const auto& [storage, bytes] : chunks) {
+      auto* const begin = storage.get();
+      auto* const end =
+          begin == chunks.back().first.get() ? chunkIt : begin + bytes;
+      __asan_unpoison_memory_region(begin, end - begin);
+      for (auto* it = begin; it != end; it += sizeof(T)) {
+        auto* entry = reinterpret_cast<T*>(it);
+        if (keep(*entry)) {
+          ++used;
+        } else {
+          tail->setNext(entry);
+          tail = entry;
+          ++free;
+        }
+      }
+    }
+    tail->setNext(nullptr);
+    available = head.next();
+#if LLVM_ADDRESS_SANITIZER_BUILD
+    for (auto* entry = available; entry != nullptr;) {
+      auto* const next = entry->next();
+      __asan_poison_memory_region(entry, sizeof(T));
+      entry = next;
+    }
+#endif
+    stats.numUsed = used;
+    stats.numAvailableForReuse = free;
+  }
 
   /// Reset the manager.
   ///

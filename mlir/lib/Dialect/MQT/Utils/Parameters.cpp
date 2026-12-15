@@ -20,7 +20,6 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -214,14 +213,11 @@ Value constantFromScalar(OpBuilder& builder, Location loc, const bool value) {
 LogicalResult verifyFiniteConstantParameters(Operation* operation,
                                              ValueRange parameters) {
   for (auto [index, parameter] : llvm::enumerate(parameters)) {
-    Attribute constant;
-    if (matchPattern(parameter, m_Constant(&constant))) {
-      if (auto floating = dyn_cast<FloatAttr>(constant);
-          floating && !floating.getValue().isFinite()) {
-        return operation->emitOpError()
-               << "constant parameter expression at index " << index
-               << " must be finite";
-      }
+    if (auto floating = dyn_cast_if_present<FloatAttr>(getLiteral(parameter));
+        floating && !floating.getValue().isFinite()) {
+      return operation->emitOpError()
+             << "constant parameter expression at index " << index
+             << " must be finite";
     }
   }
   return success();

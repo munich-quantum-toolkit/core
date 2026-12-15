@@ -20,6 +20,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Location.h"
@@ -28,7 +29,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -207,20 +208,21 @@ void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, const double phase,
   };
 }
 
-/// `U`-basis angles (Z-Y-Z angles with a `U`-vs-`RZ*RY*RZ` phase fix).
-///
-/// @param matrix Single-qubit unitary to decompose.
-/// @return `U`-gate angles and global phase.
+/// U-basis angles with the global phase of the Z-Y-Z decomposition removed.
 [[nodiscard]] static EulerAngles paramsU(const Matrix2x2& matrix) {
-  // `U` differs from RZ(φ)*RY(θ)*RZ(λ) by a global phase of
-  // -(φ + λ)/2.
-  const auto [theta, phi, lambda, phase] = paramsZYZ(matrix);
-  return {
-      .theta = theta,
-      .phi = phi,
-      .lambda = lambda,
-      .phase = phase - (0.5 * (phi + lambda)),
-  };
+  // At the anti-diagonal pole both nonzero entries can absorb their own
+  // phases. No relative phase gate is needed under control.
+  if (matrix(0, 0) == Complex{}) {
+    return {
+        .theta = std::numbers::pi,
+        .phi = std::arg(matrix(1, 0)),
+        .lambda = std::arg(-matrix(0, 1)),
+        .phase = 0.,
+    };
+  }
+  auto angles = paramsZYZ(matrix);
+  angles.phase -= 0.5 * (angles.phi + angles.lambda);
+  return angles;
 }
 
 EulerAngles anglesFromUnitary(const Matrix2x2& matrix,
@@ -269,6 +271,14 @@ static double normalizeConstantRotationAngle(double angle) {
   return mqt::reduceAngle(angle, 4. * std::numbers::pi);
 }
 
+static Value reducedQuarterAngle(OpBuilder& builder, Location loc, Value angle,
+                                 Value four) {
+  // Callers handle literal angles, so these operations cannot fold yet.
+  auto quarter = arith::DivFOp::create(builder, loc, angle, four);
+  auto tangent = math::TanOp::create(builder, loc, quarter);
+  return math::AtanOp::create(builder, loc, tangent);
+}
+
 RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
                                              RotationParameter angle) {
   if (const auto value = mqt::parameterToConstantDouble(angle)) {
@@ -279,20 +289,46 @@ RotationParameter normalizeRotationParameter(OpBuilder& builder, Location loc,
       .getValue();
 }
 
+// The reduction itself produces 4 * atan(...). A round trip can swap the
+// operands of the product. Keep any result already in [-2π, 2π].
+static bool isBoundedAngle(Value value) {
+  double scale = 1.;
+  if (auto mul = value.getDefiningOp<arith::MulFOp>()) {
+    if (auto factor = mqt::valueToDouble(mul.getRhs())) {
+      scale = std::abs(*factor);
+      value = mul.getLhs();
+    } else if (auto factor = mqt::valueToDouble(mul.getLhs())) {
+      scale = std::abs(*factor);
+      value = mul.getRhs();
+    }
+  }
+  auto* def = value.getDefiningOp();
+  return (scale <= 4. && isa_and_present<math::AtanOp, math::AsinOp>(def)) ||
+         (scale <= 2. && isa_and_present<math::AcosOp>(def)) ||
+         (scale <= 2. * std::numbers::pi &&
+          isa_and_present<math::SinOp, math::CosOp>(def));
+}
+
 mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
   if (const auto value = mqt::valueToDouble(angle.getValue())) {
     return mqt::FloatExpression::constant(
         angle.getBuilder(), angle.getLoc(),
         normalizeConstantRotationAngle(*value));
   }
-  const auto four =
-      mqt::FloatExpression::constant(angle.getBuilder(), angle.getLoc(), 4.);
-  return (angle / four).tan().atan() * four;
+  if (isBoundedAngle(angle.getValue())) {
+    return angle;
+  }
+  auto& builder = angle.getBuilder();
+  const auto loc = angle.getLoc();
+  auto four = mqt::constantFromScalar(builder, loc, 4.);
+  auto reduced = reducedQuarterAngle(builder, loc, angle.getValue(), four);
+  return {builder, loc,
+          arith::MulFOp::create(builder, loc, reduced, four).getResult()};
 }
 
 void emitGPhaseIfNeeded(OpBuilder& builder, Location loc, Value phase) {
   const auto normalized = normalizeRotationParameter(builder, loc, phase);
-  if (const auto constant = mqt::parameterToConstantDouble(normalized)) {
+  if (const auto* constant = std::get_if<double>(&normalized)) {
     emitGPhaseIfNeeded(builder, loc, *constant);
   } else {
     GPhaseOp::create(builder, loc, std::get<Value>(normalized));
@@ -305,9 +341,9 @@ void simplifyRotationAngles(SmallVectorImpl<RotationAngleTerm>& angles) {
     return std::abs(scale) <= 1. &&
            std::frexp(std::abs(scale), &exponent) == 0.5;
   };
-  // Keep per-key storage compact.
-  DenseMap<std::pair<Value, uint64_t>, SmallVector<size_t, 1>> unmatched;
-  for (auto [index, term] : llvm::enumerate(angles)) {
+  // Preserve first occurrence order, including for nonadjacent repetitions.
+  llvm::SmallMapVector<std::pair<Value, uint64_t>, int64_t, 4> counts;
+  for (auto term : angles) {
     if (term.scale == 0.) {
       continue;
     }
@@ -337,23 +373,23 @@ void simplifyRotationAngles(SmallVectorImpl<RotationAngleTerm>& angles) {
       term.value = operand;
       term.scale *= scale;
     }
-    if (mqt::valueToConstantDouble(term.value) == 0.) {
-      term.scale = 0.;
-    }
-    if (term.scale == 0.) {
-      continue;
-    }
-    auto& indices =
-        unmatched[{term.value, std::bit_cast<uint64_t>(std::abs(term.scale))}];
-    if (!indices.empty() && std::signbit(angles[indices.back()].scale) !=
-                                std::signbit(term.scale)) {
-      angles[indices.pop_back_val()].scale = 0.;
-      term.scale = 0.;
-    } else {
-      indices.push_back(index);
+    if (mqt::valueToConstantDouble(term.value) != 0.) {
+      auto count = static_cast<int64_t>(term.count);
+      counts[{term.value, std::bit_cast<uint64_t>(std::abs(term.scale))}] +=
+          term.scale < 0. ? -count : count;
     }
   }
-  llvm::erase_if(angles, [](const auto& term) { return term.scale == 0.; });
+  angles.clear();
+  for (const auto& [key, count] : counts) {
+    if (count != 0) {
+      const auto scale = std::bit_cast<double>(key.second);
+      angles.push_back({
+          key.first,
+          count < 0 ? -scale : scale,
+          static_cast<size_t>(std::abs(count)),
+      });
+    }
+  }
 }
 
 Value emitRotationAngleSum(OpBuilder& builder, Location loc,
@@ -361,47 +397,43 @@ Value emitRotationAngleSum(OpBuilder& builder, Location loc,
   if (terms.empty()) {
     return mqt::constantFromScalar(builder, loc, 0.);
   }
-  const auto scaled = [&](const RotationAngleTerm& term) -> Value {
-    if (term.scale == 1.) {
-      return term.value;
-    }
-    return builder.createOrFold<arith::MulFOp>(
-        loc, term.value, mqt::constantFromScalar(builder, loc, term.scale));
+  const auto scaled = [&](Value value, double factor) -> Value {
+    return factor == 1.
+               ? value
+               : builder.createOrFold<arith::MulFOp>(
+                     loc, value, mqt::constantFromScalar(builder, loc, factor));
   };
-  if (terms.size() == 1) {
-    return scaled(terms.front());
+  if (terms.size() == 1 && terms.front().count == 1) {
+    return scaled(terms.front().value, terms.front().scale);
   }
-  // Share subexpressions without regrouping near-cancelling terms.
-  llvm::SmallDenseMap<std::pair<Value, uint64_t>, Value> normalized;
-  auto angles = llvm::map_to_vector(terms, [&](const RotationAngleTerm& term) {
-    auto& angle = normalized[{term.value, std::bit_cast<uint64_t>(term.scale)}];
-    if (!angle) {
-      angle = mqt::variantToValue(
-          builder, loc, normalizeRotationParameter(builder, loc, scaled(term)));
-    }
-    return angle;
+  // Sum reduced quarter angles and restore the exact factor of four once.
+  // Keep constant folding in radians so tiny literals cannot underflow.
+  const bool inputsOnly = llvm::all_of(
+      terms, [](const auto& term) { return isa<BlockArgument>(term.value); });
+  Value four = inputsOnly ? mqt::constantFromScalar(builder, loc, 4.) : Value{};
+  auto angles = llvm::map_to_vector(terms, [&](const auto& term) {
+    auto value = scaled(term.value, term.scale);
+    value = four ? reducedQuarterAngle(builder, loc, value, four)
+                 : mqt::variantToValue(
+                       builder, loc,
+                       normalizeRotationParameter(builder, loc, value));
+    // A single repeated input needs just one multiplication to restore
+    // both the quarter-angle scale and its multiplicity.
+    return terms.size() == 1 ? value
+                             : scaled(value, static_cast<double>(term.count));
   });
-  if (normalized.size() == 1) {
-    // Reduce modulo 4*pi before multiplying even very large input angles.
-    return builder.createOrFold<arith::MulFOp>(
-        loc, angles.front(),
-        mqt::constantFromScalar(builder, loc,
-                                static_cast<double>(terms.size())));
+  if (terms.size() == 1) {
+    return scaled(angles.front(),
+                  static_cast<double>(terms.front().count) * (four ? 4. : 1.));
   }
-  const bool repeated = normalized.size() < terms.size();
-  llvm::SmallDenseMap<std::pair<Value, Value>, Value> sums;
   for (size_t stride = 1; stride < angles.size(); stride *= 2) {
     for (size_t i = 0; i + stride < angles.size(); i += 2 * stride) {
-      Value fresh;
-      auto& sum = repeated ? sums[{angles[i], angles[i + stride]}] : fresh;
-      if (!sum) {
-        sum = builder.createOrFold<arith::AddFOp>(loc, angles[i],
-                                                  angles[i + stride]);
-      }
-      angles[i] = sum;
+      angles[i] = builder.createOrFold<arith::AddFOp>(loc, angles[i],
+                                                      angles[i + stride]);
     }
   }
-  return angles.front();
+  return four ? builder.createOrFold<arith::MulFOp>(loc, angles.front(), four)
+              : angles.front();
 }
 
 Value sumRotationAngles(OpBuilder& builder, Location loc,
@@ -422,12 +454,12 @@ RotationParameter addRotationParameters(OpBuilder& builder, Location loc,
                                         const RotationParameter& lhs,
                                         const RotationParameter& rhs) {
   const auto a = mqt::parameterToConstantDouble(lhs);
+  if (a == 0.) {
+    return rhs;
+  }
   const auto b = mqt::parameterToConstantDouble(rhs);
   if (a && b) {
     return *a + *b;
-  }
-  if (a == 0.) {
-    return rhs;
   }
   if (b == 0.) {
     return lhs;
@@ -474,25 +506,26 @@ planEulerAngles(OpBuilder& builder, Location loc,
       plan.steps.push_back({.kind = kind, .theta = normalized, .phi = axis});
     }
   };
-  if (basis.singleQubit == SingleQubitBasis::GPI) {
-    constexpr double pi = std::numbers::pi;
-    if (isConstantParameter(theta)) {
-      const auto sum = add(phi, lambda);
-      const auto angle = mqt::parameterToConstantDouble(sum);
-      if (angle && isNearZeroRotationAngle(mqt::normalizeAngle(*angle))) {
-        plan.phase = add(plan.phase, *angle / 2.);
-      } else {
-        // Two half turns give -RZ(sum) when their axes differ by sum/2.
-        plan.steps.push_back({.kind = Kind::R, .theta = pi, .phi = 0.});
-        plan.steps.push_back({
-            .kind = Kind::R,
-            .theta = pi,
-            .phi = mqt::scaleParameter(builder, loc, sum, .5),
-        });
-        plan.phase = add(plan.phase, pi);
-      }
-      return plan;
+  constexpr double pi = std::numbers::pi;
+  if ((basis.singleQubit == SingleQubitBasis::GPI ||
+       basis.singleQubit == SingleQubitBasis::R) &&
+      isConstantParameter(theta)) {
+    const auto sum = add(phi, lambda);
+    const auto angle = mqt::parameterToConstantDouble(sum);
+    if (angle && isNearZeroRotationAngle(mqt::normalizeAngle(*angle))) {
+      plan.phase = add(plan.phase, *angle / 2.);
+    } else {
+      // R(π, π) is the inverse of R(π, 0), so no phase is needed.
+      plan.steps.push_back({.kind = Kind::R, .theta = pi, .phi = pi});
+      plan.steps.push_back({
+          .kind = Kind::R,
+          .theta = pi,
+          .phi = mqt::scaleParameter(builder, loc, sum, .5),
+      });
     }
+    return plan;
+  }
+  if (basis.singleQubit == SingleQubitBasis::GPI) {
     const auto negativeLambda = mqt::scaleParameter(builder, loc, lambda, -1.);
     const auto polar = mqt::parameterToConstantDouble(theta);
     if (polar && isNearZeroRotationAngle(std::abs(*polar) - pi)) {
@@ -538,7 +571,6 @@ planEulerAngles(OpBuilder& builder, Location loc,
     return plan;
   }
   if (basis.singleQubit == SingleQubitBasis::R) {
-    constexpr double pi = std::numbers::pi;
     const auto sum = mqt::parameterToConstantDouble(add(phi, lambda));
     if (sum && std::abs(std::sin(*sum / 2.)) < MATRIX_TOLERANCE) {
       plan.phase = add(plan.phase, *sum / 2.);
@@ -604,7 +636,6 @@ planEulerAngles(OpBuilder& builder, Location loc,
         {.kind = Kind::U, .theta = theta, .phi = phi, .lambda = lambda});
     break;
   case SingleQubitBasis::ZSXX: {
-    constexpr double pi = std::numbers::pi;
     constexpr double halfPi = pi / 2.;
     const bool inverse =
         basis.useSXdg || (basis.quarterTurnGates &&
@@ -824,40 +855,23 @@ Value synthesizePauliRotation1Q(OpBuilder& builder, Location loc, Value qubit,
     return emitParameterizedEulerAngles(builder, loc, qubit,
                                         {angle, phi, -phi, 0.}, basis);
   }
-  if (basis.singleQubit == SingleQubitBasis::GPI) {
-    constexpr double halfPi = std::numbers::pi / 2.;
-    angle = normalizeRotationParameter(builder, loc, angle);
-    const std::array<RotationParameter, 4> angles =
-        axis == PauliAxis::Z
-            ? std::array<RotationParameter, 4>{0., 0., angle, 0.}
-            : std::array<RotationParameter, 4>{
-                  angle,
-                  axis == PauliAxis::X ? -halfPi : 0.,
-                  axis == PauliAxis::X ? halfPi : 0.,
-                  0.,
-              };
-    return emitParameterizedEulerAngles(builder, loc, qubit, angles, basis);
+  const auto native = basis.singleQubit;
+  if (axis == PauliAxis::Z &&
+      (native == SingleQubitBasis::GPI || native == SingleQubitBasis::R ||
+       native == SingleQubitBasis::U)) {
+    auto phase = native == SingleQubitBasis::U
+                     ? mqt::scaleParameter(builder, loc, angle, -0.5)
+                     : RotationParameter{0.};
+    return emitParameterizedEulerAngles(builder, loc, qubit,
+                                        {0., 0., angle, phase}, basis);
   }
-  if (basis.singleQubit == SingleQubitBasis::U) {
-    auto zero = mqt::constantFromScalar(builder, loc, 0.);
-    auto halfPi = mqt::constantFromScalar(builder, loc, std::numbers::pi / 2.);
-    auto negativeHalfPi =
-        mqt::constantFromScalar(builder, loc, -std::numbers::pi / 2.);
-    if (axis == PauliAxis::X) {
-      return UOp::create(builder, loc, qubit, rotationAngle, negativeHalfPi,
-                         halfPi)
-          .getQubitOut();
+  if (native == SingleQubitBasis::GPI || native == SingleQubitBasis::U) {
+    if (basis.singleQubit == SingleQubitBasis::GPI) {
+      angle = normalizeRotationParameter(builder, loc, angle);
     }
-    if (axis == PauliAxis::Y) {
-      return UOp::create(builder, loc, qubit, rotationAngle, zero, zero)
-          .getQubitOut();
-    }
-    auto half = mqt::constantFromScalar(builder, loc, -0.5);
-    emitGPhaseIfNeeded(
-        builder, loc,
-        builder.createOrFold<arith::MulFOp>(loc, rotationAngle, half));
-    return UOp::create(builder, loc, qubit, zero, zero, rotationAngle)
-        .getQubitOut();
+    const double phi = axis == PauliAxis::X ? -std::numbers::pi / 2. : 0.;
+    return emitParameterizedEulerAngles(builder, loc, qubit,
+                                        {angle, phi, -phi, 0.}, basis);
   }
   if (basis.singleQubit == SingleQubitBasis::R && axis != PauliAxis::Z) {
     return ROp::create(builder, loc, qubit, rotationAngle,
@@ -913,11 +927,18 @@ directEulerAngles(OpBuilder& builder, Location loc,
                   UnitaryOpInterface operation, SingleQubitBasis basis) {
   const auto parameter = [&](unsigned index) -> RotationParameter {
     auto angle = operation.getParameter(index);
+    if (basis == SingleQubitBasis::U && isa<POp>(operation)) {
+      return angle;
+    }
     if (index == 0 && basis != SingleQubitBasis::ZSXX &&
         basis != SingleQubitBasis::GPI &&
-        isa<RXOp, RYOp, ROp, UOp>(operation.getOperation()) &&
-        !mqt::valueToConstantDouble(angle)) {
-      return angle;
+        isa<RXOp, RYOp, ROp, UOp>(operation.getOperation())) {
+      const auto theta = mqt::valueToConstantDouble(angle);
+      if (!theta || (basis == SingleQubitBasis::U &&
+                     std::abs(*theta) < 2. * std::numbers::pi)) {
+        return angle;
+      }
+      return normalizeConstantRotationAngle(*theta);
     }
     return normalizeRotationParameter(builder, loc, angle);
   };
@@ -967,13 +988,30 @@ directEulerAngles(OpBuilder& builder, Location loc,
 }
 
 std::optional<std::array<RotationParameter, 4>>
-zyzAnglesFromOperation(OpBuilder& builder, Location loc,
-                       UnitaryOpInterface operation) {
-  if (canSynthesizeParameterizedUnitary1Q(operation.getOperation())) {
-    return directEulerAngles(builder, loc, operation, SingleQubitBasis::ZYZ);
+eulerAnglesFromOperation(OpBuilder& builder, Location loc,
+                         UnitaryOpInterface operation, SingleQubitBasis basis) {
+  const bool outerX =
+      basis == SingleQubitBasis::XZX || basis == SingleQubitBasis::XYX;
+  if (outerX && isa<RXOp, RYOp, RZOp>(operation) &&
+      !mqt::valueToConstantDouble(operation.getParameter(0))) {
+    // Forward runtime angles. The matrix path also reduces large literals.
+    auto angle = operation.getParameter(0);
+    if (isa<RXOp>(operation)) {
+      return std::array<RotationParameter, 4>{0., 0., angle, 0.};
+    }
+    // Conjugating by RX(±pi/2) exchanges Y and Z.
+    const bool z = isa<RZOp>(operation);
+    const double offset = z == (basis == SingleQubitBasis::XZX)
+                              ? 0.
+                              : (z ? 0.5 : -0.5) * std::numbers::pi;
+    return std::array<RotationParameter, 4>{angle, offset, -offset, 0.};
+  }
+  if (!outerX &&
+      canSynthesizeParameterizedUnitary1Q(operation.getOperation())) {
+    return directEulerAngles(builder, loc, operation, basis);
   }
   if (const auto matrix = operation.getUnitaryMatrix<Matrix2x2>()) {
-    const auto angles = anglesFromUnitary(*matrix, SingleQubitBasis::ZYZ);
+    const auto angles = anglesFromUnitary(*matrix, basis);
     return std::array<RotationParameter, 4>{
         angles.theta,
         angles.phi,
@@ -982,6 +1020,13 @@ zyzAnglesFromOperation(OpBuilder& builder, Location loc,
     };
   }
   return std::nullopt;
+}
+
+std::optional<std::array<RotationParameter, 4>>
+zyzAnglesFromOperation(OpBuilder& builder, Location loc,
+                       UnitaryOpInterface operation) {
+  return eulerAnglesFromOperation(builder, loc, operation,
+                                  SingleQubitBasis::ZYZ);
 }
 
 bool canSynthesizeParameterizedUnitary1Q(Operation* op) {

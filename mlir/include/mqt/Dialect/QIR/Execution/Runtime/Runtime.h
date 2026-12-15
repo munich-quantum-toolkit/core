@@ -211,24 +211,6 @@ public:
   }
   void applyGlobalPhase(dd::fp phase);
   llvm::Error measure(Qubit* qubit, Result* result);
-  template <typename... Args> llvm::Error measure(Args... args) {
-    const auto qubits = packOfType<Qubit*>(args...);
-    const auto results = packOfType<Result*>(args...);
-    static_assert(
-        qubits.size() == results.size(),
-        "Number of qubits and results must match. First, all qubits followed "
-        "then by all results.");
-    static_assert(
-        qubits.size() + results.size() == sizeof...(Args),
-        "Number of qubits and results must match the number of arguments. "
-        "First, all qubits followed then by all results.");
-    for (size_t i = 0; i < qubits.size(); ++i) {
-      if (auto error = measure(qubits[i], results[i])) {
-        return error;
-      }
-    }
-    return llvm::Error::success();
-  }
   llvm::Error reset(std::span<Qubit* const> qubits);
   llvm::Error swap(Qubit* qubit1, Qubit* qubit2);
   llvm::Expected<Qubit*> qAlloc();

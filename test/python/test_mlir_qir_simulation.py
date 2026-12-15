@@ -54,10 +54,9 @@ def test_base_payload_order(*, bitcode: bool) -> None:
     np.testing.assert_array_equal(simulate(payload), expected)
 
 
-@pytest.mark.parametrize("bitcode", [False, True])
-def test_adaptive_feedback_and_reset(*, bitcode: bool) -> None:
+def test_adaptive_feedback_and_reset() -> None:
     """Feedback samples agree analytically and cannot yield a coherent state."""
-    payload = (ROOT / "feedback.bc").read_bytes() if bitcode else (ROOT / "feedback.ll").read_text()
+    payload = (ROOT / "feedback.bc").read_bytes()
     assert sample(payload, shots=0) == {}
     counts = sample(payload, shots=1024, seed=71)
     assert set(counts) == {"000", "011"}

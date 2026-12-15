@@ -359,7 +359,8 @@ ownership can require physical SWAPs.
 On targets with a common entangler, the compiler recognizes an RZ between a tree
 of CNOTs and its inverse. The tree can be a chain, a star or a branching
 computation. The compiler follows the qubit wires, so gates on other qubits can
-appear between the CNOTs.
+appear between the CNOTs. For a Y factor, the compiler recognizes either SX or
+S† followed by H before the tree, with the inverse gates after it.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
@@ -376,26 +377,32 @@ It computes the remaining parity along a chain to limit the number of partners
 per qubit. Both circuits use the same mapping settings and the native cost
 comparison described below.
 
-For a block of RZZ and RZ gates, the compiler can share parity computations
-across several pairs. For example, two controls with four common targets
-normally need 16 CNOTs for eight ZZ rotations. A shared parity on the controls
-reduces this to 14 CNOTs. Each target visits both parities before the circuit
-restores the original qubit values. The rotations retain their angles.
+### Diagonal rotations
 
-On an explicit coupling graph, the compiler can also reorder commuting ZZ
-rotations to keep nearby interactions together.
+The compiler groups commuting phases by qubit pair before simplification. RZZ
+and a CNOT pair around a diagonal gate such as RZ or P on the target can share a
+parity while retaining each gate's phase convention.
 
-If neither sharing controls nor reordering applies anywhere in the circuit, the
-compiler can visit all pair parities in a connected group of qubits. For
-example, ZZ rotations on five distinct pairs of four qubits normally need ten
-CNOTs. A sweep uses six CNOTs to visit all six pairs, applies the five requested
-rotations and restores the qubits with three more CNOTs. The compiler tries a
-sweep only when it saves CNOTs over separate rotations.
+For each connected component, the compiler compares two CNOTs per distinct pair
+with a sweep costing one per possible pair plus one per wire except the last.
+For example, five pairs on four wires need ten CNOTs separately or nine in a
+sweep. Sparse components can share controls over common targets. If no component
+benefits, reordering commuting pairs can shorten routing distances.
 
-For routing, the compiler tries at most three starting layouts for the diagonal
-circuit. The original keeps its full search budget. After native synthesis, the
-compiler accepts the diagonal circuit only if it improves the cost comparison
-below and increases neither total depth nor two-qubit depth.
+When no site can reach all other wires in one hop, the compiler tries a path
+sweep. It reverses all but one wire and can reuse the path across local gates.
+If two adjacent sites might cover the component, the compiler also tries the
+shorter sweep. Each alternative gets up to three starting layouts alongside the
+original circuit's full search.
+
+On a line or ring with uniform CX or CZ support and no native RZZ, the compiler
+can instead use one starting layout for complete layers on the same $n \geq 5$
+wires. They must cover all interactions, with a basis change (H, SX or its
+adjoint) on every wire between layers and a final reversal that can stay in the
+layout. Each pair's combined angle must be constant and away from Clifford
+angles. The compiler takes this shortcut only if the sweep's $n(n-1)$ gates in
+$4n-6$ layers match or beat the estimated depth of separate pairs in each layer.
+This estimate can miss cancellations during later optimization.
 
 ### Clifford resynthesis
 
@@ -430,12 +437,13 @@ sites after logical synthesis. The low-level pipeline skips resynthesis if the
 caller supplies a device with sites unavailable for placement. The default
 compiler first narrows the target to placeable sites.
 
-On a calibrated graph without MOVE operations, the compiler can still use the
-connectivity to synthesize a dense Clifford block that contains all two-qubit
-interactions. The resulting circuit uses program qubits, so the mapper chooses
-sites for it independently. The compiler compares this route with the best
-existing circuit after native synthesis and requires lower cost without an
-increase in total or two-qubit depth.
+Even when direct placement is unavailable, the compiler can use the coupling
+graph to synthesize dense Clifford blocks on program wires. This applies to
+graphs with calibration data and to circuits with several blocks separated by
+barriers. The same limits on constant rotations apply. The compiler builds at
+most one such alternative for the entire circuit and lets the mapper assign
+sites. The comparison uses native gate counts and depths. It does not estimate
+fidelity from calibration data.
 
 Direct synthesis estimates routing cost from the number of distinct interacting
 pairs and available edges. It limits two-qubit depth to twice the input depth
@@ -493,11 +501,21 @@ two-qubit gates. The margin allows one SWAP to fuse differently in each circuit.
 These search limits can miss a better route, and cleanup can still change the
 ranking.
 
-After native synthesis and cleanup, the compiler selects the circuit with the
-fewest two-qubit gates, even if this increases depth or requires more
-single-qubit gates. It breaks ties by two-qubit depth, then total gate count,
-then total wire depth. An exact tie keeps the earlier circuit. The selected
-circuit keeps its layout.
+After native synthesis and cleanup, the compiler first selects the best ordinary
+circuit, including logical Clifford, CNOT-phase, Pauli and permutation rewrites.
+It minimizes two-qubit count, then two-qubit depth, total gate count and total
+wire depth. An exact tie keeps the earlier circuit. The selected circuit keeps
+its layout.
+
+Exploring a rewrite requires mapping the entire circuit. The compiler tries a
+separate diagonal or connected Clifford route only when the eligible blocks
+together cover at least half the two-qubit interactions. It counts all eligible
+Clifford blocks before planning, since synthesis may find a saving in just one.
+
+The compiler compares diagonal rotations, connected Clifford synthesis and
+compact placement against the ordinary winner. Each alternative must improve the
+same cost and fit both of the winner's depth limits. A shallower alternative
+does not tighten the limits for the remaining alternatives.
 
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
@@ -585,17 +603,14 @@ it can refine the placement with more weight on later interactions. The compiler
 carries distinct routes within the same two-SWAP margin through native
 synthesis, since cleanup can reverse their estimated order.
 
-For sparse circuits with repeated interactions, the mapper can also group
-interacting wires on nearby sites, including spare sites. It orders the
-interaction and device graphs with Cuthill–McKee and looks for a compact group
-of sites that overlaps the winning placement. This preserves all starting
-trials. The mapper tries at most one more forward route if the longest
-interaction distance falls by at least half and the sum of squared distances
-weighted by interaction frequency decreases. The compiler considers a compact
-route only if it reduces the estimated native two-qubit count without increasing
-estimated two-qubit depth. After native synthesis, the compiler first selects a
-circuit without compact placement. It accepts a compact route only if it
-improves the native cost without increasing total depth or two-qubit depth.
+When an interaction spans more than two hops in the winning placement, the
+mapper can try one additional forward route. It orders active wires and device
+sites with Cuthill–McKee and pairs the wires with the first sites in that order.
+This can move a wire to a spare site. The mapper tries the route only if it
+shortens the longest interaction and reduces the sum of squared distances
+weighted by interaction frequency. It keeps the route for native comparison only
+if the estimated two-qubit count decreases and estimated two-qubit depth does
+not increase.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

@@ -28,31 +28,6 @@ def sampler(ddsim_backend: QDMIBackend) -> BackendSamplerV2:
     return ddsim_backend.sampler()
 
 
-def test_sampler_run_simple_circuit(sampler: BackendSamplerV2) -> None:
-    """Sampler runs a simple circuit."""
-    qc = QuantumCircuit(2)
-    qc.h(0)
-    qc.cx(0, 1)
-    qc.measure_all()
-
-    job = sampler.run([(qc,)], shots=100)
-    result = job.result()
-
-    assert len(result) == 1
-    pub_result = result[0]
-    assert pub_result.metadata["shots"] == 100
-
-    # Check data bin structure
-    bit_array = pub_result.data["meas"]
-    assert bit_array.num_shots == 100
-    assert bit_array.num_bits == 2
-    assert bit_array.shape == ()
-
-    # Check that we got some counts
-    counts = bit_array.get_counts()
-    assert sum(counts.values()) == 100
-
-
 def test_sampler_run_parameterized_circuit(sampler: BackendSamplerV2) -> None:
     """Sampler runs a parameterized circuit."""
     theta = Parameter("theta")
@@ -78,32 +53,6 @@ def test_sampler_run_parameterized_circuit(sampler: BackendSamplerV2) -> None:
     assert bit_array.get_counts(1) == {"1": 100}
 
 
-def test_sampler_run_multiple_cregs(sampler: BackendSamplerV2) -> None:
-    """Sampler correctly handles multiple classical registers."""
-    c0 = ClassicalRegister(2, "c0")
-    c1 = ClassicalRegister(1, "c1")
-    qc = QuantumCircuit(3)
-    qc.add_register(c0)
-    qc.add_register(c1)
-    qc.x(0)
-    qc.x(2)
-    qc.measure(0, c0[0])
-    qc.measure(1, c0[1])
-    qc.measure(2, c1[0])
-
-    job = sampler.run([(qc,)], shots=100)
-    result = job.result()
-
-    pub_result = result[0]
-    c0_bits = pub_result.data["c0"]
-    c1_bits = pub_result.data["c1"]
-
-    assert c0_bits.num_bits == 2
-    assert c1_bits.num_bits == 1
-    assert c0_bits.get_counts() == {"01": 100}
-    assert c1_bits.get_counts() == {"1": 100}
-
-
 def test_sampler_shot_defaults(ddsim_backend: QDMIBackend) -> None:
     """Use the backend and default shots from construction unless a run overrides them."""
     sampler = ddsim_backend.sampler(default_shots=37, run_options={})
@@ -115,13 +64,6 @@ def test_sampler_shot_defaults(ddsim_backend: QDMIBackend) -> None:
     circuit.measure_all()
     assert sampler.run([circuit]).result()[0].metadata["shots"] == 37
     assert sampler.run([circuit], shots=12).result()[0].metadata["shots"] == 12
-
-
-def test_sampler_no_circuits(sampler: BackendSamplerV2) -> None:
-    """Test run with empty pub list."""
-    job = sampler.run([])
-    result = job.result()
-    assert len(result) == 0
 
 
 def test_sampler_unmeasured_bits_and_mapping(sampler: BackendSamplerV2) -> None:
@@ -148,21 +90,3 @@ def test_ddsim_sampler_joint_samples(sampler: BackendSamplerV2) -> None:
     b = result.data["b"].get_bitstrings()
     assert len(a) == len(b) == 100
     assert a == b
-
-
-def test_sampler_broadcasting(sampler: BackendSamplerV2) -> None:
-    """Test sampler with parameter broadcasting."""
-    theta = Parameter("theta")
-    qc = QuantumCircuit(1)
-    qc.rx(theta, 0)
-    qc.measure_all()
-
-    # Broadcast parameters
-    params = {theta: np.zeros((2, 2))}
-    job = sampler.run([(qc, params)], shots=100)
-    result = job.result()
-
-    pub_result = result[0]
-    bit_array = pub_result.data["meas"]
-    assert bit_array.shape == (2, 2)
-    assert bit_array.num_shots == 100

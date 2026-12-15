@@ -16,7 +16,6 @@
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
@@ -35,6 +34,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <queue>
 #include <string>
@@ -87,10 +87,22 @@ std::string colorFromPhase(const Complex& a) {
 fp thicknessFromMagnitude(const Complex& a) {
   return 3.0 * std::max(ComplexNumbers::mag(a), 0.10);
 }
+// Memory views show node addresses and the full signed weight of each edge.
+raw_ostream& memoryAttributes(raw_ostream& os, const Complex& w,
+                              bool edgeLabels) {
+  os << "[penwidth=\"" << thicknessFromMagnitude(w) << "\",tooltip=\""
+     << w.toString(false, 4) << "\" color=\"" << colorFromPhase(w) << "\"";
+  if (edgeLabels) {
+    os << ",label=<<font point-size=\"8\">&nbsp;["
+       << w.toString(false, std::numeric_limits<fp>::max_digits10)
+       << "]</font>>";
+  }
+  return os << "]\n";
+}
 } // namespace
 
 void printPhaseFormatted(raw_ostream& os, fp r) {
-  const auto tol = RealNumber::eps;
+  const auto tol = ComplexNumbers::tolerance();
 
   r /= PI;
   // special case treatment for +-i
@@ -162,36 +174,36 @@ std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
   const auto mag = ComplexNumbers::mag(a);
   const auto phase = ComplexNumbers::arg(a);
 
-  if (RealNumber::approximatelyZero(mag)) {
+  if (ComplexNumbers::approximatelyZero(mag)) {
     return "0";
   }
 
   std::string result;
   llvm::raw_string_ostream ss(result);
   // magnitude is (almost) 1
-  if (RealNumber::approximatelyEquals(mag, 1.)) {
-    if (RealNumber::approximatelyZero(phase)) {
+  if (ComplexNumbers::approximatelyEquals(mag, 1.)) {
+    if (ComplexNumbers::approximatelyZero(phase)) {
       return "1";
     }
-    if (RealNumber::approximatelyEquals(phase, PI_2)) {
+    if (ComplexNumbers::approximatelyEquals(phase, PI_2)) {
       return "i";
     }
-    if (RealNumber::approximatelyEquals(phase, -PI_2)) {
+    if (ComplexNumbers::approximatelyEquals(phase, -PI_2)) {
       return "-i";
     }
-    if (RealNumber::approximatelyEquals(phase, PI)) {
+    if (ComplexNumbers::approximatelyEquals(phase, PI)) {
       return "-1";
     }
     printPhaseFormatted(ss, phase);
     return result;
   }
 
-  if (RealNumber::approximatelyEquals(std::abs(phase), PI)) {
+  if (ComplexNumbers::approximatelyEquals(std::abs(phase), PI)) {
     ss << "-";
     ComplexValue::printFormatted(ss, mag);
     return result;
   }
-  if (RealNumber::approximatelyZero(phase)) {
+  if (ComplexNumbers::approximatelyZero(phase)) {
     ComplexValue::printFormatted(ss, mag);
     return result;
   }
@@ -256,44 +268,8 @@ raw_ostream& memoryHeader(const Edge<Node>& e, raw_ostream& os,
         "point-size=\"20\">1</"
         "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
 
-  const auto mag = thicknessFromMagnitude(e.w);
-  const auto color = colorFromPhase(e.w);
   os << "root->" << (e.isTerminal() ? "t" : "0");
-  os << "[penwidth=\"" << mag << "\",tooltip=\"" << e.w.toString(false, 4)
-     << "\" color=\"" << color << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;[";
-    if (e.w.exactlyZero()) {
-      os << "0";
-    } else if (e.w.exactlyOne()) {
-      os << "1";
-    } else {
-      if (RealNumber::exactlyZero(e.w.r)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(e.w.r)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(e.w.r)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(e.w.r), 1);
-      }
-      os << " ";
-      if (RealNumber::exactlyZero(e.w.i)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(e.w.i)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(e.w.i)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(e.w.i), 1);
-      }
-    }
-    os << "]</font>>";
-  }
-  os << "]\n";
-  return os;
+  return memoryAttributes(os, e.w, edgeLabels);
 }
 
 raw_ostream& modernNode(const mEdge& e, const size_t nodeId, raw_ostream& os,
@@ -474,42 +450,7 @@ raw_ostream& memoryEdge(const Edge<Node>& to, size_t fromId, size_t toId,
     os << toId;
   }
 
-  const auto mag = thicknessFromMagnitude(to.w);
-  const auto color = colorFromPhase(to.w);
-  os << "[penwidth=\"" << mag << "\",tooltip=\"" << to.w.toString(false, 4)
-     << "\" color=\"" << color << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;[";
-    if (to.w.exactlyOne()) {
-      os << "1";
-    } else {
-      if (RealNumber::exactlyZero(to.w.r)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(to.w.r)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(to.w.r)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(to.w.r), 1);
-      }
-      os << " ";
-      if (RealNumber::exactlyZero(to.w.i)) {
-        os << "0";
-      } else if (RealNumber::exactlySqrt2over2(to.w.i)) {
-        os << "\xe2\x88\x9a\xc2\xbd";
-      } else if (RealNumber::exactlyOne(to.w.i)) {
-        os << "1";
-      } else {
-        os << llvm::format_hex_no_prefix(
-            reinterpret_cast<std::uintptr_t>(to.w.i), 1);
-      }
-    }
-    os << "]</font>>";
-  }
-  os << "]\n";
-
-  return os;
+  return memoryAttributes(os, to.w, edgeLabels);
 }
 
 template <class Node>

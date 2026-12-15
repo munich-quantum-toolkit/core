@@ -372,14 +372,14 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
 TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
   // Both networks implement the identity. Removing two CNOTs and the Z
   // gates saves total depth but serializes four CNOTs on the same wire.
-  const auto network = [&](bool serial) {
+  const auto network = [&](bool serial, unsigned pairs) {
     QCOProgramBuilder circuit(&context);
     circuit.initialize();
     auto q = staticQubits(circuit, 6);
-    for (unsigned i = 0; i < (serial ? 2U : 3U); ++i) {
+    for (unsigned i = 0; i < pairs; ++i) {
       const auto control = serial ? 0U : 2 * i;
-      cx(circuit, q, control, 2 * i + 1);
-      cx(circuit, q, control, 2 * i + 1);
+      cx(circuit, q, control, control + 1);
+      cx(circuit, q, control, control + 1);
     }
     if (!serial) {
       for (size_t i = 0; i < 4; ++i) {
@@ -388,12 +388,22 @@ TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
     }
     return circuit.finalize();
   };
-  auto baseline = network(false);
+  auto baseline = network(false, 3);
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
-  alternatives.push_back(network(true));
-  EXPECT_FALSE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true,
-                             /*preserveTwoQubitDepth=*/true));
+  alternatives.push_back(network(true, 2));
+  EXPECT_FALSE(
+      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
   EXPECT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
+
+  // The six-gate alternative is shallower, but the four-gate one also
+  // fits both original limits and must still win.
+  baseline = network(true, 4);
+  alternatives.clear();
+  alternatives.push_back(network(false, 3));
+  alternatives.push_back(network(true, 2));
+  ASSERT_TRUE(
+      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
+  EXPECT_EQ(countOps<CtrlOp>(*baseline), 4U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {

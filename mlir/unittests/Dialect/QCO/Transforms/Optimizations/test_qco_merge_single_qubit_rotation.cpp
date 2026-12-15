@@ -743,6 +743,75 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
+       foldsConstantOffsetsBeforeMergingSymbolicRotations) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main(%x: f64 {mqt.input_name = "x"}) attributes {mqt.entry_point} {
+        %a = arith.constant 0.1 : f64
+        %b = arith.addf %a, %a : f64
+        %c = arith.addf %a, %b : f64
+        %q = qco.static 0 : !qco.qubit
+        %q1 = qco.rx(%x) %q : !qco.qubit
+        %q2 = qco.rx(%c) %q1 : !qco.qubit
+        qco.sink %q2 : !qco.qubit
+        return
+      }
+    })mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  OwningOpRef<ModuleOp> original = module->clone();
+  ASSERT_TRUE(succeeded(runMergePass(*module)));
+  EXPECT_EQ(countOps<RXOp>(), 1);
+  bindLeadingArgs(original->lookupSymbol<func::FuncOp>("main"), {0.37});
+  bindLeadingArgs(module->lookupSymbol<func::FuncOp>("main"), {0.37});
+  ::mqt::test::expectFullUnitaryEqual(*original, *module, 1);
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
+       mergesSameAxisSegmentsInMixedSymbolicRuns) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main(%a: f64 {mqt.input_name = "a"},
+                      %b: f64 {mqt.input_name = "b"},
+                      %c: f64 {mqt.input_name = "c"}) attributes {mqt.entry_point} {
+        %q = qco.static 0 : !qco.qubit
+        %q1 = qco.rx(%a) %q : !qco.qubit
+        %q2 = qco.rx(%b) %q1 : !qco.qubit
+        %q3 = qco.rz(%c) %q2 : !qco.qubit
+        qco.sink %q3 : !qco.qubit
+        %r = qco.static 1 : !qco.qubit
+        %r1 = qco.rx(%a) %r : !qco.qubit
+        %r2 = qco.ry(%b) %r1 : !qco.qubit
+        %r3 = qco.ry(%c) %r2 : !qco.qubit
+        qco.sink %r3 : !qco.qubit
+        return
+      }
+    })mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  OwningOpRef<ModuleOp> original = module->clone();
+  ASSERT_TRUE(succeeded(runMergePass(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  EXPECT_EQ(countOps<UnitaryOpInterface>(), 4);
+  EXPECT_EQ(countOps<GPhaseOp>(), 1);
+
+  for (const auto angles : {
+           std::array{3 * PI, -0.37, 2 * PI + 0.41},
+           std::array{1.e16, 0.37, -1.e16},
+       }) {
+    SCOPED_TRACE(testing::PrintToString(angles));
+    OwningOpRef<ModuleOp> before = original->clone();
+    OwningOpRef<ModuleOp> after = module->clone();
+    bindLeadingArgs(before->lookupSymbol<func::FuncOp>("main"), angles);
+    bindLeadingArgs(after->lookupSymbol<func::FuncOp>("main"), angles);
+    PassManager pm(&context);
+    pm.addPass(createCanonicalizerPass());
+    ASSERT_TRUE(succeeded(pm.run(*after)));
+    ::mqt::test::expectFullUnitaryEqual(*before, *after, 2);
+  }
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
        fusesSymbolicEulerChainsDirectlyInCompatibleBases) {
   for (const auto* basisName :
        {"u", "zyz", "zxz", "zsxx", "xzx", "xyx", "r", "gpi"}) {

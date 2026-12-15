@@ -2998,9 +2998,8 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       size_t zeroCount = 0;
       // Small groups retain the individual RNG path through the DD.
       if (group.count < 256) {
-        std::uniform_real_distribution<dd::fp> dist(0., 1.);
         for (size_t i = 0; i < group.count; ++i) {
-          zeroCount += dist(rng) < probabilityZero;
+          zeroCount += dd::sampleUniform(rng) < probabilityZero;
         }
       } else {
         zeroCount = std::binomial_distribution<size_t>(group.count,

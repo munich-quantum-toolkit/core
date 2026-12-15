@@ -60,7 +60,7 @@ private:
   struct Gate {
     std::optional<size_t> index;
     std::optional<size_t> cost;
-    bool fixed = false;
+    std::optional<uint8_t> weylVertex;
   };
   const CompilerTarget* target_ = nullptr;
   DenseMap<Operation*, Gate> gates_;
@@ -167,11 +167,6 @@ private:
       const Matrix4x4& matrix,
       std::optional<decomposition::TwoQubitWeylDecomposition>* computed =
           nullptr);
-  using Candidates = SmallVector<Selection, 10>;
-  Candidates candidates(
-      const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
-      MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
-          computed = {});
   const std::optional<decomposition::TwoQubitNativeDecomposition>&
   cachedDecompose(const Matrix4x4& matrix, CompilerTarget::Entangler entangler,
                   std::optional<decomposition::TwoQubitWeylDecomposition>& weyl,
@@ -203,7 +198,10 @@ public:
                     std::optional<size_t> uniformSwapCost = std::nullopt);
 
   /// Start a traversal with empty accounting state, retaining numerical caches.
-  void reset(WireDirection direction);
+  ///
+  /// Refinement only needs pending runs for local SWAP decisions. Disable
+  /// totals when the traversal will not query the final score.
+  void reset(WireDirection direction, bool trackTotals = true);
 
   /// Observe one original operation in traversal order, with vertices in its
   /// operand order.
@@ -219,7 +217,7 @@ public:
   void flush();
   /// Include a finished nested block once, without execution-frequency weights.
   void merge(NativeCostTracker& child);
-  /// Finish pending runs and return count/depth, or unavailable lowering.
+  /// Return count and depth if lowering is available and totals are enabled.
   std::optional<std::pair<size_t, size_t>> score();
   /// Signed first-SWAP adjustment: extended run minus current and standalone
   /// costs.
@@ -230,12 +228,12 @@ public:
                              size_t standaloneCost);
 
 private:
-  // Only another two-qubit gate can change a fixed entangler cost.
-  enum class Fusion : uint8_t { Fixed, Single, Composed };
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
-    Fusion fusion = Fusion::Single;
+    // Only another two-qubit gate can change a known Weyl vertex.
+    std::optional<uint8_t> weylVertex;
+    bool composed = false;
   };
 
   /// Include the single-qubit suffix encountered first in backward traversal.
@@ -245,7 +243,7 @@ private:
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
-                  bool fixedCost);
+                  std::optional<uint8_t> weylVertex);
   void charge(size_t cost, size_t a, size_t b);
 
   const CompilerTarget& target_;
@@ -263,6 +261,7 @@ private:
   size_t count_ = 0;
   size_t depth_ = 0;
   bool available_ = true;
+  bool trackTotals_ = true;
 };
 
 } // namespace mlir::qco

@@ -3446,7 +3446,7 @@ TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
   EXPECT_NE(emitted->find("cx q0, q1;"), std::string::npos);
 }
 
-TEST(OpenQASM3EmissionTest, RoundTripsRuntimeIndicesAndIntegerPowers) {
+TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
   constexpr std::array sources{
       R"qasm(OPENQASM 3.1;
         include "stdgates.inc";
@@ -3471,8 +3471,25 @@ TEST(OpenQASM3EmissionTest, RoundTripsRuntimeIndicesAndIntegerPowers) {
         output bit[2] result; result = "10";
         result[0] = measure q;
       )qasm",
+      R"qasm(OPENQASM 3.1;
+        const uint[8] a = 5;
+        const uint b = uint[4](7);
+        const uint[8] d = 2;
+        uint[8] v = a;
+        uint[8] n = d;
+        output bool folded;
+        output bool runtime;
+        folded = ~(3 & a) == 254 && ~(a & 3) == 254 &&
+                 ~(b & a) == 250 && ~(a & b) == 250 &&
+                 ~b == 18446744073709551608 &&
+                 (100 << d) == 400 && (a << 7) == 128 &&
+                 int(-2.7) == -2 && uint(3.9) == 3 && int[8](127.9) == 127;
+        runtime = ~(v & b) == 250 && ~(b & v) == 250 && (v ^ (~2 & 2)) == 5 &&
+                  (100 << n) == 400 && (v << 7) == 128;
+      )qasm",
   };
   for (const auto* source : sources) {
+    SCOPED_TRACE(source);
     MLIRContext context;
     auto original = qc::translateOpenQASMToQC(source, &context);
     ASSERT_TRUE(original);

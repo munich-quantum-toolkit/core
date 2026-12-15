@@ -1045,6 +1045,38 @@ TEST_F(TargetSynthesisTest, ReadOnlyNativeCostMatchesSynthesis) {
   }
 }
 
+TEST_F(TargetSynthesisTest, ControlledReflectionsUseOneNativeEntangler) {
+  auto original = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.ch(builder.staticQubit(0), builder.staticQubit(1));
+    auto c = builder.cy(a, builder.staticQubit(2)).second;
+    std::tie(b, c) = builder.cz(b, c);
+    return llvm::SmallVector<Value>{};
+  });
+  for (const auto* name : {"cx", "cz", "cp"}) {
+    SCOPED_TRACE(name);
+    // iSWAP precedes the controlled gates in target order but needs two uses.
+    const auto target = valid(Target::create(
+        3, Connectivity::allToAll(),
+        NativeOperations::fromOperations({
+            valid(OperationCapability::create("u", 1, 3)),
+            valid(OperationCapability::create("gphase", 0, 1)),
+            valid(OperationCapability::create("iswap", 2, 0)),
+            valid(OperationCapability::create(
+                name, 2, std::string_view(name) == "cp" ? 1 : 0)),
+        })));
+    auto actual = OwningOpRef<ModuleOp>(original->clone());
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    ASSERT_TRUE(mlir::succeeded(
+        runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+    expectEquivalent(original, actual);
+    EXPECT_EQ(countOps<CtrlOp>(*actual), 3U);
+    EXPECT_EQ(countOps<mlir::qco::iSWAPOp>(*actual), 0U);
+    // Basis changes act only on the target of each reflection.
+    EXPECT_LE(countOps<UOp>(*actual), 5U);
+  }
+}
+
 TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
   using GateKind = Target::GateKind;
   using mlir::qco::Matrix4x4;
@@ -1781,6 +1813,11 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
 TEST_F(TargetSynthesisTest, ColdCostHandlesNegativeSwapMarginalsAndRegions) {
   const auto target = makeUCxTarget();
   mlir::qco::NativeCostTracker costs(target, 2023);
+  // A backward refinement still needs the local saving from a second SWAP.
+  costs.reset(mlir::qco::WireDirection::Backward, /*trackTotals=*/false);
+  costs.appendSwap(0, 1);
+  EXPECT_EQ(costs.swapCostAdjustment(0, 1, 3), -6);
+  EXPECT_FALSE(costs.score());
   for (const auto direction : {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,

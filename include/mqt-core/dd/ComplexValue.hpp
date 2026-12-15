@@ -14,7 +14,6 @@
 #pragma once
 
 #include "dd/DDDefinitions.hpp"
-#include "dd/RealNumber.hpp"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
@@ -69,26 +68,15 @@ struct ComplexValue {
   /// @param c The complex number to compare to.
   /// @returns True if the complex number is approximately equal to the given
   /// complex number, false otherwise.
-  /// @see RealNumber::approximatelyEquals
-  [[nodiscard]] bool approximatelyEquals(const ComplexValue& c) const noexcept {
-    return RealNumber::approximatelyEquals(r, c.r) &&
-           RealNumber::approximatelyEquals(i, c.i);
-  }
+  /// @see ComplexNumbers::approximatelyEquals
+  [[nodiscard]] bool approximatelyEquals(const ComplexValue& c) const noexcept;
 
   /// Check whether the complex number is approximately equal to zero.
   ///
   /// @returns True if the complex number is approximately equal to zero, false
   /// otherwise.
-  /// @see RealNumber::approximatelyZero
-  [[nodiscard]] bool approximatelyZero() const noexcept {
-    return RealNumber::approximatelyZero(r) && RealNumber::approximatelyZero(i);
-  }
-
-  /// Write a binary representation of the complex number to the given output
-  /// stream.
-  ///
-  /// @param os The output stream to write to.
-  void writeBinary(llvm::raw_ostream& os) const;
+  /// @see ComplexNumbers::approximatelyZero
+  [[nodiscard]] bool approximatelyZero() const noexcept;
 
   /// Get the closest fraction to the given number.
   ///

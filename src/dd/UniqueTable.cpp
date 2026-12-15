@@ -15,6 +15,7 @@
 
 #include "llvm/Support/Error.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <system_error>
@@ -70,61 +71,54 @@ bool UniqueTable::possiblyNeedsCollection() const {
   return getNumEntries() >= gcLimit;
 }
 
+template <class Node>
 std::size_t UniqueTable::garbageCollect(const bool force) {
   const std::size_t numEntriesBefore = getNumEntries();
   if ((!force && numEntriesBefore < gcLimit) || numEntriesBefore == 0U) {
     return 0U;
   }
 
-  std::size_t v = 0U;
-  for (auto& table : tables) {
-    auto& stat = stats[v];
-    for (auto& bucket : table) {
-      NodeBase* p = bucket;
-      NodeBase* lastp = nullptr;
-      while (p != nullptr) {
-        if (!p->isMarked()) {
-          NodeBase* next = p->next();
-          if (lastp == nullptr) {
-            bucket = next;
-          } else {
-            lastp->setNext(next);
-          }
-          memoryManager->returnEntry(*p);
-          p = next;
-          --stat.numEntries;
-          --entryCount_;
-        } else {
-          p->unmark();
-          lastp = p;
-          p = p->next();
-        }
-      }
+  // Few nodes survive most collections, so rebuild the buckets from a linear
+  // walk over node memory instead of unlinking dead nodes chain by chain.
+  clearBuckets();
+  memoryManager->sweep<Node>([&](Node& p) {
+    if (!p.isMarked()) {
+      return false;
     }
-    ++v;
-  }
+    p.unmark();
+    link(p, fullHash(p));
+    ++stats[p.v].numEntries;
+    return true;
+  });
 
   // Adapt the threshold to live entries so a mostly full table does not
   // trigger a complete scan on every subsequent collection request.
-  const auto numEntries = getNumEntries();
-  if (numEntries > gcLimit / 10 * 9) {
-    gcLimit = numEntries + cfg.initialGCLimit;
+  entryCount_ = memoryManager->getStats().numUsed;
+  if (entryCount_ > gcLimit / 10 * 9) {
+    gcLimit = entryCount_ + cfg.initialGCLimit;
   }
-  return numEntriesBefore - numEntries;
+  return numEntriesBefore - entryCount_;
 }
 
-void UniqueTable::clear() {
+template std::size_t UniqueTable::garbageCollect<vNode>(bool);
+template std::size_t UniqueTable::garbageCollect<mNode>(bool);
+
+void UniqueTable::clearBuckets() {
   for (auto& table : tables) {
-    for (auto& bucket : table) {
-      bucket = nullptr;
-    }
+    std::ranges::fill(table, Bucket{});
   }
-  gcLimit = cfg.initialGCLimit;
-  entryCount_ = 0U;
   for (auto& stat : stats) {
     stat.numEntries = 0U;
   }
-};
+}
+
+void UniqueTable::clear() {
+  clearBuckets();
+  memoryManager->reset();
+  resetIds();
+  gcLimit = cfg.initialGCLimit;
+  entryCount_ = 0U;
+}
 
 Expected<const TableStatistics&>
 UniqueTable::getStats(const std::size_t idx) const {

@@ -16,6 +16,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
@@ -78,7 +79,7 @@ private:
   llvm::sort(roots, earlier);
   SmallVector<size_t> order;
   order.reserve(size);
-  SmallVector<bool> seen(size, false);
+  llvm::SmallBitVector seen(size);
   const auto visit = [&](size_t v) {
     if (!seen[v]) {
       seen[v] = true;

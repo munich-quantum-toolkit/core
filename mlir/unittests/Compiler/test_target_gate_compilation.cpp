@@ -26,7 +26,6 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
@@ -557,12 +556,12 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
           auto b = builder.staticQubit(1);
           auto c = builder.staticQubit(2);
           auto d = builder.staticQubit(3);
-          // Alternate XYZX and YXZY. Operations on the two branches
-          // can appear in either order around the RZ.
+          // Alternate XYZX and YXZY using both Y basis changes. The two
+          // branches can appear in either order around the RZ.
           const auto rotate = [&](double theta, bool alternate) {
-            a = alternate ? builder.sx(a) : builder.h(a);
+            a = alternate ? builder.h(builder.sdg(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sx(b);
-            d = alternate ? builder.sx(d) : builder.h(d);
+            d = alternate ? builder.h(builder.sdg(d)) : builder.h(d);
             std::tie(a, b) = builder.cx(a, b);
             std::tie(c, d) = builder.cx(c, d);
             std::tie(b, d) = builder.cx(b, d);
@@ -570,9 +569,9 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
             std::tie(b, d) = builder.cx(b, d);
             std::tie(a, b) = builder.cx(a, b);
             std::tie(c, d) = builder.cx(c, d);
-            a = alternate ? builder.sxdg(a) : builder.h(a);
+            a = alternate ? builder.s(builder.h(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sxdg(b);
-            d = alternate ? builder.sxdg(d) : builder.h(d);
+            d = alternate ? builder.s(builder.h(d)) : builder.h(d);
           };
           rotate(0.37, false);
           rotate(-0.61, true);
@@ -947,6 +946,25 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ComparesControlGroupingsInsideBranches) {
+  auto source = QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+bit b;
+h q[0];
+b = measure q[0];
+if (b) { h q[0]; cy q[0],q[1]; ry(0) q[1]; cy q[0],q[1]; ch q[0],q[1]; }
+)");
+  MQT_ASSERT_SUCCESS(source);
+  auto program = std::move(*source).intoQCO();
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(succeeded(program->compileForTarget(TargetEnvironment(
+      makeCZTarget({{"u", 3}, {"gphase", 1}}), makePayloadSpecification()))));
+  // H and measurement outside the branch, then at most four gates inside.
+  EXPECT_EQ(program->numTwoQubitGates(), 1U);
+  EXPECT_LE(program->numGates(), 6U);
+}
+
 TEST_F(CompilerPipelineTest,
        TargetCompilationCancelsInteractionsBeforeRouting) {
   using Capability = CompilerTarget::OperationCapability;
@@ -1005,7 +1023,9 @@ TEST_F(CompilerPipelineTest,
 }
 
 TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
-  const auto check = [](const char* gates, size_t width, size_t maxCZs) {
+  const auto check = [](const char* gates, size_t width, size_t maxCZs,
+                        std::optional<size_t> maxGates = std::nullopt) {
+    SCOPED_TRACE(gates);
     auto source = QCProgram::fromOpenQASMString(
         std::string(R"(OPENQASM 3.0; include "stdgates.inc";)") + gates);
     MQT_ASSERT_SUCCESS(source);
@@ -1023,8 +1043,40 @@ TEST_F(CompilerPipelineTest, MinimizeNativeTwoQubitCount) {
     ASSERT_TRUE(succeeded(program->compileForTarget(
         TargetEnvironment(target, makePayloadSpecification()))));
     EXPECT_LE(program->numTwoQubitGates(), maxCZs);
+    if (maxGates) {
+      EXPECT_LE(program->numGates(), *maxGates);
+    }
     expectFullUnitaryEqual(reference.module(), program->module(), width);
   };
+
+  // Exposing the CH lets its two basis changes fuse with the outer H gates.
+  check(R"(qubit[2] q;
+    h q[0]; cx q[1],q[0]; rz(0) q[0]; cx q[1],q[0]; ch q[1],q[0]; h q[0];
+  )",
+        2, 1, 3);
+
+  // Direct synthesis wins even when a gate precedes the control.
+  check(R"(qubit[2] q;
+    h q[0]; cy q[0],q[1]; ry(0) q[1]; cy q[0],q[1]; ch q[0],q[1];
+  )",
+        2, 1, 4);
+  check(R"(qubit[2] q;
+    cy q[0],q[1]; rz(0) q[1]; cy q[0],q[1]; cx q[0],q[1]; t q[0];
+  )",
+        2, 1, 4);
+
+  // Keeping the run lets synthesis absorb the H into the controlled T.
+  check(R"(qubit[2] q;
+    h q[0]; cx q[1],q[0]; p(0) q[0]; cx q[1],q[0]; ctrl @ t q[1],q[0];
+  )",
+        2, 2, 7);
+
+  // With shared parities, the same CY pair before CH favors the original run.
+  check(R"(qubit[3] q;
+    rzz(0.25) q[0],q[1]; rzz(0.25) q[1],q[2]; rzz(0.375) q[0],q[2];
+    cy q[2],q[1]; rzz(0) q[2],q[1]; cy q[2],q[1]; ch q[2],q[1];
+  )",
+        3, 6, 17);
 
   // The outer CXs commute with the middle one. Resynthesizing the whole
   // phase network hides the pair and costs an extra CZ.

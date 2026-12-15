@@ -101,6 +101,9 @@ struct PauliRotationCounts {
   size_t constant = 0;
 };
 
+/// Whether the Weyl fidelity bound permits a nearest Clifford rotation.
+[[nodiscard]] bool isNearClifford(double angle);
+
 /// Classify the sequence once before comparing native entanglers.
 ///
 /// Constants within the Weyl fidelity bound of a Clifford angle use the matrix

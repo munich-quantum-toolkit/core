@@ -75,8 +75,7 @@ struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
       return success();
     }
     if (first->getName() != second->getName() ||
-        !isa<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(
-            first.getOperation())) {
+        !isSingleAngleRotation(first.getOperation())) {
       return failure();
     }
     // Target-aware combining preserves native fixed-angle gates.

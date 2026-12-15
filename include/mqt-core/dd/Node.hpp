@@ -79,7 +79,7 @@ static_assert(alignof(NodeBase) == 8);
 
 /// A vector DD node
 ///
-/// Data Layout (8)|(2|2|4)|(24|24) = 64B
+/// Data Layout (8)|(2|2|4)|(16|16) = 48B
 struct vNode final : NodeBase {       // NOLINT(readability-identifier-naming)
   std::array<Edge<vNode>, RADIX> e{}; // edges out of this node
 
@@ -91,13 +91,15 @@ struct vNode final : NodeBase {       // NOLINT(readability-identifier-naming)
   /// Getter for the terminal object
   static constexpr vNode* getTerminal() noexcept { return nullptr; }
 };
+static_assert(sizeof(vNode) == 48 && alignof(vNode) == 8);
 using vEdge = Edge<vNode>;
+static_assert(sizeof(vEdge) == 16 && alignof(vEdge) == 8);
 using vCachedEdge = CachedEdge<vNode>;
 using VectorDD = vEdge;
 
 /// A matrix DD node
 ///
-/// Data Layout (8)|(2|2|4)|(24|24|24|24) = 112B
+/// Data Layout (8)|(2|2|4)|(16|16|16|16) = 80B
 struct mNode final : NodeBase {       // NOLINT(readability-identifier-naming)
   std::array<Edge<mNode>, NEDGE> e{}; // edges out of this node
 
@@ -109,7 +111,9 @@ struct mNode final : NodeBase {       // NOLINT(readability-identifier-naming)
   /// Getter for the terminal object
   static constexpr mNode* getTerminal() noexcept { return nullptr; }
 };
+static_assert(sizeof(mNode) == 80 && alignof(mNode) == 8);
 using mEdge = Edge<mNode>;
+static_assert(sizeof(mEdge) == 16 && alignof(mEdge) == 8);
 using mCachedEdge = CachedEdge<mNode>;
 using MatrixDD = mEdge;
 

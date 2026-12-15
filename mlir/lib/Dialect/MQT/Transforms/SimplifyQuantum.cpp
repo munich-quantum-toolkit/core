@@ -465,9 +465,12 @@ protected:
     // Structured regions keep one block; region DCE would only walk the IR.
     GreedyRewriteConfig config;
     config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
+    bool changed = false;
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
-                                     config))) {
+                                     config, &changed))) {
       signalPassFailure();
+    } else if (!changed) {
+      markAllAnalysesPreserved();
     }
   }
 

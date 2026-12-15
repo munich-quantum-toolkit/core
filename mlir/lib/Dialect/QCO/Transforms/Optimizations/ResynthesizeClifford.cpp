@@ -26,7 +26,6 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
@@ -172,7 +171,7 @@ static unsigned relativePhase(size_t width, ArrayRef<Gate> source,
 }
 
 // Only choose sites for a block spanning every interaction before readout.
-static size_t placementSize(Block& block) {
+size_t placementSize(Block& block) {
   size_t count = 0;
   bool measured = false;
   for (auto& op : block) {
@@ -286,7 +285,7 @@ struct CliffordBlock {
     }
   }
 
-  bool collect(UnitaryOpInterface op) {
+  bool collectGate(UnitaryOpInterface op) {
     auto args = op.getInputQubits();
     if (args.empty() || args.size() > 2) {
       return isa<GPhaseOp>(op);
@@ -436,6 +435,10 @@ struct CliffordBlock {
     return false;
   }
 
+  [[nodiscard]] bool canUseTopology() const {
+    return entanglers > 3 * inputs.size();
+  }
+
   bool plan(const CompilerTarget* target, bool preserve) {
     const auto n = inputs.size();
     // Bound cubic tableau work and commuting rotations by input size.
@@ -447,7 +450,7 @@ struct CliffordBlock {
     SmallVector<SmallVector<size_t>> graph;
     auto budget = entanglers;
     auto maxDepth = *llvm::max_element(levels);
-    if (target != nullptr && entanglers > 3 * n && n <= target->numSites()) {
+    if (target != nullptr && canUseTopology() && n <= target->numSites()) {
       // Leave independent pairs to two-qubit fusion.
       if (distinct.size() + 1 < n) {
         return false;
@@ -619,31 +622,15 @@ struct CliffordBlock {
     return true;
   }
 
-  // Use the device graph to choose the interactions in the new circuit,
-  // but leave placement to the mapper. Clone only on a successful plan.
-  [[nodiscard]] OwningOpRef<ModuleOp>
-  connectedCopy(ModuleOp moduleOp, const CompilerTarget& target,
-                bool preserve) const {
-    auto network = *this;
-    // Keep the output order. The ordinary pass handles wire permutations.
-    network.terminalTarget = nullptr;
-    if (!network.plan(&target, preserve) || network.sites.empty()) {
-      return {};
+  bool collect(Operation& op) {
+    if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
+      return collectGate(gate);
     }
-    OwningOpRef<ModuleOp> copy = moduleOp.cloneWithoutRegions();
-    IRMapping mapping;
-    moduleOp.getBodyRegion().cloneInto(&copy->getBodyRegion(), mapping);
-    for (auto& op : network.ops) {
-      op = mapping.lookup(op);
-    }
-    for (auto& input : network.inputs) {
-      input = mapping.lookup(input);
-    }
-    for (auto& output : network.outputs) {
-      output = mapping.lookup(output);
-    }
-    network.replace();
-    return copy;
+    return isa<qtensor::ExtractOp, qtensor::AllocOp, AllocOp>(op) ||
+           (op.getNumRegions() == 0 && !op.hasTrait<OpTrait::IsTerminator>() &&
+            isMemoryEffectFree(&op) &&
+            llvm::none_of(op.getOperands(),
+                          [&](Value v) { return live.contains(v); }));
   }
 
   void replace() {
@@ -690,15 +677,14 @@ struct ResynthesizeCliffordPass final
     : impl::ResynthesizeCliffordBase<ResynthesizeCliffordPass> {
   using Base::Base;
 
-  SmallVectorImpl<OwningOpRef<ModuleOp>>* alternatives = nullptr;
-  CliffordCandidates* routing = nullptr;
+  RoutingCandidates* alternatives = nullptr;
 
 protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     auto entry = mqt::getEntryPoint(moduleOp);
     const CompilerTarget* topology = nullptr;
-    const CompilerTarget* calibrated = nullptr;
+    const CompilerTarget* connected = nullptr;
     bool preservePhase = true;
     const CompilerTarget* permutationTarget = nullptr;
     if (useTarget) {
@@ -734,15 +720,14 @@ protected:
                 op.getCanonicalName() ? op.getCanonicalName() : op.getName();
             return name.getValue().trim().equals_insensitive("move");
           })) {
-        if (llvm::any_of(
+        connected = &target;
+        if (llvm::none_of(
                 device.getSites(),
-                [](auto site) { return site.getT1() || site.getT2(); }) ||
-            llvm::any_of(device.getOperations(), [](auto op) {
+                [](auto site) { return site.getT1() || site.getT2(); }) &&
+            llvm::none_of(device.getOperations(), [](auto op) {
               return llvm::any_of(op.getSiteTuples(),
                                   [](auto t) { return t.getFidelity(); });
             })) {
-          calibrated = &target;
-        } else {
           topology = &target;
         }
       }
@@ -750,6 +735,7 @@ protected:
     OwningOpRef<ModuleOp> original;
     size_t oversizedFans = 0;
     bool changed = false;
+    size_t eligible = 0;
     const bool prepared = entry && entry.getBody().hasOneBlock() &&
                           moduleOp->hasAttr(mqt::kSourceQubitCountAttr) &&
                           llvm::hasSingleElement(*moduleOp.getBody());
@@ -775,42 +761,23 @@ protected:
       DenseMap<Value, Value> origins;
       CliffordBlock region;
       for (Operation& op : llvm::make_early_inc_range(*block)) {
-        if (auto gate = dyn_cast<UnitaryOpInterface>(op)) {
-          // Leave trailing local gates to single-qubit synthesis.
-          if ((count != 0 && region.entanglers == count) ||
-              region.collect(gate)) {
-            // Later rotations are local. Their axes follow the permutation
-            // through the same conjugation as in ordinary resynthesis.
-            if (&op == last && region.rotations.empty()) {
-              region.terminalTarget = permutationTarget;
-            }
-            continue;
+        // Leave local gates after the final interaction to single-qubit
+        // synthesis.
+        if ((count != 0 && region.entanglers == count &&
+             isa<UnitaryOpInterface>(op)) ||
+            region.collect(op)) {
+          if (&op == last && region.rotations.empty()) {
+            region.terminalTarget = permutationTarget;
           }
-        } else if (isa<qtensor::ExtractOp, qtensor::AllocOp, AllocOp>(op) ||
-                   (op.getNumRegions() == 0 &&
-                    !op.hasTrait<OpTrait::IsTerminator>() &&
-                    isMemoryEffectFree(&op) &&
-                    llvm::none_of(op.getOperands(), [&](Value v) {
-                      return region.live.contains(v);
-                    }))) {
           continue;
         }
         if (region.ops.empty()) {
           continue;
         }
-        // Only a dense Clifford spanning all two-qubit interactions can use
-        // the connected plan. Check coverage at most once, even if the
-        // program has many small Clifford blocks.
-        if (routing && calibrated && top && prepared && !changed &&
-            region.rotations.empty() &&
-            region.entanglers > 3 * region.inputs.size()) {
-          if (placementSize(*block) == region.entanglers) {
-            routing->connected =
-                region.connectedCopy(moduleOp, *calibrated, preservePhase);
-          }
-          calibrated = nullptr;
-        }
         const auto* graph = count == region.entanglers ? topology : nullptr;
+        if (compare && connected && !graph && region.canUseTopology()) {
+          eligible += region.entanglers;
+        }
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
         const bool fan =
@@ -844,8 +811,8 @@ protected:
       // Save at most one intermediate circuit, regardless of block count.
       // Replace consumers before producers so their saved inputs stay live.
       if (!deferred.empty()) {
-        if (changed && alternatives != nullptr) {
-          auto& partial = alternatives->emplace_back(moduleOp.clone());
+        if (changed) {
+          auto& partial = alternatives->logical.emplace_back(moduleOp.clone());
           if (terminal &&
               failed(elidePermutations(*partial, /*terminalOnly=*/true))) {
             return WalkResult::interrupt();
@@ -876,15 +843,38 @@ protected:
       return signalPassFailure();
     }
     if (original) {
-      if (routing != nullptr) {
-        routing->oversizedFans = oversizedFans;
-      }
+      alternatives->oversizedFans = oversizedFans;
       // Terminal SWAPs can change the output layout. Keep each circuit's
       // attributes with its body and the original program as the incumbent.
-      auto& full = alternatives->emplace_back(moduleOp.cloneWithoutRegions());
+      auto& full =
+          alternatives->logical.emplace_back(moduleOp.cloneWithoutRegions());
       full->getBodyRegion().takeBody(moduleOp.getBodyRegion());
       moduleOp->setAttrs((*original)->getAttrDictionary());
       moduleOp.getBodyRegion().takeBody(original->getBodyRegion());
+    }
+    if (eligible != 0 && 2 * eligible >= countInteractions(moduleOp)) {
+      // Synthesize on program wires. Only direct placement needs one block
+      // to cover all interactions. Keep one alternative for the whole entry.
+      OwningOpRef<ModuleOp> copy;
+      CliffordBlock region;
+      for (auto& op :
+           llvm::make_early_inc_range(mqt::getEntryPoint(moduleOp).front())) {
+        if (region.collect(op)) {
+          continue;
+        }
+        if (region.canUseTopology() && region.plan(connected, preservePhase) &&
+            !region.sites.empty()) {
+          if (!copy) {
+            copy = forkCircuit(moduleOp);
+          }
+          region.replace();
+        }
+        region = CliffordBlock();
+      }
+      if (copy) {
+        alternatives->connected = std::move(copy);
+        return;
+      }
     }
     if (!changed) {
       markAllAnalysesPreserved();
@@ -893,23 +883,11 @@ protected:
 };
 } // namespace
 
-static std::unique_ptr<Pass>
-createForRouting(SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives,
-                 CliffordCandidates* routing) {
+std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(RoutingCandidates& candidates) {
   auto pass = std::make_unique<ResynthesizeCliffordPass>(
       ResynthesizeCliffordOptions{.useTarget = true});
-  pass->alternatives = &alternatives;
-  pass->routing = routing;
+  pass->alternatives = &candidates;
   return pass;
-}
-
-std::unique_ptr<Pass> createResynthesizeCliffordForRouting(
-    SmallVectorImpl<OwningOpRef<ModuleOp>>& alternatives) {
-  return createForRouting(alternatives, nullptr);
-}
-
-std::unique_ptr<Pass>
-createResynthesizeCliffordForRouting(CliffordCandidates& candidates) {
-  return createForRouting(candidates.logical, &candidates);
 }
 } // namespace mlir::qco

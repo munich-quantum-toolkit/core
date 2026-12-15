@@ -231,6 +231,11 @@ unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
 grouping. QIR Base and Adaptive lowering require inputs to be bound first.
 
+Single-qubit fusion preserves named inputs for export. It combines rotations
+when it can express the new angles without runtime branches or unsupported
+functions such as `atan2`. Binding the inputs before fusion can reduce the gate
+count further.
+
 ### Scalar types and expressions
 
 Sized `uint[N](bits)` and `int[N](bits)` casts accept an initialized `bit[N]`
@@ -279,18 +284,27 @@ language's usual integer promotion. The frontend also accepts these conditions
 in OpenQASM 2 as a compatibility extension; version-specific initialization and
 gates are unchanged.
 
-Runtime shift distances are interpreted as unsigned integers. Shifting by at
-least the operand width produces zero; constant shifts are evaluated during
-compilation.
+A shift of a `uint` keeps its width. For example, with `uint[8] n = 2`,
+`100 << n` evaluates to 400 and `uint[8](100) << n` evaluates to 144. A shift by
+at least the operand width produces zero. A runtime shift distance must be
+unsigned. A constant distance must be a nonnegative integer.
 
-For Qiskit-generated source, nonnegative constant operands of typed bitwise
-expressions are accepted when they fit the unsigned operand width. Standalone
-unsized constant bitwise expressions use the 64-bit machine width. This does not
-give runtime signed integers an implicit unsigned interpretation.
+For `&`, `|`, `^`, and `~`, an explicitly sized `uint` determines the width. Two
+explicitly sized `uint` operands must agree in width. Without one, the operation
+uses 64 bits. An unsized `uint` declaration uses 64 bits even when its
+initializer has a narrower type.
 
-For the same compatibility reason, a whole-register assignment accepts a
-nonnegative integer constant that fits the register width. Use an exact-width
-bit-string literal for strict OpenQASM source.
+For compatibility with Qiskit, a nonnegative integer constant can take the width
+of a bitwise operand or a destination bit register if it fits. Signed constants
+count as unsized in these operations. Use an exact-width bit-string literal for
+strict OpenQASM register assignments.
+
+Explicit integer casts of constant floats truncate toward zero. For example,
+`int[8](127.9)` gives 127. MQT Core reports an error if the truncated value
+falls outside the target range. When `&&` or `||` skips an operand at compile
+time, MQT Core still checks types, widths, and array shapes. For example,
+`true || (x / 0 == 1)` is valid for an uninitialized `int x` because the
+expression never reads `x` or divides by zero.
 
 ### Fixed-width angles
 

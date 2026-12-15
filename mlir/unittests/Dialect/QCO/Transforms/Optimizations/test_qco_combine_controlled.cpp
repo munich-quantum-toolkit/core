@@ -87,7 +87,7 @@ TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
     SCOPED_TRACE(input);
     auto moduleOp =
         QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
-          auto zero = b.reset(b.x(b.staticQubit(0)));
+          auto zero = b.ry(0., b.reset(b.x(b.staticQubit(0))));
           auto data = b.staticQubit(1);
           if (input) {
             data = b.x(data);
@@ -437,7 +437,7 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
           // The second pair consumes the first pair's rewritten outputs.
           for (const bool changePhase : {false, wrongPhase}) {
             toffoli(false);
-            std::tie(shared, target) = b.cp(0.37, shared, target);
+            std::tie(shared, target) = b.cp(0.37, shared, b.rx(0., target));
             toffoli(changePhase);
           }
           return SmallVector<Value>{};
@@ -453,28 +453,28 @@ TEST_F(CombineControlledGatesTest, RecognizesDecomposedToffolisInWireOrder) {
   }
 }
 
-TEST_F(CombineControlledGatesTest, CancelsControlsAcrossZeroRotations) {
-  for (const auto& [angle, parity, controls] : {
-           std::tuple{-.31, .31, 2U},
-           std::tuple{-.31, 1.e-16, 2U},
-           std::tuple{-.31, 0., 0U},
-           std::tuple{0., 0., 0U},
-       }) {
-    SCOPED_TRACE(parity);
+TEST_F(CombineControlledGatesTest, ExposesOnlyExactControlledInverses) {
+  for (const double angle : {0., 1.e-16, 2 * std::numbers::pi}) {
+    SCOPED_TRACE(angle);
     auto moduleOp =
         QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
-          auto [x, y] = b.cx(b.p(angle, b.staticQubit(0)), b.staticQubit(1));
-          x = b.rx(0., b.rz(-0., x));
-          std::tie(x, y) = b.cx(x, b.ry(0., b.p(parity, y)));
-          b.sink(x);
-          b.sink(b.p(angle, y));
+          // Leave inverses outside the control run to rotation fusion.
+          auto q = b.ry(-0.31, b.ry(0.31, b.staticQubit(0)));
+          auto [x, y] = b.cx(q, b.staticQubit(1));
+          std::tie(x, y) = b.rzz(-0., b.id(x), b.p(0., y));
+          std::tie(x, y) = b.cx(b.rx(0., x), b.rz(angle, y));
+          auto [c, t] = b.cs(b.h(x), y);
+          b.csdg(b.ry(-0.31, b.ry(0.31, c)), b.h(b.h(t)));
           return SmallVector<Value>{};
         });
     ASSERT_TRUE(moduleOp);
     OwningOpRef<ModuleOp> original(moduleOp->clone());
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
     ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
-    EXPECT_EQ(countControls(*moduleOp), controls);
+    size_t rotations = 0;
+    moduleOp->walk([&](RYOp) { ++rotations; });
+    EXPECT_EQ(rotations, 2U);
+    EXPECT_EQ(countControls(*moduleOp), angle == 0. ? 0U : 2U);
   }
 }
 
@@ -559,6 +559,7 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
               "rz", OperationCapability::Arity::variadic(2), 1)),
           llvm::cantFail(OperationCapability::create(
               "x", OperationCapability::Arity::variadic(3), 0)),
+          llvm::cantFail(OperationCapability::create("cz", 2, 0)),
       })));
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::create(
@@ -572,7 +573,11 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
                                    [&](Value q) { return builder.rz(0.3, q); });
         auto [next, flipped] =
             builder.mcx({c, builder.staticQubit(2)}, builder.x(t));
-        builder.mcx(next, builder.x(flipped));
+        auto [last, output] = builder.mcx(next, builder.x(flipped));
+        auto [a, b] = builder.cx(last[1], output);
+        std::tie(a, b) = builder.cx(a, b);
+        auto [u, v] = builder.cz(last[0], a);
+        builder.cz(u, v);
         return SmallVector<Value>{};
       });
   ASSERT_TRUE(original);
@@ -589,7 +594,7 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
     ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 4U);
+    EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 6U);
     ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
   }
 }

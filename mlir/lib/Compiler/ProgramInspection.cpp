@@ -17,6 +17,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "ProgramAccess.h"
+
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Visitors.h"
@@ -88,11 +90,11 @@ std::map<std::string, size_t> Program::operationCounts() const {
   return countOperationsIf(mod(), [](Operation*) { return true; });
 }
 
-static void forEachGate(ModuleOp moduleOp,
-                        function_ref<void(Operation*, size_t)> visit) {
+QuantumProgramInfo countGates(ModuleOp moduleOp, bool withNames) {
+  QuantumProgramInfo info;
   auto entryPoint = mqt::getEntryPoint(moduleOp);
   if (!entryPoint) {
-    return;
+    return info;
   }
   entryPoint.walk<WalkOrder::PreOrder>([&](Operation* op) {
     if (isa<qc::BarrierOp, qco::BarrierOp>(op)) {
@@ -107,14 +109,20 @@ static void forEachGate(ModuleOp moduleOp,
                    op)) {
       return WalkResult::advance();
     }
-    visit(op, arity);
+    ++info.numGates;
+    info.numSingleQubitGates += arity == 1;
+    info.numTwoQubitGates += arity == 2;
+    if (withNames) {
+      ++info.gateCounts[gateName(op)];
+    }
     // Count each gate atomically, including modifiers.
     return WalkResult::skip();
   });
+  return info;
 }
 
 static QuantumProgramInfo inspectProgram(ModuleOp moduleOp) {
-  QuantumProgramInfo info;
+  auto info = countGates(moduleOp, /*withNames=*/true);
   auto entry = mqt::getEntryPoint(moduleOp);
   info.operationCounts =
       countOperationsIf(moduleOp, [](Operation*) { return true; });
@@ -173,12 +181,6 @@ static QuantumProgramInfo inspectProgram(ModuleOp moduleOp) {
   if (info.numQubits && !info.staticQubits.empty()) {
     info.numQubits = info.staticQubits.size();
   }
-  forEachGate(moduleOp, [&](Operation* op, const size_t numQubits) {
-    ++info.numGates;
-    info.numSingleQubitGates += numQubits == 1;
-    info.numTwoQubitGates += numQubits == 2;
-    ++info.gateCounts[gateName(op)];
-  });
   return info;
 }
 QuantumProgramInfo QCProgram::inspect() const { return inspectProgram(mod()); }
@@ -187,55 +189,36 @@ QuantumProgramInfo QCOProgram::inspect() const { return inspectProgram(mod()); }
 QuantumProgramAnalysis::QuantumProgramAnalysis(ModuleOp moduleOp)
     : info_(inspectProgram(moduleOp)) {}
 
-static size_t countGatesIf(ModuleOp moduleOp,
-                           function_ref<bool(size_t)> predicate) {
-  size_t count = 0;
-  forEachGate(moduleOp, [&](Operation*, const size_t arity) {
-    count += predicate(arity);
-  });
-  return count;
-}
-
-static std::map<std::string, size_t> countGatesByName(ModuleOp moduleOp) {
-  std::map<std::string, size_t> counts;
-  forEachGate(moduleOp, [&](Operation* op, size_t) { ++counts[gateName(op)]; });
-  return counts;
-}
-
-size_t QCProgram::numGates() const {
-  return countGatesIf(mod(), [](size_t) { return true; });
-}
+size_t QCProgram::numGates() const { return countGates(mod()).numGates; }
 
 size_t QCProgram::numSingleQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 1; });
+  return countGates(mod()).numSingleQubitGates;
 }
 
 size_t QCProgram::numTwoQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 2; });
+  return countGates(mod()).numTwoQubitGates;
 }
 
 std::map<std::string, size_t> QCProgram::gateCounts() const {
-  return countGatesByName(mod());
+  return countGates(mod(), /*withNames=*/true).gateCounts;
 }
 
 std::map<std::string, size_t> QCProgram::controlFlowCounts() const {
   return countOperationsIf(mqt::getEntryPoint(mod()), isControlFlow);
 }
 
-size_t QCOProgram::numGates() const {
-  return countGatesIf(mod(), [](size_t) { return true; });
-}
+size_t QCOProgram::numGates() const { return countGates(mod()).numGates; }
 
 size_t QCOProgram::numSingleQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 1; });
+  return countGates(mod()).numSingleQubitGates;
 }
 
 size_t QCOProgram::numTwoQubitGates() const {
-  return countGatesIf(mod(), [](const size_t arity) { return arity == 2; });
+  return countGates(mod()).numTwoQubitGates;
 }
 
 std::map<std::string, size_t> QCOProgram::gateCounts() const {
-  return countGatesByName(mod());
+  return countGates(mod(), /*withNames=*/true).gateCounts;
 }
 
 std::map<std::string, size_t> QCOProgram::controlFlowCounts() const {
