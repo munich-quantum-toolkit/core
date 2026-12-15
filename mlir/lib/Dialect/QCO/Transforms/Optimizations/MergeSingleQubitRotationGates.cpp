@@ -8,9 +8,7 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
@@ -446,20 +444,31 @@ static LogicalResult mergeParameterizedRotations(RotationOp op,
     return failure();
   }
   SmallVector<RotationOp> chain;
-  SmallVector<Value> angles;
+  SmallVector<decomposition::RotationAngleTerm> angles;
   for (auto next = op; matches(next);
        next = dyn_cast<RotationOp>(*next.getQubitOut().user_begin())) {
     chain.push_back(next);
-    angles.push_back(next.getTheta());
+    angles.push_back({.value = next.getTheta()});
   }
-  if (chain.size() < 2 || llvm::all_of(angles, [](Value angle) {
-        return mqt::valueToConstantDouble(angle).has_value();
+  if (chain.size() < 2 || llvm::all_of(angles, [](const auto& angle) {
+        return mqt::valueToConstantDouble(angle.value).has_value();
       })) {
     return failure();
   }
+  decomposition::simplifyRotationAngles(angles);
+  // Cancelling a term can leave a custom gate with an unused formal
+  // parameter. Its callers still supply that parameter by position.
+  if (angles.size() != chain.size() &&
+      mqt::isUnitaryFunction(op->template getParentOfType<func::FuncOp>())) {
+    if (auto moduleOp = op->template getParentOfType<ModuleOp>();
+        moduleOp && mqt::preservesSymbolicAngles(moduleOp)) {
+      return failure();
+    }
+  }
   auto last = chain.back();
   rewriter.setInsertionPoint(last);
-  auto sum = decomposition::sumRotationAngles(rewriter, last.getLoc(), angles);
+  auto sum =
+      decomposition::emitRotationAngleSum(rewriter, last.getLoc(), angles);
   if (mqt::valueToConstantDouble(sum) == 0.) {
     rewriter.replaceOp(last, op.getQubitIn());
   } else {
@@ -944,27 +953,9 @@ struct MergeSingleQubitRotationGatesPattern final
     if (succeeded(tryMergeDirectChain(chain, rewriter, synthesisBasis))) {
       return success();
     }
-    // Qiskit cannot bind the quadrant and pole choices in Euler extraction.
-    if (auto moduleOp = chain.front()->getParentOfType<ModuleOp>()) {
-      if (mqt::preservesSymbolicAngles(moduleOp)) {
-        return failure();
-      }
-      // Distribute controlled bodies when the payload cannot encode these
-      // scalar expressions.
-      if (target != nullptr && chain.front()->getParentOfType<CtrlOp>()) {
-        const auto environment = moduleOp->getAttrOfType<mqt::TargetEnvAttr>(
-            mqt::TargetEnvAttr::name);
-        if (environment) {
-          const auto format = environment.getPayloadSpecification()
-                                  .getFormat()
-                                  .getId()
-                                  .getValue();
-          if (format == mqt::OPENQASM_FORMAT_ID ||
-              format == mqt::QPY_FORMAT_ID) {
-            return failure();
-          }
-        }
-      }
+    if (auto moduleOp = chain.front()->getParentOfType<ModuleOp>();
+        moduleOp && mqt::preservesSymbolicAngles(moduleOp)) {
+      return failure();
     }
     const Location loc = chain.front()->getLoc();
     const auto consts = makeConsts(rewriter, loc);
@@ -1096,6 +1087,14 @@ protected:
 
     RewritePatternSet patterns(ctx);
     patterns.add<MergeSingleQubitRotationGatesPattern>(op);
+    if (mqt::preservesSymbolicAngles(op)) {
+      // Prefer a complete Euler identity. Combining adjacent rotations can
+      // expose one when the original mixed run has no direct identity.
+      patterns.add(mergeParameterizedRotations<RXOp>, /*benefit=*/0);
+      patterns.add(mergeParameterizedRotations<RYOp>, /*benefit=*/0);
+      patterns.add(mergeParameterizedRotations<RZOp>, /*benefit=*/0);
+      patterns.add(mergeParameterizedRotations<ROp>, /*benefit=*/0);
+    }
 
     // Structured regions keep one block; region DCE would only walk the IR.
     if (failed(applyPatternsGreedily(

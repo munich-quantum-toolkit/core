@@ -54,9 +54,9 @@ def MQTDialect : Dialect {
     the attached layout.
 
     The module unit attribute `mqt.preserve_symbolic_angles` limits single-qubit
-    fusion to direct identities for dynamic angles. This avoids generating
-    conditional expressions that Qiskit cannot bind. Qiskit import sets it.
-    The attribute does not affect numerical fusion.
+    fusion to direct identities for dynamic angles. Qiskit import sets it.
+    A Qiskit, QPY or OpenQASM payload requires the same restriction even
+    without the attribute. Numerical fusion is unaffected.
 
     `mqt.input_name` records the source-level name of a function input,
     including the name used by parameter binding.

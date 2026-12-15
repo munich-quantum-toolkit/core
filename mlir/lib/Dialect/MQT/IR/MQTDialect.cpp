@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
@@ -654,6 +655,23 @@ LogicalResult MQTDialect::verifyRegionResultAttribute(
   return operation->emitError()
          << "attribute '" << attribute.getName().getValue()
          << "' is not valid on a region result";
+}
+
+bool mlir::mqt::preservesSymbolicAngles(ModuleOp moduleOp) {
+  if (moduleOp->hasAttr(
+          MQTDialect::PreserveSymbolicAnglesAttrHelper::getNameStr())) {
+    return true;
+  }
+  const auto environment =
+      moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name);
+  if (!environment) {
+    return false;
+  }
+  // These formats cannot encode all the scalar operations of Euler extraction.
+  const auto format =
+      environment.getPayloadSpecification().getFormat().getId().getValue();
+  return format == QISKIT_FORMAT_ID || format == QPY_FORMAT_ID ||
+         format == OPENQASM_FORMAT_ID;
 }
 
 void mlir::mqt::setPreserveSymbolicAngles(ModuleOp moduleOp, bool preserve) {

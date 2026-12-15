@@ -16,6 +16,7 @@
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Conversion/QCToQIR/QCToQIR.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -609,6 +610,9 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   // and replayed, for example from crash reproducers.
   if (environment != nullptr) {
     attachTargetEnvironment(moduleOp, *environment);
+  }
+  if (openQASMOutput) {
+    mqt::setPreserveSymbolicAngles(moduleOp, true);
   }
 
   // Target compilation composes input layouts. Untargeted optimization

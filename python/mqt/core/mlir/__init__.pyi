@@ -1119,10 +1119,11 @@ class QCProgram(Program):
     def preserve_symbolic_angles(self) -> bool:
         """Restrict single-qubit fusion to direct identities for symbolic angles.
 
-        Qiskit import enables this setting. Other inputs default to False unless
-        the module already requests it. Set it before optimization. Disabling it
-        allows more merges but may require binding the angles before Qiskit export.
-        Copies and conversions between QC and QCO retain the setting.
+        Qiskit import enables this setting. Copies and conversions between QC and
+        QCO retain it. Set it before optimization. Disabling it allows more merges
+        but may require binding the angles before export. An attached Qiskit, QPY
+        or OpenQASM target always requires direct identities, even if you clear
+        the program setting.
         """
 
     @preserve_symbolic_angles.setter
@@ -1329,10 +1330,11 @@ class QCOProgram(Program):
     def preserve_symbolic_angles(self) -> bool:
         """Restrict single-qubit fusion to direct identities for symbolic angles.
 
-        Qiskit import enables this setting. Other inputs default to False unless
-        the module already requests it. Set it before optimization. Disabling it
-        allows more merges but may require binding the angles before Qiskit export.
-        Copies and conversions between QC and QCO retain the setting.
+        Qiskit import enables this setting. Copies and conversions between QC and
+        QCO retain it. Set it before optimization. Disabling it allows more merges
+        but may require binding the angles before export. An attached Qiskit, QPY
+        or OpenQASM target always requires direct identities, even if you clear
+        the program setting.
         """
 
     @preserve_symbolic_angles.setter
@@ -2037,7 +2039,7 @@ def compile_program(
     for :func:`submit_program`. Otherwise, each input retains its format family:
     OpenQASM source returns :class:`OpenQASMProgram`,
     QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-    QCO inputs return optimized QCO. Qiskit and QPY output enable
+    QCO inputs return optimized QCO. Qiskit, QPY and OpenQASM output enable
     ``preserve_symbolic_angles`` for the compilation.
 
     A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.

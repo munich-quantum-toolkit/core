@@ -181,10 +181,12 @@ def MergeSingleQubitRotationGates
     Either outer RZ may be absent. H/RZ pairs in either order also use direct
     angles via Hadamard conjugation.
 
-    For other dynamic runs, the pass extracts Euler angles from a quaternion.
-    With `mqt.preserve_symbolic_angles` on the module, the pass leaves these
-    runs intact because Qiskit cannot bind the comparisons and conditional
-    expressions used in that extraction.
+    For other dynamic runs, the pass extracts Euler angles from a quaternion
+    unless the module requests `mqt.preserve_symbolic_angles` or the target
+    requires Qiskit, QPY or OpenQASM output. In these cases the pass combines
+    adjacent symbolic rotations about the same axis within the run and retries
+    direct identities. For example, RX(a), RX(b), RZ(c) can become a single
+    U gate with a phase correction.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -234,10 +236,11 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    Other dynamic runs use runtime Euler-angle extraction. With
-    `mqt.preserve_symbolic_angles` on the module, the pass instead lowers
-    each gate separately in the requested basis. This can produce more gates
-    than binding the parameters before fusion.
+    Other dynamic runs use runtime Euler-angle extraction. When the module
+    requests `mqt.preserve_symbolic_angles` or the target requires Qiskit,
+    QPY or OpenQASM output, the pass lowers remaining gates separately in
+    the requested basis. This can produce more gates than binding the
+    parameters before fusion.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable

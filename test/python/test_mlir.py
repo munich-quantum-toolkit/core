@@ -243,6 +243,28 @@ def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
 
 
+def test_symbolic_rotations_for_openqasm_output() -> None:
+    """Keep mixed rotations bindable when OpenQASM is the requested or inferred format."""
+    source = 'OPENQASM 3; include "stdgates.inc"; input float theta; qubit q; rx(theta) q; ry(0.2) q;'
+    implicit = compile_program(source)
+    assert isinstance(implicit, OpenQASMProgram)
+    program = QCProgram.from_openqasm_str(source)
+    explicit = compile_program(program, output=OutputFormat.OPENQASM3, copy=True)
+
+    qco = program.to_qco()
+    target = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.unrestricted())
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    qco.run_pass_pipeline("mqt-qco-default", target_environment=environment)
+
+    expected = QuantumCircuit(1)
+    expected.rx(0.37, 0)
+    expected.ry(0.2, 0)
+    for result in (implicit, explicit, qco.to_qc().to_openqasm3()):
+        restored = QCProgram.from_openqasm_str(result.source)
+        restored.bind_parameters({"theta": 0.37})
+        np.testing.assert_allclose(build_functionality(restored), Operator(expected).data, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("bind_in_qco", [False, True])
 def test_classical_array_input_parameters(*, bind_in_qco: bool) -> None:
     """Bind array initializers in QC or QCO before execution."""

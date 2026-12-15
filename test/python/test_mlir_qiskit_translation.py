@@ -3691,8 +3691,8 @@ def test_symbolic_angle_policy_controls_fusion(pipeline: str) -> None:
     )
 
 
-def test_symbolic_angles_for_explicit_qiskit_output() -> None:
-    """Request bindable output from a program that normally uses full fusion."""
+def test_symbolic_angles_for_qiskit_output() -> None:
+    """Keep angles bindable when the output or an attached target requires Qiskit."""
     program = _single_qubit_program(
         ["qc.rx(%theta) %q : !qc.qubit", "qc.ry(%theta) %q : !qc.qubit"],
         arguments='%theta: f64 {mqt.input_name = "theta"}',
@@ -3701,10 +3701,45 @@ def test_symbolic_angles_for_explicit_qiskit_output() -> None:
     circuit = compile_program(program, output=OutputFormat.QISKIT, copy=True)
     assert circuit.num_parameters == 1
     assert not program.preserve_symbolic_angles
+
+    qiskit_target = TargetEnvironment.from_qiskit(Target.from_configuration(basis_gates=["rx", "ry"], num_qubits=1))
+    qpy_target = TargetEnvironment(qiskit_target.target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    expected = QuantumCircuit(1)
+    expected.rx(0.37, 0)
+    expected.ry(0.37, 0)
+    for environment in (qiskit_target, qpy_target):
+        candidate = program.to_qco(copy=True)
+        candidate.run_pass_pipeline("mqt-qco-default", target_environment=environment)
+        candidate.preserve_symbolic_angles = False
+        assert candidate.preserve_symbolic_angles
+        restored = candidate.to_qiskit().assign_parameters([0.37])
+        np.testing.assert_allclose(Operator(restored).data, Operator(expected).data, rtol=0, atol=1e-12)
+
     program.preserve_symbolic_angles = True
     qco = program.to_qco()
     qco.merge_single_qubit_rotation_gates()
     assert qco.to_qiskit().num_parameters == 1
+
+
+def test_mixed_rotation_merge_retains_custom_gate_parameters() -> None:
+    """Keep the caller's arguments valid when a pair inside the gate cancels."""
+    theta, phi = ParameterVector("angles", 2)
+    definition = QuantumCircuit(1)
+    definition.rx(theta, 0)
+    definition.rx(-theta, 0)
+    definition.ry(phi, 0)
+    circuit = QuantumCircuit(1)
+    circuit.append(definition.to_gate(), [0])
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    restored = program.to_qiskit()
+    values = {theta: 0.2, phi: 0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
 
 
 def test_mixed_rotations_with_local_parameters_round_trip() -> None:

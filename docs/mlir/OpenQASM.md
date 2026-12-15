@@ -231,6 +231,11 @@ unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
 grouping. QIR Base and Adaptive lowering require inputs to be bound first.
 
+Compilation to OpenQASM limits symbolic rotation merges to direct identities
+that avoid unsupported functions such as `atan2`. For individual passes, attach
+an OpenQASM target environment or set `program.preserve_symbolic_angles = True`
+before optimization if you plan to export unbound angles.
+
 ### Scalar types and expressions
 
 Sized `uint[N](bits)` and `int[N](bits)` casts accept an initialized `bit[N]`

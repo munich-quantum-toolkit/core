@@ -240,10 +240,11 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
           },
           R"pb(Restrict single-qubit fusion to direct identities for symbolic angles.
 
-Qiskit import enables this setting. Other inputs default to False unless
-the module already requests it. Set it before optimization. Disabling it
-allows more merges but may require binding the angles before Qiskit export.
-Copies and conversions between QC and QCO retain the setting.)pb")
+Qiskit import enables this setting. Copies and conversions between QC and
+QCO retain it. Set it before optimization. Disabling it allows more merges
+but may require binding the angles before export. An attached Qiskit, QPY
+or OpenQASM target always requires direct identities, even if you clear
+the program setting.)pb")
       .def_prop_ro(
           "parameters",
           [](const T& program) {
@@ -899,7 +900,8 @@ payloadForOutput(OutputFormat output) {
         bindings::qiskit::importTargetEnvironment(target, std::nullopt, false));
   }
   if (targetEnvironment &&
-      targetEnvironment->payloadSpecification().format().id == "qiskit") {
+      targetEnvironment->payloadSpecification().format().id ==
+          mlir::mqt::QISKIT_FORMAT_ID) {
     output = output.value_or(OutputFormat::Qiskit);
   }
 
@@ -3027,7 +3029,7 @@ backend, device or other device target environment selects :class:`CompiledProgr
 for :func:`submit_program`. Otherwise, each input retains its format family:
 OpenQASM source returns :class:`OpenQASMProgram`,
 QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-QCO inputs return optimized QCO. Qiskit and QPY output enable
+QCO inputs return optimized QCO. Qiskit, QPY and OpenQASM output enable
 ``preserve_symbolic_angles`` for the compilation.
 
 A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.

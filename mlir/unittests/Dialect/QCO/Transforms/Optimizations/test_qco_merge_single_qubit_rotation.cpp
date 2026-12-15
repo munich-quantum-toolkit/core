@@ -743,6 +743,45 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 }
 
 TEST_F(MergeSingleQubitRotationGatesTest,
+       mergesSameAxisSegmentsInMixedSymbolicRuns) {
+  module = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {mqt.preserve_symbolic_angles} {
+      func.func @main(%a: f64, %b: f64, %c: f64) attributes {mqt.entry_point} {
+        %q = qco.static 0 : !qco.qubit
+        %q1 = qco.rx(%a) %q : !qco.qubit
+        %q2 = qco.rx(%b) %q1 : !qco.qubit
+        %q3 = qco.rz(%c) %q2 : !qco.qubit
+        qco.sink %q3 : !qco.qubit
+        %r = qco.static 1 : !qco.qubit
+        %r1 = qco.rx(%a) %r : !qco.qubit
+        %r2 = qco.ry(%b) %r1 : !qco.qubit
+        %r3 = qco.ry(%c) %r2 : !qco.qubit
+        qco.sink %r3 : !qco.qubit
+        return
+      }
+    })mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  OwningOpRef<ModuleOp> original = module->clone();
+  ASSERT_TRUE(succeeded(runMergePass(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  // Only the first wire admits a direct Euler identity after combining angles.
+  EXPECT_EQ(countOps<UOp>(), 1);
+  EXPECT_EQ(countOps<RXOp>(), 1);
+  EXPECT_EQ(countOps<RYOp>(), 1);
+  EXPECT_EQ(countOps<RZOp>(), 0);
+
+  for (auto program : {original.get(), module.get()}) {
+    bindLeadingArgs(program.lookupSymbol<func::FuncOp>("main"),
+                    {3 * PI, -0.37, 2 * PI + 0.41});
+  }
+  PassManager pm(&context);
+  pm.addPass(createCanonicalizerPass());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ::mqt::test::expectFullUnitaryEqual(*original, *module, 2);
+}
+
+TEST_F(MergeSingleQubitRotationGatesTest,
        fusesSymbolicEulerChainsDirectlyInCompatibleBases) {
   for (const auto* basisName :
        {"u", "zyz", "zxz", "zsxx", "xzx", "xyx", "r", "gpi"}) {

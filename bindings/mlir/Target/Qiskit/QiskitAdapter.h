@@ -14,6 +14,7 @@
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
@@ -3091,7 +3092,7 @@ public:
     }
     return unwrap(mlir::PayloadSpecification::create(
         {
-            .id = "qiskit",
+            .id = mlir::mqt::QISKIT_FORMAT_ID.str(),
             .version = std::to_string(QISKIT_VERSION_MAJOR) + "." +
                        std::to_string(QISKIT_VERSION_MINOR),
             .profile = "",
