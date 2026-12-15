@@ -642,11 +642,14 @@ protected:
         return;
       }
       if (alternative != nullptr && exposed.contains(op)) {
-        // Only a competing group can change an isolated inverse cancellation.
         auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
         if (!inverse || (next && next.getNumControls() == controls &&
                          llvm::equal(op.getResults(), next.getOperands()))) {
-          if (!preserveRuns) {
+          // A, A^-1, A leaves A either way. Keep the existing run so the
+          // surviving gate stays at its original position.
+          auto* rhs = getSingleTargetGate(next);
+          if (!preserveRuns &&
+              !(inverse && rhs && lhs->getName() == rhs->getName())) {
             *alternative = getOperation().clone();
             preserveRuns = true;
           }
