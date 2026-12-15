@@ -2716,7 +2716,6 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
                    0U, variables);
 
   auto moduleOp = builder.finalize(classicalStorage);
-  mlir::mqt::setPreserveSymbolicAngles(*moduleOp, true);
   if (layout) {
     (*moduleOp)->setAttr(mlir::mqt::kLayoutAttr, layout->toAttr(context.get()));
   }

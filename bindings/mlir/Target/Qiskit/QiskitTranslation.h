@@ -130,7 +130,7 @@ public:
 
   struct Symbol {
     std::string name;
-    std::shared_ptr<const ParameterGroup> group;
+    std::optional<ParameterGroup> group;
     /// Hexadecimal input ID.
     ///
     /// String storage keeps expression moves noexcept.
@@ -160,14 +160,12 @@ public:
   symbol(std::string name, std::optional<ParameterGroup> group = std::nullopt,
          std::optional<std::string> identity = std::nullopt,
          nb::object vectorElement = {}) {
-    return Parameter(Symbol{
+    return Parameter(std::make_shared<const Symbol>(Symbol{
         .name = std::move(name),
-        .group = group
-                     ? std::make_shared<const ParameterGroup>(std::move(*group))
-                     : nullptr,
+        .group = std::move(group),
         .identity = std::move(identity),
         .vectorElement = std::move(vectorElement),
-    });
+    }));
   }
 
   [[nodiscard]] static Parameter unary(const UnaryParameterKind operation,
@@ -199,7 +197,8 @@ public:
   }
 
   [[nodiscard]] const Symbol* getSymbol() const {
-    return std::get_if<Symbol>(&storage_);
+    const auto* symbol = std::get_if<std::shared_ptr<const Symbol>>(&storage_);
+    return symbol == nullptr ? nullptr : symbol->get();
   }
 
   [[nodiscard]] const Unary* getUnary() const {
@@ -211,7 +210,9 @@ public:
   }
 
 private:
-  using Value = std::variant<Number, Symbol, Unary, Binary>;
+  // Share the immutable name, UUID and vector metadata across gate operands.
+  using Value =
+      std::variant<Number, std::shared_ptr<const Symbol>, Unary, Binary>;
 
   explicit Parameter(Value value) : storage_(std::move(value)) {}
 

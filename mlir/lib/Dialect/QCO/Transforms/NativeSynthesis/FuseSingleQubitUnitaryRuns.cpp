@@ -313,7 +313,7 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
            return !mqt::valueToConstantDouble(parameter);
          }));
   }
-  if (hasRuntimeParameters) {
+  if (hasRuntimeParameters && members.size() > 1) {
     if (!runtimePatterns_) {
       RewritePatternSet patterns(operation->getContext());
       populateParameterizedSingleQubitRunCompositionPatterns(patterns, basis_,

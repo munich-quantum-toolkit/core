@@ -14,7 +14,6 @@
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
@@ -1250,7 +1249,8 @@ public:
       }
     }
     auto signature = nb::make_tuple(
-        instruction.name, nb::builtins()["id"](definition), nb::tuple(symbols));
+        instruction.name, reinterpret_cast<uintptr_t>(definition.ptr()),
+        nb::tuple(symbols));
     auto& circuits = definitions_.circuits;
     const auto id = nb::cast<size_t>(
         definitions_.indices.attr("setdefault")(signature, circuits.size()));
@@ -2529,7 +2529,7 @@ public:
   void addCustomGate(std::string_view name, llvm::ArrayRef<uint32_t> qubits,
                      const std::vector<Parameter>& parameters,
                      const std::vector<GateModifier>& gateModifiers) override {
-    const auto gate = gates_->find(std::string(name));
+    const auto gate = gates_->find(name);
     if (gate == gates_->end()) {
       throw std::runtime_error("Qiskit custom Gate '" + std::string(name) +
                                "' has no registered definition");
@@ -2588,6 +2588,7 @@ public:
       // The gate keeps every argument, but its optimized body may use a subset.
       auto bound = operation.attr("definition")
                        .attr("assign_parameters")(parameterMap,
+                                                  nb::arg("flat_input") = true,
                                                   nb::arg("strict") = false);
       operation =
           python_->gate(operation.attr("name"), operation.attr("num_qubits"),
@@ -2801,7 +2802,7 @@ private:
   /// Retain shared children so cached identities remain valid across gates.
   [[nodiscard]] nb::object
   pythonParameter(const std::shared_ptr<const Parameter>& parameter) {
-    if (parameter->getNumber() != nullptr ||
+    if (parameter.use_count() == 1 || parameter->getNumber() != nullptr ||
         parameter->getSymbol() != nullptr) {
       return pythonParameter(*parameter);
     }
@@ -2944,17 +2945,14 @@ private:
           binary->operation == BinaryParameterKind::Subtract) {
         // Qiskit 2.5 recursively reoptimizes balanced sums. Append their terms
         // incrementally until upstream handles balanced additions efficiently.
-        std::vector<std::pair<std::shared_ptr<const Parameter>, bool>> pending{
-            {
-                binary->right,
-                binary->operation == BinaryParameterKind::Subtract,
-            },
-            {binary->left, false},
-        };
+        llvm::SmallVector<std::pair<std::shared_ptr<const Parameter>, bool>>
+            pending;
+        pending.emplace_back(binary->right, binary->operation ==
+                                                BinaryParameterKind::Subtract);
+        pending.emplace_back(binary->left, false);
         nb::object sum;
         while (!pending.empty()) {
-          const auto [term, negative] = pending.back();
-          pending.pop_back();
+          const auto [term, negative] = pending.pop_back_val();
           if (const auto* add = term->getBinary();
               add != nullptr &&
               (add->operation == BinaryParameterKind::Add ||
@@ -3131,7 +3129,7 @@ public:
     }
     return unwrap(mlir::PayloadSpecification::create(
         {
-            .id = mlir::mqt::QISKIT_FORMAT_ID.str(),
+            .id = "qiskit",
             .version = std::to_string(QISKIT_VERSION_MAJOR) + "." +
                        std::to_string(QISKIT_VERSION_MINOR),
             .profile = "",

@@ -105,15 +105,6 @@ TEST_F(MQTIRTest, CompilationSeedHasModuleScopeAnd64Bits) {
   })"));
 }
 
-TEST_F(MQTIRTest, SymbolicAnglePolicyRequiresModuleUnitAttribute) {
-  EXPECT_TRUE(parse("module attributes {mqt.preserve_symbolic_angles} {}"));
-  EXPECT_FALSE(
-      parse("module attributes {mqt.preserve_symbolic_angles = false} {}"));
-  EXPECT_FALSE(parse(R"(module {
-    func.func @main() attributes {mqt.preserve_symbolic_angles} { return }
-  })"));
-}
-
 TEST_F(MQTIRTest, SourceQubitCountIsNonnegativeModuleMetadata) {
   EXPECT_TRUE(parse("module attributes {mqt.source_qubit_count = 2 : i64} {}"));
   EXPECT_FALSE(

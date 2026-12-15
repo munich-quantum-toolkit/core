@@ -24,12 +24,6 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h.inc" // IWYU pragma: export
 
 namespace mlir::mqt {
-/// Return whether the module or its target requires direct symbolic identities.
-[[nodiscard]] bool preservesSymbolicAngles(ModuleOp moduleOp);
-
-/// Set the module preference without changing the target's requirements.
-void setPreserveSymbolicAngles(ModuleOp moduleOp, bool preserve);
-
 /// Return whether an operation is the program entry point.
 [[nodiscard]] inline bool isEntryPoint(Operation* operation) {
   return operation != nullptr &&

@@ -53,11 +53,6 @@ def MQTDialect : Dialect {
     and rejects indices repeated across allocations. Removed slots remain in
     the attached layout.
 
-    The module unit attribute `mqt.preserve_symbolic_angles` limits single-qubit
-    fusion to direct identities for dynamic angles. Qiskit import sets it.
-    A Qiskit, QPY or OpenQASM payload requires the same restriction even
-    without the attribute. Numerical fusion is unaffected.
-
     `mqt.input_name` records the source-level name of a function input,
     including the name used by parameter binding.
     `mqt.input_id` optionally records an opaque 128-bit source identity on a
@@ -118,7 +113,6 @@ def MQTDialect : Dialect {
 
   let discardableAttrs = (ins "::mlir::StringAttr":$input_name,
       "::mlir::IntegerAttr":$input_id, "::mlir::DictionaryAttr":$layout,
-      "::mlir::UnitAttr":$preserve_symbolic_angles,
       "::mlir::StringAttr":$source_name,
       "::mlir::DenseI64ArrayAttr":$source_qubit_indices,
       "::mlir::DictionaryAttr":$parameter_group,

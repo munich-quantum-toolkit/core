@@ -228,23 +228,6 @@ entryFunc(const mlir::QCOProgram& program) {
 template <class T>
 static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
   binding
-      .def_prop_rw(
-          "preserve_symbolic_angles",
-          [](const T& program) {
-            requireValid(program);
-            return mlir::mqt::preservesSymbolicAngles(program.module());
-          },
-          [](T& program, bool preserve) {
-            requireValid(program);
-            mlir::mqt::setPreserveSymbolicAngles(program.module(), preserve);
-          },
-          R"pb(Restrict single-qubit fusion to direct identities for symbolic angles.
-
-Qiskit import enables this setting. Copies and conversions between QC and
-QCO retain it. Set it before optimization. Disabling it allows more merges
-but may require binding the angles before export. An attached Qiskit, QPY
-or OpenQASM target always requires direct identities, even if you clear
-the program setting.)pb")
       .def_prop_ro(
           "parameters",
           [](const T& program) {
@@ -765,21 +748,19 @@ payloadForOutput(OutputFormat output) {
   // Device compilation composes input layouts; other pipelines clear them.
   const bool qiskitOutput =
       selected == OutputFormat::Qiskit || selected == OutputFormat::QPY;
-  if (qiskitOutput) {
+  if (qiskitOutput && !outputEnvironment) {
     std::visit(
-        [&](const auto& value) {
+        [](const auto& value) {
           if constexpr (std::is_base_of_v<
                             mlir::Program,
                             std::remove_cvref_t<decltype(value)>>) {
-            if (!outputEnvironment &&
-                value.module()->hasAttr(mlir::mqt::kLayoutAttr)) {
+            if (value.module()->hasAttr(mlir::mqt::kLayoutAttr)) {
               throw nb::builtin_exception(
                   nb::exception_type::runtime_error,
                   "Qiskit and QPY output require input without layout "
                   "metadata; use "
                   "to_qiskit() for a layout-preserving conversion");
             }
-            mlir::mqt::setPreserveSymbolicAngles(value.module(), true);
           }
         },
         input.program);
@@ -900,8 +881,7 @@ payloadForOutput(OutputFormat output) {
         bindings::qiskit::importTargetEnvironment(target, std::nullopt, false));
   }
   if (targetEnvironment &&
-      targetEnvironment->payloadSpecification().format().id ==
-          mlir::mqt::QISKIT_FORMAT_ID) {
+      targetEnvironment->payloadSpecification().format().id == "qiskit") {
     output = output.value_or(OutputFormat::Qiskit);
   }
 
@@ -3029,8 +3009,7 @@ backend, device or other device target environment selects :class:`CompiledProgr
 for :func:`submit_program`. Otherwise, each input retains its format family:
 OpenQASM source returns :class:`OpenQASMProgram`,
 QC MLIR returns :class:`QCProgram`, jeff files return :class:`JeffProgram`, and
-QCO inputs return optimized QCO. Qiskit, QPY and OpenQASM output enable
-``preserve_symbolic_angles`` for the compilation.
+QCO inputs return optimized QCO.
 
 A target created by ``CompilerTarget.for_gate_set`` synthesizes gates without device placement.
 It preserves program-qubit order and idle qubits, including terminal permutations,

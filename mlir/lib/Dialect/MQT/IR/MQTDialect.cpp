@@ -12,7 +12,6 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCInterfaces.h"
@@ -480,13 +479,6 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
 LogicalResult
 MQTDialect::verifyOperationAttribute(Operation* operation,
                                      const NamedAttribute attribute) {
-  if (attribute.getName() == PreserveSymbolicAnglesAttrHelper::getNameStr()) {
-    if (!isa<ModuleOp>(operation) || !isa<UnitAttr>(attribute.getValue())) {
-      return operation->emitError(
-          "mqt.preserve_symbolic_angles requires a unit attribute on a module");
-    }
-    return success();
-  }
   if (attribute.getName() == COMPILATION_SEED_ATTR) {
     auto seed = dyn_cast<IntegerAttr>(attribute.getValue());
     if (!isa<ModuleOp>(operation) || !seed ||
@@ -655,32 +647,6 @@ LogicalResult MQTDialect::verifyRegionResultAttribute(
   return operation->emitError()
          << "attribute '" << attribute.getName().getValue()
          << "' is not valid on a region result";
-}
-
-bool mlir::mqt::preservesSymbolicAngles(ModuleOp moduleOp) {
-  if (moduleOp->hasAttr(
-          MQTDialect::PreserveSymbolicAnglesAttrHelper::getNameStr())) {
-    return true;
-  }
-  const auto environment =
-      moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name);
-  if (!environment) {
-    return false;
-  }
-  // These formats cannot encode all the scalar operations of Euler extraction.
-  const auto format =
-      environment.getPayloadSpecification().getFormat().getId().getValue();
-  return format == QISKIT_FORMAT_ID || format == QPY_FORMAT_ID ||
-         format == OPENQASM_FORMAT_ID;
-}
-
-void mlir::mqt::setPreserveSymbolicAngles(ModuleOp moduleOp, bool preserve) {
-  const auto name = MQTDialect::PreserveSymbolicAnglesAttrHelper::getNameStr();
-  if (preserve) {
-    moduleOp->setAttr(name, UnitAttr::get(moduleOp.getContext()));
-  } else {
-    moduleOp->removeAttr(name);
-  }
 }
 
 void mlir::mqt::setEntryPoint(Operation* operation) {

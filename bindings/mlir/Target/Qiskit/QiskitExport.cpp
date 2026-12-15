@@ -243,7 +243,9 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
         "Qiskit circuit export does not support scalar parameter operation '" +
         operation->getName().getStringRef().str() + "'");
   }
-  parameters.try_emplace(value, result);
+  if (!value.hasOneUse()) {
+    parameters.try_emplace(value, result);
+  }
   return result;
 }
 
@@ -550,13 +552,13 @@ collectUnitaryInstruction(mlir::Operation& operation,
                           const llvm::DenseMap<mlir::Value, uint32_t>& qubits,
                           ExportedParameters& parameters);
 
-[[nodiscard]] static std::vector<mlir::Operation*>
+[[nodiscard]] static llvm::SmallVector<mlir::Operation*>
 modifierBodyOperations(mlir::Region& region) {
   if (!llvm::hasSingleElement(region)) {
     throw std::runtime_error(
         "QC to Qiskit export requires single-block modifier regions");
   }
-  std::vector<mlir::Operation*> operations;
+  llvm::SmallVector<mlir::Operation*> operations;
   for (auto& operation : region.front()) {
     if (!llvm::isa<mlir::qc::YieldOp, mlir::arith::ConstantOp>(operation) &&
         !isParameterExpressionOperation(operation)) {
@@ -596,7 +598,9 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
 
 // A phase followed by U under one control is a single Qiskit CU instruction.
 [[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
-  return control.getNumControls() == 1 && control.getNumBodyUnitaries() == 2 &&
+  return control.getNumControls() == 1 &&
+         llvm::hasNItems(
+             control.getBody()->getOps<mlir::qc::UnitaryOpInterface>(), 2) &&
          llvm::isa<mlir::qc::GPhaseOp>(control.getBodyUnitary(0)) &&
          llvm::isa<mlir::qc::UOp>(control.getBodyUnitary(1));
 }
@@ -674,13 +678,13 @@ static void invertGate(ExportedInstruction& instruction) {
         negate(std::move(instruction.parameters.front()));
     return;
   }
-  if (instruction.gate.gate == Gate::U && instruction.parameters.size() == 3U) {
-    auto parameters = std::move(instruction.parameters);
-    instruction.parameters = {
-        negate(std::move(parameters[0])),
-        negate(std::move(parameters[2])),
-        negate(std::move(parameters[1])),
-    };
+  auto& params = instruction.parameters;
+  if ((instruction.gate.gate == Gate::U && params.size() == 3U) ||
+      (instruction.gate.gate == Gate::CU && params.size() == 4U)) {
+    std::swap(params[1], params[2]);
+    for (auto& param : params) {
+      param = negate(std::move(param));
+    }
     return;
   }
   throw std::runtime_error(

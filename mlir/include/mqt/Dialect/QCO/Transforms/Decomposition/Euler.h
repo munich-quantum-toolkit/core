@@ -68,9 +68,10 @@ addRotationParameters(OpBuilder& builder, Location loc,
 struct RotationAngleTerm {
   Value value;
   double scale = 1.;
+  size_t count = 1; ///< Apply only after reducing the scaled angle modulo 4π.
 };
 
-/// Cancel opposite SSA terms without creating IR.
+/// Count equal SSA terms and cancel opposites without creating IR.
 ///
 /// Dyadic input scaling is recognized; different surviving coefficients remain
 /// separate for accuracy.
@@ -213,7 +214,12 @@ void synthesizeParameterizedUnitary1Q(
 
 /// Extract known Euler parameters without reconstructing a symbolic matrix.
 ///
-/// Constant operations use their matrix; unknown operations return nullopt.
+/// Fall back to the constant matrix if no direct identity is available.
+[[nodiscard]] std::optional<std::array<RotationParameter, 4>>
+eulerAnglesFromOperation(OpBuilder& builder, Location loc,
+                         UnitaryOpInterface operation, SingleQubitBasis basis);
+
+/// Extract known ZYZ angles for Z-frame propagation.
 [[nodiscard]] std::optional<std::array<RotationParameter, 4>>
 zyzAnglesFromOperation(OpBuilder& builder, Location loc,
                        UnitaryOpInterface operation);

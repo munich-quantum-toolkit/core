@@ -478,6 +478,35 @@ def test_inverse_controlled_dense_unitary_round_trip() -> None:
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+def test_inverse_controlled_u_preserves_relative_phase() -> None:
+    """Invert the controlled phase along with the three U angles."""
+    program = QCProgram.from_mlir_str(
+        """module {
+  func.func @main(%a: f64 {mqt.input_name = "a"}) attributes {mqt.entry_point} {
+    %c = qc.alloc : !qc.qubit
+    %q = qc.alloc : !qc.qubit
+    %phi = arith.constant 0.2 : f64
+    %lambda = arith.constant 0.3 : f64
+    %gamma = arith.constant 0.4 : f64
+    qc.inv (%control = %c, %t = %q) {
+      qc.ctrl(%control) targets (%v = %t) {
+        qc.gphase(%gamma)
+        qc.u(%a, %phi, %lambda) %v : !qc.qubit
+        qc.yield
+      } : {!qc.qubit}, {!qc.qubit}
+      qc.yield
+    } : !qc.qubit, !qc.qubit
+    qc.dealloc %c : !qc.qubit
+    qc.dealloc %q : !qc.qubit
+    return
+  }
+}"""
+    )
+    restored = program.to_qiskit().assign_parameters([0.81])
+    expected = library.CUGate(0.81, 0.2, 0.3, 0.4).inverse()
+    np.testing.assert_allclose(Operator(restored).data, Operator(expected).data, atol=1e-12, rtol=0)
+
+
 def test_excessively_nested_annotated_operation_is_rejected() -> None:
     """Bound annotated-operation traversal before recursive normalization."""
     operation: Gate | AnnotatedOperation = library.XGate()
@@ -1929,6 +1958,8 @@ def test_shared_gate_body_keeps_each_calls_free_parameters() -> None:
         atol=1e-12,
         rtol=0,
     )
+    restored.data[0].operation.definition.x(0)
+    assert restored.data[1].operation.definition.size() == definition.size() == 1
 
 
 def test_distinct_custom_gate_specializations_round_trip() -> None:
@@ -3611,10 +3642,16 @@ def test_original_parameter_binds_after_compiler_round_trip(identity: int, pipel
 def test_merged_symbolic_rotations_round_trip() -> None:
     """Keep the original parameter bindable after merging adjacent rotations."""
     theta = Parameter("theta")
-    circuit = QuantumCircuit(3)
+    circuit = QuantumCircuit(5)
     for wire, rotate in enumerate((circuit.rx, circuit.ry, circuit.rz)):
         rotate(theta, wire)
         rotate(0.2, wire)
+    circuit.p(theta, 3)
+    circuit.ry(0.4, 3)
+    circuit.p(-theta, 3)
+    circuit.rx(theta, 4)
+    circuit.rx(-theta, 4)
+    circuit.p(theta, 4)
     program = QCProgram.from_qiskit(circuit).to_qco()
     program.merge_single_qubit_rotation_gates()
     restored = program.to_qiskit()
@@ -3630,15 +3667,82 @@ def test_merged_symbolic_rotations_round_trip() -> None:
     )
 
 
+def test_long_rotation_sums_bind_after_qpy_round_trip() -> None:
+    """Keep repeated terms compact and limit substitutions involving independent angles."""
+    angles = ParameterVector("angles", 16)
+    circuit = QuantumCircuit(2)
+    for _ in range(4096):
+        circuit.rx(angles[0], 0)
+        circuit.rx(angles[1], 0)
+    for angle in angles:
+        circuit.ry(angle, 1)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    data = BytesIO()
+    qpy.dump(program.to_qiskit(), data, version=17)
+    data.seek(0)
+    (restored,) = qpy.load(data)
+
+    assert restored.count_ops()["rx"] == 1
+    assert 1 < restored.count_ops()["ry"] < len(angles)
+    values = {angle: 0.125 * i for i, angle in enumerate(angles)}
+    values[angles[0]] = 1e16
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-10,
+        rtol=0,
+    )
+
+
+def test_rotation_merge_keeps_deep_expressions_exportable() -> None:
+    """Leave room for the original expression near Qiskit export's depth limit."""
+    theta = Parameter("theta")
+    angle: ParameterExpression = theta
+    for _ in range(31):
+        angle = angle.sin().cos()
+    circuit = QuantumCircuit(2)
+    circuit.rz(angle, 0)
+    circuit.cx(0, 1)
+    values = {theta: 0.37}
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.fuse_single_qubit_unitary_runs(basis="u")
+    synthesized = program.to_qiskit()
+    assert synthesized.size() == 2
+    np.testing.assert_allclose(
+        Operator(synthesized.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+    circuit.rz(angle, 0)
+    circuit.rx(angle, 1)
+    circuit.rx(0.2, 1)
+    restored = compile_program(circuit)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
 @pytest.mark.parametrize(
-    "pipeline", ["merge-single-qubit-rotation-gates", "mqt-qco-default", "fuse-single-qubit-unitary-runs"]
+    "pipeline",
+    [
+        "merge-single-qubit-rotation-gates",
+        "mqt-qco-default",
+        "fuse-single-qubit-unitary-runs",
+        "fuse-single-qubit-unitary-runs{basis=xzx}",
+    ],
 )
 def test_mixed_symbolic_rotations_round_trip(pipeline: str) -> None:
     """Keep mixed-axis runs bindable, including at singular Euler angles."""
     theta, phi = ParameterVector("angles", 2)
     circuit = QuantumCircuit(2)
     circuit.rx(theta, 0)
-    circuit.ry(0.2, 0)
+    circuit.ry(1e16, 0)
     circuit.u(phi.sin(), theta / 2, 0.3, 1)
     circuit.h(1)
     circuit.rx(theta + phi, 1)
@@ -3689,42 +3793,14 @@ def test_symbolic_controlled_rotations_round_trip(pipeline: str) -> None:
     )
 
 
-@pytest.mark.parametrize("pipeline", ["mqt-qco-default", "fuse-single-qubit-unitary-runs{basis=u}"])
-def test_symbolic_angle_policy_controls_fusion(pipeline: str) -> None:
-    """Allow a smaller circuit when the caller can bind before export."""
-    theta = Parameter("theta")
-    circuit = QuantumCircuit(1)
-    circuit.rx(theta, 0)
-    circuit.ry(0.2, 0)
-    qc = QCProgram.from_qiskit(circuit)
-    assert qc.preserve_symbolic_angles
-    program = QCProgram.from_mlir_str(qc.ir).to_qco()
-    compact = program.copy()
-    compact.preserve_symbolic_angles = False
-    assert program.preserve_symbolic_angles
-
-    program.run_pass_pipeline(pipeline)
-    compact.run_pass_pipeline(pipeline)
-    bound = compact.bind_parameters({"theta": 0.37}).to_qiskit()
-    assert len(bound.data) == 1
-    np.testing.assert_allclose(
-        Operator(bound).data,
-        Operator(program.to_qiskit().assign_parameters({theta: 0.37})).data,
-        atol=1e-12,
-        rtol=0,
-    )
-
-
 def test_symbolic_angles_for_qiskit_output() -> None:
     """Keep angles bindable when the output or an attached target requires Qiskit."""
     program = _single_qubit_program(
         ["qc.rx(%theta) %q : !qc.qubit", "qc.ry(%theta) %q : !qc.qubit"],
         arguments='%theta: f64 {mqt.input_name = "theta"}',
     )
-    assert not program.preserve_symbolic_angles
     circuit = compile_program(program, output=OutputFormat.QISKIT, copy=True)
     assert circuit.num_parameters == 1
-    assert not program.preserve_symbolic_angles
 
     qiskit_target = TargetEnvironment.from_qiskit(Target.from_configuration(basis_gates=["rx", "ry"], num_qubits=1))
     qpy_target = TargetEnvironment(qiskit_target.target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
@@ -3734,12 +3810,9 @@ def test_symbolic_angles_for_qiskit_output() -> None:
     for environment in (qiskit_target, qpy_target):
         candidate = program.to_qco(copy=True)
         candidate.run_pass_pipeline("mqt-qco-default", target_environment=environment)
-        candidate.preserve_symbolic_angles = False
-        assert candidate.preserve_symbolic_angles
         restored = candidate.to_qiskit().assign_parameters([0.37])
         np.testing.assert_allclose(Operator(restored).data, Operator(expected).data, rtol=0, atol=1e-12)
 
-    program.preserve_symbolic_angles = True
     qco = program.to_qco()
     qco.merge_single_qubit_rotation_gates()
     assert qco.to_qiskit().num_parameters == 1

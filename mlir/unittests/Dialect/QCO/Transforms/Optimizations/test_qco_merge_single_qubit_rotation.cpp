@@ -745,8 +745,10 @@ TEST_F(MergeSingleQubitRotationGatesTest,
 TEST_F(MergeSingleQubitRotationGatesTest,
        mergesSameAxisSegmentsInMixedSymbolicRuns) {
   module = parseSourceString<ModuleOp>(R"mlir(
-    module attributes {mqt.preserve_symbolic_angles} {
-      func.func @main(%a: f64, %b: f64, %c: f64) attributes {mqt.entry_point} {
+    module {
+      func.func @main(%a: f64 {mqt.input_name = "a"},
+                      %b: f64 {mqt.input_name = "b"},
+                      %c: f64 {mqt.input_name = "c"}) attributes {mqt.entry_point} {
         %q = qco.static 0 : !qco.qubit
         %q1 = qco.rx(%a) %q : !qco.qubit
         %q2 = qco.rx(%b) %q1 : !qco.qubit
@@ -765,11 +767,8 @@ TEST_F(MergeSingleQubitRotationGatesTest,
   OwningOpRef<ModuleOp> original = module->clone();
   ASSERT_TRUE(succeeded(runMergePass(*module)));
   ASSERT_TRUE(succeeded(verifyLinearity(*module)));
-  // Only the first wire admits a direct Euler identity after combining angles.
-  EXPECT_EQ(countOps<UOp>(), 1);
-  EXPECT_EQ(countOps<RXOp>(), 1);
-  EXPECT_EQ(countOps<RYOp>(), 1);
-  EXPECT_EQ(countOps<RZOp>(), 0);
+  EXPECT_EQ(countOps<UnitaryOpInterface>(), 4);
+  EXPECT_EQ(countOps<GPhaseOp>(), 1);
 
   for (const auto angles : {
            std::array{3 * PI, -0.37, 2 * PI + 0.41},

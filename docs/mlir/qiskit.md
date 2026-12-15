@@ -182,19 +182,16 @@ of a custom gate call even if optimization removes all uses of a parameter from
 the gate body. On import, each distinct free symbol becomes one argument, even
 if it occurs in several expressions.
 
-Qiskit import enables `program.preserve_symbolic_angles`. Copies and conversions
-between QC and QCO retain the setting. Single-qubit fusion combines adjacent
-rotations about the same axis even within a mixed run. It keeps gates separate
-when merging them would require conditional expressions that Qiskit cannot bind.
+Single-qubit fusion combines adjacent rotations about the same axis even in
+mixed runs. It cancels opposite angles and counts repeated terms before building
+small sums. This keeps repeated parameter binding inexpensive.
 
-{py:func}`~mqt.core.mlir.compile_program` applies this restriction for Qiskit,
-QPY and OpenQASM output. Individual passes also apply it while a target
-environment with one of these formats is attached, regardless of the input.
-Otherwise, you can set `program.preserve_symbolic_angles = False` before
-optimization to allow more merges. The resulting expressions may require binding
-before export. To reuse the symbolic program, call
-`program.bind_parameters(values, copy=True)` and run single-qubit fusion again
-on the bound copy. Binding alone does not combine the remaining gates.
+For example, an isolated `RX(a) RX(b) RZ(c)` can become one U gate with a global
+phase correction. When many independent rotations would contribute to the same
+phase, the default optimizer keeps the symbolic RZ gates separate. To prioritize
+gate count, run `program.fuse_single_qubit_unitary_runs(basis="u")` on a QCO
+program. You can also call `program.bind_parameters(values, copy=True)` and run
+fusion on the bound copy. Binding alone leaves the gate sequence unchanged.
 
 Free symbols become named {code}`f64` program inputs. Parameter-vector elements
 retain their grouping and index, preserving vector order and positional binding

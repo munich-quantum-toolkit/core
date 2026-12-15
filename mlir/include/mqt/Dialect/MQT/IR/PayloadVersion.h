@@ -23,7 +23,6 @@ namespace mlir::mqt {
 inline constexpr llvm::StringLiteral OPENQASM_FORMAT_ID = "openqasm";
 inline constexpr llvm::StringLiteral QIR_FORMAT_ID = "qir";
 inline constexpr llvm::StringLiteral IQM_JSON_FORMAT_ID = "iqm-json";
-inline constexpr llvm::StringLiteral QISKIT_FORMAT_ID = "qiskit";
 inline constexpr llvm::StringLiteral QPY_FORMAT_ID = "qpy";
 inline constexpr llvm::StringLiteral QIR_BASE_PROFILE = "base";
 inline constexpr llvm::StringLiteral QIR_ADAPTIVE_PROFILE = "adaptive";
