@@ -98,8 +98,8 @@ target_link_libraries(
     MLIRQCPrograms
     MLIRQCToQCO
     MLIRQCTransforms
-    MLIRQIRProgramBuilder
-    MLIRQIRPrograms
+    MLIRQIRTransforms
+    MLIRQIRUtils
     MLIRQTensorDialect
     MLIRQTensorTransforms
     MLIRQTensorUtils

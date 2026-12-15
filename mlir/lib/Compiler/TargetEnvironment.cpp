@@ -14,7 +14,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
-#include "mqt/Target/QIR/Capabilities.h"
+#include "mqt/Dialect/QIR/QIRDefinitions.h"
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
@@ -145,8 +145,10 @@ PayloadSpecification::forProgramFormat(ProgramFormat format,
         {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
         {.id = ProgramCapability::CLASSICAL_ASSIGNMENT.str()},
     };
-    for (const auto& [flag, id] : qir::OPTIONAL_CAPABILITIES) {
-      capabilities.push_back({.id = id});
+    for (const auto& flag : ::qir::MODULE_FLAGS) {
+      if (!flag.capability.empty()) {
+        capabilities.push_back({.id = flag.capability.str()});
+      }
     }
     return PayloadSpecification::create(
         {

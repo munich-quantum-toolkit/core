@@ -38,6 +38,10 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
                                        bool dropEntryPhase,
                                        MLIRContext& context);
 
+/// Translate canonical QIR to IQM JSON using the target's native operations.
+[[nodiscard]] FailureOr<IQMJSONProgram>
+exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target);
+
 /// Lower prepared native QC and wrap or emit it in the selected format.
 [[nodiscard]] FailureOr<CompilerProgram>
 finishQCExport(QCProgram qc, ProgramFormat output,

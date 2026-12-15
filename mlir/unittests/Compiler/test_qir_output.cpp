@@ -13,18 +13,17 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Conversion/QCToQIR/Capabilities.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
-#include "mqt/Target/QIR/Capabilities.h"
 
 #include "CompilerPipelineTest.h"
 #include "Support/IRVerification.h"
@@ -376,9 +375,11 @@ TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
     MQT_ASSERT_SUCCESS(output);
     auto ir = std::move(*output).intoLLVMIR();
     MQT_ASSERT_SUCCESS(ir);
+    // Without writable results, the independent register is written only by
+    // a fused measurement and records a static Result pointer.
     EXPECT_EQ(StringRef(*ir).count(
                   "call void @__quantum__rt__result_array_record_output("),
-              writable ? 3U : 1U);
+              writable ? 3U : 0U);
     EXPECT_EQ(StringRef(*ir).contains("!\"writable_results\", i1 true"),
               writable);
     if (!writable) {
@@ -394,8 +395,85 @@ TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
     std::vector<std::string> samples;
     ASSERT_EQ(value(session->sample(2, samples)), 0);
     EXPECT_EQ(samples, std::vector<std::string>(2, "1100"));
-    EXPECT_TRUE(
-        StringRef(recorded).contains("OUTPUT\tRESULT_ARRAY\t1\tindependent\n"));
+    EXPECT_TRUE(StringRef(recorded).contains(
+        writable ? "OUTPUT\tRESULT_ARRAY\t1\tindependent\n"
+                 : "OUTPUT\tARRAY\t1\tindependent\nOUTPUT\tRESULT\t1\t"
+                   "independent_0\n"));
+  }
+}
+
+TEST_F(CompilerPipelineTest, PreservesRepeatedQIROutputsAndLabels) {
+  // Together the two shots distinguish all four measurement sources.
+  for (const unsigned mask : {1U, 2U}) {
+    QCProgramBuilder builder(context.get());
+    builder.initialize();
+    SmallVector<Value> registers;
+    SmallVector<Value> bits;
+    for (StringRef name : {"c", "c_0", "named_result"}) {
+      auto qubit = builder.allocQubit();
+      if ((bits.size() & mask) != 0) {
+        builder.x(qubit);
+      }
+      auto reg = builder.allocClassicalBitRegister(1, name.str());
+      registers.push_back(reg);
+      bits.push_back(builder.measure(qubit, reg, 0));
+    }
+    auto last = builder.allocQubit();
+    builder.x(last);
+    auto bit = builder.measure(last);
+    SmallVector<Value> outputs{
+        registers[0], registers[1], bit, bits[0],
+        registers[2], bits[1],      bit, registers[1],
+    };
+    auto input =
+        value(QCProgram::fromModule(context, builder.finalize(outputs)));
+    for (auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
+      auto copy = input.copy();
+      if (profile == QIRProfile::Adaptive) {
+        // Writable results are available, but no returned bit is overwritten.
+        const auto target = llvm::cantFail(CompilerTarget::create(
+            4, CompilerTarget::Connectivity::allToAll(),
+            CompilerTarget::NativeOperations::unrestricted()));
+        auto payload = llvm::cantFail(PayloadSpecification::create(
+            {.id = "qir", .version = ">=2,<3", .profile = "adaptive"},
+            {{.id = "qir.writable-results"}, {.id = "qir.arrays"}}, true));
+        attachTargetEnvironment(copy.module(), {target, std::move(payload)});
+      }
+      auto program = value(std::move(copy).intoQIR(profile));
+      const auto ir = value(std::move(program).intoLLVMIR());
+      EXPECT_TRUE(StringRef(ir).contains("\"required_num_qubits\"=\"4\""));
+      EXPECT_TRUE(StringRef(ir).contains("\"required_num_results\"=\"4\""));
+      std::string recorded;
+      llvm::raw_string_ostream sink(recorded);
+      auto session = value(::qir::JitSession::create(
+          ir, "repeated", ::qir::Execution::Sampling, 42, &sink));
+      std::vector<std::string> shots;
+      ASSERT_EQ(value(session->sample(1, shots)), 0);
+      EXPECT_EQ(shots,
+                std::vector<std::string>{mask == 1 ? "01100111" : "00101010"});
+
+      SmallVector<StringRef> lines;
+      StringRef(recorded).split(lines, '\n');
+      SmallVector<StringRef> labels;
+      SmallVector<size_t> arrays;
+      for (auto line : lines) {
+        if (line.consume_front("OUTPUT\t")) {
+          if (line.starts_with("ARRAY\t")) {
+            arrays.push_back(labels.size());
+          }
+          labels.push_back(line.rsplit('\t').second);
+        }
+      }
+      EXPECT_EQ(arrays, (SmallVector<size_t>{0, 2, 6, 10}));
+      ASSERT_EQ(labels.size(), 12U) << recorded;
+      EXPECT_EQ(std::set<StringRef>(labels.begin(), labels.end()).size(),
+                labels.size());
+      EXPECT_EQ(labels[0], "c");
+      EXPECT_EQ(labels[2], "c_0");
+      EXPECT_EQ(labels[6], "named_result");
+      EXPECT_EQ(labels[4], "__unnamed__2");
+      EXPECT_EQ(labels[9], "__unnamed__6");
+    }
   }
 }
 
@@ -411,12 +489,9 @@ result = measure q;
   MQT_ASSERT_SUCCESS(qc);
   auto qir = std::move(*qc).intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(succeeded(qir));
-  bool hasRuntimeStorage = false;
   qir->module().walk([&](LLVM::AllocaOp allocation) {
     EXPECT_FALSE(allocation.getElemType().isInteger());
-    hasRuntimeStorage |= isa<LLVM::LLVMPointerType>(allocation.getElemType());
   });
-  EXPECT_TRUE(hasRuntimeStorage);
   EXPECT_TRUE(succeeded(std::move(*qir).intoLLVMIR()));
 }
 
@@ -569,11 +644,8 @@ result = temporary;
     ASSERT_TRUE(succeeded(ir));
     EXPECT_NE(ir->find("call void @__quantum__qis__mz__body"),
               std::string::npos);
-    EXPECT_NE(
-        ir->find(format == ProgramFormat::QIRBase
-                     ? "call void @__quantum__rt__result_record_output"
-                     : "call void @__quantum__rt__result_array_record_output"),
-        std::string::npos);
+    EXPECT_NE(ir->find("call void @__quantum__rt__result_record_output"),
+              std::string::npos);
   }
 }
 
@@ -1264,8 +1336,13 @@ TEST_F(CompilerPipelineTest, QIRTargetVersionBoundsEmittedRequirements) {
       PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
   for (const auto* version : {"2.0", "2.1"}) {
     for (const auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
+      // The conditional register write needs Boolean storage and QIR 2.1
+      // arrays in the Adaptive Profile.
       auto input = QCProgram::fromOpenQASMString(
-          "OPENQASM 3; qubit q; h q; bit c = measure q;");
+          profile == QIRProfile::Base
+              ? "OPENQASM 3; qubit q; h q; bit c = measure q;"
+              : "OPENQASM 3; qubit[2] q; bit[2] c; h q[0]; c[0] = measure "
+                "q[0]; if (c[0]) { c[1] = measure q[1]; }");
       MQT_ASSERT_SUCCESS(input);
       const auto payload = llvm::cantFail(PayloadSpecification::create(
           {
@@ -1401,7 +1478,6 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
       EXPECT_TRUE(failed(
           mlir::qir::validateCapabilities(output->module(), unsupported)));
     }
-    EXPECT_TRUE(succeeded(output->cleanup()));
     auto ir = std::move(*output).intoLLVMIR();
     MQT_ASSERT_SUCCESS(ir);
     EXPECT_EQ(ir->find("!\"writable_results\", i1 true") != std::string::npos,
@@ -1488,7 +1564,6 @@ TEST_F(CompilerPipelineTest, QIRReceiverRangePromotesMinimumVersion) {
              {.id = "qir", .version = version, .profile = "base"}))});
     auto result = std::move(*input).intoQIR(QIRProfile::Base);
     MQT_ASSERT_SUCCESS(result);
-    ASSERT_TRUE(succeeded(result->cleanup()));
     auto ir = std::move(*result).intoLLVMIR();
     MQT_ASSERT_SUCCESS(ir);
     EXPECT_TRUE(StringRef(*ir).contains(StringRef(version) == ">=2.1,<3"
@@ -1519,42 +1594,44 @@ TEST_F(CompilerPipelineTest, ValidatesCapabilitiesAfterMemoryPromotion) {
 }
 
 TEST_F(CompilerPipelineTest, EmitsMinimumQIRVersion) {
-  constexpr llvm::StringLiteral source = R"qasm(
-OPENQASM 3.0;
-qubit q;
-bit result;
-h q;
-result = measure q;
-)qasm";
-
-  auto input = QCProgram::fromOpenQASMString(source.str());
-  MQT_ASSERT_SUCCESS(input);
   for (const auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
-    auto qir = input->copy().intoQIR(profile);
+    const bool adaptive = profile == QIRProfile::Adaptive;
+    auto input = QCProgram::fromOpenQASMString(
+        adaptive ? "OPENQASM 3; qubit q; h q; bit r = measure q; while (r) { x "
+                   "q; r = measure q; }"
+                 : "OPENQASM 3; qubit q; h q; bit r = measure q;");
+    MQT_ASSERT_SUCCESS(input);
+    if (adaptive) {
+      auto payload = llvm::cantFail(PayloadSpecification::create(
+          {.id = "qir", .version = "2.0", .profile = "adaptive"},
+          {
+              {.id = ProgramCapability::CONDITIONAL_LOOP.str()},
+              {.id = ProgramCapability::FORWARD_BRANCHING.str()},
+          }));
+      attachTargetEnvironment(input->module(),
+                              {makeUnrestrictedTarget(), std::move(payload)});
+    }
+    auto qir = std::move(*input).intoQIR(profile);
     ASSERT_TRUE(mlir::succeeded(qir));
     const auto llvmIR = std::move(*qir).intoLLVMIR();
     ASSERT_TRUE(mlir::succeeded(llvmIR));
     EXPECT_NE(llvmIR->find("define i64 @main()"), std::string::npos);
     EXPECT_NE(llvmIR->find("!\"qir_major_version\", i32 2"), std::string::npos);
-    EXPECT_NE(llvmIR->find(profile == QIRProfile::Adaptive
-                               ? "!\"qir_minor_version\", i32 1"
-                               : "!\"qir_minor_version\", i32 0"),
+    // Static qubits and results need neither QIR 2.1 nor arrays.
+    EXPECT_NE(llvmIR->find("!\"qir_minor_version\", i32 0"), std::string::npos);
+    EXPECT_NE(llvmIR->find("!\"dynamic_qubit_management\", i1 false"),
               std::string::npos);
-    if (profile == QIRProfile::Adaptive) {
-      EXPECT_NE(llvmIR->find("!\"dynamic_qubit_management\", i1 true"),
-                std::string::npos);
-      EXPECT_NE(llvmIR->find("!\"dynamic_result_management\", i1 false"),
-                std::string::npos);
-      EXPECT_NE(llvmIR->find("!\"backwards_branching\", i2 0"),
-                std::string::npos);
-      EXPECT_NE(llvmIR->find("!\"arrays\", i1 true"), std::string::npos);
-    } else {
-      EXPECT_NE(llvmIR->find("!\"dynamic_qubit_management\", i1 false"),
-                std::string::npos);
-      EXPECT_NE(llvmIR->find("!\"dynamic_result_management\", i1 false"),
-                std::string::npos);
-      EXPECT_EQ(llvmIR->find("!\"backwards_branching\""), std::string::npos);
-      EXPECT_EQ(llvmIR->find("!\"arrays\""), std::string::npos);
+    EXPECT_NE(llvmIR->find("!\"dynamic_result_management\", i1 false"),
+              std::string::npos);
+    EXPECT_EQ(llvmIR->find("!\"arrays\""), std::string::npos);
+    EXPECT_EQ(llvmIR->find("!\"backwards_branching\"") != std::string::npos,
+              adaptive);
+    if (adaptive) {
+      auto session = value(::qir::JitSession::create(
+          *llvmIR, "feedback", ::qir::Execution::Sampling, 42, nullptr));
+      std::map<std::string, size_t> counts;
+      ASSERT_EQ(value(session->sampleCounts(16, counts)), 0);
+      EXPECT_EQ(counts, (std::map<std::string, size_t>{{"0", 16}}));
     }
   }
 }

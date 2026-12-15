@@ -30,7 +30,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -171,14 +173,12 @@ TEST_F(QIRRuntimeTest, RejectsStaticQubitBeyondDDRange) {
                "exceeds the supported qubit range");
 
   __quantum__rt__initialize(nullptr);
-  constexpr std::array<dd::fp, 0> params{};
+  const std::array<std::complex<dd::fp>, 4> x{0., 1., 1., 0.};
   std::array<Qubit*, 0> controls{};
   std::array<Qubit*, 1> targets{qubit};
-  EXPECT_FALSE(llvm::toString(
-                   Runtime::getInstance().apply(
-                       mlir::qco::getStandardGateMatrix<mlir::qco::XOp>(params),
-                       controls, targets))
-                   .empty());
+  EXPECT_FALSE(
+      llvm::toString(Runtime::getInstance().apply(x, controls, targets))
+          .empty());
 }
 
 TEST_F(QIRRuntimeTest, RejectsDynamicQubitBeyondDDRange) {
@@ -242,60 +242,6 @@ TEST_F(QIRRuntimeTest, FloatOutputPreservesShortestRepresentations) {
   }
 }
 
-TEST_F(QIRRuntimeTest, IdentityGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__i__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, YGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__y__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, ZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__z__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, SGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__s__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, SdgGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__s__adj(q0);
-}
-
-TEST_F(QIRRuntimeTest, SXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__sx__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, SXdgGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__sx__adj(q0);
-}
-
-TEST_F(QIRRuntimeTest, TGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__t__body(q0);
-}
-
-TEST_F(QIRRuntimeTest, TdgGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__t__adj(q0);
-}
-
 TEST_F(QIRRuntimeTest, GlobalPhase) {
   auto* q0 = reinterpret_cast<Qubit*>(0UL);
   __quantum__rt__initialize(nullptr);
@@ -308,139 +254,6 @@ TEST_F(QIRRuntimeTest, GlobalPhase) {
   EXPECT_NEAR(vector[0].real(), 0., 1e-12);
   EXPECT_NEAR(vector[0].imag(), 1., 1e-12);
   EXPECT_EQ(vector[1], 0.);
-}
-
-TEST_F(QIRRuntimeTest, PRXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__prx__body(dd::PI_2, 0, q0);
-}
-
-TEST_F(QIRRuntimeTest, RXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__rx__body(dd::PI_2, q0);
-}
-
-TEST_F(QIRRuntimeTest, RYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ry__body(dd::PI_2, q0);
-}
-
-TEST_F(QIRRuntimeTest, RZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__rz__body(dd::PI_2, q0);
-}
-
-TEST_F(QIRRuntimeTest, PGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__p__body(dd::PI_2, q0);
-}
-
-TEST_F(QIRRuntimeTest, RXXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__rxx__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, RYYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ryy__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, RZZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__rzz__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, RZXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__rzx__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, ISwapGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__iswap__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, DCXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__dcx__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, ECRGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ecr__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, XXPlusYYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__xx_plus_yy__body(dd::PI_2, dd::PI_4, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, XXMinusYYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__xx_minus_yy__body(dd::PI_2, dd::PI_4, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, U3Gate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__u3__body(dd::PI_2, 0, dd::PI_4, q0);
-}
-
-TEST_F(QIRRuntimeTest, U2Gate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__u2__body(dd::PI_2, 0, q0);
-}
-
-TEST_F(QIRRuntimeTest, CNotGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cnot__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cy__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cz__body(q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CHGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ch__body(q0, q1);
 }
 
 TEST_F(QIRRuntimeTest, SwapGate) {
@@ -488,66 +301,6 @@ TEST_F(QIRRuntimeTest, EmptyGenericControlsUseSwap) {
   EXPECT_TRUE(__quantum__rt__read_result(r1));
   __quantum__rt__tuple_update_reference_count(tuple, -1);
   __quantum__rt__array_update_reference_count(controls, -1);
-}
-
-TEST_F(QIRRuntimeTest, CSwapGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cswap__body(q0, q1, q2);
-}
-
-TEST_F(QIRRuntimeTest, CRZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__crz__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CRYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cry__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CRXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__crx__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CPGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__cp__body(dd::PI_2, q0, q1);
-}
-
-TEST_F(QIRRuntimeTest, CCXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ccx__body(q0, q1, q2);
-}
-
-TEST_F(QIRRuntimeTest, CCYGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ccy__body(q0, q1, q2);
-}
-
-TEST_F(QIRRuntimeTest, CCZGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__ccz__body(q0, q1, q2);
 }
 
 TEST_F(QIRRuntimeTest, ThreeControlsUseGenericSpecialization) {
@@ -609,12 +362,108 @@ TEST_F(QIRRuntimeTest, GenericControlledRotationUsesArgumentTuple) {
   __quantum__rt__array_update_reference_count(controls, -1);
 }
 
-TEST_F(QIRRuntimeTest, RCCXGate) {
-  auto* q0 = reinterpret_cast<Qubit*>(0UL);
-  auto* q1 = reinterpret_cast<Qubit*>(1UL);
-  auto* q2 = reinterpret_cast<Qubit*>(2UL);
+/// Run one generated entry point on a non-trivial state and undo it with the
+/// adjoint of the gate matrix and the preparation.
+///
+/// Recovering |0...0> checks that the entry point forwards its parameters and
+/// qubits in matrix order and applies the gate only where all controls are
+/// one.
+template <typename GateOp, size_t Targets, size_t Params, size_t Controls>
+static void expectEntryPointMatchesMatrix(auto entry) {
+  constexpr std::array<double, 3> angles{0.3, -1.1, 2.4};
+  constexpr size_t width = Controls + Targets;
+  std::array<Qubit*, width> qubits{};
+  for (size_t i = 0; i < width; ++i) {
+    qubits[i] = reinterpret_cast<Qubit*>(i);
+  }
+  auto& runtime = Runtime::getInstance();
   __quantum__rt__initialize(nullptr);
-  EXPECT_NO_THROW(__quantum__qis__rccx__body(q0, q1, q2));
+  const auto prepare = [&](double sign) {
+    // Controls in superposition expose an entry point that ignores them.
+    for (size_t i = 0; i < width; ++i) {
+      __quantum__qis__ry__body(sign * (0.4 + static_cast<double>(i)),
+                               qubits[i]);
+    }
+  };
+  prepare(1.);
+  [&]<size_t... P, size_t... Q>(std::index_sequence<P...>,
+                                std::index_sequence<Q...>) {
+    entry(angles[P]..., qubits[Q]...);
+  }(std::make_index_sequence<Params>{}, std::make_index_sequence<width>{});
+
+  std::array<double, Params> parameters{};
+  std::copy_n(angles.begin(), Params, parameters.begin());
+  const auto adjoint =
+      mlir::qco::getStandardGateMatrix<GateOp>(parameters).adjoint();
+  const std::span<Qubit* const> all(qubits);
+  ASSERT_FALSE(
+      runtime.apply(adjoint, all.first<Controls>(), all.last<Targets>()));
+  prepare(-1.);
+  const auto state = value(runtime.takeState());
+  EXPECT_NEAR(std::abs(value(dd::getValueByIndex(state.edge, 0))), 1., 1e-9);
+}
+
+/// Call a generic controlled specialization with arguments in body order.
+///
+/// Controls go into an Array; a single target is passed directly, otherwise
+/// parameters and targets go into a Tuple.
+template <size_t Targets, size_t Params, size_t Controls, typename... Args>
+static void callGenericControlled(auto entry, Args... args) {
+  std::array<double, Params> parameters{};
+  std::array<Qubit*, Controls + Targets> qubits{};
+  size_t parameter = 0;
+  size_t qubit = 0;
+  (
+      [&] {
+        if constexpr (std::is_same_v<Args, double>) {
+          parameters[parameter++] = args;
+        } else {
+          qubits[qubit++] = args;
+        }
+      }(),
+      ...);
+  auto* controls = __quantum__rt__array_create_1d(sizeof(Qubit*), Controls);
+  for (size_t i = 0; i < Controls; ++i) {
+    std::memcpy(__quantum__rt__array_get_element_ptr_1d(
+                    controls, static_cast<int64_t>(i)),
+                static_cast<const void*>(&qubits[i]), sizeof(Qubit*));
+  }
+  if constexpr (Targets == 1 && Params == 0) {
+    entry(controls, qubits[Controls]);
+  } else {
+    constexpr auto parameterBytes = Params * sizeof(double);
+    auto* tuple = __quantum__rt__tuple_create(
+        static_cast<int64_t>(parameterBytes + (Targets * sizeof(Qubit*))));
+    auto* bytes = reinterpret_cast<std::byte*>(tuple);
+    if constexpr (Params > 0) {
+      std::memcpy(bytes, parameters.data(), parameterBytes);
+    }
+    std::memcpy(bytes + parameterBytes,
+                static_cast<const void*>(&qubits[Controls]),
+                Targets * sizeof(Qubit*));
+    entry(controls, tuple);
+    __quantum__rt__tuple_update_reference_count(tuple, -1);
+  }
+  __quantum__rt__array_update_reference_count(controls, -1);
+}
+
+TEST_F(QIRRuntimeTest, GateEntryPointsMatchGateMatrices) {
+#define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
+  {                                                                            \
+    SCOPED_TRACE(#NAME "__" #SUFFIX);                                          \
+    using Op = mlir::qco::KEY##Op;                                             \
+    expectEntryPointMatchesMatrix<Op, TARGETS, PARAMS, 0>(                     \
+        __quantum__qis__##NAME##__##SUFFIX);                                   \
+    expectEntryPointMatchesMatrix<Op, TARGETS, PARAMS, 1>(                     \
+        __quantum__qis__c##NAME##__##SUFFIX);                                  \
+    expectEntryPointMatchesMatrix<Op, TARGETS, PARAMS, 2>(                     \
+        __quantum__qis__cc##NAME##__##SUFFIX);                                 \
+    expectEntryPointMatchesMatrix<Op, TARGETS, PARAMS, 3>([](auto... args) {   \
+      callGenericControlled<TARGETS, PARAMS, 3>(                               \
+          __quantum__qis__##NAME##__##CTL_SUFFIX, args...);                    \
+    });                                                                        \
+  }
+#include "mqt/Conversion/GateTable.def"
 }
 
 TEST_F(QIRRuntimeTest, ResetGate) {
@@ -703,13 +552,6 @@ TEST_F(QIRRuntimeTest, BellPairDynamic) {
   EXPECT_THAT(sink.str(), ::testing::HasSubstr(expected.str()));
   __quantum__rt__result_release(r0);
   __quantum__rt__result_release(r1);
-}
-
-TEST_F(QIRRuntimeTest, PackageResizeWhenEnlargingState) {
-  // Acting on qubit 32 must extend the initially empty state.
-  auto* q32 = reinterpret_cast<Qubit*>(32UL);
-  __quantum__rt__initialize(nullptr);
-  __quantum__qis__h__body(q32);
 }
 
 TEST_F(QIRRuntimeTest, TakeStateReturnsStateAndResetsRuntime) {

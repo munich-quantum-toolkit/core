@@ -214,7 +214,7 @@ struct Execution {
           return jitSession.run();
         }
         if (capture) {
-          return jitSession.sample(numShots_, emit, &stateAvailable, false,
+          return jitSession.sample(numShots_, emit, &stateAvailable,
                                    &terminalOutput);
         }
         return jitSession.sampleCounts(numShots_, outcomes, &stateAvailable);
@@ -296,10 +296,9 @@ struct Execution {
             return jitSession.sampleBranchesWithRuntime(*worker, count, emit);
           }
           if (workerRuntime) {
-            return jitSession.sampleWithRuntime(*worker, count, emit, false);
+            return jitSession.sampleWithRuntime(*worker, count, emit);
           }
-          return (i == 0 ? jitSession : *peer)
-              .sample(count, emit, nullptr, false);
+          return (i == 0 ? jitSession : *peer).sample(count, emit);
         }();
         if (!code) {
           qdmi::diagnostics::error("DDSIM program failed: {0}",

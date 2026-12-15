@@ -55,6 +55,14 @@
 
 namespace dd {
 
+/// Draw a uniform sample from [0, 1) from the upper 53 bits of one draw.
+///
+/// libstdc++ computes `std::uniform_real_distribution` in `long double`, which
+/// AArch64 Linux emulates in software.
+[[nodiscard]] inline fp sampleUniform(std::mt19937_64& mt) {
+  return static_cast<fp>(mt() >> 11U) * 0x1.0p-53;
+}
+
 /// A qubit to sample, or a fixed classical bit in the output.
 using SamplingOutput = std::variant<Qubit, bool>;
 

@@ -641,6 +641,7 @@ def test_compile_program_output_format_convert_to_qir() -> None:
 
     assert isinstance(result, QIRProgram)
     assert result.profile == QIRProfile.ADAPTIVE
+    result.cleanup()
     assert "@__quantum__qis__h__body" in result.to_llvm_ir()
     assert not result.is_valid
 

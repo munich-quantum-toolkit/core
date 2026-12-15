@@ -399,13 +399,12 @@ Error Package::sampleBasis(const vEdge& state, std::string& result,
   const auto width = state.minWidth();
   result.assign(width, '0');
   auto* node = state.p;
-  std::uniform_real_distribution<fp> dist(0.0, 1.0);
   for (size_t i = 0; i < width; ++i) {
     auto p0 = measurementProbabilityZero(*node, epsilon);
     if (!p0) {
       return p0.takeError();
     }
-    if (dist(mt) < *p0) {
+    if (sampleUniform(mt) < *p0) {
       node = node->e[0].p;
     } else {
       result[i] = '1';
@@ -480,7 +479,6 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
       outcome[offset] = one ? '1' : '0';
     }
   };
-  std::uniform_real_distribution<fp> uniform(0., 1.);
   const auto visit = [&](auto&& self, const vNode* node,
                          size_t count) -> Error {
     while (node != nullptr && node->v >= lowest) {
@@ -502,7 +500,7 @@ Expected<std::map<std::string, size_t>> Package::sampleCounts(
             if (!probability) {
               return probability.takeError();
             }
-            const bool one = uniform(mt) >= *probability;
+            const bool one = sampleUniform(mt) >= *probability;
             write(*current, one);
             current = current->e[one ? 1 : 0].p;
           }
@@ -607,8 +605,7 @@ Expected<char> Package::measureOneCollapsing(vEdge& rootEdge, const Qubit index,
     return probabilities.takeError();
   }
   const auto [pzero, pone] = *probabilities;
-  std::uniform_real_distribution<fp> dist(0., 1.);
-  const bool one = dist(mt) >= pzero / (pzero + pone);
+  const bool one = sampleUniform(mt) >= pzero / (pzero + pone);
   collapse(rootEdge, index, one, one ? pone : pzero);
   return one ? '1' : '0';
 }
@@ -620,8 +617,7 @@ Error Package::resetQubit(vEdge& state, const Qubit qubit, std::mt19937_64& mt,
     return probabilities.takeError();
   }
   const auto [pzero, pone] = *probabilities;
-  std::uniform_real_distribution<fp> dist(0., 1.);
-  const bool one = dist(mt) >= pzero / (pzero + pone);
+  const bool one = sampleUniform(mt) >= pzero / (pzero + pone);
   collapse(state, qubit, one, one ? pone : pzero, /*resetToZero=*/true);
   return Error::success();
 }
