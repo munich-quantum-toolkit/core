@@ -3667,6 +3667,46 @@ def test_merged_symbolic_rotations_round_trip() -> None:
     )
 
 
+def test_merged_u_preserves_large_outer_phases() -> None:
+    """Keep offsets and avoid overflow when Qiskit adds the two outer U angles."""
+    theta = Parameter("theta")
+    circuit = QuantumCircuit(2)
+    circuit.h(0)
+    circuit.p(theta, 0)
+    circuit.p(theta, 1)
+    circuit.ry(0.4, 1)
+    circuit.p(theta, 1)
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    restored = program.to_qiskit()
+
+    assert restored.size() == 2
+    for angle in (1e16, 1e308):
+        np.testing.assert_allclose(
+            Operator(restored.assign_parameters({theta: angle})).data,
+            Operator(circuit.assign_parameters({theta: angle})).data,
+            atol=1e-12,
+            rtol=0,
+        )
+
+
+def test_native_u_fusion_preserves_large_phase_offset() -> None:
+    """Preserve the other U angle when folding a native phase gate."""
+    theta = Parameter("theta")
+    circuit = QuantumCircuit(1)
+    circuit.u(0, 0, theta, 0)
+    circuit.u(0.4, 0.2, 0, 0)
+    target = Target.from_configuration(basis_gates=["u"], num_qubits=1)
+    restored = compile_program(circuit, target=target, output=OutputFormat.QISKIT)
+    assert restored.size() == 1
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters({theta: 1e16})).data,
+        Operator(circuit.assign_parameters({theta: 1e16})).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+
 def test_long_rotation_sums_bind_after_qpy_round_trip() -> None:
     """Keep repeated terms compact and limit substitutions involving independent angles."""
     angles = ParameterVector("angles", 16)
@@ -3723,6 +3763,20 @@ def test_rotation_merge_keeps_deep_expressions_exportable() -> None:
     np.testing.assert_allclose(
         Operator(restored.assign_parameters(values)).data,
         Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
+
+    phases = QuantumCircuit(2)
+    phases.h(0)
+    phases.p(2 * angle, 0)
+    phases.u(0, 0, 2 * angle, 1)
+    phases.u(0.4, 0.2, 0, 1)
+    target = Target.from_configuration(basis_gates=["u", "cx"], num_qubits=2)
+    restored = compile_program(phases, target=target, output=OutputFormat.QISKIT)
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(phases.assign_parameters(values)).data,
         atol=1e-12,
         rtol=0,
     )
@@ -3821,7 +3875,6 @@ def test_symbolic_angles_for_qiskit_output() -> None:
 @pytest.mark.parametrize("tail", [None, library.RXGate, library.RYGate])
 def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate | library.RYGate] | None) -> None:
     """Keep positional arguments bindable through QPY and a second import after cancellation."""
-    # The second argument shares a name with the first local parameter.
     theta, phi = Parameter("a"), Parameter("p0")
     definition = QuantumCircuit(1)
     definition.rx(theta, 0)
@@ -3844,6 +3897,34 @@ def test_rotation_merge_retains_custom_gate_parameters(tail: type[library.RXGate
         assert restored.data[0].operation.params == circuit.data[0].operation.params
         assert restored.data[0].operation.definition.size() == (0 if tail is None else 1)
         np.testing.assert_allclose(Operator(restored.assign_parameters(values)).data, expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_merged_gate_arguments_avoid_name_conflicts(*, nested: bool) -> None:
+    """Bind a merged expression without shadowing a caller's other argument."""
+    a, b = (Parameter("a"), Parameter("b")) if nested else (Parameter("p1"), Parameter("p2"))
+    body = QuantumCircuit(1)
+    body.p(a, 0)
+    body.p(b, 0)
+    if nested:
+        inner = Gate("inner", 1, [b, a])
+        inner.definition = body
+        body = QuantumCircuit(1)
+        body.append(inner, [0])
+    circuit = QuantumCircuit(1)
+    circuit.append(body.to_gate(), [0])
+    program = QCProgram.from_qiskit(circuit).to_qco()
+    program.merge_single_qubit_rotation_gates()
+    restored = program.to_qiskit()
+
+    assert restored.data[0].operation.params == [a, b]
+    values = {a: 0.2, b: -0.37}
+    np.testing.assert_allclose(
+        Operator(restored.assign_parameters(values)).data,
+        Operator(circuit.assign_parameters(values)).data,
+        atol=1e-12,
+        rtol=0,
+    )
 
 
 def test_fusion_cancels_rotations_with_reused_custom_gate_parameter() -> None:

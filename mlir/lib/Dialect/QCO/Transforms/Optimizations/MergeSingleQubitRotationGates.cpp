@@ -203,6 +203,13 @@ static std::optional<RotationAxis> getRotationAxis(Operation* op) {
       .Default([](auto) { return std::nullopt; });
 }
 
+static Value normalizedAngle(RewriterBase& rewriter, Location loc,
+                             Value angle) {
+  return mqt::variantToValue(
+      rewriter, loc,
+      decomposition::normalizeRotationParameter(rewriter, loc, angle));
+}
+
 /// Constant gates share the matrix contract.
 ///
 /// Only runtime gates need symbolic formulas; return their phase with the
@@ -229,9 +236,7 @@ quaternionFromGate(UnitaryOpInterface op, const ScalarConsts& c,
     auto value = op.getParameter(i);
     auto& normalized = parameters[value];
     if (!normalized) {
-      normalized = mqt::variantToValue(
-          rewriter, loc,
-          decomposition::normalizeRotationParameter(rewriter, loc, value));
+      normalized = normalizedAngle(rewriter, loc, value);
     }
     return Val(rewriter, loc, normalized);
   };
@@ -348,7 +353,29 @@ static Quat hadamardConjugate(const Quat& q) {
   return {.w = q.w, .x = q.z, .y = -q.y, .z = q.x};
 }
 
-// Forward a phase into U without adding angles or losing large-angle offsets.
+// Allow the tree of a pair of reduced angles, but don't repeatedly expand
+// a synthesized expression when a greedy rewrite revisits its result.
+static bool isSimpleAngle(Value angle, unsigned depth = 8) {
+  auto* def = angle.getDefiningOp();
+  return def == nullptr ||
+         (depth != 0 && llvm::all_of(def->getOperands(), [depth](Value v) {
+            return isSimpleAngle(v, depth - 1);
+          }));
+}
+
+// Named inputs, gate formals and loop indices can reach symbolic exporters.
+// Only entry points with exclusively positional angles use runtime math.
+static bool hasRuntimeInputs(UnitaryOpInterface gate) {
+  auto function = gate->getParentOfType<func::FuncOp>();
+  return mqt::isEntryPoint(function) && function.getNumArguments() != 0 &&
+         llvm::all_of(function.getArguments(), [&](BlockArgument argument) {
+           return argument.getType().isF64() &&
+                  !function.getArgAttr(
+                      argument.getArgNumber(),
+                      mqt::MQTDialect::InputNameAttrHelper::getNameStr());
+         });
+}
+
 static LogicalResult mergeNativePhaseFactor(UOp op, PatternRewriter& rewriter) {
   auto next = dyn_cast<UOp>(*op.getQubitOut().user_begin());
   if (!next || next->getBlock() != op->getBlock() ||
@@ -391,19 +418,19 @@ static LogicalResult mergeNativePhaseFactor(UOp op, PatternRewriter& rewriter) {
     return failure();
   }
   rewriter.setInsertionPoint(next);
+  // Qiskit evaluates exp(i(φ + λ)), so reduce both operands to avoid
+  // overflow and lost offsets. Native runtime gates multiply phases directly.
+  if (!hasRuntimeInputs(op) && mqt::valueToConstantDouble(phi) != 0. &&
+      mqt::valueToConstantDouble(lambda) != 0.) {
+    if (!isSimpleAngle(phi) || !isSimpleAngle(lambda)) {
+      return failure();
+    }
+    phi = normalizedAngle(rewriter, next.getLoc(), phi);
+    lambda = normalizedAngle(rewriter, next.getLoc(), lambda);
+  }
   rewriter.replaceOpWithNewOp<UOp>(next, op.getQubitIn(), theta, phi, lambda);
   rewriter.eraseOp(op);
   return success();
-}
-
-// Allow the tree of a pair of reduced angles, but don't repeatedly expand
-// a synthesized expression when a greedy rewrite revisits its result.
-static bool isSimpleAngle(Value angle, unsigned depth = 8) {
-  auto* def = angle.getDefiningOp();
-  return def == nullptr ||
-         (depth != 0 && llvm::all_of(def->getOperands(), [depth](Value v) {
-            return isSimpleAngle(v, depth - 1);
-          }));
 }
 
 static bool isNumeric(UnitaryOpInterface gate) {
@@ -505,13 +532,9 @@ static LogicalResult mergeEquatorialHalfTurns(ROp op,
     return failure();
   }
   rewriter.setInsertionPoint(next);
-  const auto normalized = [&](Value angle) {
-    return mqt::variantToValue(rewriter, next.getLoc(),
-                               decomposition::normalizeRotationParameter(
-                                   rewriter, next.getLoc(), angle));
-  };
   auto difference = rewriter.createOrFold<arith::SubFOp>(
-      next.getLoc(), normalized(next.getPhi()), normalized(op.getPhi()));
+      next.getLoc(), normalizedAngle(rewriter, next.getLoc(), next.getPhi()),
+      normalizedAngle(rewriter, next.getLoc(), op.getPhi()));
   auto angle = rewriter.createOrFold<arith::MulFOp>(
       next.getLoc(), difference,
       mqt::constantFromScalar(rewriter, next.getLoc(), 2.));
@@ -843,10 +866,11 @@ struct MergeSingleQubitRotationGatesPattern final
     auto& [theta, phi, lambda, phase] = *angles;
     decomposition::RotationParameter correction = 0.;
     const auto absorb = [&](UnitaryOpInterface op, auto& angle) {
-      // P and U share a phase convention. RZ(a) differs by exp(-ia/2).
+      // Forward P only if it supplies the sole phase of U.
       const bool isP = isa<POp>(op);
-      if (isP && basis == Basis::U &&
-          mqt::parameterToConstantDouble(angle) == 0.) {
+      if (isP && basis == Basis::U && chain.size() == 2 &&
+          mqt::parameterToConstantDouble(phi) == 0. &&
+          mqt::parameterToConstantDouble(lambda) == 0.) {
         angle = op.getParameter(0);
         return;
       }
@@ -876,19 +900,6 @@ struct MergeSingleQubitRotationGatesPattern final
     return replaceChain(chain, rewriter,
                         decomposition::emitParameterizedEulerAngles(
                             rewriter, loc, input, *angles, synthesis));
-  }
-
-  // Named program parameters, gate formals and loop indices can escape to
-  // symbolic consumers. Only positional runtime inputs require general math.
-  static bool hasRuntimeInputs(UnitaryOpInterface gate) {
-    auto function = gate->getParentOfType<func::FuncOp>();
-    return mqt::isEntryPoint(function) && function.getNumArguments() != 0 &&
-           llvm::all_of(function.getArguments(), [&](BlockArgument argument) {
-             return argument.getType().isF64() &&
-                    !function.getArgAttr(
-                        argument.getArgNumber(),
-                        mqt::MQTDialect::InputNameAttrHelper::getNameStr());
-           });
   }
 
   /// Absorb diagonal gates into the outer angles of a single U.
@@ -1068,6 +1079,14 @@ struct MergeSingleQubitRotationGatesPattern final
         return failure();
       }
       if (target != nullptr) {
+        // Leave room for phase reduction in the exported expression.
+        const auto deepPhase = [](UnitaryOpInterface gate) {
+          return isa<POp>(gate) && !isSimpleAngle(gate.getParameter(0));
+        };
+        if (fusionBasis->singleQubit == decomposition::SingleQubitBasis::U &&
+            (deepPhase(chain.front()) || deepPhase(chain.back()))) {
+          return failure();
+        }
         return tryMergeDirectChain(chain, rewriter, *fusionBasis);
       }
       return mergeDynamicChain(chain, rewriter, *fusionBasis);

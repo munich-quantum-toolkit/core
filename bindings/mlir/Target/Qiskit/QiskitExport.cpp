@@ -3015,14 +3015,20 @@ collectGateFunctions(mlir::ModuleOp moduleOp, mlir::func::FuncOp entryPoint) {
 }
 
 [[nodiscard]] static ExportedGateDefinition
-collectGateDefinition(mlir::func::FuncOp function,
-                      const PayloadControlSupport* controlSupport) {
+collectGateDefinition(mlir::func::FuncOp function, const ExportState& entry,
+                      size_t& nextFormal) {
   const auto numParameters = gateParameterCount(function);
-  ExportState state(controlSupport);
+  ExportState state(entry.controlSupport);
   std::vector<std::string> formalParameters;
   formalParameters.reserve(numParameters);
   for (auto argument : function.getArguments().take_front(numParameters)) {
-    formalParameters.push_back("p" + std::to_string(argument.getArgNumber()));
+    // Qiskit substitutes one argument at a time. A formal must not share a
+    // name with a program input or a formal of an enclosing gate.
+    std::string name;
+    do {
+      name = "p" + std::to_string(nextFormal++);
+    } while (entry.parameterNames.contains(name));
+    formalParameters.push_back(std::move(name));
     state.parameters[argument] = Parameter::symbol(formalParameters.back());
   }
   const auto numQubits = function.getNumArguments() - numParameters;
@@ -3099,16 +3105,16 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
       payload != nullptr
           ? std::optional(PayloadControlSupport::forPayload(*payload))
           : std::nullopt;
-  const auto* controlSupport = support ? &*support : nullptr;
+  ExportState state(support ? &*support : nullptr);
+  collectParameters(function, state);
   const auto gateFunctions = collectGateFunctions(moduleOp, function);
   std::vector<ExportedGateDefinition> gateDefinitions;
   gateDefinitions.reserve(gateFunctions.size());
+  size_t nextFormal = 0;
   for (auto gateFunction : gateFunctions) {
     gateDefinitions.push_back(
-        collectGateDefinition(gateFunction, controlSupport));
+        collectGateDefinition(gateFunction, state, nextFormal));
   }
-  ExportState state(controlSupport);
-  collectParameters(function, state);
   materializeBooleanResults(function);
   prepareMeasurementStores(function);
   target = collectResources(function, state, target, use);
