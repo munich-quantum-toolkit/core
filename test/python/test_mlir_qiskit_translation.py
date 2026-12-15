@@ -189,6 +189,17 @@ def test_standard_gates_round_trip(gate: Gate) -> None:
     assert np.allclose(Operator(restored).data, Operator(circuit).data)
 
 
+def test_controlled_cu_keeps_its_relative_phase() -> None:
+    """An extra control wraps the whole CU, including its phase."""
+    circuit = QuantumCircuit(3)
+    circuit.append(AnnotatedOperation(library.CUGate(0.1, 0.2, 0.3, 0.4), ControlModifier(1)), [2, 0, 1])
+
+    restored = QCProgram.from_qiskit(circuit).to_qiskit()
+    np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data, atol=1e-12)
+    with pytest.raises(RuntimeError, match="Native import requires concrete gates"):
+        QCProgram.from_qiskit(circuit, native=True)
+
+
 def test_symbolic_standard_gates_round_trip() -> None:
     """Preserve each parameterized gate's identity when exporting symbols."""
     circuit = QuantumCircuit(4)

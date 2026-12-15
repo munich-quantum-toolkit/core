@@ -1066,6 +1066,10 @@ public:
             }
             result.permutation->push_back(position);
           }
+        } else if (!result.modifiers.empty() && result.name == "cu") {
+          // A modifier needs one gate to wrap. Keep CU's relative phase and
+          // controlled U together in its definition.
+          return result;
         } else if (!pythonStandardGateIdentity(terminal).is_none()) {
           result.standardGate = standardGateMapping(result.name);
           readParameters();
