@@ -1095,15 +1095,11 @@ private:
 
   [[nodiscard]] FailureOr<std::optional<bool>>
   constantCondition(const SyntaxExpressionId expression) {
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(expression));
-    if (!isConstant) {
+    MQT_OQ3_TRY_ASSIGN(value, constantValue(expression));
+    if (!value || value->type != ScalarType::Bool) {
       return std::optional<bool>{};
     }
-    MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(expression));
-    if (value.type != ScalarType::Bool) {
-      return std::optional<bool>{};
-    }
-    return std::optional<bool>(std::get<bool>(value.value));
+    return std::optional<bool>(std::get<bool>(value->value));
   }
 
   [[nodiscard]] const Symbol* lookup(StringRef name) const {
@@ -1357,12 +1353,10 @@ private:
     }
     // The width is part of the operand type, so it is always evaluated.
     const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  "angle width must be a constant integer expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(
+        constant,
+        requireConstant(*size, location,
+                        "angle width must be a constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location, "angle width must be an integer expression");
     }
@@ -1406,13 +1400,10 @@ private:
     }
     // The width is part of the operand type, so it is always evaluated.
     const llvm::SaveAndRestore evaluated(typeCheckOnly_, false);
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  "bit-register cast width must be a constant integer "
-                  "expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(constant,
+                       requireConstant(*size, location,
+                                       "bit-register cast width must be a "
+                                       "constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location,
                   "bit-register cast width must be an integer expression");
@@ -1482,12 +1473,11 @@ private:
     if (expressionProducesBool(syntaxId)) {
       return analyzeCondition(syntaxId);
     }
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
-    if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(syntaxId));
+    if (constant) {
       return addCondition({
           .kind = ConditionKind::Literal,
-          .literal = asDouble(constant) != 0.0,
+          .literal = asDouble(*constant) != 0.0,
           .bit = {},
       });
     }
@@ -1554,6 +1544,29 @@ private:
     default:
       return std::nullopt;
     }
+  }
+
+  /// Return the value of `id` if it is a compile-time constant expression.
+  [[nodiscard]] FailureOr<std::optional<Constant>>
+  constantValue(SyntaxExpressionId id) {
+    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(id));
+    if (!isConstant) {
+      return std::optional<Constant>{};
+    }
+    MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(id));
+    return std::optional<Constant>(value);
+  }
+
+  /// Return the value of `id`, or report `notConstant` at `location` if it is
+  /// not a compile-time constant expression.
+  [[nodiscard]] FailureOr<Constant> requireConstant(SyntaxExpressionId id,
+                                                    SMLoc location,
+                                                    const Twine& notConstant) {
+    MQT_OQ3_TRY_ASSIGN(value, constantValue(id));
+    if (!value) {
+      return fail(location, notConstant);
+    }
+    return *value;
   }
 
   [[nodiscard]] FailureOr<Constant>
@@ -2771,20 +2784,25 @@ private:
                                     ? program.expressions[*rhs].integerWidth
                                     : 64)
                              : 64;
-      const auto convertLiteral = [&](SyntaxExpressionId syntaxId,
-                                      ExpressionId& id) -> LogicalResult {
-        if (program.expressions[id].kind != ExpressionKind::Constant) {
-          return success();
+      // Constant operands that fit take the operation's uint width.
+      const auto convertLiteral = [&](ExpressionId& id) {
+        const auto& node = program.expressions[id];
+        if (node.kind != ExpressionKind::Constant || !isInteger(node.type)) {
+          return;
         }
-        MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
+        Constant constant{.type = node.type, .integerWidth = node.integerWidth};
+        if (node.type == ScalarType::Int) {
+          constant.value = std::get<int64_t>(node.constant);
+        } else {
+          constant.value = std::get<uint64_t>(node.constant);
+        }
         if (coerceUnsignedConstant(constant, width)) {
           id = addConstant(constant);
         }
-        return success();
       };
-      if (failed(convertLiteral(*expression.lhs, lhs)) ||
-          (rhs && !shift && failed(convertLiteral(*expression.rhs, *rhs)))) {
-        return failure();
+      convertLiteral(lhs);
+      if (rhs && !shift) {
+        convertLiteral(*rhs);
       }
       lhsType = program.expressions[lhs].type;
       rhsType = rhs ? std::optional<ScalarType>(program.expressions[*rhs].type)
@@ -3276,12 +3294,10 @@ private:
     if (!size) {
       return 1;
     }
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*size));
-    if (!isConstant) {
-      return fail(location,
-                  description + " must be a constant integer expression");
-    }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*size));
+    MQT_OQ3_TRY_ASSIGN(
+        constant, requireConstant(
+                      *size, location,
+                      description + " must be a constant integer expression"));
     if (!isInteger(constant.type)) {
       return fail(location, description + " must be an integer expression");
     }
@@ -3306,15 +3322,14 @@ private:
   [[nodiscard]] FailureOr<std::optional<uint64_t>>
   constantIndex(const SyntaxExpressionId id, const uint64_t width,
                 SMLoc location) {
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(id));
-    if (!isConstant) {
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(id));
+    if (!constant) {
       return std::optional<uint64_t>{};
     }
-    MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(id));
-    if (!isInteger(constant.type)) {
+    if (!isInteger(constant->type)) {
       return fail(location, "index must be an integer expression");
     }
-    auto value = asSigned(constant);
+    auto value = asSigned(*constant);
     if (!value) {
       return fail(location, "unsigned value does not fit in signed i64");
     }
@@ -3391,11 +3406,10 @@ private:
     bool positive = true;
     uint64_t stride = 1;
     if (slice.step) {
+      MQT_OQ3_TRY_ASSIGN(value, constantValue(*slice.step));
       Constant constant;
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*slice.step));
-      if (isConstant) {
-        MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(*slice.step));
-        constant = value;
+      if (value) {
+        constant = *value;
       } else {
         MQT_OQ3_TRY_ASSIGN(step, analyzeExpression(*slice.step));
         const auto form = buildAffineForm(step);
@@ -3805,16 +3819,14 @@ private:
                      });
     }
     if (declaration.isConst) {
-      MQT_OQ3_TRY_ASSIGN(isConstant,
-                         declaration.initializer
-                             ? isConstantExpression(*declaration.initializer)
-                             : FailureOr<bool>(false));
-      if (!isConstant) {
+      if (!declaration.initializer) {
         return fail(location,
                     "const declaration requires a constant initializer");
       }
-      MQT_OQ3_TRY_ASSIGN(initializer,
-                         evaluateConstant(*declaration.initializer));
+      MQT_OQ3_TRY_ASSIGN(
+          initializer,
+          requireConstant(*declaration.initializer, location,
+                          "const declaration requires a constant initializer"));
       MQT_OQ3_TRY_ASSIGN(constant,
                          promoteConstInitializer(initializer, type, location));
       if (integerWidth != 0) {
@@ -3896,11 +3908,10 @@ private:
                       SyntaxExpressionId value) {
     const auto location = syntax.expressions[value].location;
     if (type == ScalarType::Angle) {
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(value));
-      if (!isConstant) {
-        return fail(location, "angle values require compile-time values");
-      }
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(value));
+      MQT_OQ3_TRY_ASSIGN(
+          constant,
+          requireConstant(value, location,
+                          "angle values require compile-time values"));
       MQT_OQ3_TRY_ASSIGN(converted,
                          convertToFixedAngle(constant, width, location));
       return addConstant(converted);
@@ -4140,12 +4151,10 @@ private:
     }
     int64_t dimension = 0;
     if (expression.rhs) {
-      MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(*expression.rhs));
-      if (!isConstant) {
-        return fail(expression.location,
-                    "sizeof dimension must be a compile-time integer");
-      }
-      MQT_OQ3_TRY_ASSIGN(value, evaluateConstant(*expression.rhs));
+      MQT_OQ3_TRY_ASSIGN(
+          value,
+          requireConstant(*expression.rhs, expression.location,
+                          "sizeof dimension must be a compile-time integer"));
       if (!isInteger(value.type) || !asSigned(value)) {
         return fail(expression.location,
                     "sizeof dimension must be an integer that fits in i64");
@@ -5678,13 +5687,11 @@ private:
       SwitchCase switchCase;
       switchCase.labels.reserve(syntaxCase.labels.size());
       for (const auto labelExpression : syntaxCase.labels) {
-        MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(labelExpression));
-        if (!isConstant) {
-          return fail(
-              syntax.expressions[labelExpression].location,
-              "switch case labels must be constant integer expressions");
-        }
-        MQT_OQ3_TRY_ASSIGN(label, evaluateConstant(labelExpression));
+        MQT_OQ3_TRY_ASSIGN(
+            label,
+            requireConstant(
+                labelExpression, syntax.expressions[labelExpression].location,
+                "switch case labels must be constant integer expressions"));
         if (!isInteger(label.type)) {
           return fail(syntax.expressions[labelExpression].location,
                       "switch case labels must have integer type");
@@ -5766,14 +5773,13 @@ private:
   analyzeCondition(const SyntaxExpressionId syntaxId) {
     const auto& condition = syntax.expressions[syntaxId];
     ConditionExpression typed{};
-    MQT_OQ3_TRY_ASSIGN(isConstant, isConstantExpression(syntaxId));
-    if (isConstant) {
-      MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(syntaxId));
-      if (constant.type != ScalarType::Bool) {
+    MQT_OQ3_TRY_ASSIGN(constant, constantValue(syntaxId));
+    if (constant) {
+      if (constant->type != ScalarType::Bool) {
         return fail(condition.location, "condition must have bool type");
       }
       typed.kind = ConditionKind::Literal;
-      typed.literal = std::get<bool>(constant.value);
+      typed.literal = std::get<bool>(constant->value);
       return addCondition(typed);
     }
     switch (condition.kind) {
@@ -6146,13 +6152,10 @@ private:
         uint64_t count = 1;
         std::optional<ExpressionId> operand;
         if (modifier.argument) {
-          MQT_OQ3_TRY_ASSIGN(isConstant,
-                             isConstantExpression(*modifier.argument));
-          if (!isConstant) {
-            return fail(call.location,
-                        "gate control count must be a constant integer");
-          }
-          MQT_OQ3_TRY_ASSIGN(constant, evaluateConstant(*modifier.argument));
+          MQT_OQ3_TRY_ASSIGN(
+              constant,
+              requireConstant(*modifier.argument, call.location,
+                              "gate control count must be a constant integer"));
           const auto signedCount =
               isInteger(constant.type) ? asSigned(constant) : std::nullopt;
           if (!signedCount || *signedCount <= 0) {
