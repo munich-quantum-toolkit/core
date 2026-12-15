@@ -16,6 +16,8 @@
 #include "dd/LinkedListBase.hpp"
 #include "dd/statistics/MemoryManagerStatistics.hpp"
 
+#include "llvm/Support/Compiler.h"
+
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -102,6 +104,7 @@ public:
       auto* const begin = storage.get();
       auto* const end =
           begin == chunks.back().first.get() ? chunkIt : begin + bytes;
+      __asan_unpoison_memory_region(begin, end - begin);
       for (auto* it = begin; it != end; it += sizeof(T)) {
         auto* entry = reinterpret_cast<T*>(it);
         if (keep(*entry)) {
@@ -115,6 +118,13 @@ public:
     }
     tail->setNext(nullptr);
     available = head.next();
+#if LLVM_ADDRESS_SANITIZER_BUILD
+    for (auto* entry = available; entry != nullptr;) {
+      auto* const next = entry->next();
+      __asan_poison_memory_region(entry, sizeof(T));
+      entry = next;
+    }
+#endif
     stats.numUsed = used;
     stats.numAvailableForReuse = free;
   }
