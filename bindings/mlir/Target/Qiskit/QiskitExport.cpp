@@ -3132,7 +3132,8 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
         hasCompositePower |= llvm::isa<mlir::qc::PowOp>(operation);
       }
     } else if (operation != moduleOp &&
-               !llvm::isa<mlir::arith::ConstantOp>(operation)) {
+               !llvm::isa<mlir::arith::ConstantOp, mlir::qc::YieldOp>(
+                   operation)) {
       scalarOperations.push_back(operation);
     }
   });
