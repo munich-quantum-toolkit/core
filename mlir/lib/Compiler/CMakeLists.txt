@@ -122,7 +122,9 @@ add_mlir_library(
   MQTCompilerPipeline
   EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
+  MapResonatorQubits.cpp
   Pipeline.cpp
+  ResonatorPlacement.cpp
   ResonatorRouting.cpp
   ResonatorScheduler.cpp
   TerminalReadout.cpp

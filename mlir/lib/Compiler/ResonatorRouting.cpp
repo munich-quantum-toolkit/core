@@ -29,8 +29,10 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 
@@ -42,6 +44,7 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -55,18 +58,10 @@ namespace {
 
 using SiteId = CompilerTarget::SiteId;
 
-struct Route {
-  SiteId bus;
-  bool busFirst;
-};
-
-using Routes = DenseMap<std::pair<SiteId, SiteId>, Route>;
-
 } // namespace
 
-// Return whether a symmetric CZ needs its operands reversed at these sites.
-static std::optional<bool> reverseNativeCZ(const CompilerTarget& target,
-                                           SiteId a, SiteId b) {
+std::optional<bool> reverseNativeCZ(const CompilerTarget& target, SiteId a,
+                                    SiteId b) {
   if (target.supports(CompilerTarget::GateKind::CZ, std::array{a, b})) {
     return false;
   }
@@ -112,13 +107,24 @@ void forEachVirtualCZ(const CompilerTarget& target, ArrayRef<SiteId> sites,
   }
 }
 
-static std::optional<std::array<qc::StaticOp, 2>> staticCZ(qc::CtrlOp ctrl) {
-  if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1) {
-    return std::nullopt;
+bool isResonatorCZ(qc::CtrlOp ctrl, bool allowSupport) {
+  if (!ctrl || ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1) {
+    return false;
   }
-  auto unitary =
-      mqt::getSoleBodyUnitary<qc::UnitaryOpInterface>(*ctrl.getBody());
-  if (!unitary || !isa<qc::ZOp>(unitary.getOperation())) {
+  auto& body = *ctrl.getBody();
+  if (llvm::hasSingleElement(body.without_terminator())) {
+    return isa<qc::ZOp>(body.front());
+  }
+  if (!allowSupport) {
+    return false;
+  }
+  auto unitary = mqt::getSoleBodyUnitary<qc::UnitaryOpInterface>(body);
+  return unitary && isa<qc::ZOp>(unitary.getOperation());
+}
+
+static std::optional<std::array<qc::StaticOp, 2>> staticCZ(qc::CtrlOp ctrl,
+                                                           bool allowSupport) {
+  if (!isResonatorCZ(ctrl, allowSupport)) {
     return std::nullopt;
   }
   auto control = ctrl.getControl(0).getDefiningOp<qc::StaticOp>();
@@ -129,195 +135,219 @@ static std::optional<std::array<qc::StaticOp, 2>> staticCZ(qc::CtrlOp ctrl) {
   return std::nullopt;
 }
 
-static void setCZOperands(qc::CtrlOp ctrl, Value control, Value target) {
-  ctrl.getControlsMutable()[0].set(control);
-  ctrl.getTargetsMutable()[0].set(target);
+void setCZOperands(RewriterBase& rewriter, qc::CtrlOp ctrl, Value control,
+                   Value target) {
+  rewriter.modifyOpInPlace(ctrl, [&] {
+    ctrl.getControlsMutable()[0].set(control);
+    ctrl.getTargetsMutable()[0].set(target);
+  });
 }
 
-static std::optional<resonator::Gate> starGate(Operation& op,
-                                               const CompilerTarget& target,
-                                               const Routes& routes,
-                                               SiteId bus) {
-  if (auto rotation = dyn_cast<qc::ROp>(op)) {
-    auto q = rotation.getQubitIn().getDefiningOp<qc::StaticOp>();
-    if (q && std::cmp_not_equal(q.getIndex(), bus)) {
-      return resonator::Gate{q.getIndex(), std::nullopt};
+ResonatorAnalysis::ResonatorAnalysis(Operation*, AnalysisManager& analyses) {
+  const auto& target =
+      analyses.getAnalysis<TargetEnvironmentAnalysis>().environment().target();
+  computational = target.placeableSites();
+  forEachVirtualCZ(target, computational,
+                   [&](auto a, auto b, auto r, bool first) {
+                     busIndex.try_emplace(r, 0);
+                     auto& pair = pairs[std::minmax(a, b)];
+                     (a < b ? pair.forward : pair.reverse).push_back(r);
+                     busFirst.try_emplace({*target.vertexForSite(b), r}, first);
+                   });
+  for (auto id : target.siteIds()) {
+    if (auto it = busIndex.find(id); it != busIndex.end()) {
+      it->second = buses.size();
+      buses.push_back(id);
     }
   }
-  auto ctrl = dyn_cast<qc::CtrlOp>(op);
-  // Keep eager classical computations inside modifiers in program order.
-  if (!ctrl || !llvm::hasSingleElement(ctrl.getBody()->without_terminator())) {
-    return std::nullopt;
-  }
-  auto sites = staticCZ(ctrl);
-  if (!sites) {
-    return std::nullopt;
-  }
-  const auto a = static_cast<SiteId>((*sites)[0].getIndex());
-  const auto b = static_cast<SiteId>((*sites)[1].getIndex());
-  if (!routes.contains({a, b}) || !routes.contains({b, a}) ||
-      reverseNativeCZ(target, a, b)) {
-    return std::nullopt;
-  }
-  return resonator::Gate{static_cast<uint64_t>(a), static_cast<uint64_t>(b)};
 }
 
-static void
-emitStarSchedule(ArrayRef<resonator::Gate> gates, ArrayRef<Operation*> ops,
-                 Operation& boundary, const Routes& routes, SiteId bus,
-                 OpBuilder& builder,
-                 function_ref<void(Location, Value, Value)> emitMove) {
-  // All input SSA definitions dominate this boundary. Only result-free
-  // gates move here. Constants and static site handles stay in place.
-  builder.setInsertionPoint(&boundary);
-  Value r = qc::StaticOp::create(builder, ops.front()->getLoc(),
-                                 static_cast<uint64_t>(bus));
-  std::optional<uint64_t> resident;
-  Value residentQubit;
-  const auto lowerGate = [&](size_t index,
-                             std::optional<uint64_t> nextResident) {
-    auto* gate = ops[index];
-    const auto& [a, b] = gates[index];
-    auto loc = gate->getLoc();
-    const bool changeResident = resident != nextResident;
-    if (changeResident && resident) {
-      emitMove(loc, residentQubit, r);
-    }
-    if (b) {
-      auto ctrl = cast<qc::CtrlOp>(gate);
-      const bool movesControl = *nextResident == a;
-      if (changeResident) {
-        residentQubit = movesControl ? ctrl.getControl(0) : ctrl.getTarget(0);
-        emitMove(loc, residentQubit, r);
-      }
-      Value stationary = movesControl ? ctrl.getTarget(0) : ctrl.getControl(0);
-      const bool busFirst =
-          routes.at({*nextResident, movesControl ? *b : a}).busFirst;
-      setCZOperands(ctrl, busFirst ? r : stationary, busFirst ? stationary : r);
-    }
-    resident = nextResident;
-    gate->moveBefore(&boundary);
-  };
-  resonator::forEachScheduledGate(gates, lowerGate);
-  if (resident) {
-    emitMove(ops.back()->getLoc(), residentQubit, r);
+// A standalone routing pass may use only a few of the calibrated pairs.
+ArrayRef<size_t> ResonatorAnalysis::commonBuses(const CompilerTarget& target,
+                                                SiteId a, SiteId b) {
+  auto it = pairs.find(std::minmax(a, b));
+  if (it == pairs.end()) {
+    return {};
   }
+  auto& pair = it->second;
+  if (pair.eligible) {
+    return *pair.eligible;
+  }
+  auto& common = pair.eligible.emplace();
+  if (pair.reverse.empty() || pair.forward.empty() ||
+      reverseNativeCZ(target, a, b).has_value()) {
+    return {};
+  }
+  for (auto bus : pair.forward) {
+    if (llvm::is_contained(pair.reverse, bus)) {
+      common.push_back(busIndex.at(bus));
+    }
+  }
+  llvm::sort(common);
+  common.erase(llvm::unique(common), common.end());
+  return common;
 }
 
 static void
-scheduleStarBlock(Block& block, const CompilerTarget& target,
-                  const Routes& routes, SiteId bus, OpBuilder& builder,
-                  function_ref<void(Location, Value, Value)> emitMove,
-                  function_ref<void(qc::CtrlOp)> lowerCZ) {
-  SmallVector<resonator::Gate> gates;
+schedulePlacedBlock(Block& block, const CompilerTarget& target,
+                    ResonatorAnalysis& routes, IRRewriter& rewriter,
+                    function_ref<void(Location, Value, Value)> emitMove,
+                    function_ref<void(qc::CtrlOp)> lowerCZ) {
+  SmallVector<resonator::PlacedGate> gates;
   SmallVector<Operation*> ops;
-  size_t czCount = 0;
+  SmallVector<Value> homes(target.numSites());
+  SmallVector<Value> buses(routes.buses.size());
+  size_t afterLastCZ = 0;
   for (auto& op : llvm::make_early_inc_range(block)) {
     if (isa<qc::StaticOp>(op) || op.hasTrait<OpTrait::ConstantLike>()) {
       continue;
     }
-    if (auto gate = starGate(op, target, routes, bus)) {
-      if (gate->b) {
-        ++czCount;
+    if (auto rotation = dyn_cast<qc::ROp>(op)) {
+      if (afterLastCZ == 0) {
+        continue;
       }
-      // Rotations before the first CZ already precede every resonator load.
-      if (czCount != 0) {
-        gates.push_back(*gate);
+      if (auto site = rotation.getQubitIn().getDefiningOp<qc::StaticOp>()) {
+        const auto id = static_cast<SiteId>(site.getIndex());
+        if (auto a = target.vertexForSite(id);
+            a && !routes.busIndex.contains(id)) {
+          // Keep rotations before this home's first CZ in place.
+          if (!homes[*a]) {
+            continue;
+          }
+          gates.push_back({*a, std::nullopt, {}});
+          ops.push_back(&op);
+          continue;
+        }
+      }
+    }
+    auto ctrl = dyn_cast<qc::CtrlOp>(op);
+    if (auto sites = staticCZ(ctrl, /*allowSupport=*/false)) {
+      auto [a, b] = *sites;
+      const auto leftSite = static_cast<SiteId>(a.getIndex());
+      const auto rightSite = static_cast<SiteId>(b.getIndex());
+      auto eligible = routes.commonBuses(target, leftSite, rightSite);
+      if (!eligible.empty() ||
+          (!routes.busIndex.contains(leftSite) &&
+           !routes.busIndex.contains(rightSite) &&
+           reverseNativeCZ(target, leftSite, rightSite).has_value())) {
+        const auto left = *target.vertexForSite(leftSite);
+        const auto right = *target.vertexForSite(rightSite);
+        homes[left] = a;
+        homes[right] = b;
+        gates.push_back({left, right, eligible});
         ops.push_back(&op);
+        afterLastCZ = gates.size();
+        continue;
       }
-      continue;
     }
-    if (czCount > 1) {
-      emitStarSchedule(gates, ops, op, routes, bus, builder, emitMove);
-    } else if (czCount == 1) {
-      lowerCZ(cast<qc::CtrlOp>(ops.front()));
+    if (afterLastCZ != 0) {
+      auto loc = ops.front()->getLoc();
+      auto* boundary = &op;
+      if (afterLastCZ < gates.size()) {
+        // Restoring all residents here leaves the final rotations at home.
+        boundary = ops[afterLastCZ];
+        gates.truncate(afterLastCZ);
+      }
+      rewriter.setInsertionPoint(boundary);
+      const auto busValue = [&](size_t r) -> Value {
+        if (!buses[r]) {
+          buses[r] = qc::StaticOp::create(
+              rewriter, loc, static_cast<uint64_t>(routes.buses[r]));
+        }
+        return buses[r];
+      };
+
+      resonator::schedulePlacedGates(
+          gates, homes.size(), routes.buses.size(),
+          [&](size_t home, size_t r) {
+            emitMove(loc, homes[home], busValue(r));
+          },
+          [&](size_t i, size_t home, size_t r) {
+            auto cz = cast<qc::CtrlOp>(ops[i]);
+            Value bus = busValue(r);
+            Value peer = homes[home];
+            const bool first = routes.busFirst.at({home, routes.buses[r]});
+            setCZOperands(rewriter, cz, first ? bus : peer, first ? peer : bus);
+            rewriter.moveOpBefore(cz, boundary);
+          },
+          [&](size_t i) {
+            if (gates[i].b) {
+              lowerCZ(cast<qc::CtrlOp>(ops[i]));
+            }
+            rewriter.moveOpBefore(ops[i], boundary);
+          });
+      std::ranges::fill(homes, Value{});
+      gates.clear();
+      ops.clear();
+      afterLastCZ = 0;
     }
-    gates.clear();
-    ops.clear();
-    czCount = 0;
-    if (auto ctrl = dyn_cast<qc::CtrlOp>(op)) {
+    if (ctrl) {
       lowerCZ(ctrl);
     }
   }
 }
 
 static void insertResonatorMoves(ModuleOp moduleOp,
-                                 const CompilerTarget& target) {
-  if (llvm::none_of(target.operations(), [](const auto& operation) {
-        return operation.canonicalName() == "move";
-      })) {
-    return;
-  }
-  auto subset = target.placeableSiteSubset();
-  const ArrayRef<SiteId> placeable =
-      subset ? ArrayRef<SiteId>(*subset) : target.siteIds();
-  Routes routes;
-  DenseSet<SiteId> buses;
-  forEachVirtualCZ(target, placeable, [&](auto a, auto b, auto r, bool first) {
-    routes.try_emplace({a, b}, Route{r, first});
-    buses.insert(r);
-  });
+                                 const CompilerTarget& target,
+                                 ResonatorAnalysis& routes) {
   func::FuncOp move;
-  OpBuilder builder(moduleOp.getContext());
+  IRRewriter rewriter(moduleOp.getContext());
   const auto emitMove = [&](Location loc, Value qubit, Value bus) {
     if (!move) {
-      SmallVector<Type, 2> types(2, qc::QubitType::get(moduleOp.getContext()));
-      move = func::FuncOp::create(moduleOp.getLoc(), "move",
-                                  builder.getFunctionType(types, {}));
+      const Type qubitType = qc::QubitType::get(moduleOp.getContext());
+      move = func::FuncOp::create(
+          moduleOp.getLoc(), "move",
+          rewriter.getFunctionType({qubitType, qubitType}, {}));
       move.setPrivate();
       move->setAttr(mqt::MQTDialect::SourceNameAttrHelper::getNameStr(),
-                    builder.getStringAttr("move"));
+                    rewriter.getStringAttr("move"));
       SymbolTable(moduleOp).insert(move);
     }
-    func::CallOp::create(builder, loc, move, ValueRange{qubit, bus});
+    func::CallOp::create(rewriter, loc, move, ValueRange{qubit, bus});
   };
   const auto lowerCZ = [&](qc::CtrlOp ctrl) {
-    auto sites = staticCZ(ctrl);
+    auto sites = staticCZ(ctrl, /*allowSupport=*/true);
     if (!sites) {
       return;
     }
     auto [a, b] = *sites;
-    if (auto reverse =
-            reverseNativeCZ(target, static_cast<SiteId>(a.getIndex()),
-                            static_cast<SiteId>(b.getIndex()))) {
+    const auto left = static_cast<SiteId>(a.getIndex());
+    const auto right = static_cast<SiteId>(b.getIndex());
+    if (auto reverse = reverseNativeCZ(target, left, right)) {
       if (*reverse) {
-        setCZOperands(ctrl, b.getResult(), a.getResult());
+        setCZOperands(rewriter, ctrl, b.getResult(), a.getResult());
       }
       return;
     }
-    auto route = routes.find({a.getIndex(), b.getIndex()});
-    if (route == routes.end()) {
-      std::swap(a, b);
-      route = routes.find({a.getIndex(), b.getIndex()});
-    }
-    if (route == routes.end()) {
+    const auto it = routes.pairs.find(std::minmax(left, right));
+    if (it == routes.pairs.end()) {
       return;
     }
-    const auto [resonator, first] = route->second;
-    builder.setInsertionPoint(ctrl);
-    Value r = qc::StaticOp::create(builder, ctrl.getLoc(),
+    const auto [resonator, moveLower] = it->second.closedRoute();
+    if (moveLower != (left < right)) {
+      std::swap(a, b);
+    }
+    const bool first = routes.busFirst.at(
+        {*target.vertexForSite(static_cast<SiteId>(b.getIndex())), resonator});
+    rewriter.setInsertionPoint(ctrl);
+    Value r = qc::StaticOp::create(rewriter, ctrl.getLoc(),
                                    static_cast<uint64_t>(resonator));
     emitMove(ctrl.getLoc(), a.getResult(), r);
-    setCZOperands(ctrl, first ? r : b.getResult(), first ? b.getResult() : r);
-    builder.setInsertionPointAfter(ctrl);
+    setCZOperands(rewriter, ctrl, first ? r : b.getResult(),
+                  first ? b.getResult() : r);
+    rewriter.setInsertionPointAfter(ctrl);
     emitMove(ctrl.getLoc(), a.getResult(), r);
   };
-  if (buses.size() == 1) {
-    moduleOp.walk([&](Block* block) {
-      if (isa<func::FuncOp>(block->getParentOp())) {
-        scheduleStarBlock(*block, target, routes, *buses.begin(), builder,
-                          emitMove, lowerCZ);
-        return;
-      }
-      for (auto ctrl :
-           llvm::make_early_inc_range(block->getOps<qc::CtrlOp>())) {
-        lowerCZ(ctrl);
-      }
-    });
-  } else {
-    moduleOp.walk(lowerCZ);
-  }
-  if (!routes.empty()) {
+  moduleOp.walk([&](Block* block) {
+    if (!routes.buses.empty() && isa<func::FuncOp>(block->getParentOp())) {
+      schedulePlacedBlock(*block, target, routes, rewriter, emitMove, lowerCZ);
+      return;
+    }
+    for (auto ctrl : llvm::make_early_inc_range(block->getOps<qc::CtrlOp>())) {
+      lowerCZ(ctrl);
+    }
+  });
+  if (!routes.pairs.empty()) {
     scheduleTerminalReadout(moduleOp);
   }
 }
@@ -345,6 +375,7 @@ protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     if (!moduleOp->hasAttr(mqt::TargetEnvAttr::name)) {
+      markAllAnalysesPreserved();
       return;
     }
     const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
@@ -353,7 +384,15 @@ protected:
       signalPassFailure();
       return;
     }
-    insertResonatorMoves(moduleOp, environment.environment().target());
+    const auto& target = environment.environment().target();
+    if (llvm::none_of(target.operations(), [](const auto& operation) {
+          return operation.canonicalName() == "move";
+        })) {
+      markAllAnalysesPreserved();
+      return;
+    }
+    insertResonatorMoves(moduleOp, target, getAnalysis<ResonatorAnalysis>());
+    markAnalysesPreserved<TargetEnvironmentAnalysis, ResonatorAnalysis>();
   }
 };
 
