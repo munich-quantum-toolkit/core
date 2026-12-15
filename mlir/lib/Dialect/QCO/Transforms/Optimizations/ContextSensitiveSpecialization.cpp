@@ -12,6 +12,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
@@ -482,8 +483,10 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       }
       continue;
     }
-    if (isa<SWAPOp>(op) || (!fromReset && isa<BarrierOp>(op))) {
-      for (auto [i, input] : llvm::enumerate(op.getOperands())) {
+    if (isa<SWAPOp>(op) || (!fromReset && isa<BarrierOp>(op)) ||
+        (fromReset && getLiteralRotationAngle(&op) == 0.)) {
+      auto wires = op.getOperands().take_front(op.getNumResults());
+      for (auto [i, input] : llvm::enumerate(wires)) {
         auto state = known.lookup(input);
         if (state != State::Unknown) {
           known.erase(input);

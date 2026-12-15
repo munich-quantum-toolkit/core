@@ -49,7 +49,7 @@ std::optional<double> attributeToDouble(Attribute attr) {
   return std::nullopt;
 }
 
-static Attribute getLiteral(Value value) {
+Attribute getLiteral(Value value) {
   if (auto literal = value.getDefiningOp<arith::ConstantOp>()) {
     return literal.getValue();
   }

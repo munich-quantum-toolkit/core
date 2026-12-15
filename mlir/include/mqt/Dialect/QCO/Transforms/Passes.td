@@ -26,6 +26,13 @@ def CombineControlledGates
   let summary =
       "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Reset propagation and Toffoli reduction look through identity gates
+    and exact zero-angle P, RX, RY, RZ, RXX, RYY, RZX and RZZ operations.
+    Outside gate bodies, the pass removes these identities to expose
+    adjacent controls. Adjacent fixed single-qubit inverses or rotations
+    of the same kind with exactly opposite literal angles also cancel
+    on the same ordered wires between controlled operations.
+
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
@@ -70,14 +77,21 @@ def CombineControlledGates
     second operation, retaining dominance of captured parameters. Bodies stay
     within their block; the pass does not combine across loop iterations.
 
-    The pass concatenates bodies in order. Quantum simplification or rotation fusion
-    can simplify the combined body. Target pipelines preserve native control
-    groups and their bodies, including fixed-parameter operations. They retain
-    native controlled U fusion, then unroll surviving composites before routing
-    and native synthesis. Combining is a separate pass so canonicalization does
-    not recreate composite target operations. Set `use-target=true` to use this
-    target-aware behavior with the attached `mqt.target_env`; the default
-    combines gates independently of target metadata.
+    If each body contains just one fixed single-qubit gate and the gates
+    are inverses, the controls cancel. When removing an identity creates
+    a choice of groupings, target compilation can compare the original
+    runs with one regrouped circuit after routing and native synthesis.
+    If either cancellation leaves the same fixed gate, the existing
+    run takes precedence. Both groupings use the same rotation plans
+    when available. The compiler selects the regrouped circuit only
+    if it reduces the two-qubit or total gate count without increasing
+    either.
+    Target pipelines preserve native control groups and their bodies, including
+    fixed-parameter operations. They retain native controlled U fusion,
+    then unroll surviving composites before routing and native synthesis.
+    Keeping this pass separate prevents canonicalization from recreating
+    composite target operations. Set `use-target=true` to use the attached
+    `mqt.target_env`. The default ignores target metadata.
   }];
 }
 
