@@ -92,15 +92,8 @@ namespace mqt::bindings::qiskit {
 using ParameterValue = mlir::mqt::FloatParameter;
 using mlir::mqt::FloatExpression;
 
-namespace {
-/// A parameter in scope: its value and the symbol that declares it.
-struct ScopedParameter {
-  mlir::Value value;
-  const Parameter::Symbol* declaration = nullptr;
-};
-} // namespace
-using LocalParameters = llvm::StringMap<ScopedParameter>;
-using GlobalParameters = llvm::StringMap<ScopedParameter>;
+using LocalParameters = llvm::StringMap<mlir::Value>;
+using GlobalParameters = llvm::StringMap<mlir::Value>;
 using ParameterIdentities = llvm::StringMap<std::optional<std::string>>;
 
 namespace {
@@ -262,12 +255,7 @@ parameterValueImpl(mlir::qc::QCProgramBuilder& builder,
                                  "' is not defined in this circuit scope");
       }
     }
-    const auto* declaration = found->second.declaration;
-    if (declaration == nullptr || declaration->group != symbol->group) {
-      throw std::runtime_error("Qiskit parameter symbol '" + symbol->name +
-                               "' has conflicting group metadata");
-    }
-    return found->second.value;
+    return found->second;
   }
 
   if (const auto* unary = parameter.getUnary()) {
@@ -1577,10 +1565,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                 requireExactLoopParameter(loop.step > 0 ? loop.stop - 1
                                                         : loop.stop + 1);
                 const auto* symbol = loop.parameter->getSymbol();
-                parameters[symbol->name] = {
-                    loopParameterValue(builder, counter, loop),
-                    symbol,
-                };
+                parameters[symbol->name] =
+                    loopParameterValue(builder, counter, loop);
               }
               translateBlock(*body, parameters);
             } else {
@@ -1593,12 +1579,9 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
                   requireExactLoopParameter(loop.values[begin]);
                   auto parameters = localParameters;
                   const auto* symbol = loop.parameter->getSymbol();
-                  parameters[symbol->name] = {
-                      mlir::mqt::constantFromScalar(
-                          builder, builder.getLoc(),
-                          static_cast<double>(loop.values[begin])),
-                      symbol,
-                  };
+                  parameters[symbol->name] = mlir::mqt::constantFromScalar(
+                      builder, builder.getLoc(),
+                      static_cast<double>(loop.values[begin]));
                   translateBlock(*body, parameters);
                   return;
                 }
@@ -1626,11 +1609,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
         if (loop.parameter) {
           requireExactLoopParameter(value);
           const auto* symbol = loop.parameter->getSymbol();
-          parameters[symbol->name] = {
-              mlir::mqt::constantFromScalar(builder, builder.getLoc(),
-                                            static_cast<double>(value)),
-              symbol,
-          };
+          parameters[symbol->name] = mlir::mqt::constantFromScalar(
+              builder, builder.getLoc(), static_cast<double>(value));
         }
         translateBlock(*body, parameters);
       }
@@ -1659,10 +1639,8 @@ static void translateControlFlow(mlir::qc::QCProgramBuilder& builder,
       auto parameters = localParameters;
       if (loop.parameter) {
         const auto* symbol = loop.parameter->getSymbol();
-        parameters[symbol->name] = {
-            loopParameterValue(builder, forOp.getInductionVar(), loop),
-            symbol,
-        };
+        parameters[symbol->name] =
+            loopParameterValue(builder, forOp.getInductionVar(), loop);
       }
       translateBlock(*body, parameters);
       mlir::scf::YieldOp::create(builder, variables.values(keys));
@@ -1924,9 +1902,7 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
               const auto* symbol = parameter.getSymbol();
               if (symbol == nullptr || symbol->name.empty() ||
                   !formalParameters
-                       .try_emplace(
-                           symbol->name,
-                           ScopedParameter{arguments[parameterIndex], symbol})
+                       .try_emplace(symbol->name, arguments[parameterIndex])
                        .second) {
                 throw std::runtime_error(
                     "Qiskit Gate definition has invalid formal parameters");
@@ -2811,7 +2787,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   GlobalParameters globalParameters;
   for (auto [index, parameter] : llvm::enumerate(freeParameters)) {
     const auto* symbol = parameter.getSymbol();
-    globalParameters[symbol->name] = {function.getArgument(index), symbol};
+    globalParameters[symbol->name] = function.getArgument(index);
   }
 
   llvm::SmallVector<mlir::Value> qubits;

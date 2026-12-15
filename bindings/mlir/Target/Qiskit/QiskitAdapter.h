@@ -252,7 +252,10 @@ struct PythonTypes {
 using SharedPythonTypes = std::shared_ptr<const PythonTypes>;
 } // namespace
 
-/// Normalize a parameter or number. Only circuit inputs need their `identity`.
+/// Normalize a parameter or number.
+///
+/// Only circuit inputs need their `identity` and vector metadata; uses resolve
+/// symbols by name, which Qiskit keeps unique within a circuit.
 [[nodiscard]] static Parameter
 normalizePythonParameterLeaf(const PythonTypes& types,
                              const nb::handle parameter, const bool identity) {
@@ -274,7 +277,7 @@ normalizePythonParameterLeaf(const PythonTypes& types,
               128U, "Qiskit parameter identity does not fit in 128 bits"),
           16, false);
     }
-    if (!nb::isinstance(parameter, types.parameterVectorElement)) {
+    if (!identity || !nb::isinstance(parameter, types.parameterVectorElement)) {
       return Parameter::symbol(std::move(name), std::nullopt,
                                std::move(inputId));
     }
