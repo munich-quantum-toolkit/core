@@ -2296,6 +2296,8 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
     PauliSegment prior;
     unsigned wireIndex = 0;
     bool continues = true;
+    bool keepsAxis = false;
+    bool fresh = false;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
       const auto axis = control ? Z : targetAxis;
@@ -2315,6 +2317,7 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
       }
       PauliSegment segment{.id = id != 0 ? id : ++next, .axis = axis};
       if (candidate) {
+        fresh |= id == 0;
         key.push_back(segment.id);
       }
       // Follow commuting operations, then at most one numeric local run.
@@ -2351,11 +2354,15 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
           segment.turn = {};
         }
       }
+      keepsAxis |= !segment.turn;
       active.try_emplace(&*wire.use_begin(), segment);
     }
     if (!candidate) {
       continue;
     }
+    // A later fold can restore at most one segment ID. If every
+    // output turns, only a fold ending at this gate can still use it.
+    continues &= keepsAxis;
     // A turn starts a new segment. A match across it requires the
     // other wire to keep its segment, even when the CZ inputs swap.
     Key before;
@@ -2371,7 +2378,8 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
       folds.push_back({std::move(before), key, gate, wireIndex, prior});
       continues = true;
     }
-    if (auto it = pending.find(key); it != pending.end()) {
+    if (auto it = fresh ? pending.end() : pending.find(key);
+        it != pending.end()) {
       auto first = it->second;
       pending.erase(it);
       rewriter.replaceOp(first, first.getInputQubits());
