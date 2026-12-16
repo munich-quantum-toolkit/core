@@ -1749,7 +1749,8 @@ static bool foldPauliConjugation(IRRewriter& rewriter, CtrlOp first) {
   const unsigned lhs = axes == std::array{X, Z} ? 1 : 0;
   using Gate = CompilerTarget::GateKind;
   constexpr std::array gates{Gate::RXX, Gate::RYY, Gate::RZZ, Gate::RZX};
-  const auto* gate = std::ranges::find(
+  // NOLINTNEXTLINE(readability-qualified-auto): portable iterator type.
+  const auto gate = std::ranges::find(
       gates, std::array{axes[lhs], axes[1 - lhs]}, decomposition::pauliAxes);
   if (gate == gates.end()) {
     return false;
