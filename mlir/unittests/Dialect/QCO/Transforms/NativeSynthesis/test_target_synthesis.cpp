@@ -2518,8 +2518,15 @@ TEST_F(TargetSynthesisTest, LowersSwapAndCxWithCompactLocalGatesAndExactPhase) {
         auto b = builder.staticQubit(1);
         if (swap) {
           auto [first, second] = builder.swap(a, b);
-          // One trailing H can cancel on the opposite SWAP wire.
-          builder.sink(hadamard ? builder.h(first) : first);
+          // H and Z SX Z each undo a quarter turn on the opposite wire
+          // in their respective SWAP decompositions, up to global phase.
+          if (hadamard) {
+            first = builder.h(first);
+          } else if (bidirectional) {
+            first = builder.rz(std::numbers::pi, first);
+            first = builder.rz(-std::numbers::pi, builder.sx(first));
+          }
+          builder.sink(first);
           builder.sink(second);
         } else {
           static_cast<void>(builder.cx(a, b));
@@ -2536,7 +2543,7 @@ TEST_F(TargetSynthesisTest, LowersSwapAndCxWithCompactLocalGatesAndExactPhase) {
       const auto pulses = countOps<mlir::qco::SXOp>(*actual) +
                           countOps<mlir::qco::SXdgOp>(*actual) +
                           countOps<HOp>(*actual);
-      EXPECT_LE(pulses, swap ? (hadamard ? 5U : 6U) : 2U);
+      EXPECT_LE(pulses, swap ? (hadamard || bidirectional ? 5U : 6U) : 2U);
       EXPECT_LE(countOps<RZOp>(*actual), swap || hadamard ? 0U : 3U);
     }
   }
