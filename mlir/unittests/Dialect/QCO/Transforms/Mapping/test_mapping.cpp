@@ -3136,6 +3136,26 @@ TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
   }
 }
 
+TEST_F(MappingPassFixture, RefineDisjointLayersInsideLoop) {
+  // A square lattice cannot embed the triangle 0-1-3. One SWAP and its
+  // inverse suffice to route the body and restore the loop layout.
+  const auto target = withNativeBasis(getSquareGridTarget(3), "cz");
+  auto circuit = makeRoutingBasisProgram(
+      context.get(), /*structured=*/true, /*xBasis=*/false, 0b010101U,
+      {{4, 0}, {1, 3}, {2, 5}, {5, 4}, {3, 2}, {1, 0}, {2, 1}, {4, 5}, {0, 3}});
+  const auto expected = qco::sample(getEntryPoint(*circuit), 1, 42);
+  ASSERT_TRUE(succeeded(expected));
+  ASSERT_TRUE(succeeded(runMapping(
+      *circuit, target, MappingPassOptions{.ntrials = 2, .seed = 42})));
+  EXPECT_TRUE(isExecutable(getEntryPoint(*circuit), target));
+  size_t swaps = 0;
+  circuit->walk([&](SWAPOp) { ++swaps; });
+  EXPECT_EQ(swaps, 2U);
+  const auto actual = qco::sample(getEntryPoint(*circuit), 1, 42);
+  ASSERT_TRUE(succeeded(actual));
+  EXPECT_EQ(*expected, *actual);
+}
+
 TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {
   // Round-robin pairings give each wire 21 partners in 21 layers of 20 CXs.
   constexpr size_t width = 40;
