@@ -17,6 +17,8 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
+#include "ControlledGates.h"
+
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -690,7 +692,7 @@ protected:
           if (!block->getOps<ResetOp>().empty()) {
             simplifyResetControls(*block, rewriter, target);
           }
-          cancelCommutingPairs(*block, rewriter, /*multi=*/true, target);
+          cancelMultiControlledPairs(*block, rewriter, target);
         }
         if (reduce && isa<func::FuncOp>(block->getParentOp())) {
           reduceToffoliControls(*block, rewriter, routing);

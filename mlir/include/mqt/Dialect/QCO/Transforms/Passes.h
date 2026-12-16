@@ -30,7 +30,6 @@
 
 namespace mlir {
 class Block;
-class IRRewriter;
 class OpPassManager;
 class Operation;
 } // namespace mlir
@@ -121,17 +120,10 @@ bool selectCircuit(ModuleOp moduleOp,
                    bool preserveDepth,
                    ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
 
-/// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
-bool cancelCommutingPairs(ModuleOp moduleOp);
-
-/// Simplify controls after explicit resets, preserving native groups.
-void simplifyResetControls(Block& block, IRRewriter& rewriter,
-                           const CompilerTarget* target);
-
-/// Cancel commuting controlled Paulis of the selected width and report
-/// removals.
-bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
-                          const CompilerTarget* target);
+/// Cancel commuting CX, CY and CZ pairs. With a native single-qubit basis,
+/// also reduce pairs separated by numeric local rotations.
+bool cancelCommutingPairs(
+    ModuleOp moduleOp, const CompilerTarget::SynthesisBasis* basis = nullptr);
 
 /// Keep existing runs or save a competing grouping for native comparison.
 ///

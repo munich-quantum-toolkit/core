@@ -716,6 +716,11 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     accepts π/2 as its first angle. Remaining non-native gates need a
     compile-time matrix.
 
+    Matching CX, CY and CZ pairs can cancel across gates that preserve
+    each wire's Pauli axis, even if a local rotation reverses its sign.
+    A rotation to a perpendicular axis next to either gate can reduce
+    the pair to one entangler. Local corrections preserve relative phase.
+
     With a parameterized Pauli entangler, fold matching controlled Paulis
     around runtime rotations on either wire into a single Pauli product
     when QCO can express it directly. For example, CX gates around a run

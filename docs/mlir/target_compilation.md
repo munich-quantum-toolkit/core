@@ -556,13 +556,15 @@ intervening operations commute with them on both wires. For example, two CX
 gates can cancel across an RZ on their control and an RX on their target. Only
 CZ allows the two gates to use their operands in opposite order.
 
-If one wire changes, the compiler checks the combined effect of consecutive
-single-qubit gates with known matrices. In the eigenbasis of the corresponding
-Pauli, a bit flip removes both controlled gates and adds a phase correction on
-the other wire. A rotation that maps the Pauli axis to a perpendicular axis
-needs one controlled gate. For example, two CZ gates separated by an SX on one
-wire need only one CZ, even if the other wire interacts with a third qubit
-through another CZ.
+The compiler tracks the sign of each axis through numeric single-qubit
+rotations. Reversing an axis on either wire still lets the pair cancel, with a
+local phase correction on the opposite wire. For example, two CZ gates with an X
+between them on the first wire reduce to that X and a Z on the second wire.
+
+If a rotation next to either gate maps the Pauli axis to a perpendicular axis,
+the pair can reduce to one controlled gate. This works even if the other wire
+interacts with a third qubit through a commuting gate. Each reduction can expose
+another pair.
 
 The compiler combines the local corrections with neighboring gates and preserves
 the global phase. It compares the resulting native circuits after this cleanup.

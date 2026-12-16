@@ -2403,6 +2403,60 @@ TEST_F(TargetSynthesisTest,
   }
 }
 
+TEST_F(TargetSynthesisTest, ReduceSignedPauliPairsAcrossFanout) {
+  const auto target = valid(
+      Target::create(4, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("cz", 2, 0)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                     })));
+  for (const bool undo : {false, true}) {
+    SCOPED_TRACE(undo);
+    auto original = build([&](QCOProgramBuilder& b) {
+      std::array q{
+          b.staticQubit(0),
+          b.staticQubit(1),
+          b.staticQubit(2),
+          b.staticQubit(3),
+      };
+      const auto cz = [&](size_t i, size_t j) {
+        std::tie(q[i], q[j]) = b.cz(q[i], q[j]);
+      };
+      cz(0, 1);
+      const auto angle = std::numbers::pi / (undo ? 7 : 2);
+      q[0] = b.ry(angle, b.rz(0.38, q[0]));
+      // Both axes flip inside the inner pair. Its two local corrections
+      // must preserve global phase even with the reversed CZ operands.
+      cz(0, 2);
+      q[2] = b.y(q[2]);
+      cz(2, 3);
+      q[0] = b.x(q[0]);
+      cz(2, 0);
+      if (undo) {
+        q[0] = b.ry(-angle, q[0]);
+      }
+      cz(0, 3);
+      q[1] = b.x(q[1]);
+      cz(1, 0);
+      for (auto wire : q) {
+        b.sink(wire);
+      }
+      return llvm::SmallVector<Value>{};
+    });
+    auto compiled = OwningOpRef<ModuleOp>(original->clone());
+    attachTestEnvironment(*compiled, target);
+    mlir::PassManager manager(context.get());
+    mlir::qco::populateTargetNativeSynthesisPipeline(manager);
+    ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
+    ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*compiled)));
+    // Two fanout edges remain. The outer pair needs one more CZ only
+    // when the quarter turn survives the inner cancellation.
+    EXPECT_EQ(countOps<CtrlOp>(*compiled), undo ? 2U : 3U);
+    expectEquivalent(original, compiled);
+  }
+}
+
 TEST_F(TargetSynthesisTest, OverlappingControlledPhasesReachNativeBasis) {
   auto moduleOp = build([](QCOProgramBuilder& builder) {
     // Routing can leave an unused site alongside the measured wires.
