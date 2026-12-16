@@ -17,6 +17,7 @@
 
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -24,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -40,7 +42,7 @@ oneQubitRunMemberMatrix(UnitaryOpInterface unitary);
 /// two-qubit gate through zero or more constant single-qubit gates.
 [[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
 
-/// Immutable Weyl coordinates prepared once before routing trials.
+/// Gate data and lazily computed Weyl coordinates shared by routing trials.
 ///
 /// Construction requires linear QCO IR. Supplying a target also caches
 /// two-qubit gate data for repeated traversal. Only that mode borrows
@@ -68,12 +70,13 @@ private:
     std::optional<std::array<double, 3>> coordinates;
   };
 
-  [[nodiscard]] std::optional<size_t> lookup(const Matrix4x4& matrix,
-                                             uint64_t hash) const;
-
+  struct Slot {
+    std::once_flag once;
+    std::unique_ptr<Entry> entry;
+  };
   uint64_t seed_ = 0;
-  std::vector<Entry> entries_;
-  DenseMap<uint64_t, size_t> index_;
+  std::vector<Matrix4x4> matrices_;
+  mutable std::vector<Slot> slots_;
 };
 
 /// Read-only native synthesis decisions with bounded numerical caches.

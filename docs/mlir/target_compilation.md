@@ -607,13 +607,13 @@ same rules to choose a native gate or its decomposition. Routing counts
 entanglers without emitting local gates. Later rewrites, including cancellation
 across commuting gates, can change the final count.
 
-Trials can share numeric gate matrices even when native support varies by site.
-On targets with uniform support, they can also reuse the native cost of each
-recorded two-qubit gate. The mapper evaluates gate fusion in each layout. Two
-trials that reach the same layout would take the same route backwards. If the
-earlier trial reached that layout on its first forward route, the later trial
-can skip the remaining rounds. The earlier trial has at least as many rounds
-left and wins ties.
+Trials share numeric gate matrices and compute Weyl coordinates on demand. They
+also share gate costs when these are independent of the routing edge. Each trial
+evaluates fusion in its own layout.
+
+Two trials that reach the same layout would take the same route backwards. The
+later trial can stop if the earlier one reached this layout on its first forward
+traversal. The earlier trial has at least as many rounds left and wins ties.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
 without repeating the searches. Branches still need a common exit layout, and a
