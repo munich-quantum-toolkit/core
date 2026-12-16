@@ -16,6 +16,7 @@
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
 
+#include <cstddef>
 #include <string>
 
 namespace mlir {
@@ -40,8 +41,13 @@ namespace qc {
 /// selects native gate names, alias phase corrections, and payload limits.
 /// OpenQASM 3 can retain supported classical subroutines and borrowed array
 /// parameters alongside gate definitions. Diagnostics report failures.
+///
+/// For binary sampling, pass extraBits to allow implicit outputs on
+/// register-only hardware. It receives the number of temporary bits
+/// following the program's output declarations.
 [[nodiscard]] FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp,
-                                                  ProgramFormat format);
+                                                  ProgramFormat format,
+                                                  size_t* extraBits = nullptr);
 
 } // namespace qc
 } // namespace mlir

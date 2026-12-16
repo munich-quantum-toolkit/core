@@ -15,6 +15,8 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/WalkResult.h"
 
+#include <cstddef>
+
 namespace llvm {
 class ThreadPoolTaskGroup;
 } // namespace llvm
@@ -52,10 +54,11 @@ void populateExportPreparationPipeline(OpPassManager& pm, ProgramFormat output,
 exportIQMJSON(ModuleOp moduleOp, const CompilerTarget& target);
 
 /// Lower prepared native QC and wrap or emit it in the selected format.
+/// Binary sampling may use an implicit readout with extra temporary bits.
 [[nodiscard]] FailureOr<CompilerProgram>
 finishQCExport(QCProgram qc, ProgramFormat output,
                const TargetEnvironment& environment,
-               const CompilationOptions& options = {});
+               const CompilationOptions& options, size_t* extraBits);
 
 /// Prepare and export native QC using the selected output format.
 ///

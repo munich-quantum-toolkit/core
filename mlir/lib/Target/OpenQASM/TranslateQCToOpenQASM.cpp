@@ -811,7 +811,7 @@ public:
   explicit OpenQASMEmitter(ModuleOp moduleOp, bool version2 = false)
       : version2_(version2), moduleOp(moduleOp) {}
 
-  [[nodiscard]] FailureOr<std::string> emit() {
+  [[nodiscard]] FailureOr<std::string> emit(size_t* extraBits) {
     assert(succeeded(verify(moduleOp)) && "OpenQASM export requires valid IR");
     if (failed(preflight())) {
       return failure();
@@ -832,6 +832,7 @@ public:
       }
     }
 
+    scratchBits_ = 0;
     std::string body;
     llvm::raw_string_ostream bodyStream(body);
     raw_indented_ostream bodyOutput(bodyStream);
@@ -872,6 +873,15 @@ public:
     for (const auto& definition : gateDefinitions_) {
       sourceStream << definition << "\n";
     }
+    // Hardware samplers return every top-level bit declaration. Emit
+    // outputs first so the caller can discard trailing scratch bits.
+    const bool sample = !version2_ && extraBits != nullptr && controlSupport_ &&
+                        controlSupport_->requiresRegisterEquality() &&
+                        !needsExplicitOutputs_;
+    if (extraBits != nullptr) {
+      *extraBits = sample ? scratchBits_ : 0;
+    }
+    needsExplicitOutputs_ |= !sample && scratchBits_ != 0;
     if (!version2_) {
       for (const auto& result : outputs) {
         if (needsExplicitOutputs_) {
@@ -929,9 +939,11 @@ private:
   bool dropGlobalPhases_ = false;
 
   bool needsExplicitOutputs_ = false;
+  size_t scratchBits_ = 0;
   std::string deviceRegister_;
   uint64_t deviceWidth_ = 0;
   DenseMap<Operation*, cbit::StoreOp> measurementStores;
+  DenseSet<Operation*> inlineTests_;
   ModuleOp moduleOp;
   func::FuncOp function;
   raw_indented_ostream* output = nullptr;
@@ -1720,7 +1732,7 @@ private:
         continue;
       }
       if (!resource.output) {
-        needsExplicitOutputs_ = true;
+        scratchBits_ += static_cast<size_t>(resource.width);
         *output << "bit[" << resource.width << "] " << resource.name << ";\n";
       }
       if (resource.initialization == cbit::Initialization::Zero) {
@@ -1834,6 +1846,55 @@ private:
     return success();
   }
 
+  // A register snapshot may be reused by disjoint conditions. Inline the
+  // reads only if the register is unchanged through the last comparison.
+  static bool unchanged(Value reg, Operation* read, Operation* last) {
+    if (read->getBlock() != last->getBlock() || !read->isBeforeInBlock(last)) {
+      return false;
+    }
+    for (auto* operation = read->getNextNode(); operation != last;
+         operation = operation->getNextNode()) {
+      auto effects = getEffectsRecursively(operation);
+      if (!effects || llvm::any_of(*effects, [&](const auto& effect) {
+            return isa<MemoryEffects::Write>(effect.getEffect()) &&
+                   (!effect.getValue() || effect.getValue() == reg);
+          })) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool inlineRegisterTests(Operation* read) {
+    if (!isa<cbit::ReadOp, cbit::LoadOp>(read)) {
+      return false;
+    }
+    Operation* last = nullptr;
+    auto visit = [&](Operation* branch) {
+      if (!isa<scf::IfOp>(branch) || branch->getBlock() != read->getBlock()) {
+        return false;
+      }
+      if (last == nullptr || last->isBeforeInBlock(branch)) {
+        last = branch;
+      }
+      return true;
+    };
+    for (auto* user : read->getUsers()) {
+      if (isa<arith::CmpIOp, arith::XOrIOp>(user)) {
+        if (!llvm::all_of(user->getUsers(), visit)) {
+          return false;
+        }
+      } else if (!visit(user)) {
+        return false;
+      }
+    }
+    if (last == nullptr || !unchanged(read->getOperand(0), read, last)) {
+      return false;
+    }
+    inlineTests_.insert(read);
+    return true;
+  }
+
   // A single-use expression may move into its adjacent statement. Following
   // the entire chain prevents an inline read from crossing a later write, and
   // excluding loop consumers preserves bounds and conditions evaluated again.
@@ -1918,6 +1979,13 @@ private:
       if (version2_ || gateNames_.contains(function) ||
           operation.getNumResults() != 1 || operation.use_empty()) {
         return success();
+      }
+      if (controlSupport_ && controlSupport_->requiresRegisterEquality()) {
+        if ((isa<arith::CmpIOp, arith::XOrIOp>(&operation) &&
+             llvm::all_of(operation.getUsers(), llvm::IsaPred<scf::IfOp>)) ||
+            inlineRegisterTests(&operation)) {
+          return success();
+        }
       }
       auto result = operation.getResult(0);
       auto type = dyn_cast<IntegerType>(result.getType());
@@ -2469,7 +2537,8 @@ private:
       return emitArrayElement(load.getMemRef(), load.getIndices());
     }
     if (auto load = dyn_cast<cbit::LoadOp>(operation)) {
-      if (load.getOperation() != expressionConsumer &&
+      if (!inlineTests_.contains(operation) &&
+          load.getOperation() != expressionConsumer &&
           inlineConsumer(*load.getOperation()) != expressionConsumer) {
         return failExpression(value,
                               "bit load requires a snapshot at its definition");
@@ -2477,7 +2546,8 @@ private:
       return emitBitReference(load.getReg(), load.getIndex());
     }
     if (auto read = dyn_cast<cbit::ReadOp>(operation)) {
-      if (read.getOperation() != expressionConsumer &&
+      if (!inlineTests_.contains(operation) &&
+          read.getOperation() != expressionConsumer &&
           inlineConsumer(*read.getOperation()) != expressionConsumer) {
         return failExpression(
             value, "register read requires a snapshot at its definition");
@@ -2536,7 +2606,8 @@ private:
         auto read = lhs.getDefiningOp<cbit::ReadOp>();
         auto constant = rhs.getDefiningOp<arith::ConstantOp>();
         if (read && constant && !valueNames.contains(lhs) &&
-            inlineConsumer(*read.getOperation()) == expressionConsumer) {
+            (inlineTests_.contains(read) ||
+             inlineConsumer(*read.getOperation()) == expressionConsumer)) {
           auto reg = emitExpression(lhs, ExpressionContext::BitVector);
           auto value =
               emitConstant(constant.getValue(), constant.getLoc(), true);
@@ -2603,6 +2674,15 @@ private:
       return (Twine(type.isIndex() ? "int[" : "uint[") + Twine(width) + "](" +
               *operand + ")")
           .str();
+    }
+    if (auto invert = dyn_cast<arith::XOrIOp>(operation);
+        invert && type.isInteger(1) &&
+        getConstantIntValue(invert.getRhs()).value_or(0) != 0) {
+      auto operand = emitExpression(invert.getLhs());
+      if (failed(operand)) {
+        return failure();
+      }
+      return "(!" + *operand + ")";
     }
     if (isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivUIOp,
             arith::DivSIOp, arith::RemUIOp, arith::RemSIOp, arith::AndIOp,
@@ -2968,7 +3048,9 @@ private:
     if (!valueNames.contains(measurement.getResult())) {
       const auto name = uniqueName("b", nextBit);
       valueNames.try_emplace(measurement.getResult(), name);
-      needsExplicitOutputs_ |= controlDepth_ == 0;
+      if (controlDepth_ == 0) {
+        ++scratchBits_;
+      }
       *output << "bit " << name << ";\n";
     }
     *output << valueNames.at(measurement.getResult()) << " = measure " << *qubit
@@ -3199,19 +3281,11 @@ private:
                getConstantIntValue(load.getIndex()) == 0) {
       reg = load.getReg();
     }
-    if (!reg || read->getBlock() != ifOp->getBlock() ||
-        !read->isBeforeInBlock(ifOp)) {
+    if (!reg) {
       return fail(ifOp, "OpenQASM 2 if requires a whole-register equality");
     }
-    for (auto* operation = read->getNextNode(); operation != ifOp;
-         operation = operation->getNextNode()) {
-      auto effects = getEffectsRecursively(operation);
-      if (!effects || llvm::any_of(*effects, [&](const auto& effect) {
-            return isa<MemoryEffects::Write>(effect.getEffect()) &&
-                   (!effect.getValue() || effect.getValue() == reg);
-          })) {
-        return fail(ifOp, "OpenQASM 2 if cannot use a stale register value");
-      }
+    if (!unchanged(reg, read, ifOp)) {
+      return fail(ifOp, "OpenQASM 2 if cannot use a stale register value");
     }
     SmallString<32> value;
     expected.toString(value, 10, false);
@@ -4383,12 +4457,14 @@ private:
 
 } // namespace
 
-FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format) {
+FailureOr<std::string> emitOpenQASM(ModuleOp moduleOp, ProgramFormat format,
+                                    size_t* extraBits) {
   if (format != ProgramFormat::OpenQASM2 &&
       format != ProgramFormat::OpenQASM3) {
     return moduleOp.emitError("expected an OpenQASM output format");
   }
-  return OpenQASMEmitter(moduleOp, format == ProgramFormat::OpenQASM2).emit();
+  return OpenQASMEmitter(moduleOp, format == ProgramFormat::OpenQASM2)
+      .emit(extraBits);
 }
 
 } // namespace mlir::qc

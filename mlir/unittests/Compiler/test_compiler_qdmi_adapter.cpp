@@ -2686,12 +2686,59 @@ TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
   llvm::consumeError(rejected.takeError());
 }
 
+constexpr llvm::StringLiteral FEEDBACK_CAPABILITIES =
+    R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","constraints":{"max-control-flow-nesting-depth":1,"max-condition-width":32,"requires-register-equality":1,"unitary-only-branches":1}}]})";
+
+static mlir::TargetEnvironment registerFeedbackTarget() {
+  const auto baseline = llvm::cantFail(
+      mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
+  using Capability = CompilerTarget::OperationCapability;
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      34, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations({
+          llvm::cantFail(Capability::create("u", 1, 3)),
+          llvm::cantFail(Capability::create("x", 1, 0)),
+          llvm::cantFail(Capability::create("cx", 2, 0)),
+          llvm::cantFail(Capability::create("measure", 1, 0)),
+          llvm::cantFail(Capability::create("reset", 1, 0)),
+      })));
+  return {target, llvm::cantFail(mlir::parsePayloadCapabilities(
+                      FEEDBACK_CAPABILITIES, baseline))};
+}
+
+TEST(CompilerQDMIAdapterTest, RegisterFeedbackPreservesSampleBits) {
+  const auto environment = registerFeedbackTarget();
+  auto source = mlir::QCProgram::fromOpenQASMString(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit[3] q;
+output bit result;
+bit[2] syndrome;
+h q[0]; h q[1];
+syndrome[0] = measure q[0];
+syndrome[1] = measure q[1];
+if (syndrome == 1) { x q[2]; }
+if (syndrome == 2) { z q[2]; }
+result = measure q[2];
+)qasm");
+  MQT_ASSERT_SUCCESS(source);
+  auto compiled =
+      mlir::CompiledProgram::compile(std::move(*source), environment);
+  MQT_ASSERT_SUCCESS(compiled);
+  const llvm::StringRef text = compiled->payload();
+  EXPECT_FALSE(text.contains("output ")) << text.str();
+  EXPECT_EQ(text.count("syndrome =="), 2U) << text.str();
+  ASSERT_TRUE(compiled->resultLayout());
+  const auto& layout = *compiled->resultLayout();
+  EXPECT_EQ(llvm::cantFail(layout.decodeBits("110")), "0");
+  EXPECT_EQ(llvm::cantFail(layout.decodeBits("101")), "1");
+}
+
 TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
   const auto baseline = llvm::cantFail(
       mlir::payloadSpecificationForProgramFormat(QDMI_PROGRAM_FORMAT_QASM3));
-  constexpr llvm::StringLiteral metadata =
-      R"({"schema":"mqt.payload-capabilities.v1","capabilities":[{"id":"forward-branching","constraints":{"max-control-flow-nesting-depth":1,"max-condition-width":32,"requires-register-equality":1,"unitary-only-branches":1}}]})";
-  auto restricted = mlir::parsePayloadCapabilities(metadata, baseline);
+  auto restricted =
+      mlir::parsePayloadCapabilities(FEEDBACK_CAPABILITIES, baseline);
   ASSERT_TRUE(static_cast<bool>(restricted));
   ASSERT_EQ(restricted->capabilities().size(), 1U);
   EXPECT_EQ(restricted->capabilities().front().id, "forward-branching");
@@ -2728,17 +2775,7 @@ TEST(CompilerQDMIAdapterTest, AppliesDevicePayloadConstraints) {
     EXPECT_FALSE(static_cast<bool>(rejected));
     llvm::consumeError(rejected.takeError());
   }
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      34, CompilerTarget::Connectivity::allToAll(),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("x", 1, 0)),
-          llvm::cantFail(Capability::create("cx", 2, 0)),
-          llvm::cantFail(Capability::create("measure", 1, 0)),
-          llvm::cantFail(Capability::create("reset", 1, 0)),
-      })));
-  const mlir::TargetEnvironment environment(target, *restricted);
+  const auto environment = registerFeedbackTarget();
   for (const auto& [condition, body, width, accepted] : {
            std::tuple{"c == 1", "x $0;", 32, true},
            std::tuple{"1 == c", "x $0;", 2, true},
