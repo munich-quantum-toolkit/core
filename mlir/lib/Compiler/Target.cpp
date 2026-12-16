@@ -618,6 +618,7 @@ struct CompilerTarget::Storage {
   llvm::DenseMap<SiteId, size_t> siteToVertex;
   Connectivity::Kind connectivityKind;
   SmallVector<Coupling> couplings;
+  SmallVector<Coupling, 0> interactionCouplings;
   // Keep per-site storage compact.
   SmallVector<SmallVector<size_t, 4>> adjacency;
   mutable SmallVector<size_t> distances;
@@ -679,6 +680,11 @@ bool CompilerTarget::Storage::permitsPlacement(
   });
 }
 
+static void sortCouplings(SmallVectorImpl<CompilerTarget::Coupling>& edges) {
+  std::ranges::sort(edges);
+  edges.erase(std::ranges::unique(edges).begin(), edges.end());
+}
+
 llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   if (name && name->empty()) {
     return invalidTarget("Compiler target name must not be empty when present");
@@ -715,8 +721,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
         std::swap(source, target);
       }
     }
-    std::ranges::sort(couplings);
-    couplings.erase(std::ranges::unique(couplings).begin(), couplings.end());
+    sortCouplings(couplings);
 
     adjacency.resize(sites.size());
     for (const auto& [source, target] : couplings) {
@@ -873,6 +878,24 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
   }
   basis = resolveSynthesisBasis();
+  // A common entangler already covers every physical link. Otherwise the
+  // union of the reported pairs can be smaller than the coupling graph.
+  if (!couplings.empty() && entanglers.empty()) {
+    for (const auto& operation : operations) {
+      if (!operation.arity().accepts(2)) {
+        continue;
+      }
+      if (operation.siteTuples().empty()) {
+        interactionCouplings.clear();
+        break;
+      }
+      for (const auto& pair : operation.siteTuples()) {
+        interactionCouplings.push_back(
+            std::minmax(pair.sites()[0], pair.sites()[1]));
+      }
+    }
+    sortCouplings(interactionCouplings);
+  }
   return llvm::Error::success();
 }
 
@@ -1533,6 +1556,14 @@ CompilerTarget::connectivityKind() const noexcept {
 
 ArrayRef<CompilerTarget::Coupling> CompilerTarget::couplings() const noexcept {
   return storage_->couplings;
+}
+
+ArrayRef<CompilerTarget::Coupling>
+CompilerTarget::interactionCouplings() const noexcept {
+  if (storage_->interactionCouplings.empty()) {
+    return couplings();
+  }
+  return storage_->interactionCouplings;
 }
 
 bool CompilerTarget::areAdjacent(size_t source, size_t target) const {

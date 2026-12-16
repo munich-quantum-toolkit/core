@@ -581,9 +581,15 @@ loop bodies, even when the number of iterations is unknown. For example, if one
 branch uses qubits 0 and 2 and the other uses 1 and 2, placing them in the order
 0, 2, 1 on a line makes both interactions adjacent.
 
-A complete placement can avoid routing trials. When the mapper knows how often
-each pair interacts, it can also start by placing the most frequent interactions
-and route the remaining gates. It does not assume how often a branch runs.
+A physical link may lack a two-qubit operation. The placement search uses the
+pairs reported for two-qubit operations when the target provides them. Each
+assignment narrows the possible sites for neighboring qubits. The mapper tries
+forced assignments first. A complete placement can avoid routing trials.
+
+When interaction frequencies are known, the mapper can also place the most
+frequent pairs and route the other gates. If it runs out of search budget, it
+can keep the largest partial placement and fill in the remaining sites greedily.
+It does not assume how often a branch runs.
 
 The mapper records the operations on each program wire once. Layout trials and
 final SWAP insertion use the same records, including the gates before, inside

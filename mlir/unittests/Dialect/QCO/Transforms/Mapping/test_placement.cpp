@@ -30,6 +30,7 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
                              CompilerTarget::Connectivity::fromCouplings(
                                  {{0, 1}, {0, 2}, {1, 2}, {1, 3}, {3, 4}}),
                              CompilerTarget::NativeOperations::unrestricted()));
+  bool sawPartial = false;
   for (unsigned mask = 0; mask < (1U << 10U); ++mask) {
     SCOPED_TRACE(mask);
     SmallVector<SmallVector<Interaction>, 0> graph(5);
@@ -45,7 +46,9 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
     const auto embeds = [&](const auto& layout) {
       for (const auto [wire, neighbors] : llvm::enumerate(graph)) {
         for (const auto& other : neighbors) {
-          if (!target.areAdjacent(layout[wire], layout[other.neighbor])) {
+          if (layout[wire] != target.numSites() &&
+              layout[other.neighbor] != target.numSites() &&
+              !target.areAdjacent(layout[wire], layout[other.neighbor])) {
             return false;
           }
         }
@@ -57,14 +60,34 @@ TEST(TopologyEmbedding, MatchBruteForceOnEveryFiveWireGraph) {
     while (!embeds(permutation) &&
            std::ranges::next_permutation(permutation).found) {
     }
-    size_t budget = 100'000;
-    auto result = findTopologyLayout(graph, target, budget);
-    ASSERT_EQ(result.has_value(), embeds(permutation));
-    if (result) {
-      ASSERT_TRUE(std::ranges::is_permutation(*result, sites));
-      EXPECT_TRUE(embeds(*result));
+    for (const size_t limit : {5U, 17U, 100'000U}) {
+      auto budget = limit;
+      SmallVector<size_t> partial;
+      auto result =
+          findTopologyLayout(graph, target, budget, 0, false, &partial);
+      ASSERT_LE(budget, limit);
+      if (limit == 100'000U) {
+        ASSERT_EQ(result.has_value(), embeds(permutation));
+      }
+      if (result) {
+        EXPECT_LE(budget, limit - graph.size());
+        ASSERT_TRUE(std::ranges::is_permutation(*result, sites));
+        EXPECT_TRUE(embeds(*result));
+        EXPECT_TRUE(partial.empty());
+      } else if (!partial.empty()) {
+        ASSERT_EQ(partial.size(), target.numSites());
+        for (auto site : partial) {
+          if (site != target.numSites()) {
+            ASSERT_LT(site, target.numSites());
+            EXPECT_EQ(llvm::count(partial, site), 1);
+            sawPartial = true;
+          }
+        }
+        EXPECT_TRUE(embeds(partial));
+      }
     }
   }
+  EXPECT_TRUE(sawPartial);
 }
 
 TEST(TopologyEmbedding, SkipShortCycleWhenGrowingFromBothEnds) {

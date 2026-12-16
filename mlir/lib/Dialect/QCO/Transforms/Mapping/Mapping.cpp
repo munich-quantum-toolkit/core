@@ -1754,7 +1754,8 @@ private:
   /// Try the full graph first and, if requested, omit its lightest edges.
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
-                    const CompilerTarget& target, size_t cutoff) {
+                    const CompilerTarget& target, size_t cutoff,
+                    SmallVectorImpl<size_t>& partial) {
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
     size_t remaining = budget - reserved;
@@ -1768,7 +1769,8 @@ private:
                             isBipartite(target.numSites(), [&](size_t site) {
                               return target.explicitNeighbours(site);
                             });
-    auto vertices = findTopologyLayout(graph, target, remaining, 0, attachLeaf);
+    auto vertices =
+        findTopologyLayout(graph, target, remaining, 0, attachLeaf, &partial);
     const bool adjacent = vertices.has_value() && !attachLeaf;
     if (!vertices && cutoff != 0) {
       remaining += reserved;
@@ -1886,7 +1888,11 @@ private:
       return {};
     }
 
-    if (llvm::all_of(weights, [&](const auto& interaction) {
+    // Physical links need not support any two-qubit operation. In that
+    // case even an adjacent layout needs to be checked by the embedding.
+    const bool allLinks = env.target.interactionCouplings().size() ==
+                          env.target.couplings().size();
+    if (allLinks && llvm::all_of(weights, [&](const auto& interaction) {
           const auto [a, b] = interaction.first;
           return env.target.areAdjacent(a, b);
         })) {
@@ -1922,83 +1928,14 @@ private:
       }
     }
 
-    // Embed disjoint logical paths along one path through the target sites.
-    // Use one hardware walk to bound the search; this can miss valid
-    // embeddings.
-    if (llvm::all_of(neighbours, [](const auto& adjacent) {
-          return adjacent.size() <= 2;
-        })) {
-      SmallVector<size_t> order;
-      SmallVector<bool> visited(nprogram, false);
-      for (size_t start = 0; start < nprogram; ++start) {
-        if (neighbours[start].size() > 1 || visited[start]) {
-          continue;
-        }
-        size_t current = start;
-        while (current != nprogram) {
-          order.push_back(current);
-          visited[current] = true;
-          size_t next = nprogram;
-          for (const auto& edge : neighbours[current]) {
-            if (!visited[edge.neighbor]) {
-              next = edge.neighbor;
-            }
-          }
-          current = next;
-        }
-      }
-      if (order.size() == nprogram) {
-        SmallVector<size_t> remaining(nhardware, 0);
-        SmallVector<bool> usedHardware(nhardware, false);
-        for (size_t hw = 0; hw < nhardware; ++hw) {
-          remaining[hw] = env.target.explicitNeighbours(hw).size();
-        }
-        auto current = static_cast<size_t>(
-            std::distance(remaining.begin(), llvm::min_element(remaining)));
-        SmallVector<QubitIndex> mapping(nhardware,
-                                        static_cast<QubitIndex>(nhardware));
-        size_t placed = 0;
-        while (current != nhardware && placed < nprogram) {
-          mapping[order[placed++]] = static_cast<QubitIndex>(current);
-          usedHardware[current] = true;
-          size_t next = nhardware;
-          for (const auto neighbour : env.target.explicitNeighbours(current)) {
-            --remaining[neighbour];
-            if (!usedHardware[neighbour] &&
-                (remaining[neighbour] != 0 || placed + 1 == nprogram) &&
-                (next == nhardware ||
-                 std::tie(remaining[neighbour], neighbour) <
-                     std::tie(remaining[next], next))) {
-              next = neighbour;
-            }
-          }
-          current = next;
-        }
-        if (placed == nprogram) {
-          for (size_t hw = 0; hw < nhardware; ++hw) {
-            if (!usedHardware[hw]) {
-              mapping[placed++] = static_cast<QubitIndex>(hw);
-            }
-          }
-          return {
-              Trial{Layout<QubitIndex>::fromMapping(mapping), true},
-              std::nullopt,
-              rankAdjacent,
-              {},
-          };
-        }
-      }
-    }
-
-    std::optional<Trial> alternative;
-    if (!rankAdjacent || ntrials >= 3) {
-      const bool tryRepeated = recorder.knownWeights && ntrials >= 3 &&
-                               lightWeight <= totalWeight / 5;
-      alternative =
-          embedInteractions(neighbours, env.target, tryRepeated ? minimum : 0);
-      if (alternative && alternative->adjacent && !rankAdjacent) {
-        return {std::move(alternative), std::nullopt, false, {}};
-      }
+    const bool tryRepeated =
+        recorder.knownWeights && ntrials >= 3 && lightWeight <= totalWeight / 5;
+    SmallVector<size_t> partial;
+    auto alternative = embedInteractions(neighbours, env.target,
+                                         tryRepeated ? minimum : 0, partial);
+    if (alternative && alternative->adjacent &&
+        (!rankAdjacent || ntrials < 3)) {
+      return {std::move(alternative), std::nullopt, rankAdjacent, {}};
     }
 
     if (!recorder.knownWeights) {
@@ -2020,7 +1957,25 @@ private:
     SmallVector<QubitIndex> mapping(nhardware,
                                     static_cast<QubitIndex>(nhardware));
     SmallVector<bool> used(nhardware, false);
-    for (size_t placed = 0; placed < nprogram; ++placed) {
+    const auto place = [&](size_t wire, size_t site) {
+      mapping[wire] = static_cast<QubitIndex>(site);
+      used[site] = true;
+      for (const auto& [partner, weight] : neighbours[wire]) {
+        attached[partner] += weight;
+      }
+    };
+    // Finish the largest embedding reached within the search budget.
+    // Preserve a separate greedy start when a full alternative is available.
+    size_t placed = 0;
+    if (!alternative) {
+      for (auto [wire, site] : enumerate(partial)) {
+        if (site != nhardware) {
+          place(wire, site);
+          ++placed;
+        }
+      }
+    }
+    for (; placed < nprogram; ++placed) {
       size_t prog = nprogram;
       for (size_t candidate = 0; candidate < nprogram; ++candidate) {
         if (mapping[candidate] == nhardware &&
@@ -2049,11 +2004,7 @@ private:
           bestCost = cost;
         }
       }
-      mapping[prog] = static_cast<QubitIndex>(best);
-      used[best] = true;
-      for (const auto& [partner, weight] : neighbours[prog]) {
-        attached[partner] += weight;
-      }
+      place(prog, best);
     }
 
     // Complete the permutation with unused sites for routing workspace.

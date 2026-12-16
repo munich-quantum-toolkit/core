@@ -290,6 +290,8 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
            "qubit a; qubit idle; qubit b; cx a, b; bit[2] c; "
            "c[0] = measure a; c[1] = measure b;",
            "qubit[3] q; cz q[0], q[1]; bit[3] c = measure q;",
+           "qubit[3] q; cz q[1], q[2]; bit[3] c = measure q;",
+           "qubit[3] q; cz q[0], q[2]; bit[3] c = measure q;",
        }) {
     auto output = mlir::CompiledProgram::compile(
         mlir::OpenQASMProgram(

@@ -489,6 +489,12 @@ public:
   /// Return sorted canonical undirected couplings in target site IDs.
   [[nodiscard]] llvm::ArrayRef<Coupling> couplings() const noexcept;
 
+  /// Return the physical couplings that allow a two-qubit operation.
+  ///
+  /// Include both orientations as one canonical pair. Fall back to the
+  /// physical graph when the target supplies no two-qubit placement data.
+  [[nodiscard]] llvm::ArrayRef<Coupling> interactionCouplings() const noexcept;
+
   /// Return whether two valid dense compiler vertices are adjacent.
   [[nodiscard]] bool areAdjacent(size_t source, size_t target) const;
 
