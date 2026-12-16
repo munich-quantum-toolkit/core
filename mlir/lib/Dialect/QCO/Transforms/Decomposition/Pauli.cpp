@@ -488,8 +488,9 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
     if (scale == 1.) {
       return sequence.angle;
     }
-    auto factor = mqt::constantFromScalar(rewriter, loc, scale);
-    return arith::MulFOp::create(rewriter, loc, sequence.angle, factor);
+    return mqt::variantToValue(
+        rewriter, loc,
+        mqt::scaleParameter(rewriter, loc, sequence.angle, scale));
   };
   const auto emitFactor = [&](Value& wire, const Matrix2x2& matrix) {
     const auto synthesized =
