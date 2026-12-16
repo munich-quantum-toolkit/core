@@ -934,6 +934,7 @@ def DecomposeMultiControlled
     Decomposes multi-qubit controlled operations that act on at least
     `min-qubits` qubits (default 3: everything wider than a two-qubit gate).
     Supported shapes: `qco.ctrl` with a sole `qco.x`, `qco.y`, `qco.z`,
+    `qco.s`, `qco.sdg`, `qco.t`, `qco.tdg`, `qco.sx`, `qco.sxdg`,
     `qco.rx`, `qco.ry`, `qco.rz`, `qco.rxx`, `qco.ryy`, `qco.rzx`, `qco.rzz`,
     `qco.swap`, or `qco.p` body, and
     `qco.rccx`. Rotation and phase angles may be constants or runtime SSA values,
@@ -962,6 +963,8 @@ def DecomposeMultiControlled
     | Phase | 3 | Optimized `C^2(P)` |
     | Phase | 4–9 | Relative-phase RZ construction with recursive scalar-phase correction |
     | Phase | ≥10 | da Silva-Park SP22 linear-depth |
+    | S/T and adjoints | any | Phase with angle ±π/2 or ±π/4 |
+    | SX and adjoint | any | Phase with angle ±π/2 in the X basis |
     | Constant phase | any (`±π`) | Routed through the Z path |
     | SWAP | ≥ `min-qubits` | `MCSWAP(C, a, b) = CX(a,b) · MCX(C ∪ {b}, a) · CX(a,b)` |
 

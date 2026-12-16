@@ -12,7 +12,6 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
-#include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -60,9 +59,7 @@ static std::optional<double> rotationAngle(Operation* op) {
   if (op->getNumOperands() > 1 || isa<IdOp>(op)) {
     return getLiteralRotationAngle(op);
   }
-  const auto period =
-      mqt::getFixedGatePowerPeriod(op->getName().stripDialect());
-  return (isa<SdgOp, TdgOp, SXdgOp>(op) ? -2. : 2.) * std::numbers::pi / period;
+  return fixedGateAngle(op);
 }
 
 namespace {

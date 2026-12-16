@@ -150,6 +150,7 @@ enum class AncillaFamily : uint8_t {
   Swap,
   Phase,
   PhasePi,
+  SXdg,
   RX,
   RY,
   RZ,
@@ -158,7 +159,7 @@ enum class AncillaFamily : uint8_t {
 
 static const char* ancillaFamilyName(AncillaFamily family) {
   constexpr std::array names = {
-      "X", "Y", "Z", "Swap", "Phase", "PhasePi", "RX", "RY", "RZ",
+      "X", "Y", "Z", "Swap", "Phase", "PhasePi", "SXdg", "RX", "RY", "RZ",
   };
   return names[static_cast<size_t>(family)];
 }
@@ -600,6 +601,9 @@ static void buildAncillaFamilyGate(QCOProgramBuilder& builder,
     builder.mcx(data.drop_back(), data.back());
   } else if (family == AncillaFamily::Y) {
     builder.mcy(data.drop_back(), data.back());
+  } else if (family == AncillaFamily::SXdg) {
+    builder.ctrl(data.drop_back(), data.back(),
+                 [&](Value target) { return builder.sxdg(target); });
   } else if (family == AncillaFamily::Phase ||
              family == AncillaFamily::PhasePi) {
     builder.mcp(family == AncillaFamily::Phase ? 0.73 : -std::numbers::pi,
@@ -619,6 +623,11 @@ static dd::MatrixDD ancillaFamilyReference(dd::Package& package,
         makeGateDD(package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
                    {static_cast<dd::Qubit>(k - 1), static_cast<dd::Qubit>(k)},
                    makeControls(k - 1)));
+  }
+  if (family == AncillaFamily::SXdg) {
+    return llvm::cantFail(
+        makeGateDD(package, DynamicMatrix{SXdgOp::getUnitaryMatrix()},
+                   {static_cast<dd::Qubit>(k)}, makeControls(k)));
   }
   if (family == AncillaFamily::Phase || family == AncillaFamily::PhasePi) {
     return makeControlledGateDD(
@@ -676,7 +685,8 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
       const size_t ladderCost = clean ? 6 * k - 8 : 8 * k - 6;
       EXPECT_EQ(countEffectiveCxOps(*module),
                 std::min(ladderCost, expectedMcrCxBudget(k)));
-    } else if (family == AncillaFamily::Phase) {
+    } else if (family == AncillaFamily::Phase ||
+               family == AncillaFamily::SXdg) {
       EXPECT_EQ(countEffectiveCxOps(*module),
                 clean ? 6 * k - 6 : expectedMcpCx(k));
     } else {
@@ -749,14 +759,15 @@ TEST_P(AncillaFamilyTest, RespectsNativeGatesAndWidthWithAvailableAncillas) {
           family == AncillaFamily::Phase || family == AncillaFamily::PhasePi;
       const std::vector operations{
           llvm::cantFail(
-              Capability::create(family == AncillaFamily::X    ? "x"
-                                 : family == AncillaFamily::Y  ? "y"
-                                 : family == AncillaFamily::Z  ? "z"
-                                 : phase                       ? "p"
-                                 : family == AncillaFamily::RX ? "rx"
-                                 : family == AncillaFamily::RY ? "ry"
-                                 : family == AncillaFamily::RZ ? "rz"
-                                                               : "swap",
+              Capability::create(family == AncillaFamily::X      ? "x"
+                                 : family == AncillaFamily::Y    ? "y"
+                                 : family == AncillaFamily::Z    ? "z"
+                                 : family == AncillaFamily::SXdg ? "sxdg"
+                                 : phase                         ? "p"
+                                 : family == AncillaFamily::RX   ? "rx"
+                                 : family == AncillaFamily::RY   ? "ry"
+                                 : family == AncillaFamily::RZ   ? "rz"
+                                                                 : "swap",
                                  Capability::Arity::variadic(6),
                                  phase || ancillaRotationAxis(family) ? 1 : 0)),
       };
@@ -856,8 +867,8 @@ INSTANTIATE_TEST_SUITE_P(Ancilla, AncillaFamilyTest,
                                          AncillaFamily::Z, AncillaFamily::Swap,
                                          AncillaFamily::Phase,
                                          AncillaFamily::PhasePi,
-                                         AncillaFamily::RX, AncillaFamily::RY,
-                                         AncillaFamily::RZ),
+                                         AncillaFamily::SXdg, AncillaFamily::RX,
+                                         AncillaFamily::RY, AncillaFamily::RZ),
                          [](const testing::TestParamInfo<AncillaFamily>& info) {
                            return ancillaFamilyName(info.param);
                          });
@@ -1031,7 +1042,8 @@ TEST_P(AncillaFamilyTest, OneDirtyAncillaFullOperator) {
         });
     ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*moduleOp)));
     expectFullyLowered(*moduleOp);
-    if (axis || family == AncillaFamily::Phase) {
+    if (axis || family == AncillaFamily::Phase ||
+        family == AncillaFamily::SXdg) {
       EXPECT_EQ(countEffectiveCxOps(*moduleOp),
                 axis ? expectedMcrCxBudget(k) : expectedMcpCx(k));
     } else {

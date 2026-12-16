@@ -367,12 +367,34 @@ private:
   DenseMap<Value, std::list<Value>::iterator> positions_;
 };
 
+/// Phase gates and Pauli rotations differ by a conditional scalar phase.
+/// SX and its inverse are phase gates in the X basis.
+struct ControlledAngle {
+  mqt::FloatParameter theta;
+  bool rotation;
+};
+
 } // namespace
 
-static bool isPiPhase(const mqt::FloatParameter& angle) {
-  const auto theta = mqt::parameterToConstantDouble(angle);
-  return theta && std::abs(std::abs(*theta) - K_PI) <=
-                      mqt::PARAMETER_COMPARISON_TOLERANCE;
+static std::optional<ControlledAngle>
+controlledAngle(UnitaryOpInterface inner) {
+  auto* gate = inner.getOperation();
+  if (isa<SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp>(gate)) {
+    return ControlledAngle{fixedGateAngle(gate), false};
+  }
+  if (!isa<POp, RXOp, RYOp, RZOp>(gate)) {
+    return std::nullopt;
+  }
+  const auto theta = mqt::foldParameter(inner.getParameter(0));
+  const bool rotation = !isa<POp>(gate);
+  // P(±π) is Z and can use the cheaper Pauli construction.
+  if (const auto* angle = std::get_if<double>(&theta);
+      !rotation && angle != nullptr &&
+      std::abs(std::abs(*angle) - K_PI) <=
+          mqt::PARAMETER_COMPARISON_TOLERANCE) {
+    return std::nullopt;
+  }
+  return ControlledAngle{theta, rotation};
 }
 
 [[nodiscard]] static size_t estimateBorrowedMcxOps(size_t numControls) {
@@ -742,44 +764,6 @@ static CircuitPlan planMultiControlledRz(OpBuilder& builder, Location loc,
                                          const mqt::FloatParameter& theta,
                                          size_t k);
 
-/// Conjugate the entire RZ plan, including its phase-cancelling ancillas.
-static CircuitPlan changeRotationBasis(CircuitPlan rzPlan, size_t target,
-                                       UnitaryOpInterface rotation) {
-  const bool isY = isa<RYOp>(rotation.getOperation());
-  const bool isX = isa<RXOp>(rotation.getOperation());
-  if (!isX && !isY) {
-    return rzPlan;
-  }
-  CircuitPlan plan;
-  if (isY) {
-    plan.append({.kind = PlanOpKind::P, .wires = {target}, .angle = -K_PI / 2});
-  }
-  plan.append({.kind = PlanOpKind::H, .wires = {target}});
-  appendPlanOps(plan, rzPlan);
-  plan.append({.kind = PlanOpKind::H, .wires = {target}});
-  if (isY) {
-    plan.append({.kind = PlanOpKind::P, .wires = {target}, .angle = K_PI / 2});
-  }
-  return plan;
-}
-
-static CircuitPlan planMultiControlledRotation(OpBuilder& builder, Location loc,
-                                               const mqt::FloatParameter& theta,
-                                               size_t numControls,
-                                               UnitaryOpInterface rotation) {
-  auto plan = planMultiControlledRz(builder, loc, theta, numControls);
-  if (numControls <= 3 && isa<RYOp>(rotation.getOperation())) {
-    // The CX toggles flip the RY angle directly.
-    for (auto& operation : plan.ops) {
-      if (operation.kind == PlanOpKind::RZ) {
-        operation.kind = PlanOpKind::RY;
-      }
-    }
-    return plan;
-  }
-  return changeRotationBasis(std::move(plan), numControls, rotation);
-}
-
 /// Optimized ancilla-free `C^2(P(θ))`.
 ///
 /// Wires: `c0`, `c1`, target.
@@ -1094,6 +1078,42 @@ static CircuitPlan planWithDirtyPhaseAncillas(OpBuilder& builder, Location loc,
   return plan;
 }
 
+/// Conjugate the entire phase or rotation plan, including its ancillas.
+static CircuitPlan planControlledAngle(OpBuilder& builder, Location loc,
+                                       const ControlledAngle& angle, size_t k,
+                                       UnitaryOpInterface inner,
+                                       bool dirty = false) {
+  const auto rz = dirty ? planWithDirtyRzAncillas : planMultiControlledRz;
+  const auto phase = dirty ? planWithDirtyPhaseAncillas : planMcpForWidth;
+  auto core = (angle.rotation ? rz : phase)(builder, loc, angle.theta, k);
+  const bool isY = isa<RYOp>(inner.getOperation());
+  if (k <= 3 && isY) {
+    // The CX toggles flip the RY angle directly.
+    for (auto& operation : core.ops) {
+      if (operation.kind == PlanOpKind::RZ) {
+        operation.kind = PlanOpKind::RY;
+      }
+    }
+    return core;
+  }
+
+  const bool isX = isa<RXOp, SXOp, SXdgOp>(inner.getOperation());
+  if (!isX && !isY) {
+    return core;
+  }
+  CircuitPlan plan;
+  if (isY) {
+    plan.append({.kind = PlanOpKind::P, .wires = {k}, .angle = -K_PI / 2});
+  }
+  plan.append({.kind = PlanOpKind::H, .wires = {k}});
+  appendPlanOps(plan, core);
+  plan.append({.kind = PlanOpKind::H, .wires = {k}});
+  if (isY) {
+    plan.append({.kind = PlanOpKind::P, .wires = {k}, .angle = K_PI / 2});
+  }
+  return plan;
+}
+
 /// Follow earlier SSA definitions without recursing through tensor bookkeeping.
 /// nullopt means unknown occupancy; false means occupied but not known zero.
 static std::optional<bool> ancillaState(Value value,
@@ -1315,14 +1335,9 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
                                             AncillaSearch& search) {
   const bool swap = isa<SWAPOp>(inner.getOperation());
   const bool y = isa<YOp>(inner.getOperation());
-  auto phase = dyn_cast<POp>(inner.getOperation());
-  const bool rotation = isa<RXOp, RYOp, RZOp>(inner.getOperation());
-  const auto theta = phase || rotation
-                         ? mqt::foldParameter(inner.getParameters()[0])
-                         : mqt::FloatParameter{0.0};
-  const bool z = isa<ZOp>(inner.getOperation()) || (phase && isPiPhase(theta));
-  const bool generalPhase = phase && !z;
-  const bool parameterized = generalPhase || rotation;
+  const auto angle = controlledAngle(inner);
+  const bool rotation = angle && angle->rotation;
+  const bool z = !angle && isa<ZOp, POp>(inner.getOperation());
   // SWAP's second target becomes one more control of the central MCX.
   const size_t k = op.getNumControls() + (swap ? 1 : 0);
   auto ancillas = findAncillas(op, k - 2, restoredZeros, search);
@@ -1331,29 +1346,16 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   }
   const size_t cleanCount = llvm::count_if(
       ancillas, [](const BorrowedAncilla& ancilla) { return ancilla.clean; });
-  if (parameterized && cleanCount == 0 && k < 5) {
+  if (angle && cleanCount == 0 && k < 5) {
     return failure();
   }
   // Select before planning: symbolic angles emit arithmetic, and a failed
   // match must not mutate the IR.
-  const auto parameterizedPlan = [&](const mqt::FloatParameter& angle,
-                                     size_t controls) {
-    return rotation ? planMultiControlledRotation(rewriter, op.getLoc(), angle,
-                                                  controls, inner)
-                    : planMcpForWidth(rewriter, op.getLoc(), angle, controls);
-  };
-  const auto dirtyPlan = [&](const mqt::FloatParameter& angle) {
-    if (generalPhase) {
-      return planWithDirtyPhaseAncillas(rewriter, op.getLoc(), angle, k);
-    }
-    return changeRotationBasis(
-        planWithDirtyRzAncillas(rewriter, op.getLoc(), angle, k), k, inner);
-  };
   CircuitPlan best;
   bool fullAncillaPlan = false;
   // Count the fallback without constructing a plan that will not be emitted.
   const auto fallbackCost = [&]() -> size_t {
-    if (parameterized) {
+    if (angle) {
       return parameterizedFallbackCost(k, rotation);
     }
     if (k == 3) {
@@ -1363,18 +1365,18 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
                   : (k % 2 == 1 ? 88 * k - 54 : 96 * k - 154);
   }();
   const size_t split = (k + 1) / 2;
-  auto bestCost = parameterized ? fallbackCost
-                                : 2 * borrowedMcxCost(split) +
-                                      (ancillas.front().clean ? 1 : 2) *
-                                          borrowedMcxCost(k - split + 1);
-  size_t used = parameterized ? 0 : 1;
+  auto bestCost =
+      angle ? fallbackCost
+            : 2 * borrowedMcxCost(split) + (ancillas.front().clean ? 1 : 2) *
+                                               borrowedMcxCost(k - split + 1);
+  size_t used = angle ? 0 : 1;
   bool dirtyParameterized = false;
-  if (parameterized && cleanCount != 0) {
+  if (angle && cleanCount != 0) {
     bestCost =
         6 * cleanCount + parameterizedFallbackCost(k - cleanCount, rotation);
     used = cleanCount;
   }
-  if (parameterized && k >= 5 && ancillas.size() == k - 2) {
+  if (angle && k >= 5 && ancillas.size() == k - 2) {
     // Four RCCX toggles and two carries; phase sums widths five through k
     // above its four-control core.
     const auto cost = rotation ? 8 * k - 6 : 4 * k * k - 2 * k - 26;
@@ -1384,7 +1386,7 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
       dirtyParameterized = true;
     }
   }
-  if (!parameterized && ancillas.size() == k - 2) {
+  if (!angle && ancillas.size() == k - 2) {
     const auto cost = ancillas.back().clean ? 6 * k - 6 : borrowedMcxCost(k);
     if (cost < bestCost) {
       bestCost = cost;
@@ -1395,14 +1397,16 @@ static LogicalResult synthesizeWithAncillas(CtrlOp op, UnitaryOpInterface inner,
   if (bestCost >= fallbackCost) {
     return failure();
   }
-  if (parameterized) {
+  if (angle) {
     mqt::hoistSupportingOpsBefore(*op.getBody(), inner.getOperation(), op,
                                   rewriter);
     rewriter.setInsertionPoint(op);
-    best = dirtyParameterized
-               ? dirtyPlan(theta)
-               : planWithCleanAncillas(parameterizedPlan(theta, k - used), k,
-                                       used);
+    best = planControlledAngle(rewriter, op.getLoc(), *angle,
+                               dirtyParameterized ? k : k - used, inner,
+                               dirtyParameterized);
+    if (!dirtyParameterized) {
+      best = planWithCleanAncillas(std::move(best), k, used);
+    }
   } else if (fullAncillaPlan) {
     best = ancillas.back().clean
                ? planWithCleanAncillas(planBorrowedMcx(2), k, k - 2)
@@ -1957,12 +1961,7 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
       rewriter.replaceOp(op, results);
       return success();
     }
-    const bool rotation = isa<RXOp, RYOp, RZOp>(inner.getOperation());
-    const bool phase = isa<POp>(inner.getOperation());
-    const auto theta = rotation || phase
-                           ? mqt::foldParameter(inner.getParameters()[0])
-                           : mqt::FloatParameter{0.0};
-    if (rotation || (phase && !isPiPhase(theta))) {
+    if (auto angle = controlledAngle(inner)) {
       // Preserve region-local symbolic angles before replacing their owner.
       mqt::hoistSupportingOpsBefore(*op.getBody(), inner.getOperation(), op,
                                     rewriter);
@@ -1970,15 +1969,12 @@ struct DecomposeControlledGatePattern final : OpRewritePattern<CtrlOp> {
       SmallVector<Value> wires(op.getControlsIn());
       wires.push_back(op.getInputTarget(0));
       GateEmitter emitter(rewriter, op.getLoc(), wires);
-      lowerPlan(emitter,
-                rotation ? planMultiControlledRotation(
-                               rewriter, op.getLoc(), theta, numControls, inner)
-                         : planMcpForWidth(rewriter, op.getLoc(), theta,
-                                           numControls));
+      lowerPlan(emitter, planControlledAngle(rewriter, op.getLoc(), *angle,
+                                             numControls, inner));
       rewriter.replaceOp(op, wires);
       return success();
     }
-    if (!phase && !isa<XOp, ZOp>(inner.getOperation())) {
+    if (!isa<XOp, ZOp, POp>(inner.getOperation())) {
       return failure();
     }
     // P(±π) is Z, including the conditional scalar phase.
@@ -2110,8 +2106,8 @@ protected:
         auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
         if (inner &&
             ((op.getNumTargets() == 1 &&
-              isa<XOp, YOp, ZOp, POp, RXOp, RYOp, RZOp>(
-                  inner.getOperation())) ||
+              isa<XOp, YOp, ZOp, SOp, SdgOp, TOp, TdgOp, SXOp, SXdgOp, POp,
+                  RXOp, RYOp, RZOp>(inner.getOperation())) ||
              (op.getNumTargets() == 2 && isa<SWAPOp>(inner.getOperation()))) &&
             !isWithinTargetNativeUnitary(op, nativeTarget, sites)) {
           candidates.push_back(op);
