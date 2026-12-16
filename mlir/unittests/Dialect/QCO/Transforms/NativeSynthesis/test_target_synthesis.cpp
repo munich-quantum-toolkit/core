@@ -1681,6 +1681,7 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
     })mlir";
     auto program = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(program);
+    OwningOpRef<ModuleOp> original = program->clone();
     const auto target = valid(Target::create(
         3, Connectivity::allToAll(),
         NativeOperations::fromOperations({
@@ -1699,13 +1700,21 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
         runPass(*program, mlir::qco::createTargetNativeSynthesis())));
     EXPECT_EQ(exchange ? countOps<mlir::qco::XXPlusYYOp>(*program)
                        : countOps<RXXOp>(*program),
-              2U);
+              exchange ? 2U : 1U);
     EXPECT_EQ(countOps<UOp>(*program), 0U);
     EXPECT_EQ(countOps<CtrlOp>(*program), 0U);
     EXPECT_TRUE(mlir::succeeded(mlir::verify(*program)));
     EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*program)));
     EXPECT_TRUE(mlir::succeeded(
         runPass(*program, mlir::qco::createVerifyTargetConformance())));
+    for (auto circuit : {original.get(), program.get()}) {
+      auto func = mainFunction(circuit);
+      auto builder = mlir::OpBuilder::atBlockBegin(&func.front());
+      func.getArgument(1).replaceAllUsesWith(
+          mlir::mqt::constantFromScalar(builder, func.getLoc(), -.21));
+      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(circuit, .58)));
+    }
+    expectEquivalent(original, program);
   }
 }
 

@@ -745,8 +745,7 @@ static auto recipeCost(const Selection& recipe) {
                    recipe.entangler.angles == Angles::ZeroToHalfPi};
 }
 
-/// The target already verified uniform support for every listed entangler.
-/// Explicit placements still require checking site IDs and connectivity.
+/// Check the ordered sites, or require uniform support for unknown sites.
 static std::optional<bool> recipeOrder(const CompilerTarget& target,
                                        CompilerTarget::Entangler entangler,
                                        NativeCostAnalysis::Sites sites) {
@@ -760,7 +759,7 @@ static std::optional<Selection> selectEntangler(const CompilerTarget& target,
                                                 NativeCostAnalysis::Sites sites,
                                                 auto cost) {
   std::optional<Selection> best;
-  for (const auto entangler : target.synthesisEntanglers()) {
+  for (const auto entangler : target.entanglerCandidates()) {
     if (const auto reverse = recipeOrder(target, entangler, sites)) {
       const Selection candidate{entangler, *reverse, cost(entangler)};
       if (!best || recipeCost(candidate) < recipeCost(*best)) {
@@ -812,7 +811,7 @@ NativeCostAnalysis::decompose(const Matrix4x4& matrix,
   // decomposition for each order and retry the next basis on failure.
   SmallVector<Selection, 10> choices;
   std::array<std::optional<Coordinates>, 2> canonical;
-  for (const auto entangler : target.synthesisEntanglers()) {
+  for (const auto entangler : target.entanglerCandidates()) {
     if (const auto reverse = recipeOrder(target, entangler, sites)) {
       const auto order = static_cast<size_t>(*reverse);
       auto& coords = canonical[order];
@@ -1456,7 +1455,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     });
   }
 
-  if (!basis->entangler) {
+  if (target.entanglerCandidates().empty() || (!sites && !basis->entangler)) {
     return unsupported("the target has no usable two-qubit entangler");
   }
   if (emit != nullptr) {
@@ -1810,6 +1809,9 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
              NativeCostAnalysis& analysis, const CompilerTarget* target,
              const SiteMap* sites, Stage stage,
              decomposition::SingleQubitRunFusion* oneQubitFusion = nullptr) {
+  const bool canSynthesizePair =
+      basis.entangler ||
+      (target != nullptr && !target->entanglerCandidates().empty());
   bool twoQubitChanged = false;
   // A run's successors have already been visited when its head erases them.
   const auto result = moduleOp->walk<WalkOrder::PostOrder, ReverseIterator>(
@@ -1820,7 +1822,7 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
                      ? WalkResult::interrupt()
                      : WalkResult::advance();
         }
-        if (!basis.entangler) {
+        if (!canSynthesizePair) {
           return WalkResult::advance();
         }
         if (unitary && unitary.isTwoQubit() && getWeylVertex(operation) &&
@@ -1832,7 +1834,7 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
           return WalkResult::advance();
         }
         if (auto ctrl = dyn_cast<CtrlOp>(operation);
-            ctrl && stage == Stage::NativeSynthesis &&
+            ctrl && stage == Stage::NativeSynthesis && basis.entangler &&
             basis.entangler->parameterized() &&
             foldPauliConjugation(rewriter, ctrl)) {
           twoQubitChanged = true;
@@ -2156,7 +2158,7 @@ protected:
       if (!uniform) {
         mqt::populateTwoQubitRotationPatterns(patterns, &target, &*sites);
       }
-      if (targetBasis->entangler) {
+      if (!target.entanglerCandidates().empty()) {
         patterns.add<ComposePauliRotations>(&getContext(), *emissionBasis,
                                             target, analysis, &*sites);
       }
