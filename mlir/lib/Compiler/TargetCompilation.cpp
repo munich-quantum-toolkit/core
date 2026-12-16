@@ -1080,8 +1080,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   // An explicit SWAP can help route the next gate. Also try carrying its
   // permutation in the layout when the target allows both choices.
   ModuleOp permuted;
-  if (routed && swaps && !features.delay &&
-      target.hasUniformOperationSupport()) {
+  if (routed && swaps && !features.delay && target.hasUniformRoutingCosts()) {
     permuted = candidates.emplace_back(moduleOp.clone()).get();
   }
   // Lower the same rotation plans on independent IR in each search.
