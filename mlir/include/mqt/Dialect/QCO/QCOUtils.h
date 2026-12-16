@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -29,8 +30,10 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <optional>
 
 namespace mlir::qco {
@@ -54,6 +57,14 @@ getLiteralRotationAngle(Operation* op) {
     return angle && std::isfinite(*angle) ? angle : std::nullopt;
   }
   return std::nullopt;
+}
+
+/// Signed eigenphase of a named single-qubit gate with eigenvalue one.
+[[nodiscard]] inline double fixedGateAngle(Operation* op) {
+  const auto period =
+      mqt::getFixedGatePowerPeriod(op->getName().stripDialect());
+  assert(period && "expected a fixed gate with known power period");
+  return (isa<SdgOp, TdgOp, SXdgOp>(op) ? -2. : 2.) * std::numbers::pi / period;
 }
 
 /// Return the only gate of a one-target control with no supporting operations.
