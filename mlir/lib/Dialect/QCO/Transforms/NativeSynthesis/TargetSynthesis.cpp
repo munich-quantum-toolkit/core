@@ -1694,6 +1694,92 @@ composeNativeSingleQubitRuns(ModuleOp moduleOp,
   return applyOpPatternsGreedily(worklist, patterns, config.setScope(&region));
 }
 
+/// Conjugating a Pauli rotation by a controlled Pauli adds the other
+/// factor exactly when its axis anticommutes. Fold after routing so the
+/// two controlled gates can still absorb any intervening SWAPs.
+static bool foldPauliConjugation(IRRewriter& rewriter, CtrlOp first) {
+  auto* body = getSingleTargetGate(first);
+  if (!isa_and_present<XOp, YOp, ZOp>(body)) {
+    return false;
+  }
+  const unsigned wire =
+      isa<CtrlOp>(*first.getOutputControl(0).user_begin()) ? 1 : 0;
+  auto other = first.getOutputQubit(1 - wire);
+  auto current = first.getOutputQubit(wire);
+  auto* rotation = *current.user_begin();
+  if (!isa<RXOp, RYOp, RZOp, POp>(rotation)) {
+    return false;
+  }
+  auto last = dyn_cast<CtrlOp>(*other.user_begin());
+  if (auto* end = getSingleTargetGate(last);
+      end == nullptr || end->getName() != body->getName() ||
+      last.getNumControls() != 1 || first->getBlock() != last->getBlock() ||
+      last.getInputQubit(1 - wire) != other) {
+    return false;
+  }
+
+  SmallVector<decomposition::RotationAngleTerm, 2> terms;
+  SmallVector<Operation*, 2> run;
+  while (current != last.getInputQubit(wire)) {
+    auto* op = *current.user_begin();
+    if (op->getBlock() != last->getBlock() ||
+        op->getName() != rotation->getName()) {
+      return false;
+    }
+    run.push_back(op);
+    terms.push_back({op->getOperand(1)});
+    current = op->getResult(0);
+  }
+  // Numeric runs can still fuse with their neighbors on the matrix path.
+  if (llvm::all_of(terms, [](const auto& t) {
+        return mqt::valueToDouble(t.value).has_value();
+      })) {
+    return false;
+  }
+  using enum mqt::PauliAxis;
+  std::array axes{Z, commutingAxis(body)};
+  const auto axis = commutingAxis(rotation);
+  if (axis == axes[wire]) {
+    rewriter.replaceOp(last, last.getInputQubits());
+    rewriter.replaceOp(first, first.getInputQubits());
+    return true;
+  }
+  axes[wire] = axis;
+  // RZX is the only asymmetric Pauli product in QCO.
+  const unsigned lhs = axes == std::array{X, Z} ? 1 : 0;
+  using Gate = CompilerTarget::GateKind;
+  constexpr std::array gates{Gate::RXX, Gate::RYY, Gate::RZZ, Gate::RZX};
+  const auto* gate = std::ranges::find(
+      gates, std::array{axes[lhs], axes[1 - lhs]}, decomposition::pauliAxes);
+  if (gate == gates.end()) {
+    return false;
+  }
+  decomposition::simplifyRotationAngles(terms);
+  rewriter.setInsertionPoint(last);
+  auto inputs = first.getInputQubits();
+  if (terms.empty()) {
+    rewriter.replaceOp(last, inputs);
+  } else {
+    auto loc = last.getLoc();
+    auto angle = decomposition::emitRotationAngleSum(rewriter, loc, terms);
+    if (isa<POp>(rotation)) {
+      auto half = mqt::constantFromScalar(rewriter, loc, 0.5);
+      decomposition::emitGPhaseIfNeeded(
+          rewriter, loc,
+          rewriter.createOrFold<arith::MulFOp>(loc, angle, half));
+    }
+    auto* result = decomposition::emitPauliRotation2Q(
+        rewriter, loc, inputs[lhs], inputs[1 - lhs], *gate, angle);
+    rewriter.replaceOp(last,
+                       {result->getResult(lhs), result->getResult(1 - lhs)});
+  }
+  for (auto* op : llvm::reverse(run)) {
+    rewriter.eraseOp(op);
+  }
+  rewriter.eraseOp(first);
+  return true;
+}
+
 /// Returns whether two-qubit fusion changed the IR.
 static FailureOr<bool>
 fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
@@ -1720,7 +1806,14 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
           return WalkResult::advance();
         }
         const auto matrix = twoQubitRunMemberMatrix(unitary);
-        if (matrix && !feedsFromSameTwoQubitRun(unitary)) {
+        if (!matrix) {
+          return WalkResult::advance();
+        }
+        if (auto ctrl = dyn_cast<CtrlOp>(operation);
+            ctrl && !shrinkOnly && basis.entangler->parameterized() &&
+            foldPauliConjugation(rewriter, ctrl)) {
+          twoQubitChanged = true;
+        } else if (!feedsFromSameTwoQubitRun(unitary)) {
           twoQubitChanged |=
               fuseTwoQubitGateRun(rewriter, unitary, *matrix, basis, target,
                                   sites, analysis, shrinkOnly);

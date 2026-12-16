@@ -715,6 +715,11 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     accepts π/2 as its first angle. Remaining non-native gates need a
     compile-time matrix.
 
+    With a parameterized Pauli entangler, fold matching controlled Paulis
+    around runtime rotations on either wire into a single Pauli product
+    when QCO can express it directly. For example, CX gates around a run
+    of RZ rotations on the target become one RZZ with the summed angle.
+
     Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
     Z frames can also pass through control wires. Phase corrections inside
     modifier bodies stay local because they can become relative phases.
