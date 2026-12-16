@@ -1260,7 +1260,7 @@ static mqt::PauliAxis commutingAxis(Operation* op) {
 
 /// Choose local factors for a controlled reflection or SWAP.
 static decomposition::TwoQubitNativeDecomposition
-controlledFactors(UnitaryOpInterface op, Operation* inner,
+controlledFactors(IRRewriter& rewriter, UnitaryOpInterface op, Operation* inner,
                   const CompilerTarget::SynthesisBasis& basis) {
   using Gate = CompilerTarget::GateKind;
   using Basis = CompilerTarget::SingleQubitBasis;
@@ -1297,36 +1297,22 @@ controlledFactors(UnitaryOpInterface op, Operation* inner,
       .globalPhase = basis.xRotationViaHadamard ? 0. : std::numbers::pi,
   };
 
-  // SWAP exchanges wires, so the first factor can pair with a pulse
-  // on the opposite output. Layers store q1 first.
-  auto& factors = result.singleQubitFactors;
+  // Lowering visits consumers first. Move each constant output run
+  // through the SWAP to the opposite input and combine it with V.
+  // Local factors use the order q1, q0, so output i maps to factor i.
   for (unsigned i = 0; i != 2; ++i) {
-    auto after = uniqueUnitaryUser(op.getOutputQubit(i));
-    if (!after || after->getBlock() != op->getBlock() ||
-        !after.isSingleQubit() ||
-        isa<BarrierOp, RZOp, POp>(after.getOperation())) {
-      continue;
-    }
-    auto before = op.getInputQubit(1 - i).getDefiningOp<UnitaryOpInterface>();
-    if (basis.singleQubit == Basis::ZSXX && before && before.isSingleQubit()) {
-      // Preserve input pairs, including cancellation through Z (V Z V = Z).
-      const auto phase =
-          isa<RZOp, POp>(before.getOperation())
-              ? mqt::valueToConstantDouble(before.getParameter(0))
-              : std::nullopt;
-      if (!phase || mqt::classifyPhaseGate(*phase) == mqt::PhaseGate::Z) {
-        continue;
+    auto wire = op.getOutputQubit(i);
+    auto next = uniqueUnitaryUser(wire);
+    auto local = id;
+    while (auto matrix = oneQubitRunMemberMatrix(next)) {
+      if (next->getBlock() != op->getBlock()) {
+        break;
       }
+      local.premultiplyBy(*matrix);
+      rewriter.replaceOp(next, wire);
+      next = uniqueUnitaryUser(wire);
     }
-    auto& out = factors.rbegin()[i];
-    if (basis.hasHalfTurn) {
-      std::swap(factors[i], out);
-    } else if (basis.phaseRotation) {
-      // Paired Zs cancel across SWAP and let equal pulses cancel via V Z V.
-      // P stays local. A propagated RZ could extend the critical path.
-      factors[i] = ZOp::getUnitaryMatrix();
-      out = factors[i] * v;
-    }
+    result.singleQubitFactors[i] = v * local;
   }
   return result;
 }
@@ -1483,7 +1469,8 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
         (cx || (cz && !emit->hasSwaps));
     if ((inner != nullptr && compact) ||
         (cz && (isa_and_present<XOp>(inner) || isa<SWAPOp>(operation)))) {
-      return replace(controlledFactors(op, inner, *basis), false);
+      return replace(controlledFactors(emit->rewriter, op, inner, *basis),
+                     false);
     }
     if (isa<SWAPOp>(operation) && cx &&
         (!sites || target.supports(choice->entangler,
