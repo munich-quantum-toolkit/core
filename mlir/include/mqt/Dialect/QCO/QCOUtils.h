@@ -38,6 +38,24 @@ namespace mlir::qco {
 /// Return the exact named inverse of a fixed QCO gate on the same wires.
 [[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
 
+/// Match a rotation whose only parameter adds on the same ordered wires.
+[[nodiscard]] inline bool isSingleAngleRotation(Operation* op) {
+  return isa<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(op);
+}
+
+/// Return the finite literal angle of a single-angle rotation, or zero for Id.
+[[nodiscard]] inline std::optional<double>
+getLiteralRotationAngle(Operation* op) {
+  if (isa<IdOp>(op)) {
+    return 0.;
+  }
+  if (op->getNumOperands() >= 2 && isSingleAngleRotation(op)) {
+    const auto angle = mqt::valueToDouble(op->getOperands().back());
+    return angle && std::isfinite(*angle) ? angle : std::nullopt;
+  }
+  return std::nullopt;
+}
+
 /// Return the only gate of a one-target control with no supporting operations.
 [[nodiscard]] inline Operation* getSingleTargetGate(CtrlOp op) {
   if (!op) {

@@ -316,6 +316,66 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
+  // The four CNOTs commute. The two-layer ordering saves two CNOT
+  // layers even with a pair of cancelling Z gates on the first wire.
+  const auto network = [&](bool parallel) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 4);
+    cx(circuit, q, 0, 2);
+    cx(circuit, q, parallel ? 1 : 0, 3);
+    cx(circuit, q, parallel ? 0 : 1, 3);
+    cx(circuit, q, 1, 2);
+    if (parallel) {
+      q[0] = circuit.z(circuit.z(q[0]));
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
+  EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
+}
+
+TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
+  // Both networks implement the identity. Removing two CNOTs and the Z
+  // gates saves total depth but serializes four CNOTs on the same wire.
+  const auto network = [&](bool serial, unsigned pairs) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 6);
+    for (unsigned i = 0; i < pairs; ++i) {
+      const auto control = serial ? 0U : 2 * i;
+      cx(circuit, q, control, control + 1);
+      cx(circuit, q, control, control + 1);
+    }
+    if (!serial) {
+      for (size_t i = 0; i < 4; ++i) {
+        q[0] = circuit.z(q[0]);
+      }
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false, 3);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true, 2));
+  EXPECT_FALSE(
+      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
+  EXPECT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
+
+  // The six-gate alternative is shallower, but the four-gate one also
+  // fits both original limits and must still win.
+  baseline = network(true, 4);
+  alternatives.clear();
+  alternatives.push_back(network(false, 3));
+  alternatives.push_back(network(true, 2));
+  ASSERT_TRUE(
+      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
+  EXPECT_EQ(countOps<CtrlOp>(*baseline), 4U);
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,

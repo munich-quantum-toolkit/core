@@ -18,7 +18,7 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "qdmi/QDMI.hpp"
 
 #include "Driver.hpp"
@@ -28,7 +28,9 @@
 #include "qdmi/client.h"
 #include "qdmi/device.h"
 
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -279,6 +281,23 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
   const mlir::TargetEnvironment environment(
       target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                   QDMI_PROGRAM_FORMAT_QIRBASESTRING)));
+  // Idle inputs do not need a calibrated link. A native circuit can still
+  // read out the isolated site without routing through it.
+  for (const auto* circuit : {
+           "qubit[2] q; cx q[0], q[1]; bit[2] c = measure q;",
+           "qubit[3] q; cx q[0], q[2]; bit[2] c; "
+           "c[0] = measure q[0]; c[1] = measure q[2];",
+           "qubit a; qubit idle; qubit b; cx a, b; bit[2] c; "
+           "c[0] = measure a; c[1] = measure b;",
+           "qubit[3] q; cz q[0], q[1]; bit[3] c = measure q;",
+       }) {
+    auto output = mlir::CompiledProgram::compile(
+        mlir::OpenQASMProgram(
+            std::string("OPENQASM 3; include \"stdgates.inc\"; ") + circuit),
+        environment);
+    MQT_ASSERT_SUCCESS(output);
+    EXPECT_EQ(output->environment().target().numSites(), 3U);
+  }
   auto compiled = mlir::CompiledProgram::compile(
       mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
                             "qubit[3] q; cx q[0], q[2]; "
@@ -930,7 +949,11 @@ TEST(CompilerQDMIAdapterTest,
 
   const auto restricted = llvm::cantFail(mlir::PayloadSpecification::create(
       payload.format(), {{.id = "forward-branching"}}));
-  auto input = mlir::QCProgram::fromOpenQASMString(source);
+  // A conditional register write needs Boolean storage, which requires QIR
+  // arrays.
+  auto input = mlir::QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; qubit[2] q; bit[2] c; "
+      "h q[0]; c[0] = measure q[0]; if (c[0]) { c[1] = measure q[1]; }");
   MQT_ASSERT_SUCCESS(input);
   std::string diagnostics;
   const auto context = input->context();
@@ -1233,8 +1256,10 @@ TEST(CompilerQDMIAdapterTest, NativeOpenQASMDeclaresStandardGates) {
           target, llvm::cantFail(mlir::payloadSpecificationForProgramFormat(
                       QDMI_PROGRAM_FORMAT_QASM3))));
   MQT_ASSERT_SUCCESS(compiled);
-  EXPECT_TRUE(mlir::openqasm::frontend::analyzeOpenQASM(
-      compiled->payload(), mlir::openqasm::frontend::GatePolicy::Strict));
+  mlir::MLIRContext context;
+  EXPECT_TRUE(mlir::qc::translateOpenQASMToQC(
+      compiled->payload(), &context,
+      {.gatePolicy = mlir::openqasm::frontend::GatePolicy::Strict}));
 }
 
 TEST(CompilerQDMIAdapterTest, RejectsInvalidNativeOpenQASMNames) {

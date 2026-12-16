@@ -75,8 +75,7 @@ struct SimplifyAdjacentControls final : OpRewritePattern<CtrlOp> {
       return success();
     }
     if (first->getName() != second->getName() ||
-        !isa<POp, RXOp, RYOp, RZOp, RXXOp, RYYOp, RZZOp, RZXOp>(
-            first.getOperation())) {
+        !isSingleAngleRotation(first.getOperation())) {
       return failure();
     }
     // Target-aware combining preserves native fixed-angle gates.
@@ -278,29 +277,38 @@ bool CtrlOp::hasCompileTimeKnownUnitaryMatrix() {
                 });
 }
 
+bool CtrlOp::getUnitaryMatrix4x4(Matrix4x4& out) {
+  auto gate =
+      dyn_cast_if_present<UnitaryOpInterface>(getSingleTargetGate(*this));
+  if (!gate || getNumOperands() != 2 || !gate.isSingleQubit()) {
+    const auto matrix = getUnitaryMatrix();
+    return matrix && out.assignFrom(*matrix);
+  }
+
+  Matrix2x2 target;
+  if (!gate.getUnitaryMatrix2x2(target)) {
+    return false;
+  }
+  const auto& [a, b, c, d] = target.data;
+  out = {
+      1, 0, 0, 0, 0, 1, 0, 0, // control off
+      0, 0, a, b, 0, 0, c, d, // control on
+  };
+  return true;
+}
+
 std::optional<DynamicMatrix> CtrlOp::getUnitaryMatrix() {
   if (getNumQubits() > kMaxModifierTargetQubits) {
     return std::nullopt;
   }
-
-  const auto numControls = getNumControls();
-
-  // Build `I_{2^controls} ⊗ U` by placing the target block in the bottom-right
-  // corner of a `2^controls * targetDim` identity.
-  const auto controlledMatrix =
-      [numControls](const int64_t targetDim,
-                    const auto& targetBlock) -> DynamicMatrix {
-    auto matrix = DynamicMatrix::identity(static_cast<int64_t>(
-        (1ULL << numControls) * static_cast<size_t>(targetDim)));
-    matrix.setBottomRightCorner(targetBlock);
-    return matrix;
-  };
-
-  if (const auto composed = composeBodyMatrix(*getBody(), getNumTargets())) {
-    return controlledMatrix(composed->rows(), *composed);
+  const auto body = composeBodyMatrix(*getBody(), getNumTargets());
+  if (!body) {
+    return std::nullopt;
   }
-
-  return std::nullopt;
+  auto matrix =
+      DynamicMatrix::identity(static_cast<int64_t>(1ULL << getNumQubits()));
+  matrix.setBottomRightCorner(*body);
+  return matrix;
 }
 
 void CtrlOp::getCanonicalizationPatterns(RewritePatternSet& results,

@@ -174,6 +174,7 @@ void QCProgramBuilder::initialize() {
 
   // Create entry block and set insertion point
   auto& entryBlock = mainFunc.getBody().emplaceBlock();
+  allocations.entryBlock = &entryBlock;
   setInsertionPointToStart(&entryBlock);
 }
 
@@ -198,6 +199,7 @@ func::FuncOp QCProgramBuilder::createFunction(
       *this, name, getFunctionType(argumentTypes, TypeRange{}));
   function.setPrivate();
   auto* block = function.addEntryBlock();
+  allocations.entryBlock = block;
   setInsertionPointToStart(block);
 
   SmallVector<Value> results = body(block->getArguments());
@@ -302,16 +304,10 @@ Value QCProgramBuilder::staticQubit(const uint64_t index) {
     return it->second;
   }
 
+  // The insertion block can belong to a region that is still under
+  // construction and has no parent operation.
   OpBuilder::InsertionGuard guard(*this);
-  Operation* parent = getInsertionBlock()->getParentOp();
-  auto function = dyn_cast<func::FuncOp>(parent);
-  if (!function) {
-    function = parent->getParentOfType<func::FuncOp>();
-  }
-  if (!function) {
-    llvm::reportFatalInternalError("Static qubit has no enclosing function");
-  }
-  setInsertionPointToStart(&function.getBody().front());
+  setInsertionPointToStart(allocations.entryBlock);
   auto qubit = StaticOp::create(*this, index).getQubit();
   allocations.staticQubits.try_emplace(index, qubit);
   return qubit;

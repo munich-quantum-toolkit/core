@@ -167,10 +167,9 @@ construction. Operations using a caller-owned MLIR context retain
 provides a checked construction example.
 
 Replace `std::ostream` sinks with `llvm::raw_ostream`, and pass bytes to
-`Package::deserialize` or filenames to `Package::deserializeFile`. Replace
-`dd::export2Dot` with `dd::exportToDot`. DD packages and unique tables can only
-grow; use `Package::reset()` for a full reset, which invalidates existing DDs.
-The partial-reset helpers are removed.
+`Package::deserialize`. Replace `dd::export2Dot` with `dd::exportToDot`. DD
+packages and unique tables can only grow; use `Package::reset()` for a full
+reset, which invalidates existing DDs. The partial-reset helpers are removed.
 
 Use LLVM JSON values in native benchmark, statistics, and configuration APIs.
 Replace `evaluationToJSON(caseId, shots, result)` with
@@ -714,9 +713,8 @@ MQT Core also removed `dd/GateMatrixDefinitions.hpp`,
 `dd::opToSingleQubitGateMatrix`, `dd::opToTwoQubitGateMatrix`,
 `dd::opToThreeQubitGateMatrix`, `dd::getStandardOperationDD`,
 `dd::MEAS_ZERO_MAT`, and `dd::MEAS_ONE_MAT`. Low-level consumers must pass raw
-matrices to `dd::Package::makeGateDD`, `makeTwoQubitGateDD`,
-`makeThreeQubitGateDD`, or `makeDDFromMatrix`. Circuit-facing DD functions
-continue to translate CoreIR operations internally.
+matrices to `dd::Package::makeGateDD` or `makeDDFromMatrix`. Circuit-facing DD
+functions continue to translate CoreIR operations internally.
 
 The zero, basis, GHZ, W, dense-vector, dense-matrix, raw gate-matrix, and
 sequential circuit constructors remain available.
@@ -791,21 +789,16 @@ MQT Core uses `nlohmann_json` only inside its implementation. It no longer
 installs the library, exports it, or looks for it in its package configuration.
 Depend on `nlohmann_json` directly if your project uses it.
 
-No installed header includes a `nlohmann` header any more. The decision-diagram
-statistics report through strings and streams instead. MQT Core removed the
+No installed header includes a `nlohmann` header any more. MQT Core removed the
 following names:
 
 - `dd::Statistics::json`, `dd::MemoryManagerStatistics::json`,
-  `dd::TableStatistics::json`, and `dd::UniqueTableStatistics::json`. Use
-  `toString`, the stream operator, or the individual counters.
-- `dd::UniqueTable::getStatsJson`. Use `dd::getStatisticsString`.
-- `dd::getStatistics` and `dd::getDataStructureStatistics`. Use
-  `dd::getStatisticsString` and `dd::getDataStructureStatisticsString`, which
-  return the same report as a JSON-formatted string.
+  `dd::TableStatistics::json`, and `dd::UniqueTableStatistics::json`. Read the
+  individual counters instead.
+- `dd::UniqueTable::getStatsJson`, `dd::getStatistics`, and
+  `dd::getDataStructureStatistics`. Read the counters that the `getStats()`
+  functions of the tables and memory managers return.
 - The `MQT_CORE_JSON_INSTALL` CMake option.
-
-`dd::getStatisticsString` takes the `includeIndividualTables` flag that
-`dd::getStatistics` used to take.
 
 ### Removal of the neutral-atom stack
 

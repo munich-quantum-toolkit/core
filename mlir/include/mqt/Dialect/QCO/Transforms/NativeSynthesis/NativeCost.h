@@ -35,28 +35,43 @@ namespace decomposition {
 struct PauliRotationCounts;
 } // namespace decomposition
 
+/// Return the forward matrix of a constant single-qubit run member.
+[[nodiscard]] std::optional<Matrix2x2>
+oneQubitRunMemberMatrix(UnitaryOpInterface unitary);
+
 /// Check whether both inputs of a two-qubit gate follow the same constant
 /// two-qubit gate through zero or more constant single-qubit gates.
 [[nodiscard]] bool feedsFromSameTwoQubitRun(UnitaryOpInterface op);
 
 /// Immutable Weyl coordinates prepared once before routing trials.
 ///
-/// Construction requires linear QCO IR. No IR handles survive construction;
-/// target support and operand direction remain the caller's responsibility.
+/// Construction requires linear QCO IR. Supplying a target also caches
+/// two-qubit gate data for repeated traversal. Only that mode borrows
+/// the target and the original gates. Keep their parameters unchanged.
 class NativeCostTable {
 public:
-  static std::unique_ptr<const NativeCostTable> precompute(Operation* root,
-                                                           uint64_t seed);
+  static std::unique_ptr<const NativeCostTable>
+  precompute(Operation* root, uint64_t seed,
+             const CompilerTarget* target = nullptr);
 
 private:
   friend class NativeCostAnalysis;
+  friend class NativeCostTracker;
+  struct Gate {
+    std::optional<size_t> index;
+    std::optional<size_t> cost;
+    std::optional<uint8_t> weylVertex;
+  };
+  const CompilerTarget* target_ = nullptr;
+  DenseMap<Operation*, Gate> gates_;
+
   struct Entry {
     Matrix4x4 matrix;
     std::optional<std::array<double, 3>> coordinates;
   };
 
-  [[nodiscard]] const std::optional<std::array<double, 3>>*
-  lookup(const Matrix4x4& matrix, uint64_t hash) const;
+  [[nodiscard]] std::optional<size_t> lookup(const Matrix4x4& matrix,
+                                             uint64_t hash) const;
 
   uint64_t seed_ = 0;
   std::vector<Entry> entries_;
@@ -133,10 +148,11 @@ public:
 
   /// Native two-qubit count.
   ///
+  /// Supply the operation matrix when it is already available in operand order.
   /// Unavailable lowering is never a zero-cost gate.
   std::optional<size_t> operationCost(UnitaryOpInterface operation,
-                                      const CompilerTarget& target,
-                                      Sites sites);
+                                      const CompilerTarget& target, Sites sites,
+                                      const Matrix4x4* knownMatrix = nullptr);
   std::optional<size_t> matrixCost(const Matrix4x4& matrix,
                                    const CompilerTarget& target, Sites sites);
   std::optional<size_t> swapCost(const CompilerTarget& target,
@@ -151,11 +167,6 @@ private:
       const Matrix4x4& matrix,
       std::optional<decomposition::TwoQubitWeylDecomposition>* computed =
           nullptr);
-  using Candidates = SmallVector<Selection, 10>;
-  Candidates candidates(
-      const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
-      MutableArrayRef<std::optional<decomposition::TwoQubitWeylDecomposition>>
-          computed = {});
   const std::optional<decomposition::TwoQubitNativeDecomposition>&
   cachedDecompose(const Matrix4x4& matrix, CompilerTarget::Entangler entangler,
                   std::optional<decomposition::TwoQubitWeylDecomposition>& weyl,
@@ -169,14 +180,9 @@ private:
   static constexpr size_t CACHE_SIZE = 64;
   uint64_t seed_;
   const NativeCostTable* shared_;
-  std::vector<NativeCostTable::Entry> coordinates_;
-  std::vector<uint64_t> coordinateHashes_;
-  size_t nextCoordinates_ = 0;
-  std::optional<NativeCostTable::Entry> lastCoordinates_;
-  std::vector<DecompositionEntry> decompositions_;
-  std::vector<uint64_t> decompositionHashes_;
-  size_t nextDecomposition_ = 0;
-  size_t lastDecomposition_ = 0;
+  // Allocate on first use. A hash selects a slot, never a recipe.
+  std::vector<std::optional<NativeCostTable::Entry>> coordinates_;
+  std::vector<std::optional<DecompositionEntry>> decompositions_;
 };
 
 /// Estimate a routed block without building IR.
@@ -192,13 +198,18 @@ public:
                     std::optional<size_t> uniformSwapCost = std::nullopt);
 
   /// Start a traversal with empty accounting state, retaining numerical caches.
-  void reset(WireDirection direction);
+  ///
+  /// Refinement only needs pending runs for local SWAP decisions. Disable
+  /// totals when the traversal will not query the final score.
+  void reset(WireDirection direction, bool trackTotals = true);
 
   /// Observe one original operation in traversal order, with vertices in its
   /// operand order.
   ///
   /// Matrices always represent forward circuit execution.
   void append(Operation* operation, ArrayRef<size_t> vertices);
+  /// Observe a numeric single-qubit gate with zero entangler cost.
+  void appendSingle(const Matrix2x2& matrix, size_t vertex);
   /// Observe a routing SWAP before updating the logical-to-physical layout.
   void appendSwap(size_t first, size_t second);
   /// End pending runs before entering another region; retain this block's
@@ -206,7 +217,7 @@ public:
   void flush();
   /// Include a finished nested block once, without execution-frequency weights.
   void merge(NativeCostTracker& child);
-  /// Finish pending runs and return count/depth, or unavailable lowering.
+  /// Return count and depth if lowering is available and totals are enabled.
   std::optional<std::pair<size_t, size_t>> score();
   /// Signed first-SWAP adjustment: extended run minus current and standalone
   /// costs.
@@ -217,12 +228,12 @@ public:
                              size_t standaloneCost);
 
 private:
-  // Only another two-qubit gate can change a fixed entangler cost.
-  enum class Fusion : uint8_t { Fixed, Single, Composed };
   struct Run {
     Matrix4x4 matrix;
     size_t separateCost = 0;
-    Fusion fusion = Fusion::Single;
+    // Only another two-qubit gate can change a known Weyl vertex.
+    std::optional<uint8_t> weylVertex;
+    bool composed = false;
   };
 
   /// Include the single-qubit suffix encountered first in backward traversal.
@@ -232,11 +243,12 @@ private:
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
-                  bool fixedCost);
+                  std::optional<uint8_t> weylVertex);
   void charge(size_t cost, size_t a, size_t b);
 
   const CompilerTarget& target_;
   NativeCostAnalysis analysis_;
+  const NativeCostTable* prepared_;
   std::optional<size_t> uniformSwapCost_;
   // Keep per-site matrix buffers on the heap to limit each tracker's size.
   SmallVector<Run, 0> runs_;
@@ -249,6 +261,7 @@ private:
   size_t count_ = 0;
   size_t depth_ = 0;
   bool available_ = true;
+  bool trackTotals_ = true;
 };
 
 } // namespace mlir::qco

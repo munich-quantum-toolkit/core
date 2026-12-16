@@ -505,7 +505,7 @@ nb::object nativeGate(const std::string_view name, nb::handle standardGates,
   const nb::object standard = standardGates[alias->canonicalName.data()];
   auto definition = circuit.attr("QuantumCircuit")(alias->numQubits);
   definition.attr("append")(standard.attr("base_class")(*arguments),
-                            definition.attr("qubits"));
+                            definition.attr("qubits"), nb::arg("copy") = false);
   definition.attr("global_phase") = alias->globalPhase;
   auto gate = circuit.attr("Gate")(nb::str(name.data(), name.size()),
                                    alias->numQubits, parameters);

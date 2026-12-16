@@ -102,6 +102,15 @@ struct ExpandIntegerOperation final : RewritePattern {
 
 } // namespace
 
+Value mlir::mqt::buildRotation(OpBuilder& builder, Location location,
+                               Value value, Value distance, bool left) {
+  builder.getContext()->getOrLoadDialect<LLVM::LLVMDialect>();
+  if (left) {
+    return LLVM::FshlOp::create(builder, location, value, value, distance);
+  }
+  return LLVM::FshrOp::create(builder, location, value, value, distance);
+}
+
 void mlir::mqt::populateIntegerExpansionPatterns(RewritePatternSet& patterns) {
   patterns.add<ExpandIntegerOperation>(patterns.getContext());
 }

@@ -1311,6 +1311,7 @@ def CtrlOp
         Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
+        [[nodiscard]] bool getUnitaryMatrix4x4(Matrix4x4& out);
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
     }];
 

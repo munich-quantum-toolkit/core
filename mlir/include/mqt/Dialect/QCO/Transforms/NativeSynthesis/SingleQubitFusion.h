@@ -73,8 +73,8 @@ void populateFuseSingleQubitUnitaryRunsPatterns(
 /// The patterns emit @p basis directly. @p target supplies native gate support.
 /// Native fusion uses direct Euler identities and forwards phase-only U factors
 /// when no angle addition is needed. Other supported parameterized runs are
-/// preserved. General quaternion composition is reserved for controlled U
-/// bodies and standalone fusion without a target.
+/// preserved. Standalone fusion can use quaternion composition for
+/// positional runtime inputs.
 void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target = nullptr);

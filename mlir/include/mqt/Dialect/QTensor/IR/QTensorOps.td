@@ -85,7 +85,7 @@ def DeallocOp : QTensorOp<"dealloc", [MemoryEffects<[MemFree]>]> {
 def FromElementsOp
     : QTensorOp<
           "from_elements",
-          [Pure,
+          [MemoryEffects<[MemAlloc]>,
            DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>,
            TypesMatchWith<
                "operand types match result element type", "result", "elements",
@@ -94,9 +94,9 @@ def FromElementsOp
                "cast<RankedTensorType>($_self).getElementType())">]> {
   let summary = "Create a tensor from a range of values";
   let description = [{
-        The `qtensor.from_elements` operation is a wrapper operation of the `tensor.from_elements` operation.
-        This operation creates a one-dimensional qubit tensor using the operands as its input.
-        This also causes the input qubits to be consumed.
+        This operation consumes the input qubits and groups them into a new
+        one-dimensional tensor. Each tensor has its own lifetime, even when
+        empty. The operation allocates no new qubits.
 
         Example:
         ```mlir
@@ -175,6 +175,10 @@ def InsertOp
         $scalar `into` $dest `[` $index `]` attr-dict `:` type($dest)
     }];
 
+  let extraClassDeclaration = [{
+    /// Return whether this insert may fold or commute with an extract.
+    [[nodiscard]] bool maySimplifyAccess();
+  }];
   let hasCanonicalizer = 1;
   let hasVerifier = 1;
 }

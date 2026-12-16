@@ -26,6 +26,13 @@ def CombineControlledGates
   let summary =
       "Simplify reset controls and combine gates along the same wires";
   let description = [{
+    Reset propagation and Toffoli reduction look through identity gates
+    and exact zero-angle P, RX, RY, RZ, RXX, RYY, RZX and RZZ operations.
+    Outside gate bodies, the pass removes these identities to expose
+    adjacent controls. Adjacent fixed single-qubit inverses or rotations
+    of the same kind with exactly opposite literal angles also cancel
+    on the same ordered wires between controlled operations.
+
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
@@ -45,10 +52,18 @@ def CombineControlledGates
     the pass can delete the Toffolis entirely.
 
     The pass follows up to 128 operations on the affected wires, tracks
-    XORs through CX gates and cancels opposite phases on equal parities.
+    XORs through CX gates and compares phases on the resulting parities.
+    It expresses controlled phases, controlled RZ and RZZ in terms of these
+    parities. It combines constant angles when the sum is exact and compares
+    quarter turns by tracking the phase on each bit and sign on each pair.
     A wire whose values agree can leave the network while the proof
-    continues on the remaining wires. Other targets can stay controlled,
-    as in a controlled swap.
+    continues on the remaining wires. When the proof still needs the bit,
+    it can follow a change of basis around a gate disabled by the shared
+    control. H, SX, SXdg, RX and RY can restore the bit if the intervening
+    phases align their rotation axes. Other targets can stay controlled,
+    as in a controlled swap. When separate reductions of explicit Toffolis
+    produce CX(a,b) CX(b,c) CX(a,b) across their boundary, the pass
+    adds a and b directly to c with two CX gates.
     The pass recognizes explicit Toffolis and the six-CX decomposition
     with H, T and Tdg gates. Target compilation preserves native Toffolis
     even when only specific triples of sites support them. Before routing,
@@ -62,14 +77,21 @@ def CombineControlledGates
     second operation, retaining dominance of captured parameters. Bodies stay
     within their block; the pass does not combine across loop iterations.
 
-    The pass concatenates bodies in order. Quantum simplification or rotation fusion
-    can simplify the combined body. Target pipelines preserve native control
-    groups and their bodies, including fixed-parameter operations. They retain
-    native controlled U fusion, then unroll surviving composites before routing
-    and native synthesis. Combining is a separate pass so canonicalization does
-    not recreate composite target operations. Set `use-target=true` to use this
-    target-aware behavior with the attached `mqt.target_env`; the default
-    combines gates independently of target metadata.
+    If each body contains just one fixed single-qubit gate and the gates
+    are inverses, the controls cancel. When removing an identity creates
+    a choice of groupings, target compilation can compare the original
+    runs with one regrouped circuit after routing and native synthesis.
+    If either cancellation leaves the same fixed gate, the existing
+    run takes precedence. Both groupings use the same rotation plans
+    when available. The compiler selects the regrouped circuit only
+    if it reduces the two-qubit or total gate count without increasing
+    either.
+    Target pipelines preserve native control groups and their bodies, including
+    fixed-parameter operations. They retain native controlled U fusion,
+    then unroll surviving composites before routing and native synthesis.
+    Keeping this pass separate prevents canonicalization from recreating
+    composite target operations. Set `use-target=true` to use the attached
+    `mqt.target_env`. The default ignores target metadata.
   }];
 }
 
@@ -147,8 +169,8 @@ def MergeSingleQubitRotationGates
   let summary =
       "Merge adjacent single-qubit gates and rotations across controlled gates";
   let description = [{
-    Merges maximal runs of at least two supported gates on the same qubit into
-    at most one U gate. These runs take precedence over merging across
+    Tries to merge each maximal run of at least two supported gates on the
+    same qubit into a single U gate. These runs take precedence over merging across
     controlled gates. Adjacent runs support `rx`, `ry`, `rz`, `p`, `r`, `u2`, `u`, `x`, `y`,
     `z`, `h`, `s`, `sdg`, `t`, `tdg`, `sx`, `sxdg`, and `id`.
 
@@ -165,12 +187,19 @@ def MergeSingleQubitRotationGates
     In `qco.pow` bodies and their transitive callees, only adjacent gates
     merge. Rounding can change the principal value of a fractional power.
 
-    Constant runs use the matrix composition and Euler synthesis shared with
-    native-target synthesis. Identity runs need no gate.
-    Symbolic RZ-RX-RZ and RZ-RY-RZ chains reuse their Euler angles directly;
-    either outer RZ may be absent. H/RZ pairs in either order also use direct
-    angles via Hadamard conjugation. Other dynamic chains use quaternion
-    composition and emit `arith` / `math` expressions for runtime Euler angles.
+    Constant runs use matrix composition and Euler synthesis, including
+    constant subsequences in a symbolic run. Identity runs need no gate.
+    Adjacent RX, RY, RZ, P or R gates of the same kind and axis can combine
+    by adding angles or cancelling opposite terms. After counting repeated
+    terms, adjacent fusion groups up to four distinct terms per sum to limit
+    the cost of substituting independent parameters.
+
+    For named inputs and gate arguments, the pass uses direct identities
+    such as H RZ(a) H = RX(a) and P(a) RY(b) P(c) = U(b,c,a). It keeps
+    symbolic RZ rotations separate if more than two could contribute to
+    a block's global phase. The U basis of `fuse-single-qubit-unitary-runs`
+    prioritizes gate count. Entry functions with only positional runtime
+    angles can also use quaternion composition for general mixed runs.
 
     Before symbolic angle arithmetic, each evaluated gate operand is normalized
     modulo $4\pi$, preserving its full unitary under control. Constants fold
@@ -220,7 +249,10 @@ def FuseSingleQubitUnitaryRuns
     H/RZ pairs in either order use direct angles in every basis, requiring at
     most three gates (one in the `u` basis).
     These conversions need no quaternion extraction or conditional expressions.
-    Other dynamic chains use runtime Euler-angle extraction.
+    For named inputs and gate arguments, the pass lowers remaining gates
+    separately in the requested basis. This can produce more gates than
+    binding the parameters before fusion. Without a target, entry functions
+    with only positional runtime angles can use quaternion composition.
 
     With `use-target=true`, select the attached target's synthesis basis instead
     of `basis` and preserve its supported operations. A target without a usable
@@ -366,22 +398,24 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     an imported Qiskit `final_layout` takes. Placement composes that layout
     into the published qubit layout.
 
-    For targets with uniform operation support, both modes also recognize
-    three alternating CX gates as a SWAP. The middle CX can reverse direction
-    through Hadamards on both wires. This requires a prepared, straight-line
-    entry circuit without helper functions, delays or fixed qubits. On explicit
-    graphs, recovery skips circuits mixing scalar allocations and tensor
-    accesses.
+    Both modes recognize three alternating CX gates as a SWAP. The middle CX
+    can reverse direction through Hadamards on both wires. Recovery requires
+    a prepared, straight-line entry circuit without helper functions, delays
+    or fixed qubits. On explicit graphs, recovery skips circuits mixing
+    scalar allocations and tensor accesses.
 
     With `terminal-only`, the pass only elides SWAPs in the straight-line
-    suffix of the entry block that follows its last non-SWAP multi-qubit
-    operation, reset, region, or opaque quantum boundary. Intermediate
-    measurements and disposal also end the suffix. Single-qubit gates may
-    follow those SWAPs. Earlier SWAPs remain, so a program already routed for a
-    sparse topology keeps its local interactions. This mode requires source
-    labels from `mqt-target-prepare`; other programs remain unchanged. Target
-    compilation uses it for explicit coupling graphs, and the
-    `elide-terminal-swaps` pipeline is a shorthand for it.
+    suffix of the entry block after its last interaction, reset, region or
+    opaque quantum boundary. Intermediate measurements and disposal also end
+    the suffix. Single-qubit gates and barriers may follow those SWAPs.
+    Earlier SWAPs remain, so a program already routed for a sparse topology
+    keeps its local interactions. This mode requires source labels from
+    `mqt-target-prepare`. The `elide-terminal-swaps` pipeline selects it.
+
+    Target compilation uses terminal mode for explicit coupling graphs.
+    Nonuniform targets always use terminal mode. Trailing single-qubit gates
+    must be synthesizable or supported on every site, and terminal readout
+    must be available on every site.
 
     Run after inlining and cleanup, before fusion and placement.
   }];
@@ -441,17 +475,20 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     and inserts `qco.swap` operations to ensure that all two-qubit operations
     are executable on the target architecture, a process known as routing.
 
-    Each routing block has one wire slot per physical site. Its layout is the
-    sole mapping from program qubits to those sites. Candidate evaluation keeps
-    empty cursors for idle sites; final placement materializes their qubits.
-    Virtual SWAPs exchange the cursors at their two sites, matching the SSA
-    successors of emitted SWAPs. Both traversal directions stop at region
-    boundaries, including on topology-only targets. Child blocks start from
+    The mapper records operations on each program wire in block order.
+    Region arguments inherit the program qubits of their corresponding
+    inputs, even when the region uses a subset of wires in a different order.
+    Layout trials and final SWAP insertion advance through the same records.
+    A barrier waits for all its wires. After each search the mapper retries
+    the blocked pairs and retains unmatched arrivals. Lookahead uses a copy
+    of this frontier in physical site order.
+    Both traversal directions stop at control-flow operations that carry
+    qubits, including on topology-only targets. Child blocks start from
     the entry layout, branches converge, and loop bodies restore their entry
     layout. For `scf.while`, the before-region exit places the after region
     and loop results; the after region restores the loop-entry layout.
 
-    Each routing search finds a sequence of `SWAP` operations that makes the
+    The A* search finds a sequence of `SWAP` operations that makes the
     leading two-qubit interaction executable. The remaining interactions in
     the window guide the heuristic; they need not be executable when the
     search finishes. The `nlookahead` parameter limits these additional
@@ -506,12 +543,15 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     searches and releases it when the trial finishes. Final SWAP insertion uses
     separate storage after the trials finish. Target distance caches, wire
     layouts, and native-cost tracking use additional memory. Concurrent trials
-    share precomputed Weyl coordinates for repeated two-qubit matrices and
-    keep their own numerical caches.
+    share precomputed Weyl coordinates and eligible two-qubit matrices.
+    A uniform target also allows reuse of individual two-qubit gate costs.
+    For repeated traversals the mapper saves numeric single-qubit matrices
+    with the wire records. Each trial tracks fusion in its own layout.
 
-    For straight-line scalar interactions and scalar `scf.for` loops with
-    positive static trip counts, the pass first checks the identity layout.
-    Nested loops contribute interaction weights according to their trip counts.
+    The identity layout must cover all branches and loops to skip routing.
+    Every retained body must be executable, even for a zero-trip loop.
+    Positive static `scf.for` trip counts weight the interactions in each
+    body, including nested loops.
     For disjoint paths and isolated program qubits, the pass also tries to
     embed all paths along a single walk on the target. The walk prefers
     neighbors with fewer unused edges. A bounded embedding search also tries the
@@ -536,8 +576,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     gates alone do not separate runs. If the selected layout needs no SWAPs,
     only control flow that carries qubits needs a final routing traversal.
     When no complete embedding is available, the greedy layout places
-    frequently interacting qubits near each other. Other control flow and
-    zero or unknown trip counts use identity and random starts.
+    frequently interacting qubits near each other if the weights are known.
+    With branches, `scf.while`, or zero or unknown trip counts, the mapper
+    can use a common embedding that needs no ranking. Otherwise it keeps
+    identity and random starts without guessing execution frequencies.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
@@ -552,7 +594,44 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     It refines each distinct starting layout once. Each trial performs up to
     `niterations` rounds of forward and backward routing, stopping when
     a forward traversal needs no SWAPs or a round returns to its starting
-    layout. With zero rounds the starting layouts are compared directly.
+    layout. A trial can also stop if an earlier trial reached the same end
+    layout in its first forward traversal. Both would refine the same
+    layout, and the earlier trial wins ties. With zero rounds the starting
+    layouts are compared directly.
+
+    The mapper records the SWAPs found by each search and replays the
+    winning searches in traversal order across all regions. It reconciles
+    branch layouts and restores loop layouts at the same boundaries.
+    For straight-line circuits, the mapper can refine the winning layout for
+    up to `niterations` rounds if several layouts were scored and the winner
+    still needs SWAPs. This requires a native cost estimate, enabled
+    refinement, lookahead and search storage.
+
+    The extra refinement prefers SWAPs that shorten the sum of distances
+    between ready pairs. It breaks ties by the distance saved on later
+    interactions. It considers all ready pairs and up to `nlookahead`
+    later interactions, with at most one more interaction than there are
+    program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
+    the mapper discards the sequence and runs A* on the leading pair. The
+    full-layer refinement must reduce the estimated native two-qubit count
+    without increasing the SWAP count or estimated two-qubit depth.
+
+    When a complete matching fits in the lookahead, the mapper also tries
+    a single forward traversal with the original fixed window. With default
+    decay it can refine the placement with slower decay (0.85) and use up
+    to one interaction per program qubit for joint routing. The search
+    storage and round limits still apply to each refinement.
+
+    For straight-line target compilation the mapper can also try one
+    forward route from a compact placement. It orders the interaction
+    and device graphs with Cuthill–McKee, breaking degree ties by index,
+    and matches active wires to the first sites in the device order.
+    If an interaction spans more than two hops, the new placement must
+    shorten the longest interaction and reduce the sum of squared distances
+    weighted by interaction frequency. The mapper reports a route only
+    when it lowers the estimated native two-qubit count without increasing
+    estimated two-qubit depth. The compiler checks both depths again after
+    native synthesis.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
@@ -576,7 +655,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     without execution frequencies. Depth is the maximum within any block; it
     excludes classical scheduling and is not a runtime control-flow bound.
     General canonicalization and cleanup are not simulated, so the estimate can
-    differ from final synthesis. Only the winning route is materialized.
+    differ from final synthesis. Standalone mapping emits the winning route.
+    The target compiler can also request distinct alternatives within the
+    estimated cost of two SWAPs for comparison after native synthesis.
 
     If native scoring is unavailable, the candidate uses its forward traversal's
     SWAP count as a fallback. Candidates with an available native estimate rank

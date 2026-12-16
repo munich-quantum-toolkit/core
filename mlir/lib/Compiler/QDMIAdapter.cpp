@@ -27,6 +27,8 @@
 #include "Export.h"
 #include "TerminalReadout.h"
 
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 
@@ -52,10 +54,10 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -566,9 +568,26 @@ Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
   return session->getDeviceIds();
 }
 
-static std::atomic<QPYExporter> qpyExporter = nullptr;
+static std::mutex qpyMutex;
+static std::pair<QPYExporter, bool (*)()> qpyExporter;
 
-void setQPYExporter(QPYExporter exporter) { qpyExporter = exporter; }
+void setQPYExporter(QPYExporter exporter) {
+  setConditionalQPYExporter(exporter, nullptr);
+}
+
+void setConditionalQPYExporter(QPYExporter exporter, bool (*available)()) {
+  const std::scoped_lock lock(qpyMutex);
+  qpyExporter = {exporter, available};
+}
+
+QPYExporter getQPYExporter() {
+  // A Python callback can acquire the GIL. Release the lock before calling it.
+  std::unique_lock lock(qpyMutex);
+  const auto [exporter, available] = qpyExporter;
+  lock.unlock();
+  return exporter != nullptr && (available == nullptr || available()) ? exporter
+                                                                      : nullptr;
+}
 
 constexpr std::array PROGRAM_FORMAT_PREFERENCE{
     QDMI_PROGRAM_FORMAT_QPY,
@@ -823,22 +842,25 @@ snapshotTargetEnvironment(const qdmi::Device& device,
   if (!supported) {
     return supported.takeError();
   }
-  const auto canUseQPY = !requireSerializer || qpyExporter.load() != nullptr;
+  const auto canSerialize = [requireSerializer](QDMI_Program_Format candidate) {
+    return candidate != QDMI_PROGRAM_FORMAT_QPY || !requireSerializer ||
+           getQPYExporter() != nullptr;
+  };
   if (format) {
     if (!llvm::is_contained(*supported, *format)) {
       return createStringError(
           std::errc::invalid_argument,
           "Device does not support the requested program_format");
     }
-    if (*format == QDMI_PROGRAM_FORMAT_QPY && !canUseQPY) {
+    if (!canSerialize(*format)) {
       return createStringError(
           std::errc::not_supported,
           "QPY output requires the Python Qiskit bindings");
     }
   } else {
     for (const auto candidate : PROGRAM_FORMAT_PREFERENCE) {
-      if ((candidate != QDMI_PROGRAM_FORMAT_QPY || canUseQPY) &&
-          llvm::is_contained(*supported, candidate)) {
+      if (llvm::is_contained(*supported, candidate) &&
+          canSerialize(candidate)) {
         format = candidate;
         break;
       }
@@ -1079,7 +1101,10 @@ CompiledProgram::serializeAttached(QCProgram program,
     } else {
       populateQCCleanupPipeline(pm);
     }
-    pm.addPass(mqt::createLegalizeControlFlow());
+    if (mayContain<BranchOpInterface, RegionBranchOpInterface>(
+            program.module())) {
+      pm.addPass(mqt::createLegalizeControlFlow());
+    }
   };
   if (failed(runWithPassManager(program.module(), prepare,
                                 "failed to prepare native QC", options,
@@ -1109,7 +1134,7 @@ CompiledProgram::serializeAttached(QCProgram program,
   }
   Expected<std::string> payload = [&]() -> Expected<std::string> {
     if (*format == QDMI_PROGRAM_FORMAT_QPY) {
-      const auto exporter = qpyExporter.load();
+      const auto exporter = getQPYExporter();
       if (exporter == nullptr) {
         return createStringError(
             std::make_error_code(std::errc::not_supported),
@@ -1118,7 +1143,8 @@ CompiledProgram::serializeAttached(QCProgram program,
       return exporter(std::move(program));
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
-    auto exported = finishQCExport(std::move(program), *output, options);
+    auto exported =
+        finishQCExport(std::move(program), *output, environment, options);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));

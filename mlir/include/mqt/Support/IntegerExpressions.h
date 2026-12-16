@@ -90,5 +90,12 @@ inline Value buildZeroFillingShift(OpBuilder& builder, Location location,
   return arith::SelectOp::create(builder, location, inRange, shift(safe), zero);
 }
 
+/// Builds a rotation as an LLVM funnel shift of the value with itself.
+///
+/// Out of line to keep the LLVM dialect out of the translation units of
+/// callers.
+Value buildRotation(OpBuilder& builder, Location location, Value value,
+                    Value distance, bool left);
+
 } // namespace mqt
 } // namespace mlir

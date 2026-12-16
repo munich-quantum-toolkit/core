@@ -26,6 +26,7 @@
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"
+#include "dd/DDHandle.hpp"
 #include "dd/Dense.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
@@ -256,7 +257,8 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
                     "values must be a mapping with string keys");
               }
               // NumPy < 2.4 can coerce one-element rows to floats.
-              if (nb::cast<int>(nb::getattr(value, "ndim", nb::int_(0))) > 1) {
+              if (!PyFloat_CheckExact(value.ptr()) &&
+                  nb::cast<int>(nb::getattr(value, "ndim", nb::int_(0))) > 1) {
                 throw nb::value_error(
                     "array parameter values must be one-dimensional");
               }
@@ -997,20 +999,26 @@ buildQCOFunctionality(const mlir::QCOProgram& program, dd::Package& ddPackage) {
       [&] { return mlir::qco::buildFunctionality(func, ddPackage); });
 }
 
-[[nodiscard]] static dd::VectorDD simulateQCO(const mlir::QCOProgram& program,
-                                              const dd::VectorDD& initialState,
-                                              dd::Package& ddPackage,
-                                              std::optional<uint32_t> seed) {
-  if (dd::VectorDD::trackingRequired(initialState) &&
-      !ddPackage.getRootSet<dd::vNode>().contains(initialState)) {
-    throw nb::value_error(
-        "initial_state must have a live reference in dd_package");
-  }
+[[nodiscard]] static MatrixDDHandle
+buildQCOFunctionalityDD(const mlir::QCOProgram& program,
+                        dd::Package& ddPackage) {
+  return MatrixDDHandle::adopt(ddPackage,
+                               buildQCOFunctionality(program, ddPackage));
+}
+
+[[nodiscard]] static VectorDDHandle
+simulateQCO(const mlir::QCOProgram& program, const VectorDDHandle& initialState,
+            dd::Package& ddPackage, std::optional<uint32_t> seed) {
+  const auto& in = initialState.edgeIn(ddPackage);
   auto func = entryFunc(program);
   std::mt19937_64 rng(seed ? *seed : std::random_device{}());
-  return withDiagnostics(
-      func.getContext(), "cannot simulate this QCO program",
-      [&] { return mlir::qco::simulate(func, initialState, ddPackage, rng); });
+  // Simulation consumes one reference to its input, also on failure.
+  ddPackage.incRef(in);
+  return VectorDDHandle::adopt(
+      ddPackage,
+      withDiagnostics(
+          func.getContext(), "cannot simulate this QCO program",
+          [&] { return mlir::qco::simulate(func, in, ddPackage, rng); }));
 }
 
 [[nodiscard]] static std::map<std::string, size_t>
@@ -1198,23 +1206,41 @@ exportQPY(mlir::QCProgram program) {
   }
 }
 
+/// Check package metadata only when the compiler considers QPY output.
+[[nodiscard]] static bool qpyAvailable() {
+  // Importing metadata can release the GIL. Never hold a static initializer
+  // guard across that import, even if concurrent first calls repeat the check.
+  static std::atomic<std::optional<bool>> cached{std::nullopt};
+  if (const auto result = cached.load()) {
+    return *result;
+  }
+  const nb::gil_scoped_acquire acquire;
+  try {
+    const auto metadata = nb::module_::import_("importlib.metadata");
+    bool supported = false;
+    try {
+      const auto version = metadata.attr("version")("qiskit");
+      supported =
+          nb::isinstance<nb::str>(version) &&
+          bindings::qiskit::supportsVersion(nb::cast<std::string>(version));
+    } catch (const nb::python_error& error) {
+      if (!error.matches(metadata.attr("PackageNotFoundError"))) {
+        throw;
+      }
+    }
+    cached = supported;
+    return supported;
+  } catch (nb::python_error& error) {
+    // Leave unexpected failures uncached so the next request can retry.
+    error.discard_as_unraisable("checking the installed Qiskit version");
+    return false;
+  }
+}
+
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  const auto metadata = nb::module_::import_("importlib.metadata");
-  bool qpyAvailable = false;
-  try {
-    const auto version = metadata.attr("version")("qiskit");
-    if (nb::isinstance<nb::str>(version) &&
-        bindings::qiskit::supportsVersion(nb::cast<std::string>(version))) {
-      mlir::setQPYExporter(&exportQPY);
-      qpyAvailable = true;
-    }
-  } catch (const nb::python_error& error) {
-    if (!error.matches(metadata.attr("PackageNotFoundError"))) {
-      throw;
-    }
-  }
+  mlir::setConditionalQPYExporter(&exportQPY, &qpyAvailable);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();
@@ -2746,11 +2772,9 @@ Args:
     path: Destination file.
     copy: Preserve the source program by exporting a copy.)pb");
 
-  qcoProgram.def(
-      "build_functionality", &buildQCOFunctionality, "dd_package"_a,
-      // Keep the DD package alive while the returned matrix DD is alive.
-      nb::keep_alive<0, 2>(),
-      R"pb(Build a matrix DD for a static unitary QCO program.
+  qcoProgram.def("build_functionality", &buildQCOFunctionalityDD,
+                 "dd_package"_a,
+                 R"pb(Build a matrix DD for a static unitary QCO program.
 
 Args:
     dd_package: DD package with enough qubits for the program.
@@ -2761,18 +2785,14 @@ Returns:
 Raises:
     ValueError: When the program is unsupported for functionality construction.)pb");
 
-  qcoProgram.def(
-      "simulate", &simulateQCO, "initial_state"_a, "dd_package"_a,
-      "seed"_a = nb::none(),
-      // Keep the DD package alive while the returned vector DD is alive.
-      nb::keep_alive<0, 3>(),
-      R"pb(Simulate a QCO program on a DD state.
+  qcoProgram.def("simulate", &simulateQCO, "initial_state"_a, "dd_package"_a,
+                 "seed"_a = nb::none(),
+                 R"pb(Simulate a QCO program on a DD state.
 
 Args:
     initial_state: State covering the program's qubit arguments and static sites.
         Allocations append new zero qubits above the input wires. Use
         ``dd_package.zero_state(0)`` when the program allocates all its qubits.
-        Simulation consumes one live input reference from ``dd_package``.
     dd_package: DD package that grows as needed.
     seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
@@ -2780,7 +2800,7 @@ Returns:
     Output state DD.
 
 Raises:
-    ValueError: When ``initial_state`` has no live reference in ``dd_package``,
+    ValueError: When ``initial_state`` belongs to a different DD package,
         has too few qubits, or the program is unsupported for simulation.)pb");
 
   qcoProgram.def(
@@ -3100,7 +3120,7 @@ compile it explicitly and keep the resulting :class:`CompiledProgram`.)pb");
 
   m.def(
       "_run_compiler",
-      [qpyAvailable](std::vector<std::string> arguments) {
+      [](std::vector<std::string> arguments) {
         if (arguments.empty()) {
           throw nb::value_error(
               "Compiler arguments must include the command name");
@@ -3118,8 +3138,7 @@ compile it explicitly and keep the resulting :class:`CompiledProgram`.)pb");
         }
         argv.push_back(nullptr);
         return mqtCoreRunCompiler(static_cast<int>(arguments.size()),
-                                  argv.data(),
-                                  qpyAvailable ? &exportQPY : nullptr);
+                                  argv.data());
       },
       "arguments"_a, nb::call_guard<nb::gil_scoped_release>(),
       "Run the compiler command once. LLVM options can terminate the process.");

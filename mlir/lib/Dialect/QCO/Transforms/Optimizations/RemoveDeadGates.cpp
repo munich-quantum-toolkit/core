@@ -53,7 +53,11 @@ protected:
     RewritePatternSet patterns(&getContext());
     patterns.add<RemoveDeadGatesBeforeSink, RemoveDeadGatesBeforeReset>(
         &getContext());
-    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+    // Structured regions keep one block; region DCE would only walk the IR.
+    if (failed(applyPatternsGreedily(
+            getOperation(), std::move(patterns),
+            GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                GreedySimplifyRegionLevel::Disabled)))) {
       signalPassFailure();
     }
   }

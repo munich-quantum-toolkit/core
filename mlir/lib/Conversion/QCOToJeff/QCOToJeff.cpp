@@ -1654,13 +1654,18 @@ protected:
       RewritePatternSet arrays(context);
       memref::populateComposeSubViewPatterns(arrays, context);
       memref::populateFoldMemRefAliasOpPatterns(arrays);
-      if (failed(applyPatternsGreedily(moduleOp, std::move(arrays)))) {
+      if (failed(applyPatternsGreedily(
+              moduleOp, std::move(arrays),
+              GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                  GreedySimplifyRegionLevel::Disabled)))) {
         signalPassFailure();
         return;
       }
       OpPassManager normalization(ModuleOp::getOperationName());
       normalization.addPass(createLowerAffinePass());
-      normalization.addPass(createCanonicalizerPass());
+      normalization.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+          .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+      }));
       if (failed(runPipeline(normalization, moduleOp))) {
         signalPassFailure();
         return;
@@ -1682,7 +1687,10 @@ protected:
       RewritePatternSet comparisons(context);
       cbit::populateRegisterComparisonPatterns(comparisons);
       mqt::populateIntegerExpansionPatterns(comparisons);
-      if (failed(applyPatternsGreedily(moduleOp, std::move(comparisons)))) {
+      if (failed(applyPatternsGreedily(
+              moduleOp, std::move(comparisons),
+              GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                  GreedySimplifyRegionLevel::Disabled)))) {
         signalPassFailure();
         return;
       }

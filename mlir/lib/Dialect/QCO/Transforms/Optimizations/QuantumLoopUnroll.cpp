@@ -136,8 +136,11 @@ protected:
           return;
         }
 
-        if (failed(applyPatternsGreedily(getOperation(),
-                                         RewritePatternSet(&getContext())))) {
+        // Structured regions keep one block; region DCE would only walk the IR.
+        if (failed(applyPatternsGreedily(
+                getOperation(), RewritePatternSet(&getContext()),
+                GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                    GreedySimplifyRegionLevel::Disabled)))) {
           signalPassFailure();
           return;
         }

@@ -32,7 +32,7 @@ void registerTargetCompilationPasses();
 /// Populate one lowering of the compiler-target pipeline.
 ///
 /// Use createCompileForTargetPass() for automatic comparison of alternative
-/// CNOT-phase networks on the attached target.
+/// circuits on the attached target.
 ///
 /// Inlines reusable functions, decomposes supported multi-controlled gates,
 /// maps device targets to their topology, fuses blocks in the target basis,
@@ -75,8 +75,8 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
 /// The pass compiles a QCO module for its attached `mqt.target_env`. Device
 /// targets restrict placement to usable sites, including virtual resonator
 /// couplings. Other targets use target synthesis. Eligible straight-line
-/// programs share preparation before comparing CNOT-phase alternatives
-/// after native lowering. The execution environment is restored afterwards.
+/// programs compare Pauli rotation and CNOT-phase alternatives after native
+/// lowering. The execution environment is restored afterwards.
 /// Run the pass with layout preservation.
 [[nodiscard]] std::unique_ptr<Pass>
 createCompileForTargetPass(const MappingOptions& mapping = {});

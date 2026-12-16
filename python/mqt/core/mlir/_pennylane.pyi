@@ -8,10 +8,11 @@
 
 """Runtime support for the PennyLane QDMI device."""
 
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping, Sequence
 from typing import Annotated
 
 import numpy as np
+import pennylane.tape
 from numpy.typing import NDArray
 
 import mqt.core.mlir
@@ -40,6 +41,19 @@ class Context(_ExecutionContext):
             seed: Optional base seed for the device stream.
 
         Byte parameters are copied so later submissions do not borrow Python storage.
+        """
+
+    def compile(
+        self, tape: pennylane.tape.QuantumScript, wires: Sequence[Hashable]
+    ) -> mqt.core.mlir.CompiledProgram | None:
+        """Compile a preprocessed tape for this context's target.
+
+        Args:
+            tape: Tape with supported native gates and terminal measurements.
+            wires: Program wires in output order; touched wires are measured.
+
+        Returns:
+            The compiled program, or None if no operation touches a wire.
         """
 
     def reserve_seeds(self, count: int) -> int | None:

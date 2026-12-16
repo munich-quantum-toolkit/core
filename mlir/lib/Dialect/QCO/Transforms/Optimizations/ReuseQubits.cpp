@@ -630,7 +630,11 @@ protected:
               .wasInterrupted()) {
         return WalkResult::advance();
       }
-      if (failed(applyPatternsGreedily(function, frozenPatterns))) {
+      // Structured regions keep one block; region DCE would only walk the IR.
+      if (failed(applyPatternsGreedily(
+              function, frozenPatterns,
+              GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                  GreedySimplifyRegionLevel::Disabled)))) {
         return WalkResult::interrupt();
       }
       return WalkResult::skip();

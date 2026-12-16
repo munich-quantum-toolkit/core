@@ -286,6 +286,8 @@ def test_invalid_native_program_prevents_batch_submission() -> None:
     assert device.submitted_jobs == 1
     assert device.last_job is None
     np.testing.assert_array_equal(previous.result(), samples)
+    # A rejected tape leaves the device able to compile the next one.
+    np.testing.assert_array_equal(device.execute(tape), samples)
 
 
 @pytest.mark.parametrize("order", [None, [0, 1], [1, 0], [1]])

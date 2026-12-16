@@ -17,11 +17,14 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Threading.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -45,6 +48,39 @@ namespace mlir::qco {
 #define GEN_PASS_REGISTRATION
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
 
+/// Share Clifford basis changes and parities across ordered Pauli rotations.
+///
+/// Run before inlining and simplification while the CNOT trees are intact.
+/// The resulting interactions can connect any pair of participating wires.
+void sharePauliRotations(ModuleOp moduleOp);
+
+/// Count two-qubit interactions in the unplaced entry block.
+[[nodiscard]] size_t countInteractions(ModuleOp moduleOp);
+
+/// Return the interaction count if one block can be placed before readout.
+[[nodiscard]] size_t placementSize(Block& block);
+
+/// Keep the current body for rewriting and copy it back to the original.
+[[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
+
+/// Logical circuits compete first. Extra routes must preserve both depths.
+struct RoutingCandidates {
+  SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
+  OwningOpRef<ModuleOp> pauli, connected, regroup;
+  bool direct = false;
+};
+
+/// Plan rotations before simplification separates the CNOTs.
+///
+/// Supply the target for routed circuits. A direct sweep rewrites the
+/// input in place instead of returning alternative circuits.
+[[nodiscard]] RoutingCandidates
+prepareRotations(ModuleOp moduleOp, const CompilerTarget* target = nullptr);
+
+/// The output must outlive the module pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createResynthesizeCliffordForRouting(RoutingCandidates& candidates);
+
 /// Replace fully accessed local registers with scalar wires when all
 /// indices are constant and the register stays in one block.
 void scalarizeLocalRegisters(ModuleOp moduleOp);
@@ -53,23 +89,26 @@ void scalarizeLocalRegisters(ModuleOp moduleOp);
 [[nodiscard]] Operation* getTerminalInteraction(Block& block,
                                                 const CompilerTarget& target);
 
-/// Track explicit SWAPs and recover local decompositions on a uniform target.
-[[nodiscard]] LogicalResult
+/// Track explicit SWAPs and recover decompositions when gates can move.
+///
+/// Return false if there was no permutation to process.
+[[nodiscard]] FailureOr<bool>
 elidePermutations(ModuleOp moduleOp, bool terminalOnly,
                   const CompilerTarget* target = nullptr);
 
-/// Build shorter alternatives for a prepared linear QCO circuit.
-///
-/// Only the entry block is considered. If requested, keep the circuit
-/// obtained by cancelling commuting pairs separately from resynthesis.
-[[nodiscard]] OwningOpRef<ModuleOp>
-createCNOTPhaseCandidate(ModuleOp moduleOp,
-                         OwningOpRef<ModuleOp>* cancelled = nullptr);
+/// Build shorter CNOT-phase networks and early cancellations before mapping.
+[[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
-/// Move a verified alternative and its layout into the original module if
-/// it reduces two-qubit gates without increasing total gates or wire depth.
-/// Both modules must be at the same compilation stage.
-void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate);
+/// Replace the circuit and its layout if a verified alternative improves them.
+///
+/// Minimize two-qubit count, two-qubit depth, total count and wire depth in
+/// order. Guarded alternatives must preserve both depths of the best
+/// ordinary circuit. The logical pass can also limit total depth.
+bool selectCircuit(ModuleOp moduleOp,
+                   ArrayRef<OwningOpRef<ModuleOp>> candidates,
+                   bool preserveDepth,
+                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);
@@ -83,9 +122,18 @@ void simplifyResetControls(Block& block, IRRewriter& rewriter,
 bool cancelCommutingPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target);
 
+/// Keep existing runs or save a competing grouping for native comparison.
+///
+/// The optional output must outlive the module pass.
+struct ControlGrouping {
+  OwningOpRef<ModuleOp>* alternative = nullptr;
+  bool preserveRuns = false;
+};
+
 /// Combine controls without changing target-native operations or their bodies.
 [[nodiscard]] std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target);
+createCombineControlledGates(const CompilerTarget& target,
+                             ControlGrouping grouping = {});
 
 /// Fuse single-qubit runs in the native basis without assigning physical sites.
 [[nodiscard]] std::unique_ptr<Pass>

@@ -170,10 +170,15 @@ static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
   scf::IfOp::getCanonicalizationPatterns(patterns, moduleOp.getContext());
   scf::IndexSwitchOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
+  // Structured IR has no unreachable blocks or block arguments to prune, and
+  // the driver already erases dead operations; region DCE would only add a
+  // module walk per iteration.
   return applyPatternsGreedily(
       moduleOp, std::move(patterns),
-      GreedyRewriteConfig{}.setUseTopDownTraversal().setMaxIterations(
-          GreedyRewriteConfig::kNoLimit));
+      GreedyRewriteConfig{}
+          .setUseTopDownTraversal()
+          .setMaxIterations(GreedyRewriteConfig::kNoLimit)
+          .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled));
 }
 
 [[nodiscard]] static bool isLegal(IfOp operation,
@@ -411,8 +416,10 @@ protected:
       if (whileLoop.wasInterrupted()) {
         RewritePatternSet patterns(&getContext());
         patterns.add<UpliftStaticWhile>(&getContext(), *support);
-        if (failed(
-                applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+        if (failed(applyPatternsGreedily(
+                getOperation(), std::move(patterns),
+                GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                    GreedySimplifyRegionLevel::Disabled)))) {
           signalPassFailure();
           return;
         }

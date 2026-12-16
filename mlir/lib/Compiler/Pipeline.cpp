@@ -23,9 +23,7 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
-#include "mqt/Target/IQM/Export.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
-#include "mqt/Target/QIR/Export.h"
 
 #include "ActionTrace.h"
 #include "Diagnostics.h"
@@ -46,10 +44,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
-#include "llvm/IR/LLVMContext.h"
-#include "llvm/IR/Module.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
@@ -94,9 +89,14 @@ static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
 }
 
 /// Convert QCO to QC and expand virtual resonator couplings.
-static void populateQCOToQCPipeline(OpPassManager& pm) {
+static void
+populateQCOToQCPipeline(OpPassManager& pm,
+                        const TargetEnvironment* environment = nullptr) {
   pm.addPass(createQCOToQC());
-  pm.addPass(createLowerResonatorCZPass());
+  if (environment == nullptr ||
+      environment->target().supportsOperation("move", 2, 0)) {
+    pm.addPass(createLowerResonatorCZPass());
+  }
 }
 
 /// Expand unitary calls in modifiers and convert QCO to `jeff`.
@@ -130,21 +130,6 @@ static FailureOr<T> exportAs(QCProgram qc, ProgramFormat output) {
 
 FailureOr<OpenQASMProgram> QCProgram::intoOpenQASM3() && {
   return exportAs<OpenQASMProgram>(std::move(*this), ProgramFormat::OpenQASM3);
-}
-
-static FailureOr<IQMJSONProgram> exportIQMJSON(QIRProgram& qir,
-                                               const CompilerTarget& target) {
-  llvm::LLVMContext context;
-  auto llvmModule = qir::translateQIRToLLVM(qir.module(), context);
-  if (!llvmModule) {
-    return failure();
-  }
-  auto source = qir::exportIQMJSON(*llvmModule, target);
-  if (!source) {
-    qir.module().emitError() << llvm::toString(source.takeError());
-    return failure();
-  }
-  return IQMJSONProgram(std::move(*source));
 }
 
 FailureOr<IQMJSONProgram>
@@ -287,9 +272,10 @@ QCOProgram::synthesizeForTarget(const TargetEnvironment& environment,
 
 FailureOr<QCProgram> QCOProgram::intoQC() && {
   auto storage = std::move(*this).releaseStorage();
-  if (failed(runWithPassManager(*storage.mod, populateQCOToQCPipeline,
-                                "failed to convert QCO to QC", {},
-                                /*preservesLayout=*/true))) {
+  if (failed(runWithPassManager(
+          *storage.mod, [](OpPassManager& pm) { populateQCOToQCPipeline(pm); },
+          "failed to convert QCO to QC", {},
+          /*preservesLayout=*/true))) {
     return failure();
   }
   return QCProgram(std::move(storage));
@@ -368,37 +354,6 @@ LogicalResult QIRProgram::cleanup() {
 
 QIRProfile QIRProgram::profile() const noexcept { return profile_; }
 
-FailureOr<std::string> QIRProgram::intoLLVMIR() && {
-  auto storage = std::move(*this).releaseStorage();
-  std::string result;
-  llvm::raw_string_ostream stream(result);
-  if (failed(qir::translateQIRToLLVMIR(std::move(storage.mod), stream))) {
-    return failure();
-  }
-  return result;
-}
-
-FailureOr<std::vector<std::byte>> QIRProgram::intoBitcode() && {
-  SmallVector<char> buffer;
-  llvm::raw_svector_ostream stream(buffer);
-  if (failed(std::move(*this).intoBitcode(stream))) {
-    return failure();
-  }
-  std::vector<std::byte> result(buffer.size());
-  std::memcpy(result.data(), buffer.data(), buffer.size());
-  return result;
-}
-
-LogicalResult QIRProgram::intoBitcode(llvm::raw_ostream& output) && {
-  auto storage = std::move(*this).releaseStorage();
-  return qir::translateQIRToBitcode(std::move(storage.mod), output);
-}
-
-LogicalResult QIRProgram::writeBitcode(const std::filesystem::path& path) && {
-  auto storage = std::move(*this).releaseStorage();
-  return qir::writeQIRBitcode(std::move(storage.mod), path.string());
-}
-
 //===----------------------------------------------------------------------===//
 // Pipeline
 //===----------------------------------------------------------------------===//
@@ -470,8 +425,9 @@ static void populateExportPipeline(OpPassManager& pm, ProgramFormat output,
 }
 
 /// Wrap or translate an exported module as the selected output program.
-static FailureOr<CompilerProgram> finishExport(ProgramAccess::Storage storage,
-                                               ProgramFormat output) {
+static FailureOr<CompilerProgram>
+finishExport(ProgramAccess::Storage storage, ProgramFormat output,
+             const TargetEnvironment* environment) {
   switch (output) {
   case ProgramFormat::QC:
     // Keep verified independent gates ahead of readout before native frontends
@@ -493,11 +449,10 @@ static FailureOr<CompilerProgram> finishExport(ProgramAccess::Storage storage,
   if (output != ProgramFormat::IQMJSON) {
     return CompilerProgram(std::move(qir));
   }
-  const TargetEnvironmentAnalysis environment(qir.module());
-  if (!environment) {
-    return qir.module().emitError(environment.error());
+  if (environment == nullptr) {
+    return qir.module().emitError("IQM JSON requires a target environment");
   }
-  auto source = exportIQMJSON(qir, environment.environment().target());
+  auto source = exportIQMJSON(qir.module(), environment->target());
   if (failed(source)) {
     return failure();
   }
@@ -505,6 +460,7 @@ static FailureOr<CompilerProgram> finishExport(ProgramAccess::Storage storage,
 }
 
 FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
+                                          const TargetEnvironment& environment,
                                           const CompilationOptions& options) {
   const auto lower = [&](OpPassManager& pm) {
     populateQCToQIRPipeline(pm, qirProfile(output));
@@ -514,7 +470,8 @@ FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
                                 "failed to export compiled QC", options))) {
     return failure();
   }
-  return finishExport(ProgramAccess::release(std::move(qc)), output);
+  return finishExport(ProgramAccess::release(std::move(qc)), output,
+                      &environment);
 }
 
 FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
@@ -537,7 +494,8 @@ FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
           "failed to export compiled QC", options))) {
     return failure();
   }
-  return finishExport(ProgramAccess::release(std::move(qc)), output);
+  return finishExport(ProgramAccess::release(std::move(qc)), output,
+                      environment);
 }
 
 /// Populate the untargeted QCO optimization stage.
@@ -638,7 +596,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       pm.addPass(createQCOToQC());
       return;
     }
-    populateQCOToQCPipeline(pm);
+    populateQCOToQCPipeline(pm, environment);
     populateExportPipeline(pm, output, environment, *moduleOp.getContext());
     if (openQASMOutput) {
       populateQCStructuralCleanupPipeline(pm);
@@ -659,7 +617,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   case ProgramFormat::Jeff:
     return CompilerProgram(JeffProgram(std::move(storage)));
   default:
-    return finishExport(std::move(storage), output);
+    return finishExport(std::move(storage), output, environment);
   }
 }
 

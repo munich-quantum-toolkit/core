@@ -285,13 +285,8 @@ private:
   }
 
   static bool isQIRModuleFlag(StringRef key) {
-    return key == "qir_major_version" || key == "qir_minor_version" ||
-           key == "dynamic_qubit_management" ||
-           key == "dynamic_result_management" || key == "backwards_branching" ||
-           key == "writable_results" || key == "arrays" ||
-           key == "ir_functions" || key == "multiple_target_branching" ||
-           key == "multiple_return_points" || key == "int_computations" ||
-           key == "float_computations";
+    return llvm::any_of(::qir::MODULE_FLAGS,
+                        [&](const auto& flag) { return key == flag.key; });
   }
 
   /// Remove existing top-level QIR module flags and return every unrelated

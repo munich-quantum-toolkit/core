@@ -13,10 +13,7 @@ llvm_map_components_to_libnames(llvm_native_libs_for_test asmparser core support
 
 package_add_test(${TARGET_NAME} MQT::CoreQIRJIT test_ir_rewriter.cpp test_jit_session.cpp)
 mqt_llvm_target_disable_rtti(${TARGET_NAME})
-target_link_libraries(
-  ${TARGET_NAME}
-  PRIVATE
-    MQT::CoreQIRRuntime MQTCompilerPipeline MLIRQCODDFunctionality ${llvm_native_libs_for_test})
+target_link_libraries(${TARGET_NAME} PRIVATE MQT::CoreQIRRuntime ${llvm_native_libs_for_test})
 
 target_compile_definitions(
   ${TARGET_NAME}

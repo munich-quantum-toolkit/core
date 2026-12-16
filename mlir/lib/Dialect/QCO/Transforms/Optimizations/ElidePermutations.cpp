@@ -871,10 +871,24 @@ static LogicalResult recordOutputPermutation(ModuleOp moduleOp,
 }
 
 // Observations may follow the gates but cannot separate them.
-static Operation* skipLocalGates(Operation* op, bool seenGate) {
+static Operation* skipLocalGates(Operation* op, bool seenGate,
+                                 const CompilerTarget* target) {
+  const bool checkSites =
+      target != nullptr && !target->hasUniformOperationSupport();
   for (; op != nullptr; op = op->getPrevNode()) {
+    // A barrier follows its logical wires and stays in the circuit.
+    if (isa<BarrierOp>(op)) {
+      seenGate = true;
+      continue;
+    }
     if (auto gate = dyn_cast<UnitaryOpInterface>(op);
         gate && gate.isSingleQubit() && op->getNumRegions() == 0) {
+      if (checkSites &&
+          !(target->synthesisBasis() &&
+            gate.hasCompileTimeKnownUnitaryMatrix()) &&
+          !target->supports(op)) {
+        return nullptr;
+      }
       seenGate = true;
       continue;
     }
@@ -882,14 +896,14 @@ static Operation* skipLocalGates(Operation* op, bool seenGate) {
         !isTerminalBookkeeping(op)) {
       break;
     }
+    if (checkSites && isa<MeasureOp>(op) && !target->supports(op)) {
+      return nullptr;
+    }
   }
   return op;
 }
 
 static bool canRecoverSwaps(Block& block, const CompilerTarget& target) {
-  if (!target.hasUniformOperationSupport()) {
-    return false;
-  }
   // Crossing between a scalar allocation and a tensor slot can require
   // physical SWAPs to restore ownership. Keep the original route on a graph.
   const bool explicitGraph =
@@ -908,7 +922,7 @@ Operation* getTerminalInteraction(Block& block, const CompilerTarget& target) {
   if (!canRecoverSwaps(block, target)) {
     return nullptr;
   }
-  return skipLocalGates(block.getTerminator()->getPrevNode(), false);
+  return skipLocalGates(block.getTerminator()->getPrevNode(), false, &target);
 }
 
 /// Recover decomposed SWAPs before tracking wire permutations.
@@ -949,8 +963,7 @@ static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
       b = cx.getInputTarget(0);
       absorbed.push_back(cx);
     }
-    // Scan the block only on the first match. Keep timed helpers and
-    // site-specific operations on their original wires.
+    // Check the circuit structure only on the first match.
     if (!canRecover) {
       canRecover = llvm::hasSingleElement(*entry->getBlock()) &&
                    canRecoverSwaps(entry.front(), *target);
@@ -977,8 +990,8 @@ static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
   // already route an interaction on this target.
   Operation* first = nullptr;
   auto* end = entry.front().getTerminator();
-  for (auto* op = skipLocalGates(end->getPrevNode(), false); op != nullptr;
-       op = skipLocalGates(first->getPrevNode(), true)) {
+  for (auto* op = skipLocalGates(end->getPrevNode(), false, target);
+       op != nullptr; op = skipLocalGates(first->getPrevNode(), true, target)) {
     if (auto ctrl = dyn_cast<CtrlOp>(op)) {
       // Recovery can erase predecessors. Continue from the replacement.
       op = recover(ctrl);
@@ -991,21 +1004,25 @@ static Operation* recoverSwaps(func::FuncOp entry, bool terminalOnly,
   return first;
 }
 
-LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
-                                const CompilerTarget* target) {
+FailureOr<bool> elidePermutations(ModuleOp moduleOp, bool terminalOnly,
+                                  const CompilerTarget* target) {
   auto entry = mqt::getEntryPoint(moduleOp);
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  // Only the terminal permutation leaves interactions and resets in place.
+  if (target != nullptr && !target->hasUniformOperationSupport()) {
+    terminalOnly = true;
+  }
   Operation* firstEligibleSwap = nullptr;
   if (count && entry && entry.getBody().hasOneBlock()) {
     firstEligibleSwap = recoverSwaps(entry, terminalOnly, target);
   }
   if (terminalOnly) {
     if (firstEligibleSwap == nullptr) {
-      return success();
+      return false;
     }
   } else if (!moduleOp.walk([](SWAPOp) { return WalkResult::interrupt(); })
                   .wasInterrupted()) {
-    return success();
+    return false;
   }
   // Valid QCO continues region and call operands positionally, so a region
   // needs special handling only when it contains a SWAP, observes its inputs,
@@ -1041,7 +1058,7 @@ LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
     return WalkResult::advance();
   });
   if (scan.wasInterrupted()) {
-    return success();
+    return true;
   }
   SmallVector<int64_t> output;
   IRRewriter rewriter(moduleOp.getContext());
@@ -1061,12 +1078,12 @@ LogicalResult elidePermutations(ModuleOp moduleOp, bool terminalOnly,
     tracker.run();
     tracker.finishFunction(track ? &output : nullptr);
   }
-  if (llvm::any_of(llvm::enumerate(output), [](auto entry) {
-        return static_cast<int64_t>(entry.index()) != entry.value();
-      })) {
-    return recordOutputPermutation(moduleOp, output);
+  if (!llvm::equal(
+          output, llvm::seq<int64_t>(0, static_cast<int64_t>(output.size()))) &&
+      failed(recordOutputPermutation(moduleOp, output))) {
+    return failure();
   }
-  return success();
+  return true;
 }
 
 namespace {
@@ -1078,10 +1095,13 @@ struct ElidePermutations final
 protected:
   void runOnOperation() override {
     const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
-    if (failed(elidePermutations(getOperation(), terminalOnly,
-                                 analysis ? &analysis.environment().target()
-                                          : nullptr))) {
+    const auto changed = elidePermutations(
+        getOperation(), terminalOnly,
+        analysis ? &analysis.environment().target() : nullptr);
+    if (failed(changed)) {
       signalPassFailure();
+    } else if (!*changed) {
+      markAllAnalysesPreserved();
     }
   }
 };

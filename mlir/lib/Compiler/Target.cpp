@@ -510,7 +510,12 @@ StringRef CompilerTarget::OperationCapability::canonicalName() const noexcept {
 
 std::optional<NativeGateAlias>
 CompilerTarget::OperationCapability::nativeAlias() const {
-  auto alias = nativeGateAlias(canonicalOperationName(name_));
+  // Most operations already use their standard name. Only a different
+  // spelling can denote a gate with fixed parameters and a phase correction.
+  if (name_ == canonicalName_) {
+    return std::nullopt;
+  }
+  const auto alias = nativeGateAlias(canonicalOperationName(name_));
   return alias && alias->canonicalName == canonicalName_ ? alias : std::nullopt;
 }
 
@@ -1807,6 +1812,22 @@ CompilerTarget::synthesisBasis() const noexcept {
 
 bool CompilerTarget::hasUniformOperationSupport() const noexcept {
   return storage_->allSiteCoverage.all();
+}
+
+bool CompilerTarget::hasUniformRoutingCosts() const noexcept {
+  if (hasUniformOperationSupport()) {
+    return true;
+  }
+  // Synthesis can reverse a CZ at no cost. Keep checking ordered placements
+  // for every other capability, including optional gates on selected edges.
+  return llvm::is_contained(synthesisEntanglers(),
+                            Entangler{.gate = GateKind::CZ}) &&
+         llvm::all_of(operations(), [&](const auto& op) {
+           return storage_->coversAllSites(op) ||
+                  (op.canonicalName() == "cz" &&
+                   op.arity() == OperationCapability::Arity::fixed(2) &&
+                   op.numParameters() == 0);
+         });
 }
 
 bool CompilerTarget::supportsIndexedSynthesis() const noexcept {

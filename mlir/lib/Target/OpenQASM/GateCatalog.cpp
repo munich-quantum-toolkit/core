@@ -8,13 +8,13 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Target/OpenQASM/GateCatalog.h"
+#include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
 
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <array>
@@ -134,7 +134,8 @@ llvm::ArrayRef<GateCatalogEntry> getGateCatalog() { return CATALOG; }
 
 const GateCatalogEntry* lookupGate(const llvm::StringRef name) {
   static const auto INDEX = [] {
-    llvm::StringMap<const GateCatalogEntry*> result;
+    llvm::DenseMap<llvm::StringRef, const GateCatalogEntry*> result(
+        CATALOG.size());
     for (const auto& gate : CATALOG) {
       result.try_emplace(gate.name, &gate);
     }

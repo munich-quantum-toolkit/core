@@ -21,6 +21,7 @@ target_link_libraries(
   PRIVATE
     GTest::gtest_main
     MLIRArithDialect
+    MLIRBuiltinToLLVMIRTranslation
     MLIRCBitDialect
     MLIRCBitToMemRef
     MLIRControlFlowDialect
@@ -28,6 +29,7 @@ target_link_libraries(
     MLIRJeffToQCO
     MLIRJeffTranslation
     MLIRLLVMDialect
+    MLIRLLVMToLLVMIRTranslation
     MLIRMemRefDialect
     MLIRMQTDialect
     MLIRMQTTransforms
@@ -45,10 +47,11 @@ target_link_libraries(
     MLIRQCPrograms
     MLIRQCToQCO
     MLIRQCToQIR
-    MLIRQIRProgramBuilder
-    MLIRQIRPrograms
+    MLIRQIRExecutionTest
+    MLIRQIRUtils
     MLIRSCFDialect
     MLIRSupport
     MLIRSupportMQT
+    MLIRTargetLLVMIRExport
     MLIRTransforms)
 mqt_mlir_configure_unittest_target(${target_name} UNITY_GROUP_BY_DIRECTORY SHARDS 2)

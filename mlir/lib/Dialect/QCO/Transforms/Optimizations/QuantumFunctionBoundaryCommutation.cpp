@@ -62,7 +62,7 @@ static std::optional<TypeID> getInverseType(Operation* op) {
   if (auto inverse = getFixedGateInverseType(op)) {
     return inverse;
   }
-  if (isa<DCXOp, RXOp, RYOp, RZOp, POp, RXXOp, RYYOp, RZXOp, RZZOp>(op)) {
+  if (isa<DCXOp>(op) || isSingleAngleRotation(op)) {
     return op->getName().getTypeID();
   }
   return std::nullopt;
