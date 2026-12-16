@@ -1828,8 +1828,7 @@ private:
     RoutingState state({}, trial.layout, env);
     route<WireDirection::Forward>(env.plan, state, arena, env);
     const auto score = state.score(arena.swaps);
-    if (score.first < winner.score->first &&
-        score.second <= winner.score->second) {
+    if (score < *winner.score) {
       trial.adjacent = arena.swaps == 0;
       trial.score = score;
       return trial;
@@ -2155,24 +2154,11 @@ private:
         arena.swaps = 0;
         route<WireDirection::Forward>(env.plan, state, arena, env);
         const auto score = state.score(arena.swaps);
-        // A layer rewrite must pay for its extra moves. Keep the
-        // original layout and its route until a rewrite improves it.
-        const bool accept = focus == Focus::Pair
-                                ? !t.score || score <= *t.score
-                                : score.first < t.score->first &&
-                                      score.second <= t.score->second &&
-                                      (focus != Focus::Layer ||
-                                       arena.swaps <= t.route.swaps.size());
-        if (accept) {
-          auto previous = std::move(t);
-          t = {start, arena.swaps == 0, score, std::exchange(path, {})};
-          if (focus == Focus::Layer) {
-            // Keep only the preceding improvement, even for many rounds.
-            runners.clear();
-            runners.push_back(std::move(previous));
-          } else {
-            path = std::move(previous.route);
-          }
+        if (!t.score || score <= *t.score) {
+          t.layout = start;
+          t.adjacent = arena.swaps == 0;
+          t.score = score;
+          std::swap(t.route, path);
         }
         if (i == niterations || arena.swaps == 0 ||
             (focus == Focus::Window && !extended)) {
@@ -2220,50 +2206,28 @@ private:
       return best;
     }
 
-    // A dense front can fill the window before a later pair gets a vote.
-    // Compare both views from the same layout. A window that can hold
-    // an entire matching also admits a second placement refinement with
-    // slower decay, provided the user did not override the decay factor.
-    const auto swaps = best.route.swaps.size();
-    const size_t width = env.numProgramQubits;
-    if (width / 2 > nlookahead) {
-      refine(best, Focus::Layer);
-      compact = compactRoute(best, graph, env);
-      return best;
-    }
-    const bool extend = lambda == MappingPassOptions{}.lambda;
-    const auto initial = *best.score;
-    Trial fixed{best.layout, false, initial};
-    Trial distant{best.layout};
-    parallelFor(&getContext(), 0, extend ? 3 : 2, [&](size_t i) {
+    // Compare the full layer, a fixed window and slower decay from the
+    // same winning layout, including when a layer exceeds the window.
+    runners.assign(4, Trial{best.layout, false, best.score});
+    parallelFor(&getContext(), 0, runners.size(), [&](size_t i) {
+      auto& trial = runners[i];
       if (i == 0) {
-        refine(best, Focus::Layer);
+        refine(trial, Focus::Layer);
       } else if (i == 1) {
-        refine(fixed, Focus::Window);
-      } else {
-        const auto start = distant.layout;
-        refine(distant, Focus::Pair, true);
-        if (distant.score->first >= initial.first ||
-            distant.score->second > initial.second) {
-          distant = Trial{start, false, initial};
+        refine(trial, Focus::Window);
+      } else if (i == 2) {
+        refine(trial, Focus::Pair, /*extended=*/true);
+        if (trial.layout != best.layout) {
+          refine(trial, Focus::Window, /*extended=*/true);
         }
-        if (distant.layout != start || width > nlookahead) {
-          refine(distant, Focus::Window, true);
-        }
+      } else if (env.numProgramQubits > nlookahead) {
+        refine(trial, Focus::Window, /*extended=*/true);
       }
     });
-    const auto consider = [&](Trial& t) {
-      if (t.route.swaps.empty()) {
-        return;
-      }
-      if (t.score < best.score) {
-        std::swap(t, best);
-      }
-      runners.push_back(std::move(t));
-    };
-    consider(fixed);
-    if (distant.route.swaps.size() <= swaps) {
-      consider(distant);
+    llvm::erase_if(runners,
+                   [&](const Trial& t) { return t.score >= best.score; });
+    if (!runners.empty()) {
+      std::swap(best, *std::ranges::min_element(runners, {}, &Trial::score));
     }
     compact = compactRoute(best, graph, env);
     return best;

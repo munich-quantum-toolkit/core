@@ -612,15 +612,14 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     interactions. It considers all ready pairs and up to `nlookahead`
     later interactions, with at most one more interaction than there are
     program qubits. If no pair becomes adjacent within `nlookahead` SWAPs,
-    the mapper discards the sequence and runs A* on the leading pair. The
-    full-layer refinement must reduce the estimated native two-qubit count
-    without increasing the SWAP count or estimated two-qubit depth.
+    the mapper discards the sequence and runs A* on the leading pair.
 
-    When a complete matching fits in the lookahead, the mapper also tries
-    a single forward traversal with the original fixed window. With default
-    decay it can refine the placement with slower decay (0.85) and use up
-    to one interaction per program qubit for joint routing. The search
-    storage and round limits still apply to each refinement.
+    The mapper also tries the original fixed window and a decay factor of
+    0.85 for longer lookahead. When the program is wider than the window,
+    it can try up to one interaction per program qubit from the same
+    starting layout. A changed placement from the longer lookahead also
+    gets a window refinement. Each search uses the same storage and round
+    limits.
 
     For straight-line target compilation the mapper can also try one
     forward route from a compact placement. It orders the interaction
@@ -628,10 +627,11 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     and matches active wires to the first sites in the device order.
     If an interaction spans more than two hops, the new placement must
     shorten the longest interaction and reduce the sum of squared distances
-    weighted by interaction frequency. The mapper reports a route only
-    when it lowers the estimated native two-qubit count without increasing
-    estimated two-qubit depth. After synthesis the compiler compares
-    native two-qubit counts first, even if the shorter route is deeper.
+    weighted by interaction frequency.
+
+    All refinements rank routes by estimated native two-qubit count, then
+    by estimated two-qubit depth. A route can use more SWAPs if fusion
+    reduces its native cost.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.
