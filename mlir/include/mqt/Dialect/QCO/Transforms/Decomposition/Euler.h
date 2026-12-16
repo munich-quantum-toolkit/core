@@ -21,6 +21,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/LogicalResult.h"
 
 #include <array>
@@ -143,13 +144,16 @@ isSingleQubitBasisGate(Operation* op,
 /// @param hasNonBasisGate Whether the run contains a gate outside @p basis.
 /// @param basis The single-qubit synthesis basis.
 /// @param maxNonZSteps Optional bound on native steps other than Z rotations.
+/// @param constant Optional builder for numeric angles.
 /// @return The synthesized qubit and correction, or `std::nullopt` if synthesis
 /// is skipped.
-[[nodiscard]] std::optional<SynthesizedUnitary1Q> synthesizeUnitary1QEuler(
-    OpBuilder& builder, Location loc, Value qubit, const Matrix2x2& composed,
-    std::size_t runSize, bool hasNonBasisGate,
-    const CompilerTarget::SynthesisBasis& basis,
-    std::optional<std::size_t> maxNonZSteps = std::nullopt);
+[[nodiscard]] std::optional<SynthesizedUnitary1Q>
+synthesizeUnitary1QEuler(OpBuilder& builder, Location loc, Value qubit,
+                         const Matrix2x2& composed, std::size_t runSize,
+                         bool hasNonBasisGate,
+                         const CompilerTarget::SynthesisBasis& basis,
+                         std::optional<std::size_t> maxNonZSteps = std::nullopt,
+                         function_ref<Value(double)> constant = nullptr);
 
 /// Emit basis Euler angles `(theta, phi, lambda, phase)`.
 ///

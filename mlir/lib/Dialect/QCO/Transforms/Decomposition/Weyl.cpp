@@ -26,6 +26,7 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -1020,7 +1021,8 @@ uint8_t countUnitary2QWeyl(std::array<double, 3> coordinates,
 SynthesizedUnitary2Q
 emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
                   const TwoQubitNativeDecomposition& decomposition,
-                  const CompilerTarget::SynthesisBasis& basis) {
+                  const CompilerTarget::SynthesisBasis& basis,
+                  function_ref<Value(double)> constant) {
   if (!basis.entangler) {
     llvm::reportFatalInternalError(
         "two-qubit emission requires a synthesis-basis entangler");
@@ -1041,9 +1043,13 @@ emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
   const auto emitFactor = [&](Value& wire, std::size_t index) {
     const auto synthesized = synthesizeUnitary1QEuler(
         builder, loc, wire, factors[index], /*runSize=*/0,
-        /*hasNonBasisGate=*/true, basis);
+        /*hasNonBasisGate=*/true, basis, std::nullopt, constant);
     wire = synthesized->qubit;
     globalPhase += synthesized->globalPhase;
+  };
+  const auto parameter = [&](double angle) {
+    return constant ? constant(angle)
+                    : mqt::constantFromScalar(builder, loc, angle);
   };
   const auto emitEntangler = [&](uint8_t layer) -> Operation* {
     const double angle = decomposition.entanglerParameters.empty()
@@ -1055,15 +1061,15 @@ emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
     case CompilerTarget::GateKind::RZX:
     case CompilerTarget::GateKind::RZZ:
       return emitPauliRotation2Q(builder, loc, wire0, wire1,
-                                 basis.entangler->gate, angle);
+                                 basis.entangler->gate, parameter(angle));
     case CompilerTarget::GateKind::SQRTISWAP:
-      return XXPlusYYOp::create(builder, loc, wire0, wire1, -WEYL_PI / 2., 0.);
+      return XXPlusYYOp::create(builder, loc, wire0, wire1,
+                                parameter(-WEYL_PI / 2.), parameter(0.));
     case CompilerTarget::GateKind::ISWAP:
       return iSWAPOp::create(builder, loc, wire0, wire1);
     case CompilerTarget::GateKind::CP:
       return mqt::createControlledPhase<CtrlOp, POp>(
-          builder, loc, ValueRange{wire0, wire1},
-          mqt::constantFromScalar(builder, loc, WEYL_PI));
+          builder, loc, ValueRange{wire0, wire1}, parameter(WEYL_PI));
     case CompilerTarget::GateKind::CZ:
     case CompilerTarget::GateKind::CX:
       return CtrlOp::create(builder, loc, wire0, wire1, [&](Value targetQubit) {

@@ -31,6 +31,7 @@
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -676,10 +677,12 @@ planEulerAngles(OpBuilder& builder, Location loc,
 static std::pair<Value, RotationParameter>
 emitEulerPlan(OpBuilder& builder, Location loc, Value qubit,
               const Unitary1QEulerPlan& plan,
-              const CompilerTarget::SynthesisBasis& basis) {
+              const CompilerTarget::SynthesisBasis& basis,
+              function_ref<Value(double)> constant = nullptr) {
   auto phase = plan.phase;
   const auto parameter = [&](const RotationParameter& value) {
-    return mqt::variantToValue(builder, loc, value);
+    return constant ? mqt::variantToValue(value, constant)
+                    : mqt::variantToValue(builder, loc, value);
   };
   for (const auto& [kind, theta, phi, lambda] : plan.steps) {
     using Kind = SynthesisStep::Kind;
@@ -692,12 +695,13 @@ emitEulerPlan(OpBuilder& builder, Location loc, Value qubit,
       }
     }
     if (nativeAngle) {
-      qubit =
-          basis.quarterTurnGates->gate == CompilerTarget::GateKind::R
-              ? ROp::create(builder, loc, qubit, *nativeAngle, 0.).getQubitOut()
-          : basis.quarterTurnGates->gate == CompilerTarget::GateKind::RY
-              ? RYOp::create(builder, loc, qubit, *nativeAngle).getQubitOut()
-              : RXOp::create(builder, loc, qubit, *nativeAngle).getQubitOut();
+      auto angle = parameter(*nativeAngle);
+      qubit = basis.quarterTurnGates->gate == CompilerTarget::GateKind::R
+                  ? ROp::create(builder, loc, qubit, angle, parameter(0.))
+                        .getQubitOut()
+              : basis.quarterTurnGates->gate == CompilerTarget::GateKind::RY
+                  ? RYOp::create(builder, loc, qubit, angle).getQubitOut()
+                  : RXOp::create(builder, loc, qubit, angle).getQubitOut();
       phase = addRotationParameters(builder, loc, phase, *nativeAngle / 2.);
       continue;
     }
@@ -766,12 +770,11 @@ std::optional<SingleQubitBasis> parseSingleQubitBasis(StringRef basis) {
       .Default(std::nullopt);
 }
 
-std::optional<SynthesizedUnitary1Q>
-synthesizeUnitary1QEuler(OpBuilder& builder, Location loc, Value qubit,
-                         const Matrix2x2& composed, size_t runSize,
-                         bool hasNonBasisGate,
-                         const CompilerTarget::SynthesisBasis& basis,
-                         std::optional<size_t> maxNonZSteps) {
+std::optional<SynthesizedUnitary1Q> synthesizeUnitary1QEuler(
+    OpBuilder& builder, Location loc, Value qubit, const Matrix2x2& composed,
+    size_t runSize, bool hasNonBasisGate,
+    const CompilerTarget::SynthesisBasis& basis,
+    std::optional<size_t> maxNonZSteps, function_ref<Value(double)> constant) {
   Unitary1QEulerPlan plan;
   if (basis.xRotationViaHadamard &&
       composed.isApprox(HOp::getUnitaryMatrix())) {
@@ -812,7 +815,8 @@ synthesizeUnitary1QEuler(OpBuilder& builder, Location loc, Value qubit,
       return std::nullopt;
     }
   }
-  auto [output, phase] = emitEulerPlan(builder, loc, qubit, plan, basis);
+  auto [output, phase] =
+      emitEulerPlan(builder, loc, qubit, plan, basis, constant);
   return SynthesizedUnitary1Q{
       .qubit = output,
       .globalPhase = std::get<double>(phase),
