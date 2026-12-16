@@ -651,6 +651,11 @@ public:
   /// empty if no single-qubit synthesis basis is usable across the target.
   [[nodiscard]] llvm::ArrayRef<Entangler> synthesisEntanglers() const noexcept;
 
+  /// Return global entanglers followed by those available on selected links.
+  ///
+  /// Check the placement and operand order before use.
+  [[nodiscard]] llvm::ArrayRef<Entangler> entanglerCandidates() const noexcept;
+
   /// Materialize the source target facts as a typed MLIR attribute.
   [[nodiscard]] mqt::CompilationTargetAttr
   materialize(MLIRContext& context) const;

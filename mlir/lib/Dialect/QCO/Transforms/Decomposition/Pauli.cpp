@@ -903,7 +903,7 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
                      std::optional<ArrayRef<CompilerTarget::SiteId>> sites,
                      NativeCostAnalysis& analysis) {
   auto first = dyn_cast<UnitaryOpInterface>(head);
-  if (!first || !first.isTwoQubit() || !basis.entangler) {
+  if (!first || !first.isTwoQubit()) {
     return failure();
   }
   SmallVector<Operation*> operations;

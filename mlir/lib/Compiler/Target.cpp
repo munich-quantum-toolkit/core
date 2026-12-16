@@ -634,7 +634,9 @@ struct CompilerTarget::Storage {
   std::vector<llvm::DenseSet<ArrayRef<SiteId>>> operationSites;
   llvm::SmallBitVector allSiteCoverage;
   SmallVector<GateKind> supportedGates;
+  // The prefix contains entanglers usable on every coupling.
   SmallVector<Entangler> entanglers;
+  size_t globalEntanglers = 0;
   std::optional<SynthesisBasis> basis;
 };
 
@@ -880,7 +882,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
   basis = resolveSynthesisBasis();
   // A common entangler already covers every physical link. Otherwise the
   // union of the reported pairs can be smaller than the coupling graph.
-  if (!couplings.empty() && entanglers.empty()) {
+  if (!couplings.empty() && globalEntanglers == 0) {
     for (const auto& operation : operations) {
       if (!operation.arity().accepts(2)) {
         continue;
@@ -1154,7 +1156,7 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
     if (supportsGate(gate, std::nullopt, angles, true)) {
       return true;
     }
-    if (sites.size() < 2 || !supportsGate(gate, std::nullopt, angles)) {
+    if (sites.size() < 2) {
       return false;
     }
     // A directed entangler suffices in either orientation of each routing edge.
@@ -1184,12 +1186,16 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
       GateKind::ISWAP,     GateKind::CZ,  GateKind::CX,  GateKind::ECR,
       GateKind::SQRTISWAP, GateKind::CP,
   };
+  SmallVector<Entangler> local;
   const auto addEntangler = [&](GateKind gate, AngleSupport angles) {
-    if (!llvm::any_of(entanglers,
-                      [gate](const auto& item) { return item.gate == gate; }) &&
-        supportsOnEveryCoupling(gate, angles)) {
-      entanglers.push_back({.gate = gate, .angles = angles});
+    // A wider domain on one link can coexist with a narrower global one.
+    if (llvm::any_of(entanglers,
+                     [gate](const auto& item) { return item.gate == gate; }) ||
+        !supportsGate(gate, std::nullopt, angles)) {
+      return;
     }
+    auto& recipes = supportsOnEveryCoupling(gate, angles) ? entanglers : local;
+    recipes.push_back({.gate = gate, .angles = angles});
   };
   // An arbitrary-angle Pauli entangler realizes each Cartan rotation directly.
   for (const auto gate :
@@ -1206,6 +1212,8 @@ CompilerTarget::Storage::resolveSynthesisBasis() {
   if (!entanglers.empty()) {
     result->entangler = entanglers.front();
   }
+  globalEntanglers = entanglers.size();
+  entanglers.append(local);
   return result;
 }
 
@@ -1893,6 +1901,11 @@ bool CompilerTarget::supportsIndexedSynthesis() const noexcept {
 
 ArrayRef<CompilerTarget::Entangler>
 CompilerTarget::synthesisEntanglers() const noexcept {
+  return entanglerCandidates().take_front(storage_->globalEntanglers);
+}
+
+ArrayRef<CompilerTarget::Entangler>
+CompilerTarget::entanglerCandidates() const noexcept {
   return storage_->entanglers;
 }
 

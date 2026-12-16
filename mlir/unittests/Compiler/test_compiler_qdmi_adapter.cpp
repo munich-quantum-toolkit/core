@@ -292,6 +292,8 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
            "qubit[3] q; cz q[0], q[1]; bit[3] c = measure q;",
            "qubit[3] q; cz q[1], q[2]; bit[3] c = measure q;",
            "qubit[3] q; cz q[0], q[2]; bit[3] c = measure q;",
+           "qubit[3] q; cx q[0], q[1]; bit[3] c = measure q;",
+           "qubit[3] q; cx q[0], q[2]; bit[3] c = measure q;",
        }) {
     auto output = mlir::CompiledProgram::compile(
         mlir::OpenQASMProgram(
@@ -300,9 +302,10 @@ TEST(CompilerQDMIAdapterTest, PreservesNonhomogeneousOperationSupport) {
     MQT_ASSERT_SUCCESS(output);
     EXPECT_EQ(output->environment().target().numSites(), 3U);
   }
+  // Two distinct pairs cannot share the only usable link without routing.
   auto compiled = mlir::CompiledProgram::compile(
       mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; "
-                            "qubit[3] q; cx q[0], q[2]; "
+                            "qubit[3] q; cx q[0], q[2]; cx q[1], q[2]; "
                             "bit[3] c = measure q;"),
       environment);
   ASSERT_FALSE(compiled);

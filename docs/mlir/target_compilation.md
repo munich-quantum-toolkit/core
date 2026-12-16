@@ -321,7 +321,7 @@ are missing, idle qubits and unused register slots can be left out of placement.
 An attached layout still requires space for every input. When the remaining
 qubits or fixed sites do not fit, the compiler keeps the physical graph. This
 allows native gates on a connected pair alongside independent readout on an
-isolated site. Two-qubit synthesis still needs a common entangler.
+isolated site.
 
 When CZ is available on every routing edge, its operand order alone cannot
 improve the cost of an adjacent placement. The mapper can skip ranking such
@@ -334,12 +334,13 @@ With a single-qubit synthesis basis, native synthesis replaces `rxx`, `ryy`,
 example, `rzz(π)` applies Z to both qubits with phase −π/2. At 2π only the phase
 π remains. A controlled `rz(2π)` applies Z to its control.
 
-The compiler can use a native two-qubit gate directly at a supported placement.
-To decompose a two-qubit operation, it needs a common entangling gate. On a
-sparse device, that gate must support the required angles in at least one
-direction on every routing edge. For example, CZ on every neighboring pair of a
-ring can serve as the common entangler. A controlled phase gate can implement CZ
-when it supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
+At a known placement, the compiler can use a native two-qubit gate directly or
+synthesize it with an entangler available on that pair of sites. Before
+placement, the compiler needs a common entangler for decomposition. On a sparse
+device, that gate must support the required angles in at least one direction on
+every routing edge. For example, CZ on every neighboring pair of a ring can
+serve as the common entangler. A controlled phase gate can implement CZ when it
+supports π radians. Synthesis uses `CP(π)` for CZ and preserves native
 controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
