@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Pauli.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -85,6 +86,7 @@ struct Frame {
 
 struct Rotation {
   RZOp angle;
+  bool negative = false;
   bool sameSupport = false;
   bool reachesBasisChange = false;
   SmallVector<Factor> factors;
@@ -118,9 +120,13 @@ struct Rotation {
         f.output = undo.getOutputTarget(0);
         factors.push_back({&a->getOpOperand(0), undo.getOutputControl(0)});
       } else {
-        if (f.axis == Axis::Z && isa<HOp>(a) && isa<HOp>(b)) {
-          // Revisit this wire to match an outer S-dagger and S for Y.
-          f.axis = Axis::X;
+        if (isa<XOp, YOp, ZOp>(a) && a->getName() == b->getName()) {
+          if (f.axis != getCommutingAxis(a)) {
+            negative = !negative;
+          }
+        } else if (isa<HOp>(a) && isa<HOp>(b)) {
+          // A Y basis change ends this factor. Otherwise H exchanges X and Z.
+          f.axis = f.axis == Axis::Z ? Axis::X : Axis::Z;
         } else if ((f.axis == Axis::Z && isa<SXOp>(a) && isa<SXdgOp>(b)) ||
                    (f.axis == Axis::X && isa<SdgOp>(a) && isa<SOp>(b))) {
           f.axis = Axis::Y;
@@ -135,7 +141,6 @@ struct Rotation {
       pairs.emplace_back(a, b);
       claimed.insert(b);
     }
-    std::ranges::reverse(factors);
     return factors.size() > 1;
   }
 
@@ -167,7 +172,8 @@ struct Rotation {
     }
     const auto theta = mqt::valueToDouble(angle.getTheta());
     return theta && std::isfinite(*theta) &&
-           mqt::valueToDouble(prev.angle.getTheta()) == -*theta;
+           mqt::valueToDouble(prev.angle.getTheta()) ==
+               (negative == prev.negative ? -*theta : *theta);
   }
 };
 
@@ -641,10 +647,14 @@ struct Diagonal {
 } // namespace
 
 // Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
-// Keep the original RZ, including its SSA angle, and close frames inside out.
+// Reuse the RZ and close frames inside out.
 static void emitRotation(Rotation& row, bool routed) {
   auto loc = row.angle.getLoc();
   OpBuilder builder(row.angle);
+  if (row.negative) {
+    row.angle.getThetaMutable().assign(
+        builder.createOrFold<arith::NegFOp>(loc, row.angle.getTheta()));
+  }
   const auto cx = [&](Value& a, Value& b) { emitCX(builder, loc, a, b); };
   const auto change = [&](Frame frame, bool inverse) {
     auto [a, b, z, x] = frame;
@@ -714,7 +724,8 @@ static void emitRotation(Rotation& row, bool routed) {
 
 // Consider a bounded set of continuing factors. Each step retires at
 // least one, or replaces two by a factor with a shorter chain of uses.
-static void plan(Rotation& row) {
+static size_t plan(Rotation& row) {
+  size_t savings = 0;
   constexpr size_t window = 16;
   SmallVector<Factor*, window> active;
   auto* it = row.factors.begin();
@@ -726,7 +737,7 @@ static void plan(Rotation& row) {
       ++it;
     }
     if (active.size() < 2) {
-      return;
+      return savings;
     }
     Run best;
     for (auto [i, a] : llvm::enumerate(active)) {
@@ -737,12 +748,41 @@ static void plan(Rotation& row) {
     if (best.length == 1) {
       active.erase(active.begin());
     } else {
+      savings += best.length - 1;
       best.apply();
       llvm::erase_if(active, [](Factor* f) {
         return f->axis == Axis::I || f->next == nullptr;
       });
     }
   }
+}
+
+static size_t planRotations(MutableArrayRef<Rotation> rows) {
+  // Link consecutive uses only after the rows have stable addresses.
+  DenseMap<Value, Factor*> following;
+  for (auto& row : llvm::reverse(rows)) {
+    auto* next = following.lookup(row.factors.front().output);
+    row.sameSupport =
+        next != nullptr && row.factors.size() == next->row->factors.size();
+    for (auto& f : row.factors) {
+      f.row = &row;
+      f.next = following.lookup(f.output);
+      following[f.input->get()] = &f;
+      row.reachesBasisChange |=
+          f.axis != Axis::Z ||
+          (f.next != nullptr && f.next->row->reachesBasisChange);
+      row.sameSupport =
+          row.sameSupport && f.next != nullptr && f.next->row == next->row;
+    }
+  }
+  size_t savings = 0;
+  // Leave diagonal networks to phase synthesis and isolated pairs to fusion.
+  for (auto& row : rows) {
+    if (row.reachesBasisChange && row.factors.size() > 2) {
+      savings += plan(row);
+    }
+  }
+  return savings;
 }
 
 size_t countInteractions(ModuleOp moduleOp) {
@@ -786,28 +826,14 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
   if (rows.size() < 2) {
     return candidate;
   }
-  // Link consecutive uses only after the rows have stable addresses.
-  DenseMap<Value, Factor*> following;
-  for (auto& row : llvm::reverse(rows)) {
-    auto* next = following.lookup(row.factors.front().output);
-    row.sameSupport =
-        next != nullptr && row.factors.size() == next->row->factors.size();
-    for (auto& f : row.factors) {
-      f.row = &row;
-      f.next = following.lookup(f.output);
-      following[f.input->get()] = &f;
-      row.reachesBasisChange |=
-          f.axis != Axis::Z ||
-          (f.next != nullptr && f.next->row->reachesBasisChange);
-      row.sameSupport =
-          row.sameSupport && f.next != nullptr && f.next->row == next->row;
-    }
+  // Every frame costs one CNOT pair and removes one from each
+  // rotation in its run. Compare both orders before emitting any IR.
+  auto reverse = rows;
+  for (auto& row : reverse) {
+    std::ranges::reverse(row.factors);
   }
-  // Leave diagonal networks to phase synthesis and isolated pairs to fusion.
-  for (auto& row : rows) {
-    if (row.reachesBasisChange && row.factors.size() > 2) {
-      plan(row);
-    }
+  auto& best = planRotations(rows) > planRotations(reverse) ? rows : reverse;
+  for (auto& row : best) {
     if (llvm::any_of(row.factors,
                      [](const Factor& f) { return f.axis == Axis::I; })) {
       preserveOriginal();

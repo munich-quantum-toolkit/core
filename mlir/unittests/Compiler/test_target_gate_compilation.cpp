@@ -556,12 +556,12 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
           auto b = builder.staticQubit(1);
           auto c = builder.staticQubit(2);
           auto d = builder.staticQubit(3);
-          // Alternate XYZX and YXZY using both Y basis changes. The two
+          // Alternate XYZX and YXZX using both Y basis changes. The two
           // branches can appear in either order around the RZ.
           const auto rotate = [&](double theta, bool alternate) {
             a = alternate ? builder.h(builder.sdg(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sx(b);
-            d = alternate ? builder.h(builder.sdg(d)) : builder.h(d);
+            d = builder.h(d);
             std::tie(a, b) = builder.cx(a, b);
             std::tie(c, d) = builder.cx(c, d);
             std::tie(b, d) = builder.cx(b, d);
@@ -571,10 +571,13 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
             std::tie(c, d) = builder.cx(c, d);
             a = alternate ? builder.s(builder.h(a)) : builder.h(a);
             b = alternate ? builder.h(b) : builder.sxdg(b);
-            d = alternate ? builder.s(builder.h(d)) : builder.h(d);
+            d = builder.h(d);
           };
           rotate(0.37, false);
-          rotate(-0.61, true);
+          // X conjugates the Z factor on c to -Z.
+          c = builder.x(c);
+          rotate(0.61, true);
+          c = builder.x(c);
           if (scenario == Case::Interrupt) {
             a = builder.ry(0.28, a);
           }
@@ -598,8 +601,8 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
     ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
     expectFullUnitaryEqual(reference.module(), program->module(), 4);
     if (scenario == Case::Share) {
-      // Two shared CNOTs and their inverses, plus one pair per rotation.
-      EXPECT_LE(program->numTwoQubitGates(), 10U);
+      // Starting at the root shares all three CNOT pairs.
+      EXPECT_LE(program->numTwoQubitGates(), 6U);
     } else if (scenario == Case::Uncompute) {
       EXPECT_EQ(program->numTwoQubitGates(), 0U);
     }
