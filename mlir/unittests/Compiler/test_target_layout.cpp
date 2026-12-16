@@ -544,7 +544,7 @@ h q[3]; rzz(0.27) q[3], q[4];
 TEST_F(CompilerPipelineTest, PlanDiagonalComponents) {
   const auto line = makeSparseUCZTarget(true);
   const auto check = [&](StringRef source, const CompilerTarget* target,
-                         size_t budget) {
+                         size_t budget, size_t minimumPlans = 1) {
     SCOPED_TRACE(source.str());
     auto qc = QCProgram::fromOpenQASMString(source);
     MQT_ASSERT_SUCCESS(qc);
@@ -552,7 +552,11 @@ TEST_F(CompilerPipelineTest, PlanDiagonalComponents) {
     MQT_ASSERT_SUCCESS(program);
     auto expected = program->copy();
     auto circuits = qco::prepareRotations(program->module(), target).guarded;
-    ASSERT_EQ(circuits.empty(), budget == 0);
+    if (budget == 0) {
+      EXPECT_TRUE(circuits.empty());
+      return;
+    }
+    ASSERT_GE(circuits.size(), minimumPlans);
     for (auto& candidate : circuits) {
       ASSERT_TRUE(succeeded(verify(*candidate)));
       ASSERT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
@@ -586,6 +590,28 @@ rzz(0.41) q[0], q[2]; rzz(0.43) q[0], q[3]; rzz(0.47) q[0], q[4];
 rzz(-0.51) q[1], q[4]; rzz(-0.53) q[1], q[3]; rzz(-0.57) q[1], q[2];
 )",
         &line, 5 + 11);
+
+  // The two controls each miss a different target. Sweeping all seven
+  // targets still saves one CX over twelve independent rotations.
+  check(R"(OPENQASM 3.1; include "stdgates.inc"; qubit[9] q;
+rzz(0.13) q[0], q[2]; rzz(-0.17) q[0], q[3]; rzz(0.19) q[0], q[4];
+rzz(0.23) q[0], q[5]; rzz(-0.29) q[0], q[6]; rzz(0.31) q[0], q[7];
+rzz(0.37) q[1], q[3]; rzz(-0.41) q[1], q[4]; rzz(0.43) q[1], q[5];
+rzz(0.47) q[1], q[6]; rzz(-0.53) q[1], q[7]; rzz(0.59) q[1], q[8];
+)",
+        nullptr, 23);
+
+  // The first two controls can share five targets. Preserve this
+  // narrower plan when trying all three controls over six targets.
+  check(R"(OPENQASM 3.1; include "stdgates.inc"; qubit[9] q;
+rzz(0.13) q[0], q[3]; rzz(-0.17) q[0], q[4]; rzz(0.19) q[0], q[5];
+rzz(0.23) q[0], q[6]; rzz(-0.29) q[0], q[7];
+rzz(0.31) q[1], q[3]; rzz(0.37) q[1], q[4]; rzz(-0.41) q[1], q[5];
+rzz(0.43) q[1], q[6]; rzz(0.47) q[1], q[7];
+rzz(-0.53) q[2], q[4]; rzz(0.59) q[2], q[5]; rzz(0.61) q[2], q[6];
+rzz(-0.67) q[2], q[7]; rzz(0.71) q[2], q[8];
+)",
+        nullptr, 28, 2);
 
   // A sparse cycle benefits from reordering only for routing.
   constexpr auto cycle = R"(OPENQASM 3.1; include "stdgates.inc"; qubit[6] q;

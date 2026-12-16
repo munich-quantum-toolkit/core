@@ -395,8 +395,13 @@ struct Diagonal {
     return *llvm::max_element(depth) >= 2 * n - 3;
   }
 
+  struct Alternatives {
+    bool sweep = false;
+    bool partition = false;
+  };
+
   bool plan(std::optional<size_t> degreeLimit, DenseMap<Value, size_t>& path,
-            bool& compareSweep) {
+            bool expand, Alternatives& alternatives) {
     if (order.size() < 3) {
       return false;
     }
@@ -406,6 +411,7 @@ struct Diagonal {
       graph[v].push_back(u);
     }
     llvm::SmallBitVector seen(graph.size()), target(graph.size());
+    llvm::SmallBitVector side(graph.size());
     const auto degree = [&](size_t v) { return graph[v].size(); };
     for (auto start : llvm::seq(graph.size())) {
       if (seen[start] || graph[start].empty()) {
@@ -416,12 +422,18 @@ struct Diagonal {
       SmallVector<size_t> vertices{start};
       seen.set(start);
       size_t separate = 0;
+      bool bipartite = true;
       for (size_t i = 0; i < vertices.size(); ++i) {
-        separate += degree(vertices[i]);
-        for (auto u : graph[vertices[i]]) {
+        const auto v = vertices[i];
+        separate += degree(v);
+        const bool opposite = !side[v];
+        for (auto u : graph[v]) {
           if (!seen[u]) {
             vertices.push_back(u);
             seen.set(u);
+            side[u] = opposite;
+          } else if (side[u] != opposite) {
+            bipartite = false;
           }
         }
       }
@@ -429,14 +441,32 @@ struct Diagonal {
       if ((n - 1) * (n + 2) / 2 < separate) {
         if (degreeLimit && n - 1 > *degreeLimit) {
           // Two adjacent sites may also accommodate a shorter sweep.
-          compareSweep |= n <= 2 * *degreeLimit;
+          alternatives.sweep |= n <= 2 * *degreeLimit;
           orderPath(vertices, path);
         }
         groups.push_back({std::move(vertices), {}});
         continue;
       }
+      const auto seed = std::ranges::max(vertices, {}, degree);
+      auto targets = graph[seed];
+      if (bipartite) {
+        // A missing edge costs one CX but no phase. Also try sweeping
+        // the entire partition if this beats separate rotations.
+        const bool control = side[seed];
+        const auto opposite = [&](size_t v) { return side[v] != control; };
+        const auto width =
+            static_cast<size_t>(llvm::count_if(vertices, opposite));
+        const auto count = n - width;
+        if (width > targets.size() &&
+            (count + 1) * width + 2 * (count - 1) < separate) {
+          alternatives.partition = true;
+          if (expand) {
+            targets.clear();
+            llvm::copy_if(vertices, std::back_inserter(targets), opposite);
+          }
+        }
+      }
       // Each control must pay for its two extra CXs and one per target.
-      auto& targets = graph[std::ranges::max(vertices, {}, degree)];
       for (auto v : targets) {
         target.set(v);
       }
@@ -803,15 +833,22 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
       })) {
     return result;
   }
-  auto degree =
-      target != nullptr ? std::optional(target->maxDegree()) : std::nullopt;
-  bool compareSweep = false;
-  do {
+  // Keep the original plans first. A wider sweep can save logical
+  // gates but require more routing on the device.
+  enum class Plan : uint8_t { Default, Sweep, Partition };
+  Diagonal::Alternatives alternatives;
+  for (const auto plan : {Plan::Default, Plan::Sweep, Plan::Partition}) {
+    if ((plan == Plan::Sweep && !alternatives.sweep) ||
+        (plan == Plan::Partition && !alternatives.partition)) {
+      continue;
+    }
+    const auto degree = target != nullptr && plan != Plan::Sweep
+                            ? std::optional(target->maxDegree())
+                            : std::nullopt;
     // Record operands so earlier rewrites can feed later regions. Do not
     // clone or build any gates until the whole circuit qualifies.
     auto& block = mqt::getEntryPoint(moduleOp).front();
     DenseMap<Value, size_t> path;
-    compareSweep = false;
     SmallVector<Diagonal, 0> regions;
     Diagonal region;
     size_t eligible = 0;
@@ -827,7 +864,7 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
                          [&](Value v) { return region.live.contains(v); }))) {
         continue;
       }
-      if (region.plan(degree, path, compareSweep)) {
+      if (region.plan(degree, path, plan == Plan::Partition, alternatives)) {
         eligible += region.interactions;
         regions.push_back(std::move(region));
       }
@@ -835,7 +872,9 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
     }
     if (regions.empty() ||
         (degree && 2 * eligible < countInteractions(moduleOp))) {
-      break;
+      // The sweep is an alternative to an eligible path plan.
+      alternatives.sweep = false;
+      continue;
     }
     result.direct = degree &&
                     llvm::all_of(regions,
@@ -854,8 +893,7 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
     if (result.direct) {
       return result;
     }
-    degree.reset();
-  } while (compareSweep);
+  }
   if (target != nullptr) {
     result.pauli = share(mqt::getEntryPoint(moduleOp).front(), moduleOp);
   }

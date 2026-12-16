@@ -386,8 +386,12 @@ parity while retaining each gate's phase convention.
 For each connected component, the compiler compares two CNOTs per distinct pair
 with a sweep costing one per possible pair plus one per wire except the last.
 For example, five pairs on four wires need ten CNOTs separately or nine in a
-sweep. Sparse components can share controls over common targets. If no component
-benefits, reordering commuting pairs can shorten routing distances.
+sweep. Sparse components can share controls over common targets. When the
+interactions form a bipartite graph, the compiler also considers sweeping all
+targets on the opposite side. Each missing edge costs a CNOT and adds no phase.
+The compiler tries this wider sweep only if it costs fewer CNOTs than separate
+rotations. It keeps the original plan for comparison after routing. If no
+component benefits, reordering commuting pairs can shorten routing distances.
 
 When no site can reach all other wires in one hop, the compiler tries a path
 sweep. It reverses all but one wire and can reuse the path across local gates.
