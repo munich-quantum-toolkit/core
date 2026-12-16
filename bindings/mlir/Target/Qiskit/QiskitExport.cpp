@@ -233,7 +233,7 @@ exportParameterImpl(mlir::Value value, ExportedParameters& parameters,
   const auto kind = parameterOperation(*operation);
   Parameter result;
   if (const auto* unary = std::get_if<UnaryParameterKind>(&kind)) {
-    result = Parameter::unary(*unary, operand(0));
+    result = Parameter::unary(*unary, operand(0), value);
   } else if (const auto* binary = std::get_if<BinaryParameterKind>(&kind)) {
     auto left = operand(0);
     result = Parameter::binary(*binary, std::move(left), operand(1));

@@ -2380,8 +2380,13 @@ public:
     }
     llvm::SmallVector<mlir::CompilerTarget::SiteId, 4> sites(qubits.begin(),
                                                              qubits.end());
-    const auto parameterAt = [&](size_t index) -> std::optional<double> {
-      return parameters[index].numericValue();
+    const auto parameterAt =
+        [&](size_t index) -> std::optional<mlir::mqt::FloatParameter> {
+      const auto& parameter = parameters[index];
+      if (const auto* unary = parameter.getUnary(); unary && unary->source) {
+        return unary->source;
+      }
+      return parameter.numericValue();
     };
     const auto base =
         mlir::qc::getStandardGateDescriptor(mapping.gate).operationSymbol;

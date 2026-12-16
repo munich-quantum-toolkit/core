@@ -1008,7 +1008,7 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
     }
   }
   const auto choice = analysis.select(entangling.size(), target, sites);
-  if (!choice || choice->count >= separateCost) {
+  if (!choice || choice->count > separateCost) {
     return failure();
   }
   const auto entangler = choice->entangler;
@@ -1023,6 +1023,11 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
             return !mqt::valueToConstantDouble(term.value);
           });
         })));
+  // At equal entangler count, a shared decomposition avoids correcting
+  // the sign and range of each bounded runtime rotation separately.
+  if (choice->count == separateCost && !(shared && entangler.parameterized())) {
+    return failure();
+  }
   const bool sqrtPair =
       shared && basis.entangler->gate == CompilerTarget::GateKind::SQRTISWAP;
   for (auto* operation : operations) {
