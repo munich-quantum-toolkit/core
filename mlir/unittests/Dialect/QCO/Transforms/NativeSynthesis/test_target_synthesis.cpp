@@ -1806,11 +1806,16 @@ module {
   const std::array<Target::SiteId, 2> sites{0, 1};
   EXPECT_EQ(analysis.operationCost(gate, target, sites), 2U);
 
-  mlir::qco::NativeCostTracker tracker(target, 2023);
-  tracker.reset(mlir::qco::WireDirection::Forward);
-  tracker.append(gate, std::array<size_t, 2>{0, 1});
-  ASSERT_TRUE(tracker.score());
-  EXPECT_EQ(tracker.score()->first, 2U);
+  for (const auto& device : {target, makeUCxTarget()}) {
+    const auto table =
+        mlir::qco::NativeCostTable::precompute(*moduleOp, 2023, &device);
+    mlir::qco::NativeCostTracker tracker(device, 2023, table.get());
+    // The unknown phase prevents the two SWAPs from cancelling.
+    tracker.appendSwap(0, 1);
+    tracker.appendRecordedPair(gate, 0, 1);
+    tracker.appendSwap(0, 1);
+    EXPECT_EQ(tracker.score(), (std::pair<size_t, size_t>{8, 8}));
+  }
 }
 
 TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
