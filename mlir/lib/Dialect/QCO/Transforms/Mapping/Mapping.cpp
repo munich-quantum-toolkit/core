@@ -2202,6 +2202,7 @@ private:
       RoutingState state({}, t.layout, env);
       state.focus = focus;
       state.extended = extended;
+      SmallVector<QubitIndex> previousEnd;
       for (size_t i = 0;; ++i) {
         const auto start = state.layout;
         path.swaps.clear();
@@ -2233,11 +2234,21 @@ private:
             (focus == Focus::Window && !extended)) {
           break;
         }
+        // The backward pass starts with fresh costs. From the same end
+        // as last time, it would return to this round's starting layout.
+        // Keep the forward score above, even when the end is unchanged.
+        const auto placement = state.layout.getProgramToHardware();
+        if (i != 0 && placement == ArrayRef<QubitIndex>(previousEnd)) {
+          break;
+        }
+        if (i + 1 < niterations) {
+          previousEnd.assign(placement.begin(), placement.end());
+        }
         // On fixed streams the end layout determines the backward route.
         // An earlier trial at that layout on its first round explores the
         // same suffix with at least as many rounds left and wins any tie.
         if (focus == Focus::Pair && !extended && trials.size() > 1) {
-          auto end = llvm::to_vector(state.layout.getProgramToHardware());
+          auto end = llvm::to_vector(placement);
           std::scoped_lock lock(endsMutex);
           if (auto it = ends.find(end); it != ends.end() && it->second < &t) {
             break;
