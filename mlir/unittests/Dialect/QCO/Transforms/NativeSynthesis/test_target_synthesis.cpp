@@ -2219,6 +2219,54 @@ TEST_F(TargetSynthesisTest,
   EXPECT_EQ(printModule(*module), before);
 }
 
+TEST_F(TargetSynthesisTest, ConjugateRuntimeRotationsOnPlacedWires) {
+  const auto target = valid(
+      Target::create(2, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("u", 1, 3)),
+                         valid(OperationCapability::create("gphase", 0, 1)),
+                         valid(OperationCapability::create("rzz", 2, 1)),
+                     })));
+  auto original = build([](QCOProgramBuilder& builder) {
+    auto [a, b] = builder.cx(builder.staticQubit(0), builder.staticQubit(1));
+    std::tie(a, b) = builder.cx(a, builder.rz(.2, builder.rz(.3, b)));
+    std::tie(a, b) = builder.cz(a, b);
+    std::tie(a, b) = builder.cz(builder.rx(.2, a), b);
+    std::tie(a, b) = builder.cy(a, b);
+    std::tie(a, b) = builder.cy(builder.ry(.2, a), b);
+    std::tie(a, b) = builder.cx(a, b);
+    std::tie(a, b) = builder.cx(builder.rx(.2, a), b);
+    std::tie(a, b) = builder.cy(a, b);
+    std::tie(a, b) = builder.cy(a, builder.p(.2, b));
+    builder.sink(a);
+    builder.sink(b);
+    return llvm::SmallVector<Value>{};
+  });
+  auto function = mainFunction(*original);
+  ASSERT_TRUE(mlir::succeeded(function.insertArgument(
+      0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
+  for (auto op : function.getOps<mlir::qco::UnitaryOpInterface>()) {
+    if (op.isSingleQubit()) {
+      op->setOperand(1, function.getArgument(0));
+    }
+  }
+  OwningOpRef<ModuleOp> fused = original->clone();
+  ASSERT_TRUE(mlir::succeeded(
+      runTargetPass(*fused, target, mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<mlir::qco::RZZOp>(*fused), 5U);
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *fused, target, mlir::qco::createVerifyTargetConformance())));
+  for (double value : {-.71, .2, 1e20}) {
+    SCOPED_TRACE(value);
+    OwningOpRef<ModuleOp> expected = original->clone();
+    OwningOpRef<ModuleOp> actual = fused->clone();
+    for (auto moduleOp : {*expected, *actual}) {
+      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, value)));
+    }
+    expectEquivalent(expected, actual);
+  }
+}
+
 TEST_F(TargetSynthesisTest, SqrtISwapSynthesisIsMinimalAndConforms) {
   const auto target = valid(
       Target::create(2, Connectivity::allToAll(),
