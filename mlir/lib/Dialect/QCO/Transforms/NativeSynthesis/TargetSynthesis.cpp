@@ -595,6 +595,13 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
     root->walk([&](UnitaryOpInterface unitary) {
       const auto matrix = twoQubitRunMemberMatrix(unitary);
       if (!matrix) {
+        // Runtime rotations split a numeric run but still have a fixed
+        // entangler count when all routing edges support the same gates.
+        if (uniform && unitary.isTwoQubit()) {
+          result->gates_.try_emplace(
+              unitary.getOperation(),
+              Gate{.cost = analysis.operationCost(unitary, *target, sites)});
+        }
         return;
       }
       auto [it, inserted] =
@@ -1098,7 +1105,7 @@ void NativeCostTracker::append(Operation* operation,
   const auto gate = prepared_ != nullptr ? prepared_->gates_.lookup(operation)
                                          : NativeCostTable::Gate{};
   const auto computed =
-      gate.index ? std::nullopt : twoQubitRunMemberMatrix(unitary);
+      gate.index || gate.cost ? std::nullopt : twoQubitRunMemberMatrix(unitary);
   const auto* twoQubitMatrix = gate.index ? &prepared_->matrices_[*gate.index]
                                           : (computed ? &*computed : nullptr);
   // Inverse pairs must not split a pending run on another pair. Inspect
