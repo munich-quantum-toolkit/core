@@ -920,30 +920,17 @@ NativeCostTracker::NativeCostTracker(const CompilerTarget& target,
                     : nullptr),
       uniformSwapCost_(uniformSwapCost), runs_(target.numSites()),
       partners_(target.numSites(), target.numSites()),
-      depths_(target.numSites()) {}
+      depths_(target.numSites()), trailingGates_(target.numSites()) {}
 
 void NativeCostTracker::reset(WireDirection direction, bool trackTotals) {
   trackTotals_ = trackTotals;
   direction_ = direction;
   std::ranges::fill(partners_, partners_.size());
   std::ranges::fill(depths_, 0);
-  trailingGates_.clear();
-  if (direction == WireDirection::Backward) {
-    trailingGates_.resize(partners_.size());
-  }
+  std::ranges::fill(trailingGates_, std::nullopt);
   cancellations_.clear();
   count_ = depth_ = 0;
   available_ = true;
-}
-
-Matrix4x4 NativeCostTracker::withTrailingGates(Matrix4x4 matrix, size_t a,
-                                               size_t b) const {
-  for (size_t vertex : {a, b}) {
-    if (const auto& gate = trailingGates_[vertex]) {
-      matrix.premultiplyByEmbedded1Q(*gate, vertex == a ? 0 : 1);
-    }
-  }
-  return matrix;
 }
 
 void NativeCostTracker::charge(size_t cost, size_t a, size_t b) {
@@ -965,6 +952,7 @@ size_t NativeCostTracker::pendingCost(size_t a, size_t b) {
 }
 
 void NativeCostTracker::flush(size_t vertex) {
+  trailingGates_[vertex].reset();
   if (partners_[vertex] == partners_.size()) {
     return;
   }
@@ -980,7 +968,6 @@ void NativeCostTracker::flush() {
   for (size_t vertex = 0; vertex < partners_.size(); ++vertex) {
     flush(vertex);
   }
-  std::ranges::fill(trailingGates_, std::nullopt);
 }
 
 void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
@@ -988,14 +975,12 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
                                    std::optional<uint8_t> weylVertex) {
   const auto [first, second] = std::minmax(a, b);
   auto ordered = a < b ? matrix : matrix.reorderForQubits(1, 0);
-  bool composed = false;
-  if (direction_ == WireDirection::Backward) {
-    composed = !weylVertex && (trailingGates_[a] || trailingGates_[b]);
-    ordered = withTrailingGates(ordered, first, second);
-    trailingGates_[a].reset();
-    trailingGates_[b].reset();
-  }
   if (partners_[a] != b) {
+    // A numeric suffix lets synthesis apply the Weyl tolerance even to a
+    // single entangling gate. Its local factors leave the coordinates intact.
+    const bool composed = direction_ == WireDirection::Backward &&
+                          !weylVertex &&
+                          (trailingGates_[a] || trailingGates_[b]);
     flush(a);
     flush(b);
     runs_[first] = {
@@ -1009,6 +994,16 @@ void NativeCostTracker::appendPair(const Matrix4x4& matrix, size_t cost,
     return;
   }
   auto& run = runs_[first];
+  // Local rotations only affect the cost between two entangling operations.
+  // Multiply them into the earlier matrix, in forward circuit order.
+  for (auto vertex : {first, second}) {
+    if (auto& local = trailingGates_[vertex]) {
+      auto& earlier =
+          direction_ == WireDirection::Forward ? run.matrix : ordered;
+      earlier.premultiplyByEmbedded1Q(*local, vertex == first ? 0 : 1);
+      local.reset();
+    }
+  }
   run.matrix = direction_ == WireDirection::Forward ? ordered * run.matrix
                                                     : run.matrix * ordered;
   run.separateCost += cost;
@@ -1020,14 +1015,20 @@ void NativeCostTracker::appendSingle(const Matrix2x2& matrix, size_t vertex) {
   if (!available_) {
     return;
   }
-  if (direction_ == WireDirection::Backward) {
-    auto& trailing = trailingGates_[vertex];
-    trailing = trailing ? *trailing * matrix : matrix;
-  } else if (const size_t partner = partners_[vertex];
-             partner != partners_.size()) {
+  if (direction_ == WireDirection::Forward) {
+    const auto partner = partners_[vertex];
+    if (partner == partners_.size()) {
+      return;
+    }
     auto& run = runs_[std::min(vertex, partner)];
-    run.matrix.premultiplyByEmbedded1Q(matrix, vertex < partner ? 0 : 1);
-    run.composed = !run.weylVertex;
+    run.composed |= !run.weylVertex;
+  }
+  auto& gate = trailingGates_[vertex];
+  if (!gate) {
+    gate = matrix;
+  } else {
+    *gate =
+        direction_ == WireDirection::Forward ? matrix * *gate : *gate * matrix;
   }
 }
 
@@ -1066,9 +1067,6 @@ void NativeCostTracker::append(Operation* operation,
     size_t depth = 0;
     for (size_t vertex : vertices) {
       flush(vertex);
-      if (direction_ == WireDirection::Backward) {
-        trailingGates_[vertex].reset();
-      }
       depth = std::max(depth, depths_[vertex]);
     }
     for (size_t vertex : vertices) {
@@ -1092,9 +1090,6 @@ void NativeCostTracker::append(Operation* operation,
     }
     if (!matrix) {
       flush(vertex);
-      if (direction_ == WireDirection::Backward) {
-        trailingGates_[vertex].reset();
-      }
     } else {
       appendSingle(*matrix, vertex);
     }
@@ -1151,10 +1146,6 @@ void NativeCostTracker::append(Operation* operation,
   } else {
     flush(a);
     flush(b);
-    if (direction_ == WireDirection::Backward) {
-      trailingGates_[a].reset();
-      trailingGates_[b].reset();
-    }
     if (trackTotals_) {
       charge(*cost, a, b);
     }
@@ -1217,9 +1208,8 @@ int64_t NativeCostTracker::swapCostAdjustment(size_t first, size_t second,
   }
   const size_t before = pendingCost(first, second);
   const auto swap = SWAPOp::getUnitaryMatrix();
-  const auto matrix = direction_ == WireDirection::Forward
-                          ? swap * run.matrix
-                          : run.matrix * withTrailingGates(swap, first, second);
+  const auto matrix = direction_ == WireDirection::Forward ? swap * run.matrix
+                                                           : run.matrix * swap;
   const size_t after = analysis_.runCost(
       matrix, run.separateCost + standaloneCost, target_, sites);
   return static_cast<int64_t>(after) - static_cast<int64_t>(before) -
