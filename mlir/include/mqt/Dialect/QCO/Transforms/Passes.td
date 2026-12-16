@@ -553,16 +553,16 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     Every retained body must be executable, even for a zero-trip loop.
     Positive static `scf.for` trip counts weight the interactions in each
     body, including nested loops.
-    For disjoint paths and isolated program qubits, the pass also tries to
-    embed all paths along a single walk on the target. The walk prefers
-    neighbors with fewer unused edges. A bounded embedding search also tries the
-    full interaction graph. When discarding the least frequent edges retains
-    at least 80% of interactions, it can try that subgraph. Both searches
-    share up to 100,000 attempted assignments. Before searching for an
-    embedding, the pass checks that enough sites have the required number
-    of neighbors. For a single cycle, it skips partial paths that cannot
-    reach the opposite end through enough unused sites. A separate limit
-    on site visits bounds these checks.
+    On explicit targets the mapper uses the pairs that support two-qubit
+    operations, falling back to physical links without placement data.
+    It tries to embed the full interaction graph. When discarding the
+    least frequent edges retains at least 80% of interactions, it can also
+    try that subgraph. Both searches share up to 100,000 attempted wire
+    assignments. Each assignment restricts neighboring wires to adjacent
+    free sites. The search prioritizes forced assignments and wires with
+    many constraints per remaining site. A separate budget bounds
+    propagation beyond immediate neighbors. If the search runs out of
+    assignments, the greedy layout can complete a partial embedding.
     A bipartite target cannot contain an odd cycle. If all program qubits
     form one odd cycle, the mapper can try a cycle with one fewer vertex
     and place the last wire next to it. This leaves one interaction at

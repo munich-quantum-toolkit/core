@@ -39,10 +39,13 @@ struct Interaction {
 /// Deduct attempted program-wire assignments from @p budget.
 /// With @p attachLeaf, replace one edge of a single cycle by a distance-two
 /// interaction, attaching its final wire to a cycle with one fewer vertex.
+/// If the search runs out of budget, store its deepest partial assignment in
+/// @p partial when requested. An unassigned wire has index target.numSites().
 [[nodiscard]] std::optional<SmallVector<size_t>>
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
                    const CompilerTarget& target, size_t& budget,
-                   size_t cutoff = 0, bool attachLeaf = false);
+                   size_t cutoff = 0, bool attachLeaf = false,
+                   SmallVectorImpl<size_t>* partial = nullptr);
 
 /// Place the roots of the given wires at distinct vertices and fill idle sites.
 LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,

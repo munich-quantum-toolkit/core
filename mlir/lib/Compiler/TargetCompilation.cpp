@@ -100,23 +100,7 @@ projectPlacementTarget(const CompilerTarget& target,
   });
   if (target.connectivityKind() !=
       CompilerTarget::Connectivity::Kind::AllToAll) {
-    // A physical link can lack every two-qubit operation. The target already
-    // verifies that each reported pair belongs to the physical graph.
-    for (const auto& op : target.operations()) {
-      if (!op.arity().accepts(2)) {
-        continue;
-      }
-      if (op.siteTuples().empty()) {
-        edges.clear();
-        break;
-      }
-      for (const auto& tuple : op.siteTuples()) {
-        edges.emplace_back(tuple.sites()[0], tuple.sites()[1]);
-      }
-    }
-    if (edges.empty()) {
-      llvm::append_range(edges, target.couplings());
-    }
+    llvm::append_range(edges, target.interactionCouplings());
     llvm::erase_if(edges, [&](const auto& edge) {
       return !selected.contains(edge.first) || !selected.contains(edge.second);
     });
