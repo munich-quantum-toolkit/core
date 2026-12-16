@@ -3040,6 +3040,70 @@ static OwningOpRef<ModuleOp> makeRoutingBasisProgram(
   });
 }
 
+TEST_F(MappingPassFixture, RetainImprovementAtRepeatedEndLayout) {
+  const auto line = llvm::cantFail(
+      CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                             NativeOperations::unrestricted()));
+  // The triangle needs at least one SWAP. The return traversal places
+  // the repeated pairs so that one SWAP suffices on the way forward.
+  const SmallVector<std::pair<size_t, size_t>> gates{
+      {0, 1}, {1, 2}, {2, 1}, {0, 2}, {2, 0},
+  };
+  for (const bool xBasis : {false, true}) {
+    auto moduleOp =
+        makeRoutingBasisProgram(context.get(), false, xBasis, 0b101U, gates, 3);
+    const auto expected = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(expected));
+    ASSERT_TRUE(
+        succeeded(runMapping(*moduleOp, line,
+                             MappingPassOptions{.nlookahead = 0,
+                                                .niterations = 2,
+                                                .ntrials = 1,
+                                                .searchMemoryLimit = 0})));
+    EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), line));
+    size_t swaps = 0;
+    moduleOp->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_EQ(swaps, 1U);
+    const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(actual));
+    EXPECT_EQ(*actual, *expected);
+  }
+}
+
+TEST_F(MappingPassFixture, KeepTheFollowingPairAdjacent) {
+  const auto line = llvm::cantFail(
+      CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
+                             NativeOperations::unrestricted()));
+  // Either end can move to close the triangle. Only one choice leaves
+  // the repeated pair adjacent, so no second SWAP is needed.
+  for (const size_t next : {1U, 2U}) {
+    // Repeat the first gate so the greedy layout keeps wire 1 on
+    // the same end of the line for both possible final interactions.
+    const SmallVector<std::pair<size_t, size_t>> gates{
+        {0, 1}, {0, 2}, {0, 1}, {1, 2}, {0, next},
+    };
+    for (const bool xBasis : {false, true}) {
+      auto moduleOp = makeRoutingBasisProgram(context.get(), false, xBasis,
+                                              0b101U, gates, 3);
+      const auto expected = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+      ASSERT_TRUE(succeeded(expected));
+      ASSERT_TRUE(succeeded(runMapping(*moduleOp, line,
+                                       MappingPassOptions{.nlookahead = 1,
+                                                          .niterations = 0,
+                                                          .ntrials = 1})));
+      EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
+      EXPECT_TRUE(isExecutable(getEntryPoint(*moduleOp), line));
+      size_t swaps = 0;
+      moduleOp->walk([&](SWAPOp) { ++swaps; });
+      EXPECT_EQ(swaps, 1U);
+      const auto actual = qco::sample(getEntryPoint(*moduleOp), 1, 42);
+      ASSERT_TRUE(succeeded(actual));
+      EXPECT_EQ(*actual, *expected);
+    }
+  }
+}
+
 TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
   // Three rounds of disjoint interactions give each wire three partners.
   const auto line = llvm::cantFail(CompilerTarget::create(

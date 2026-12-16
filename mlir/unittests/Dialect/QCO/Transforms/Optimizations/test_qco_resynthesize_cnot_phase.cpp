@@ -316,6 +316,31 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
+  // All circuits implement the identity. Each pair of CNOTs adds two
+  // entanglers and two layers, independent of the target basis.
+  const unsigned window = ResynthesizeCNOTPhaseOptions{}.maxGates;
+  const auto network = [&](unsigned pairs) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 2);
+    for (unsigned i = 0; i < pairs; ++i) {
+      cx(circuit, q, 0, 1);
+      cx(circuit, q, 0, 1);
+    }
+    return circuit.finalize();
+  };
+  auto input = network(3 * window);
+  auto rewritten = network(window);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(2 * window + 1));
+  EXPECT_TRUE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  // A second candidate removes half as many CNOTs as the rewrite.
+  // Routing must still compare the two networks in that case.
+  alternatives.push_back(network(2 * window));
+  EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+}
+
 TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   // The four CNOTs commute. The two-layer ordering saves two CNOT
   // layers even with a pair of cancelling Z gates on the first wire.
@@ -337,6 +362,11 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   alternatives.push_back(network(true));
   ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
   EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
+  // The original circuit remains valid until the caller discards it.
+  auto prior = *alternatives.front();
+  ASSERT_TRUE(succeeded(verify(prior)));
+  EXPECT_EQ(countOps<CtrlOp>(prior), 4U);
+  EXPECT_EQ(countOps<ZOp>(prior), 0U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {

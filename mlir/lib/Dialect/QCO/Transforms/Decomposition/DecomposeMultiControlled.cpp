@@ -2142,6 +2142,9 @@ protected:
     CtrlOp::getLoweringPatterns(patterns, &getContext());
     InvOp::getLoweringPatterns(patterns, &getContext());
     PowOp::getLoweringPatterns(patterns, &getContext());
+    // A reset on the first access to a fresh tensor slot is redundant.
+    // Leaving it in the stream can constrain the router's ready layer.
+    qtensor::AllocOp::getCanonicalizationPatterns(patterns, &getContext());
     // Borrowing can introduce inserts before later extracts. Restore the
     // flat tensor access form required by placement and routing.
     qtensor::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());

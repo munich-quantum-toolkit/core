@@ -386,8 +386,12 @@ parity while retaining each gate's phase convention.
 For each connected component, the compiler compares two CNOTs per distinct pair
 with a sweep costing one per possible pair plus one per wire except the last.
 For example, five pairs on four wires need ten CNOTs separately or nine in a
-sweep. Sparse components can share controls over common targets. If no component
-benefits, reordering commuting pairs can shorten routing distances.
+sweep. Sparse components can share controls over common targets. When the
+interactions form a bipartite graph, the compiler also considers sweeping all
+targets on the opposite side. Each missing edge costs a CNOT and adds no phase.
+The compiler tries this wider sweep only if it costs fewer CNOTs than separate
+rotations. It keeps the original plan for comparison after routing. If no
+component benefits, reordering commuting pairs can shorten routing distances.
 
 When no site can reach all other wires in one hop, the compiler tries a path
 sweep. It reverses all but one wire and can reuse the path across local gates.
@@ -475,12 +479,31 @@ mapping. If a separate Clifford rewrite exists and the source exceeds the
 64-qubit parity window, only the fully rewritten circuit undergoes phase
 synthesis and the separate cancellation trial is skipped.
 
-On an explicit graph the compiler can discard an ordinary rewrite before native
-synthesis if another ordinary route has both lower estimated two-qubit depth and
-a native two-qubit count lower by more than the cost of two SWAPs. This margin
-allows for one SWAP fusing differently in each circuit. During this comparison,
-the compiler keeps the original and all routes without estimates. Cleanup can
-still change the ranking outside that margin.
+On explicit coupling graphs, the compiler normally gives each network the
+requested mapping budget. One exception is a long circuit with repeated CNOT
+fans that exceed the maximum number of neighbors of any site. The compiler can
+focus the search on a single Clifford rewrite when it breaks up at least one
+such fan per program qubit on average. The rewrite must still contain at least
+512 two-qubit gates per program qubit on average. It must shorten the circuit
+and save at least 512 two-qubit gates and 512 two-qubit layers compared with the
+original and each of its alternatives. If a phase or cancellation alternative
+closes at least half the gap in either two-qubit metric, the compiler keeps the
+full search.
+
+In the shorter search, the compiler routes the original from up to two starting
+layouts without refinement. Only the rewritten network and its alternatives get
+the full budget. This requires uniform operation support, at least two requested
+starts and at least one refinement round. It does not apply when a Pauli
+rotation or directly connected candidate also competes.
+
+The original route remains the reference unless the prioritized rewrite wins on
+both estimated two-qubit count and depth after mapping and saves more than the
+cost of two SWAPs. The compiler keeps routes without estimates. It can discard
+other routes before native synthesis if a competitor saves more than the cost of
+two SWAPs and either has lower two-qubit depth or uses fewer than half as many
+two-qubit gates. The margin allows one SWAP to fuse differently in each circuit.
+These search limits can miss a better route, and cleanup can still change the
+ranking.
 
 After native synthesis and cleanup, the compiler first selects the best ordinary
 circuit, including logical Clifford, CNOT-phase, Pauli and permutation rewrites.

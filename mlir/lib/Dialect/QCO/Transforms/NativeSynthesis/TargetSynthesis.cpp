@@ -55,6 +55,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Rewrite/PatternApplicator.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/TypeID.h"
@@ -200,6 +201,21 @@ static UnitaryOpInterface previousRunBoundary(Value wire) {
     gate = gate.getInputQubit(0).getDefiningOp<UnitaryOpInterface>();
   }
   return gate;
+}
+
+// A fixed-cost pair needs another entangler on the same wires for
+// fusion to save gates. Check this before composing any matrices.
+static bool canRejoin(UnitaryOpInterface head) {
+  const auto nextPair = [](Value wire) {
+    auto gate = uniqueUnitaryUser(wire);
+    while (gate && gate.isSingleQubit() &&
+           !isa<BarrierOp>(gate.getOperation())) {
+      gate = uniqueUnitaryUser(gate.getOutputQubit(0));
+    }
+    return gate;
+  };
+  auto next = nextPair(head.getOutputQubit(0));
+  return next && next.isTwoQubit() && next == nextPair(head.getOutputQubit(1));
 }
 
 bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
@@ -381,7 +397,8 @@ using PlacementCheck =
 
 /// Propagate sites through wires and check agreement at regional joins.
 static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
-                                             PlacementCheck check) {
+                                             PlacementCheck check,
+                                             bool retain = true) {
   SiteMap sites;
   auto result = root->walk([&](Operation* operation, const WalkStage& stage) {
     const auto badSites = [&] {
@@ -392,9 +409,17 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
     if (auto wire = dyn_cast<WireOpInterface>(operation);
         wire && !isa<IfOp, IndexSwitchOp>(operation)) {
       auto inputs = wire.getInputQubits();
-      auto placement = getOperationSites(inputs, &sites);
-      if (placement.size() != inputs.size()) {
-        return badSites();
+      SmallVector<SiteId, 2> placement;
+      for (Value input : inputs) {
+        auto found = sites.find(input);
+        if (found == sites.end()) {
+          return badSites();
+        }
+        placement.push_back(found->second);
+        // Each wire has one use. Keep block arguments for loop backedges.
+        if (!retain && !isa<BlockArgument>(input)) {
+          sites.erase(found);
+        }
       }
       if (failed(check(operation, placement))) {
         return WalkResult::interrupt();
@@ -633,6 +658,12 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
         if (target->hasUniformOperationSupport()) {
           gate.cost =
               analysis.operationCost(unitary, *target, std::nullopt, &*matrix);
+          // Neither traversal can cancel this gate if its two inputs
+          // come from different operations and its outputs diverge.
+          gate.isolated = unitary.getInputQubit(0).getDefiningOp() !=
+                              unitary.getInputQubit(1).getDefiningOp() &&
+                          *unitary.getOutputQubit(0).user_begin() !=
+                              *unitary.getOutputQubit(1).user_begin();
         }
         result->gates_.try_emplace(op, gate);
       }
@@ -1017,6 +1048,24 @@ void NativeCostTracker::appendSingle(const Matrix2x2& matrix, size_t vertex) {
     run.matrix.premultiplyByEmbedded1Q(matrix, vertex < partner ? 0 : 1);
     run.composed = !run.weylVertex;
   }
+}
+
+void NativeCostTracker::appendRecordedPair(Operation* operation, size_t a,
+                                           size_t b) {
+  if (!available_) {
+    return;
+  }
+  if (prepared_ != nullptr) {
+    auto it = prepared_->gates_.find(operation);
+    if (it != prepared_->gates_.end() && it->second.isolated &&
+        it->second.cost) {
+      const auto& gate = it->second;
+      appendPair(prepared_->entries_[*gate.index].matrix, *gate.cost, a, b,
+                 gate.weylVertex);
+      return;
+    }
+  }
+  append(operation, std::array{a, b});
 }
 
 void NativeCostTracker::append(Operation* operation,
@@ -1582,6 +1631,57 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   return true;
 }
 
+// A numeric run can only fuse at its head. Collect the inputs before
+// rewriting so other circuits can use the greedy driver unchanged.
+static bool composeNumericRuns(ModuleOp moduleOp,
+                               const FrozenRewritePatternSet& patterns) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      !llvm::hasSingleElement(moduleOp.getBody()->getOperations())) {
+    return false;
+  }
+  const auto member = [](UnitaryOpInterface gate) {
+    return gate && gate.isSingleQubit() && !isa<BarrierOp>(gate.getOperation());
+  };
+  SmallVector<Value> inputs;
+  for (auto& op : entry.front()) {
+    if (op.getNumRegions() != 0) {
+      auto* body = getSingleTargetGate(dyn_cast<CtrlOp>(op));
+      if (body == nullptr || body->getNumRegions() != 0) {
+        return false;
+      }
+    }
+    auto gate = dyn_cast<UnitaryOpInterface>(op);
+    if (!member(gate)) {
+      continue;
+    }
+    // Equatorial half turns also have a pair rewrite inside a run.
+    if (isa<ROp>(op) || !gate.hasCompileTimeKnownUnitaryMatrix()) {
+      return false;
+    }
+    auto input = gate.getInputQubit(0);
+    if (!member(input.getDefiningOp<UnitaryOpInterface>()) &&
+        member(uniqueUnitaryUser(gate.getOutputQubit(0)))) {
+      inputs.push_back(input);
+    }
+  }
+  PatternApplicator applicator(patterns);
+  applicator.applyDefaultCostModel();
+  PatternRewriter rewriter(moduleOp.getContext());
+  for (auto input : inputs) {
+    // The input survives replacement. A shorter run can now absorb
+    // a Z rotation across the preceding entangler.
+    while (member(uniqueUnitaryUser(input))) {
+      auto* head = *input.user_begin();
+      rewriter.setInsertionPoint(head);
+      if (failed(applicator.matchAndRewrite(head, rewriter))) {
+        break;
+      }
+    }
+  }
+  return true;
+}
+
 /// Compose native runs from their candidate operations.
 static LogicalResult
 composeNativeSingleQubitRuns(ModuleOp moduleOp,
@@ -1628,6 +1728,10 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
         if (!basis.entangler) {
           return WalkResult::advance();
         }
+        if (unitary && unitary.isTwoQubit() && getWeylVertex(operation) &&
+            !canRejoin(unitary)) {
+          return WalkResult::advance();
+        }
         const auto matrix = twoQubitRunMemberMatrix(unitary);
         if (matrix && !feedsFromSameTwoQubitRun(unitary)) {
           twoQubitChanged |=
@@ -1646,7 +1750,8 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
 ///
 /// Linear wires and register writes cannot be common subexpressions. Leave
 /// classical computations and control flow to the general cleanup passes.
-static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis) {
+static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
+                         bool* needsComposition = nullptr) {
   auto* context = moduleOp.getContext();
   OperationFolder folder(context);
   SmallVector<Operation*> worklist;
@@ -1666,6 +1771,15 @@ static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis) {
                     cbit::WriteOp, func::ReturnOp>(op)) {
       wiresOnly = false;
     } else if (beforeSynthesis) {
+      if (needsComposition != nullptr && !*needsComposition) {
+        if (auto unitary = dyn_cast<UnitaryOpInterface>(op)) {
+          *needsComposition =
+              isa<ROp, PowOp>(op) ||
+              llvm::any_of(unitary.getParameters(), [](Value v) {
+                return !v.getDefiningOp<arith::ConstantOp>();
+              });
+        }
+      }
       // A modifier can shrink if its body is empty or forwards a target.
       if (auto yield = dyn_cast<YieldOp>(op)) {
         wiresOnly = yield->getNumOperands() != 0 &&
@@ -1831,7 +1945,11 @@ struct TargetNativeSynthesisPass final
 protected:
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
-    if (cleanup_ && !cleanupWires(moduleOp, /*beforeSynthesis=*/true)) {
+    bool needsComposition = false;
+    const bool wiresOnly =
+        cleanup_ &&
+        cleanupWires(moduleOp, /*beforeSynthesis=*/true, &needsComposition);
+    if (cleanup_ && !wiresOnly) {
       OpPassManager pm(ModuleOp::getOperationName());
       pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
           .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
@@ -1909,8 +2027,12 @@ protected:
       return checkTopology ? verifyTopology(op, placement, target) : success();
     };
     auto sites = target.hasDeviceConstraints()
-                     ? collectStaticSites(moduleOp, indexed, topology)
+                     ? collectStaticSites(moduleOp, indexed, topology,
+                                          /*retain=*/!uniform)
                      : FailureOr<SiteMap>(SiteMap{});
+    if (uniform && needsSites && succeeded(sites)) {
+      sites = collectStaticSites(moduleOp, indexed, topology);
+    }
     if (failed(sites)) {
       signalPassFailure();
       return;
@@ -1925,7 +2047,9 @@ protected:
     auto* fusionListener = cleanup_ && sites->empty() ? nullptr : &listener;
     IRRewriter rewriter(&getContext(), fusionListener);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
-    if (targetBasis) {
+    // Uniform targets only need this pass for powers, equatorial
+    // rotations and runtime parameters. Numeric fusion follows below.
+    if (targetBasis && (!wiresOnly || !uniform || needsComposition)) {
       RewritePatternSet patterns(&getContext());
       // Splitting a fused modifier can expose a power of a global phase.
       // It has no wires for the one- and two-qubit synthesis below.
@@ -1944,6 +2068,8 @@ protected:
         signalPassFailure();
         return;
       }
+    }
+    if (targetBasis) {
       decomposition::SingleQubitRunFusion fusion(
           *targetBasis, &target,
           GreedyRewriteConfig{}.setListener(fusionListener));
@@ -2013,7 +2139,8 @@ protected:
         return success();
       };
       // Synthesis can introduce branches with new placed block arguments.
-      if (failed(collectStaticSites(moduleOp, indexed, orient))) {
+      if (failed(collectStaticSites(moduleOp, indexed, orient,
+                                    /*retain=*/false))) {
         signalPassFailure();
         return;
       }
@@ -2029,9 +2156,12 @@ protected:
       decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
           patterns, *targetBasis, &target, &phases);
       auto config = compositionConfig;
-      if (failed(composeNativeSingleQubitRuns(
-              moduleOp, std::move(patterns),
-              config.setListener(emissionListener)))) {
+      FrozenRewritePatternSet frozen(std::move(patterns));
+      const bool composed =
+          wiresOnly && uniform && composeNumericRuns(moduleOp, frozen);
+      if (!composed &&
+          failed(composeNativeSingleQubitRuns(
+              moduleOp, frozen, config.setListener(emissionListener)))) {
         signalPassFailure();
         return;
       }
@@ -2112,7 +2242,8 @@ protected:
              << " parameter(s)";
     };
     if (target.hasDeviceConstraints()
-            ? failed(collectStaticSites(moduleOp, indexed, verify))
+            ? failed(collectStaticSites(moduleOp, indexed, verify,
+                                        /*retain=*/false))
             : moduleOp
                   .walk<WalkOrder::PreOrder>([&](Operation* operation) {
                     if (failed(verify(operation, {}))) {
@@ -2221,6 +2352,8 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
     PauliSegment prior;
     unsigned wireIndex = 0;
     bool continues = true;
+    bool keepsAxis = false;
+    bool fresh = false;
     for (auto [i, input] : llvm::enumerate(gate->getOpOperands())) {
       const bool control = i < gate.getNumControls();
       const auto axis = control ? Z : targetAxis;
@@ -2240,6 +2373,7 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
       }
       PauliSegment segment{.id = id != 0 ? id : ++next, .axis = axis};
       if (candidate) {
+        fresh |= id == 0;
         key.push_back(segment.id);
       }
       // Follow commuting operations, then at most one numeric local run.
@@ -2276,11 +2410,15 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
           segment.turn = {};
         }
       }
+      keepsAxis |= !segment.turn;
       active.try_emplace(&*wire.use_begin(), segment);
     }
     if (!candidate) {
       continue;
     }
+    // A later fold can restore at most one segment ID. If every
+    // output turns, only a fold ending at this gate can still use it.
+    continues &= keepsAxis;
     // A turn starts a new segment. A match across it requires the
     // other wire to keep its segment, even when the CZ inputs swap.
     Key before;
@@ -2296,7 +2434,8 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
       folds.push_back({std::move(before), key, gate, wireIndex, prior});
       continues = true;
     }
-    if (auto it = pending.find(key); it != pending.end()) {
+    if (auto it = fresh ? pending.end() : pending.find(key);
+        it != pending.end()) {
       auto first = it->second;
       pending.erase(it);
       rewriter.replaceOp(first, first.getInputQubits());

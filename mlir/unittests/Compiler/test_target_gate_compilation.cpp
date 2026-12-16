@@ -1266,18 +1266,6 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesReusableFunctions) {
 }
 
 TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
-  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.0;
-    include "stdgates.inc";
-    gate pair a, b { gphase(0.17); h a; cx a, b; rz(0.3) b; }
-    qubit[2] q;
-    pair q[0], q[1];
-    pair q[1], q[0];
-  )");
-  MQT_ASSERT_SUCCESS(qc);
-  auto input = std::move(*qc).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(input));
-  auto reference = input->copy();
-  ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
       2, CompilerTarget::Connectivity::allToAll(),
@@ -1287,13 +1275,32 @@ TEST_F(CompilerPipelineTest, PreservePhasesExposedByInlining) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   const TargetEnvironment environment(target, makePayloadSpecification());
-  for (const bool synthesisOnly : {false, true}) {
-    SCOPED_TRACE(synthesisOnly);
-    auto program = input->copy();
-    ASSERT_TRUE(succeeded(synthesisOnly
-                              ? program.synthesizeForTarget(environment)
-                              : program.compileForTarget(environment)));
-    expectFullUnitaryEqual(reference.module(), program.module(), 2);
+  // Check both the single-use path and a gate shared by two calls.
+  for (const bool repeat : {false, true}) {
+    SCOPED_TRACE(repeat);
+    std::string source = R"(OPENQASM 3.0;
+      include "stdgates.inc";
+      gate pair a, b { gphase(0.17); h a; cx a, b; rz(0.3) b; }
+      qubit[2] q;
+      pair q[0], q[1];
+    )";
+    if (repeat) {
+      source += "pair q[1], q[0];";
+    }
+    auto qc = QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(qc);
+    auto input = std::move(*qc).intoQCO();
+    ASSERT_TRUE(mlir::succeeded(input));
+    auto reference = input->copy();
+    ASSERT_TRUE(succeeded(reference.runPassPipeline("inline,symbol-dce")));
+    for (const bool synthesisOnly : {false, true}) {
+      SCOPED_TRACE(synthesisOnly);
+      auto program = input->copy();
+      ASSERT_TRUE(succeeded(synthesisOnly
+                                ? program.synthesizeForTarget(environment)
+                                : program.compileForTarget(environment)));
+      expectFullUnitaryEqual(reference.module(), program.module(), 2);
+    }
   }
 }
 

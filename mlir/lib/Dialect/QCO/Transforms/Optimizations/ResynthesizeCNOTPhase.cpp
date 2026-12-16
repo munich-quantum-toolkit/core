@@ -21,7 +21,9 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
@@ -37,6 +39,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -442,6 +445,49 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
                           earlyCancellation);
 }
 
+bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
+                           ArrayRef<OwningOpRef<ModuleOp>> variants,
+                           size_t width) {
+  SmallVector<std::optional<CircuitCost>, 4> costs(variants.size() + 2);
+  parallelFor(original.getContext(), 0, costs.size(), [&](size_t i) {
+    if (i < 2) {
+      costs[i] = circuitCost(i == 0 ? rewritten : original);
+    } else if (variants[i - 2]) {
+      costs[i] = circuitCost(*variants[i - 2]);
+    }
+  });
+  const auto& candidate = costs.front();
+  const size_t window = ResynthesizeCNOTPhaseOptions{}.maxGates;
+  // Reserve the shorter search for long networks. If a phase or
+  // cancellation rewrite closes half the gap, the device can easily
+  // change the ranking. Keep those alternatives in the full search.
+  const auto& input = costs[1];
+  if (!candidate || !input || width == 0 ||
+      candidate->twoQubitGates / width < window) {
+    return false;
+  }
+  const auto ahead = [window](size_t best, size_t baseline, size_t other) {
+    return other >= best + window && other > std::midpoint(best, baseline);
+  };
+  return llvm::all_of(llvm::drop_begin(costs), [&](const auto& cost) {
+    return cost && cost->depth > candidate->depth &&
+           ahead(candidate->twoQubitGates, input->twoQubitGates,
+                 cost->twoQubitGates) &&
+           ahead(candidate->twoQubitDepth, input->twoQubitDepth,
+                 cost->twoQubitDepth);
+  });
+}
+
+void exchangeCircuits(ModuleOp first, ModuleOp second) {
+  Region prior;
+  prior.takeBody(first.getBodyRegion());
+  auto attributes = first->getAttrDictionary();
+  first->setAttrs(second->getAttrDictionary());
+  first.getBodyRegion().takeBody(second.getBodyRegion());
+  second->setAttrs(attributes);
+  second.getBodyRegion().takeBody(prior);
+}
+
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
                    bool preserveDepth,
@@ -449,18 +495,30 @@ bool selectCircuit(ModuleOp moduleOp,
   if (candidates.empty() && guarded.empty()) {
     return false;
   }
-  auto best = circuitCost(moduleOp);
+  // Score independent circuits in parallel, then apply both depth bounds
+  // and break ties in the original order.
+  SmallVector<std::optional<CircuitCost>, 4> costs(1 + candidates.size() +
+                                                   guarded.size());
+  parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
+    if (i == 0) {
+      costs[i] = circuitCost(moduleOp);
+    } else if (const auto& candidate =
+                   i <= candidates.size()
+                       ? candidates[i - 1]
+                       : guarded[i - 1 - candidates.size()]) {
+      costs[i] = circuitCost(*candidate);
+    }
+  });
+  auto best = costs.front();
   if (!best) {
     return false;
   }
   ModuleOp winner;
+  size_t index = 0;
   const auto consider = [&](auto choices, bool limitBoth) {
     const auto limit = *best;
     for (const auto& candidate : choices) {
-      if (!candidate) {
-        continue;
-      }
-      const auto cost = circuitCost(*candidate);
+      const auto& cost = costs[++index];
       if (cost && *cost < *best &&
           (!preserveDepth || cost->depth <= best->depth) &&
           (!limitBoth || (cost->depth <= limit.depth &&
@@ -475,8 +533,8 @@ bool selectCircuit(ModuleOp moduleOp,
   if (!winner) {
     return false;
   }
-  moduleOp->setAttrs(winner->getAttrDictionary());
-  moduleOp.getBodyRegion().takeBody(winner.getBodyRegion());
+  // Retire the former body with the other discarded circuits.
+  exchangeCircuits(moduleOp, winner);
   return true;
 }
 

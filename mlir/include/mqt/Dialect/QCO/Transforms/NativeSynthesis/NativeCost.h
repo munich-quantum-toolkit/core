@@ -61,6 +61,7 @@ private:
     std::optional<size_t> index;
     std::optional<size_t> cost;
     std::optional<uint8_t> weylVertex;
+    bool isolated = false;
   };
   const CompilerTarget* target_ = nullptr;
   DenseMap<Operation*, Gate> gates_;
@@ -208,6 +209,8 @@ public:
   ///
   /// Matrices always represent forward circuit execution.
   void append(Operation* operation, ArrayRef<size_t> vertices);
+  /// Score a recorded pair before rewriting any of its wire connections.
+  void appendRecordedPair(Operation* operation, size_t a, size_t b);
   /// Observe a numeric single-qubit gate with zero entangler cost.
   void appendSingle(const Matrix2x2& matrix, size_t vertex);
   /// Observe a routing SWAP before updating the logical-to-physical layout.

@@ -902,6 +902,30 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
     return llvm::SmallVector<Value>{};
   });
   check(acrossCz, 1);
+
+  // Lowering CX to CZ introduces a Hadamard on either side. The first
+  // combines with Ry to give Z. The second shortens the following run,
+  // which can then absorb that Z across the CZ.
+  auto framed = build([](QCOProgramBuilder& builder) {
+    auto control = builder.staticQubit(0);
+    auto input = builder.ry(std::numbers::pi / 2., builder.staticQubit(1));
+    auto [first, second] = builder.cx(control, input);
+    builder.sink(first);
+    builder.sink(
+        builder.u(std::numbers::pi / 2. + .61, 0., std::numbers::pi, second));
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> compiled = framed->clone();
+  attachTestEnvironment(*compiled, target);
+  mlir::PassManager manager(context.get());
+  mlir::qco::populateTargetNativeSynthesisPipeline(manager);
+  ASSERT_TRUE(mlir::succeeded(manager.run(*compiled)));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*compiled)));
+  expectEquivalent(framed, compiled);
+  EXPECT_EQ(countOps<CtrlOp>(*compiled), 1U);
+  EXPECT_LE(countOps<mlir::qco::SXOp>(*compiled) + countOps<XOp>(*compiled),
+            2U);
+  EXPECT_LE(countOps<RZOp>(*compiled), 1U);
 }
 
 TEST_F(TargetSynthesisTest, NativeSynthesisFusesSwapWithCx) {
@@ -1665,6 +1689,9 @@ TEST_F(TargetSynthesisTest, SharedGateCostsRespectParametersAndSites) {
       costs.reset(mlir::qco::WireDirection::Forward);
       costs.append(gate, std::array{site, site + 1});
       EXPECT_EQ(costs.score(), std::pair(expected, expected));
+      costs.reset(mlir::qco::WireDirection::Forward);
+      costs.appendRecordedPair(gate, site, site + 1);
+      EXPECT_EQ(costs.score(), std::pair(expected, expected));
     };
     check(gates.front(), 1, 1);
     check(gates.back(), 1, 2);
@@ -1770,15 +1797,21 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,
        }) {
-    costs.reset(direction);
-    for (size_t i = 0; i < ordered.size(); ++i) {
-      auto& [gate, vertices] =
-          ordered[direction == mlir::qco::WireDirection::Forward
-                      ? i
-                      : ordered.size() - i - 1];
-      costs.append(gate, vertices);
+    for (const bool recorded : {false, true}) {
+      costs.reset(direction);
+      for (size_t i = 0; i < ordered.size(); ++i) {
+        auto& [gate, vertices] =
+            ordered[direction == mlir::qco::WireDirection::Forward
+                        ? i
+                        : ordered.size() - i - 1];
+        if (recorded) {
+          costs.appendRecordedPair(gate, vertices[0], vertices[1]);
+        } else {
+          costs.append(gate, vertices);
+        }
+      }
+      EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
     }
-    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
   }
   EXPECT_EQ(printModule(*moduleOp), before);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(

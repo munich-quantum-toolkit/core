@@ -687,6 +687,23 @@ TEST_P(AncillaFamilyTest, FullAncillaLadderPreservesOperator) {
   }
 }
 
+TEST_F(MultiControlledDecompositionTest, DropsOnlyFreshTensorResets) {
+  auto module = QCOProgramBuilder::build(context(), [](QCOProgramBuilder& b) {
+    auto [rest, fresh] = b.qtensorExtract(b.qtensorAlloc(1), 0);
+    auto [controls, target] =
+        b.mcx({b.h(b.allocQubit()), b.h(b.allocQubit())}, b.reset(fresh));
+    b.qtensorInsert(b.reset(target), rest, 0);
+    return SmallVector<Value>{};
+  });
+  ASSERT_TRUE(succeeded(runDecomposeMultiControlled(*module)));
+  size_t resets = 0;
+  module->walk([&](ResetOp reset) {
+    ++resets;
+    EXPECT_FALSE(reset.getQubitIn().getDefiningOp<qtensor::ExtractOp>());
+  });
+  EXPECT_EQ(resets, 1U);
+}
+
 TEST_P(AncillaFamilyTest, FallsBackWithoutAvailableAncillas) {
   const auto family = GetParam();
   auto module = QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {

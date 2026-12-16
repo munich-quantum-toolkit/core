@@ -67,6 +67,8 @@ void sharePauliRotations(ModuleOp moduleOp);
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
   OwningOpRef<ModuleOp> pauli, connected, regroup;
+  /// Number of rewritten CNOT fans exceeding the maximum site degree.
+  size_t oversizedFans = 0;
   bool direct = false;
 };
 
@@ -99,6 +101,15 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 /// Build shorter CNOT-phase networks and early cancellations before mapping.
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
+
+/// Check whether the Clifford rewrite saves a full synthesis window over
+/// the original network and all its phase and cancellation alternatives.
+[[nodiscard]] bool
+preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
+                      ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);
+
+/// Exchange the bodies of two circuits together with their layout attributes.
+void exchangeCircuits(ModuleOp first, ModuleOp second);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///

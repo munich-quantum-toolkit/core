@@ -39,6 +39,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/CallInterfaces.h"
@@ -50,6 +51,8 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
+#include "mlir/Transforms/InliningUtils.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -59,6 +62,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ThreadPool.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -427,6 +431,37 @@ static bool canCompareNativeCircuits(const CompilerTarget& target,
          });
 }
 
+// A single call to a private gate needs no call graph. Move its body only
+// when the call is the sole reference, including uses in symbol attributes.
+static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
+                              CallOpInterface call) {
+  if (!entry || call->getParentOp() != entry ||
+      !isa<qco::CallOp>(call.getOperation()) ||
+      !llvm::hasNItems(*moduleOp.getBody(), 2)) {
+    return false;
+  }
+  auto callee = dyn_cast_or_null<func::FuncOp>(call.resolveCallable());
+  if (!callee || callee == entry || !callee.isPrivate() ||
+      !callee.getBody().hasOneBlock()) {
+    return false;
+  }
+  auto uses = SymbolTable::getSymbolUses(callee, moduleOp);
+  if (!uses || !llvm::hasSingleElement(*uses) ||
+      uses->begin()->getUser() != call.getOperation()) {
+    return false;
+  }
+  InlinerInterface interface(moduleOp.getContext());
+  const InlinerConfig config;
+  if (failed(inlineCall(interface, config.getCloneCallback(), call, callee,
+                        &callee.getBody(),
+                        /*shouldCloneInlinedRegion=*/false))) {
+    return false;
+  }
+  call->erase();
+  callee.erase();
+  return true;
+}
+
 namespace {
 
 enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
@@ -434,11 +469,13 @@ enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
 // Inspect after inlining and refresh control flow after folding.
 struct CircuitFeatures {
   bool simple = false;
+  bool multiControlledX = false;
   bool phase = false;
   bool branches = false;
   bool loops = false;
   bool delay = false;
   bool tensor = false;
+  bool prioritizeRewrite = false;
 };
 
 /// Prepare an explicit pipeline or compile for the attached environment.
@@ -449,13 +486,16 @@ public:
 
   CompileForTargetPass(const CompileForTargetPass& other)
       : PassWrapper(other), environment_(other.environment_),
-        pipeline_(other.pipeline_), prepared_(other.prepared_) {}
+        pipeline_(other.pipeline_), prepared_(other.prepared_),
+        cleanup_(other.cleanup_) {}
 
   explicit CompileForTargetPass(
       const MappingOptions& mapping = {},
       std::optional<TargetEnvironment> environment = std::nullopt,
-      TargetPipeline pipeline = TargetPipeline::Compile)
-      : environment_(std::move(environment)), pipeline_(pipeline) {
+      TargetPipeline pipeline = TargetPipeline::Compile,
+      llvm::ThreadPoolTaskGroup* cleanup = nullptr)
+      : environment_(std::move(environment)), pipeline_(pipeline),
+        cleanup_(cleanup) {
     if (mapping.trials) {
       trials = *mapping.trials;
     }
@@ -531,9 +571,15 @@ private:
     }
     SmallVector<Operation*> roots;
     bool hasStatic = false;
-    bool hasCalls = false;
+    CallOpInterface call;
+    bool severalCalls = false;
     const auto checked = moduleOp.walk([&](Operation* operation) {
-      hasCalls = hasCalls || isa<CallOpInterface>(operation);
+      if (!severalCalls) {
+        if (auto current = dyn_cast<CallOpInterface>(operation)) {
+          severalCalls = static_cast<bool>(call);
+          call = current;
+        }
+      }
       if (operation->getNumSuccessors()) {
         operation->emitError(
             "target compilation requires structured QCO/SCF input; normalize "
@@ -609,7 +655,7 @@ private:
             CompilerTarget::Connectivity::Kind::AllToAll) {
       qco::sharePauliRotations(moduleOp);
     }
-    if (hasCalls) {
+    if (call && (severalCalls || !inlinePrivateGate(moduleOp, entry, call))) {
       OpPassManager inliner(ModuleOp::getOperationName());
       inliner.addPass(createInlinerPass({}, [](OpPassManager&) {}));
       if (failed(runPipeline(inliner, moduleOp))) {
@@ -639,6 +685,7 @@ private:
     qco::RoutingCandidates rotations;
   };
   Prepared* prepared_ = nullptr;
+  llvm::ThreadPoolTaskGroup* cleanup_;
   Option<size_t> trials{*this, "trials",
                         llvm::cl::desc("Maximum number of starting layouts"),
                         llvm::cl::init(qco::MappingPassOptions{}.ntrials)};
@@ -761,6 +808,14 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
       features.delay |= isa<qco::DelayOp>(op);
       return WalkResult::advance();
     }
+    // A controlled X on scalar wires needs decomposition, but introduces
+    // neither classical memory nor control flow.
+    if (auto ctrl = dyn_cast<qco::CtrlOp>(op); allowReadout && ctrl &&
+                                               ctrl.getNumControls() >= 2 &&
+                                               qco::isControlledX(ctrl)) {
+      features.multiControlledX = true;
+      return WalkResult::advance();
+    }
     features.tensor |= isa<qtensor::AllocOp>(op);
     const bool simple =
         TypeSwitch<Operation*, bool>(op)
@@ -863,10 +918,36 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     const bool expand =
         networks == 0 || !width ||
         width.getInt() <= qco::ResynthesizeCNOTPhaseOptions{}.maxQubits;
-    for (size_t i = expand ? 0 : networks; i <= networks; ++i) {
-      auto input = i == 0 ? moduleOp : *candidates[i - 1];
-      llvm::move(qco::createCNOTPhaseCandidates(input, expand),
-                 std::back_inserter(candidates));
+    // Generate each network's alternatives independently. Append them in
+    // input order so the same candidate wins ties on every thread count.
+    const size_t start = expand ? 0 : networks;
+    SmallVector<SmallVector<OwningOpRef<ModuleOp>>, 1> variants(networks + 1 -
+                                                                start);
+    parallelFor(moduleOp.getContext(), 0, variants.size(), [&](size_t i) {
+      const auto index = start + i;
+      auto input = index == 0 ? moduleOp : *candidates[index - 1];
+      variants[i] = qco::createCNOTPhaseCandidates(input, expand);
+    });
+    // A fan that exceeds the maximum site degree needs routing. Limit the
+    // extra search only if these fans recur across a long network and
+    // the rewrite beats every alternative before routing.
+    if (networks == 1 && expand && width && width.getInt() > 0 &&
+        std::cmp_greater_equal(circuits.oversizedFans, width.getInt()) &&
+        circuits.guarded.empty() && !circuits.pauli && !circuits.connected &&
+        !circuits.regroup && target.hasUniformOperationSupport() &&
+        trials >= 2 && iterations != 0 &&
+        qco::preferCliffordRewrite(moduleOp, *candidates.front(),
+                                   variants.front(),
+                                   static_cast<size_t>(width.getInt()))) {
+      features.prioritizeRewrite = true;
+      parallelForEach(moduleOp.getContext(), variants.front(),
+                      [](auto& variant) { variant = {}; });
+      variants.front().clear();
+    }
+    for (auto& group : variants) {
+      for (auto& variant : group) {
+        candidates.push_back(std::move(variant));
+      }
     }
   }
   lowerCandidates(target, pipeline, circuits, features, routed);
@@ -905,7 +986,8 @@ void CompileForTargetPass::populateOptimizations(
     pm.addPass(qco::createLegalizeControlFlow());
   }
   // Borrow before placement while allocations still prove clean states.
-  if (!features.simple && !needsSitesForDecomposition(target)) {
+  if ((!features.simple || features.multiControlledX) &&
+      !needsSitesForDecomposition(target)) {
     pm.addPass(qco::createDecomposeMultiControlled(target));
   }
   if (target.hasDeviceConstraints()) {
@@ -1034,6 +1116,13 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   if (shared) {
     candidates.push_back(std::move(circuits.pauli));
   }
+  auto originalMapping = mapping;
+  if (features.prioritizeRewrite) {
+    // Two starts score the placement and an independent alternative
+    // without backward refinement. Keep unscored direct embeddings.
+    originalMapping.trials = 2;
+    originalMapping.iterations = 0;
+  }
   const size_t originalCount = 1 + candidates.size();
   const size_t diagonalEnd = originalCount + guarded.size();
   if (circuits.connected) {
@@ -1053,6 +1142,20 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     return i <= candidates.size() ? candidates[i - 1]
                                   : guarded[i - candidates.size() - 1];
   };
+  // Let each idle worker release its discarded route while the others
+  // synthesize the surviving circuits.
+  SmallVector<OwningOpRef<ModuleOp>> discarded;
+  // Detached alternatives cannot use runPipeline. Like the ordinary
+  // circuit, they are intermediate results of this pass. Check each pass
+  // in assertion builds and let the enclosing pipeline verify its output.
+  const auto runAlternative = [&](ModuleOp input, auto populate, size_t i) {
+    PassManager pm(context);
+#ifdef NDEBUG
+    pm.enableVerifier(false);
+#endif
+    populate(pm, i);
+    return runWithCompilationOptions(pm, input, {}, /*preservesLayout=*/true);
+  };
   const auto lower = [&](auto populate, bool regrouping = false) {
     auto ordinary = failure();
     const auto count = candidates.size() + guarded.size() + 1;
@@ -1065,6 +1168,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       }
       auto& alternative = i == count ? regroup : at(i);
       if (!alternative) {
+        if (i <= discarded.size()) {
+          discarded[i - 1] = {};
+        }
         return;
       }
       // Discard only diagnostics from the speculative lowering.
@@ -1072,10 +1178,8 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       ScopedDiagnosticHandler discard(context, [worker](Diagnostic&) {
         return success(std::this_thread::get_id() == worker);
       });
-      const auto status = runWithPassManager(
-          *alternative, [&](OpPassManager& pm) { populate(pm, i); },
-          "failed to lower alternative circuit", {}, /*preservesLayout=*/true);
-      if (failed(status) || failed(qco::verifyLinearity(*alternative))) {
+      if (failed(runAlternative(*alternative, populate, i)) ||
+          failed(qco::verifyLinearity(*alternative))) {
         alternative = {};
         if (i < estimates.size()) {
           estimates[i].reset();
@@ -1105,9 +1209,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     if (input == permuted || (routed && !features.delay && diagonal)) {
       pm.addPass(qco::createElidePermutations());
     }
-    populateTargetMapping(pm, target, diagonal ? diagonalMapping : mapping,
-                          pipeline, routed ? &estimates[i] : nullptr,
-                          unroll || optimize);
+    populateTargetMapping(
+        pm, target,
+        i == 0 ? originalMapping : (diagonal ? diagonalMapping : mapping),
+        pipeline, routed ? &estimates[i] : nullptr, unroll || optimize);
     if (!routed) {
       qco::populateTargetNativeSynthesisPipeline(pm);
     }
@@ -1116,6 +1221,17 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     return signalPassFailure();
   }
   if (routed) {
+    // Change the incumbent only when both routes succeeded and the
+    // rewritten circuit still saves entanglers and depth after mapping.
+    // Keep near ties and routes with unknown costs for native synthesis.
+    if (features.prioritizeRewrite && estimates[0] && estimates[1] &&
+        estimates[0]->twoQubitGates >
+            estimates[1]->twoQubitGates + estimates[0]->fusionMargin &&
+        estimates[0]->twoQubitDepth > estimates[1]->twoQubitDepth) {
+      qco::exchangeCircuits(moduleOp, *candidates.front());
+      std::swap(estimates[0], estimates[1]);
+    }
+    discarded.resize(candidates.size());
     // A speculative route must never prune an ordinary one.
     auto ordinary = ArrayRef(estimates).take_front(originalCount);
     for (auto [i, route] : llvm::enumerate(estimates)) {
@@ -1132,9 +1248,11 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
                 return other &&
                        other->twoQubitGates + route->fusionMargin <
                            route->twoQubitGates &&
-                       other->twoQubitDepth < route->twoQubitDepth;
+                       (other->twoQubitDepth < route->twoQubitDepth ||
+                        route->twoQubitGates - other->twoQubitGates >
+                            other->twoQubitGates);
               })) {
-        candidates[i - 1] = {};
+        discarded[i - 1] = std::move(candidates[i - 1]);
         continue;
       }
       llvm::move(route->alternatives,
@@ -1157,6 +1275,21 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
          after.numGates < before.numGates)) {
       moduleOp->setAttrs((*regroup)->getAttrDictionary());
       moduleOp.getBodyRegion().takeBody(regroup->getBodyRegion());
+    }
+  }
+  llvm::move(guarded, std::back_inserter(candidates));
+  // Only detached modules remain. Release them during export when the
+  // caller can join the work before the compiler context is released.
+  if (cleanup_ == nullptr) {
+    parallelForEach(context, candidates,
+                    [](auto& candidate) { candidate = {}; });
+    return;
+  }
+  for (auto& candidate : candidates) {
+    if (candidate) {
+      cleanup_->async([discardedModule = std::move(candidate)]() mutable {
+        discardedModule = {};
+      });
     }
   }
 }
@@ -1184,6 +1317,12 @@ void populateTargetSynthesisPipeline(OpPassManager& pm,
 std::unique_ptr<Pass>
 createCompileForTargetPass(const MappingOptions& mapping) {
   return std::make_unique<CompileForTargetPass>(mapping);
+}
+
+void addExportCompilation(OpPassManager& pm, const MappingOptions& mapping,
+                          llvm::ThreadPoolTaskGroup* cleanup) {
+  pm.addPass(std::make_unique<CompileForTargetPass>(
+      mapping, std::nullopt, TargetPipeline::Compile, cleanup));
 }
 
 void registerTargetCompilationPasses() {
