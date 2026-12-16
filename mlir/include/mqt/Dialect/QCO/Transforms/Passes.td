@@ -602,10 +602,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     The mapper records the SWAPs found by each search and replays the
     winning searches in traversal order across all regions. It reconciles
     branch layouts and restores loop layouts at the same boundaries.
-    For straight-line circuits, the mapper can refine the winning layout for
-    up to `niterations` rounds if several layouts were scored and the winner
-    still needs SWAPs. This requires a native cost estimate, enabled
-    refinement, lookahead and search storage.
+    If several layouts were scored and the winner still needs SWAPs, the
+    mapper can refine it for up to `niterations` rounds. It uses the same
+    strategy in nested regions and counts each body once. This requires a
+    native cost estimate, nonzero lookahead and search storage.
 
     The extra refinement prefers SWAPs that shorten the sum of distances
     between ready pairs. It breaks ties by the distance saved on later

@@ -2197,9 +2197,7 @@ private:
     parallelForEach(&getContext(), trials,
                     [&](Trial& t) { refine(t, Focus::Pair); });
     auto best = std::move(*std::ranges::min_element(trials, {}, &Trial::score));
-    // Alternative routes require a whole-circuit depth estimate. Region
-    // costs describe each body once, independent of the runtime path.
-    if (env.plan.hasControlFlow() || best.route.swaps.empty() ||
+    if (best.route.swaps.empty() ||
         best.score->first == std::numeric_limits<size_t>::max() ||
         niterations == 0 || nlookahead == 0 || searchMemoryLimit == 0 ||
         trials.size() == 1) {
@@ -2726,6 +2724,8 @@ private:
     for (auto [index, region] : enumerate(op->getRegions())) {
       const bool after = isa<scf::WhileOp>(op) && index == 1;
       auto& child = children[index];
+      child.focus = parent.focus;
+      child.extended = parent.extended;
       child.layout = after ? children.front().layout : parent.layout;
       if constexpr (Mode == RoutingMode::Hot) {
         child.wires.resize(env.target.numSites());

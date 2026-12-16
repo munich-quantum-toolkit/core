@@ -620,19 +620,19 @@ without repeating the searches. Branches still need a common exit layout, and a
 loop must restore its entry layout for the next iteration. The extra storage
 scales with the wire records and saved SWAPs.
 
-For straight-line circuits, the mapper can refine the winning layout if several
-layouts compete and the winner still needs SWAPs. It uses the same round limit
-and favors moves that bring ready pairs closer together, using later
-interactions to break ties. This requires a native cost estimate, nonzero
-lookahead, refinement rounds and search storage.
+If several layouts compete and the winner still needs SWAPs, the mapper can
+refine it under the same round limit. It favors moves that bring ready pairs
+closer together and uses later interactions to break ties. It applies the same
+strategy inside branches and loops, counting each body once. This requires a
+native cost estimate, nonzero lookahead, refinement rounds and search storage.
 
 A fixed window can omit some ready pairs on wide circuits. The mapper tries both
 the full layer and the fixed window from the same placement. It also tries a
 decay factor of 0.85 to give later interactions more weight. The mapper ranks
 refinements by estimated native two-qubit count, then two-qubit depth. An extra
-SWAP can reduce the count if it fuses with a neighboring gate. The compiler
-carries distinct routes within the same two-SWAP margin through native
-synthesis, since cleanup can reverse their estimated order.
+SWAP can reduce the count if it fuses with a neighboring gate. For straight-line
+circuits the compiler carries distinct routes within the same two-SWAP margin
+through native synthesis, since cleanup can reverse their estimated order.
 
 When an interaction spans more than two hops in the winning placement, the
 mapper can try one additional forward route. It orders active wires and device
