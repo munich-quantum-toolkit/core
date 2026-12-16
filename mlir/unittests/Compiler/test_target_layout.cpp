@@ -510,6 +510,10 @@ static void checkNativeCircuit(StringRef source,
       [&] { return program->module().emitError(); });
   ASSERT_TRUE(succeeded(layout));
   ASSERT_EQ(layout->initial.size(), environment.target().numSites());
+  for (const auto& name : expected.parameters()) {
+    ASSERT_TRUE(succeeded(expected.bindParameters({{name, -0.37}})));
+    ASSERT_TRUE(succeeded(program->bindParameters({{name, -0.37}})));
+  }
   checkPlacedUnitary(expected.module(), program->module(), *layout);
 }
 
@@ -529,10 +533,13 @@ TEST_F(CompilerPipelineTest, ShareDiagonalParities) {
   // This serializes the original network, so sharing saves count and depth.
   // One pair has no phase. A Hadamard ends the commuting block.
   // Four CXs for the control path and four per target, then one RZZ.
-  checkNativeCircuit(R"(OPENQASM 3.1; include "stdgates.inc"; qubit[8] q;
+  checkNativeCircuit(R"(OPENQASM 3.1; include "stdgates.inc";
+input float[64] theta; qubit[8] q;
 rzz(0.17) q[0], q[3]; rzz(-0.25) q[4], q[0]; rzz(-0.36) q[0], q[5];
 rzz(0.43) q[6], q[0]; rzz(0.87) q[7], q[0]; rz(0.29) q[3];
-rzz(-0.74) q[1], q[7]; rzz(0.81) q[1], q[6]; rzz(-0.75) q[1], q[5];
+rzz(-0.74) q[1], q[7];
+cx q[1], q[6]; p(0.81 * theta) q[6]; cx q[1], q[6];
+rzz(-0.75) q[1], q[5];
 rzz(0.64) q[1], q[4]; rzz(0.55) q[1], q[3];
 rzz(0.93) q[2], q[3]; rzz(-1.04) q[2], q[5];
 rzz(-1.15) q[2], q[6]; rzz(-0.89) q[2], q[7];

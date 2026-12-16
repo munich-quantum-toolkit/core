@@ -292,10 +292,13 @@ struct Diagonal {
     }
     auto* phase = op;
     if (auto cx = dyn_cast<CtrlOp>(op); isCX(cx)) {
+      // Runtime angle arithmetic can sit between either CX and the phase.
       const auto next = [](Operation* gate) {
         do {
           gate = gate->getNextNode();
-        } while (gate && gate->hasTrait<OpTrait::ConstantLike>());
+        } while (gate && gate->getNumRegions() == 0 &&
+                 llvm::none_of(gate->getOperandTypes(), isLinearQubitType) &&
+                 isMemoryEffectFree(gate));
         return gate;
       };
       phase = next(op);
