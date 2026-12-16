@@ -306,16 +306,6 @@ using SiteMap = DenseMap<Value, SiteId>;
 
 } // namespace
 
-static SmallVector<Value> getQubitValues(ValueRange values,
-                                         bool includeTensors = false) {
-  return llvm::filter_to_vector(values, [includeTensors](Value value) {
-    auto type = value.getType();
-    auto tensor = dyn_cast<RankedTensorType>(type);
-    return isa<QubitType>(type) || (includeTensors && tensor &&
-                                    isa<QubitType>(tensor.getElementType()));
-  });
-}
-
 /// Resolve input sites, leaving runtime selections marked as dynamic.
 static SmallVector<SiteId, 2> getOperationSites(OperandRange wires,
                                                 const SiteMap* sites) {

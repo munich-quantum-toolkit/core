@@ -98,11 +98,6 @@ static std::string printModule(ModuleOp moduleOp) {
   return result;
 }
 
-static SmallVector<Value> getQubitValues(ValueRange values) {
-  return llvm::filter_to_vector(
-      values, [](Value value) { return isa<QubitType>(value.getType()); });
-}
-
 /// Return true, if the operations within a region fulfill the given coupling
 /// constraints.
 static bool isExecutable(Region& body,

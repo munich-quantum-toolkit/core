@@ -888,7 +888,7 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
                     llvm::is_contained(regions.back().gates,
                                        getTerminalInteraction(block, *target));
     if (!result.direct) {
-      result.guarded.push_back(forkCircuit(moduleOp));
+      result.diagonal.push_back(forkCircuit(moduleOp));
     }
     for (auto& r : regions) {
       r.emit(degree);

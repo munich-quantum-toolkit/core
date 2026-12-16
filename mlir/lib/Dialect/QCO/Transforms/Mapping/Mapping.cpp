@@ -1470,12 +1470,6 @@ private:
     return success();
   }
 
-  /// Return the qubit values in `values`, preserving their relative order.
-  static SmallVector<Value> getQubitValues(ValueRange values) {
-    return llvm::filter_to_vector(
-        values, [](Value value) { return isa<QubitType>(value.getType()); });
-  }
-
   /// Extend the init arguments of an `scf::ForOp` by adding a given range of
   /// additional SSA values.
   ///

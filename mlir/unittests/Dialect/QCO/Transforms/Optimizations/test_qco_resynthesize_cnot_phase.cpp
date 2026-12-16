@@ -369,41 +369,28 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   EXPECT_EQ(countOps<ZOp>(prior), 0U);
 }
 
-TEST_F(CNOTPhaseResynthesisTest, ChecksTwoQubitDepthIndependently) {
-  // Both networks implement the identity. Removing two CNOTs and the Z
-  // gates saves total depth but serializes four CNOTs on the same wire.
-  const auto network = [&](bool serial, unsigned pairs) {
+TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
+  // All three circuits implement the identity. Both alternatives fit the
+  // original depth, even though the first is shallower than the second.
+  const auto network = [&](unsigned pairs, unsigned layers) {
     QCOProgramBuilder circuit(&context);
     circuit.initialize();
-    auto q = staticQubits(circuit, 6);
+    auto q = staticQubits(circuit, 2 * pairs);
     for (unsigned i = 0; i < pairs; ++i) {
-      const auto control = serial ? 0U : 2 * i;
-      cx(circuit, q, control, control + 1);
-      cx(circuit, q, control, control + 1);
+      cx(circuit, q, 2 * i, 2 * i + 1);
+      cx(circuit, q, 2 * i, 2 * i + 1);
     }
-    if (!serial) {
-      for (size_t i = 0; i < 4; ++i) {
-        q[0] = circuit.z(q[0]);
-      }
+    for (unsigned i = 0; i < layers; ++i) {
+      q[0] = circuit.z(q[0]);
     }
     return circuit.finalize();
   };
-  auto baseline = network(false, 3);
+  auto baseline = network(3, 2);
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
-  alternatives.push_back(network(true, 2));
-  EXPECT_FALSE(
-      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
-  EXPECT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
-
-  // The six-gate alternative is shallower, but the four-gate one also
-  // fits both original limits and must still win.
-  baseline = network(true, 4);
-  alternatives.clear();
-  alternatives.push_back(network(false, 3));
-  alternatives.push_back(network(true, 2));
-  ASSERT_TRUE(
-      selectCircuit(*baseline, {}, /*preserveDepth=*/false, alternatives));
-  EXPECT_EQ(countOps<CtrlOp>(*baseline), 4U);
+  alternatives.push_back(network(2, 0));
+  alternatives.push_back(network(1, 2));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
+  EXPECT_EQ(countOps<CtrlOp>(*baseline), 2U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {

@@ -15,31 +15,25 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
-#include "mlir/IR/Region.h"
 #include "mlir/IR/RegionKindInterface.h"
-#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <bit>
-#include <compare>
 #include <cstddef>
 #include <cstdint>
-#include <numeric>
 #include <optional>
 #include <utility>
 
@@ -261,16 +255,6 @@ struct ParityNetwork {
   }
 };
 
-// Member order defines the preference between native circuits.
-struct CircuitCost {
-  size_t twoQubitGates = 0;
-  size_t twoQubitDepth = 0;
-  size_t gates = 0;
-  size_t depth = 0;
-
-  auto operator<=>(const CircuitCost&) const = default;
-};
-
 } // namespace
 
 static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
@@ -314,66 +298,6 @@ static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
     }
   }
   return changed;
-}
-
-// Count controlled operations once, without traversing modifier bodies.
-static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
-  auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry || !entry.getBody().hasOneBlock()) {
-    return std::nullopt;
-  }
-  CircuitCost cost;
-  struct Level {
-    size_t all = 0;
-    size_t twoQubit = 0;
-  };
-  DenseMap<Value, Level> levels;
-  for (auto& op : entry.front()) {
-    if (isa<AllocOp, StaticOp, qtensor::AllocOp, qtensor::ExtractOp>(op)) {
-      // A reinserted qubit could carry an earlier path. Only fresh registers
-      // and the remainder of an extraction start at depth zero.
-      if (auto extract = dyn_cast<qtensor::ExtractOp>(op);
-          extract && !levels.erase(extract.getTensor())) {
-        return std::nullopt;
-      }
-      for (auto result : op.getResults()) {
-        levels.try_emplace(result);
-      }
-      continue;
-    }
-    auto wire = dyn_cast<WireOpInterface>(op);
-    if (!wire) {
-      continue;
-    }
-    auto inputs = wire.getInputQubits();
-    Level level;
-    for (auto input : inputs) {
-      const auto it = levels.find(input);
-      if (it == levels.end() || !isa<QubitType>(input.getType())) {
-        return std::nullopt;
-      }
-      level.all = std::max(level.all, it->second.all);
-      level.twoQubit = std::max(level.twoQubit, it->second.twoQubit);
-      levels.erase(it);
-    }
-    if (!inputs.empty() && !isa<BarrierOp>(op)) {
-      if (inputs.size() > 2) {
-        return std::nullopt;
-      }
-      if (inputs.size() == 2) {
-        ++cost.twoQubitGates;
-        ++level.twoQubit;
-        cost.twoQubitDepth = std::max(cost.twoQubitDepth, level.twoQubit);
-      }
-      ++cost.gates;
-      ++level.all;
-      cost.depth = std::max(cost.depth, level.all);
-    }
-    for (auto output : wire.getOutputQubits()) {
-      levels[output] = level;
-    }
-  }
-  return cost;
 }
 
 static SmallVector<OwningOpRef<ModuleOp>>
@@ -443,99 +367,6 @@ createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
   const ResynthesizeCNOTPhaseOptions limits;
   return createCandidates(moduleOp, limits.maxQubits, limits.maxGates,
                           earlyCancellation);
-}
-
-bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
-                           ArrayRef<OwningOpRef<ModuleOp>> variants,
-                           size_t width) {
-  SmallVector<std::optional<CircuitCost>, 4> costs(variants.size() + 2);
-  parallelFor(original.getContext(), 0, costs.size(), [&](size_t i) {
-    if (i < 2) {
-      costs[i] = circuitCost(i == 0 ? rewritten : original);
-    } else if (variants[i - 2]) {
-      costs[i] = circuitCost(*variants[i - 2]);
-    }
-  });
-  const auto& candidate = costs.front();
-  const size_t window = ResynthesizeCNOTPhaseOptions{}.maxGates;
-  // Reserve the shorter search for long networks. If a phase or
-  // cancellation rewrite closes half the gap, the device can easily
-  // change the ranking. Keep those alternatives in the full search.
-  const auto& input = costs[1];
-  if (!candidate || !input || width == 0 ||
-      candidate->twoQubitGates / width < window) {
-    return false;
-  }
-  const auto ahead = [window](size_t best, size_t baseline, size_t other) {
-    return other >= best + window && other > std::midpoint(best, baseline);
-  };
-  return llvm::all_of(llvm::drop_begin(costs), [&](const auto& cost) {
-    return cost && cost->depth > candidate->depth &&
-           ahead(candidate->twoQubitGates, input->twoQubitGates,
-                 cost->twoQubitGates) &&
-           ahead(candidate->twoQubitDepth, input->twoQubitDepth,
-                 cost->twoQubitDepth);
-  });
-}
-
-void exchangeCircuits(ModuleOp first, ModuleOp second) {
-  Region prior;
-  prior.takeBody(first.getBodyRegion());
-  auto attributes = first->getAttrDictionary();
-  first->setAttrs(second->getAttrDictionary());
-  first.getBodyRegion().takeBody(second.getBodyRegion());
-  second->setAttrs(attributes);
-  second.getBodyRegion().takeBody(prior);
-}
-
-bool selectCircuit(ModuleOp moduleOp,
-                   ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth,
-                   ArrayRef<OwningOpRef<ModuleOp>> guarded) {
-  if (candidates.empty() && guarded.empty()) {
-    return false;
-  }
-  // Score independent circuits in parallel, then apply both depth bounds
-  // and break ties in the original order.
-  SmallVector<std::optional<CircuitCost>, 4> costs(1 + candidates.size() +
-                                                   guarded.size());
-  parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
-    if (i == 0) {
-      costs[i] = circuitCost(moduleOp);
-    } else if (const auto& candidate =
-                   i <= candidates.size()
-                       ? candidates[i - 1]
-                       : guarded[i - 1 - candidates.size()]) {
-      costs[i] = circuitCost(*candidate);
-    }
-  });
-  auto best = costs.front();
-  if (!best) {
-    return false;
-  }
-  ModuleOp winner;
-  size_t index = 0;
-  const auto consider = [&](auto choices, bool limitBoth) {
-    const auto limit = *best;
-    for (const auto& candidate : choices) {
-      const auto& cost = costs[++index];
-      if (cost && *cost < *best &&
-          (!preserveDepth || cost->depth <= best->depth) &&
-          (!limitBoth || (cost->depth <= limit.depth &&
-                          cost->twoQubitDepth <= limit.twoQubitDepth))) {
-        best = cost;
-        winner = *candidate;
-      }
-    }
-  };
-  consider(candidates, false);
-  consider(guarded, true);
-  if (!winner) {
-    return false;
-  }
-  // Retire the former body with the other discarded circuits.
-  exchangeCircuits(moduleOp, winner);
-  return true;
 }
 
 } // namespace mlir::qco

@@ -23,11 +23,14 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/TypeID.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -155,6 +158,17 @@ inline bool checkDeadGate(Operation* op) {
   const auto shapedType = dyn_cast<ShapedType>(type);
   return isa<RankedTensorType, VectorType>(type) && shapedType.getRank() == 1 &&
          isa<QubitType>(shapedType.getElementType());
+}
+
+/// Collect scalar qubits and optionally quantum tensors in signature order.
+[[nodiscard]] inline SmallVector<Value>
+getQubitValues(ValueRange values, bool includeTensors = false) {
+  return llvm::filter_to_vector(values, [includeTensors](Value value) {
+    auto type = value.getType();
+    auto tensor = dyn_cast<RankedTensorType>(type);
+    return isa<QubitType>(type) || (includeTensors && tensor &&
+                                    isa<QubitType>(tensor.getElementType()));
+  });
 }
 
 /// Return the corresponding quantum value, ignoring classical positions.
