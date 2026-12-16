@@ -83,9 +83,8 @@ def CombineControlledGates
     runs with one regrouped circuit after routing and native synthesis.
     If either cancellation leaves the same fixed gate, the existing
     run takes precedence. Both groupings use the same rotation plans
-    when available. The compiler selects the regrouped circuit only
-    if it reduces the two-qubit or total gate count without increasing
-    either.
+    when available. The compiler ranks both groupings by two-qubit count,
+    two-qubit depth, total depth and total gate count, in that order.
     Target pipelines preserve native control groups and their bodies, including
     fixed-parameter operations. They retain native controlled U fusion,
     then unroll surviving composites before routing and native synthesis.
@@ -631,8 +630,8 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     shorten the longest interaction and reduce the sum of squared distances
     weighted by interaction frequency. The mapper reports a route only
     when it lowers the estimated native two-qubit count without increasing
-    estimated two-qubit depth. The compiler checks both depths again after
-    native synthesis.
+    estimated two-qubit depth. After synthesis the compiler compares
+    native two-qubit counts first, even if the shorter route is deeper.
 
     The default is two refinement rounds. The default trial count is the
     number of logical CPUs available to LLVM, with a minimum of eight.

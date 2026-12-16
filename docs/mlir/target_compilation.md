@@ -522,32 +522,31 @@ two-qubit gates. The margin allows one SWAP to fuse differently in each circuit.
 These search limits can miss a better route, and cleanup can still change the
 ranking.
 
-After native synthesis and cleanup, the compiler first selects the best ordinary
-circuit, including logical Clifford, CNOT-phase, Pauli and permutation rewrites.
-It minimizes two-qubit count, then two-qubit depth, total gate count and total
-wire depth. An exact tie keeps the earlier circuit. The selected circuit keeps
-its layout.
+After native synthesis and cleanup, the compiler compares all surviving circuits
+by two-qubit count, then two-qubit depth, total wire depth and total gate count.
+It keeps the earlier circuit on an exact tie. The winning circuit keeps its
+layout. Saving two-qubit gates can increase either depth, including when a
+diagonal rotation, connected Clifford circuit, compact placement or different
+grouping of controls wins.
 
 Exploring a rewrite requires mapping the entire circuit. The compiler tries a
 separate diagonal or connected Clifford route only when the eligible blocks
 together cover at least half the two-qubit interactions. It counts all eligible
 Clifford blocks before planning, since synthesis may find a saving in just one.
 
-The compiler compares diagonal rotations, connected Clifford synthesis and
-compact placement against the ordinary winner. Each alternative must improve the
-same cost and fit both of the winner's depth limits. A shallower alternative
-does not tighten the limits for the remaining alternatives.
-
 Depth counts layers along qubit wires. Each gate adds one layer after the latest
 layer on its inputs. For two-qubit depth only two-qubit gates add a layer.
 Barriers synchronize wires without adding a layer. Global phases use no wires
-and contribute to neither count nor depth.
+and contribute to neither count nor depth. The comparison visits each branch and
+loop region once in program order. These static counts and depths do not predict
+how often a branch or loop executes.
 
 Alternative circuits can run concurrently in the MLIR thread pool. This costs
-extra work and peak memory. The comparison requires straight-line code,
-allocated qubits and a synthesis basis with an entangler. Fixed sites,
-site-dependent multi-qubit decomposition and targets with MOVE operations keep
-the ordinary path.
+extra work and peak memory. Comparing circuits requires a synthesis basis with
+an entangler. The compiler can compare control groupings inside structured
+programs. Individual rewrites such as diagonal sweeps require straight-line
+code. Site-dependent multi-qubit decomposition and targets with MOVE operations
+keep the ordinary path.
 
 ### Cancellation of controlled gates
 

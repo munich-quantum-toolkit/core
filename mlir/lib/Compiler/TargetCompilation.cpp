@@ -28,7 +28,6 @@
 #include "mqt/Support/Passes.h"
 
 #include "Export.h"
-#include "ProgramAccess.h"
 #include "ResonatorRouting.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -887,7 +886,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       target.connectivityKind() == CompilerTarget::Connectivity::Kind::Explicit;
   auto circuits =
       prepared ? std::move(prepared_->rotations) : qco::RoutingCandidates{};
-  if (compare && circuits.guarded.empty() && !circuits.pauli &&
+  if (compare && circuits.diagonal.empty() && !circuits.pauli &&
       (explicitGraph || !target.supports(CompilerTarget::GateKind::RZZ))) {
     circuits =
         qco::prepareRotations(moduleOp, explicitGraph ? &target : nullptr);
@@ -933,7 +932,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     // the rewrite beats every alternative before routing.
     if (networks == 1 && expand && width && width.getInt() > 0 &&
         std::cmp_greater_equal(circuits.oversizedFans, width.getInt()) &&
-        circuits.guarded.empty() && !circuits.pauli && !circuits.connected &&
+        circuits.diagonal.empty() && !circuits.pauli && !circuits.connected &&
         !circuits.regroup && target.hasUniformOperationSupport() &&
         trials >= 2 && iterations != 0 &&
         qco::preferCliffordRewrite(moduleOp, *candidates.front(),
@@ -1073,7 +1072,6 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
                                            qco::RoutingCandidates& circuits,
                                            CircuitFeatures features,
                                            bool routed) {
-  auto& guarded = circuits.guarded;
   auto& candidates = circuits.logical;
   const MappingOptions mapping{
       .trials = circuits.direct ? 1 : trials.getValue(),
@@ -1105,9 +1103,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   // Lower the same rotation plans on independent IR in each search.
   Prepared regrouped{target, features, {}};
   if (circuits.regroup) {
-    regrouped.rotations.guarded = llvm::map_to_vector(guarded, [](auto& route) {
-      return OwningOpRef<ModuleOp>(route->clone());
-    });
+    regrouped.rotations.diagonal =
+        llvm::map_to_vector(circuits.diagonal, [](auto& route) {
+          return OwningOpRef<ModuleOp>(route->clone());
+        });
     if (circuits.pauli) {
       regrouped.rotations.pauli = circuits.pauli->clone();
     }
@@ -1124,24 +1123,21 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     originalMapping.iterations = 0;
   }
   const size_t originalCount = 1 + candidates.size();
-  const size_t diagonalEnd = originalCount + guarded.size();
+  llvm::move(circuits.diagonal, std::back_inserter(candidates));
+  const size_t diagonalEnd = 1 + candidates.size();
   if (circuits.connected) {
-    guarded.push_back(std::move(circuits.connected));
+    candidates.push_back(std::move(circuits.connected));
   }
   auto& regroup = circuits.regroup;
   // All routes in the original search must keep the same grouping.
   const bool compareGroups = static_cast<bool>(regroup);
-  const size_t routeCount = originalCount + guarded.size();
+  const size_t routeCount = 1 + candidates.size();
   // Give diagonal rewrites at most three starts. Keep ordinary trials intact.
   auto diagonalMapping = mapping;
   diagonalMapping.trials = std::min<size_t>(trials, 3);
   auto* context = moduleOp.getContext();
   SmallVector<std::optional<qco::RouteEstimate>> estimates(routed ? routeCount
                                                                   : 0);
-  const auto at = [&](size_t i) -> OwningOpRef<ModuleOp>& {
-    return i <= candidates.size() ? candidates[i - 1]
-                                  : guarded[i - candidates.size() - 1];
-  };
   // Let each idle worker release its discarded route while the others
   // synthesize the surviving circuits.
   SmallVector<OwningOpRef<ModuleOp>> discarded;
@@ -1158,7 +1154,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
   };
   const auto lower = [&](auto populate, bool regrouping = false) {
     auto ordinary = failure();
-    const auto count = candidates.size() + guarded.size() + 1;
+    const auto count = 1 + candidates.size();
     parallelFor(context, 0, count + regrouping, [&](size_t i) {
       if (i == 0) {
         OpPassManager pm(ModuleOp::getOperationName());
@@ -1166,7 +1162,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
         ordinary = runPipeline(pm, moduleOp);
         return;
       }
-      auto& alternative = i == count ? regroup : at(i);
+      auto& alternative = i == count ? regroup : candidates[i - 1];
       if (!alternative) {
         if (i <= discarded.size()) {
           discarded[i - 1] = {};
@@ -1198,7 +1194,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       pm.addPass(std::move(pass));
       return;
     }
-    auto input = i == 0 ? moduleOp : *at(i);
+    auto input = i == 0 ? moduleOp : *candidates[i - 1];
     const bool diagonal = i >= originalCount && i < diagonalEnd;
     const bool optimize = diagonal || input == shared;
     if (optimize) {
@@ -1239,7 +1235,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
         continue;
       }
       if (route->compact) {
-        guarded.push_back(std::move(route->compact));
+        candidates.push_back(std::move(route->compact));
       }
       if (i != 0 && i < originalCount &&
           llvm::any_of(
@@ -1255,8 +1251,7 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
         discarded[i - 1] = std::move(candidates[i - 1]);
         continue;
       }
-      llvm::move(route->alternatives,
-                 std::back_inserter(i < originalCount ? candidates : guarded));
+      llvm::move(route->alternatives, std::back_inserter(candidates));
     }
     estimates.clear();
     if (failed(lower([](OpPassManager& pm, size_t) {
@@ -1265,19 +1260,10 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       return signalPassFailure();
     }
   }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false, guarded);
   if (regroup) {
-    const auto before = countGates(moduleOp);
-    const auto after = countGates(*regroup);
-    if (after.numTwoQubitGates <= before.numTwoQubitGates &&
-        after.numGates <= before.numGates &&
-        (after.numTwoQubitGates < before.numTwoQubitGates ||
-         after.numGates < before.numGates)) {
-      moduleOp->setAttrs((*regroup)->getAttrDictionary());
-      moduleOp.getBodyRegion().takeBody(regroup->getBodyRegion());
-    }
+    candidates.push_back(std::move(regroup));
   }
-  llvm::move(guarded, std::back_inserter(candidates));
+  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {

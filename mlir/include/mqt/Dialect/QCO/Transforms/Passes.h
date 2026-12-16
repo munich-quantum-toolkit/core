@@ -63,9 +63,9 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Keep the current body for rewriting and copy it back to the original.
 [[nodiscard]] OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp);
 
-/// Logical circuits compete first. Extra routes must preserve both depths.
+/// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
-  SmallVector<OwningOpRef<ModuleOp>> logical, guarded;
+  SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
   OwningOpRef<ModuleOp> pauli, connected, regroup;
   /// Number of rewritten CNOT fans exceeding the maximum site degree.
   size_t oversizedFans = 0;
@@ -113,13 +113,11 @@ void exchangeCircuits(ModuleOp first, ModuleOp second);
 
 /// Replace the circuit and its layout if a verified alternative improves them.
 ///
-/// Minimize two-qubit count, two-qubit depth, total count and wire depth in
-/// order. Guarded alternatives must preserve both depths of the best
-/// ordinary circuit. The logical pass can also limit total depth.
+/// Minimize two-qubit count, two-qubit depth, wire depth and total count in
+/// order. The logical pass can also limit wire depth to that of the input.
 bool selectCircuit(ModuleOp moduleOp,
                    ArrayRef<OwningOpRef<ModuleOp>> candidates,
-                   bool preserveDepth,
-                   ArrayRef<OwningOpRef<ModuleOp>> guarded = {});
+                   bool preserveDepth);
 
 /// Cancel commuting CX, CY and CZ pairs and return whether any were removed.
 bool cancelCommutingPairs(ModuleOp moduleOp);

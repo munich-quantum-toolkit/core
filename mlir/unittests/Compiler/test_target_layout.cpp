@@ -558,7 +558,7 @@ TEST_F(CompilerPipelineTest, PlanDiagonalComponents) {
     auto program = std::move(*qc).intoQCO();
     MQT_ASSERT_SUCCESS(program);
     auto expected = program->copy();
-    auto circuits = qco::prepareRotations(program->module(), target).guarded;
+    auto circuits = qco::prepareRotations(program->module(), target).diagonal;
     if (budget == 0) {
       EXPECT_TRUE(circuits.empty());
       return;
@@ -1162,7 +1162,7 @@ rzz(0.47) q[4],q[1]; rzz(0.51) q[1],q[3]; rzz(0.53) q[3],q[0];
   check(serial, 20, 14);
   // The final Z belongs to the first sweep. Reuse its path across the H gates.
   check(std::string(serial) + "z q[1]; h q;" + serial, 40, 28);
-  // The same pairs in parallel can beat the sweep after routing.
+  // The parallel ordering saves two layers but uses three more CZs.
   check(R"(
 rzz(0.348) q[1],q[4]; rzz(0.348) q[2],q[3];
 rzz(0.348) q[0],q[1]; rzz(0.348) q[3],q[4];
@@ -1170,7 +1170,7 @@ rzz(0.348) q[0],q[2]; rzz(0.348) q[3],q[1];
 rzz(0.348) q[0],q[3]; rzz(0.348) q[4],q[2];
 rzz(0.348) q[0],q[4]; rzz(0.348) q[1],q[2];
 )",
-        23, 12);
+        20, 14);
 }
 
 TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
@@ -1218,8 +1218,8 @@ TEST_F(CompilerPipelineTest, CompactRepeatedInteractionsOnLine) {
   };
   // Compact placement shortens the route around the eight-qubit cycle.
   check({1, 0, 2, 4, 5, 6, 3, 7}, 49, 46);
-  // On the shorter cycle, saving two CZ gates would serialize more of them.
-  check({4, 0, 1, 3, 5, 2, 6}, 44, 35);
+  // On the shorter cycle, saving two CZ gates serializes more of them.
+  check({4, 0, 1, 3, 5, 2, 6}, 42, 42);
 }
 
 TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
@@ -1285,7 +1285,7 @@ TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
   check(4, {{0, 1}, {1, 2}, {2, 3}}, 26, 47, /*split=*/true);
   // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
   // extra single-qubit gates increase the full depth from 61 to 64.
-  check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 30, 61);
+  check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 29, 64);
 }
 
 TEST_F(CompilerPipelineTest, CliffordRegionPreservesCoherentPhase) {
