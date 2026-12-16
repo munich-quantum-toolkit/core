@@ -58,6 +58,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -1143,13 +1144,21 @@ CompiledProgram::serializeAttached(QCProgram program,
       return exporter(std::move(program));
     }
     // qdmiFormatForPayload accepted the format, so the compiler emits it.
+    size_t extraBits = 0;
     auto exported =
-        finishQCExport(std::move(program), *output, environment, options);
+        finishQCExport(std::move(program), *output, environment, options,
+                       resultWidth && !*normalized ? &extraBits : nullptr);
     if (failed(exported)) {
       return diagnostics.takeError(
           std::make_error_code(std::errc::invalid_argument));
     }
     if (auto* source = std::get_if<OpenQASMProgram>(&*exported)) {
+      if (extraBits != 0) {
+        layout.emplace();
+        layout->rawWidth = *resultWidth + extraBits;
+        layout->bits.resize(*resultWidth);
+        std::iota(layout->bits.begin(), layout->bits.end(), size_t{0});
+      }
       return std::move(*source).intoSource();
     }
     if (auto* json = std::get_if<IQMJSONProgram>(&*exported)) {

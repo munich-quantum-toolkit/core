@@ -8,7 +8,9 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/Transforms/LegalizePayloadControlFlow.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -21,12 +23,14 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Interfaces/MemorySlotInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
+#include "mlir/Transforms/SROA.h"
 
 #include "llvm/ADT/STLExtras.h"
 
@@ -70,6 +74,13 @@ struct PromoteClassicalMemory final
     memref::registerMemorySlotExternalModels(registry);
   }
 
+  bool requiresRegisterEquality() {
+    const auto& target = getAnalysis<TargetEnvironmentAnalysis>();
+    return target && PayloadControlSupport::forPayload(
+                         target.environment().payloadSpecification())
+                         .requiresRegisterEquality();
+  }
+
 protected:
   void runOnOperation() override {
     bool hasReturnedRegister = false;
@@ -106,7 +117,9 @@ protected:
       return;
     }
     // Only wide snapshots need comparison lowering before promotion.
-    const auto wideRead = getOperation().walk([](cbit::ReadOp read) {
+    bool packed = false;
+    const auto wideRead = getOperation().walk([&](cbit::ReadOp read) {
+      packed |= read.getType().getWidth() > 1;
       return read.getType().getWidth() > 64 ? WalkResult::interrupt()
                                             : WalkResult::advance();
     });
@@ -122,7 +135,24 @@ protected:
       }
     }
     OpPassManager promotion(ModuleOp::getOperationName());
-    promotion.addPass(createSROA());
+    if (packed && requiresRegisterEquality()) {
+      // Splitting the register would turn equality into a comparison of
+      // shifted and packed bits, which some devices cannot execute.
+      SmallVector<DestructurableAllocationOpInterface> allocators;
+      getOperation().walk([&](DestructurableAllocationOpInterface op) {
+        if (!isa<cbit::AllocOp>(op) ||
+            llvm::none_of(op->getUsers(), [](Operation* user) {
+              return isa<cbit::ReadOp>(user);
+            })) {
+          allocators.push_back(op);
+        }
+      });
+      OpBuilder builder(&getContext());
+      (void)tryToDestructureMemorySlots(allocators, builder,
+                                        DataLayout::closest(getOperation()));
+    } else {
+      promotion.addPass(createSROA());
+    }
     promotion.addPass(createMem2Reg());
     if (failed(runPipeline(promotion, getOperation()))) {
       signalPassFailure();

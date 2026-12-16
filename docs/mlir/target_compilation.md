@@ -132,6 +132,12 @@ non-output classical variable is emitted at global scope. In that case, output
 qualifiers distinguish the returned values. Programs without outputs may expose
 unused temporaries as implicit outputs.
 
+Some OpenQASM 3 samplers accept only register comparisons and return every
+declared bit register. For these targets, QDMI compilation places result bits
+before temporary bits. The result layout discards the temporary bits when
+decoding samples. Ordinary OpenQASM exports retain explicit outputs when the
+program uses temporary storage.
+
 When device measurement order differs from the program's output order, the
 compiled program stores a {py:class}`~mqt.core.mlir.ResultLayout` describing the
 mapping. QDMI jobs return raw device results, so apply this mapping before using

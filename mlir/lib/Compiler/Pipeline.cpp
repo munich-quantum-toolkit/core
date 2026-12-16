@@ -429,7 +429,8 @@ static void populateExportPipeline(OpPassManager& pm, ProgramFormat output,
 /// Wrap or translate an exported module as the selected output program.
 static FailureOr<CompilerProgram>
 finishExport(ProgramAccess::Storage storage, ProgramFormat output,
-             const TargetEnvironment* environment) {
+             const TargetEnvironment* environment,
+             size_t* extraBits = nullptr) {
   switch (output) {
   case ProgramFormat::QC:
     // Keep verified independent gates ahead of readout before native frontends
@@ -438,7 +439,7 @@ finishExport(ProgramAccess::Storage storage, ProgramFormat output,
     return CompilerProgram(QCProgram(std::move(storage)));
   case ProgramFormat::OpenQASM2:
   case ProgramFormat::OpenQASM3: {
-    auto source = qc::emitOpenQASM(*storage.mod, output);
+    auto source = qc::emitOpenQASM(*storage.mod, output, extraBits);
     if (failed(source)) {
       return failure();
     }
@@ -463,7 +464,8 @@ finishExport(ProgramAccess::Storage storage, ProgramFormat output,
 
 FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
                                           const TargetEnvironment& environment,
-                                          const CompilationOptions& options) {
+                                          const CompilationOptions& options,
+                                          size_t* extraBits) {
   const auto lower = [&](OpPassManager& pm) {
     populateQCToQIRPipeline(pm, qirProfile(output));
   };
@@ -473,7 +475,7 @@ FailureOr<CompilerProgram> finishQCExport(QCProgram qc, ProgramFormat output,
     return failure();
   }
   return finishExport(ProgramAccess::release(std::move(qc)), output,
-                      &environment);
+                      &environment, extraBits);
 }
 
 FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,

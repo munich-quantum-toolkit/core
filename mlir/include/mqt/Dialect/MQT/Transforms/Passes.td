@@ -104,7 +104,9 @@ def PromoteClassicalMemory
     supported loads and stores with Mem2Reg. Local CBit registers support up to
     256 bits with static accesses. Packed reads support up to 64 bits; wider
     reads are expanded at their snapshot point when all reads of the register
-    feed constant comparisons. Escaping registers retain storage.
+    feed constant comparisons. Escaping registers retain storage. Targets
+    requiring register equality also keep local registers whose packed reads
+    would otherwise turn into shifts and bitwise operations.
 
     Modules without promotable or destructurable allocations are left unchanged.
     Registers returned in their defining block need no promotion. If these
