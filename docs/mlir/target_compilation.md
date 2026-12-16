@@ -784,6 +784,11 @@ needed.
 Target compilation accepts structured QCO/SCF input. It folds constants, expands
 finite loops when placement or the selected execution format requires it, and
 checks remaining branches and loops against the selected execution capabilities.
+On targets limited to register equality, a switch that carries only qubits can
+become a sequence of mutually exclusive conditions at one nesting level. A
+nonempty default arm needs at most one remaining selector value. Shared labels
+can duplicate a case body up to the pass's operation limit.
+
 Unsupported runtime-dependent behavior fails compilation. See
 `legalize-control-flow` and `unroll-loops-for-payload` in {doc}`QCO`, and
 {py:class}`~mqt.core.mlir.ProgramCapability` /
