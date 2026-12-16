@@ -1972,9 +1972,7 @@ protected:
     const bool dropGlobalPhases = environment.environment().dropsGlobalPhases();
     const auto& targetBasis = target.synthesisBasis();
     auto emissionBasis = targetBasis;
-    const bool equatorial =
-        targetBasis &&
-        targetBasis->singleQubit == CompilerTarget::SingleQubitBasis::R;
+    const bool equatorial = targetBasis && targetBasis->isEquatorial();
     if (equatorial) {
       // Keep local factors compact until their Z frames can be propagated.
       emissionBasis->singleQubit = CompilerTarget::SingleQubitBasis::ZYZ;

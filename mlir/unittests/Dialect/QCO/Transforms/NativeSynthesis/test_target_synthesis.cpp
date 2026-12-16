@@ -460,6 +460,37 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
         runPass(*actual, mlir::qco::createVerifyTargetConformance())));
     expectEquivalent(expected, actual);
   }
+
+  // The Z frame crosses ZZ, so the first wire needs at most five pulses.
+  // The three-quarter turn on the other wire needs one and a global phase.
+  auto original = build([](QCOProgramBuilder& builder) {
+    auto q = builder.rx(.17, builder.staticQubit(0));
+    auto other = builder.r(1.5 * std::numbers::pi, .2, builder.staticQubit(1));
+    auto [first, second] = builder.rzz(.3, q, other);
+    builder.sink(builder.ry(.73, first));
+    builder.sink(second);
+    return llvm::SmallVector<Value>{};
+  });
+  auto function = mainFunction(*original);
+  ASSERT_TRUE(mlir::succeeded(function.insertArgument(
+      0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
+  auto rx = *function.getOps<mlir::qco::RXOp>().begin();
+  rx.getThetaMutable().assign(function.getArgument(0));
+  OwningOpRef<ModuleOp> synthesized = original->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *synthesized, target, mlir::qco::createTargetNativeSynthesis())));
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*synthesized, mlir::qco::createVerifyTargetConformance())));
+  EXPECT_LE(countOps<mlir::qco::ROp>(*synthesized), 6U);
+  for (const double theta : {-7.1, 0., .37, std::numbers::pi / 2., 1e20}) {
+    SCOPED_TRACE(theta);
+    OwningOpRef<ModuleOp> expected = original->clone();
+    OwningOpRef<ModuleOp> actual = synthesized->clone();
+    for (auto moduleOp : {*expected, *actual}) {
+      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, theta)));
+    }
+    expectEquivalent(expected, actual);
+  }
 }
 
 TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
