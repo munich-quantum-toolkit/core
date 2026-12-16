@@ -353,11 +353,11 @@ routing, fusion keeps the target's preferred basis on ties so that later passes
 can still combine rotation gates.
 
 On an explicit coupling graph, a SWAP can bring the next pair of qubits
-together. The mapper can use that move directly. For straight-line circuits
-without delays on a graph with uniform gate support, the compiler can also try
-tracking the SWAP in the layout. It compares the routes using the same native
-costs as for the other circuit rewrites. Targets with site-specific operations
-keep SWAPs before later interactions or resets.
+together. For straight-line circuits without delays, the compiler can also try
+tracking the SWAP in the layout. It compares both routes by native cost. This
+requires uniform gate support on the routing graph. A CZ reported in only one
+direction still works in both operand orders. Other site restrictions keep SWAPs
+before later interactions or resets.
 
 The compiler can absorb a final permutation into the output layout even when
 single-qubit gates and barriers precede readout. Barriers stay on the

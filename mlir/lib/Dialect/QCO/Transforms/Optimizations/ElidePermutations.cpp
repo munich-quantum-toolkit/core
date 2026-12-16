@@ -1009,7 +1009,7 @@ FailureOr<bool> elidePermutations(ModuleOp moduleOp, bool terminalOnly,
   auto entry = mqt::getEntryPoint(moduleOp);
   auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
   // Only the terminal permutation leaves interactions and resets in place.
-  if (target != nullptr && !target->hasUniformOperationSupport()) {
+  if (target != nullptr && !target->hasUniformRoutingCosts()) {
     terminalOnly = true;
   }
   Operation* firstEligibleSwap = nullptr;

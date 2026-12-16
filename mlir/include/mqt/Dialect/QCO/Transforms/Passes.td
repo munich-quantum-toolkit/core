@@ -412,10 +412,10 @@ def ElidePermutations : Pass<"elide-permutations", "mlir::ModuleOp"> {
     keeps its local interactions. This mode requires source labels from
     `mqt-target-prepare`. The `elide-terminal-swaps` pipeline selects it.
 
-    Target compilation uses terminal mode for explicit coupling graphs.
-    Nonuniform targets always use terminal mode. Trailing single-qubit gates
-    must be synthesizable or supported on every site, and terminal readout
-    must be available on every site.
+    On explicit graphs, target compilation can compare both modes. Only
+    terminal mode supports nonuniform gates. CZ works in either operand
+    order. Every site must support terminal readout and support or allow
+    synthesis of the trailing single-qubit gates.
 
     Run after inlining and cleanup, before fusion and placement.
   }];
