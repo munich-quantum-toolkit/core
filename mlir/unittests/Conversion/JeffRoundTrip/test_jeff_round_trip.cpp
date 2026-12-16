@@ -1507,7 +1507,9 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
     module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read"]} {
       func.func @main() -> tensor<1xi1> {
         %q = jeff.qubit_alloc : !jeff.qubit
-        %wire, %bit = func.call @read(%q) : (!jeff.qubit) -> (!jeff.qubit, i1)
+        %wire, %bit = func.call @read(%q) {
+          res_attrs = [{tag = "wire"}, {tag = "bit"}]
+        } : (!jeff.qubit) -> (!jeff.qubit, i1)
         %out = jeff.switch (%bit, %wire) : (i1, !jeff.qubit) -> (!jeff.qubit)
         case 0 args(%a) {
           jeff.yield %a : !jeff.qubit
@@ -1520,7 +1522,7 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
         %bits = jeff.int_array_create %result : i1 -> tensor<1xi1>
         return %bits : tensor<1xi1>
       }
-      func.func @read(%q: !jeff.qubit) -> (!jeff.qubit, i1) {
+      func.func @read(%q: !jeff.qubit) -> (!jeff.qubit {test.wire}, i1 {test.bit}) {
         %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
         %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
         return %out, %bit : !jeff.qubit, i1
@@ -1531,9 +1533,42 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   ASSERT_TRUE(succeeded(verify(*program)));
   ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
-  auto counts = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
+  auto helper = program->lookupSymbol<func::FuncOp>("read");
+  EXPECT_TRUE(helper.getResultAttr(0, "test.bit"));
+  EXPECT_TRUE(helper.getResultAttr(1, "test.wire"));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getOps<func::CallOp>().begin();
+  auto attrs = call.getResAttrsAttr();
+  ASSERT_TRUE(attrs);
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[0]).get("tag"),
+            StringAttr::get(context.get(), "bit"));
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[1]).get("tag"),
+            StringAttr::get(context.get(), "wire"));
+  auto counts = qco::sample(main, 1, 1);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("0"), 1);
+}
+
+TEST_F(JeffRoundTripTest, RejectsIncompleteOrNonBooleanSwitch) {
+  for (StringRef type : {"i1", "i32"}) {
+    SCOPED_TRACE(type.str());
+    auto source =
+        llvm::formatv(
+            R"mlir(
+      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
+        func.func @main(%sel: {0}, %bit: i1) -> i1 {{
+          %out = jeff.switch (%sel, %bit) : ({0}, i1) -> (i1)
+          case 0 args(%x) {{ jeff.yield %x : i1 }
+          {1}
+          return %out : i1
+        }
+      })mlir",
+            type, type == "i1" ? "" : "default args(%x) { jeff.yield %x : i1 }")
+            .str();
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+  }
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
@@ -1562,12 +1597,12 @@ TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   EXPECT_EQ(cmp.getB(), main.getArgument(2));
 }
 
-TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
+TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedOrdering) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect, mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>) attributes {mqt.entry_point} {
+    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %source = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       %negative = arith.constant -3 : i3
@@ -1580,8 +1615,11 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
       %max = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       cbit.write %minimum, %min : i3, !cbit.reg<3>
       cbit.write %maximum, %max : i3, !cbit.reg<3>
+      %less = arith.cmpi slt, %value, %positive : i3
+      %flag = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      cbit.write %less, %flag : i1, !cbit.reg<1>
       qco.sink %q : !qco.qubit
-      return %min, %max : !cbit.reg<3>, !cbit.reg<3>
+      return %min, %max, %flag : !cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>
     }
   })mlir",
                                              &context);
@@ -1594,7 +1632,7 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
   auto histogram =
       qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(histogram));
-  EXPECT_EQ(histogram->at("010101"), 1);
+  EXPECT_EQ(histogram->at("1010101"), 1);
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesIntegerWidthsInIndexCasts) {
