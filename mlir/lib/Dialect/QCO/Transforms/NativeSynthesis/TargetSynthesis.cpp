@@ -789,10 +789,17 @@ NativeCostAnalysis::select(const Matrix4x4& matrix,
 }
 
 std::optional<Selection>
-NativeCostAnalysis::select(decomposition::PauliRotationCounts rotations,
-                           const CompilerTarget& target, Sites sites) {
+NativeCostAnalysis::select(size_t rotations, const CompilerTarget& target,
+                           Sites sites) {
   return selectEntangler(target, sites, [&](auto entangler) {
-    return decomposition::pauliRotationEntanglerCount(rotations, entangler);
+    if (rotations < 2) {
+      return entangler.parameterized() ? rotations : 2 * rotations;
+    }
+    // A shared Clifford sandwich handles two axes. Three use Cartan,
+    // or two sandwiches when the native gate is a square root of iSWAP.
+    return entangler.gate == CompilerTarget::GateKind::SQRTISWAP
+               ? 2 * (rotations - 1)
+               : rotations;
   });
 }
 
@@ -1494,9 +1501,9 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     }
   } else if (const auto sequence =
                  decomposition::getPauliRotations(operation)) {
-    const auto counts = decomposition::countPauliRotations(*sequence);
+    const auto count = decomposition::countPauliRotations(*sequence);
     if (const auto choice =
-            counts ? analysis.select(*counts, target, sites) : std::nullopt) {
+            count ? analysis.select(*count, target, sites) : std::nullopt) {
       return apply(choice->count, [&](IRRewriter& rewriter) {
         basis->entangler = choice->entangler;
         rewriter.replaceOp(operation,

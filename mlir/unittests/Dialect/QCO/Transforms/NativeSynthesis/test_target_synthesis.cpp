@@ -1589,7 +1589,7 @@ module {
     for (const auto& [target, expectedCost] : {
              std::pair{unrestricted, exchange ? 2U : 1U},
              std::pair{makeUCxTarget(), 2U},
-             std::pair{bounded, 2U},
+             std::pair{bounded, exchange ? 2U : 1U},
              std::pair{native, 1U},
          }) {
       const auto gateCost = analysis.operationCost(gate, target, sites);
@@ -3887,6 +3887,11 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
       const auto fixedAngle = std::string_view(entangler) == "cp"
                                   ? std::numbers::pi
                                   : std::numbers::pi / 2.;
+      std::vector<std::optional<OperationCapability::ParameterBounds>> bounds;
+      if (!fixed && (std::string_view(entangler) == "rzz" ||
+                     std::string_view(entangler) == "ryy")) {
+        bounds.emplace_back(std::pair{0., std::numbers::pi / 2.});
+      }
       const auto target = valid(Target::create(
           2, Connectivity::fromCouplings({{0, 1}}),
           NativeOperations::fromOperations({
@@ -3896,13 +3901,18 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
                   entangler, 2, parameters, {valid(SiteTuple::create({1, 0}))},
                   std::nullopt, std::nullopt,
                   fixed ? std::vector<std::optional<double>>{fixedAngle}
-                        : std::vector<std::optional<double>>{})),
+                        : std::vector<std::optional<double>>{},
+                  std::nullopt, bounds)),
               valid(OperationCapability::create("gphase", 0, 1)),
           })));
       auto synthesized = OwningOpRef<ModuleOp>(original->clone());
       auto operation = *mainFunction(*original)
                             .getOps<mlir::qco::UnitaryOpInterface>()
                             .begin();
+      if (!bounds.empty()) {
+        EXPECT_FALSE(
+            target.supports(operation, std::array<Target::SiteId, 2>{1, 0}));
+      }
       const size_t expectedEntanglers = parameters == 1 && !fixed ? 1 : 2;
       const auto shared =
           mlir::qco::NativeCostTable::precompute(*original, 2023);
@@ -3937,12 +3947,18 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
                std::numbers::pi,
                2.0 * std::numbers::pi,
                7.1,
+               -1.5 * std::numbers::pi,
+               1e20,
            }) {
         SCOPED_TRACE(angle);
         auto expected = OwningOpRef<ModuleOp>(original->clone());
         auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
         for (auto moduleOp : {*expected, *actual}) {
           ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
+        }
+        if (!bounds.empty()) {
+          ASSERT_TRUE(mlir::succeeded(
+              runPass(*actual, mlir::qco::createVerifyTargetConformance())));
         }
         ::mqt::test::expectFullUnitaryEqual(
             *expected, *actual, 2,

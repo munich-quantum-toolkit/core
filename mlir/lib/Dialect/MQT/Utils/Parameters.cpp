@@ -30,7 +30,9 @@
 
 #include <cassert>
 #include <cstdint>
+#include <numbers>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace mlir::mqt {
@@ -49,6 +51,27 @@ LogicalResult verifyDelayDuration(Operation* op, Attribute value,
     return op->emitOpError("requires a finite nonnegative duration");
   }
   return success();
+}
+
+std::optional<std::pair<double, double>> knownFloatBounds(Value value) {
+  if (!value.getType().isF64()) {
+    return std::nullopt;
+  }
+  auto absolute = value.getDefiningOp<math::AbsFOp>();
+  auto* op = (absolute ? absolute.getOperand() : value).getDefiningOp();
+  const auto symmetric = [&](double max) {
+    return std::pair{absolute ? 0. : -max, max};
+  };
+  if (isa_and_present<math::AtanOp, math::AsinOp>(op)) {
+    return symmetric(std::numbers::pi / 2.);
+  }
+  if (isa_and_present<math::SinOp, math::CosOp>(op)) {
+    return symmetric(1.);
+  }
+  if (isa_and_present<math::AcosOp>(op)) {
+    return std::pair{0., std::numbers::pi};
+  }
+  return std::nullopt;
 }
 
 std::optional<double>

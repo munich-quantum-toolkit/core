@@ -95,12 +95,6 @@ struct PauliRotationSequence {
 [[nodiscard]] std::optional<PauliRotationSequence>
 getPauliRotations(Operation* operation);
 
-/// Counts used to compare native entanglers without inspecting angles again.
-struct PauliRotationCounts {
-  size_t entangling = 0;
-  size_t constant = 0;
-};
-
 /// Whether the Weyl fidelity bound permits a nearest Clifford rotation.
 [[nodiscard]] bool isNearClifford(double angle);
 
@@ -108,13 +102,8 @@ struct PauliRotationCounts {
 ///
 /// Constants within the Weyl fidelity bound of a Clifford angle use the matrix
 /// planner to shorten their entangling part.
-[[nodiscard]] std::optional<PauliRotationCounts>
+[[nodiscard]] std::optional<size_t>
 countPauliRotations(const PauliRotationSequence& sequence);
-
-/// Native cost of up to three distinct commuting entangling rotations.
-[[nodiscard]] size_t
-pauliRotationEntanglerCount(PauliRotationCounts rotations,
-                            CompilerTarget::Entangler entangler);
 
 /// Emits a recognized sequence directly in the target's synthesis basis.
 ///

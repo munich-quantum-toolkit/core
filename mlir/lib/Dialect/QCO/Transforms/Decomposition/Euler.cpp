@@ -302,11 +302,8 @@ static bool isBoundedAngle(Value value) {
       value = mul.getRhs();
     }
   }
-  auto* def = value.getDefiningOp();
-  return (scale <= 4. && isa_and_present<math::AtanOp, math::AsinOp>(def)) ||
-         (scale <= 2. && isa_and_present<math::AcosOp>(def)) ||
-         (scale <= 2. * std::numbers::pi &&
-          isa_and_present<math::SinOp, math::CosOp>(def));
+  const auto bounds = mqt::knownFloatBounds(value);
+  return bounds && scale * bounds->second <= 2. * std::numbers::pi;
 }
 
 mqt::FloatExpression normalizeRotationParameter(mqt::FloatExpression angle) {
