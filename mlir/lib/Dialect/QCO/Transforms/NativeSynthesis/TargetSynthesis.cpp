@@ -1055,7 +1055,7 @@ void NativeCostTracker::appendRecordedPair(Operation* operation, size_t a,
   if (!available_) {
     return;
   }
-  if (prepared_) {
+  if (prepared_ != nullptr) {
     auto it = prepared_->gates_.find(operation);
     if (it != prepared_->gates_.end() && it->second.isolated &&
         it->second.cost) {

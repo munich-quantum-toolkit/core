@@ -3050,7 +3050,8 @@ TEST_F(MappingPassFixture, KeepTheFollowingPairAdjacent) {
     // Repeat the first gate so the greedy layout keeps wire 1 on
     // the same end of the line for both possible final interactions.
     const SmallVector<std::pair<size_t, size_t>> gates{
-        {0, 1}, {0, 2}, {0, 1}, {1, 2}, {0, next}};
+        {0, 1}, {0, 2}, {0, 1}, {1, 2}, {0, next},
+    };
     for (const bool xBasis : {false, true}) {
       auto moduleOp = makeRoutingBasisProgram(context.get(), false, xBasis,
                                               0b101U, gates, 3);
