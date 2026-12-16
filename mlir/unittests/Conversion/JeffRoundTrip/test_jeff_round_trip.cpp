@@ -1502,22 +1502,64 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   EXPECT_EQ(histogram->at("1"), 16);
 }
 
-TEST(JeffRoundTripRegressionTest, ConvertsSignedIndexComparison) {
+TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read"]} {
+      func.func @main() -> tensor<1xi1> {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %wire, %bit = func.call @read(%q) : (!jeff.qubit) -> (!jeff.qubit, i1)
+        %out = jeff.switch (%bit, %wire) : (i1, !jeff.qubit) -> (!jeff.qubit)
+        case 0 args(%a) {
+          jeff.yield %a : !jeff.qubit
+        }
+        default args(%b) {
+          %reset = jeff.qubit_reset %b : !jeff.qubit
+          jeff.yield %reset : !jeff.qubit
+        }
+        %result = jeff.qubit_measure %out : i1
+        %bits = jeff.int_array_create %result : i1 -> tensor<1xi1>
+        return %bits : tensor<1xi1>
+      }
+      func.func @read(%q: !jeff.qubit) -> (!jeff.qubit, i1) {
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
+        return %out, %bit : !jeff.qubit, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto counts = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("0"), 1);
+}
+
+TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   MLIRContext context;
   context.loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect,
                       mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%lhs: index, %rhs: index) -> i1 attributes {mqt.entry_point} {
+    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %result = arith.cmpi slt, %lhs, %rhs : index
+      %greater = arith.cmpi sgt, %n, %m : i32
       qco.sink %q : !qco.qubit
-      return %result : i1
+      return %result, %greater : i1, i1
     }
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  EXPECT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto ret = cast<func::ReturnOp>(main.getBody().front().getTerminator());
+  auto cmp = ret.getOperand(1).getDefiningOp<mlir::jeff::IntComparisonOp>();
+  ASSERT_TRUE(cmp);
+  EXPECT_EQ(cmp.getOp(), mlir::jeff::IntComparisonOperation::_ltS);
+  EXPECT_EQ(cmp.getA(), main.getArgument(3));
+  EXPECT_EQ(cmp.getB(), main.getArgument(2));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {

@@ -1160,43 +1160,45 @@ struct ConvertIntegerExpression final : ConversionPattern {
       // Zero-extension preserves equality and unsigned ordering. Signed
       // comparisons need adjustment only when the operands were promoted.
       auto sourceType = dyn_cast<IntegerType>(comparison.getLhs().getType());
-      if (predicate == arith::CmpIPredicate::eq ||
-          predicate == arith::CmpIPredicate::ult ||
-          predicate == arith::CmpIPredicate::ule ||
-          ((predicate == arith::CmpIPredicate::slt ||
-            predicate == arith::CmpIPredicate::sle) &&
-           (!sourceType || nativeIntegerWidth(sourceType.getWidth()) ==
-                               sourceType.getWidth()))) {
+      using Pred = arith::CmpIPredicate;
+      if (predicate == Pred::eq || predicate == Pred::ult ||
+          predicate == Pred::ule) {
         return failure();
       }
       const auto unsignedPredicate = mqt::unsignedPredicate(predicate);
       if (unsignedPredicate != predicate) {
+        if (!sourceType || nativeIntegerWidth(sourceType.getWidth()) ==
+                               sourceType.getWidth()) {
+          if (predicate == Pred::slt || predicate == Pred::sle) {
+            return failure();
+          }
+          rewriter.replaceOpWithNewOp<jeff::IntComparisonOp>(
+              op, rhs, lhs,
+              predicate == Pred::sgt ? jeff::IntComparisonOperation::_ltS
+                                     : jeff::IntComparisonOperation::_lteS);
+          return success();
+        }
         auto operandType = cast<IntegerType>(lhs.getType());
-        auto sourceWidth =
-            sourceType ? sourceType.getWidth() : operandType.getWidth();
-        auto sign = integerConstant(
-            rewriter, loc, operandType,
-            APInt::getOneBitSet(operandType.getWidth(), sourceWidth - 1));
+        auto sign =
+            integerConstant(rewriter, loc, operandType,
+                            APInt::getOneBitSet(operandType.getWidth(),
+                                                sourceType.getWidth() - 1));
         lhs = jeff::IntBinaryOp::create(rewriter, loc, lhs, sign,
                                         jeff::IntBinaryOperation::_xor);
         rhs = jeff::IntBinaryOp::create(rewriter, loc, rhs, sign,
                                         jeff::IntBinaryOperation::_xor);
       }
       predicate = unsignedPredicate;
-      if (predicate == arith::CmpIPredicate::ugt ||
-          predicate == arith::CmpIPredicate::uge) {
+      if (predicate == Pred::ugt || predicate == Pred::uge) {
         std::swap(lhs, rhs);
       }
-      auto operation = predicate == arith::CmpIPredicate::eq ||
-                               predicate == arith::CmpIPredicate::ne
-                           ? jeff::IntComparisonOperation::_eq
-                       : predicate == arith::CmpIPredicate::ult ||
-                               predicate == arith::CmpIPredicate::ugt
+      auto operation = predicate == Pred::ne ? jeff::IntComparisonOperation::_eq
+                       : predicate == Pred::ult || predicate == Pred::ugt
                            ? jeff::IntComparisonOperation::_ltU
                            : jeff::IntComparisonOperation::_lteU;
       Value result =
           jeff::IntComparisonOp::create(rewriter, loc, lhs, rhs, operation);
-      if (predicate == arith::CmpIPredicate::ne) {
+      if (predicate == Pred::ne) {
         result = jeff::IntBinaryOp::create(
             rewriter, loc, result,
             integerConstant(rewriter, loc, type, APInt(1, 1)),

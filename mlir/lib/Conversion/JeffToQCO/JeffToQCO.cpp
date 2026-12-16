@@ -58,6 +58,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -394,6 +395,41 @@ static bool isLinearType(Type t) {
   return isa<QubitType, jeff::QubitType, jeff::QuregType>(t);
 }
 
+/// QCO returns borrowed wires last. Preserve the relative order of both
+/// classical and quantum results, including their attributes and call uses.
+template <typename Op>
+static void normalizeResults(Op op, IRRewriter& rewriter) {
+  auto types = op.getResultTypes();
+  const auto classical = [](Type type) { return !isLinearType(type); };
+  if (std::is_partitioned(types.begin(), types.end(), classical)) {
+    return;
+  }
+  auto order = llvm::to_vector(llvm::seq(op.getNumResults()));
+  std::ranges::stable_partition(
+      order, [&](unsigned i) { return classical(types[i]); });
+  const auto reorder = [&](auto values) {
+    return llvm::map_to_vector(order, [&](unsigned i) { return values[i]; });
+  };
+  if (auto attrs = op.getResAttrsAttr()) {
+    op.setResAttrsAttr(rewriter.getArrayAttr(reorder(attrs)));
+  }
+  if constexpr (std::is_same_v<Op, func::FuncOp>) {
+    op.setType(rewriter.getFunctionType(op.getArgumentTypes(), reorder(types)));
+    op.walk([&](func::ReturnOp ret) {
+      ret->setOperands(reorder(ret.getOperands()));
+    });
+  } else {
+    rewriter.setInsertionPoint(op);
+    auto* call = rewriter.clone(*op);
+    SmallVector<Value> results(order.size());
+    for (auto [result, index] : llvm::zip_equal(call->getResults(), order)) {
+      result.setType(types[index]);
+      results[index] = result;
+    }
+    rewriter.replaceOp(op, results);
+  }
+}
+
 /// Returns the CBit type represented by a static one-dimensional i1 tensor.
 static cbit::RegisterType getCBitType(Type type) {
   const auto tensorType = dyn_cast<RankedTensorType>(type);
@@ -501,6 +537,20 @@ static void moveRegion(Region& source, Region& dest,
   }
 }
 
+/// Case zero handles false. True dispatches to case one or the default.
+static SmallVector<Region*, 2> booleanBranches(jeff::SwitchOp op) {
+  auto cases = op.getBranches();
+  if (!op.getSelection().getType().isInteger(1) || cases.empty() ||
+      cases.size() > 2) {
+    return {};
+  }
+  auto& onTrue = cases.size() == 1 ? op.getDefault() : cases[1];
+  if (cases.front().empty() || onTrue.empty()) {
+    return {};
+  }
+  return {&cases.front(), &onTrue};
+}
+
 /// Resolve the reference represented by a forwarded or updated classical array.
 static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
                                ConversionPatternRewriter& rewriter) {
@@ -522,18 +572,18 @@ static Value forwardedRegister(Value value, Block& block, ValueRange inputs,
     return inputs[argument.getArgNumber()];
   }
   if (auto selection = value.getDefiningOp<jeff::SwitchOp>()) {
-    if (!selection.getSelection().getType().isInteger(1) ||
-        selection.getBranches().size() != 2) {
+    auto branches = booleanBranches(selection);
+    if (branches.empty()) {
       return {};
     }
     // Boolean cases are exhaustive. Resolve their common input before
     // following it into the enclosing region.
     Value input;
     const auto resultIndex = cast<OpResult>(value).getResultNumber();
-    for (auto& region : selection.getBranches()) {
+    for (auto* region : branches) {
       auto reference = forwardedRegister(
-          region.front().getTerminator()->getOperand(resultIndex),
-          region.front(), selection.getInValues(), rewriter);
+          region->front().getTerminator()->getOperand(resultIndex),
+          region->front(), selection.getInValues(), rewriter);
       if (!reference || (input && input != reference)) {
         return {};
       }
@@ -866,23 +916,16 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
   LogicalResult
   matchAndRewrite(jeff::SwitchOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    if (!adaptor.getSelection().getType().isInteger(1)) {
-      return rewriter.notifyMatchFailure(op, "qco.if requires an i1 selector");
-    }
-    if (op.getDefault().empty()) {
+    auto branches = booleanBranches(op);
+    if (branches.empty()) {
       return rewriter.notifyMatchFailure(op,
-                                         "qco.if requires a default branch");
+                                         "expected a complete Boolean switch");
     }
-    if (op.getBranches().size() != 2) {
-      return rewriter.notifyMatchFailure(
-          op, "qco.if requires exactly two branches");
-    }
-
     auto inValues = adaptor.getInValues();
 
     SmallVector<Value> qubits;
-    for (auto [argument, adapted] : llvm::zip_equal(
-             op.getBranches()[0].front().getArguments(), inValues)) {
+    for (auto [argument, adapted] :
+         llvm::zip_equal(branches.front()->front().getArguments(), inValues)) {
       if (isLinearType(argument.getType())) {
         qubits.push_back(adapted);
       }
@@ -895,10 +938,10 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
         linearTypes.push_back(typeConverter->convertType(type));
         linearIndices.push_back(index);
       } else if (getClassicalStorageType(type, typeConverter)) {
-        for (auto& region : op.getBranches()) {
+        for (auto* region : branches) {
           auto reference = forwardedRegister(
-              region.front().getTerminator()->getOperand(index), region.front(),
-              inValues, rewriter);
+              region->front().getTerminator()->getOperand(index),
+              region->front(), inValues, rewriter);
           if (!reference || (results[index] && results[index] != reference)) {
             return rewriter.notifyMatchFailure(
                 op,
@@ -921,9 +964,9 @@ struct ConvertJeffSwitchOpToQCO final : OpConversionPattern<jeff::SwitchOp> {
                               linearTypes, adaptor.getSelection(), qubits);
     SmallVector<unsigned> yielded = classicalIndices;
     llvm::append_range(yielded, linearIndices);
-    moveRegion<YieldOp>(op.getBranches()[0], qcoIf.getElseRegion(), rewriter,
+    moveRegion<YieldOp>(*branches[0], qcoIf.getElseRegion(), rewriter,
                         typeConverter, inValues, yielded);
-    moveRegion<YieldOp>(op.getBranches()[1], qcoIf.getThenRegion(), rewriter,
+    moveRegion<YieldOp>(*branches[1], qcoIf.getThenRegion(), rewriter,
                         typeConverter, inValues, yielded);
     for (auto [index, result] : llvm::zip_equal(yielded, qcoIf.getResults())) {
       results[index] = result;
@@ -1164,6 +1207,10 @@ protected:
       if (isa<func::FuncOp, func::CallOp, jeff::QuregExtractIndexOp,
               jeff::SwitchOp, jeff::ForOp, jeff::WhileOp>(operation)) {
         convertBoundaryTypes(operation, sourceQubit, qubit);
+        if (auto call = dyn_cast<func::CallOp>(operation)) {
+          normalizeResults(call, rewriter);
+          return WalkResult::skip();
+        }
       } else if (!isa<jeff::QuregInsertIndexOp, jeff::YieldOp, func::ReturnOp>(
                      operation) &&
                  (llvm::is_contained(operation->getOperandTypes(), qubit) ||
@@ -1281,6 +1328,7 @@ protected:
       }
       // A jeff module is a complete program with one external entry point.
       function.setPrivate();
+      normalizeResults(function, rewriter);
     }
 
     // Configure conversion target
