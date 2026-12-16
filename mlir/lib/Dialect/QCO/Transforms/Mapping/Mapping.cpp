@@ -1028,21 +1028,18 @@ private:
   /// Consecutive layers of the same pair contribute one interaction.
   struct Lookahead {
     Window window;
-    Window previous;
-    Window current;
+    SmallVector<QubitIndex> partner;
 
     bool add(QubitIndex a, QubitIndex b, size_t limit) {
-      const auto& pair = current.emplace_back(std::minmax(a, b));
-      if (is_contained(previous, pair)) {
+      // Each wire can enter a layer only once. The pair repeats exactly
+      // when neither wire met another partner or crossed a barrier.
+      if (partner[a] == b && partner[b] == a) {
         return false;
       }
-      window.push_back(pair);
+      partner[a] = b;
+      partner[b] = a;
+      window.push_back(std::minmax(a, b));
       return window.size() - 1 == limit;
-    }
-
-    void nextLayer() {
-      previous.swap(current);
-      current.clear();
     }
   };
 
@@ -1054,10 +1051,11 @@ private:
     SmallVector<const Step*> positions;
     // pending[q] names the partner that q is waiting for.
     SmallVector<QubitIndex> pending;
-    SmallVector<QubitIndex> active;
-    SmallVector<QubitIndex> next;
+    // Rotate these worklists in constant time, even for short layers.
+    std::vector<QubitIndex> active;
+    std::vector<QubitIndex> next;
     // Routing waits for a SWAP. Lookahead waits for a complete layer.
-    SmallVector<QubitIndex> deferred;
+    std::vector<QubitIndex> deferred;
     DenseMap<Operation*, SmallVector<QubitIndex>> barriers;
     Lookahead lookahead;
 
@@ -1089,8 +1087,7 @@ private:
         std::ranges::sort(wires, {}, site);
       }
       deferred.clear();
-      lookahead.previous.clear();
-      lookahead.current.clear();
+      lookahead.partner.assign(pending.size(), Step::NO_PARTNER);
       walk<Direction, RoutingMode::Lookahead>(state, env, limit);
     }
 
@@ -1135,6 +1132,9 @@ private:
             wires.push_back(q);
             if (wires.size() == op->getNumOperands()) {
               if constexpr (Mode == RoutingMode::Lookahead) {
+                for (const auto v : wires) {
+                  lookahead.partner[v] = Step::NO_PARTNER;
+                }
                 llvm::append_range(deferred, wires);
               } else {
                 if (state.costs) {
@@ -1191,7 +1191,6 @@ private:
               release(q);
             }
             deferred.clear();
-            lookahead.nextLayer();
           }
         }
         active.swap(next);
