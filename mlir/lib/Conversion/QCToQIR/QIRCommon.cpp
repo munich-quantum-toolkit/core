@@ -369,12 +369,9 @@ LoweringState::nativeOperation(StringRef name, ValueRange qubits,
     }
     sites.push_back(*index);
   }
-  SmallVector<std::optional<double>> values;
-  for (auto parameter : parameters) {
-    values.push_back(mqt::valueToDouble(parameter));
-  }
   return nativeTarget->findOperation(
-      name, qubits.size(), values,
+      name, qubits.size(), parameters.size(),
+      [&](size_t i) { return parameters[i]; },
       sites.size() == qubits.size()
           ? std::optional<ArrayRef<CompilerTarget::SiteId>>(sites)
           : std::nullopt,

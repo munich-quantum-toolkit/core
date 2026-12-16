@@ -3780,12 +3780,15 @@ private:
     // Read the parameters of the matched gate: a `u2` that is promoted to `u`
     // has `pi / 2` before its own parameters.
     bool promoteU2 = false;
-    const auto parameterAt = [&](size_t i) -> std::optional<double> {
-      if (!promoteU2) {
-        return constantGateParameter(parameters[i]);
+    const auto parameterAt = [&](size_t i) -> mqt::FloatParameter {
+      if (promoteU2 && i == 0) {
+        return std::numbers::pi / 2.;
       }
-      return i == 0 ? std::numbers::pi / 2.
-                    : constantGateParameter(parameters[i - 1]);
+      auto value = parameters[i - static_cast<size_t>(promoteU2)];
+      if (auto constant = constantGateParameter(value)) {
+        return *constant;
+      }
+      return value;
     };
     const auto symbol = body.getBaseSymbol();
     const auto compatibleSpelling = [this, symbol,
@@ -3834,7 +3837,7 @@ private:
         if (!fixed) {
           continue;
         }
-        const auto value = parameterAt(index);
+        const auto value = mqt::parameterToConstantDouble(parameterAt(index));
         if (!value ||
             std::abs(*value - *fixed) > mqt::PARAMETER_COMPARISON_TOLERANCE) {
           return fail(unitary, "native gate '" + call.symbol +

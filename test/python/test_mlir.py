@@ -1358,7 +1358,7 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
         ("inverse", "cz", 0),
         ("sum", "rzz", 1),
         ("diagonal", "cz", 2),
-        ("diagonal_reversed", "bounded_rzz", 2),
+        ("diagonal_reversed", "bounded_rzz", 1),
         ("cartan", "cz", 2),
         ("cartan", "ecr", 2),
         ("cartan", "iswap", 2),
@@ -1432,8 +1432,6 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
     assert result.count_ops().get(native, 0) <= expected_entanglers
     if shape == "cartan" and entangler == "rzz":
         assert sum(result.count_ops().get(gate, 0) for gate in ["rx", "rz"]) <= 12
-    if entangler == "bounded_rzz":
-        assert all(0 <= item.operation.params[0] <= np.pi / 2 for item in result.data if item.operation.name == native)
     for values in [
         (0.0, 0.0, 0.0),
         (0.0, np.pi / 2, 0.0),
@@ -1444,8 +1442,13 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
         (1e300, -1e300, 1e20),
     ]:
         bindings = dict(zip([a, b, c], values, strict=True))
+        bound = result.assign_parameters(bindings, strict=False)
+        if entangler == "bounded_rzz":
+            assert all(
+                0 <= item.operation.params[0] <= np.pi / 2 for item in bound.data if item.operation.name == native
+            )
         assert np.allclose(
-            Operator.from_circuit(result.assign_parameters(bindings, strict=False)).data,
+            Operator.from_circuit(bound).data,
             Operator(source.assign_parameters(bindings, strict=False)).data,
             atol=1e-10,
             rtol=0,

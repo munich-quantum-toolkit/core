@@ -18,6 +18,8 @@
 
 #include "nanobind/nanobind.h"
 
+#include "mlir/IR/Value.h"
+
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
@@ -139,6 +141,8 @@ public:
   struct Unary {
     UnaryParameterKind operation;
     std::shared_ptr<const Parameter> operand;
+    /// Borrowed during export for the target's symbolic angle check.
+    mlir::Value source;
   };
 
   struct Binary {
@@ -166,10 +170,12 @@ public:
   }
 
   [[nodiscard]] static Parameter unary(const UnaryParameterKind operation,
-                                       Parameter operand) {
+                                       Parameter operand,
+                                       mlir::Value source = {}) {
     return Parameter(Unary{
         .operation = operation,
         .operand = std::make_shared<const Parameter>(std::move(operand)),
+        .source = source,
     });
   }
 

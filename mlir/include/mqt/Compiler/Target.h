@@ -12,6 +12,7 @@
 
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -573,10 +574,14 @@ public:
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
 
-  /// Resolve parameter values on demand when a capability constrains them.
+  /// Resolve constants or SSA values only for constrained parameters.
+  using ParameterLookup =
+      llvm::function_ref<std::optional<mqt::FloatParameter>(size_t)>;
+
+  /// Accept a symbolic parameter if its entire known range is supported.
   [[nodiscard]] OperationMatch
   findOperation(llvm::StringRef name, size_t arity, size_t numParameters,
-                llvm::function_ref<std::optional<double>(size_t)> parameterAt,
+                ParameterLookup parameterAt,
                 std::optional<llvm::ArrayRef<SiteId>> sites, size_t numControls,
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;

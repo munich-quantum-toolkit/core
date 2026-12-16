@@ -1112,7 +1112,7 @@ def test_native_controlled_gate_preserves_name_and_phase(gate: Gate, name: str) 
     [(RXXGate, False), (RYYGate, False), (RZXGate, False), (RZZGate, False), (RZZGate, True)],
 )
 def test_fractional_pauli_synthesis(entangler: type[RXXGate | RYYGate | RZXGate | RZZGate], *, with_cz: bool) -> None:
-    """Numeric rotations fold into the native interval; runtime values use fixed gates."""
+    """Fold numeric and symbolic rotations into the native interval."""
     source = Target(num_qubits=2)
     source.add_instruction(RXGate(Parameter("rx")))
     source.add_instruction(RZGate(Parameter("rz")))
@@ -1170,6 +1170,12 @@ def test_parameter_bound_contract() -> None:
     )
     for angle, supported in ((0, True), (pi / 2, True), (-0.1, False), (pi, False), (None, False)):
         assert target.supports_operation("rzz", 2, 1, parameters=[angle]) is supported
+    # A sine may be negative even though its upper bound fits.
+    program = QCProgram.from_openqasm_str(
+        'OPENQASM 3.0; include "stdgates.inc"; input float[64] theta; rzz(sin(theta)) $0, $1;'
+    )
+    with pytest.raises(RuntimeError, match="target operation cannot be emitted as native Qiskit rzz"):
+        program.to_qiskit(target=target)
     for bounds in ([(1, 0)], [(float("nan"), 1)], [(0, 1), None]):
         with pytest.raises(ValueError, match="parameter bounds"):
             capability("rzz", 2, 1, parameter_bounds=bounds)

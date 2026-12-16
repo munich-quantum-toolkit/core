@@ -31,9 +31,6 @@
 namespace mlir::qco {
 
 class UnitaryOpInterface;
-namespace decomposition {
-struct PauliRotationCounts;
-} // namespace decomposition
 
 /// Return the forward matrix of a constant single-qubit run member.
 [[nodiscard]] std::optional<Matrix2x2>
@@ -134,8 +131,7 @@ public:
   [[nodiscard]] std::optional<Selection>
   select(const Matrix4x4& matrix, const CompilerTarget& target, Sites sites);
   [[nodiscard]] static std::optional<Selection>
-  select(decomposition::PauliRotationCounts rotations,
-         const CompilerTarget& target, Sites sites);
+  select(size_t rotations, const CompilerTarget& target, Sites sites);
 
   /// Construct the cheapest supported recipe, trying the next on failure.
   ///
