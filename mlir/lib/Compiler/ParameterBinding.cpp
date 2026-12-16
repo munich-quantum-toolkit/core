@@ -23,18 +23,15 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Rewrite/FrozenRewritePatternSet.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
-#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/BitVector.h"
@@ -77,48 +74,16 @@ static std::vector<std::string> parameterNames(ModuleOp moduleOp) {
   return names;
 }
 
-// Propagate scalar bindings through single-use arithmetic without creating a
-// constant operation for every intermediate result.
-static FloatAttr foldScalarChain(BlockArgument argument, FloatAttr value) {
-  while (argument.hasOneUse()) {
-    auto* user = *argument.user_begin();
-    if (user->getNumResults() != 1 || !user->getResult(0).getType().isF64() ||
-        !isPure(user)) {
-      break;
-    }
-    SmallVector<Attribute, 2> inputs;
-    for (auto operand : user->getOperands()) {
-      Attribute input = value;
-      if (operand != argument && !matchPattern(operand, m_Constant(&input))) {
-        return value;
-      }
-      inputs.push_back(input);
-    }
-    SmallVector<OpFoldResult, 1> result;
-    if (failed(user->fold(inputs, result)) || result.size() != 1) {
-      break;
-    }
-    auto folded =
-        dyn_cast_if_present<FloatAttr>(dyn_cast<Attribute>(result.front()));
-    if (!folded) {
-      break;
-    }
-    value = folded;
-    user->getResult(0).replaceAllUsesWith(argument);
-    user->erase();
-  }
-  return value;
-}
-
 // A fully bound, straight-line circuit only needs residual arithmetic
 // folded. Keep the canonicalizer for control flow and reducible modifiers.
-static bool collectScalarOps(func::FuncOp entry,
-                             SmallVectorImpl<Operation*>& arithmetic) {
+static bool foldScalarOps(func::FuncOp entry) {
   if (entry.getNumArguments() != 0 || !entry.getBody().hasOneBlock()) {
     return false;
   }
+  SmallVector<Operation*> arithmetic;
   const auto scan = entry.getBody().walk([&](Operation* op) {
-    if (isa<arith::ConstantOp, func::ReturnOp, qco::CtrlOp>(op) ||
+    if (isa<arith::ConstantOp, func::ReturnOp, qco::CtrlOp, qco::StaticOp,
+            qco::SinkOp>(op) ||
         isa_and_present<qtensor::QTensorDialect>(op->getDialect()) ||
         (op->getNumRegions() == 0 && isa<qco::UnitaryOpInterface>(op))) {
       return WalkResult::advance();
@@ -137,7 +102,21 @@ static bool collectScalarOps(func::FuncOp entry,
     }
     return WalkResult::interrupt();
   });
-  return !scan.wasInterrupted();
+  if (scan.wasInterrupted()) {
+    return false;
+  }
+  if (!arithmetic.empty()) {
+    OperationFolder folder(entry.getContext());
+    for (auto* op : arithmetic) {
+      (void)folder.tryToFold(op);
+    }
+    entry.walk([](arith::ConstantOp op) {
+      if (op->use_empty()) {
+        op.erase();
+      }
+    });
+  }
+  return true;
 }
 
 static LogicalResult bind(ModuleOp moduleOp,
@@ -203,9 +182,6 @@ static LogicalResult bind(ModuleOp moduleOp,
   }
   llvm::BitVector erased(entry.getNumArguments());
   for (auto [argument, attribute] : replacements) {
-    if (auto scalar = dyn_cast<FloatAttr>(attribute)) {
-      attribute = foldScalarChain(argument, scalar);
-    }
     builder.setInsertionPointToStart(&entry.getBody().front());
     auto constant =
         arith::ConstantOp::create(builder, entry.getLoc(), attribute);
@@ -215,12 +191,7 @@ static LogicalResult bind(ModuleOp moduleOp,
   if (failed(entry.eraseArguments(erased))) {
     return failure();
   }
-  SmallVector<Operation*> arithmetic;
-  if (collectScalarOps(entry, arithmetic)) {
-    if (!arithmetic.empty() && failed(applyOpPatternsGreedily(
-                                   arithmetic, FrozenRewritePatternSet{}))) {
-      return failure();
-    }
+  if (foldScalarOps(entry)) {
     return verify(entry);
   }
   auto pm = PassManager::on<func::FuncOp>(moduleOp.getContext());
