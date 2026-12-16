@@ -127,21 +127,26 @@ public:
     const decomposition::TwoQubitNativeDecomposition* native;
   };
 
-  /// Choose the lowest two-qubit count; preserve target order on ties.
+  /// Minimize native interactions. On ties, avoid bounded rotations,
+  /// then preserve target order.
   [[nodiscard]] std::optional<Selection>
   select(const Matrix4x4& matrix, const CompilerTarget& target, Sites sites);
   [[nodiscard]] static std::optional<Selection>
   select(size_t rotations, const CompilerTarget& target, Sites sites);
 
+  /// Fusion before routing keeps more choices open for later rewrites.
+  enum class Stage : uint8_t { BeforeRouting, NativeSynthesis };
+
   /// Construct the cheapest supported recipe, trying the next on failure.
   ///
   /// The optional benefit test runs before factor construction. Rejection
   /// stops selection, so accepting a count must also accept smaller counts.
-  /// The returned native pointer is invalidated by the next decomposition
-  /// query.
+  /// Before routing, preserve the target's preferred basis on ties so that
+  /// rotations can still fuse. The next query invalidates the pointer.
   [[nodiscard]] std::optional<SelectedDecomposition>
   decompose(const Matrix4x4& matrix, const CompilerTarget& target, Sites sites,
-            function_ref<bool(size_t)> improves = {});
+            function_ref<bool(size_t)> improves = {},
+            Stage stage = Stage::NativeSynthesis);
 
   /// Native two-qubit count.
   ///

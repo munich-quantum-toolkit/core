@@ -344,6 +344,13 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
+When two decompositions use the same number of entanglers, final synthesis
+prefers one without angle bounds. For example, choosing CZ over a bounded RZZ
+can save the pulses needed to reverse the rotation's sign. An arbitrary ZZ
+rotation still uses a single RZZ when it would take two CZ gates. Before
+routing, fusion keeps the target's preferred basis on ties so that later passes
+can still combine rotation gates.
+
 On an explicit coupling graph, a SWAP can bring the next pair of qubits
 together. The mapper can use that move directly. For straight-line circuits
 without delays on a graph with uniform gate support, the compiler can also try

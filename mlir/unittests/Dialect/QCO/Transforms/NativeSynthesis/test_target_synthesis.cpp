@@ -1113,7 +1113,10 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
   using mlir::qco::Matrix4x4;
   using mlir::qco::NativeCostAnalysis;
   using mlir::qco::decomposition::TwoQubitWeylDecomposition;
+  // RZZ saves an entangler for one arbitrary axis. At equal count,
+  // CZ needs no sign correction for a bounded angle.
   const std::array cases{
+      std::tuple{std::array{.3, 0., 0.}, GateKind::RZZ, 1U},
       std::tuple{std::array{.3, .2, .05}, GateKind::SQRTISWAP, 2U},
       std::tuple{std::array{std::numbers::pi / 4., 0., 0.}, GateKind::CZ, 1U},
       std::tuple{std::array{.3, .2, 0.}, GateKind::CZ, 2U},
@@ -1130,6 +1133,9 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
               valid(OperationCapability::create("u", 1, 3)),
               valid(OperationCapability::create("gphase", 0, 1)),
               valid(OperationCapability::create("cz", 2, 0, placements)),
+              valid(OperationCapability::create(
+                  "rzz", 2, 1, placements, std::nullopt, std::nullopt, {},
+                  std::nullopt, {std::pair{0., std::numbers::pi / 2.}})),
               valid(OperationCapability::create(
                   alias ? "sqrt_iswap" : "xx_plus_yy", 2, alias ? 0 : 2,
                   placements, std::nullopt, std::nullopt,
@@ -1169,6 +1175,13 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
         ASSERT_TRUE(decomposition);
         EXPECT_EQ(decomposition->selection.entangler.gate, entangler);
         EXPECT_EQ(decomposition->native->numBasisUses, count);
+        const auto early =
+            analysis.decompose(matrix, target, sites, {},
+                               NativeCostAnalysis::Stage::BeforeRouting);
+        ASSERT_TRUE(early);
+        EXPECT_EQ(early->selection.entangler.gate,
+                  entangler == GateKind::CZ ? GateKind::RZZ : entangler);
+        EXPECT_EQ(early->native->numBasisUses, count);
         EXPECT_FALSE(
             analysis.decompose(matrix, target, sites,
                                [count](size_t cost) { return cost < count; }));
@@ -1195,6 +1208,8 @@ TEST_F(TargetSynthesisTest, NativeCostSelectsCheapestAvailableEntangler) {
             *actual, target, mlir::qco::createTargetNativeSynthesis())));
         EXPECT_EQ(countOps<CtrlOp>(*actual),
                   entangler == GateKind::CZ ? count : 0U);
+        EXPECT_EQ(countOps<mlir::qco::RZZOp>(*actual),
+                  entangler == GateKind::RZZ ? count : 0U);
         EXPECT_EQ(countOps<mlir::qco::XXPlusYYOp>(*actual),
                   entangler == GateKind::SQRTISWAP ? count : 0U);
         ASSERT_TRUE(mlir::succeeded(

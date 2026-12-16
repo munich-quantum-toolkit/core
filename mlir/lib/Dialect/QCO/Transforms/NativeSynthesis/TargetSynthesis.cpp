@@ -745,6 +745,14 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
 }
 
 using Selection = NativeCostAnalysis::Selection;
+using Stage = NativeCostAnalysis::Stage;
+
+// A bounded rotation may need conjugating pulses for a negative angle.
+static auto recipeCost(const Selection& recipe) {
+  using Angles = CompilerTarget::AngleSupport;
+  return std::pair{recipe.count,
+                   recipe.entangler.angles == Angles::ZeroToHalfPi};
+}
 
 /// The target already verified uniform support for every listed entangler.
 /// Explicit placements still require checking site IDs and connectivity.
@@ -763,9 +771,9 @@ static std::optional<Selection> selectEntangler(const CompilerTarget& target,
   std::optional<Selection> best;
   for (const auto entangler : target.synthesisEntanglers()) {
     if (const auto reverse = recipeOrder(target, entangler, sites)) {
-      const auto count = cost(entangler);
-      if (!best || count < best->count) {
-        best.emplace(entangler, *reverse, count);
+      const Selection candidate{entangler, *reverse, cost(entangler)};
+      if (!best || recipeCost(candidate) < recipeCost(*best)) {
+        best = candidate;
       }
     }
   }
@@ -806,7 +814,8 @@ NativeCostAnalysis::select(size_t rotations, const CompilerTarget& target,
 std::optional<NativeCostAnalysis::SelectedDecomposition>
 NativeCostAnalysis::decompose(const Matrix4x4& matrix,
                               const CompilerTarget& target, Sites sites,
-                              function_ref<bool(size_t)> improves) {
+                              function_ref<bool(size_t)> improves,
+                              Stage stage) {
   std::array<std::optional<decomposition::TwoQubitWeylDecomposition>, 2> weyl;
   // For emission the local factors depend on operand order. Keep the
   // decomposition for each order and retry the next basis on failure.
@@ -828,7 +837,10 @@ NativeCostAnalysis::decompose(const Matrix4x4& matrix,
     }
   }
   while (!choices.empty()) {
-    auto* const best = std::ranges::min_element(choices, {}, &Selection::count);
+    auto* const best =
+        stage == Stage::BeforeRouting
+            ? std::ranges::min_element(choices, {}, &Selection::count)
+            : std::ranges::min_element(choices, {}, recipeCost);
     if (improves && !improves(best->count)) {
       return std::nullopt;
     }
@@ -1577,7 +1589,7 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
                                 CompilerTarget::SynthesisBasis basis,
                                 const CompilerTarget* target,
                                 const SiteMap* sites,
-                                NativeCostAnalysis& analysis, bool shrinkOnly) {
+                                NativeCostAnalysis& analysis, Stage stage) {
   auto run = scanFusableTwoQubitRun(head, headMatrix);
   if (run.ops.size() < 2 ||
       (run.numTwoQ == 1 && getWeylVertex(head.getOperation()))) {
@@ -1588,7 +1600,7 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
     if (acceptedCost == count) {
       return true;
     }
-    if ((shrinkOnly && count >= run.numTwoQ) ||
+    if ((stage == Stage::BeforeRouting && count >= run.numTwoQ) ||
         (target != nullptr
              ? !reducesNativeCost(run, count, *target, sites, analysis)
              : count >= run.numTwoQ)) {
@@ -1601,8 +1613,8 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   const decomposition::TwoQubitNativeDecomposition* native = nullptr;
   if (target != nullptr) {
     const auto placement = getOperationSites(head.getInputQubits(), sites);
-    const auto selected = analysis.decompose(run.composed, *target,
-                                             knownSites(placement), improves);
+    const auto selected = analysis.decompose(
+        run.composed, *target, knownSites(placement), improves, stage);
     if (!selected) {
       return false;
     }
@@ -1792,9 +1804,8 @@ static bool foldPauliConjugation(IRRewriter& rewriter, CtrlOp first) {
 static FailureOr<bool>
 fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
              const CompilerTarget::SynthesisBasis& basis,
-             NativeCostAnalysis& analysis,
-             const CompilerTarget* target = nullptr,
-             const SiteMap* sites = nullptr, bool shrinkOnly = false,
+             NativeCostAnalysis& analysis, const CompilerTarget* target,
+             const SiteMap* sites, Stage stage,
              decomposition::SingleQubitRunFusion* oneQubitFusion = nullptr) {
   bool twoQubitChanged = false;
   // A run's successors have already been visited when its head erases them.
@@ -1818,13 +1829,14 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
           return WalkResult::advance();
         }
         if (auto ctrl = dyn_cast<CtrlOp>(operation);
-            ctrl && !shrinkOnly && basis.entangler->parameterized() &&
+            ctrl && stage == Stage::NativeSynthesis &&
+            basis.entangler->parameterized() &&
             foldPauliConjugation(rewriter, ctrl)) {
           twoQubitChanged = true;
         } else if (!feedsFromSameTwoQubitRun(unitary)) {
           twoQubitChanged |=
               fuseTwoQubitGateRun(rewriter, unitary, *matrix, basis, target,
-                                  sites, analysis, shrinkOnly);
+                                  sites, analysis, stage);
         }
         return WalkResult::advance();
       });
@@ -1935,7 +1947,7 @@ protected:
     decomposition::mergeDiagonalRotations(rewriter, moduleOp);
     NativeCostAnalysis analysis(compilationSeed(moduleOp, 2023));
     const auto changed = fuseGateRuns(rewriter, moduleOp, *basis, analysis,
-                                      target, nullptr, true);
+                                      target, nullptr, Stage::BeforeRouting);
     if (failed(changed) ||
         (*changed && failed(mlir::mqt::normalizeGlobalPhases(moduleOp)))) {
       signalPassFailure();
@@ -2160,7 +2172,7 @@ protected:
           *targetBasis, &target,
           GreedyRewriteConfig{}.setListener(fusionListener));
       if (failed(fuseGateRuns(rewriter, moduleOp, *emissionBasis, analysis,
-                              &target, &*sites, false,
+                              &target, &*sites, Stage::NativeSynthesis,
                               equatorial ? nullptr : &fusion))) {
         signalPassFailure();
         return;
