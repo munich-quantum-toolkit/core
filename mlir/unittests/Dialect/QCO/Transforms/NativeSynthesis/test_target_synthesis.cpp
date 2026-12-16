@@ -1287,8 +1287,8 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesCircuitOrderInBothDirections) {
   auto b = SWAPOp::getUnitaryMatrix();
   b(3, 3) = std::polar(1.0, 0.37);
   for (const bool reverseOperands : {false, true}) {
-    const auto local =
-        HOp::getUnitaryMatrix().embedInTwoQubit(reverseOperands ? 1 : 0);
+    const auto local = (RYOp::unitaryMatrix(0.37) * HOp::getUnitaryMatrix())
+                           .embedInTwoQubit(reverseOperands ? 1 : 0);
     const auto c = (b * local * a).adjoint();
     auto moduleOp = build([&](QCOProgramBuilder& builder) {
       auto q0 = builder.staticQubit(0);
@@ -1296,7 +1296,7 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesCircuitOrderInBothDirections) {
       const std::array matrices{a, b, c};
       for (size_t i = 0; i < matrices.size(); ++i) {
         if (i == 1) {
-          q0 = builder.h(q0);
+          q0 = builder.ry(0.37, builder.h(q0));
         }
         auto values = builder.unitary(
             reverseOperands ? ValueRange{q1, q0} : ValueRange{q0, q1},
@@ -1327,7 +1327,7 @@ TEST_F(TargetSynthesisTest, NativeCostPreservesCircuitOrderInBothDirections) {
         tracker.append(gate, gate.isTwoQubit() ? llvm::ArrayRef(vertices)
                                                : llvm::ArrayRef<size_t>{0});
       }
-      // The circuit product C B H A is identity; reversing it is not.
+      // Only the correct order of both local gates gives the identity.
       auto completed = tracker;
       EXPECT_EQ(completed.score(), (std::pair<size_t, size_t>{0, 0}));
       EXPECT_EQ(tracker.swapCostAdjustment(0, 1, 3), 0);

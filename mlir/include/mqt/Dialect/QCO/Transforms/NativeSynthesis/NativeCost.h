@@ -243,10 +243,6 @@ private:
     bool composed = false;
   };
 
-  /// Include the single-qubit suffix encountered first in backward traversal.
-  ///
-  /// Its matrix remains in forward circuit order.
-  Matrix4x4 withTrailingGates(Matrix4x4 matrix, size_t a, size_t b) const;
   size_t pendingCost(size_t a, size_t b);
   void flush(size_t vertex);
   void appendPair(const Matrix4x4& matrix, size_t cost, size_t a, size_t b,
