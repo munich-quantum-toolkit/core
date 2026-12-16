@@ -626,9 +626,11 @@ and favors moves that bring ready pairs closer together, using later
 interactions to break ties. This requires a native cost estimate, nonzero
 lookahead, refinement rounds and search storage.
 
-When the lookahead can cover a full layer of disjoint pairs, the mapper also
-tries keeping the window fixed as the ready layer grows. With the default decay
-it can refine the placement with more weight on later interactions. The compiler
+A fixed window can omit some ready pairs on wide circuits. The mapper tries both
+the full layer and the fixed window from the same placement. It also tries a
+decay factor of 0.85 to give later interactions more weight. The mapper ranks
+refinements by estimated native two-qubit count, then two-qubit depth. An extra
+SWAP can reduce the count if it fuses with a neighboring gate. The compiler
 carries distinct routes within the same two-SWAP margin through native
 synthesis, since cleanup can reverse their estimated order.
 
@@ -637,9 +639,7 @@ mapper can try one additional forward route. It orders active wires and device
 sites with Cuthill–McKee and pairs the wires with the first sites in that order.
 This can move a wire to a spare site. The mapper tries the route only if it
 shortens the longest interaction and reduces the sum of squared distances
-weighted by interaction frequency. It keeps the route for native comparison only
-if the estimated two-qubit count decreases and estimated two-qubit depth does
-not increase.
+weighted by interaction frequency. The same ranking applies to this route.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
