@@ -18,6 +18,7 @@
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Support/Pauli.h"
 
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Operation.h"
@@ -40,6 +41,18 @@ namespace mlir::qco {
 
 /// Return the exact named inverse of a fixed QCO gate on the same wires.
 [[nodiscard]] std::optional<TypeID> getFixedGateInverseType(Operation* op);
+
+/// Return the axis preserved on every operand of a known Pauli rotation.
+[[nodiscard]] inline mqt::PauliAxis getCommutingAxis(Operation* op) {
+  using enum mqt::PauliAxis;
+  if (isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp, RZZOp>(op)) {
+    return Z;
+  }
+  if (isa<XOp, SXOp, SXdgOp, RXOp, RXXOp>(op)) {
+    return X;
+  }
+  return isa<YOp, RYOp, RYYOp>(op) ? Y : I;
+}
 
 /// Match a rotation whose only parameter adds on the same ordered wires.
 [[nodiscard]] inline bool isSingleAngleRotation(Operation* op) {
