@@ -1161,9 +1161,13 @@ private:
                 continue;
               }
               if (state.costs) {
-                state.costs->append(op, operand == 0
-                                            ? std::array{site, partner}
-                                            : std::array{partner, site});
+                const auto a = operand == 0 ? site : partner;
+                const auto b = operand == 0 ? partner : site;
+                if constexpr (Mode == RoutingMode::Cold) {
+                  state.costs->appendRecordedPair(op, a, b);
+                } else {
+                  state.costs->append(op, std::array{a, b});
+                }
               }
               release(other);
               release(q);

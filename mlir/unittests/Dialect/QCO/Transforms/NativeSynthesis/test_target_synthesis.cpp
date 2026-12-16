@@ -1689,6 +1689,9 @@ TEST_F(TargetSynthesisTest, SharedGateCostsRespectParametersAndSites) {
       costs.reset(mlir::qco::WireDirection::Forward);
       costs.append(gate, std::array{site, site + 1});
       EXPECT_EQ(costs.score(), std::pair(expected, expected));
+      costs.reset(mlir::qco::WireDirection::Forward);
+      costs.appendRecordedPair(gate, site, site + 1);
+      EXPECT_EQ(costs.score(), std::pair(expected, expected));
     };
     check(gates.front(), 1, 1);
     check(gates.back(), 1, 2);
@@ -1794,15 +1797,21 @@ TEST_F(TargetSynthesisTest, ColdCostKeepsRunsAcrossCancelingPairs) {
            mlir::qco::WireDirection::Forward,
            mlir::qco::WireDirection::Backward,
        }) {
-    costs.reset(direction);
-    for (size_t i = 0; i < ordered.size(); ++i) {
-      auto& [gate, vertices] =
-          ordered[direction == mlir::qco::WireDirection::Forward
-                      ? i
-                      : ordered.size() - i - 1];
-      costs.append(gate, vertices);
+    for (const bool recorded : {false, true}) {
+      costs.reset(direction);
+      for (size_t i = 0; i < ordered.size(); ++i) {
+        auto& [gate, vertices] =
+            ordered[direction == mlir::qco::WireDirection::Forward
+                        ? i
+                        : ordered.size() - i - 1];
+        if (recorded) {
+          costs.appendRecordedPair(gate, vertices[0], vertices[1]);
+        } else {
+          costs.append(gate, vertices);
+        }
+      }
+      EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
     }
-    EXPECT_EQ(costs.score(), (std::pair<size_t, size_t>{2, 2}));
   }
   EXPECT_EQ(printModule(*moduleOp), before);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(

@@ -658,6 +658,12 @@ NativeCostTable::precompute(Operation* root, uint64_t seed,
         if (target->hasUniformOperationSupport()) {
           gate.cost =
               analysis.operationCost(unitary, *target, std::nullopt, &*matrix);
+          // Neither traversal can cancel this gate if its two inputs
+          // come from different operations and its outputs diverge.
+          gate.isolated = unitary.getInputQubit(0).getDefiningOp() !=
+                              unitary.getInputQubit(1).getDefiningOp() &&
+                          *unitary.getOutputQubit(0).user_begin() !=
+                              *unitary.getOutputQubit(1).user_begin();
         }
         result->gates_.try_emplace(op, gate);
       }
@@ -1042,6 +1048,24 @@ void NativeCostTracker::appendSingle(const Matrix2x2& matrix, size_t vertex) {
     run.matrix.premultiplyByEmbedded1Q(matrix, vertex < partner ? 0 : 1);
     run.composed = !run.weylVertex;
   }
+}
+
+void NativeCostTracker::appendRecordedPair(Operation* operation, size_t a,
+                                           size_t b) {
+  if (!available_) {
+    return;
+  }
+  if (prepared_) {
+    auto it = prepared_->gates_.find(operation);
+    if (it != prepared_->gates_.end() && it->second.isolated &&
+        it->second.cost) {
+      const auto& gate = it->second;
+      appendPair(prepared_->entries_[*gate.index].matrix, *gate.cost, a, b,
+                 gate.weylVertex);
+      return;
+    }
+  }
+  append(operation, std::array{a, b});
 }
 
 void NativeCostTracker::append(Operation* operation,
