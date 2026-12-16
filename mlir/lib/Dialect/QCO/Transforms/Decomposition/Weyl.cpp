@@ -793,40 +793,32 @@ oneGate(const TwoQubitWeylDecomposition& target) {
 /// See supplemental Eqs. (3), (5)-(7): doi:10.1103/PhysRevLett.130.070601.
 static std::optional<TwoQubitNativeDecomposition>
 twoGates(const TwoQubitWeylDecomposition& target, uint64_t seed) {
-  const double x = target.a(), y = target.b(), z = target.c();
-  const double c = std::sin(x + y - z) * std::sin(x - y + z) *
-                   std::sin(-x - y - z) * std::sin(-x + y + z);
-  const auto split = 2. * std::sqrt(std::max(0., c));
-  // Rationalize sin^2(α/2) to avoid cancellation near α=0.
-  const auto sinX = std::sin(x);
-  const auto sinY = std::sin(y);
-  const auto sinZ = std::sin(z);
-  const auto cosY = std::cos(y);
-  const auto sum = sinX * sinX - sinY * sinY + sinZ * sinZ + split / 2.;
-  const auto product = 2. * sinX * sinZ * cosY;
-  const auto sinAlphaSquared = sum > 0. ? product * product / sum : 0.;
-  const auto alpha =
-      2. * std::asin(std::sqrt(std::clamp(sinAlphaSquared, 0., 1.)));
-  // Use the half-angle form near zero without losing precision near π.
-  const auto beta =
-      sum < .5 ? 2. * std::asin(std::sqrt(std::clamp(sum, 0., 1.)))
-               : std::acos(std::clamp(std::cos(2. * x) - std::cos(2. * y) +
-                                          std::cos(2. * z) - split,
-                                      -1., 1.));
-  const auto t = 2. * std::cos(x) * std::cos(z) * std::sin(y);
-  const auto numerator = t * t;
-  const auto denominator =
-      numerator + std::cos(2. * x) * std::cos(2. * y) * std::cos(2. * z);
-  // At CNOT the ratio is 0/0. Either limiting phase gives the same class.
-  const auto ratio = denominator > 0. ? numerator / denominator : 0.;
-  const auto gamma =
-      std::acos((z < 0. ? -1. : 1.) * std::sqrt(std::clamp(ratio, 0., 1.)));
-  const auto a = std::polar(std::cos(alpha / 2.), gamma);
-  const auto b = Complex(0., std::sin(alpha / 2.));
+  const auto x = target.a(), y = target.b();
+  // The two-gate region includes its boundary up to WEYL_TOLERANCE.
+  const double limit = std::max(0., x - y);
+  const auto z = std::clamp(target.c(), -limit, limit);
+  // Recover the sines of the two half angles from the sum and product
+  // identities. This form keeps the smaller root accurate near zero.
+  const auto sum = std::sin(x + y);
+  const auto diff = std::sin(limit);
+  const auto sinZ = std::abs(std::sin(z));
+  const auto zz = sinZ * sinZ;
+  const auto split =
+      std::sqrt(std::max(0., (sum * sum - zz) * (diff * diff - zz)));
+  const auto sinB = std::sqrt(sum * diff + zz + split);
+  const auto sinA = sinB > 0. ? (sum + diff) * sinZ / sinB : 0.;
+  // The smaller angle is at most pi/4. Compute cos(B) from
+  // cos(A) cos(B) exp(i gamma) to retain precision near CNOT.
+  const auto cosA = std::sqrt(1. - sinA * sinA);
+  const auto t = (sum - diff) * std::cos(z);
+  const auto w = std::cos(2. * x) * std::cos(2. * y) * std::cos(2. * z);
+  const Complex phase{z < 0. ? -t : t, std::sqrt(std::max(0., w))};
+  const auto cosB = std::abs(phase) / cosA;
+  const auto a = cosB > 0. ? phase / cosB : Complex(cosA);
+  const Complex b{0., sinA};
   const auto left = Matrix2x2::fromElements(a, b, b, std::conj(a));
-  const auto right = Matrix2x2::fromElements(
-      std::cos(beta / 2.), Complex(0., std::sin(beta / 2.)),
-      Complex(0., std::sin(beta / 2.)), std::cos(beta / 2.));
+  const auto right =
+      Matrix2x2::fromElements(cosB, Complex(0., sinB), Complex(0., sinB), cosB);
   const auto identity = Matrix2x2::identity();
   TwoQubitNativeDecomposition result{
       .numBasisUses = 2,

@@ -845,7 +845,7 @@ TEST(SqrtISwap, ChamberGridWithLocalFactorsAndPhase) {
 }
 
 TEST(SqrtISwap, NearChamberBoundaries) {
-  for (double epsilon : {1e-4, 1e-6, 1e-8, 1e-10}) {
+  for (double epsilon : {1e-4, 1e-6, 1e-8, 1e-10, 1.2e-12}) {
     const auto p = std::numbers::pi / 4.;
     for (const auto& coordinates : {
              std::array{epsilon, 0., 0.},
@@ -853,6 +853,7 @@ TEST(SqrtISwap, NearChamberBoundaries) {
              std::array{epsilon, epsilon, epsilon},
              std::array{p - epsilon, 0., 0.},
              std::array{p, epsilon, epsilon},
+             std::array{p - epsilon, p - epsilon, -.75 * epsilon},
              std::array{p - epsilon, .2, -.1},
              std::array{.3, .2, .1 - epsilon},
              std::array{.3, .2, .1 + epsilon},
@@ -873,8 +874,10 @@ TEST(SqrtISwap, NearChamberBoundaries) {
           countUnitary2QWeyl(canonical->coordinates(),
                              {.gate = CompilerTarget::GateKind::SQRTISWAP}),
           result->numBasisUses);
-      const auto overlap =
-          (target.adjoint() * reconstructSqrtISwap(*result)).trace();
+      const auto actual = reconstructSqrtISwap(*result);
+      EXPECT_TRUE(
+          actual.isApprox(canonical->unitaryMatrix(), 2. * WEYL_TOLERANCE));
+      const auto overlap = (target.adjoint() * actual).trace();
       EXPECT_GE(traceToFidelity(overlap), WEYL_DEFAULT_FIDELITY - 2e-15);
       EXPECT_NEAR(std::arg(overlap), 0., 1e-12);
       if (traceToFidelity(target.trace()) >= WEYL_DEFAULT_FIDELITY) {
