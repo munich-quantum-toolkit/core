@@ -507,9 +507,7 @@ planEulerAngles(OpBuilder& builder, Location loc,
     }
   };
   constexpr double pi = std::numbers::pi;
-  if ((basis.singleQubit == SingleQubitBasis::GPI ||
-       basis.singleQubit == SingleQubitBasis::R) &&
-      isConstantParameter(theta)) {
+  if (basis.isEquatorial() && isConstantParameter(theta)) {
     const auto sum = add(phi, lambda);
     const auto angle = mqt::parameterToConstantDouble(sum);
     if (angle && isNearZeroRotationAngle(mqt::normalizeAngle(*angle))) {
@@ -857,8 +855,7 @@ Value synthesizePauliRotation1Q(OpBuilder& builder, Location loc, Value qubit,
   }
   const auto native = basis.singleQubit;
   if (axis == PauliAxis::Z &&
-      (native == SingleQubitBasis::GPI || native == SingleQubitBasis::R ||
-       native == SingleQubitBasis::U)) {
+      (basis.isEquatorial() || native == SingleQubitBasis::U)) {
     auto phase = native == SingleQubitBasis::U
                      ? mqt::scaleParameter(builder, loc, angle, -0.5)
                      : RotationParameter{0.};
@@ -1055,9 +1052,7 @@ void synthesizeParameterizedUnitary1Q(
   };
   if (basis.singleQubit == SingleQubitBasis::U ||
       basis.singleQubit == SingleQubitBasis::ZYZ ||
-      basis.singleQubit == SingleQubitBasis::ZXZ ||
-      basis.singleQubit == SingleQubitBasis::R ||
-      basis.singleQubit == SingleQubitBasis::GPI ||
+      basis.singleQubit == SingleQubitBasis::ZXZ || basis.isEquatorial() ||
       basis.singleQubit == SingleQubitBasis::ZSXX) {
     qubit = emitParameterizedEulerAngles(
         rewriter, loc, qubit,

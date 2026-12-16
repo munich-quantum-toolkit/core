@@ -259,8 +259,12 @@ uses half and quarter turns about an equatorial axis. MQT Core's `gpi` synthesis
 option represents these using `R(π, φ)` and `R(π/2, φ)`, where `φ` is the axis
 angle in radians. A general single-qubit gate needs at most three pulses.
 Equatorial half and quarter turns need one pulse, and Hadamard and general Z
-rotations need at most two. These rotation matrices differ from the native gate
-matrices by
+rotations need at most two. Between diagonal gates, the compiler can use two
+quarter turns for an arbitrary rotation and carry the remaining Z rotation
+forward. It adjusts the axes of later pulses and discards the Z rotation at a
+measurement or reset.
+
+These rotation matrices differ from the native gate matrices by
 
 ```{math}
 \operatorname{GPi}(\phi) = i R(\pi, \phi), \qquad

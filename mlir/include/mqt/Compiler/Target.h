@@ -394,6 +394,12 @@ public:
     /// Use the inverse square root of X for the ZSXX quarter turns.
     bool useSXdg = false;
 
+    /// Whether native pulses can rotate about any equatorial axis.
+    [[nodiscard]] bool isEquatorial() const {
+      return singleQubit == SingleQubitBasis::R ||
+             singleQubit == SingleQubitBasis::GPI;
+    }
+
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;
   };
