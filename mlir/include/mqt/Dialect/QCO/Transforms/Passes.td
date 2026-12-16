@@ -306,9 +306,11 @@ def QuantumLoopUnroll
 
 class PayloadControlFlowPass<string argument>
     : Pass<argument, "mlir::ModuleOp"> {
-  list<Option> payloadOptions = [Option<
-      "payloadSpec", "payload-spec", "std::string", "\"\"",
-      "Explicit #mqt.payload_spec; defaults to mqt.target_env.">];
+  let options =
+      [Option<"payloadSpec", "payload-spec", "std::string", "\"\"",
+              "Explicit #mqt.payload_spec; defaults to mqt.target_env.">,
+       Option<"maxOperations", "max-operations", "uint64_t", "1'000'000'000",
+              "Maximum number of cloned body operations.">];
 }
 
 def UnrollLoopsForPayload : PayloadControlFlowPass<"unroll-loops-for-payload"> {
@@ -343,14 +345,9 @@ def UnrollLoopsForPayload : PayloadControlFlowPass<"unroll-loops-for-payload"> {
     After folding static branches, the pass checks that all SCF loops carry
     linear QCO state through iteration arguments instead of capturing it.
   }];
-  let options =
-      payloadOptions#[Option<"maxOperations", "max-operations", "uint64_t",
-                             "1'000'000'000",
-                             "Maximum number of cloned loop-body operations.">];
 }
 
 def LegalizeControlFlow : PayloadControlFlowPass<"legalize-qco-control-flow"> {
-  let options = payloadOptions;
   let dependentDialects = ["mlir::mqt::MQTDialect", "mlir::qco::QCODialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
@@ -361,8 +358,12 @@ def LegalizeControlFlow : PayloadControlFlowPass<"legalize-qco-control-flow"> {
     retains covered QCO and SCF branches and loops, lowers unsupported index switches to nested
     forward branches when possible, and rejects residual structural control
     flow that the payload does not support.
-    Switch expansion checks the selected forward-branching depth limit before
-    rewriting and limits the resulting total control-flow nesting depth to 256.
+    On devices that require register equality, a switch that carries only
+    qubits can use mutually exclusive tests at a single nesting level.
+    Shared case bodies count against the same `max-operations` cloning
+    limit as loop bodies in `unroll-loops-for-payload`, applied per pass.
+    Nested switch expansion checks the selected forward-branching depth
+    limit and bounds the resulting total control-flow nesting depth at 256.
     This compiler safety limit does not restrict retained native switches.
     Run this pass after `unroll-loops-for-payload`, constant propagation, and
     QCO cleanup so newly constant control flow can fold before legality checks.
