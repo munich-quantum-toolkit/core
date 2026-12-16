@@ -74,16 +74,19 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace mlir::qco {
 
@@ -570,95 +573,56 @@ static bool sameMatrix(const Matrix4x4& a, const Matrix4x4& b) {
   return std::memcmp(aBytes.data(), bBytes.data(), aBytes.size()) == 0;
 }
 
-std::optional<size_t> NativeCostTable::lookup(const Matrix4x4& matrix,
-                                              uint64_t hash) const {
-  const auto it = index_.find(hash);
-  if (it == index_.end() || !sameMatrix(entries_[it->second].matrix, matrix)) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
-static std::optional<Coordinates> weylCoordinates(const Matrix4x4& matrix,
-                                                  uint64_t seed) {
-  const auto weyl = decomposition::TwoQubitWeylDecomposition::create(
-      matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed);
-  return weyl ? std::optional{weyl->coordinates()} : std::nullopt;
-}
-
 std::unique_ptr<const NativeCostTable>
 NativeCostTable::precompute(Operation* root, uint64_t seed,
                             const CompilerTarget* target) {
-  constexpr size_t capacity = 1024;
   auto result = std::make_unique<NativeCostTable>();
   result->seed_ = seed;
-  const auto add = [&](const Matrix4x4& matrix,
-                       std::optional<Coordinates> coords) {
-    if (result->entries_.size() < capacity &&
-        result->index_.try_emplace(matrixHash(matrix), result->entries_.size())
-            .second) {
-      result->entries_.emplace_back(matrix, coords);
-    }
-  };
-  const auto swap = SWAPOp::getUnitaryMatrix();
-  const auto addOrientations = [&](const Matrix4x4& matrix,
-                                   std::optional<uint8_t> fixed) {
-    if (result->index_.contains(matrixHash(matrix))) {
-      return;
-    }
-    // SWAP conjugation preserves coordinates.
-    const auto normal =
-        fixed ? WEYL_VERTICES[*fixed] : weylCoordinates(matrix, seed);
-    add(matrix, normal);
-    add(matrix.reorderForQubits(1, 0), normal);
-    const auto swapped = swap * matrix;
-    const auto mirror =
-        fixed ? WEYL_VERTICES[3 - *fixed] : weylCoordinates(swapped, seed);
-    add(swapped, mirror);
-    add(matrix * swap, mirror);
-  };
-  addOrientations(Matrix4x4::identity(), 0);
   result->target_ = target;
-  NativeCostAnalysis analysis(seed, result.get());
-  root->walk([&](Operation* op) {
-    if (!target && result->entries_.size() == capacity) {
-      return WalkResult::interrupt();
+  if (target != nullptr) {
+    NativeCostAnalysis analysis(seed);
+    const bool uniform = target->hasUniformRoutingCosts();
+    // A native CZ may be listed in just one direction per edge. Check a
+    // legal pair so that synthesis can also consider the reverse direction.
+    std::optional<std::array<CompilerTarget::SiteId, 2>> sites;
+    if (uniform && !target->interactionCouplings().empty()) {
+      const auto [a, b] = target->interactionCouplings().front();
+      sites = std::array{a, b};
     }
-    auto unitary = dyn_cast<UnitaryOpInterface>(op);
-    const auto matrix = twoQubitRunMemberMatrix(unitary);
-    if (!matrix) {
-      return WalkResult::advance();
-    }
-    const auto fixed = getWeylVertex(op);
-    if (result->entries_.size() < capacity) {
-      addOrientations(*matrix, fixed);
-      if (!feedsFromSameTwoQubitRun(unitary)) {
-        const auto run = scanFusableTwoQubitRun(unitary, *matrix);
-        if (run.ops.size() > 1 && (!fixed || run.numTwoQ > 1)) {
-          addOrientations(run.composed, std::nullopt);
-        }
+
+    DenseMap<uint64_t, size_t> index;
+    root->walk([&](UnitaryOpInterface unitary) {
+      const auto matrix = twoQubitRunMemberMatrix(unitary);
+      if (!matrix) {
+        return;
       }
-    }
-    if (target) {
-      if (const auto index = result->lookup(*matrix, matrixHash(*matrix))) {
-        // Equal matrices can have different native support. Only the
-        // individual operation's cost is reusable on every coupling.
-        Gate gate{index, std::nullopt, fixed};
-        if (target->hasUniformOperationSupport()) {
-          gate.cost =
-              analysis.operationCost(unitary, *target, std::nullopt, &*matrix);
-          // Neither traversal can cancel this gate if its two inputs
-          // come from different operations and its outputs diverge.
-          gate.isolated = unitary.getInputQubit(0).getDefiningOp() !=
-                              unitary.getInputQubit(1).getDefiningOp() &&
-                          *unitary.getOutputQubit(0).user_begin() !=
-                              *unitary.getOutputQubit(1).user_begin();
-        }
-        result->gates_.try_emplace(op, gate);
+      auto [it, inserted] =
+          index.try_emplace(matrixHash(*matrix), result->matrices_.size());
+      if (inserted) {
+        result->matrices_.push_back(*matrix);
+      } else if (!sameMatrix(*matrix, result->matrices_[it->second])) {
+        return;
       }
-    }
-    return WalkResult::advance();
-  });
+      Gate gate{
+          .index = it->second,
+          .weylVertex = getWeylVertex(unitary.getOperation()),
+      };
+      if (uniform) {
+        gate.cost = analysis.operationCost(unitary, *target, sites, &*matrix);
+        gate.isolated = unitary.getInputQubit(0).getDefiningOp() !=
+                            unitary.getInputQubit(1).getDefiningOp() &&
+                        *unitary.getOutputQubit(0).user_begin() !=
+                            *unitary.getOutputQubit(1).user_begin();
+      }
+      result->gates_.try_emplace(unitary.getOperation(), gate);
+    });
+  }
+  // Budget for either wire order and adjoining SWAPs. Cap slot storage
+  // on large circuits and allocate each matrix only on demand.
+  constexpr size_t limit = 1U << 17U;
+  const auto slots =
+      std::bit_ceil(std::min<size_t>(limit, 8 * result->gates_.size() + 64));
+  result->slots_ = std::vector<Slot>(slots);
   return result;
 }
 
@@ -712,9 +676,24 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
     const Matrix4x4& matrix,
     std::optional<decomposition::TwoQubitWeylDecomposition>* computed) {
   const auto hash = matrixHash(matrix);
-  if (shared_ != nullptr && shared_->seed_ == seed_) {
-    if (const auto index = shared_->lookup(matrix, hash)) {
-      return shared_->entries_[*index].coordinates;
+  const auto compute = [&]() -> std::optional<Coordinates> {
+    const auto weyl = decomposition::TwoQubitWeylDecomposition::create(
+        matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed_);
+    if (computed != nullptr) {
+      *computed = weyl;
+    }
+    return weyl ? std::optional{weyl->coordinates()} : std::nullopt;
+  };
+  if (shared_ != nullptr && shared_->seed_ == seed_ &&
+      !shared_->slots_.empty()) {
+    // The first matrix in a slot publishes an immutable result. A hash
+    // collision falls back to the trial-local cache below.
+    auto& slot = shared_->slots_[hash & (shared_->slots_.size() - 1)];
+    std::call_once(slot.once, [&] {
+      slot.entry = std::make_unique<NativeCostTable::Entry>(matrix, compute());
+    });
+    if (sameMatrix(slot.entry->matrix, matrix)) {
+      return slot.entry->coordinates;
     }
   }
   if (coordinates_.empty()) {
@@ -722,13 +701,7 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
   }
   auto& entry = coordinates_[hash % CACHE_SIZE];
   if (!entry || !sameMatrix(entry->matrix, matrix)) {
-    const auto weyl = decomposition::TwoQubitWeylDecomposition::create(
-        matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed_);
-    entry.emplace(matrix,
-                  weyl ? std::optional{weyl->coordinates()} : std::nullopt);
-    if (computed != nullptr) {
-      *computed = weyl;
-    }
+    entry.emplace(matrix, compute());
   }
   return entry->coordinates;
 }
@@ -1068,7 +1041,7 @@ void NativeCostTracker::appendRecordedPair(Operation* operation, size_t a,
     if (it != prepared_->gates_.end() && it->second.isolated &&
         it->second.cost) {
       const auto& gate = it->second;
-      appendPair(prepared_->entries_[*gate.index].matrix, *gate.cost, a, b,
+      appendPair(prepared_->matrices_[*gate.index], *gate.cost, a, b,
                  gate.weylVertex);
       return;
     }
@@ -1131,9 +1104,8 @@ void NativeCostTracker::append(Operation* operation,
                                          : NativeCostTable::Gate{};
   const auto computed =
       gate.index ? std::nullopt : twoQubitRunMemberMatrix(unitary);
-  const auto* twoQubitMatrix = gate.index
-                                   ? &prepared_->entries_[*gate.index].matrix
-                                   : (computed ? &*computed : nullptr);
+  const auto* twoQubitMatrix = gate.index ? &prepared_->matrices_[*gate.index]
+                                          : (computed ? &*computed : nullptr);
   // Inverse pairs must not split a pending run on another pair. Inspect
   // the live neighbors because SWAP insertion can change them.
   if (twoQubitMatrix != nullptr) {
