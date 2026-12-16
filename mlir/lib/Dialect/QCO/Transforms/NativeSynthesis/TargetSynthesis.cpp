@@ -67,6 +67,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -74,6 +75,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -1318,7 +1320,8 @@ static std::array<Value, 2>
 emitFactors(IRRewriter& rewriter, UnitaryOpInterface op,
             const decomposition::TwoQubitNativeDecomposition& native,
             const CompilerTarget::SynthesisBasis& basis, bool reverse,
-            decomposition::SynthesisPhases* phases = nullptr) {
+            decomposition::SynthesisPhases* phases = nullptr,
+            function_ref<Value(double)> constant = nullptr) {
   rewriter.setInsertionPoint(op);
   auto a = op.getInputQubit(0);
   auto b = op.getInputQubit(1);
@@ -1326,7 +1329,7 @@ emitFactors(IRRewriter& rewriter, UnitaryOpInterface op,
     std::swap(a, b);
   }
   auto [first, second, phase] =
-      emitUnitary2QWeyl(rewriter, op.getLoc(), a, b, native, basis);
+      emitUnitary2QWeyl(rewriter, op.getLoc(), a, b, native, basis, constant);
   decomposition::emitGPhaseIfNeeded(rewriter, op.getLoc(), phase, phases);
   if (reverse) {
     std::swap(first, second);
@@ -1341,6 +1344,24 @@ struct NativeEmission {
   bool canEmitRuntimeBranches;
   bool hasSwaps;
   bool needsOrientation = false;
+  Block* block = nullptr;
+  DenseMap<uint64_t, Value> angles;
+
+  Value angle(Location loc, double value) {
+    // The walk visits consumers first. A literal at block entry also
+    // dominates earlier gates, even across intervening control flow.
+    if (block != rewriter.getInsertionBlock()) {
+      angles.clear();
+      block = rewriter.getInsertionBlock();
+    }
+    auto& result = angles[std::bit_cast<uint64_t>(value)];
+    if (!result) {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(block);
+      result = mqt::constantFromScalar(rewriter, loc, value);
+    }
+    return result;
+  }
 };
 } // namespace
 
@@ -1352,6 +1373,9 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
             NativeCostAnalysis::Sites sites, NativeCostAnalysis& analysis,
             NativeEmission* emit, const Matrix4x4* knownMatrix = nullptr) {
   Operation* const operation = op.getOperation();
+  const auto constant = [&](double value) {
+    return emit->angle(op.getLoc(), value);
+  };
   const auto apply = [&](size_t count, auto rewrite) {
     if (emit != nullptr) {
       emit->rewriter.setInsertionPoint(operation);
@@ -1367,7 +1391,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
         const auto emitLocal = [&](Value qubit, const Matrix2x2& matrix) {
           const auto result = decomposition::synthesizeUnitary1QEuler(
               rewriter, op.getLoc(), qubit, matrix, /*runSize=*/0,
-              /*hasNonBasisGate=*/true, *basis);
+              /*hasNonBasisGate=*/true, *basis, std::nullopt, constant);
           phase += result->globalPhase;
           return result->qubit;
         };
@@ -1419,7 +1443,8 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
     return apply(0, [&](IRRewriter& rewriter) {
       const auto synthesized = decomposition::synthesizeUnitary1QEuler(
           rewriter, operation->getLoc(), op.getInputQubit(0), matrix,
-          /*runSize=*/1, /*hasNonBasisGate=*/true, *basis);
+          /*runSize=*/1, /*hasNonBasisGate=*/true, *basis, std::nullopt,
+          constant);
       if (!synthesized) {
         llvm::reportFatalInternalError(
             "target single-qubit basis failed to synthesize a unitary matrix");
@@ -1441,8 +1466,9 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       [&](const decomposition::TwoQubitNativeDecomposition& native,
           bool reverse) {
         auto& rewriter = emit->rewriter;
-        rewriter.replaceOp(operation, emitFactors(rewriter, op, native, *basis,
-                                                  reverse, &emit->phases));
+        rewriter.replaceOp(operation,
+                           emitFactors(rewriter, op, native, *basis, reverse,
+                                       &emit->phases, constant));
         return native.numBasisUses;
       };
   if (const auto fixed = getWeylVertex(operation, inner)) {
@@ -2164,7 +2190,7 @@ protected:
     // Rewrite users before producers so each unvisited operation retains its
     // original operands and their collected sites. Native gates are already
     // ordered here. Only two-qubit lowering can introduce gates to orient.
-    NativeEmission emission{rewriter, phases, canEmitRuntimeBranches, hasSwaps};
+    NativeEmission emission(rewriter, phases, canEmitRuntimeBranches, hasSwaps);
     const auto result = moduleOp->walk<WalkOrder::PreOrder, ReverseIterator>(
         [&, inputSites =
                 std::exchange(*sites, SiteMap{})](UnitaryOpInterface unitary) {

@@ -19,6 +19,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -31,7 +32,7 @@
 
 namespace mlir {
 class RewriterBase;
-}
+} // namespace mlir
 
 namespace mlir::qco::decomposition {
 
@@ -388,10 +389,12 @@ decomposeUnitary2QWeyl(const TwoQubitWeylDecomposition& target,
 
 /// Emits a prepared two-qubit decomposition in the selected target basis.
 ///
-/// The basis must contain an entangler.
+/// The basis must contain an entangler. If provided, @p constant shares
+/// numeric angles across local factors and successive decompositions.
 [[nodiscard]] SynthesizedUnitary2Q
 emitUnitary2QWeyl(OpBuilder& builder, Location loc, Value qubit0, Value qubit1,
                   const TwoQubitNativeDecomposition& decomposition,
-                  const CompilerTarget::SynthesisBasis& basis);
+                  const CompilerTarget::SynthesisBasis& basis,
+                  function_ref<Value(double)> constant = nullptr);
 
 } // namespace mlir::qco::decomposition

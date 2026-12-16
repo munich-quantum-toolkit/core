@@ -3316,6 +3316,32 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionKeepsControlledPhaseFactors) {
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
 }
 
+TEST_F(TargetSynthesisTest, FoldsConstantPauliAngleScales) {
+  auto original = build([](QCOProgramBuilder& builder) {
+    auto q0 = builder.staticQubit(0);
+    auto q1 = builder.staticQubit(1);
+    const auto outputs = builder.cp(.37, q0, q1);
+    builder.sink(outputs.first);
+    builder.sink(outputs.second);
+    return llvm::SmallVector<Value>{};
+  });
+  auto actual = OwningOpRef<ModuleOp>(original->clone());
+  auto gate = *mainFunction(*actual).getOps<CtrlOp>().begin();
+  const auto sequence = mlir::qco::decomposition::getPauliRotations(gate);
+  ASSERT_TRUE(sequence);
+  const auto target = makeUCxTarget();
+  mlir::IRRewriter rewriter(context.get());
+  const auto wires = mlir::qco::decomposition::emitPauliRotations(
+      rewriter, gate, *sequence, *target.synthesisBasis(), /*reverse=*/false);
+  rewriter.replaceOp(gate, wires);
+
+  // Check the emitted operations before canonicalization can fold the products.
+  EXPECT_EQ(countOps<mlir::arith::MulFOp>(*actual), 0U);
+  ASSERT_TRUE(mlir::succeeded(mlir::verify(*actual)));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+  expectEquivalent(original, actual);
+}
+
 TEST_F(TargetSynthesisTest,
        RuntimePauliApproximationPreservesFidelityAndPhase) {
   using Capability = mlir::ProgramCapability;
