@@ -801,6 +801,14 @@ private:
     }
   };
 
+  // Fix the rounding order. Even the last bit can break a priority tie.
+  [[nodiscard]] static float searchPriority(int64_t cost, float alpha,
+                                            size_t standalone,
+                                            float remaining) {
+    return std::fma(static_cast<float>(standalone), remaining,
+                    alpha * static_cast<float>(cost));
+  }
+
   /// A deduplicated priority queue for A* search nodes.
   class SearchFrontier {
   public:
@@ -810,6 +818,9 @@ private:
               1, bytes / (sizeof(Node) + 2 * sites * sizeof(QubitIndex)))) {}
 
     [[nodiscard]] bool full() const { return used == budget; }
+    [[nodiscard]] bool fitsFirstMoves(size_t count) const {
+      return count < budget;
+    }
 
     /// Number the window wires first. Keep spectator identities in the
     /// inverse only, so scoring does not copy their positions to every child.
@@ -930,9 +941,7 @@ private:
         remaining += decay * distances.estimatedSwaps(positions[first],
                                                       positions[second]);
       }
-      // Fix the rounding order. Even the last bit can break a priority tie.
-      const float priority = std::fma(static_cast<float>(standalone), remaining,
-                                      alpha * static_cast<float>(cost));
+      const auto priority = searchPriority(cost, alpha, standalone, remaining);
       queue.push({.node = node, .priority = priority});
     }
 
@@ -2408,10 +2417,56 @@ private:
 
     // Give interactions four steps away roughly half the leading weight.
     constexpr float slowDecay = 0.85F;
-    auto* root = frontier.start(
-        state.layout, interactions, env.numProgramQubits,
-        state.extended ? slowDecay : lambda.getValue(), distance);
+    const float reduction = state.extended ? slowDecay : lambda.getValue();
     const auto standalone = env.nativeSwapCost.value_or(1L);
+    const auto adjustment = [&](QubitIndexPair sites) {
+      return state.costs && env.nativeSwapCost.has_value()
+                 ? state.costs->swapCostAdjustment(sites.first, sites.second,
+                                                   standalone)
+                 : int64_t{0};
+    };
+    // Two hops apart, the first move popped can already solve the search.
+    // Every move changes a different leading site or destination. Rank
+    // them in insertion order without projecting or hashing their layouts.
+    if (distance == 2 && reduction >= 0.F && reduction <= 1.F &&
+        frontier.fitsFirstMoves(env.target.explicitNeighbours(first).size() +
+                                env.target.explicitNeighbours(second).size())) {
+      float best = std::numeric_limits<float>::infinity();
+      std::optional<QubitIndexPair> move;
+      for (auto from : {first, second}) {
+        for (const QubitIndex to : env.target.explicitNeighbours(from)) {
+          const QubitIndexPair sites(std::minmax(from, to));
+          const auto cost =
+              static_cast<int64_t>(standalone) + adjustment(sites);
+          state.layout.swap(from, to);
+          float remaining = 0.F;
+          float decay = 1.F;
+          for (const auto& [a, b] : interactions) {
+            const auto [u, v] = state.layout.getHardwareIndices(a, b);
+            remaining += decay * distances.estimatedSwaps(u, v);
+            decay *= reduction;
+          }
+          state.layout.swap(from, to);
+          const auto priority =
+              searchPriority(cost, alpha, standalone, remaining);
+          if (priority < best) {
+            best = priority;
+            move.reset();
+            if (distances(to, from == first ? second : first) == 1) {
+              move = sites;
+            }
+          } else if (priority == best) {
+            // Let the heap break ties as it would in the full search.
+            move.reset();
+          }
+        }
+      }
+      if (move) {
+        return {*move};
+      }
+    }
+    auto* root = frontier.start(state.layout, interactions,
+                                env.numProgramQubits, reduction, distance);
     for (auto* curr = root; curr != nullptr; curr = frontier.pop()) {
       if (distances(curr->front[0], curr->front[1]) == 1) {
         return curr->swaps();
@@ -2434,11 +2489,7 @@ private:
           if (frontier.full()) {
             break;
           }
-          const auto prefix =
-              curr == root && state.costs && env.nativeSwapCost.has_value()
-                  ? state.costs->swapCostAdjustment(indices.first,
-                                                    indices.second, standalone)
-                  : 0;
+          const auto prefix = curr == root ? adjustment(indices) : 0;
           const auto cost =
               curr->cost + static_cast<int64_t>(standalone) + prefix;
           frontier.push(curr, moving, hw1, cost, standalone, alpha, distances);
