@@ -535,8 +535,9 @@ struct TargetPlacements {
   std::optional<double> secondsPerTick;
   nb::object instructionProperties;
   llvm::DenseSet<Target::SiteId> allowed{};
-  // Limit implicit quadratic allocations across all instructions in one export.
-  size_t remainingPairs = 1'000'000;
+  // Bound both implicit pair expansion and dense arrays indexed by site ID.
+  static constexpr size_t MAX_EXPANSION = 1'000'000;
+  size_t remainingPairs = MAX_EXPANSION;
 
   [[nodiscard]] bool includes(Target::SiteId site) const {
     return allowed.empty() || allowed.contains(site);
@@ -562,7 +563,6 @@ struct TargetPlacements {
       return time || error ? instructionProperties(time, error) : nb::none();
     };
 
-    // Qiskit's VF2 layout cannot index an empty tuple. Only timing needs one.
     const bool global = (arity == 0 || sites.size() == width) &&
                         !seconds(capability.duration());
     const bool allToAll =
@@ -600,7 +600,9 @@ struct TargetPlacements {
     } else if (global) {
       placements[nb::none()] = calibration();
     } else if (arity == 0) {
-      placements[nb::tuple()] = calibration();
+      // Qiskit scheduling needs a tuple, but VF2 cannot index an empty one.
+      throw nb::value_error(
+          "Qiskit cannot represent a timed zero-qubit instruction");
     } else if (arity == 1) {
       for (const auto site : sites) {
         placements[nb::make_tuple(site)] = calibration();
@@ -723,6 +725,8 @@ static nb::object projectTarget(
     }
     return symbol;
   };
+  std::vector<std::pair<const Target::OperationCapability*, std::string>>
+      variadicGates;
   for (const auto& capability : target.operations()) {
     if (capability.canonicalName() == "barrier") {
       continue;
@@ -743,12 +747,19 @@ static nb::object projectTarget(
       gate = nativeGate(capability.name().str(), standard, parameters);
     } else if (const auto found =
                    standardByName.find(capability.canonicalName());
-               found != standardByName.end() &&
-               nb::cast<size_t>(found->second.attr("num_qubits")) ==
-                   capability.arity().value() &&
-               nb::len(nb::object(found->second.attr("params"))) ==
-                   capability.numParameters()) {
-      gate = found->second;
+               found != standardByName.end()) {
+      const auto& standardGate = found->second;
+      if (nb::cast<size_t>(standardGate.attr("num_qubits")) ==
+              capability.arity().value() &&
+          nb::len(nb::object(standardGate.attr("params"))) ==
+              capability.numParameters()) {
+        gate = standardGate;
+      } else if (strict) {
+        // Qiskit can substitute a standard gate for an opaque gate by name.
+        throw nb::value_error(("Incompatible signature for Qiskit operation '" +
+                               capability.canonicalName().str() + "'")
+                                  .c_str());
+      }
     }
     if (gate.is_none()) {
       if (variadic) {
@@ -768,12 +779,17 @@ static nb::object projectTarget(
       gate = circuit.attr("Gate")(capability.canonicalName().str(),
                                   capability.arity().value(), parameters);
     }
-    const auto baseName = nb::cast<std::string>(gate.attr("name"));
+    auto baseName = nb::cast<std::string>(gate.attr("name"));
     add(capability, baseName, gate);
-    if (!variadic) {
-      continue;
+    if (variadic) {
+      variadicGates.emplace_back(&capability, std::move(baseName));
     }
-    // A variadic gate also serves Qiskit's gates with closed controls on it.
+  }
+
+  // Named controlled gates take precedence. Only fill missing placements
+  // from variadic gates, regardless of the order reported by the device.
+  for (const auto& [base, baseName] : variadicGates) {
+    const auto& capability = *base;
     for (const auto [name, controlled] : standard) {
       if (nb::isinstance(controlled, controlledGate) &&
           !controlled.attr("base_gate").is_none() &&
@@ -807,6 +823,10 @@ static nb::object projectTarget(
       llvm::any_of(target.sites(), [&](const Target::Site& site) {
         return site.hasCoherenceTimes() && placements.includes(site.id());
       })) {
+    if (width > TargetPlacements::MAX_EXPANSION) {
+      throw nb::value_error(
+          "Qiskit export would require more than 1000000 qubit properties");
+    }
     nb::list properties;
     const auto empty = qubitProperties();
     for (size_t index = 0; index < width; ++index) {

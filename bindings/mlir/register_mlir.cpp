@@ -1828,9 +1828,11 @@ Returns:
 
 Raises:
     ValueError: If the target lacks device constraints or explicit operations,
-        a variadic operation has no Qiskit representation, or a global
-        instruction requires enumerating more than two qubits per placement
-        or more than one million implicit all-to-all pairs across the target.
+        a standard gate has an incompatible signature, a variadic operation
+        has no Qiskit representation, or a zero-qubit operation has timing.
+        Export also rejects global instructions that require enumerating
+        placements of more than two qubits and targets that need more than
+        one million implicit all-to-all pairs or qubit properties.
 )pb")
       .def_static("from_qiskit", &bindings::qiskit::importTarget, "source"_a,
                   nb::kw_only(), "operation_names"_a = nb::none(),

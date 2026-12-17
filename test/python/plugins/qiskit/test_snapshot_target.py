@@ -146,15 +146,19 @@ def test_global_operations_respect_topology() -> None:
     assert snapshot.to_qiskit()["cx"][0, 2].error == pytest.approx(0.1)
 
 
-def test_variadic_controls_respect_couplings() -> None:
-    """Derived controls use their own calibration objects and physical placements."""
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_variadic_controls_respect_couplings(*, explicit_first: bool) -> None:
+    """Derived controls fill gaps without replacing a named gate's calibration."""
+    variadic = CompilerTarget.OperationCapability("x", CompilerTarget.OperationArity.variadic(1), 0, fidelity=0.99)
+    cx = CompilerTarget.OperationCapability("cx", 2, 0, [[0, 1]], duration=70, fidelity=0.98)
     target = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("x", CompilerTarget.OperationArity.variadic(1), 0, fidelity=0.99)
-        ]),
+        native_operations=CompilerTarget.NativeOperations([cx, variadic] if explicit_first else [variadic, cx]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     ).to_qiskit()
+    assert target["cx"][0, 1].error == pytest.approx(0.02)
+    assert target.durations().get("cx", [0, 1], unit="s") == pytest.approx(70e-9)
     assert target.instruction_supported("cx", (1, 0))
     assert not target.instruction_supported("cx", (0, 2))
     assert "mcx" not in target.operation_names
@@ -169,28 +173,12 @@ def test_timed_all_to_all_operation() -> None:
         3,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("cz", 2, 0, duration=20),
-            CompilerTarget.OperationCapability("gphase", 0, 1, duration=4),
+            CompilerTarget.OperationCapability("cz", 2, 0, duration=20)
         ]),
         duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     ).to_qiskit()
-    assert target.durations().get("global_phase", [], unit="s") == pytest.approx(4e-9)
     assert len(target["cz"]) == 6
     assert target.durations().get("cz", [1, 0], unit="s") == pytest.approx(20e-9)
-
-
-def test_timed_global_three_qubit_gate_is_rejected() -> None:
-    """Avoid enumerating every ordered triple for a timed global gate."""
-    target = CompilerTarget(
-        3,
-        connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("ccx", 3, 0, duration=20)
-        ]),
-        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
-    )
-    with pytest.raises(ValueError, match="higher-arity"):
-        target.to_qiskit()
 
 
 def test_export_requires_device_and_native_operations() -> None:
@@ -207,16 +195,27 @@ def test_export_requires_device_and_native_operations() -> None:
         unrestricted.to_qiskit()
 
 
-def test_unrepresentable_variadic_operation() -> None:
-    """An unknown variadic family cannot silently disappear from the target."""
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [
+        (CompilerTarget.OperationCapability("gphase", 0, 1, duration=4), "zero-qubit"),
+        (CompilerTarget.OperationCapability("ccx", 3, 0, duration=20), "higher-arity"),
+        (CompilerTarget.OperationCapability("rx", 1, 0), "signature"),
+        (
+            CompilerTarget.OperationCapability("native_family", CompilerTarget.OperationArity.variadic(1), 0),
+            "variadic operation 'native_family'",
+        ),
+    ],
+)
+def test_unrepresentable_operation(operation: CompilerTarget.OperationCapability, message: str) -> None:
+    """Reject operations that Qiskit cannot safely represent in a transpiler target."""
     snapshot = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("native_family", CompilerTarget.OperationArity.variadic(1), 0)
-        ]),
+        native_operations=CompilerTarget.NativeOperations([operation]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     )
-    with pytest.raises(ValueError, match="variadic operation 'native_family'"):
+    with pytest.raises(ValueError, match=message):
         snapshot.to_qiskit()
 
 
@@ -289,7 +288,7 @@ def test_snapshot_star_target_requires_compiler(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_snapshot_global_operations_stay_global(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Wide all-to-all devices retain global support without enumerating pairs."""
+    """Keep wide targets compact and reject excessive implicit allocations."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
         65535,
@@ -314,6 +313,15 @@ def test_snapshot_global_operations_stay_global(monkeypatch: pytest.MonkeyPatch)
     )
     with pytest.raises(ValueError, match="all-to-all placements"):
         timed.to_qiskit()
+
+    sparse = CompilerTarget(
+        [CompilerTarget.Site(0, t1=10), CompilerTarget.Site(1_000_000)],
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([capability("x", 1, 0)]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    )
+    with pytest.raises(ValueError, match="qubit properties"):
+        sparse.to_qiskit()
 
 
 def test_snapshot_without_placeable_sites_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
