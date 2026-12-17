@@ -8,12 +8,16 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
+
+#include "ControlledGates.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -442,8 +446,17 @@ static void removeEnabledControls(CtrlOp ctrl, llvm::SmallBitVector enabled,
 }
 
 static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
-                          IRRewriter& rewriter) {
+                          IRRewriter& rewriter, bool fromReset = false,
+                          const CompilerTarget* target = nullptr) {
   for (auto& op : llvm::make_early_inc_range(block)) {
+    if (fromReset && isa<ResetOp>(op)) {
+      known.erase(op.getOperand(0));
+      known.try_emplace(op.getResult(0), State::Zero);
+      continue;
+    }
+    if (known.empty()) {
+      continue;
+    }
     if (auto ctrl = dyn_cast<CtrlOp>(op)) {
       llvm::SmallBitVector enabled(ctrl.getNumControls());
       bool disabled = false;
@@ -455,17 +468,30 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
           enabled.set(index);
         }
       }
-      if (disabled && isSpeculatable(ctrl)) {
+      if ((disabled || enabled.any()) && target != nullptr &&
+          target->supports(ctrl)) {
+        for (auto [input, output] :
+             llvm::zip_equal(ctrl.getControlsIn(), ctrl.getControlsOut())) {
+          const auto state = known.lookup(input);
+          known.erase(input);
+          if (state == State::Zero || state == State::One) {
+            known.try_emplace(output, state);
+          }
+        }
+      } else if (disabled && isSpeculatable(ctrl)) {
         rewriter.replaceOp(ctrl, ctrl.getOperands());
       } else if (enabled.any()) {
         removeEnabledControls(ctrl, std::move(enabled), rewriter);
       }
       continue;
     }
-    if (isa<SWAPOp, BarrierOp>(op)) {
-      for (auto [i, input] : llvm::enumerate(op.getOperands())) {
+    if (isa<SWAPOp>(op) || (!fromReset && isa<BarrierOp>(op)) ||
+        (fromReset && getLiteralRotationAngle(&op) == 0.)) {
+      auto wires = op.getOperands().take_front(op.getNumResults());
+      for (auto [i, input] : llvm::enumerate(wires)) {
         auto state = known.lookup(input);
         if (state != State::Unknown) {
+          known.erase(input);
           known.try_emplace(op.getResult(isa<SWAPOp>(op) ? 1U - i : i), state);
         }
       }
@@ -480,10 +506,11 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       continue;
     }
     if (const auto* gate = getQubitStateTransition(&op)) {
-      if (state == gate->identity) {
+      if (!fromReset && state == gate->identity) {
         rewriter.replaceOp(&op, input);
         continue;
       }
+      known.erase(input);
       for (auto [before, after] : llvm::zip_equal(gate->inputs, ALL_STATES)) {
         if (before == state) {
           known.try_emplace(op.getResult(0), after);
@@ -494,6 +521,12 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       rewriter.replaceOp(&op, input);
     }
   }
+}
+
+void simplifyResetControls(Block& block, IRRewriter& rewriter,
+                           const CompilerTarget* target) {
+  DenseMap<Value, State> known;
+  simplifyBlock(block, known, rewriter, true, target);
 }
 
 static void specialize(func::FuncOp callee, func::FuncOp copy,

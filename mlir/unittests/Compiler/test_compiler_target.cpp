@@ -920,6 +920,15 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.operations()[1].fidelity(), 0.98);
   EXPECT_TRUE(target.supports(GateKind::CZ, {1, 2}));
   EXPECT_FALSE(target.supports(GateKind::CZ, {2, 1}));
+  EXPECT_FALSE(target.hasUniformOperationSupport());
+  EXPECT_TRUE(target.hasUniformRoutingCosts());
+  const auto localRZZ = valid(OperationCapability::create(
+      "rzz", 2, 1, {valid(SiteTuple::create({1, 2}))}));
+  const auto partial = valid(
+      Target::create(3, Connectivity::fromCouplings(chain),
+                     NativeOperations::fromOperations({globalU, cz, localRZZ}),
+                     valid(DurationUnit::create("ns", 1.))));
+  EXPECT_FALSE(partial.hasUniformRoutingCosts());
   ASSERT_TRUE(target.synthesisBasis());
   EXPECT_EQ(target.synthesisBasis()->singleQubit, Target::SingleQubitBasis::U);
   EXPECT_EQ(target.synthesisBasis()->entangler->gate, GateKind::CZ);

@@ -290,14 +290,17 @@ TEST(ParameterBinding, RejectsReachableNonFiniteGateParameters) {
   auto qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; qubit q; ry(1.0 / theta) q;");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
+  auto qco = qc->copy().intoQCO();
+  ASSERT_TRUE(mlir::succeeded(qco));
   EXPECT_TRUE(mlir::failed(qc->bindParameters({{"theta", 0.0}})));
+  EXPECT_TRUE(mlir::failed(qco->bindParameters({{"theta", 0.0}})));
 
   qc = mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; input float theta; input float unused; qubit q; "
       "if (theta != 0) { ry(1.0 / theta) q; } else { x q; } "
       "output bit result; result = measure q;");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
-  auto qco = qc->copy().intoQCO();
+  qco = qc->copy().intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
   ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"theta", 0.0}})));
   EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"unused"}));

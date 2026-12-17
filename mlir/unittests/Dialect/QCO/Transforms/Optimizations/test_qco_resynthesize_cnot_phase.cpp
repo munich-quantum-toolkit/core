@@ -316,6 +316,81 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
   EXPECT_EQ(countOps<CtrlOp>(*moduleOp), 4U);
 }
 
+TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
+  // All circuits implement the identity. Each pair of CNOTs adds two
+  // entanglers and two layers, independent of the target basis.
+  const auto network = [&](unsigned pairs) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 2);
+    for (unsigned i = 0; i < pairs; ++i) {
+      cx(circuit, q, 0, 1);
+      cx(circuit, q, 0, 1);
+    }
+    return circuit.finalize();
+  };
+  auto input = network(4);
+  auto rewritten = network(1);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(3));
+  EXPECT_TRUE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  // A lead of exactly one CNOT per wire keeps the other networks in play.
+  alternatives.push_back(network(2));
+  EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+}
+
+TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
+  // The four CNOTs commute. The two-layer ordering saves two CNOT
+  // layers even with a pair of cancelling Z gates on the first wire.
+  const auto network = [&](bool parallel) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 4);
+    cx(circuit, q, 0, 2);
+    cx(circuit, q, parallel ? 1 : 0, 3);
+    cx(circuit, q, parallel ? 0 : 1, 3);
+    cx(circuit, q, 1, 2);
+    if (parallel) {
+      q[0] = circuit.z(circuit.z(q[0]));
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(false);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(true));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/false));
+  EXPECT_EQ(countOps<ZOp>(*baseline), 2U);
+  // The original circuit remains valid until the caller discards it.
+  auto prior = *alternatives.front();
+  ASSERT_TRUE(succeeded(verify(prior)));
+  EXPECT_EQ(countOps<CtrlOp>(prior), 4U);
+  EXPECT_EQ(countOps<ZOp>(prior), 0U);
+}
+
+TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
+  // All three circuits implement the identity. Both alternatives fit the
+  // original depth, even though the first is shallower than the second.
+  const auto network = [&](unsigned pairs, unsigned layers) {
+    QCOProgramBuilder circuit(&context);
+    circuit.initialize();
+    auto q = staticQubits(circuit, 2 * pairs);
+    for (unsigned i = 0; i < pairs; ++i) {
+      cx(circuit, q, 2 * i, 2 * i + 1);
+      cx(circuit, q, 2 * i, 2 * i + 1);
+    }
+    for (unsigned i = 0; i < layers; ++i) {
+      q[0] = circuit.z(q[0]);
+    }
+    return circuit.finalize();
+  };
+  auto baseline = network(3, 2);
+  SmallVector<OwningOpRef<ModuleOp>> alternatives;
+  alternatives.push_back(network(2, 0));
+  alternatives.push_back(network(1, 2));
+  ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
+  EXPECT_EQ(countOps<CtrlOp>(*baseline), 2U);
+}
+
 TEST_F(CNOTPhaseResynthesisTest, RejectsInvalidOptions) {
   auto moduleOp = builder.finalize();
   ScopedDiagnosticHandler diagnostics(&context,

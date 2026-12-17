@@ -117,11 +117,11 @@ entries. Other compute caches keep their initial capacities.
 
 This policy trades memory for less recomputation. It can slow workloads whose
 useful cache entries already fit. The cache ceiling does not bound total package
-memory. C++ callers can set initial capacities with `dd::DDPackageConfig`. An
-initial matrix-vector capacity at or above the growth ceiling stays fixed.
-Collection and reset retain grown table capacities. Node pools retain their
-slabs until reset or destruction and zero fresh entries on acquisition, so
-unused reserved slots need not occupy resident memory.
+memory. C++ callers can set the initial unique-table and node-storage sizes with
+`dd::DDPackageConfig`; compute-table sizes are fixed. Collection and reset
+retain grown table capacities. Node pools retain their slabs until reset or
+destruction and zero fresh entries on acquisition, so unused reserved slots need
+not occupy resident memory.
 
 ## How do Quantum Decision Diagrams Work?
 
@@ -343,17 +343,24 @@ Euclidean norm, apart from roundoff. The incoming weight also compensates for
 reuse of a stored dominant weight. These steps limit amplification of small
 coefficient differences; they do not bound accumulated circuit error.
 
-Floating-point arithmetic makes this canonicity approximate. Ordinary real
-components reuse the nearest stored value within the absolute tolerance,
-preferring the smaller magnitude on a tie; zero, one, and $1/\sqrt{2}$ have
-priority. The default tolerance is $2^{-42}$ (1024 times double-precision
-machine epsilon). The numeric index hashes binary intervals without rounding
-stored values. C++ callers can set a positive, normal global tolerance with
-{cpp-api:func}`dd::ComplexNumbers::setTolerance`. A smaller tolerance can reduce
-error amplification in small subproblems, but may also prevent sharing of nearly
-equal subgraphs. Neither tolerance choice guarantees polynomial DD size for a
-circuit. Set the tolerance before creating packages: changing it does not
-recanonicalize existing decision diagrams.
+Floating-point arithmetic makes this canonicity approximate. Each package stores
+every complex edge weight once. A part within the absolute tolerance of zero,
+one, or $1/\sqrt{2}$ in magnitude becomes exactly that value, and all packages
+share the weights whose parts are all such values. Every other weight reuses the
+nearest stored weight whose real and imaginary parts both lie within the
+tolerance, preferring the smaller real and then imaginary magnitude on a tie.
+The table stores the magnitudes of both parts and an edge encodes their signs,
+so equal weights share one entry, and negation and conjugation need no lookup.
+The exception is the weight of a matrix root, which keeps its exact value in a
+separate index; a root and an ordinary weight with the same value can therefore
+have different entries. The default tolerance is $2^{-42}$ (1024 times
+double-precision machine epsilon). The numeric index hashes square cells of the
+plane without rounding stored values. C++ callers can set a positive, normal
+global tolerance with {cpp-api:func}`dd::ComplexNumbers::setTolerance`. A
+smaller tolerance can reduce error amplification in small subproblems, but may
+also prevent sharing of nearly equal subgraphs. Neither tolerance choice
+guarantees polynomial DD size for a circuit. Set the tolerance before creating
+packages: changing it does not recanonicalize existing decision diagrams.
 
 ````{admonition} Example _(Normalization of Decision Diagrams)_
 :class: tip
@@ -454,9 +461,9 @@ the incoming edge.
 The matrix's overall scale is stored on its root edge. It can be much smaller
 than the internal normalized weights: for example, the root of $H^{\otimes 128}$
 has weight $2^{-64}$. MQT Core retains such small root values using an exact
-index for their real components, while still preferring nonzero special
-constants within tolerance. Internal coefficients use the ordinary numerical
-tolerance, so small local entries may still become zero.
+index for their components, while still preferring nonzero special constants
+within tolerance. Internal coefficients use the ordinary numerical tolerance, so
+small local entries may still become zero.
 
 Normalization removes a common power-of-two scale before computing squared
 magnitudes and divisions, then retains the original root weight. This avoids

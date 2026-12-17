@@ -216,7 +216,7 @@ static llvm::Error writePayload(StringRef payload, StringRef filename,
   return keepOutput(*output, filename);
 }
 
-int mqtCoreRunCompiler(int argc, char** argv, MQTQPYWriter qpyWriter) {
+int mqtCoreRunCompiler(int argc, char** argv) {
   llvm::cl::list<std::string> manifests(
       "qdmi-manifest", llvm::cl::Hidden,
       llvm::cl::desc("Register a QDMI provider manifest"),
@@ -430,6 +430,7 @@ int mqtCoreRunCompiler(int argc, char** argv, MQTQPYWriter qpyWriter) {
       return llvm::createStringError(
           "Isolated pipeline execution requires MLIR input.");
     }
+    const auto qpyWriter = emitQPY ? getQPYExporter() : nullptr;
     if (emitQPY && qpyWriter == nullptr) {
       return llvm::createStringError(
           "QPY output requires Qiskit: install mqt-core[qiskit].");

@@ -22,7 +22,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
 
@@ -1199,6 +1198,105 @@ measure q[0] -> c[0];
   ASSERT_TRUE(succeeded(counts));
   ASSERT_EQ(counts->size(), 1U);
   EXPECT_EQ(counts->begin()->first, "0");
+}
+
+TEST_F(CompilerPipelineTest, RouteSwitchWithDisjointTensorAccesses) {
+  const auto target = makeSparseUCZTarget(/*includeMeasure=*/true);
+  constexpr std::array expected{"100", "000", "011", "001"};
+  for (const bool nativeSwitch : {true, false}) {
+    ProgramCapability control{.id = "multiway-branching"};
+    if (!nativeSwitch) {
+      control = {
+          .id = "forward-branching",
+          .constraints =
+              {
+                  {.id = "requires-register-equality", .value = 1},
+                  {.id = "max-condition-width", .value = 2},
+                  {.id = "unitary-only-branches", .value = 1},
+                  {.id = "max-control-flow-nesting-depth", .value = 1},
+              },
+      };
+    }
+    const auto payload = llvm::cantFail(PayloadSpecification::create(
+        {.id = "openqasm", .version = "3.1"}, {control}));
+    for (auto [bits, result] : llvm::enumerate(expected)) {
+      SCOPED_TRACE(bits);
+      auto input = QCProgram::fromOpenQASMString(
+          llvm::formatv(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit[3] q;
+bit[2] b;
+output bit[3] out;
+{0}
+{1}
+b[0] = measure q[0];
+b[1] = measure q[1];
+switch (uint[2](b)) {{
+  case 0 {{ x q[2]; }
+  case 1, 2 {{ x q[0]; }
+  default {{ x q[1]; }
+}
+out = measure q;
+)qasm",
+                        (bits & 1U) != 0 ? "x q[0];" : "",
+                        (bits & 2U) != 0 ? "x q[1];" : "")
+              .str());
+      MQT_ASSERT_SUCCESS(input);
+      auto output = runDefaultPipeline(CompilerInput{std::move(*input)},
+                                       TargetEnvironment(target, payload));
+      MQT_ASSERT_SUCCESS(output);
+      const StringRef text = std::get<OpenQASMProgram>(*output).source();
+      EXPECT_EQ(text.contains("switch ("), nativeSwitch) << text.str();
+      auto reparsed = QCProgram::fromOpenQASMString(text);
+      MQT_ASSERT_SUCCESS(reparsed);
+      auto restored = std::move(*reparsed).intoQCO();
+      ASSERT_TRUE(succeeded(restored));
+      auto counts =
+          qco::sample(mlir::mqt::getEntryPoint(restored->module()), 1, 42);
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->begin()->first, result);
+    }
+  }
+}
+
+TEST_F(CompilerPipelineTest, BoundSharedSwitchBodiesIndependentlyOfWidth) {
+  auto input = QCProgram::fromOpenQASMString(R"qasm(
+OPENQASM 3.1;
+include "stdgates.inc";
+qubit[32] q;
+output bit[32] word;
+word = measure q;
+switch (uint[32](word)) {
+  case 5, 4000000000 { x q[0]; }
+}
+word[0] = measure q[0];
+)qasm");
+  MQT_ASSERT_SUCCESS(input);
+  auto source = std::move(*input).intoQCO();
+  ASSERT_TRUE(succeeded(source));
+  attachTargetEnvironment(
+      source->module(),
+      TargetEnvironment(
+          makeUnrestrictedTarget(),
+          makeControlPayloadSpecification({
+              {
+                  .id = "forward-branching",
+                  .constraints =
+                      {
+                          {.id = "requires-register-equality", .value = 1},
+                          {
+                              .id = "max-control-flow-nesting-depth",
+                              .value = 1,
+                          },
+                      },
+              },
+          })));
+  auto limited = source->copy();
+  EXPECT_TRUE(failed(
+      limited.runPassPipeline("legalize-qco-control-flow{max-operations=0}")));
+  ASSERT_TRUE(succeeded(source->runPassPipeline("legalize-qco-control-flow")));
+  EXPECT_EQ(StringRef(source->str()).count("qco.if"), 2U);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMPayloadVersionControlsSwitchEmission) {

@@ -22,6 +22,9 @@ namespace mlir::mqt {
 /// Convert a floating-point or integer attribute to a double, if present.
 [[nodiscard]] std::optional<double> attributeToDouble(Attribute attr);
 
+/// Return the attribute of a direct constant-like value, or a null attribute.
+[[nodiscard]] Attribute getLiteral(Value value);
+
 /// Convert a direct constant-like value to a double.
 ///
 /// Rewrite patterns use this check because the rewrite driver folds constant

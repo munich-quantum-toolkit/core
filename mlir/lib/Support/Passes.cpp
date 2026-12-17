@@ -173,8 +173,10 @@ void registerMQTCompilerPasses() {
           pm.addPass(std::make_unique<PropagateCallConstants>());
           pm.addPass(qco::createQuantumArgumentPromotion());
           // Fold register traffic exposed at scalar call boundaries.
-          pm.addPass(createCanonicalizerPass(
-              CanonicalizerPassOptions{.filterDialects = {"qtensor"}}));
+          pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+              .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+              .filterDialects = {"qtensor"},
+          }));
           pm.addPass(qco::createContextSensitiveSpecialization());
           pm.addPass(createSymbolDCEPass());
           // Shorten scratch lifetimes before extending them across calls.
@@ -208,8 +210,11 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(qco::createMergeSingleQubitRotationGates());
   pm.addPass(qco::createCombineControlledGates());
   pm.addPass(mqt::createSimplifyQuantum());
-  pm.addPass(createCanonicalizerPass(
-      CanonicalizerPassOptions{.cseBetweenIterations = true}));
+  // QCO regions have one block; region DCE would only walk the module.
+  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+      .cseBetweenIterations = true,
+  }));
   pm.addPass(qco::createResynthesizeCNOTPhase({.preserveDepth = true}));
   pm.addPass(mqt::createRemoveUnusedQubits());
 }
@@ -399,27 +404,30 @@ LogicalResult runWithCompilationOptions(PassManager& pm, ModuleOp moduleOp,
 }
 
 void populateQCStructuralCleanupPipeline(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass(GreedyRewriteConfig{}
-                                         .enableCSEBetweenIterations()
-                                         .setUseTopDownTraversal()));
+  // QC and QCO programs use structured control flow: their regions have one
+  // block and the driver already erases dead operations, so region
+  // simplification would only add a module walk per iteration.
+  pm.addPass(createCanonicalizerPass(
+      GreedyRewriteConfig{}
+          .enableCSEBetweenIterations()
+          .setUseTopDownTraversal()
+          .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled)));
   pm.addPass(mqt::createRemoveUnusedQubits());
   pm.addPass(qc::createShrinkQubitRegistersPass());
   pm.addPass(createSymbolDCEPass());
 }
 
 void populateQCCleanupPipeline(OpPassManager& pm) {
-  pm.addPass(mqt::createPromoteClassicalMemory());
+  pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
   populateQCStructuralCleanupPipeline(pm);
 }
 
 void populateQCOCleanupPipeline(OpPassManager& pm, bool shrinkQubitTensors) {
   pm.addPass(mlir::mqt::createSimplifyClassicalControl());
-  pm.addPass(mqt::createPromoteClassicalMemory());
+  pm.addPass(mqt::createPromoteClassicalMemory({.deferOutputFolding = true}));
   pm.addPass(mqt::createNormalizeGlobalPhases());
-  pm.addPass(createCanonicalizerPass(
-      CanonicalizerPassOptions{.cseBetweenIterations = true}));
-  pm.addPass(mqt::createRemoveUnusedQubits());
+  pm.addPass(mqt::createRemoveUnusedQubits({.canonicalize = true}));
   if (shrinkQubitTensors) {
     pm.addPass(qtensor::createShrinkQTensorToFitPass());
   }
@@ -439,7 +447,10 @@ void populateQIRCleanupPipeline(OpPassManager& pm, QIRProfile profile) {
 }
 
 void populateJeffCleanupPipeline(OpPassManager& pm) {
-  pm.addPass(createCanonicalizerPass());
+  // jeff control flow is structured, like QC and QCO.
+  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+  }));
   pm.addPass(createCSEPass());
 }
 

@@ -13,7 +13,6 @@ from __future__ import annotations
 __lazy_modules__ = {
     "importlib.metadata",
     "mqt.core",
-    "mqt.core.mlir",
     "mqt.core.mlir._pennylane",
     "mqt.core.plugins.pennylane.exceptions",
     "mqt.core.plugins.pennylane.job",
@@ -46,7 +45,6 @@ from pennylane.wires import Wires
 from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning, ddsim, mlir
-from mqt.core.mlir import CompiledProgram, QCProgram, compile_program
 from mqt.core.mlir._pennylane import Context
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
@@ -62,7 +60,7 @@ if TYPE_CHECKING:
     from pennylane.tape import QuantumScriptOrBatch
     from pennylane.typing import PostprocessingFn, Result, ResultBatch
 
-    from mqt.core.mlir import CompilationOptions
+    from mqt.core.mlir import CompilationOptions, CompiledProgram
     from mqt.core.qdmi import Device as QDMIDeviceHandle
     from mqt.core.qdmi import ProgramFormat
     from mqt.core.typing import QDMIJobParameters
@@ -222,7 +220,6 @@ class QDMIDevice(Device):
             )
         except (RuntimeError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
-        self._compile_options = compile_options
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
         self._execution_time = 0.0
@@ -284,14 +281,9 @@ class QDMIDevice(Device):
         if not tape.measurements:
             return None
         try:
-            program = QCProgram.from_pennylane(tape, wires=self._tape_wires(tape))
-            if not program.operation_counts().get("qc.measure", 0):
-                return None
-            compiled = compile_program(program, target=self._context.environment, options=self._compile_options)
+            return self._context.compile(tape, self._tape_wires(tape))
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             raise TranslationError(str(exc)) from exc
-        assert isinstance(compiled, CompiledProgram)
-        return compiled
 
     def submit(
         self,

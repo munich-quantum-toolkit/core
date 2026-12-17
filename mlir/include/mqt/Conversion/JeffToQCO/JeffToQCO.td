@@ -33,6 +33,9 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     results retain tensors. Copies preserve older live values; loop-carried
     memrefs must keep their incoming storage.
 
+    Both `free` and `freeZero` end the lifetime of a qubit or register.
+    Destructive measurement becomes a measurement followed by a sink.
+
     A `jeff.qubit_alloc` with `mqt.static_site` metadata becomes a static qubit
     with the given site ID. Static sites must be distinct and allocated in the
     entry block. Module `mqt.layout` metadata restores placement and routing.

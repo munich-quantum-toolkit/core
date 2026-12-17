@@ -33,6 +33,7 @@ void registerQFT(const nb::module_& m);
 void registerQFTAdder(const nb::module_& m);
 void registerQPE(const nb::module_& m);
 void registerRepeatUntilSuccess(const nb::module_& m);
+void registerRouting(const nb::module_& m);
 void registerShor(nb::module_& m);
 void registerTeleportation(const nb::module_& m);
 void registerWState(const nb::module_& m);
@@ -118,6 +119,9 @@ void registerBench(nb::module_& m) {
   const nb::module_ repeatUntilSuccess = m.def_submodule(
       "repeat_until_success", "Repeat-until-success benchmark instance.");
   registerRepeatUntilSuccess(repeatUntilSuccess);
+
+  registerRouting(
+      m.def_submodule("routing", "Routing benchmarks and reference routes."));
 
   nb::module_ shor =
       m.def_submodule("shor", "Shor benchmark instances and options.");

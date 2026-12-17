@@ -23,7 +23,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
 
@@ -153,6 +153,18 @@ h q[0];
 ctrl @ x q[0], q[1];
 bit[2] c = measure q;
 )qasm";
+
+TEST(OpenQASM3EmissionTest, BoundsGateBodyLoopsByGateParameters) {
+  // `g(2.0)` applies `x` three times, so the qubit ends in |1>.
+  MLIRContext context;
+  auto moduleOp = qc::translateOpenQASMToQC(
+      "OPENQASM 3.1; include \"stdgates.inc\"; "
+      "gate g(a) q { for int i in [0:int(a)] { x q; } } "
+      "qubit q; g(2.0) q; bit c = measure q;",
+      &context);
+  ASSERT_TRUE(moduleOp);
+  expectOneSample(*moduleOp);
+}
 
 TEST(OpenQASM3EmissionTest, RoundTripsClassicalSubroutines) {
   constexpr std::array sources{
@@ -804,12 +816,6 @@ TEST(OpenQASM3EmissionTest, EmitsStrictPortableBellProgram) {
   auto source = qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3);
 
   ASSERT_TRUE(succeeded(source));
-  std::string streamedSource;
-  llvm::raw_string_ostream stream(streamedSource);
-  EXPECT_TRUE(
-      succeeded(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
-  stream.flush();
-  EXPECT_EQ(streamedSource, *source);
   EXPECT_TRUE(source->starts_with("OPENQASM 3;\n"));
   EXPECT_NE(source->find("include \"stdgates.inc\";"), std::string::npos);
   EXPECT_NE(source->find("cx q[0], q[1];"), std::string::npos);
@@ -1147,6 +1153,54 @@ TEST(OpenQASM3EmissionTest, ExportsPackedSlicesWithEquivalentBounds) {
   prepareForOpenQASM(*program);
   // Emission must express the packed copy as one assignment to stay within
   // the storage limit.
+  EXPECT_TRUE(succeeded(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
+
+  // A context without the bounds models of the preparation pass cannot prove
+  // the packing, so emission reports the storage limit instead of aborting.
+  std::string prepared;
+  llvm::raw_string_ostream(prepared) << *program;
+  MLIRContext fresh(emissionDialects());
+  auto reparsed = parseSourceString<ModuleOp>(prepared, &fresh);
+  ASSERT_TRUE(reparsed);
+  ScopedDiagnosticHandler ignore(&fresh, [](Diagnostic&) { return success(); });
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*reparsed, ProgramFormat::OpenQASM3)));
+}
+
+TEST(OpenQASM3EmissionTest, ExportsPackedSlicesBoundByLoopVariables) {
+  MLIRContext context(emissionDialects());
+  // `scf` promises bounds models that the preparation pass does not register.
+  auto program = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() -> i64 attributes {mqt.entry_point} {
+      %q = qc.alloc : !qc.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %a = memref.alloca() : memref<60000xi64>
+      %scratch = memref.alloca() : memref<60000xi64>
+      %value = arith.constant 37 : i64
+      memref.store %value, %a[%zero] : memref<60000xi64>
+      memref.store %value, %a[%one] : memref<60000xi64>
+      scf.for %index = %zero to %two step %one {
+      qc.x %q : !qc.qubit
+      %n = arith.addi %index, %one : index
+      %end = arith.muli %n, %two : index
+      %input = memref.subview %a[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %first = memref.subview %scratch[0] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %second = memref.subview %scratch[%n] [%n] [1] : memref<60000xi64> to memref<?xi64, strided<[1], offset: ?>>
+      %packed = memref.subview %scratch[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      %dest = memref.subview %a[0] [%end] [1] : memref<60000xi64> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %first : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      memref.copy %input, %second : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1], offset: ?>>
+      memref.copy %packed, %dest : memref<?xi64, strided<[1]>> to memref<?xi64, strided<[1]>>
+      }
+      %result = memref.load %a[%one] : memref<60000xi64>
+      qc.dealloc %q : !qc.qubit
+      return %result : i64
+    }
+})mlir",
+                                             &context);
+  ASSERT_TRUE(program);
+  prepareForOpenQASM(*program);
   EXPECT_TRUE(succeeded(qc::emitOpenQASM(*program, ProgramFormat::OpenQASM3)));
 }
 
@@ -3168,11 +3222,7 @@ TEST(OpenQASM3EmissionTest, RejectsPhysicalReferenceArrays) {
   MLIRContext context(emissionDialects());
   auto original = parseSourceString<ModuleOp>(input, &context);
   ASSERT_TRUE(original);
-  std::string output = "unchanged";
-  llvm::raw_string_ostream stream(output);
-  EXPECT_TRUE(
-      failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3, stream)));
-  EXPECT_EQ(output, "unchanged");
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*original, ProgramFormat::OpenQASM3)));
 }
 
 TEST(OpenQASM3EmissionTest, PreservesControlledGatesAndAngleTables) {
@@ -3396,7 +3446,7 @@ TEST(OpenQASM3EmissionTest, DefinesECRWithOneEntanglingGate) {
   EXPECT_NE(emitted->find("cx q0, q1;"), std::string::npos);
 }
 
-TEST(OpenQASM3EmissionTest, RoundTripsRuntimeIndicesAndIntegerPowers) {
+TEST(OpenQASM3EmissionTest, RoundTripsIntegerExpressions) {
   constexpr std::array sources{
       R"qasm(OPENQASM 3.1;
         include "stdgates.inc";
@@ -3421,8 +3471,25 @@ TEST(OpenQASM3EmissionTest, RoundTripsRuntimeIndicesAndIntegerPowers) {
         output bit[2] result; result = "10";
         result[0] = measure q;
       )qasm",
+      R"qasm(OPENQASM 3.1;
+        const uint[8] a = 5;
+        const uint b = uint[4](7);
+        const uint[8] d = 2;
+        uint[8] v = a;
+        uint[8] n = d;
+        output bool folded;
+        output bool runtime;
+        folded = ~(3 & a) == 254 && ~(a & 3) == 254 &&
+                 ~(b & a) == 250 && ~(a & b) == 250 &&
+                 ~b == 18446744073709551608 &&
+                 (100 << d) == 400 && (a << 7) == 128 &&
+                 int(-2.7) == -2 && uint(3.9) == 3 && int[8](127.9) == 127;
+        runtime = ~(v & b) == 250 && ~(b & v) == 250 && (v ^ (~2 & 2)) == 5 &&
+                  (100 << n) == 400 && (v << 7) == 128;
+      )qasm",
   };
   for (const auto* source : sources) {
+    SCOPED_TRACE(source);
     MLIRContext context;
     auto original = qc::translateOpenQASMToQC(source, &context);
     ASSERT_TRUE(original);
@@ -3586,18 +3653,14 @@ TEST(OpenQASM3EmissionTest, RejectsExplicitRuntimeAssertionsWithoutOutput) {
                                               &context);
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  std::string output;
-  llvm::raw_string_ostream stream(output);
   bool diagnosed = false;
   ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
     diagnosed |= diagnostic.str().find("unsupported operation 'cf.assert'") !=
                  std::string::npos;
     return success();
   });
-  EXPECT_TRUE(
-      failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
+  EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   EXPECT_TRUE(diagnosed);
-  EXPECT_TRUE(output.empty());
 }
 
 TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
@@ -3840,11 +3903,7 @@ TEST(OpenQASM3EmissionTest, RejectsUnsupportedSubsetConcerns) {
     SCOPED_TRACE(fixture.name.str());
     auto moduleOp = parseSourceString<ModuleOp>(fixture.source, &context);
     ASSERT_TRUE(moduleOp);
-    std::string buffered = "existing output";
-    llvm::raw_string_ostream stream(buffered);
-    EXPECT_TRUE(
-        failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3, stream)));
-    EXPECT_EQ(buffered, "existing output");
+    EXPECT_TRUE(failed(qc::emitOpenQASM(*moduleOp, ProgramFormat::OpenQASM3)));
   }
 }
 

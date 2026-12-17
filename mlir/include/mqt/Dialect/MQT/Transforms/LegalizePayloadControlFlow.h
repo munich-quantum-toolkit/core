@@ -60,6 +60,12 @@ public:
 
   [[nodiscard]] bool supportsIndexedQubits() const { return indexedQubits_; }
 
+  /// Keep whole register reads available for constrained comparisons.
+  [[nodiscard]] bool requiresRegisterEquality() const {
+    return get(PayloadControlFeature::ForwardBranching)
+        .requiresRegisterEquality;
+  }
+
   /// Validate the condition and branch bodies against forward-branching limits.
   [[nodiscard]] bool coversBranch(Operation* operation, Value condition,
                                   uint64_t depth) const;

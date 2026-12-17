@@ -19,7 +19,6 @@ add_mlir_conversion_library(
   MQTCompilerTarget
   MLIRMQTTransforms
   MLIRQIRTransforms
-  MLIRQIRTranslation
   MLIRIR
   MLIRPass
   MLIRTransforms
@@ -59,4 +58,5 @@ target_sources(
   PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
-    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/QIRCommon.h)
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/QIRCommon.h
+          ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Conversion/QCToQIR/Capabilities.h)

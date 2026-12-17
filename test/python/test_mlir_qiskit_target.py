@@ -51,6 +51,7 @@ from qiskit.transpiler import Target
 from qiskit_support import supports_qiskit_translation
 from typing_extensions import override
 
+from mqt.core.bench.routing import Routing
 from mqt.core.mlir import (
     CompilationOptions,
     CompiledProgram,
@@ -199,6 +200,43 @@ def test_layout_options_require_qiskit_input_or_output() -> None:
 
     with pytest.raises(ValueError, match="include_output_layout=False"):
         compile_program(circuit, output=OutputFormat.QC, include_output_layout=False)
+
+
+def test_routing_benchmark_layout() -> None:
+    """Replay two required exchanges and independently compile the hidden circuit."""
+    source = Target(num_qubits=3)
+    source.add_instruction(CXGate(), {(2, 0): None, (2, 1): None})
+    source.add_instruction(RXGate(pi / 2), name="rx_90")
+    source.add_instruction(RZGate(Parameter("a")))
+    case = Routing(CompilerTarget.from_qiskit(source), 12, seed=2, swaps=2)
+    gates = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.from_qiskit(source))
+    circuit = case.generate().to_qiskit(target=gates)
+    assert circuit.depth() == case.depth == 12
+    assert set(circuit.count_ops()) == {"cx", "rx_90", "rz"}
+
+    # Pin a seeded draw across standard libraries. Each triple visits all three
+    # pairs, which cannot share a static layout on the two directed edges.
+    layout = case.initial_layout
+    assert layout == [0, 2, 1]
+    assert case.swaps == [(11, 1, 2), (23, 1, 2)]
+    exchanges = {index: (a, b) for index, a, b in case.swaps}
+    pairs = []
+    for index, inst in enumerate(circuit.data):
+        if index in exchanges:
+            a, b = exchanges[index]
+            i, j = layout.index(a), layout.index(b)
+            layout[i], layout[j] = b, a
+        operands = tuple(circuit.find_bit(q).index for q in inst.qubits)
+        if inst.name == "cx":
+            pairs.append(operands)
+        sites = tuple(layout[q] for q in operands)
+        assert source.instruction_supported(inst.name, sites, parameters=inst.operation.params)
+    assert pairs == [(1, 2), (1, 0), (2, 0), (2, 1), (2, 0), (1, 0)]
+
+    compiled = compile_program(case.generate(), target=case.target, output=OutputFormat.QISKIT)
+    np.testing.assert_allclose(Operator.from_circuit(compiled).data, Operator(circuit).data, atol=1e-10, rtol=0)
+    with pytest.raises(ValueError, match="depth"):
+        Routing(case.target, 5, swaps=1)
 
 
 def test_compile_program_target_without_measurement() -> None:
@@ -692,7 +730,7 @@ def test_compile_named_fixed_rotations(*, symbolic: bool) -> None:
 
 @pytest.mark.parametrize("qpy_roundtrip", [False, True])
 def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) -> None:
-    """Select aliases by values and placement, including colliding gate names."""
+    """Select aliases by values and placement, including colliding names and inverses."""
     source = Target(num_qubits=2)
     source.add_instruction(RXGate(pi / 2), {(0,): None}, name="a_quarter")
     source.add_instruction(RXGate(pi), {(0,): None}, name="b_half")
@@ -705,6 +743,7 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
     circuit.rx(pi, 0)
     circuit.rx(Parameter("theta"), 0)
     circuit.rx(-pi / 2, 1)
+    circuit.rx(pi / 2, 0)
     program = QCProgram.from_mlir_str("""module {
   func.func @main(%theta: f64 {mqt.input_name = "theta"}) attributes {mqt.entry_point} {
     %quarter = arith.constant 1.5707963267948966 : f64
@@ -716,6 +755,10 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
     qc.rx(%half) %a : !qc.qubit
     qc.rx(%theta) %a : !qc.qubit
     qc.rx(%negative) %b : !qc.qubit
+    qc.inv (%inverted = %a) {
+      qc.rx(%negative) %inverted : !qc.qubit
+      qc.yield
+    } : !qc.qubit
     return
   }
 }
@@ -726,7 +769,7 @@ def test_export_fixed_rotations_by_parameters_and_sites(*, qpy_roundtrip: bool) 
         qpy.dump(exported, buffer, version=17)
         buffer.seek(0)
         exported = qpy.load(buffer)[0]
-    assert [item.operation.name for item in exported.data] == ["a_quarter", "b_half", "z_variable", "ry"]
+    assert [item.operation.name for item in exported.data] == ["a_quarter", "b_half", "z_variable", "ry", "a_quarter"]
     bound = exported.assign_parameters({"theta": 0.3})
     expected = circuit.assign_parameters({"theta": 0.3})
     for actual, original in zip(bound.data, expected.data, strict=True):
@@ -1107,7 +1150,7 @@ def test_native_controlled_gate_preserves_name_and_phase(gate: Gate, name: str) 
     [(RXXGate, False), (RYYGate, False), (RZXGate, False), (RZZGate, False), (RZZGate, True)],
 )
 def test_fractional_pauli_synthesis(entangler: type[RXXGate | RYYGate | RZXGate | RZZGate], *, with_cz: bool) -> None:
-    """Numeric rotations fold into the native interval; runtime values use fixed gates."""
+    """Fold numeric and symbolic rotations into the native interval."""
     source = Target(num_qubits=2)
     source.add_instruction(RXGate(Parameter("rx")))
     source.add_instruction(RZGate(Parameter("rz")))
@@ -1165,6 +1208,12 @@ def test_parameter_bound_contract() -> None:
     )
     for angle, supported in ((0, True), (pi / 2, True), (-0.1, False), (pi, False), (None, False)):
         assert target.supports_operation("rzz", 2, 1, parameters=[angle]) is supported
+    # A sine may be negative even though its upper bound fits.
+    program = QCProgram.from_openqasm_str(
+        'OPENQASM 3.0; include "stdgates.inc"; input float[64] theta; rzz(sin(theta)) $0, $1;'
+    )
+    with pytest.raises(RuntimeError, match="target operation cannot be emitted as native Qiskit rzz"):
+        program.to_qiskit(target=target)
     for bounds in ([(1, 0)], [(float("nan"), 1)], [(0, 1), None]):
         with pytest.raises(ValueError, match="parameter bounds"):
             capability("rzz", 2, 1, parameter_bounds=bounds)

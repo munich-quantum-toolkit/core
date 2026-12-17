@@ -15,7 +15,6 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -27,7 +26,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -256,17 +255,8 @@ struct ParityNetwork {
   }
 };
 
-/// Score a straight-line circuit at the stage where it will be used.
-/// Count a controlled operation once, without traversing its modifier body.
-struct CircuitCost {
-  size_t twoQubitGates = 0;
-  size_t gates = 0;
-  size_t depth = 0;
-};
-
 } // namespace
 
-// A probe stops at the first successful plan without changing the block.
 static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
                           bool probe = false) {
   // Graph regions may use a wire before its definition. This scan requires
@@ -278,22 +268,29 @@ static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
   ParityNetwork region;
   for (auto& operation : llvm::make_early_inc_range(block)) {
     auto* op = &operation;
-    const bool phase = isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp>(op);
-    // Leading phases on untouched wires keep their input parity.
-    const bool cnot = isCX(dyn_cast<CtrlOp>(op));
-    if (cnot || (phase && region.touches(op))) {
-      if (region.append(cast<UnitaryOpInterface>(op), maxQubits, maxGates)) {
+    if (probe) {
+      // Check eligibility even after finding a shorter network.
+      if (isa<StaticOp>(op) ||
+          (op->getNumRegions() != 0 && !isa<UnitaryOpInterface>(op))) {
+        return false;
+      }
+      if (changed) {
         continue;
       }
-    } else if (phase || (op->getNumRegions() == 0 &&
-                         !op->hasTrait<OpTrait::IsTerminator>() &&
-                         !region.touches(op) && isMemoryEffectFree(op))) {
+    }
+    const bool cnot = isCX(dyn_cast<CtrlOp>(op));
+    if (!cnot && region.cnots.empty()) {
+      continue;
+    }
+    if (op->getNumRegions() == 0 && !op->hasTrait<OpTrait::IsTerminator>() &&
+        !region.touches(op) && isMemoryEffectFree(op)) {
+      continue;
+    }
+    if ((cnot || isa<RZOp, POp, ZOp, SOp, SdgOp, TOp, TdgOp>(op)) &&
+        region.append(cast<UnitaryOpInterface>(op), maxQubits, maxGates)) {
       continue;
     }
     changed |= region.optimize(probe ? nullptr : op);
-    if (probe && changed) {
-      return true;
-    }
     region = ParityNetwork{};
     // Only a CNOT can start a new block at a size limit.
     if (cnot) {
@@ -303,78 +300,23 @@ static bool optimizeBlock(Block& block, unsigned maxQubits, unsigned maxGates,
   return changed;
 }
 
-static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
+static SmallVector<OwningOpRef<ModuleOp>>
+createCandidates(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates,
+                 bool earlyCancellation) {
   auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry || !entry.getBody().hasOneBlock()) {
-    return std::nullopt;
-  }
-  CircuitCost cost;
-  DenseMap<Value, size_t> levels;
-  for (auto& op : entry.front()) {
-    if (isa<AllocOp, StaticOp, qtensor::AllocOp>(op)) {
-      levels.try_emplace(op.getResult(0), 0);
-      continue;
-    }
-    if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
-      // Only a fresh register (possibly with other slots extracted) proves a
-      // zero input level. A reinserted qubit could carry an earlier path.
-      if (!levels.erase(extract.getTensor())) {
-        return std::nullopt;
-      }
-      levels.try_emplace(extract.getOutTensor(), 0);
-      levels.try_emplace(extract.getResult(), 0);
-      continue;
-    }
-    auto wire = dyn_cast<WireOpInterface>(op);
-    if (!wire) {
-      continue;
-    }
-    auto inputs = wire.getInputQubits();
-    size_t level = 0;
-    for (auto input : inputs) {
-      const auto it = levels.find(input);
-      if (it == levels.end() || !isa<QubitType>(input.getType())) {
-        return std::nullopt;
-      }
-      level = std::max(level, it->second);
-      levels.erase(it);
-    }
-    if (!inputs.empty() && !isa<BarrierOp>(op)) {
-      if (inputs.size() > 2) {
-        return std::nullopt;
-      }
-      cost.twoQubitGates += static_cast<size_t>(inputs.size() == 2);
-      ++cost.gates;
-      ++level;
-      cost.depth = std::max(cost.depth, level);
-    }
-    for (auto output : wire.getOutputQubits()) {
-      levels[output] = level;
-    }
-  }
-  return cost;
-}
-
-static OwningOpRef<ModuleOp>
-createCandidate(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates) {
-  auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry || !entry.getBody().hasOneBlock()) {
-    return {};
-  }
-  auto& block = entry.front();
-  // Only clone a straight-line, unplaced circuit that can actually shrink.
-  const auto unsupported = [](Operation& op) {
-    return isa<StaticOp>(op) ||
-           (op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op));
-  };
-  if (llvm::any_of(block, unsupported) ||
-      !optimizeBlock(block, maxQubits, maxGates, /*probe=*/true) ||
+  if (!entry || !entry.getBody().hasOneBlock() ||
+      !optimizeBlock(entry.front(), maxQubits, maxGates, /*probe=*/true) ||
       failed(verifyLinearity(moduleOp))) {
     return {};
   }
-  OwningOpRef<ModuleOp> candidate = moduleOp.clone();
-  optimizeBlock(mqt::getEntryPoint(*candidate).front(), maxQubits, maxGates);
-  return candidate;
+  SmallVector<OwningOpRef<ModuleOp>> candidates;
+  candidates.emplace_back(moduleOp.clone());
+  if (earlyCancellation && cancelCommutingPairs(*candidates.front())) {
+    candidates.insert(candidates.begin(), moduleOp.clone());
+  }
+  optimizeBlock(mqt::getEntryPoint(*candidates.front()).front(), maxQubits,
+                maxGates);
+  return candidates;
 }
 
 namespace {
@@ -392,13 +334,13 @@ protected:
       return signalPassFailure();
     }
     if (preserveDepth) {
-      auto candidate = createCandidate(moduleOp, maxQubits, maxGates);
-      if (failed(verifyLinearity(candidate ? *candidate : moduleOp))) {
+      auto candidates = createCandidates(moduleOp, maxQubits, maxGates,
+                                         /*earlyCancellation=*/false);
+      if (failed(verifyLinearity(candidates.empty() ? moduleOp
+                                                    : *candidates.front()))) {
         return signalPassFailure();
       }
-      if (candidate) {
-        selectCNOTPhaseCandidate(moduleOp, *candidate);
-      } else {
+      if (!selectCircuit(moduleOp, candidates, /*preserveDepth=*/true)) {
         markAllAnalysesPreserved();
       }
       return;
@@ -420,20 +362,11 @@ protected:
 
 } // namespace
 
-OwningOpRef<ModuleOp> createCNOTPhaseCandidate(ModuleOp moduleOp) {
+SmallVector<OwningOpRef<ModuleOp>>
+createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation) {
   const ResynthesizeCNOTPhaseOptions limits;
-  return createCandidate(moduleOp, limits.maxQubits, limits.maxGates);
-}
-
-void selectCNOTPhaseCandidate(ModuleOp moduleOp, ModuleOp candidate) {
-  const auto baseline = circuitCost(moduleOp);
-  const auto cost = circuitCost(candidate);
-  if (baseline && cost && cost->twoQubitGates < baseline->twoQubitGates &&
-      cost->gates <= baseline->gates && cost->depth <= baseline->depth) {
-    // The chosen program owns its initial and final layout.
-    moduleOp->setAttrs(candidate->getAttrDictionary());
-    moduleOp.getBodyRegion().takeBody(candidate.getBodyRegion());
-  }
+  return createCandidates(moduleOp, limits.maxQubits, limits.maxGates,
+                          earlyCancellation);
 }
 
 } // namespace mlir::qco

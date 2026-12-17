@@ -11,6 +11,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -293,38 +294,83 @@ CircuitKind classifyCircuit(func::FuncOp function,
 
 // Every register here is local and accessed at constant indices. Keep only
 // slots that are actually touched, including those borrowed more than once.
-static void scalarizeRegisters(Block& block) {
-  for (auto alloc :
-       llvm::make_early_inc_range(block.getOps<qtensor::AllocOp>())) {
-    llvm::SmallMapVector<int64_t, Value, 4> slots;
-    auto tensor = alloc.getResult();
-    while (true) {
-      auto* user = *tensor.user_begin();
-      OpBuilder builder(user);
-      if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
-        auto& slot = slots[*getConstantIntValue(extract.getIndex())];
-        if (!slot) {
-          slot = AllocOp::create(builder, alloc.getLoc());
+static void scalarizeRegister(qtensor::AllocOp alloc) {
+  llvm::SmallMapVector<int64_t, Value, 4> slots;
+  auto tensor = alloc.getResult();
+  while (true) {
+    auto* user = *tensor.user_begin();
+    OpBuilder builder(user);
+    if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
+      auto& slot = slots[*getConstantIntValue(extract.getIndex())];
+      if (!slot) {
+        slot = AllocOp::create(builder, alloc.getLoc());
+      }
+      extract.getResult().replaceAllUsesWith(slot);
+      slot = {};
+      extract.getOutTensor().replaceAllUsesWith(tensor);
+    } else if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
+      slots[*getConstantIntValue(insert.getIndex())] = insert.getScalar();
+      insert.getResult().replaceAllUsesWith(tensor);
+    } else {
+      assert(isa<qtensor::DeallocOp>(user));
+      for (auto [index, slot] : slots) {
+        if (slot) {
+          SinkOp::create(builder, user->getLoc(), slot);
         }
-        extract.getResult().replaceAllUsesWith(slot);
-        slot = {};
-        extract.getOutTensor().replaceAllUsesWith(tensor);
-      } else if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
-        slots[*getConstantIntValue(insert.getIndex())] = insert.getScalar();
-        insert.getResult().replaceAllUsesWith(tensor);
-      } else {
-        assert(isa<qtensor::DeallocOp>(user));
-        for (auto [index, slot] : slots) {
-          if (slot) {
-            SinkOp::create(builder, user->getLoc(), slot);
-          }
-        }
-        user->erase();
-        break;
       }
       user->erase();
+      break;
     }
-    alloc.erase();
+    user->erase();
+  }
+  alloc.erase();
+}
+
+/// Keep sparse, dynamically indexed and loop-carried registers intact.
+static bool canScalarize(qtensor::AllocOp alloc) {
+  auto tensor = alloc.getResult();
+  if (!tensor.getType().hasStaticShape()) {
+    return false;
+  }
+  llvm::SmallDenseSet<int64_t> slots;
+  while (tensor.hasOneUse()) {
+    auto* user = *tensor.user_begin();
+    if (user->getBlock() != alloc->getBlock()) {
+      return false;
+    }
+    if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
+      auto index = getConstantIntValue(extract.getIndex());
+      if (!index) {
+        return false;
+      }
+      slots.insert(*index);
+      tensor = extract.getOutTensor();
+    } else if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
+      if (!getConstantIntValue(insert.getIndex())) {
+        return false;
+      }
+      tensor = insert.getResult();
+    } else {
+      return isa<qtensor::DeallocOp>(user) &&
+             std::cmp_equal(slots.size(), tensor.getType().getDimSize(0));
+    }
+  }
+  return false;
+}
+
+void scalarizeLocalRegisters(ModuleOp moduleOp) {
+  if (mqt::preservesProgramQubits(moduleOp) ||
+      moduleOp->hasAttr(mqt::kLayoutAttr)) {
+    return;
+  }
+  SmallVector<qtensor::AllocOp> registers;
+  moduleOp.walk([&](qtensor::AllocOp alloc) {
+    if (canScalarize(alloc)) {
+      registers.push_back(alloc);
+    }
+  });
+  for (auto alloc : registers) {
+    scalarizeRegister(alloc);
   }
 }
 
@@ -455,7 +501,10 @@ static SmallVector<Operation*> schedule(Block& block) {
 }
 
 void scheduleReuse(Block& block) {
-  scalarizeRegisters(block);
+  for (auto alloc :
+       llvm::make_early_inc_range(block.getOps<qtensor::AllocOp>())) {
+    scalarizeRegister(alloc);
+  }
   for (auto& op : llvm::make_early_inc_range(block.without_terminator())) {
     if (auto sink = dyn_cast<SinkOp>(op)) {
       if (auto alloc = sink.getQubit().getDefiningOp<AllocOp>()) {
@@ -581,7 +630,11 @@ protected:
               .wasInterrupted()) {
         return WalkResult::advance();
       }
-      if (failed(applyPatternsGreedily(function, frozenPatterns))) {
+      // Structured regions keep one block; region DCE would only walk the IR.
+      if (failed(applyPatternsGreedily(
+              function, frozenPatterns,
+              GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                  GreedySimplifyRegionLevel::Disabled)))) {
         return WalkResult::interrupt();
       }
       return WalkResult::skip();

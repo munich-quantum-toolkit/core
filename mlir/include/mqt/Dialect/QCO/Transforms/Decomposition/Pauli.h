@@ -95,23 +95,15 @@ struct PauliRotationSequence {
 [[nodiscard]] std::optional<PauliRotationSequence>
 getPauliRotations(Operation* operation);
 
-/// Counts used to compare native entanglers without inspecting angles again.
-struct PauliRotationCounts {
-  size_t entangling = 0;
-  size_t constant = 0;
-};
+/// Whether the Weyl fidelity bound permits a nearest Clifford rotation.
+[[nodiscard]] bool isNearClifford(double angle);
 
 /// Classify the sequence once before comparing native entanglers.
 ///
 /// Constants within the Weyl fidelity bound of a Clifford angle use the matrix
 /// planner to shorten their entangling part.
-[[nodiscard]] std::optional<PauliRotationCounts>
+[[nodiscard]] std::optional<size_t>
 countPauliRotations(const PauliRotationSequence& sequence);
-
-/// Native cost of up to three distinct commuting entangling rotations.
-[[nodiscard]] size_t
-pauliRotationEntanglerCount(PauliRotationCounts rotations,
-                            CompilerTarget::Entangler entangler);
 
 /// Emits a recognized sequence directly in the target's synthesis basis.
 ///
@@ -123,8 +115,8 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                    const CompilerTarget::SynthesisBasis& basis, bool reverse,
                    bool allowRuntimeApproximation = false);
 
-/// Compose adjacent commuting Pauli operations with runtime parameters when
-/// their native two-qubit count decreases.
+/// Combine commuting runtime Pauli rotations and intervening SWAPs without
+/// increasing the native two-qubit count.
 ///
 /// A successful rewrite erases the complete matched run.
 LogicalResult

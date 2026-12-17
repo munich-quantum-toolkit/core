@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -37,8 +38,6 @@
 
 namespace mlir::qco::decomposition {
 
-using mqt::FloatExpression;
-
 static bool isZero(const RotationParameter& value) {
   const auto constant = mqt::parameterToConstantDouble(value);
   return constant && std::abs(*constant) <= mqt::PARAMETER_COMPARISON_TOLERANCE;
@@ -65,6 +64,45 @@ struct ZFrame {
       partial.reset();
     }
     sums.push_back(angle);
+  }
+
+  /// Emit a pulse in the current frame and keep any residual Z rotation.
+  Value pulse(OpBuilder& builder, Location loc, Value wire,
+              SingleQubitBasis basis, RotationParameter theta,
+              const RotationParameter& axis) {
+    const auto emit = [&](RotationParameter angle, RotationParameter phi) {
+      return ROp::create(builder, loc, wire,
+                         mqt::variantToValue(builder, loc, angle),
+                         mqt::variantToValue(builder, loc, phi))
+          .getOutputQubit(0);
+    };
+    if (basis == SingleQubitBasis::R) {
+      return emit(theta, axis);
+    }
+    const auto add = [&](RotationParameter a, RotationParameter b) {
+      return addRotationParameters(builder, loc, a, b);
+    };
+    constexpr double halfPi = std::numbers::pi / 2.;
+    theta = normalizeRotationParameter(builder, loc, theta);
+    if (const auto polar = mqt::parameterToConstantDouble(theta)) {
+      // A full turn contributes a minus sign. A reversed axis then suffices
+      // for a negative quarter turn.
+      const auto wrapped = mqt::normalizeAngle(*polar);
+      emitGPhaseIfNeeded(builder, loc, (*polar - wrapped) / 2.);
+      if (std::abs(wrapped) <= MATRIX_TOLERANCE) {
+        return wire;
+      }
+      for (double angle : {halfPi, std::numbers::pi}) {
+        if (std::abs(std::abs(wrapped) - angle) <= MATRIX_TOLERANCE) {
+          return emit(angle, wrapped < 0. ? add(axis, std::numbers::pi) : axis);
+        }
+      }
+      theta = wrapped;
+    }
+    // R(t,p) = RZ(-t) GPi2(p+t-pi/2) GPi2(p+pi/2).
+    wire = emit(halfPi, add(axis, halfPi));
+    append(builder, loc, mqt::scaleParameter(builder, loc, theta, -1.));
+    return emit(halfPi, add(add(axis, -halfPi), theta));
   }
 
   RotationParameter value(OpBuilder& builder, Location loc) const {
@@ -98,9 +136,8 @@ static bool commutesWithZFrameOn(UnitaryOpInterface gate, Value input) {
 
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                                const CompilerTarget& target) {
-  const bool equatorial =
-      target.synthesisBasis() &&
-      target.synthesisBasis()->singleQubit == SingleQubitBasis::R;
+  const auto& basis = target.synthesisBasis();
+  const bool equatorial = basis && basis->isEquatorial();
   // Reuse cached coverage before checking heterogeneous site capabilities.
   const bool nativeRZ =
       target.findOperation("rz", 1, {std::nullopt}, std::nullopt).capability !=
@@ -177,24 +214,17 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
               output = RZOp::create(rewriter, loc, wire,
                                     mqt::variantToValue(rewriter, loc, angle));
             } else {
-              const auto zero = FloatExpression::constant(rewriter, loc, 0.);
-              const auto pi =
-                  FloatExpression::constant(rewriter, loc, std::numbers::pi);
-              const FloatExpression axis(
-                  rewriter, loc, last ? last.getPhi() : zero.getValue());
-              const FloatExpression theta(
-                  rewriter, loc,
-                  last ? normalizeRotationParameter(rewriter, loc,
-                                                    last.getTheta())
-                       : mqt::FloatParameter{zero.getValue()});
-              // RZ(a) R(t,p) = R(pi,p+a/2) R(t-pi,p), including its phase.
-              auto first =
-                  ROp::create(rewriter, loc, last ? last.getQubitIn() : wire,
-                              (theta - pi).getValue(), axis.getValue());
-              const auto half = FloatExpression(rewriter, loc, angle) *
-                                FloatExpression::constant(rewriter, loc, 0.5);
-              output = ROp::create(rewriter, loc, first, pi.getValue(),
-                                   (axis + half).getValue());
+              // Fold the final Z into the last pulse, using the target's
+              // Euler recipe even when only fixed pulses are available.
+              std::array<RotationParameter, 4> angles{0., 0., 0., 0.};
+              if (last) {
+                angles = *zyzAnglesFromOperation(rewriter, loc, last);
+              }
+              angles[1] =
+                  addRotationParameters(rewriter, loc, angles[1], angle);
+              output = emitParameterizedEulerAngles(
+                  rewriter, loc, last ? last.getQubitIn() : wire, angles,
+                  *basis);
             }
             rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(output); });
             if (last) {
@@ -279,7 +309,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                 }
               }
             }
-            if (!fusedAngles && isa<ROp>(operation) && !frames.contains(wire)) {
+            if (!fusedAngles && isa<ROp>(operation) && !frames.contains(wire) &&
+                isSingleQubitBasisGate(&operation, *basis)) {
               continue;
             }
             auto frame = take(wire);
@@ -292,8 +323,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                   rewriter, loc, normalized(rotation.getPhi()),
                   mqt::scaleParameter(rewriter, loc, frame.value(rewriter, loc),
                                       -1.));
-              wire = ROp::create(rewriter, loc, wire, rotation.getTheta(),
-                                 mqt::variantToValue(rewriter, loc, phi));
+              wire = frame.pulse(rewriter, loc, wire, basis->singleQubit,
+                                 rotation.getTheta(), phi);
             } else {
               auto angles = fusedAngles
                                 ? fusedAngles
@@ -310,9 +341,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                 const auto axis = addRotationParameters(
                     rewriter, loc, std::numbers::pi / 2.,
                     mqt::scaleParameter(rewriter, loc, outer, -1.));
-                wire = ROp::create(rewriter, loc, wire,
-                                   mqt::variantToValue(rewriter, loc, theta),
-                                   mqt::variantToValue(rewriter, loc, axis));
+                wire = frame.pulse(rewriter, loc, wire, basis->singleQubit,
+                                   theta, axis);
               }
               frame.append(rewriter, loc,
                            addRotationParameters(rewriter, loc, phi, lambda));

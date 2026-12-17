@@ -488,8 +488,9 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
     if (scale == 1.) {
       return sequence.angle;
     }
-    auto factor = mqt::constantFromScalar(rewriter, loc, scale);
-    return arith::MulFOp::create(rewriter, loc, sequence.angle, factor);
+    return mqt::variantToValue(
+        rewriter, loc,
+        mqt::scaleParameter(rewriter, loc, sequence.angle, scale));
   };
   const auto emitFactor = [&](Value& wire, const Matrix2x2& matrix) {
     const auto synthesized =
@@ -574,24 +575,22 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
       continue;
     }
     auto angle = scaledAngle(term.angleScale);
-    if (basis.entangler->gate == CompilerTarget::GateKind::SQRTISWAP) {
-      // S^dagger (I X) S = (I X - Y Z)/sqrt(2). Symmetric RX
-      // corrections cancel the local X component, leaving R_YZ(theta).
-      // Reduce modulo pi; the removed turns are local Pauli rotations.
-      const mqt::FloatExpression normalized(
-          rewriter, loc, normalizeRotationParameter(rewriter, loc, angle));
+    const auto gate = basis.entangler->gate;
+    const bool sqrtISwap = gate == CompilerTarget::GateKind::SQRTISWAP;
+    if (sqrtISwap || basis.entangler->parameterized()) {
+      // Reduce modulo pi. Each removed turn is a pair of local Pauli
+      // rotations and a global phase, independent of the native axes.
+      const auto normalized = normalizeRotationParameter(
+          mqt::FloatExpression(rewriter, loc, angle));
       const auto scalar = [&](double value) {
         return mqt::FloatExpression::constant(rewriter, loc, value);
       };
       const auto reduced = normalized.tan().atan();
-      const auto half = scalar(0.5);
-      const auto ratio = (reduced * half).sin() / reduced.cos().pow(half);
-      const auto alpha = ratio.atan();
-      const auto beta =
-          scalar(-2.) * (ratio * scalar(std::numbers::sqrt2)).atan();
       const auto turns = normalized - reduced;
-      const auto frame0 = pauliFrame(axis0, PauliAxis::Y);
-      const auto frame1 = pauliFrame(axis1, PauliAxis::Z);
+      const auto axes =
+          sqrtISwap ? std::array{PauliAxis::Y, PauliAxis::Z} : pauliAxes(gate);
+      const auto frame0 = pauliFrame(axis0, axes[0]);
+      const auto frame1 = pauliFrame(axis1, axes[1]);
       emitFactor(wire0, frame0.adjoint());
       emitFactor(wire1, frame1.adjoint());
       const auto rotate = [&](Value& wire, PauliAxis axis,
@@ -599,29 +598,50 @@ emitPauliSequence(RewriterBase& rewriter, Location loc, ValueRange inputs,
         wire = synthesizePauliRotation1Q(rewriter, loc, wire, axis,
                                          value.getValue(), basis);
       };
-      const auto entangle = [&] {
-        auto native = XXPlusYYOp::create(
-            rewriter, loc, wire0, wire1,
-            mqt::constantFromScalar(rewriter, loc, -std::numbers::pi / 2.),
-            mqt::constantFromScalar(rewriter, loc, 0.));
-        wire0 = native.getResult(0);
-        wire1 = native.getResult(1);
-      };
-      rotate(wire1, PauliAxis::X, alpha);
-      entangle();
-      rotate(wire1, PauliAxis::X, beta);
-      emitFactor(wire0, ZOp::getUnitaryMatrix());
-      entangle();
-      emitFactor(wire0, ZOp::getUnitaryMatrix());
-      rotate(wire1, PauliAxis::X, alpha);
-      rotate(wire0, PauliAxis::Y, turns);
-      rotate(wire1, PauliAxis::Z, turns);
+      const auto half = scalar(0.5);
+      if (sqrtISwap) {
+        // S^dagger (I X) S = (I X - Y Z)/sqrt(2). Symmetric RX
+        // corrections cancel the local X component, leaving R_YZ(theta).
+        const auto ratio = (reduced * half).sin() / reduced.cos().pow(half);
+        const auto alpha = ratio.atan();
+        const auto beta =
+            scalar(-2.) * (ratio * scalar(std::numbers::sqrt2)).atan();
+        const auto entangle = [&] {
+          auto native = XXPlusYYOp::create(
+              rewriter, loc, wire0, wire1,
+              mqt::constantFromScalar(rewriter, loc, -std::numbers::pi / 2.),
+              mqt::constantFromScalar(rewriter, loc, 0.));
+          wire0 = native.getResult(0);
+          wire1 = native.getResult(1);
+        };
+        rotate(wire1, PauliAxis::X, alpha);
+        entangle();
+        rotate(wire1, PauliAxis::X, beta);
+        emitFactor(wire0, ZOp::getUnitaryMatrix());
+        entangle();
+        emitFactor(wire0, ZOp::getUnitaryMatrix());
+        rotate(wire1, PauliAxis::X, alpha);
+      } else {
+        // A bounded entangler takes |reduced| in [0, pi/2]. Shifting the
+        // principal interval gives a half turn iff reduced is negative.
+        // Conjugating by it on an anticommuting axis restores the sign.
+        const auto shifted = reduced - scalar(std::numbers::pi / 2.);
+        const auto flip = shifted - shifted.tan().atan();
+        const auto axis = axes[0] == PauliAxis::Z ? PauliAxis::X : PauliAxis::Z;
+        rotate(wire0, axis, flip);
+        auto* native = emitPauliRotation2Q(rewriter, loc, wire0, wire1, gate,
+                                           reduced.abs().getValue());
+        wire0 = native->getResult(0);
+        wire1 = native->getResult(1);
+        rotate(wire0, axis, -flip);
+      }
+      rotate(wire0, axes[0], turns);
+      rotate(wire1, axes[1], turns);
       emitFactor(wire0, frame0);
       emitFactor(wire1, frame1);
       GPhaseOp::create(rewriter, loc, (turns * half).getValue());
       continue;
     }
-    // Bounded rotations supply the fixed Clifford endpoint at pi/2.
     const auto axes = conjugatedPaulis(basis.entangler->gate);
     const auto outputs = emitCliffordSandwich(
         rewriter, loc, wire0, wire1,
@@ -835,45 +855,25 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                            basis, reverse);
 }
 
-std::optional<PauliRotationCounts>
+bool isNearClifford(double angle) {
+  const double delta = mqt::reduceAngle(angle, std::numbers::pi / 2.);
+  return traceToFidelity(4. * std::cos(delta / 2.)) >= WEYL_DEFAULT_FIDELITY;
+}
+
+std::optional<size_t>
 countPauliRotations(const PauliRotationSequence& sequence) {
-  PauliRotationCounts result;
+  size_t count = 0;
   const auto angle = mqt::valueToConstantDouble(sequence.angle);
   for (const auto& term : sequence.rotations) {
     if (term.axes[0] == PauliAxis::I || term.axes[1] == PauliAxis::I) {
       continue;
     }
-    ++result.entangling;
-    if (angle) {
-      ++result.constant;
-      const double value = *angle * term.angleScale;
-      // Let the Weyl planner shorten near-Clifford rotations using its
-      // fidelity policy, including negligible entangling angles.
-      const double delta = mqt::reduceAngle(value, std::numbers::pi / 2.);
-      if (traceToFidelity(4. * std::cos(delta / 2.)) >= WEYL_DEFAULT_FIDELITY) {
-        return std::nullopt;
-      }
+    if (angle && isNearClifford(*angle * term.angleScale)) {
+      return std::nullopt;
     }
+    ++count;
   }
-  return result;
-}
-
-size_t pauliRotationEntanglerCount(PauliRotationCounts rotations,
-                                   CompilerTarget::Entangler entangler) {
-  if (rotations.entangling >= 2) {
-    // A shared Clifford sandwich needs two gates; three axes use Cartan.
-    // shortcut: three runtime generators use four square-root iSWAPs;
-    // add symbolic KAK when a three-gate circuit is needed.
-    return entangler.gate == CompilerTarget::GateKind::SQRTISWAP
-               ? 2 * (rotations.entangling - 1)
-               : rotations.entangling;
-  }
-  const size_t direct =
-      !entangler.parameterized() ? 0
-      : entangler.angles == CompilerTarget::AngleSupport::Unrestricted
-          ? rotations.entangling
-          : rotations.constant;
-  return 2 * rotations.entangling - direct;
+  return count;
 }
 
 namespace {
@@ -904,24 +904,30 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
                      std::optional<ArrayRef<CompilerTarget::SiteId>> sites,
                      NativeCostAnalysis& analysis) {
   auto first = dyn_cast<UnitaryOpInterface>(head);
-  if (!first || !first.isTwoQubit() || !basis.entangler) {
+  if (!first || !first.isTwoQubit()) {
     return failure();
   }
   SmallVector<Operation*> operations;
   SmallVector<PauliGroup, 4> groups;
   SmallVector<RotationAngleTerm> phase;
+  bool prefixSwap = false;
+  bool suffixSwap = false;
   size_t separateCost = 0;
+  size_t swapCost = 0;
   const auto append = [&](UnitaryOpInterface current, bool reversed,
                           bool prefix) {
     auto sequence = getPauliRotations(current);
-    if (!sequence) {
+    const bool swap = isa<SWAPOp>(current.getOperation());
+    if (swap && !operations.empty()) {
+      sequence.emplace();
+    } else if (!sequence ||
+               ((prefix || operations.empty()) &&
+                mqt::valueToConstantDouble(sequence->angle).has_value() !=
+                    prefix)) {
       return false;
     }
-    if ((prefix || operations.empty()) &&
-        mqt::valueToConstantDouble(sequence->angle).has_value() != prefix) {
-      return false;
-    }
-    if (reversed) {
+    auto& swapped = prefix ? prefixSwap : suffixSwap;
+    if (reversed != swapped) {
       for (auto& term : sequence->rotations) {
         std::swap(term.axes[0], term.axes[1]);
       }
@@ -959,6 +965,10 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
       phase.push_back(
           {.value = sequence->angle, .scale = sequence->globalPhaseScale});
     }
+    if (swap) {
+      swapCost = *cost;
+    }
+    swapped ^= swap;
     operations.push_back(current);
     separateCost += *cost;
     return true;
@@ -1001,35 +1011,50 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   if (operations.size() < 2) {
     return failure();
   }
+  // Move the net SWAP to the inputs. A native SWAP or a basis
+  // without a three-gate Cartan template keeps the SWAP separate.
+  const bool swapped = prefixSwap != suffixSwap;
+  const auto cartan = swapped && swapCost > 1
+                          ? analysis.select(3, target, sites)
+                          : std::nullopt;
+  const bool foldSwap = cartan && cartan->count == 3;
+  const bool keepSwap = swapped && !foldSwap;
+  if (keepSwap) {
+    separateCost -= swapCost;
+  }
   SmallVector<const PauliGroup*, 3> entangling;
   for (auto& group : groups) {
+    if (suffixSwap) {
+      std::swap(group.axes[0], group.axes[1]);
+    }
     simplifyRotationAngles(group.angle);
-    if (group.entangling() && !group.angle.empty()) {
+    if (group.entangling() && (foldSwap || !group.angle.empty())) {
       entangling.push_back(&group);
     }
   }
-  const PauliRotationCounts counts{
-      .entangling = entangling.size(),
-      .constant = static_cast<size_t>(llvm::count_if(
-          entangling,
-          [](const auto* group) {
-            return llvm::all_of(group->angle, [](const auto& term) {
-              return mqt::valueToConstantDouble(term.value).has_value();
-            });
-          })),
-  };
-  const auto choice = analysis.select(counts, target, sites);
-  if (!choice || choice->count >= separateCost) {
+  const auto choice =
+      foldSwap ? cartan : analysis.select(entangling.size(), target, sites);
+  if (!choice || choice->count > separateCost) {
     return failure();
   }
   const auto entangler = choice->entangler;
   basis.entangler = entangler;
   const bool reverse = choice->reverse;
   const bool shared =
-      counts.entangling >= 2 &&
-      (!entangler.parameterized() ||
-       (entangler.angles != CompilerTarget::AngleSupport::Unrestricted &&
-        counts.constant < counts.entangling));
+      foldSwap ||
+      (entangling.size() >= 2 &&
+       (!entangler.parameterized() ||
+        (entangler.angles != CompilerTarget::AngleSupport::Unrestricted &&
+         llvm::any_of(entangling, [](const auto* group) {
+           return llvm::any_of(group->angle, [](const auto& term) {
+             return !mqt::valueToConstantDouble(term.value);
+           });
+         }))));
+  // At equal entangler count, a shared decomposition avoids correcting
+  // the sign and range of each bounded runtime rotation separately.
+  if (choice->count == separateCost && !(shared && entangler.parameterized())) {
+    return failure();
+  }
   const bool sqrtPair =
       shared && basis.entangler->gate == CompilerTarget::GateKind::SQRTISWAP;
   for (auto* operation : operations) {
@@ -1038,7 +1063,11 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   rewriter.setInsertionPoint(operations.back());
   auto loc = head->getLoc();
   auto outputs = llvm::to_vector<2>(inputs);
-  if (shared && (sqrtPair || entangling.size() == 2)) {
+  if (keepSwap) {
+    auto swap = SWAPOp::create(rewriter, loc, inputs[0], inputs[1]);
+    outputs = {swap.getResult(0), swap.getResult(1)};
+  }
+  if (shared && !foldSwap && (sqrtPair || entangling.size() == 2)) {
     outputs = emitPauliPair(
         rewriter, loc, outputs, {entangling[0]->axes, entangling[1]->axes},
         {
@@ -1046,33 +1075,33 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
             emitRotationAngleSum(rewriter, loc, entangling[1]->angle),
         },
         basis, reverse);
-  } else if (shared && entangling.size() == 3) {
+  } else if (shared) {
     const size_t index0 = reverse ? 1 : 0;
     const size_t index1 = reverse ? 0 : 1;
-    const std::array frames{
-        pauliPairFrame(entangling[0]->axes[index0], entangling[1]->axes[index0],
-                       PauliAxis::X, PauliAxis::Y),
-        pauliPairFrame(entangling[0]->axes[index1], entangling[1]->axes[index1],
-                       PauliAxis::X, PauliAxis::Y),
+    const auto frame = [&](size_t i) {
+      const auto axis = entangling[0]->axes[i];
+      return entangling.size() == 1
+                 ? pauliFrame(axis, PauliAxis::X)
+                 : pauliPairFrame(axis, entangling[1]->axes[i], PauliAxis::X,
+                                  PauliAxis::Y);
     };
-    std::array angles{
-        emitRotationAngleSum(rewriter, loc, entangling[0]->angle),
-        emitRotationAngleSum(rewriter, loc, entangling[1]->angle),
-        emitRotationAngleSum(rewriter, loc, entangling[2]->angle),
+    const std::array frames{frame(index0), frame(index1)};
+    std::array<Value, 3> angles{};
+    for (auto [i, group] : llvm::enumerate(entangling)) {
+      angles[i] = emitRotationAngleSum(rewriter, loc, group->angle);
+    }
+    // A transposition of X, Y, Z between the two frames flips the sign of
+    // the third product. Such a permutation fixes exactly one axis.
+    const auto sameAxis = [](const auto* group) {
+      return group->axes[0] == group->axes[1];
     };
-    const auto z = ZOp::getUnitaryMatrix();
-    const bool firstPositive =
-        (frames[0] * z * frames[0].adjoint())
-            .isApprox(pauliMatrix(entangling[2]->axes[index0]));
-    const bool secondPositive =
-        (frames[1] * z * frames[1].adjoint())
-            .isApprox(pauliMatrix(entangling[2]->axes[index1]));
-    if (firstPositive != secondPositive) {
+    if (angles[2] && llvm::count_if(entangling, sameAxis) == 1) {
       angles[2] = rewriter.createOrFold<arith::NegFOp>(loc, angles[2]);
     }
-    const auto result = cachedNativeBasisDecomposer(basis.entangler->gate)
-                            .emitCartan(rewriter, loc, outputs[index0],
-                                        outputs[index1], angles, frames, basis);
+    const auto result =
+        cachedNativeBasisDecomposer(basis.entangler->gate)
+            .emitCartan(rewriter, loc, outputs[index0], outputs[index1], angles,
+                        frames, basis, foldSwap);
     outputs[index0] = result[0];
     outputs[index1] = result[1];
   }
