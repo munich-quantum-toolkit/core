@@ -1748,10 +1748,10 @@ private:
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
                     const CompilerTarget& target, size_t cutoff,
-                    size_t maxOmitted, SmallVectorImpl<size_t>& partial) {
-    constexpr size_t budget = 100'000;
-    const size_t reserved = cutoff == 0 ? 0 : budget / 2;
-    size_t remaining = budget - reserved;
+                    size_t maxOmitted, SmallVectorImpl<size_t>& partial,
+                    size_t& remaining) {
+    const size_t reserved = cutoff == 0 ? 0 : remaining / 2;
+    remaining -= reserved;
     // A bipartite target cannot contain an odd cycle. The solver can
     // still place a single odd cycle with one distance-two interaction.
     const auto neighbors = [&](size_t wire) {
@@ -1891,6 +1891,92 @@ private:
     return generateInitialLayouts(env, recorder);
   }
 
+  // The CXs computing a parity and their inverses can use any tree
+  // rooted at the target. Transposing every CX gives the dual fan-out.
+  static std::optional<Trial> embedFan(const Environment& env,
+                                       const InteractionGraph& graph,
+                                       size_t budget) {
+    const auto& target = env.target;
+    for (const auto [center, edges] : llvm::enumerate(graph)) {
+      if (edges.size() <= target.maxDegree()) {
+        continue;
+      }
+      struct Branch {
+        const Step* first;
+        CtrlOp last;
+      };
+      SmallVector<Branch> fan;
+      for (const auto& step : env.streams[center]) {
+        if (!isCX(dyn_cast_if_present<CtrlOp>(step.op)) ||
+            graph[step.other].size() != 1 ||
+            graph[step.other].front().weight != 2) {
+          continue;
+        }
+        const auto i = step.operand;
+        const auto j = i ^ 1U;
+        auto wire = step.op->getResult(j);
+        auto undo = dyn_cast<CtrlOp>(*wire.user_begin());
+        if (!isCX(undo) || undo->getOperand(j) != wire) {
+          continue;
+        }
+        if (!fan.empty() &&
+            (fan.back().first->operand != i ||
+             fan.back().first->op->getResult(i) != step.op->getOperand(i) ||
+             fan.back().last->getOperand(i) != undo->getResult(i))) {
+          break;
+        }
+        fan.push_back({&step, undo});
+      }
+      // Keep at least one edge at the root for the fixed placement.
+      if (fan.size() == edges.size()) {
+        fan.pop_back();
+      }
+      if (fan.size() < 2 || edges.size() - fan.size() >= target.maxDegree()) {
+        return std::nullopt;
+      }
+      auto fixed = graph;
+      SmallVector<TreeVertex> tree;
+      for (const auto& branch : fan) {
+        const auto wire = branch.first->other;
+        fixed[wire].clear();
+        tree.push_back({wire});
+      }
+      tree.push_back({center});
+      llvm::erase_if(fixed[center], [&](const Interaction& edge) {
+        return fixed[edge.neighbor].empty();
+      });
+      auto sites =
+          findTopologyLayout(fixed, target, budget, /*cutoff=*/0,
+                             /*attachLeaf=*/false, /*partial=*/nullptr, tree);
+      if (!sites) {
+        return std::nullopt;
+      }
+      // Relay each outer CX through its parent, inside out on the return.
+      const auto i = fan.front().first->operand;
+      const auto j = i ^ 1U;
+      for (size_t k = 0; k + 1 < fan.size(); ++k) {
+        auto [outer, last] = fan[k];
+        const auto p = tree[k].parent;
+        if (p == fan.size()) {
+          continue;
+        }
+        auto& inner = fan[k + 1];
+        auto& parent = fan[p];
+        inner.first->op->setOperand(i, outer->op->getOperand(i));
+        outer->op->setOperand(i, parent.first->op->getOperand(j));
+        parent.first->op->setOperand(j, outer->op->getResult(i));
+        last->getResult(i).replaceAllUsesWith(inner.last->getResult(i));
+        parent.last->getResult(j).replaceAllUsesWith(last->getResult(i));
+        last->setOperand(i, parent.last->getResult(j));
+        outer->op->moveBefore(parent.first->op);
+        last->moveAfter(parent.last);
+      }
+      SmallVector<QubitIndex> mapping(sites->begin(), sites->end());
+      return Trial{Layout<QubitIndex>::fromMapping(mapping), true};
+    }
+    return std::nullopt;
+  }
+
   /// Generate at most two structured starts for the routing trials.
   [[nodiscard]] InitialLayouts
   generateInitialLayouts(const Environment& env, const Recorder& recorder) {
@@ -1939,14 +2025,22 @@ private:
 
     const size_t maxOmitted = ntrials >= 3 ? totalWeight / 5 : 0;
     SmallVector<size_t> partial;
+    size_t budget = 100'000;
     auto alternative = embedInteractions(
         neighbours, env.target, lightWeight <= maxOmitted ? minimum : 0,
-        maxOmitted, partial);
+        maxOmitted, partial, budget);
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
     }
 
+    const bool native = estimate_ != nullptr && env.canScoreNative() &&
+                        !env.plan.hasControlFlow();
+    if (native && !alternative) {
+      if (auto fan = embedFan(env, neighbours, budget)) {
+        return {std::move(fan), std::nullopt, false, {}};
+      }
+    }
     const DistanceMatrix distances(env.target);
     SmallVector<std::pair<size_t, size_t>> siteRank;
     siteRank.reserve(nhardware);
@@ -2067,10 +2161,9 @@ private:
     }
     // When every pair interacts on a full device, every layout spans
     // the diameter. No placement can shorten the longest interaction.
-    const bool compare = estimate_ != nullptr && env.canScoreNative() &&
-                         !env.plan.hasControlFlow() &&
-                         (nprogram < nhardware ||
-                          weights.size() < nprogram * (nprogram - 1) / 2);
+    const bool compare =
+        native && (nprogram < nhardware ||
+                   weights.size() < nprogram * (nprogram - 1) / 2);
     return {
         Trial{std::move(greedy)},
         std::move(alternative),

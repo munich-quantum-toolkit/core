@@ -1143,24 +1143,25 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
            std::pair{"cx q[0], q[1]; h q[1]; cx q[0], q[5]; cx q[1], q[5]; "
                      "cx q[2], q[5]; cx q[3], q[5]; cx q[4], q[5];",
                      9U},
+           // The innermost two edges fix the end of the line.
+           std::pair{"cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
+                     "rz(0.61) q[5]; cx q[5], q[4]; cx q[4], q[3]; "
+                     "cx q[2], q[5]; cx q[1], q[5]; cx q[0], q[5];",
+                     8U},
+           // Reverse the CNOTs and leave the angle unbound.
+           std::pair{
+               "input float[64] theta; cx q[5], q[0]; cx q[5], q[1]; "
+               "cx q[5], q[2]; cx q[5], q[3]; cx q[5], q[4]; rx(theta) q[5]; "
+               "cx q[5], q[4]; cx q[5], q[3]; cx q[5], q[2]; "
+               "cx q[5], q[1]; cx q[5], q[0];",
+               10U},
        }) {
     SCOPED_TRACE(gates);
-    auto qc = QCProgram::fromOpenQASMString(
+    checkNativeCircuit(
         std::string(
             R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;)qasm") +
-        gates);
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    MQT_ASSERT_SUCCESS(program);
-    auto expected = program->copy();
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
-    EXPECT_LE(program->numTwoQubitGates(), budget);
-    auto layout = mlir::mqt::QubitLayout::fromAttr(
-        program->module()->getAttr("mqt.layout"),
-        [&] { return program->module().emitError(); });
-    ASSERT_TRUE(succeeded(layout));
-    ASSERT_EQ(layout->initial.size(), 6U);
-    checkPlacedUnitary(expected.module(), program->module(), *layout);
+            gates,
+        environment, options, budget, budget);
   }
 }
 
