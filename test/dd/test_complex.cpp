@@ -176,8 +176,10 @@ TEST_F(CNTest, ReusesLargeFiniteValues) {
 }
 
 TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
-  const auto initialBuckets = ut.getStats().numBuckets;
+  const auto emptyBuckets = ut.getStats().numBuckets;
   const auto retained = cn.lookup(-2., 0.25);
+  const auto initialBuckets = ut.getStats().numBuckets;
+  EXPECT_GT(initialBuckets, emptyBuckets);
   retained.mark();
   for (size_t i = 0;
        i < FilteredBucket<ComplexEntry>::MAX_LOAD * initialBuckets; ++i) {
