@@ -715,6 +715,9 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     accepts π/2 as its first angle. Remaining non-native gates need a
     compile-time matrix.
 
+    On a basis with a three-gate Cartan decomposition, adjacent SWAPs can
+    share the decomposition of commuting runtime Pauli rotations.
+
     Matching CX, CY and CZ pairs can cancel across gates that preserve
     each wire's Pauli axis, even if a local rotation reverses its sign.
     A rotation to a perpendicular axis next to either gate can reduce
