@@ -665,7 +665,6 @@ TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
       "defcal",
       "extern",
       "box",
-      "let",
       "end",
       "pragma",
       "complex",
@@ -687,6 +686,7 @@ TEST(OpenQASMFrontendTest, RejectsReservedWordsAsIdentifiers) {
 
   for (const auto* keyword : {
            "input",
+           "let",
            "array",
            "delay",
            "def",

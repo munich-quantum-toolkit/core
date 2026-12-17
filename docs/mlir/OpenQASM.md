@@ -353,6 +353,11 @@ qubit index. Mutations in repeating loops and unequal branch values invalidate
 scalar facts. Branch conditions do not add proof facts. Classical bit and array
 indexing and loops that do not index qubits keep their runtime behavior.
 
+Use `let` to name a fixed selection of qubits. For example,
+`let pair = q[2] ++ r[0];` makes `pair[1]` refer to `r[0]`. Aliases can include
+slices and earlier aliases. Alias indices must be statically known. Export uses
+the original qubits and expands the aliases.
+
 Register operands support inclusive slices `q[first:last]` and
 `q[first:step:last]`, including negative indices and negative steps. Omitted
 endpoints select the register ends in the step's direction. With the default

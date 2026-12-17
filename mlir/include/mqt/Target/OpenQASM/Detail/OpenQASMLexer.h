@@ -38,6 +38,7 @@ enum class TokenKind : uint8_t {
   Readonly,
   Mutable,
   Dim,
+  Let,
   Qubit,
   Qreg,
   Bit,

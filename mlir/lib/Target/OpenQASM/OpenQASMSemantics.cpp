@@ -117,6 +117,7 @@ enum class SymbolKind : uint8_t {
   Constant,
   Duration,
   Register,
+  Alias,
   GateParameter,
   GateQubit,
 };
@@ -574,6 +575,7 @@ private:
     size_t scalars;
   };
   SmallVector<Scope> scopes;
+  std::vector<SmallVector<QubitReference>> aliases;
   llvm::StringMap<GateId> customGates;
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
@@ -3463,6 +3465,28 @@ private:
                                            destination, global);
           } else if constexpr (std::is_same_v<T, SyntaxAssignment>) {
             return analyzeAssignment(statement.location, data, destination);
+          } else if constexpr (std::is_same_v<T, SyntaxAlias>) {
+            if (program.openQASM2) {
+              return fail(statement.location, "aliases require OpenQASM 3");
+            }
+            SmallVector<QubitReference> refs;
+            for (const auto& operand : data.operands) {
+              if (failed(resolveQubitOperand(operand, refs)) ||
+                  failed(
+                      checkRegisterExpansion(refs.size(), operand.location))) {
+                return failure();
+              }
+            }
+            if (llvm::any_of(refs, [](const auto& ref) {
+                  return ref.provenIndex.has_value();
+                })) {
+              return fail(statement.location,
+                          "alias indices must be statically known");
+            }
+            auto id = static_cast<uint32_t>(aliases.size());
+            aliases.push_back(std::move(refs));
+            return declare(statement.location, data.identifier,
+                           {.kind = SymbolKind::Alias, .id = id});
           } else if constexpr (std::is_same_v<T, SyntaxQubitDeclaration> ||
                                std::is_same_v<T, SyntaxBitDeclaration>) {
             return analyzeRegisterDeclaration(statement.location, data,
@@ -6183,6 +6207,34 @@ private:
           .symbol = symbol->id,
           .provenIndex = std::nullopt,
       });
+      return success();
+    }
+    if (symbol != nullptr && symbol->kind == SymbolKind::Alias) {
+      const auto& refs = aliases[symbol->id];
+      if (operand.slice) {
+        MQT_OQ3_TRY_ASSIGN(
+            indices,
+            resolveSliceIndices(*operand.slice, refs.size(), operand.location));
+        for (auto index : indices) {
+          const auto& expr = program.expressions[index];
+          if (expr.kind != ExpressionKind::Constant) {
+            return fail(operand.location,
+                        "alias indices must be statically known");
+          }
+          selection.push_back(
+              refs[static_cast<size_t>(std::get<int64_t>(expr.constant))]);
+        }
+      } else if (operand.index) {
+        MQT_OQ3_TRY_ASSIGN(index, constantIndex(*operand.index, refs.size(),
+                                                operand.location));
+        if (!index || *index >= refs.size()) {
+          return fail(operand.location,
+                      "expected a constant in-bounds alias index");
+        }
+        selection.push_back(refs[*index]);
+      } else {
+        llvm::append_range(selection, refs);
+      }
       return success();
     }
     if (symbol == nullptr || symbol->kind != SymbolKind::Register ||
