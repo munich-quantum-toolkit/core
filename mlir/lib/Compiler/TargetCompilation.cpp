@@ -37,6 +37,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
@@ -925,7 +926,15 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     }
     for (auto& group : variants) {
       for (auto& variant : group) {
-        candidates.push_back(std::move(variant));
+        // Different rewrites can yield the same input to routing.
+        if (llvm::none_of(candidates, [&](const auto& prior) {
+              return OperationEquivalence::isEquivalentTo(
+                  *prior, *variant,
+                  OperationEquivalence::IgnoreLocations |
+                      OperationEquivalence::IgnoreCommutativity);
+            })) {
+          candidates.push_back(std::move(variant));
+        }
       }
     }
   }
