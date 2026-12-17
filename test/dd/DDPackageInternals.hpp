@@ -14,7 +14,6 @@
 #pragma once
 
 #include "dd/CachedEdge.hpp"
-#include "dd/DDDefinitions.hpp"
 #include "dd/Package.hpp"
 
 namespace dd {
@@ -39,8 +38,8 @@ struct PackageInternals {
 
   template <class Node>
   static CachedEdge<Node> add2(Package& p, const CachedEdge<Node>& x,
-                               const CachedEdge<Node>& y, const Qubit var) {
-    return p.add2(x, y, var);
+                               const CachedEdge<Node>& y) {
+    return p.add2(x, y);
   }
 };
 

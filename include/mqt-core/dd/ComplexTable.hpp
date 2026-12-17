@@ -66,8 +66,9 @@ public:
   /// Parts that are not within tolerance of 1/sqrt(2) or 1 in magnitude keep
   /// their exact value, even if they are below the tolerance. A separate
   /// exact index holds these numbers, so they cannot become representatives
-  /// in the ordinary absolute-tolerance table.
-  [[nodiscard]] Complex lookupRoot(fp re, fp im);
+  /// in the ordinary absolute-tolerance table. Disable @p roundConstants to
+  /// preserve values near the nonzero special constants as well.
+  [[nodiscard]] Complex lookupRoot(fp re, fp im, bool roundConstants = true);
 
   /// Check whether the table possibly needs garbage collection.
   ///
@@ -122,7 +123,7 @@ private:
   /// The current garbage collection limit
   std::size_t gcLimit = initialGCLimit;
 
-  template <bool RootWeight> Complex lookupImpl(fp re, fp im);
+  template <bool RootWeight> Complex lookupImpl(fp re, fp im, fp eps);
   /// Lower endpoint of the tolerance cell containing a non-negative value.
   [[nodiscard]] fp cell(fp val) const noexcept;
   [[nodiscard]] static size_t cellHash(fp re, fp im) noexcept {

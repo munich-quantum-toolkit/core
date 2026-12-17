@@ -16,7 +16,7 @@
 #include <cstddef>
 
 namespace dd {
-/// Initial sizes of the unique tables and node storage of a DD package.
+/// Storage and matrix weight settings for a DD package.
 ///
 /// Compute tables have fixed sizes; the matrix-vector cache grows with the
 /// work it can reuse.
@@ -31,6 +31,10 @@ struct DDPackageConfig {
   size_t utMatInitialAllocationSize = 2048U;
   /// Per-level unique-table bucket ceiling; must cover both initial capacities.
   size_t utMaxNumBucket = 1048576U;
+  /// Preserve distinct binary64 matrix weights during normalization and
+  /// interning. Arithmetic still rounds to binary64. Vector lookup is
+  /// unchanged.
+  bool exactMatrixWeights = false;
 };
 
 } // namespace dd

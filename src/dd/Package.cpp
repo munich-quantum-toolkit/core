@@ -796,7 +796,7 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
           if (k == 0 || edge[idx].w.exactlyZero()) {
             edge[idx] = m;
           } else if (!m.w.exactlyZero()) {
-            edge[idx] = add2(edge[idx], m, v);
+            edge[idx] = add2(edge[idx], m);
           }
         }
       }
@@ -1044,10 +1044,7 @@ mCachedEdge Package::traceImpl(const mEdge& root,
     if (complete || through != eliminatedBelow[node->v]) {
       const auto left = self(self, node->e[0]);
       const auto right = self(self, node->e[3]);
-      // The remaining width can be zero when both operands are scalars.
-      const auto width = levels - through;
-      result =
-          add2(left, right, static_cast<Qubit>(width == 0 ? 0 : width - 1));
+      result = add2(left, right);
       result.w = result.w / 2.;
       if (complete) {
         matrixTrace.insert(node, result);

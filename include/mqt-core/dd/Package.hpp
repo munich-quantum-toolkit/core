@@ -154,7 +154,7 @@ private:
 
 public:
   /// Interns the complex weights of this package's DDs.
-  ComplexNumbers cn{cUniqueTable};
+  ComplexNumbers cn{cUniqueTable, config_.exactMatrixWeights};
 
   /// Acquire a reference that keeps a DD alive during garbage collection.
   ///
@@ -515,15 +515,7 @@ public:
   ///
   template <class Node>
   Edge<Node> add(const Edge<Node>& x, const Edge<Node>& y) {
-    Qubit var{};
-    if (!x.isTerminal()) {
-      var = x.p->v;
-    }
-    if (!y.isTerminal() && y.p->v > var) {
-      var = y.p->v;
-    }
-
-    const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w}, var);
+    const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w});
     return cn.lookup(result);
   }
 
@@ -551,11 +543,9 @@ private:
   /// @tparam Node The type of the node.
   /// @param x The first DD.
   /// @param y The second DD.
-  /// @param var The variable associated with the current level of recursion.
   /// @return The resulting DD after addition.
   template <class Node>
-  CachedEdge<Node> add2(const CachedEdge<Node>& x, const CachedEdge<Node>& y,
-                        const Qubit var) {
+  CachedEdge<Node> add2(const CachedEdge<Node>& x, const CachedEdge<Node>& y) {
     if (x.w.exactlyZero()) {
       if (y.w.exactlyZero()) {
         return CachedEdge<Node>::zero();
@@ -578,6 +568,10 @@ private:
     const CachedEdge<Node> left{x.p, x.w / scale};
     const CachedEdge<Node> right{y.p, y.w / scale};
 
+    // A cached sum must depend only on its operands. Skip identity levels
+    // above both roots even when the caller traversed a wider matrix.
+    const auto var = std::max(x.isTerminal() ? Qubit{} : x.p->v,
+                              y.isTerminal() ? Qubit{} : y.p->v);
     auto& computeTable = getAddComputeTable<Node>();
     auto& policy = IsVector<Node> ? vectorAddPolicy_ : matrixAddPolicy_;
     const bool cached = policy.caches(var);
@@ -594,7 +588,7 @@ private:
     std::array<CachedEdge<Node>, n> edge{};
     for (std::size_t i = 0U; i < n; i++) {
       edge[i] = add2(weightedSuccessor(left, var, i),
-                     weightedSuccessor(right, var, i), var - 1);
+                     weightedSuccessor(right, var, i));
     }
     auto r = makeDDNode(var, edge);
     if (cached) {
