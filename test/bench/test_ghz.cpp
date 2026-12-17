@@ -124,12 +124,15 @@ TEST(GHZ, RoundTripsJSON) {
       toInstanceSpecificationJSON(defaults),
       R"({"benchmark":"ghz","parameters":{"basis":"z","qubits":3,"topology":"linear"},"schema_version":1})");
 
-  const auto configured = llvm::cantFail(GHZ::create(
-      {.qubits = 4, .topology = GHZTopology::Star, .basis = GHZBasis::X}));
-  const auto manifest = toManifestJSON(configured);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(ghzFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "ghz");
+  for (const auto topology : {GHZTopology::Star, GHZTopology::DynamicLinear}) {
+    const auto configured = llvm::cantFail(
+        GHZ::create({.qubits = 4, .topology = topology, .basis = GHZBasis::X}));
+    const auto manifest = toManifestJSON(configured);
+    const auto restored = llvm::cantFail(ghzFromManifestJSON(manifest));
+    EXPECT_EQ(restored.options().topology, topology);
+    EXPECT_EQ(toManifestJSON(restored), manifest);
+    EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "ghz");
+  }
 }
 
 TEST(GHZ, UsesSemanticCaseIds) {

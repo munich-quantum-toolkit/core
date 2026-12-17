@@ -35,6 +35,11 @@ TEST(QFT, UsesTheStandardMethodByDefault) {
 TEST(QFT, ValidatesTheConfiguredInstance) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<QFTMethod>(2);
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  constexpr auto invalidInput = static_cast<QFTInput>(2);
+  test::expectError(
+      QFT::create({.qubits = 3, .periodExponent = 1, .input = invalidInput}),
+      std::errc::invalid_argument);
   test::expectError(QFT::create({.qubits = 0, .periodExponent = 0}),
                     std::errc::invalid_argument);
   test::expectError(
