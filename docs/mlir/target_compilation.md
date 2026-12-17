@@ -251,8 +251,8 @@ you need control flow or directives specific to an execution format.
 Qiskit requires explicit qubit tuples for timed instructions. A timed two-qubit
 gate on an all-to-all device with `n` sites needs `n * (n - 1)` ordered pairs.
 Coherence data needs one entry per physical ID through the largest ID, including
-gaps. Export raises `ValueError` if either the implicit pair count across the
-target or the length of the qubit properties list exceeds one million.
+gaps. Large all-to-all devices and sparse site IDs can therefore require
+substantial memory.
 
 Qiskit cannot schedule a timed zero-qubit gate and run layout on the same
 target. Export rejects such gates. Global instructions on three or more qubits

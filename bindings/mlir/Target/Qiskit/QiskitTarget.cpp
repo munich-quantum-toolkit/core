@@ -536,9 +536,6 @@ struct TargetPlacements {
   std::optional<double> secondsPerTick;
   nb::object instructionProperties;
   llvm::DenseSet<Target::SiteId> allowed{};
-  // Bound both implicit pair expansion and dense arrays indexed by site ID.
-  static constexpr size_t MAX_EXPANSION = 1'000'000;
-  size_t remainingPairs = MAX_EXPANSION;
 
   [[nodiscard]] bool includes(Target::SiteId site) const {
     return allowed.empty() || allowed.contains(site);
@@ -552,7 +549,8 @@ struct TargetPlacements {
   }
 
   [[nodiscard]] nb::dict
-  forInstruction(const Target::OperationCapability& capability, size_t arity) {
+  forInstruction(const Target::OperationCapability& capability,
+                 size_t arity) const {
     const auto calibration = [&](const Target::SiteTuple* locus =
                                      nullptr) -> nb::object {
       const auto duration = locus ? locus->duration() : std::nullopt;
@@ -581,14 +579,6 @@ struct TargetPlacements {
         }
       }
     } else if (arity == 2 && (!allToAll || !global)) {
-      if (allToAll) {
-        const auto count = sites.size();
-        if (count - 1 > remainingPairs / count) {
-          throw nb::value_error("Qiskit export would expand more than 1000000 "
-                                "all-to-all placements");
-        }
-        remainingPairs -= count * (count - 1);
-      }
       for (const auto site : sites) {
         target.forEachNeighbour(
             *target.vertexForSite(site), [&](size_t vertex) {
@@ -629,8 +619,12 @@ static nb::object projectTarget(
     llvm::ArrayRef<mlir::CompilerTarget::SiteId> placeable, bool strict) {
   using Target = mlir::CompilerTarget;
   const auto& unit = target.durationUnit();
-  const auto width =
-      static_cast<size_t>(*std::ranges::max_element(placeable)) + 1;
+  const auto maxSite = *std::ranges::max_element(placeable);
+  if (std::cmp_greater_equal(maxSite, std::numeric_limits<uint32_t>::max())) {
+    throw nb::value_error(
+        "Physical site IDs exceed Qiskit's qubit count range");
+  }
+  const auto width = static_cast<size_t>(maxSite) + 1;
   const auto circuit = nb::module_::import_("qiskit.circuit");
   const auto library = nb::module_::import_("qiskit.circuit.library");
   const auto transpiler = nb::module_::import_("qiskit.transpiler");
@@ -665,8 +659,7 @@ static nb::object projectTarget(
                   llvm::StringMap<unsigned>>
       instructions;
   const auto add = [&](const Target::OperationCapability& capability,
-                       const std::string& name, nb::object operation,
-                       bool derived = false) {
+                       const std::string& name, nb::object operation) {
     const bool isClass = operation.is_type();
     const auto numQubits =
         isClass ? 0 : nb::cast<size_t>(operation.attr("num_qubits"));
@@ -689,9 +682,9 @@ static nb::object projectTarget(
              llvm::equal(other.fixed, fixed) &&
              llvm::equal(other.bounds, bounds);
     });
-    // A named gate can cover every site even when Qiskit needs one
-    // entry per placement to schedule it.
-    if (derived && existing != variants.end() && existing->coversAllSites) {
+    // Skip derived controls when a named gate covers every site.
+    if (existing != variants.end() && existing->coversAllSites &&
+        numQubits > capability.arity().value()) {
       return;
     }
     const bool coversAllSites = capability.siteTuples().empty();
@@ -714,18 +707,19 @@ static nb::object projectTarget(
       }
       operation.attr("params") = values;
     }
+    TargetInstruction entry{
+        .operation = std::move(operation),
+        .isClass = isClass,
+        .coversAllSites = coversAllSites,
+        .numQubits = numQubits,
+        .numParameters = capability.numParameters(),
+        .fixed = {fixed.begin(), fixed.end()},
+        .bounds = {bounds.begin(), bounds.end()},
+        .properties = std::move(properties),
+    };
     // Qiskit looks up variable-width gates such as MCX by their base name.
     variants.insert(isClass ? variants.begin() : variants.end(),
-                    TargetInstruction{
-                        .operation = std::move(operation),
-                        .isClass = isClass,
-                        .coversAllSites = coversAllSites,
-                        .numQubits = numQubits,
-                        .numParameters = capability.numParameters(),
-                        .fixed = {fixed.begin(), fixed.end()},
-                        .bounds = {bounds.begin(), bounds.end()},
-                        .properties = std::move(properties),
-                    });
+                    std::move(entry));
   };
 
   // Qiskit rejects distinct parameters with the same name in one circuit.
@@ -759,19 +753,17 @@ static nb::object projectTarget(
       gate = nativeGate(capability.name().str(), standard, parameters);
     } else if (const auto found =
                    standardByName.find(capability.canonicalName());
-               found != standardByName.end()) {
-      const auto& standardGate = found->second;
-      if (nb::cast<size_t>(standardGate.attr("num_qubits")) ==
-              capability.arity().value() &&
-          nb::len(nb::object(standardGate.attr("params"))) ==
-              capability.numParameters()) {
-        gate = standardGate;
-      } else if (strict) {
-        // Qiskit can substitute a standard gate for an opaque gate by name.
-        throw nb::value_error(("Incompatible signature for Qiskit operation '" +
-                               capability.canonicalName().str() + "'")
-                                  .c_str());
-      }
+               found != standardByName.end() &&
+               nb::cast<size_t>(found->second.attr("num_qubits")) ==
+                   capability.arity().value() &&
+               nb::len(nb::object(found->second.attr("params"))) ==
+                   capability.numParameters()) {
+      gate = found->second;
+    } else if (strict && found != standardByName.end()) {
+      // Qiskit can substitute a standard gate for an opaque gate by name.
+      throw nb::value_error(("Incompatible signature for Qiskit operation '" +
+                             capability.canonicalName().str() + "'")
+                                .c_str());
     }
     if (gate.is_none()) {
       if (variadic) {
@@ -813,8 +805,7 @@ static nb::object projectTarget(
               (uint64_t{1} << nb::cast<size_t>(
                    controlled.attr("num_ctrl_qubits"))) -
                   1) {
-        add(capability, nb::cast<std::string>(name), nb::borrow(controlled),
-            /*derived=*/true);
+        add(capability, nb::cast<std::string>(name), nb::borrow(controlled));
       }
     }
     // Instruction classes cannot carry placement or parameter restrictions.
@@ -836,10 +827,6 @@ static nb::object projectTarget(
       llvm::any_of(target.sites(), [&](const Target::Site& site) {
         return site.hasCoherenceTimes() && placements.includes(site.id());
       })) {
-    if (width > TargetPlacements::MAX_EXPANSION) {
-      throw nb::value_error(
-          "Qiskit export would require more than 1000000 qubit properties");
-    }
     nb::list properties;
     const auto empty = qubitProperties();
     for (size_t index = 0; index < width; ++index) {
