@@ -612,7 +612,6 @@ private:
   };
 
   struct BlockPlan {
-    size_t interactions = 0;
     std::vector<Section> sections;
     SmallVector<std::pair<Operation*, QubitIndex>> readout;
 
@@ -1703,7 +1702,6 @@ private:
         } else {
           const auto a = wires[0];
           const auto b = wires[1];
-          ++plan.interactions;
           append(a, {&op, b});
           append(b, {&op, a, 1});
           auto gate = cast<UnitaryOpInterface>(op);
@@ -2123,17 +2121,12 @@ private:
       return std::move(trials.front());
     }
 
-    // Share the conversion across trials when the table fits the budget
-    // of one search and has at most one entry per two-qubit interaction.
+    // Even a single interaction can visit many layouts in each trial.
+    // Share the table when it fits the budget of one search.
     const auto sites = env.target.numSites();
-    const auto limit =
-        std::min(env.plan.interactions, searchMemoryLimit / sizeof(float));
-    if (sites != 0 && sites <= limit / sites) {
-      auto distances = env.target.distanceMatrix();
-      env.swapEstimates.reserve(distances.size());
-      for (auto distance : distances) {
-        env.swapEstimates.push_back(DistanceMatrix::swapEstimate(distance));
-      }
+    if (sites * sites <= searchMemoryLimit / sizeof(float)) {
+      env.swapEstimates = llvm::map_to_vector<0>(env.target.distanceMatrix(),
+                                                 DistanceMatrix::swapEstimate);
     }
 
     std::mutex endsMutex;
