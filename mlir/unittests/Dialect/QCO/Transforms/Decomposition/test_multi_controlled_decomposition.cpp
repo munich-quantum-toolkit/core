@@ -1701,6 +1701,12 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
 TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
   for (const StringRef middle : {
            "control",
+           "complement",
+           "idle target",
+           "changed other",
+           "changed target",
+           "changed product",
+           "restored target",
            "Z",
            "H",
            "barrier",
@@ -1725,6 +1731,27 @@ TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
             t = b.barrier({t})[0];
           } else if (middle == "control") {
             t = b.cx(t, b.staticQubit(3)).first;
+          } else if (middle == "idle target") {
+            a = b.t(a);
+          } else if (middle == "restored target") {
+            t = b.x(b.cx(b.x(t), b.staticQubit(3)).first);
+          } else if (middle == "changed target") {
+            // The target flips only when c is zero.
+            std::tie(c, t) = b.cx(c, b.t(t));
+            t = b.x(t);
+          } else if (middle == "complement" || middle == "changed other" ||
+                     middle == "changed product") {
+            // The inner Toffoli is idle on c = 1. Without the final X
+            // the correction must read the updated a and needs t idle.
+            auto [inputs, value] = b.mcx({b.x(c), b.staticQubit(3)}, a);
+            a = value;
+            c = inputs[0];
+            if (middle != "complement") {
+              t = b.t(t);
+              if (middle != "changed product") {
+                c = b.x(c);
+              }
+            }
           } else if (middle == "opposite phases" ||
                      middle == "residual phase") {
             std::tie(c, t) = b.cx(c, t);
@@ -1762,8 +1789,13 @@ TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
 
     const auto cost = countEffectiveCxOps(*moduleOp) +
                       countSingleControlledGates<ZOp>(*moduleOp);
-    if (middle == "control") {
+    if (middle == "control" || middle == "complement" ||
+        middle == "restored target" || middle == "changed target") {
       EXPECT_LE(cost, 7U);
+    } else if (middle == "idle target") {
+      EXPECT_EQ(cost, 0U);
+    } else if (middle == "changed other") {
+      EXPECT_LE(cost, 12U);
     } else if (middle == "Z") {
       EXPECT_LE(cost, 1U);
     } else if (middle == "parity" || middle == "nested") {
