@@ -1744,14 +1744,84 @@ private:
     return true;
   }
 
+  // A parity can use any tree rooted at the target. Reversing all
+  // CNOTs gives the same freedom for a fan-out.
+  struct ParityFan {
+    SmallVector<std::pair<Operation*, Operation*>> gates;
+    SmallVector<TreeVertex> tree;
+    unsigned operand = 0;
+
+    bool match(const Environment& env, const InteractionGraph& graph) {
+      const auto limit = env.target.maxDegree();
+      for (const auto [wire, edges] : llvm::enumerate(graph)) {
+        if (edges.size() <= limit) {
+          continue;
+        }
+        for (const auto& step : env.streams[wire]) {
+          if (!isCX(dyn_cast_if_present<CtrlOp>(step.op)) ||
+              graph[step.other].size() != 1 ||
+              graph[step.other].front().weight != 2) {
+            continue;
+          }
+          const auto i = step.operand;
+          const auto j = i ^ 1U;
+          const auto out = step.op->getResult(j);
+          auto* undo = *out.user_begin();
+          if (!isCX(dyn_cast<CtrlOp>(undo)) || undo->getOperand(j) != out) {
+            continue;
+          }
+          if (!gates.empty() &&
+              (operand != i ||
+               gates.back().first->getResult(i) != step.op->getOperand(i) ||
+               gates.back().second->getOperand(i) != undo->getResult(i))) {
+            break;
+          }
+          operand = i;
+          gates.emplace_back(step.op, undo);
+          tree.push_back({step.other});
+          // Leave one fixed interaction to anchor the root.
+          if (gates.size() + 1 == edges.size()) {
+            break;
+          }
+        }
+        tree.push_back({wire});
+        return edges.size() - gates.size() < limit;
+      }
+      return false;
+    }
+
+    void rewrite() const {
+      // Attach descendants before moving their parent.
+      const auto i = operand;
+      const auto j = i ^ 1U;
+      for (const auto [branch, v] :
+           llvm::zip_equal(gates, ArrayRef(tree).drop_back())) {
+        if (v.parent == gates.size()) {
+          continue;
+        }
+        const auto [first, last] = branch;
+        const auto [parent, inverse] = gates[v.parent];
+        first->getResult(i).replaceAllUsesWith(first->getOperand(i));
+        first->setOperand(i, parent->getOperand(j));
+        parent->setOperand(j, first->getResult(i));
+        last->getResult(i).replaceAllUsesWith(last->getOperand(i));
+        inverse->getResult(j).replaceAllUsesWith(last->getResult(i));
+        last->setOperand(i, inverse->getResult(j));
+        first->moveBefore(parent);
+        last->moveAfter(inverse);
+      }
+    }
+  };
+
   /// Try the full graph first, then spend the remaining budget on subgraphs.
   [[nodiscard]] static std::optional<Trial>
-  embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
-                    const CompilerTarget& target, size_t cutoff,
-                    size_t maxOmitted, SmallVectorImpl<size_t>& partial,
-                    size_t& remaining) {
-    const size_t reserved = cutoff == 0 ? 0 : remaining / 2;
-    remaining -= reserved;
+  embedInteractions(const Environment& env, const InteractionGraph& graph,
+                    size_t cutoff, size_t maxOmitted,
+                    SmallVectorImpl<size_t>& partial, ParityFan* fan) {
+    const auto& target = env.target;
+    constexpr size_t budget = 100'000;
+    const size_t reserved = cutoff == 0 ? 0 : budget / 2;
+    size_t remaining = budget - reserved;
     // A bipartite target cannot contain an odd cycle. The solver can
     // still place a single odd cycle with one distance-two interaction.
     const auto neighbors = [&](size_t wire) {
@@ -1763,7 +1833,7 @@ private:
                           });
     auto vertices =
         findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
-    const bool adjacent = vertices.has_value() && !oddCycle;
+    bool adjacent = vertices.has_value() && !oddCycle;
     if (!vertices && maxOmitted != 0 && remaining >= graph.size()) {
       // A site cannot host more partners than its degree. On a bipartite
       // device two neighbors of the same wire cannot also be adjacent.
@@ -1791,6 +1861,19 @@ private:
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);
+    }
+    if (!vertices && fan != nullptr && fan->match(env, graph)) {
+      const auto tree = ArrayRef(fan->tree);
+      auto fixed = graph;
+      for (const auto leaf : tree.drop_back()) {
+        fixed[leaf.wire].clear();
+      }
+      llvm::erase_if(fixed[tree.back().wire], [&](const Interaction& edge) {
+        return fixed[edge.neighbor].empty();
+      });
+      vertices = findTopologyLayout(fixed, target, remaining, 0, false, nullptr,
+                                    fan->tree);
+      adjacent = vertices.has_value();
     }
     if (!vertices) {
       return std::nullopt;
@@ -1891,92 +1974,6 @@ private:
     return generateInitialLayouts(env, recorder);
   }
 
-  // The CXs computing a parity and their inverses can use any tree
-  // rooted at the target. Transposing every CX gives the dual fan-out.
-  static std::optional<Trial> embedFan(const Environment& env,
-                                       const InteractionGraph& graph,
-                                       size_t budget) {
-    const auto& target = env.target;
-    for (const auto [center, edges] : llvm::enumerate(graph)) {
-      if (edges.size() <= target.maxDegree()) {
-        continue;
-      }
-      struct Branch {
-        const Step* first;
-        CtrlOp last;
-      };
-      SmallVector<Branch> fan;
-      for (const auto& step : env.streams[center]) {
-        if (!isCX(dyn_cast_if_present<CtrlOp>(step.op)) ||
-            graph[step.other].size() != 1 ||
-            graph[step.other].front().weight != 2) {
-          continue;
-        }
-        const auto i = step.operand;
-        const auto j = i ^ 1U;
-        auto wire = step.op->getResult(j);
-        auto undo = dyn_cast<CtrlOp>(*wire.user_begin());
-        if (!isCX(undo) || undo->getOperand(j) != wire) {
-          continue;
-        }
-        if (!fan.empty() &&
-            (fan.back().first->operand != i ||
-             fan.back().first->op->getResult(i) != step.op->getOperand(i) ||
-             fan.back().last->getOperand(i) != undo->getResult(i))) {
-          break;
-        }
-        fan.push_back({&step, undo});
-      }
-      // Keep at least one edge at the root for the fixed placement.
-      if (fan.size() == edges.size()) {
-        fan.pop_back();
-      }
-      if (fan.size() < 2 || edges.size() - fan.size() >= target.maxDegree()) {
-        return std::nullopt;
-      }
-      auto fixed = graph;
-      SmallVector<TreeVertex> tree;
-      for (const auto& branch : fan) {
-        const auto wire = branch.first->other;
-        fixed[wire].clear();
-        tree.push_back({wire});
-      }
-      tree.push_back({center});
-      llvm::erase_if(fixed[center], [&](const Interaction& edge) {
-        return fixed[edge.neighbor].empty();
-      });
-      auto sites =
-          findTopologyLayout(fixed, target, budget, /*cutoff=*/0,
-                             /*attachLeaf=*/false, /*partial=*/nullptr, tree);
-      if (!sites) {
-        return std::nullopt;
-      }
-      // Relay each outer CX through its parent, inside out on the return.
-      const auto i = fan.front().first->operand;
-      const auto j = i ^ 1U;
-      for (size_t k = 0; k + 1 < fan.size(); ++k) {
-        auto [outer, last] = fan[k];
-        const auto p = tree[k].parent;
-        if (p == fan.size()) {
-          continue;
-        }
-        auto& inner = fan[k + 1];
-        auto& parent = fan[p];
-        inner.first->op->setOperand(i, outer->op->getOperand(i));
-        outer->op->setOperand(i, parent.first->op->getOperand(j));
-        parent.first->op->setOperand(j, outer->op->getResult(i));
-        last->getResult(i).replaceAllUsesWith(inner.last->getResult(i));
-        parent.last->getResult(j).replaceAllUsesWith(last->getResult(i));
-        last->setOperand(i, parent.last->getResult(j));
-        outer->op->moveBefore(parent.first->op);
-        last->moveAfter(parent.last);
-      }
-      SmallVector<QubitIndex> mapping(sites->begin(), sites->end());
-      return Trial{Layout<QubitIndex>::fromMapping(mapping), true};
-    }
-    return std::nullopt;
-  }
-
   /// Generate at most two structured starts for the routing trials.
   [[nodiscard]] InitialLayouts
   generateInitialLayouts(const Environment& env, const Recorder& recorder) {
@@ -2025,22 +2022,21 @@ private:
 
     const size_t maxOmitted = ntrials >= 3 ? totalWeight / 5 : 0;
     SmallVector<size_t> partial;
-    size_t budget = 100'000;
+    const bool native = estimate_ != nullptr && env.canScoreNative() &&
+                        !env.plan.hasControlFlow();
+    ParityFan fan;
     auto alternative = embedInteractions(
-        neighbours, env.target, lightWeight <= maxOmitted ? minimum : 0,
-        maxOmitted, partial, budget);
+        env, neighbours, lightWeight <= maxOmitted ? minimum : 0, maxOmitted,
+        partial, native ? &fan : nullptr);
+    if (alternative && !fan.tree.empty()) {
+      fan.rewrite();
+      return {std::move(alternative), std::nullopt, false, {}};
+    }
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
     }
 
-    const bool native = estimate_ != nullptr && env.canScoreNative() &&
-                        !env.plan.hasControlFlow();
-    if (native && !alternative) {
-      if (auto fan = embedFan(env, neighbours, budget)) {
-        return {std::move(fan), std::nullopt, false, {}};
-      }
-    }
     const DistanceMatrix distances(env.target);
     SmallVector<std::pair<size_t, size_t>> siteRank;
     siteRank.reserve(nhardware);
