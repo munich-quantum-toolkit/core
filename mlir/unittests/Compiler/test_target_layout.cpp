@@ -559,19 +559,20 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {
   auto qc = QCProgram::fromOpenQASMString(
       "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit m; "
       "for int i in [0:3] {" +
-      block + "} m = measure q[0]; if (m) {" + block + "}");
+      block + "} m = measure q[0]; if (m) {" + block + "} else {" + block +
+      "barrier q; cx q[0], q[1]; rz(0.9) q[1]; cx q[0], q[1]; }");
   MQT_ASSERT_SUCCESS(qc);
   auto program = std::move(*qc).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   const auto line = makeSparseUCZTarget(true);
   auto candidate = qco::prepareRotations(program->module(), &line).pauli;
   ASSERT_TRUE(candidate);
-  EXPECT_EQ(program->numTwoQubitGates(), 16U);
+  EXPECT_EQ(program->numTwoQubitGates(), 26U);
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
   size_t controls = 0;
   candidate->walk([&](CtrlOp) { ++controls; });
-  // Sharing the ZZ parity saves a pair of CNOTs in each body.
-  EXPECT_LE(controls, 12U);
+  // The loop and then arm share ZZ. In the else arm most pairs are unshared.
+  EXPECT_EQ(controls, 22U);
 }
 
 TEST_F(CompilerPipelineTest, PlanDiagonalComponents) {

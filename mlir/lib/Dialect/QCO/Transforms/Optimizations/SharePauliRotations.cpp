@@ -834,9 +834,21 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
   }
   // One CNOT and one pair of basis changes each cost two wire uses.
   auto& best = saved > 0 && saved >= extra ? rows : leaves;
+  const auto folded = [](const Factor& f) { return f.axis == Axis::I; };
+  // A nested rewrite pays for routing the entire program. Require at
+  // least as many shared links as individual parity links.
+  if (!isa<func::FuncOp>(block.getParentOp())) {
+    size_t links = 0, shared = 0;
+    for (const auto& row : best) {
+      links += row.factors.size() - 1;
+      shared += static_cast<size_t>(llvm::count_if(row.factors, folded));
+    }
+    if (shared < links - shared) {
+      return;
+    }
+  }
   for (auto& row : best) {
-    if (llvm::any_of(row.factors,
-                     [](const Factor& f) { return f.axis == Axis::I; })) {
+    if (llvm::any_of(row.factors, folded)) {
       preserveOriginal();
       emitRotation(row, routed != nullptr);
     }
