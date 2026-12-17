@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 namespace mqt::bench {
@@ -46,17 +47,12 @@ struct QFTOptions {
 
   /// Transform width and number of output bits; may exceed allocated qubits.
   size_t qubits;
-  /// Exponent \f$k\f$ of the input period \f$2^k\f$. Zero for a GHZ input.
-  size_t periodExponent = 0;
+  /// Exponent \f$k\f$ of the input period \f$2^k\f$. Omit for a GHZ input.
+  std::optional<size_t> periodExponent = std::nullopt;
   /// Full-register or semiclassical circuit method.
   QFTMethod method = QFTMethod::Standard;
   /// Input preparation. The GHZ input uses the standard full-register QFT.
   QFTInput input = QFTInput::Periodic;
-
-  /// Configure a standard QFT with a GHZ input of the given width.
-  [[nodiscard]] static QFTOptions ghz(size_t qubits) noexcept {
-    return {.qubits = qubits, .input = QFTInput::GHZ};
-  }
 };
 
 /// A validated QFT benchmark.

@@ -455,8 +455,8 @@ parseQAOAParameters(const Json& parameters, std::string_view source) {
           parameters, "input", options.input,
           {{"periodic", QFTInput::Periodic}, {"ghz", QFTInput::GHZ}}, path) ||
       (options.input == QFTInput::Periodic &&
-       !sizeValue(parameters, "period_exponent", options.periodExponent,
-                  path)) ||
+       !sizeValue(parameters, "period_exponent",
+                  options.periodExponent.emplace(), path)) ||
       !enumValue<QFTMethod>(parameters, "method", options.method,
                             {
                                 {"standard", QFTMethod::Standard},
@@ -714,7 +714,7 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   if (options.input == QFTInput::GHZ) {
     parameters["input"] = "ghz";
   } else {
-    parameters["period_exponent"] = options.periodExponent;
+    parameters["period_exponent"] = *options.periodExponent;
   }
   return parameters;
 }

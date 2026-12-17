@@ -47,13 +47,13 @@ standardQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
     });
   } else {
     builder.scfFor(
-        static_cast<int64_t>(options.periodExponent), qubits, 1,
+        static_cast<int64_t>(*options.periodExponent), qubits, 1,
         [&](Value index) { builder.h(builder.loadQubit(query, index)); });
   }
   detail::qft(builder, query, qubits);
 
   if (ghzInput) {
-    // MQT Bench applies the full QFT, including its final swaps.
+    // Put the transformed state in wire order before measuring it.
     builder.scfFor(0, qubits / 2, 1, [&](Value index) {
       auto other = arith::SubIOp::create(builder, last, index);
       builder.swap(builder.loadQubit(query, index),
@@ -73,7 +73,7 @@ standardQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
 semiclassicalQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
   const auto& options = benchmark.options();
   const auto qubits = static_cast<int64_t>(options.qubits);
-  const auto period = static_cast<int64_t>(options.periodExponent);
+  const auto period = static_cast<int64_t>(*options.periodExponent);
   auto query = builder.allocQubit();
   auto result =
       builder.allocClassicalBitRegister(qubits, benchmark.output().name);

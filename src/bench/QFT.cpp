@@ -44,14 +44,16 @@ llvm::Expected<QFT> QFT::create(QFTOptions options) {
           std::errc::invalid_argument,
           "GHZ-input QFT supports at most 359 qubits");
     }
-    if (options.method != QFTMethod::Standard || options.periodExponent != 0) {
+    if (options.method != QFTMethod::Standard || options.periodExponent) {
       return llvm::createStringError(
           std::errc::invalid_argument,
           "GHZ-input QFT requires the standard method and no period exponent");
     }
-  }
-  if (options.periodExponent > options.qubits ||
-      options.periodExponent > QFTOptions::MAX_PERIOD_EXPONENT) {
+  } else if (!options.periodExponent) {
+    return llvm::createStringError(std::errc::invalid_argument,
+                                   "periodic QFT requires a period exponent");
+  } else if (*options.periodExponent > options.qubits ||
+             *options.periodExponent > QFTOptions::MAX_PERIOD_EXPONENT) {
     return llvm::createStringError(
         std::errc::invalid_argument,
         "QFT period exponent must be at most the qubit count and 1074");
@@ -83,11 +85,11 @@ double QFT::probability(const std::string_view outcome) const {
     return std::ldexp(amplitude * amplitude,
                       1 - static_cast<int>(outcome.size()));
   }
-  if (!std::ranges::all_of(outcome.substr(options_.periodExponent),
+  if (!std::ranges::all_of(outcome.substr(*options_.periodExponent),
                            [](const char bit) { return bit == '0'; })) {
     return 0.;
   }
-  return std::ldexp(1., -static_cast<int>(options_.periodExponent));
+  return std::ldexp(1., -static_cast<int>(*options_.periodExponent));
 }
 
 llvm::Expected<Evaluation> QFT::evaluate(const Counts& counts) const {

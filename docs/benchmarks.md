@@ -359,19 +359,20 @@ assert benchmark.generate().is_valid
 
 The `ghz` family prepares an equal superposition of the all-zero and all-one
 states. Choose `linear` for a chain of CNOTs, `star` to connect every qubit to
-the first, or `dynamic_linear` for MQT Bench's `ghz_dynamic` circuit. The
-dynamic circuit measures parity on interior odd qubits, uses the preceding
-parities to correct the even qubits, and entangles each odd qubit with its left
-neighbor. Only the final readout contributes to the score.
+the first, or `dynamic_linear` to use measurements and classical feedback on a
+line. The dynamic circuit measures parity on interior odd qubits. It uses the
+preceding parities to correct the even qubits, then entangles each odd qubit
+with its left neighbor. Only the final readout contributes to the score.
 
 In the Z basis, the all-zero and all-one strings each have probability one half.
 In the X basis, the outcomes are uniform over strings with even parity.
 
 ```{code-cell} ipython3
 from mqt.core.bench import ghz
+from mqt.core.mlir import sample
 
 dynamic = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.DYNAMIC_LINEAR))
-assert dynamic.probability("11111") == 0.5
+print(sample(dynamic.generate(), shots=1024, seed=17))
 ```
 
 ### Grover search with weak measurement
@@ -644,19 +645,20 @@ classical feedback. For this input, MQT Core can also prepare each bit as needed
 and reuse one measured and reset qubit, as in the opening example. Both methods
 have the same output distribution.
 
-For MQT Bench's `qftentangled` circuit, use `qft.Options.ghz(qubits=n)` or set
-`"input": "ghz"` and `"qubits"` in the JSON parameters. The standard QFT acts on
-the full GHZ register and swaps qubits into output order. For $N=2^n$, the
-probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$. At $k=N/2$ it is
-exactly zero. Widths from 1 to 359 keep the neighboring nonzero probabilities
-representable in double precision.
+To transform an $n$-qubit GHZ state, set `input` to `qft.Input.GHZ` in Python or
+`"ghz"` in JSON and omit `period_exponent`. This input requires the standard
+method, which acts on the full GHZ register and swaps qubits into output order.
+For $N=2^n$, the probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$.
+At $k=N/2$ it is exactly zero. Widths from 1 to 359 keep the neighboring nonzero
+probabilities representable in double precision.
 
 ```{code-cell} ipython3
 from mqt.core.bench import qft
 
-entangled = qft.QFT(qft.Options.ghz(qubits=3))
-assert entangled.probability("000") == 0.25
-assert entangled.probability("100") == 0.0
+entangled = qft.QFT(qft.Options(qubits=3, input=qft.Input.GHZ))
+for k in range(8):
+    outcome = f"{k:03b}"
+    print(f"{outcome}  {entangled.probability(outcome):.4f}")
 ```
 
 ### Quantum phase estimation

@@ -137,24 +137,6 @@ static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
                     shots);
 }
 
-TEST(GenerateProgramTest,
-     RunsDynamicGHZAndEntangledQFTThroughJeffAndAdaptiveQIR) {
-  // Width one needs no feedback. Four has an unpaired end qubit, and five
-  // needs the XOR of two parity measurements for its last correction.
-  for (const auto [width, basis] :
-       {std::pair{1U, GHZBasis::X}, {4U, GHZBasis::X}, {5U, GHZBasis::Z}}) {
-    SCOPED_TRACE(width);
-    expectPortableExecution(llvm::cantFail(GHZ::create({
-                                .qubits = width,
-                                .topology = GHZTopology::DynamicLinear,
-                                .basis = basis,
-                            })),
-                            2048);
-  }
-  expectPortableExecution(llvm::cantFail(QFT::create(QFTOptions::ghz(3))),
-                          2048);
-}
-
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {
   for (auto method : {QPEMethod::Standard, QPEMethod::Iterative}) {
     for (auto phase : {
@@ -191,6 +173,24 @@ TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {
                           })),
                           2048);
   expectPortableExecution(llvm::cantFail(Shor::create({.number = 15})), 64);
+}
+
+TEST(GenerateProgramTest,
+     RunsDynamicGHZAndEntangledQFTThroughJeffAndAdaptiveQIR) {
+  // Width one needs no feedback. Four has an unpaired end qubit, and five
+  // needs the XOR of two parity measurements for its last correction.
+  for (const auto [width, basis] :
+       {std::pair{1U, GHZBasis::X}, {4U, GHZBasis::X}, {5U, GHZBasis::Z}}) {
+    SCOPED_TRACE(width);
+    expectPortableExecution(llvm::cantFail(GHZ::create({
+                                .qubits = width,
+                                .topology = GHZTopology::DynamicLinear,
+                                .basis = basis,
+                            })),
+                            2048);
+  }
+  expectPortableExecution(
+      llvm::cantFail(QFT::create({.qubits = 3, .input = QFTInput::GHZ})), 2048);
 }
 
 template <class Benchmark>

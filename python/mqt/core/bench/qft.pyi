@@ -31,11 +31,14 @@ class Input(enum.Enum):
 class Options:
     """Parameters for a QFT benchmark."""
 
-    def __init__(self, *, qubits: int, period_exponent: int, method: Method = Method.STANDARD) -> None: ...
-    @staticmethod
-    def ghz(*, qubits: int) -> Options:
-        """Configure the full-register QFT with a GHZ input."""
-
+    def __init__(
+        self,
+        *,
+        qubits: int,
+        period_exponent: int | None = None,
+        method: Method = Method.STANDARD,
+        input: Input = Input.PERIODIC,
+    ) -> None: ...
     @property
     def input(self) -> Input:
         """The input preparation."""
@@ -45,8 +48,11 @@ class Options:
         """The transform width and number of output bits, independent of qubit reuse."""
 
     @property
-    def period_exponent(self) -> int:
-        """The exponent :math:`k` of the input period :math:`2^k`. This property is zero for a GHZ input."""
+    def period_exponent(self) -> int | None:
+        """The exponent :math:`k` of the input period :math:`2^k`.
+
+        A periodic input requires this value. Leave it as ``None`` for a GHZ input.
+        """
 
     @property
     def method(self) -> Method:

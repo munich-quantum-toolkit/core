@@ -15,10 +15,12 @@
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
+#include <optional>
 
 namespace mqt {
 
@@ -38,18 +40,19 @@ void registerQFT(const nb::module_& m) {
       .value("GHZ", bench::QFTInput::GHZ);
 
   nb::class_<bench::QFTOptions>(m, "Options", "Parameters for a QFT benchmark.")
-      .def(nb::init<size_t, size_t, bench::QFTMethod>(), nb::kw_only(),
-           "qubits"_a, "period_exponent"_a,
-           "method"_a = bench::QFTMethod::Standard)
-      .def_static("ghz", &bench::QFTOptions::ghz, nb::kw_only(), "qubits"_a,
-                  "Configure the full-register QFT with a GHZ input.")
+      .def(nb::init<size_t, std::optional<size_t>, bench::QFTMethod,
+                    bench::QFTInput>(),
+           nb::kw_only(), "qubits"_a, "period_exponent"_a = nb::none(),
+           "method"_a = bench::QFTMethod::Standard,
+           "input"_a = bench::QFTInput::Periodic)
       .def_ro("input", &bench::QFTOptions::input, "The input preparation.")
       .def_ro("qubits", &bench::QFTOptions::qubits,
               "The transform width and number of output bits, independent of "
               "qubit reuse.")
-      .def_ro(
-          "period_exponent", &bench::QFTOptions::periodExponent,
-          R"pb(The exponent :math:`k` of the input period :math:`2^k`. This property is zero for a GHZ input.)pb")
+      .def_ro("period_exponent", &bench::QFTOptions::periodExponent,
+              R"pb(The exponent :math:`k` of the input period :math:`2^k`.
+
+A periodic input requires this value. Leave it as ``None`` for a GHZ input.)pb")
       .def_ro("method", &bench::QFTOptions::method, "The circuit method.");
 
   auto qft = nb::class_<bench::QFT>(m, "QFT", R"pb(A validated QFT benchmark.

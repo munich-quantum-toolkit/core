@@ -64,8 +64,8 @@ TEST(GenerateProgramTest, KeepsLargeQFTStructured) {
 TEST(GenerateProgramTest, PreservesEntangledQFTAmplitudesInWireOrder) {
   constexpr size_t qubits = 3;
   constexpr size_t dimension = 1U << qubits;
-  auto program =
-      test::generateQCO(llvm::cantFail(QFT::create(QFTOptions::ghz(qubits))));
+  auto program = test::generateQCO(
+      llvm::cantFail(QFT::create({.qubits = qubits, .input = QFTInput::GHZ})));
   ASSERT_TRUE(succeeded(program));
   auto package = llvm::cantFail(dd::Package::create(0));
   auto state = qco::simulateStatevector(

@@ -40,6 +40,10 @@ TEST(QFT, ValidatesTheConfiguredInstance) {
   test::expectError(
       QFT::create({.qubits = QFTOptions::MAX_QUBITS + 1, .periodExponent = 0}),
       std::errc::invalid_argument);
+  test::expectError(QFT::create({.qubits = 3}), std::errc::invalid_argument);
+  test::expectError(
+      QFT::create({.qubits = 3, .periodExponent = 0, .input = QFTInput::GHZ}),
+      std::errc::invalid_argument);
   test::expectError(QFT::create({.qubits = 3, .periodExponent = 4}),
                     std::errc::invalid_argument);
   test::expectError(QFT::create({.qubits = 1075, .periodExponent = 1075}),
@@ -73,7 +77,8 @@ TEST(QFT, GivesFourPeaksForPeriodFour) {
 }
 
 TEST(QFT, GivesTheGHZInterferencePattern) {
-  const auto qft = llvm::cantFail(QFT::create(QFTOptions::ghz(3)));
+  const auto qft =
+      llvm::cantFail(QFT::create({.qubits = 3, .input = QFTInput::GHZ}));
   EXPECT_DOUBLE_EQ(qft.probability("000"), 0.25);
   EXPECT_EQ(qft.probability("100"), 0.);
   EXPECT_NEAR(qft.probability("001"), (1. + std::sqrt(0.5)) / 8., 1e-15);
@@ -83,7 +88,8 @@ TEST(QFT, GivesTheGHZInterferencePattern) {
 
 TEST(QFT, ResolvesTheBinsNextToDestructiveInterference) {
   constexpr auto width = QFTOptions::MAX_GHZ_QUBITS;
-  const auto benchmark = llvm::cantFail(QFT::create(QFTOptions::ghz(width)));
+  const auto benchmark =
+      llvm::cantFail(QFT::create({.qubits = width, .input = QFTInput::GHZ}));
   auto above = std::string(width, '0');
   above.front() = '1';
   EXPECT_EQ(benchmark.probability(above), 0.);
@@ -93,7 +99,7 @@ TEST(QFT, ResolvesTheBinsNextToDestructiveInterference) {
   EXPECT_EQ(benchmark.probability(above),
             2 * std::numeric_limits<double>::denorm_min());
   EXPECT_EQ(benchmark.probability(below), benchmark.probability(above));
-  test::expectError(QFT::create(QFTOptions::ghz(width + 1)),
+  test::expectError(QFT::create({.qubits = width + 1, .input = QFTInput::GHZ}),
                     std::errc::invalid_argument);
 }
 
@@ -101,8 +107,8 @@ TEST(QFT, ResolvesGHZInputSpecifications) {
   const auto benchmark = llvm::cantFail(qftFromInstanceSpecificationJSON(
       R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":3,"input":"ghz"}})"));
   EXPECT_EQ(benchmark.options().input, QFTInput::GHZ);
-  EXPECT_EQ(caseId(benchmark),
-            caseId(llvm::cantFail(QFT::create(QFTOptions::ghz(3)))));
+  EXPECT_EQ(caseId(benchmark), caseId(llvm::cantFail(QFT::create(
+                                   {.qubits = 3, .input = QFTInput::GHZ}))));
   EXPECT_NE(
       caseId(benchmark),
       caseId(llvm::cantFail(QFT::create({.qubits = 3, .periodExponent = 0}))));
