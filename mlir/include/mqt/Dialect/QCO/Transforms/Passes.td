@@ -629,9 +629,6 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     forward route from a compact placement. It orders the interaction
     and device graphs with Cuthill–McKee, breaking degree ties by index,
     and matches active wires to the first sites in the device order.
-    If an interaction spans more than two hops, the new placement must
-    shorten the longest interaction and reduce the sum of squared distances
-    weighted by interaction frequency.
 
     All refinements rank routes by estimated native two-qubit count, then
     by estimated two-qubit depth. A route can use more SWAPs if fusion

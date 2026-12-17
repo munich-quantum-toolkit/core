@@ -1270,9 +1270,6 @@ CompileForTargetPass::lowerCandidates(Search& search, bool routed,
       if (!route) {
         continue;
       }
-      if (route->compact) {
-        candidates.push_back(std::move(route->compact));
-      }
       if (i != 0 && llvm::any_of(estimates, [&](const auto& other) {
             return dominates(other, route);
           })) {
