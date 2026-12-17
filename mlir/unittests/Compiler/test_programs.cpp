@@ -1400,7 +1400,7 @@ TEST_F(CompilerPipelineTest, ReusesSmallerRegisterForWiderComputation) {
   EXPECT_EQ(counts["11111"], 16U);
 }
 
-TEST_F(CompilerPipelineTest, PrefersNarrowerScalarReuseAcrossRegisters) {
+TEST_F(CompilerPipelineTest, ReusesOneSlotWithinAndAcrossRegisters) {
   auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
     include "stdgates.inc";
     qubit[2] a;
@@ -1416,6 +1416,28 @@ TEST_F(CompilerPipelineTest, PrefersNarrowerScalarReuseAcrossRegisters) {
   auto program = value(std::move(qc).intoQCO());
   ASSERT_TRUE(succeeded(program.reuseQubits()));
   EXPECT_EQ(program.inspect().numQubits, 1U);
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<qtensor::AllocOp>()));
+  EXPECT_TRUE(succeeded(program.copy().intoQC()));
+  EXPECT_TRUE(succeeded(program.copy().intoJeff()));
+}
+
+TEST_F(CompilerPipelineTest, ReusesOnlyAccessedSlotsOfSparseRegister) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[4] a;
+    bit[2] b;
+    x a[3];
+    b[0] = measure a[3];
+    b[1] = measure a[1];
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  EXPECT_EQ(program.inspect().numQubits, 1U);
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  EXPECT_TRUE(entry.getOps<qtensor::AllocOp>().empty());
+  auto counts = value(qco::sample(entry, 16, 42));
+  EXPECT_EQ(counts["01"], 16U);
 }
 
 TEST_F(CompilerPipelineTest, KeepsOverlappingRegistersIndependent) {

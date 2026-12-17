@@ -143,21 +143,27 @@ TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
   module = parseSourceString<ModuleOp>(R"mlir(
     !q = !qco.qubit
     !reg = tensor<1x!q>
-    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+    func.func @main() -> (i1, i1, i1) attributes {mqt.entry_point} {
       %n = arith.constant 1 : index
       %i = arith.constant 0 : index
       %b = qtensor.alloc(%n) : !reg
       %a = qtensor.alloc(%n) : !reg
       %bs, %b0 = qtensor.extract %b[%i] : !reg
       %as, %a0 = qtensor.extract %a[%i] : !reg
+      %q = qco.alloc : !q
+      %one = qco.x %q : !q
+      %out, %initial = qco.measure %one : !q
+      qco.sink %out : !q
       %x = qco.x %a0 : !q
-      %a1, %first = qco.measure %x : !q
+      %saved = qtensor.insert %x into %as[%i] : !reg
+      %rest, %again = qtensor.extract %saved[%i] : !reg
+      %a1, %first = qco.measure %again : !q
       %b1, %second = qco.measure %b0 : !q
-      %ar = qtensor.insert %a1 into %as[%i] : !reg
+      %ar = qtensor.insert %a1 into %rest[%i] : !reg
       %br = qtensor.insert %b1 into %bs[%i] : !reg
       qtensor.dealloc %ar : !reg
       qtensor.dealloc %br : !reg
-      return %first, %second : i1, i1
+      return %initial, %first, %second : i1, i1, i1
     }
   )mlir",
                                        &context);
@@ -173,7 +179,7 @@ TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
   EXPECT_TRUE(main.getOps<AllocOp>().empty());
   auto samples = sample(main, 16, 42);
   ASSERT_TRUE(succeeded(samples));
-  EXPECT_EQ((*samples)["01"], 16U);
+  EXPECT_EQ((*samples)["011"], 16U);
 }
 
 TEST_F(QCOQubitReuseTest, KeepsRegistersWithUnprovenSlotLifetimes) {
@@ -196,7 +202,9 @@ TEST_F(QCOQubitReuseTest, KeepsRegistersWithUnprovenSlotLifetimes) {
         %i = arith.constant 0 : index
         %j = arith.constant 1 : index
         %a = qtensor.alloc(%n) : !reg
-        %s, %a0 = qtensor.extract %a[%i] : !reg
+        %r, %borrow = qtensor.extract %a[%i] : !reg
+        %back = qtensor.insert %borrow into %r[%i] : !reg
+        %s, %a0 = qtensor.extract %back[%i] : !reg
         %t, %a1 = qtensor.extract %s[%j] : !reg
         %u = qtensor.insert %a0 into %t[%j] : !reg
         %v = qtensor.insert %a1 into %u[%i] : !reg
