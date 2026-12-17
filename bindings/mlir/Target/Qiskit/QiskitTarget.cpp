@@ -518,6 +518,7 @@ namespace {
 struct TargetInstruction {
   nb::object operation;
   bool isClass;
+  bool coversAllSites;
   size_t numQubits;
   size_t numParameters;
   std::vector<std::optional<double>> fixed;
@@ -664,15 +665,14 @@ static nb::object projectTarget(
                   llvm::StringMap<unsigned>>
       instructions;
   const auto add = [&](const Target::OperationCapability& capability,
-                       const std::string& name, nb::object operation) {
+                       const std::string& name, nb::object operation,
+                       bool derived = false) {
     const bool isClass = operation.is_type();
     const auto numQubits =
         isClass ? 0 : nb::cast<size_t>(operation.attr("num_qubits"));
     if (!isClass && numQubits > placeable.size()) {
       return;
     }
-    auto properties =
-        isClass ? nb::dict() : placements.forInstruction(capability, numQubits);
     // Native alias gates omit their leading fixed parameters.
     const auto offset = isClass
                             ? 0
@@ -689,7 +689,16 @@ static nb::object projectTarget(
              llvm::equal(other.fixed, fixed) &&
              llvm::equal(other.bounds, bounds);
     });
+    // A named gate can cover every site even when Qiskit needs one
+    // entry per placement to schedule it.
+    if (derived && existing != variants.end() && existing->coversAllSites) {
+      return;
+    }
+    const bool coversAllSites = capability.siteTuples().empty();
+    auto properties =
+        isClass ? nb::dict() : placements.forInstruction(capability, numQubits);
     if (existing != variants.end()) {
+      existing->coversAllSites |= coversAllSites;
       for (const auto [locus, value] : properties) {
         existing->properties.attr("setdefault")(locus, value);
       }
@@ -705,15 +714,18 @@ static nb::object projectTarget(
       }
       operation.attr("params") = values;
     }
-    variants.push_back({
-        .operation = std::move(operation),
-        .isClass = isClass,
-        .numQubits = numQubits,
-        .numParameters = capability.numParameters(),
-        .fixed = {fixed.begin(), fixed.end()},
-        .bounds = {bounds.begin(), bounds.end()},
-        .properties = std::move(properties),
-    });
+    // Qiskit looks up variable-width gates such as MCX by their base name.
+    variants.insert(isClass ? variants.begin() : variants.end(),
+                    TargetInstruction{
+                        .operation = std::move(operation),
+                        .isClass = isClass,
+                        .coversAllSites = coversAllSites,
+                        .numQubits = numQubits,
+                        .numParameters = capability.numParameters(),
+                        .fixed = {fixed.begin(), fixed.end()},
+                        .bounds = {bounds.begin(), bounds.end()},
+                        .properties = std::move(properties),
+                    });
   };
 
   // Qiskit rejects distinct parameters with the same name in one circuit.
@@ -801,7 +813,8 @@ static nb::object projectTarget(
               (uint64_t{1} << nb::cast<size_t>(
                    controlled.attr("num_ctrl_qubits"))) -
                   1) {
-        add(capability, nb::cast<std::string>(name), nb::borrow(controlled));
+        add(capability, nb::cast<std::string>(name), nb::borrow(controlled),
+            /*derived=*/true);
       }
     }
     // Instruction classes cannot carry placement or parameter restrictions.

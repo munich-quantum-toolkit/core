@@ -167,6 +167,24 @@ def test_variadic_controls_respect_couplings(*, explicit_first: bool) -> None:
     assert target["ccx"][None].error == pytest.approx(0.01)
 
 
+def test_global_controls_override_variadic_calibration() -> None:
+    """A named control covers every placement, even when the base gate has a duration."""
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("x", CompilerTarget.OperationArity.variadic(1), 0, duration=30, fidelity=0.99),
+            capability("cx", 2, 0, fidelity=0.98),
+            capability("ccx", 3, 0, fidelity=0.97),
+        ]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    ).to_qiskit()
+    assert set(target["cx"]) == {None}
+    assert target["cx"][None].error == pytest.approx(0.02)
+    assert target["ccx"][None].error == pytest.approx(0.03)
+
+
 def test_timed_all_to_all_operation() -> None:
     """Qiskit can schedule every ordered pair without a global duration key."""
     target = CompilerTarget(
@@ -308,11 +326,17 @@ def test_snapshot_global_operations_stay_global(monkeypatch: pytest.MonkeyPatch)
     timed = CompilerTarget(
         1024,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
-        native_operations=CompilerTarget.NativeOperations([capability("cz", 2, 0, duration=5)]),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("x", 1, 0),
+            capability("cz", 2, 0, duration=5),
+            capability("measure", 1, 0),
+        ]),
         duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     )
     with pytest.raises(ValueError, match="all-to-all placements"):
         timed.to_qiskit()
+    with pytest.raises(UnsupportedDeviceError, match="all-to-all placements"):
+        backend_for_snapshot(monkeypatch, timed)
 
     sparse = CompilerTarget(
         [CompilerTarget.Site(0, t1=10), CompilerTarget.Site(1_000_000)],
@@ -384,6 +408,23 @@ def test_snapshot_fixed_mcx_keeps_its_arity(monkeypatch: pytest.MonkeyPatch) -> 
     circuit.append(Gate("mcx", 4, []), [0, 1, 2, 3])
     with pytest.raises(UnsupportedOperationError, match="mcx"):
         backend.run(circuit)
+
+
+def test_variadic_mcx_with_fixed_native_gate() -> None:
+    """Qiskit can still transpile wider controls when the device also names a fixed MCX."""
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        5,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("x", CompilerTarget.OperationArity.variadic(1), 0),
+            capability("mcx", 4, 0),
+        ]),
+    )
+    circuit = QuantumCircuit(5)
+    circuit.mcx([0, 1, 2, 3], 4)
+    mapped = transpile(circuit, target=target.to_qiskit(), optimization_level=0)
+    serialize_native(target, mapped)
 
 
 def test_device_snapshot_retains_opaque_native_gates(monkeypatch: pytest.MonkeyPatch) -> None:
