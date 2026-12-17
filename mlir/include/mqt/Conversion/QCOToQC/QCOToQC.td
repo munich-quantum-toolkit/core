@@ -35,12 +35,21 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     allocation live until both parts are released in the same block. Calls
     that borrow a view use a fixed-size buffer of references.
 
+    With `scalarize-views`, resolve straight-line entry-block views and
+    runtime indices to fixed slots before conversion. Conditional swaps
+    route each operand independently and restore the original ordering.
+    Inline register helpers before this step.
+
     A module may use dynamic allocations or static physical qubits. Restore
     all slots before deallocating an owned register. A buffer of references
     to physical sites may still have extracted slots when it is discarded.
     For ownership during placement and gate-set synthesis, see the
     [quantum resource rules](index.md#quantum-resource-rules).
   }];
+
+  let options = [Option<
+      "scalarizeViews", "scalarize-views", "bool", "false",
+      "Resolve register views to individual qubits for static placement">];
 
   let dependentDialects = ["mlir::memref::MemRefDialect",
                            "mlir::scf::SCFDialect", "mlir::qc::QCDialect",

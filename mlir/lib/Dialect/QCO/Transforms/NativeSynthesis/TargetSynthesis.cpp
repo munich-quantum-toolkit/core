@@ -449,8 +449,8 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
                                           : WalkResult::advance();
     }
     if (indexed &&
-        isa<qtensor::FromElementsOp, qtensor::ExtractOp, qtensor::InsertOp>(
-            operation)) {
+        isa<qtensor::FromElementsOp, qtensor::SplitOp, qtensor::JoinOp,
+            qtensor::ExtractOp, qtensor::InsertOp>(operation)) {
       for (auto input : getQubitValues(operation->getOperands(), true)) {
         if (!sites.contains(input)) {
           operation->emitError("indexed tensor operands must originate from "

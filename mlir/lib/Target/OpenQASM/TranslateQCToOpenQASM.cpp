@@ -3100,7 +3100,7 @@ private:
   materialize(Value value,
               std::optional<std::string> expression = std::nullopt) {
     if (auto select = value.getDefiningOp<arith::SelectOp>();
-        select && value.getType().isF64()) {
+        select && (value.getType().isF64() || value.getType().isIndex())) {
       auto condition = emitExpression(select.getCondition());
       auto lhs = emitExpression(select.getTrueValue());
       auto rhs = emitExpression(select.getFalseValue());

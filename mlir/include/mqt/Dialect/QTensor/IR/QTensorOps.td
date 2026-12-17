@@ -28,15 +28,6 @@ class QTensorOp<string mnemonic, list<Trait> traits = []>
     : Op<QTensorDialect, mnemonic, traits>;
 
 //===----------------------------------------------------------------------===//
-// Type Constraints
-//===----------------------------------------------------------------------===//
-
-def Static1DQubitTensor
-    : Type<And<[1DTensorOf<[QubitType]>.predicate, HasStaticShapePred]>,
-           "Tensor must be statically shaped and elements must be of qubit "
-           "type">;
-
-//===----------------------------------------------------------------------===//
 // Operations
 //===----------------------------------------------------------------------===//
 
@@ -84,14 +75,9 @@ def DeallocOp : QTensorOp<"dealloc", [MemoryEffects<[MemFree]>]> {
 
 def FromElementsOp
     : QTensorOp<
-          "from_elements",
-          [MemoryEffects<[MemAlloc]>,
-           DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>,
-           TypesMatchWith<
-               "operand types match result element type", "result", "elements",
-               "SmallVector<Type>("
-               "cast<RankedTensorType>($_self).getNumElements(), "
-               "cast<RankedTensorType>($_self).getElementType())">]> {
+          "from_elements", [MemoryEffects<[MemAlloc]>,
+                            DeclareOpInterfaceMethods<
+                                OpAsmOpInterface, ["getAsmResultNames"]>]> {
   let summary = "Create a tensor from a range of values";
   let description = [{
         This operation consumes the input qubits and groups them into a new
@@ -105,7 +91,8 @@ def FromElementsOp
     }];
 
   let arguments = (ins Variadic<QubitType>:$elements);
-  let results = (outs Static1DQubitTensor:$result);
+  let results = (outs 1DTensorOf<[QubitType]>:$result);
+  let hasVerifier = 1;
   let assemblyFormat = "$elements attr-dict `:` type($result)";
 
   let builders = [

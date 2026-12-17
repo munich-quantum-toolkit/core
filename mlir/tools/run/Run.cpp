@@ -28,6 +28,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
 
 static llvm::Error missingBitOutput() {
   return llvm::createStringError(
@@ -39,13 +40,19 @@ static llvm::Error missingBitOutput() {
 static llvm::Expected<qdmi::Job>
 submit(const qdmi::Device& device, const std::string& path,
        const qdmi::JobParameters& parameters,
-       std::optional<mlir::ResultLayout>& layout,
-       std::optional<size_t>& width) {
+       std::optional<mlir::ResultLayout>& layout, std::optional<size_t>& width,
+       bool simulate) {
   const auto submitSource = [&](auto program) -> llvm::Expected<qdmi::Job> {
     if (!program) {
       return program.takeError();
     }
-    auto compiled = mlir::compileProgram(std::move(*program), device);
+    // DDSIM's adaptive QIR path supports runtime indexing of registers.
+    std::optional<QDMI_Program_Format> format;
+    if (simulate && (std::holds_alternative<mlir::QCOProgram>(*program) ||
+                     std::holds_alternative<mlir::JeffProgram>(*program))) {
+      format = QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
+    }
+    auto compiled = mlir::compileProgram(std::move(*program), device, format);
     if (!compiled) {
       return compiled.takeError();
     }
@@ -132,7 +139,7 @@ int mqtCoreRunProgram(int argc, char** argv) {
   std::optional<mlir::ResultLayout> layout;
   std::optional<size_t> width;
   const auto job =
-      exitOnError(submit(device, input, parameters, layout, width));
+      exitOnError(submit(device, input, parameters, layout, width, simulate));
   if (!exitOnError(job.wait()) ||
       exitOnError(job.check()) != QDMI_JOB_STATUS_DONE) {
     llvm::errs() << "mqt-core: QDMI job did not complete successfully\n";

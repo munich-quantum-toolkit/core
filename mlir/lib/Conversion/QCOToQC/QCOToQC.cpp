@@ -13,6 +13,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -64,6 +65,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <limits>
+#include <map>
 #include <queue>
 #include <tuple>
 #include <utility>
@@ -1005,7 +1009,11 @@ protected:
       return signalPassFailure();
     }
 
-    if (mode == AllocationMode::Dynamic) {
+    if (scalarizeViews && failed(resolveQubitRegisters(
+                              moduleOp, std::numeric_limits<size_t>::max()))) {
+      return signalPassFailure();
+    }
+    if (!scalarizeViews && mode == AllocationMode::Dynamic) {
       // A reference buffer loses the relationship between independently
       // indexed slots. Resolve runtime permutations inside borrowed helpers.
       if (inlineBorrows) {
@@ -1045,5 +1053,274 @@ protected:
 };
 
 } // namespace
+
+/// Specialize a whole index expression on one bit, including any earlier
+/// swaps controlled by the same bit. Independent inputs use general routing.
+static Value binaryIndex(Value index, int64_t& low, int64_t& high) {
+  Value bit = index;
+  while (auto* op = bit.getDefiningOp()) {
+    if (!isa_and_nonnull<arith::ArithDialect>(op->getDialect())) {
+      break;
+    }
+    auto inputs = op->getOperands();
+    auto it = llvm::find_if(
+        inputs, [](Value input) { return !mqt::getLiteral(input); });
+    if (it == inputs.end()) {
+      return {};
+    }
+    bit = *it;
+  }
+  if (!bit.getType().isInteger(1)) {
+    return {};
+  }
+  for (bool outcome : {false, true}) {
+    DenseMap<Value, Attribute> cache{
+        {bit, BoolAttr::get(index.getContext(), outcome)},
+    };
+    auto result = dyn_cast_if_present<IntegerAttr>(
+        mqt::valueToConstantAttr(index, cache));
+    if (!result) {
+      return {};
+    }
+    (outcome ? high : low) = result.getInt();
+  }
+  return bit;
+}
+
+/// Resolve fixed-width registers in a straight-line block before placement.
+/// Move a selected state to a free wire, updating later selections through
+/// each transposition. Undo the moves when the corresponding slots close.
+static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
+                                  const DenseMap<Value, Value>& origins) {
+  auto& block = *ops.front()->getBlock();
+  IRRewriter rewriter(block.getParentOp()->getContext());
+  ViewIndices indices;
+  // Keep the original allocations and their layout. Only extract slots
+  // which can participate in the computation, once per physical wire.
+  int64_t count = 0;
+  std::map<int64_t, Value> registers;
+  DenseMap<Value, int64_t> bases;
+  llvm::MapVector<int64_t, Value> wires;
+  auto wireAt = [&](int64_t i) {
+    auto [it, fresh] = wires.try_emplace(i);
+    if (fresh) {
+      auto& [base, tensor] = *std::prev(registers.upper_bound(i));
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointAfter(tensor.getDefiningOp());
+      auto loc = tensor.getLoc();
+      auto pos = arith::ConstantIndexOp::create(rewriter, loc, i - base);
+      auto extract = qtensor::ExtractOp::create(rewriter, loc, tensor, pos);
+      tensor = extract.getOutTensor();
+      it->second = extract.getResult();
+    }
+    return it->second;
+  };
+  struct Move {
+    int64_t lane;
+    Value index;
+    SmallVector<std::pair<Value, int64_t>> swaps;
+    bool closed = false;
+  };
+  SmallVector<Move> moves;
+  DenseMap<Value, size_t> opened;
+  for (auto* op : ops) {
+    auto loc = op->getLoc();
+    rewriter.setInsertionPoint(op);
+    auto constant = [&](int64_t n) -> Value {
+      return arith::ConstantIndexOp::create(rewriter, loc, n);
+    };
+    auto swap = [&](Value condition, int64_t a, int64_t b) {
+      SmallVector<Value, 2> pair{wireAt(a), wireAt(b)};
+      ValueRange inputs(pair);
+      auto branch = qco::IfOp::create(rewriter, loc, TypeRange{},
+                                      inputs.getTypes(), condition, inputs);
+      OpBuilder::InsertionGuard guard(rewriter);
+      for (auto [i, region] : llvm::enumerate(branch->getRegions())) {
+        auto* body =
+            rewriter.createBlock(&region, {}, inputs.getTypes(), {loc, loc});
+        if (i == 0) {
+          auto exchange = qco::SWAPOp::create(
+              rewriter, loc, body->getArgument(0), body->getArgument(1));
+          qco::YieldOp::create(rewriter, loc, exchange.getResults());
+        } else {
+          qco::YieldOp::create(rewriter, loc, body->getArguments());
+        }
+      }
+      wires[a] = branch.getResult(0);
+      wires[b] = branch.getResult(1);
+    };
+    if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      auto size = getConstantIntValue(alloc.getSize());
+      if (!size || *size <= 0) {
+        return alloc.emitError(
+            "static placement requires a constant qubit count");
+      }
+      bases[alloc.getResult()] = count;
+      registers[count] = alloc.getResult();
+      if (llvm::AddOverflow(count, *size, count) != 0 ||
+          std::cmp_greater(count, capacity)) {
+        return alloc.emitError(
+            "requires more program qubits than the target site count");
+      }
+    } else if (isa<qtensor::SplitOp, qtensor::JoinOp>(op)) {
+      for (auto operand : op->getOperands()) {
+        if (isa<RankedTensorType>(operand.getType()) &&
+            !bases.contains(operand) &&
+            !indices.order.contains(operand.getDefiningOp())) {
+          return op->emitError(
+              "static placement requires local register storage");
+        }
+      }
+      indices.add(rewriter, op);
+    } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+      auto slots = indices.resolve(rewriter, loc, extract.getTensor(),
+                                   extract.getIndex());
+      Value index;
+      for (auto& [root, slot] : slots) {
+        if (!bases.contains(root)) {
+          return op->emitError("unsupported register source");
+        }
+        auto offset = rewriter.createOrFold<arith::AddIOp>(
+            loc, slot.index, constant(bases.lookup(root)));
+        index = index ? rewriter.createOrFold<arith::SelectOp>(
+                            loc, slot.selected, offset, index)
+                      : offset;
+      }
+      // A distinct later operand can only be displaced from the destination.
+      for (auto& move : moves) {
+        if (move.swaps.empty()) {
+          continue;
+        }
+        auto dest = constant(move.lane);
+        auto hit = rewriter.createOrFold<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::eq, index, dest);
+        auto displaced = move.index;
+        if (move.closed) {
+          auto back = rewriter.createOrFold<arith::CmpIOp>(
+              loc, arith::CmpIPredicate::eq, index, move.index);
+          index =
+              rewriter.createOrFold<arith::SelectOp>(loc, back, dest, index);
+        }
+        index =
+            rewriter.createOrFold<arith::SelectOp>(loc, hit, displaced, index);
+      }
+      auto fixed = getConstantIntValue(index);
+      int64_t lane = fixed.value_or(0);
+      int64_t other = 0;
+      Value bit;
+      if (!fixed) {
+        bit = binaryIndex(index, lane, other);
+        if (!bit) {
+          lane = 0;
+          while (lane < count && wires.count(lane) != 0 &&
+                 !wires.lookup(lane)) {
+            ++lane;
+          }
+        }
+      }
+      if (lane < 0 || lane >= count || !wireAt(lane) ||
+          (bit && (other < 0 || other >= count || !wireAt(other)))) {
+        return op->emitError("no distinct wire for register slot");
+      }
+      auto original = extract.getResult();
+      opened[original] = moves.size();
+      auto& move = moves.emplace_back(Move{lane, index, {}});
+      if (bit && lane != other) {
+        swap(bit, lane, other);
+        move.swaps.emplace_back(bit, other);
+      } else if (!fixed && !bit) {
+        for (int64_t i = 0; i < count; ++i) {
+          if (i == lane || !wireAt(i)) {
+            continue;
+          }
+          auto test = rewriter.createOrFold<arith::CmpIOp>(
+              loc, arith::CmpIPredicate::eq, index, constant(i));
+          swap(test, lane, i);
+          move.swaps.emplace_back(test, i);
+        }
+      }
+      auto wire = std::exchange(wires[lane], Value{});
+      opened[wire] = opened.lookup(original);
+      original.replaceAllUsesWith(wire);
+      extract.getOutTensor().replaceAllUsesWith(extract.getTensor());
+    } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+      auto key = origins.lookup(insert.getScalar());
+      auto it = opened.find(key ? key : insert.getScalar());
+      if (it == opened.end()) {
+        return op->emitError("no matching register extraction");
+      }
+      auto& move = moves[it->second];
+      wires[move.lane] = insert.getScalar();
+      move.closed = true;
+      while (!moves.empty() && moves.back().closed) {
+        for (auto [test, i] : llvm::reverse(moves.back().swaps)) {
+          swap(test, moves.back().lane, i);
+        }
+        moves.pop_back();
+      }
+      insert.getResult().replaceAllUsesWith(insert.getDest());
+    }
+  }
+  if (!moves.empty()) {
+    return block.getParentOp()->emitError(
+        "static placement requires restored register slots");
+  }
+  rewriter.setInsertionPoint(block.getTerminator());
+  for (auto [i, wire] : wires) {
+    auto& [base, tensor] = *std::prev(registers.upper_bound(i));
+    auto pos =
+        arith::ConstantIndexOp::create(rewriter, tensor.getLoc(), i - base);
+    tensor =
+        qtensor::InsertOp::create(rewriter, tensor.getLoc(), wire, tensor, pos);
+  }
+  for (auto tensor : llvm::make_second_range(registers)) {
+    qtensor::DeallocOp::create(rewriter, tensor.getLoc(), tensor);
+  }
+  for (auto* op : llvm::reverse(ops)) {
+    if (isa<qtensor::AllocOp>(op)) {
+      continue;
+    }
+    if (!op->use_empty()) {
+      return op->emitError(
+          "unsupported use of a register during static placement");
+    }
+    rewriter.eraseOp(op);
+  }
+  return success();
+}
+
+LogicalResult resolveQubitRegisters(ModuleOp moduleOp, size_t capacity) {
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!entry || !entry.getBody().hasOneBlock()) {
+    return success();
+  }
+  auto needsWires = [](Operation* op) {
+    return isa<qtensor::SplitOp, qtensor::JoinOp>(op) || hasRuntimeIndex(op);
+  };
+  if (llvm::none_of(entry.front(),
+                    [&](Operation& op) { return needsWires(&op); })) {
+    return success();
+  }
+  DenseMap<Value, Value> origins;
+  if (failed(qco::verifyLinearity(moduleOp, origins))) {
+    return failure();
+  }
+  auto sets = registerGroups(entry.front());
+  for (auto& group : llvm::make_second_range(sets)) {
+    if (!llvm::any_of(group, needsWires)) {
+      continue;
+    }
+    for (auto* op : group) {
+      if (auto insert = dyn_cast<qtensor::InsertOp>(op);
+          insert && failed(verifyTensorSlot(insert, origins))) {
+        return failure();
+      }
+    }
+    if (failed(resolveGroup(group, capacity, origins))) {
+      return failure();
+    }
+  }
+  return success();
+}
 
 } // namespace mlir

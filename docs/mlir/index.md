@@ -115,6 +115,16 @@ the qubits. QC releases the original allocation once both slices have reached
 the end of their lifetime in the same block. QC import reconstructs disjoint
 slices borrowed by helper calls from their ordered references.
 
+Placement needs a constant allocation size even when the register type has a
+dynamic dimension. For OpenQASM 3 and targets without indexed access, the
+compiler brings each selected qubit to a fixed wire with conditional swaps and
+reverses those swaps after use. This emits one copy of the operation. When a
+single bit determines the position, only its two possible values participate.
+More general indices can require one comparison per candidate wire. When
+submitting a runtime view to an all-to-all device with uniform gate support,
+select `ProgramFormat.QIR_ADAPTIVE_MODULE` for indexed placement. The DDSIM CLI
+uses adaptive QIR for QCO and JEFF inputs to `simulate`.
+
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:
 

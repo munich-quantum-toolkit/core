@@ -460,19 +460,18 @@ LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,
 static LogicalResult placeIndexedAllocations(func::FuncOp func,
                                              const CompilerTarget& target,
                                              IRRewriter& rewriter) {
-  SmallVector<Operation*> allocations;
+  SmallVector<std::pair<Operation*, size_t>> allocations;
   size_t required = 0;
   for (Operation& op : func.getOps()) {
     size_t width = 0;
     if (isa<AllocOp>(op)) {
       width = 1;
     } else if (auto tensor = dyn_cast<qtensor::AllocOp>(op)) {
-      auto type = tensor.getResult().getType();
-      if (!type.hasStaticShape()) {
-        return tensor.emitError(
-            "placement requires a statically sized qubit tensor");
+      auto size = getConstantIntValue(tensor.getSize());
+      if (!size) {
+        return tensor.emitError("placement requires a constant qubit count");
       }
-      width = static_cast<size_t>(type.getNumElements());
+      width = static_cast<size_t>(*size);
     } else {
       continue;
     }
@@ -482,12 +481,12 @@ static LogicalResult placeIndexedAllocations(func::FuncOp func,
              << target.numSites();
     }
     required += width;
-    allocations.push_back(&op);
+    allocations.emplace_back(&op, width);
   }
 
   size_t vertex = 0;
   LayoutRecorder recorder(func, target);
-  for (Operation* alloc : allocations) {
+  for (auto [alloc, width] : allocations) {
     rewriter.setInsertionPoint(alloc);
     int64_t slot = 0;
     const auto nextQubit = [&] {
@@ -504,8 +503,8 @@ static LogicalResult placeIndexedAllocations(func::FuncOp func,
     }
     auto type = cast<RankedTensorType>(alloc->getResult(0).getType());
     SmallVector<Value> qubits;
-    qubits.reserve(static_cast<size_t>(type.getNumElements()));
-    for (int64_t index = 0; index < type.getNumElements(); ++index) {
+    qubits.reserve(width);
+    for (size_t index = 0; index < width; ++index) {
       qubits.push_back(nextQubit().getQubit());
     }
     auto tensor = qtensor::FromElementsOp::create(rewriter, alloc->getLoc(),
