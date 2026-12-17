@@ -22,7 +22,7 @@ namespace mlir::qtensor {
 
 /// A bidirectional iterator traversing the tensor chain.
 ///
-/// `func.call` operations end traversal; clients manage callee traversal.
+/// Calls, splits and joins end the input chains and start new output chains.
 class [[nodiscard]] TensorIterator {
 public:
   using iterator_category = std::bidirectional_iterator_tag;

@@ -107,6 +107,12 @@ views may be used sequentially, but their overlapping resources cannot be
 separate quantum operands of one operation. Each conversion documents which view
 representations it accepts.
 
+`qtensor.split` partitions a complete register into a prefix and suffix. Its
+index is the prefix length and can be computed at runtime. Zero and the register
+length are valid cuts. `qtensor.join` concatenates complete registers in operand
+order. Joining the suffix before the prefix rotates the indexing without moving
+the qubits.
+
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:
 

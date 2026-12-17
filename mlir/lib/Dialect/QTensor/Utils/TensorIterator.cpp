@@ -57,11 +57,9 @@ void TensorIterator::forward() {
   assert(tensor_.hasOneUse() && "expected linear semantics");
   op_ = *tensor_.user_begin();
 
-  // The following operations define the end of the tensor's life-chain. A
-  // `func.call` ends it because the tensor is handed to the callee; the tensor
-  // the call returns starts a life-chain of its own.
+  // Calls, splits and joins end the input chains and start fresh output chains.
   if (isa<DeallocOp, scf::YieldOp, scf::ConditionOp, qco::YieldOp,
-          func::ReturnOp, func::CallOp>(op_)) {
+          func::ReturnOp, func::CallOp, SplitOp, JoinOp>(op_)) {
     isFinal_ = true;
     return;
   }
@@ -110,16 +108,15 @@ void TensorIterator::backward() {
     return;
   }
 
-  // A `func.call` sits on both sides of a life-chain: it consumes the caller's
-  // tensor and produces a fresh one. When the tensor is the call's result, it
-  // is the start of its chain, just like an allocation.
-  if (isa<func::CallOp>(op_) && tensor_.getDefiningOp() == op_) {
+  // Stop at a result, but step back from an operand of the same operation.
+  if (isa<func::CallOp, SplitOp, JoinOp>(op_) &&
+      tensor_.getDefiningOp() == op_) {
     return;
   }
 
   // For these operations, tensor_ is an OpOperand. Hence, only get the def-op.
   if (isa<DeallocOp, scf::YieldOp, scf::ConditionOp, qco::YieldOp,
-          func::ReturnOp, func::CallOp>(op_)) {
+          func::ReturnOp, func::CallOp, SplitOp, JoinOp>(op_)) {
     op_ = tensor_.getDefiningOp();
     isFinal_ = false;
     return;

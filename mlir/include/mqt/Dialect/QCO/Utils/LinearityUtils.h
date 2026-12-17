@@ -65,7 +65,7 @@ collectScopedQubitReleases(func::FuncOp function,
 class TensorLifetimeAnalysis {
 public:
   /// Check that extracted slots are restored at calls and region exits.
-  [[nodiscard]] bool isComplete(Value tensor, unsigned depth = 0);
+  [[nodiscard]] bool isComplete(Value tensor);
 
 private:
   // Store the result and each region argument in operand order.

@@ -142,6 +142,10 @@ using TensorSlots = SmallVector<std::optional<dd::Qubit>>;
 using TensorState = std::shared_ptr<TensorSlots>;
 
 struct TensorMap {
+  static bool matchesLength(RankedTensorType type, size_t length) {
+    return type.isDynamicDim(0) || std::cmp_equal(type.getDimSize(0), length);
+  }
+
   DenseMap<Value, TensorState> tensors;
 
   void bind(Value value, TensorState slots) {
@@ -1834,6 +1838,39 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         }
         walk.tensors->bind(fromElements.getResult(),
                            std::make_shared<TensorSlots>(std::move(slots)));
+        return success();
+      })
+      .Case([&](qtensor::SplitOp split) -> LogicalResult {
+        const auto input = walk.tensors->lookup(split.getTensor());
+        auto index = lookupIndex(split.getIndex(), *walk.classical, split);
+        if (!input || failed(index) || *index < 0 ||
+            std::cmp_greater(*index, input->size())) {
+          return split.emitError("invalid tensor or split position");
+        }
+        const auto cut = static_cast<size_t>(*index);
+        if (!TensorMap::matchesLength(split.getLeft().getType(), cut) ||
+            !TensorMap::matchesLength(split.getRight().getType(),
+                                      input->size() - cut)) {
+          return split.emitError("split result length mismatch");
+        }
+        auto* middle = input->begin() + *index;
+        walk.tensors->bind(split.getLeft(), std::make_shared<TensorSlots>(
+                                                input->begin(), middle));
+        walk.tensors->bind(split.getRight(),
+                           std::make_shared<TensorSlots>(middle, input->end()));
+        return success();
+      })
+      .Case([&](qtensor::JoinOp join) -> LogicalResult {
+        const auto left = walk.tensors->lookup(join.getLeft());
+        const auto right = walk.tensors->lookup(join.getRight());
+        if (!left || !right ||
+            !TensorMap::matchesLength(join.getType(),
+                                      left->size() + right->size())) {
+          return join.emitError("invalid tensor operands or join length");
+        }
+        auto slots = std::make_shared<TensorSlots>(*left);
+        llvm::append_range(*slots, *right);
+        walk.tensors->bind(join.getResult(), std::move(slots));
         return success();
       })
       .Case([&](qtensor::ExtractOp extract) -> LogicalResult {

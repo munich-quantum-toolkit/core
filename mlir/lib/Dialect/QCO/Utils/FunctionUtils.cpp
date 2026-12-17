@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -84,6 +85,14 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
         return failure();
       }
       value = call.getOperand(*argument);
+      continue;
+    }
+
+    if (auto join = value.getDefiningOp<qtensor::JoinOp>()) {
+      value = join.getRejoinedTensor();
+      if (!value) {
+        return failure();
+      }
       continue;
     }
 

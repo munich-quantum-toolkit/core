@@ -113,6 +113,47 @@ def FromElementsOp
       OpBuilder<(ins "ValueRange":$elements)>];
 }
 
+def SplitOp : QTensorOp<"split", [Pure]> {
+  let summary = "Partition a qubit tensor at an index";
+  let description = [{
+    Consume a complete tensor and return its prefix and suffix in order.
+    The index is the prefix length and must lie between zero and the tensor
+    length, inclusive. Either output can be empty. No qubits are allocated.
+    Each result has its own linear lifetime.
+  }];
+  let arguments = (ins 1DTensorOf<[QubitType]>:$tensor, Index:$index);
+  let results = (outs 1DTensorOf<[QubitType]>:$left,
+      1DTensorOf<[QubitType]>:$right);
+  let assemblyFormat = [{
+    $tensor `[` $index `]` attr-dict `:` type($tensor) `->` type(results)
+  }];
+  let builders = [OpBuilder<(ins "Value":$tensor, "Value":$index)>];
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+}
+
+def JoinOp : QTensorOp<"join", [Pure]> {
+  let summary = "Concatenate two qubit tensors in operand order";
+  let description = [{
+    Consume two complete tensors and return the wires of the left operand
+    followed by the wires of the right operand. The result owns all slots.
+    Joining does not allocate qubits or apply gates.
+  }];
+  let arguments = (ins 1DTensorOf<[QubitType]>:$left,
+      1DTensorOf<[QubitType]>:$right);
+  let results = (outs 1DTensorOf<[QubitType]>:$result);
+  let assemblyFormat = [{
+    $left `,` $right attr-dict `:` functional-type(operands, results)
+  }];
+  let builders = [OpBuilder<(ins "Value":$left, "Value":$right)>];
+  let extraClassDeclaration = [{
+    /// Return the original tensor for an ordered split and rejoin.
+    Value getRejoinedTensor();
+  }];
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+}
+
 def ExtractOp
     : QTensorOp<
           "extract",

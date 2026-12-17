@@ -28,5 +28,9 @@
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+namespace mlir {
+class PatternRewriter;
+} // namespace mlir
+
 #define GET_OP_CLASSES
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h.inc" // IWYU pragma: export

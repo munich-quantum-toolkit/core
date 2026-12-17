@@ -688,6 +688,12 @@ TEST_F(MQTIRTest, FollowsReleasesThroughCallsRegionsAndRegisters) {
         %rest, %separate = qtensor.extract %t3[%c0] : tensor<1x!qco.qubit>
         qtensor.dealloc %rest : tensor<1x!qco.qubit>
         qco.sink %separate : !qco.qubit
+        %a = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %b = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+        %ab = qtensor.join %a, %b : (tensor<1x!qco.qubit>, tensor<1x!qco.qubit>) -> tensor<2x!qco.qubit>
+        %l, %r = qtensor.split %ab[%c1] : tensor<2x!qco.qubit> -> tensor<1x!qco.qubit>, tensor<1x!qco.qubit>
+        qtensor.dealloc %l : tensor<1x!qco.qubit>
+        qtensor.dealloc %r : tensor<1x!qco.qubit>
         return %bit : i1
       }
       func.func @main() attributes {mqt.entry_point} { return }
