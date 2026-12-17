@@ -49,6 +49,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <tuple>
 #include <utility>
 
 namespace mlir::qco {
@@ -121,9 +122,8 @@ struct Rotation {
         factors.push_back({&a->getOpOperand(0), undo.getOutputControl(0)});
       } else {
         if (isa<XOp, YOp, ZOp>(a) && a->getName() == b->getName()) {
-          if (f.axis != getCommutingAxis(a)) {
-            negative = !negative;
-          }
+          const bool anticommutes = f.axis != getCommutingAxis(a);
+          negative = negative != anticommutes;
         } else if (isa<HOp>(a) && isa<HOp>(b)) {
           // A Y basis change ends this factor. Otherwise H exchanges X and Z.
           f.axis = f.axis == Axis::Z ? Axis::X : Axis::Z;
@@ -162,13 +162,11 @@ struct Rotation {
 
   // Sharing part of a rotation followed by its inverse can hide cancellation.
   bool cancels(Rotation& prev) {
-    if (prev.factors.size() != factors.size()) {
+    if (!llvm::equal(prev.factors, factors,
+                     [](const Factor& a, const Factor& b) {
+                       return a.axis == b.axis && a.output == b.input->get();
+                     })) {
       return false;
-    }
-    for (auto [a, b] : llvm::zip_equal(prev.factors, factors)) {
-      if (a.axis != b.axis || a.output != b.input->get()) {
-        return false;
-      }
     }
     const auto theta = mqt::valueToDouble(angle.getTheta());
     return theta && std::isfinite(*theta) &&
@@ -183,34 +181,34 @@ struct Rotation {
 struct Run {
   Frame frame{};
   size_t length = 1;
+  bool keepsControl = false;
 
   // Prefer ending at a change of support so the next set of rotations
   // can share its entire parity. Bound the work on long products.
-  void consider(Factor* a, Factor* b) {
+  void consider(Factor* a, Factor* b, bool rootFirst) {
     if (a->next->row != b->next->row) {
       return;
     }
     for (const auto z : {Axis::Z, Axis::X, Axis::Y}) {
       for (const auto x : {Axis::X, Axis::Y, Axis::Z}) {
-        auto* p = a;
-        auto* q = b;
-        size_t n = 0;
-        size_t complete = 0;
-        while (p != nullptr && q != nullptr && p->row == q->row && n < 64 &&
-               (p->axis == z) != (q->axis == x)) {
+        size_t n = 0, complete = 0, prefix = 0;
+        for (auto *p = a, *q = b;
+             p != nullptr && q != nullptr && p->row == q->row && n < 64 &&
+             (p->axis == z) != (q->axis == x);
+             p = p->next, q = q->next) {
+          prefix += static_cast<size_t>(n == prefix && q->axis == x);
           ++n;
-          if (!p->row->sameSupport) {
+          if (n > 1 && !p->row->sameSupport) {
             complete = n;
           }
-          p = p->next;
-          q = q->next;
         }
-        if (complete > 1) {
-          n = complete;
-        }
-        if (n > length) {
-          length = n;
+        n = complete != 0 ? complete : n;
+        // Drop a common target when the control or support changes.
+        const bool keep = rootFirst && prefix >= n &&
+                          (!a->row->sameSupport || a->axis != a->next->axis);
+        if (std::tie(n, keep) > std::tie(length, keepsControl)) {
           frame = {.control = a, .target = b, .z = z, .x = x};
+          std::tie(length, keepsControl) = std::tie(n, keep);
         }
       }
     }
@@ -724,65 +722,35 @@ static void emitRotation(Rotation& row, bool routed) {
 
 // Consider a bounded set of continuing factors. Each step retires at
 // least one, or replaces two by a factor with a shorter chain of uses.
-static size_t plan(Rotation& row) {
+static std::ptrdiff_t plan(Rotation& row, bool rootFirst) {
   size_t savings = 0;
   constexpr size_t window = 16;
   SmallVector<Factor*, window> active;
-  auto* it = row.factors.begin();
-  while (true) {
+  for (auto* it = row.factors.begin();;) {
     while (it != row.factors.end() && active.size() < window) {
       if (it->axis != Axis::I && it->next != nullptr) {
         active.push_back(it);
       }
       ++it;
     }
-    if (active.size() < 2) {
-      return savings;
-    }
     Run best;
     for (auto [i, a] : llvm::enumerate(active)) {
       for (auto* b : ArrayRef(active).take_front(i)) {
-        best.consider(a, b);
+        best.consider(a, b, rootFirst);
       }
     }
-    if (best.length == 1) {
-      active.erase(active.begin());
-    } else {
-      savings += best.length - 1;
+    if (best.length > 1) {
+      savings += 2 * (best.length - 1);
       best.apply();
       llvm::erase_if(active, [](Factor* f) {
         return f->axis == Axis::I || f->next == nullptr;
       });
+    } else if (it == row.factors.end()) {
+      return static_cast<std::ptrdiff_t>(savings);
+    } else {
+      active.erase(active.begin());
     }
   }
-}
-
-static size_t planRotations(MutableArrayRef<Rotation> rows) {
-  // Link consecutive uses only after the rows have stable addresses.
-  DenseMap<Value, Factor*> following;
-  for (auto& row : llvm::reverse(rows)) {
-    auto* next = following.lookup(row.factors.front().output);
-    row.sameSupport =
-        next != nullptr && row.factors.size() == next->row->factors.size();
-    for (auto& f : row.factors) {
-      f.row = &row;
-      f.next = following.lookup(f.output);
-      following[f.input->get()] = &f;
-      row.reachesBasisChange |=
-          f.axis != Axis::Z ||
-          (f.next != nullptr && f.next->row->reachesBasisChange);
-      row.sameSupport =
-          row.sameSupport && f.next != nullptr && f.next->row == next->row;
-    }
-  }
-  size_t savings = 0;
-  // Leave diagonal networks to phase synthesis and isolated pairs to fusion.
-  for (auto& row : rows) {
-    if (row.reachesBasisChange && row.factors.size() > 2) {
-      savings += plan(row);
-    }
-  }
-  return savings;
 }
 
 size_t countInteractions(ModuleOp moduleOp) {
@@ -826,13 +794,45 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
   if (rows.size() < 2) {
     return candidate;
   }
-  // Every frame costs one CNOT pair and removes one from each
-  // rotation in its run. Compare both orders before emitting any IR.
-  auto reverse = rows;
-  for (auto& row : reverse) {
-    std::ranges::reverse(row.factors);
+  // Link both orders in one pass once all factor addresses are stable.
+  auto leaves = rows;
+  DenseMap<Value, std::pair<Factor*, Factor*>> following;
+  const auto orders = llvm::zip_equal(rows, leaves);
+  for (auto [row, back] : llvm::reverse(orders)) {
+    std::ranges::reverse(back.factors);
+    for (auto [f, g] :
+         llvm::zip_equal(row.factors, llvm::reverse(back.factors))) {
+      f.row = &row;
+      g.row = &back;
+      std::tie(f.next, g.next) = following.lookup(f.output);
+      following[f.input->get()] = {&f, &g};
+      row.reachesBasisChange |=
+          f.axis != Axis::Z ||
+          (f.next != nullptr && f.next->row->reachesBasisChange);
+    }
+    const auto* next = row.factors.front().next;
+    row.sameSupport = next != nullptr &&
+                      row.factors.size() == next->row->factors.size() &&
+                      llvm::all_of(row.factors, [&](const Factor& f) {
+                        return f.next != nullptr && f.next->row == next->row;
+                      });
+    back.sameSupport = row.sameSupport;
   }
-  auto& best = planRotations(rows) > planRotations(reverse) ? rows : reverse;
+  // Each shared frame saves a CNOT pair on all but one rotation.
+  std::ptrdiff_t saved = 0, extra = 0;
+  for (auto [row, back] : orders) {
+    if (row.reachesBasisChange && row.factors.size() > 2) {
+      saved += plan(row, /*rootFirst=*/true);
+      saved -= plan(back, /*rootFirst=*/false);
+    }
+    const auto endsInBasisChange = [](const Factor& f) {
+      return f.next == nullptr && (f.axis == Axis::X || f.axis == Axis::Y);
+    };
+    extra += llvm::count_if(row.factors, endsInBasisChange) -
+             llvm::count_if(back.factors, endsInBasisChange);
+  }
+  // One CNOT and one pair of basis changes each cost two wire uses.
+  auto& best = saved > 0 && saved >= extra ? rows : leaves;
   for (auto& row : best) {
     if (llvm::any_of(row.factors,
                      [](const Factor& f) { return f.axis == Axis::I; })) {
