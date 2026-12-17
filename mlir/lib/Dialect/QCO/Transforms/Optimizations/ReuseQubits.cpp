@@ -16,8 +16,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/Sorting.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "QubitReuse.h"
 
@@ -249,6 +249,10 @@ CircuitKind classifyCircuit(func::FuncOp function,
   };
   auto kind = CircuitKind::StorageFree;
   for (auto& op : function.front().without_terminator()) {
+    // Fixed gates with a named inverse are pure by construction.
+    if (getFixedGateInverseType(&op)) {
+      continue;
+    }
     if (isa<AllocOp>(op)) {
       kind = CircuitKind::LocalStorage;
     } else if (auto call = dyn_cast<func::CallOp>(op)) {
@@ -271,8 +275,7 @@ CircuitKind classifyCircuit(func::FuncOp function,
     } else if (allowRegisters && (isa<cbit::AllocOp, cbit::StoreOp>(op) ||
                                   (isa<arith::XOrIOp, arith::AndIOp>(op) &&
                                    op.getResult(0).getType().isInteger(1)))) {
-      // The local dependency graph orders register writes and tracks
-      // inverted measurement results and combined controls through SSA.
+      // Stores can be delayed in source order because there are no reads.
       continue;
     } else if (auto branch = dyn_cast<IfOp>(op)) {
       // Schedule a conditional gate as one operation. All its qubits must
@@ -375,7 +378,9 @@ void scalarizeLocalRegisters(ModuleOp moduleOp) {
 }
 
 static bool isFresh(Value value) {
-  return isa_and_nonnull<AllocOp, ResetOp>(value.getDefiningOp());
+  // Intermediate extractions have already been forwarded.
+  return isa_and_nonnull<AllocOp, ResetOp, qtensor::ExtractOp>(
+      value.getDefiningOp());
 }
 
 // Remove uses that would unnecessarily extend a fresh qubit's lifetime.
@@ -401,7 +406,7 @@ struct ScheduledOp {
   explicit ScheduledOp(Operation* operation) : op(operation) {}
   Operation* op;
   size_t pending = 0;
-  SmallVector<size_t, 2> users;
+  SmallVector<size_t, 1> users;
   int64_t starts = 0;
   int64_t ends = 0;
 };
@@ -421,23 +426,35 @@ struct Width {
 
 } // namespace
 
+static bool startsLifetime(Value input) {
+  return isa_and_nonnull<AllocOp, qtensor::ExtractOp>(input.getDefiningOp());
+}
+
+static bool endsLifetime(Value output) {
+  return isa<QubitType>(output.getType()) &&
+         isa<SinkOp, qtensor::InsertOp>(*output.user_begin());
+}
+
 static SmallVector<Operation*> schedule(Block& block) {
   SmallVector<ScheduledOp> operations;
+  operations.reserve(block.getOperations().size());
   Width original;
+  const int64_t arguments =
+      llvm::count_if(block.getArgumentTypes(), isLinearQubitType);
   int64_t minimum = 0;
   for (auto& op : block.without_terminator()) {
-    if (isa<AllocOp, SinkOp>(op)) {
+    if (isa<arith::ConstantOp, cbit::AllocOp, cbit::StoreOp, AllocOp, SinkOp,
+            qtensor::AllocOp, qtensor::ExtractOp, qtensor::InsertOp,
+            qtensor::DeallocOp>(op)) {
       continue;
     }
     auto& item = operations.emplace_back(&op);
-    item.starts = llvm::count_if(item.op->getOperands(), [](Value v) {
-      return v.getDefiningOp<AllocOp>() != nullptr;
-    });
-    item.ends = llvm::count_if(item.op->getResults(), [](Value v) {
-      return isa<QubitType>(v.getType()) && isa<SinkOp>(*v.user_begin());
-    });
+    const int64_t inputs = llvm::count_if(
+        op.getOperandTypes(), [](Type type) { return isa<QubitType>(type); });
+    item.starts = llvm::count_if(op.getOperands(), startsLifetime);
+    item.ends = llvm::count_if(op.getResults(), endsLifetime);
     original.visit(item);
-    minimum = std::max(minimum, item.starts);
+    minimum = std::max({minimum, item.starts, inputs - arguments});
   }
 
   // All inputs to one operation must be live together.
@@ -454,15 +471,20 @@ static SmallVector<Operation*> schedule(Block& block) {
     index.try_emplace(item.op, i);
   }
 
-  // Include classical SSA dependencies captured by modifier bodies.
-  walkOperationDependencies(block, [&](Operation* from, Operation* to) {
-    auto pred = index.find(from);
-    auto succ = index.find(to);
-    if (pred != index.end() && succ != index.end()) {
-      operations[pred->second].users.push_back(succ->second);
-      ++operations[succ->second].pending;
+  // The only classical writes are deferred to the end of the circuit.
+  // Include SSA uses captured by conditional gates and modifiers.
+  for (auto& item : operations) {
+    for (auto* user : item.op->getUsers()) {
+      if (user->getBlock() != &block) {
+        user = block.findAncestorOpInBlock(*user);
+      }
+      auto it = index.find(user);
+      if (it != index.end()) {
+        item.users.push_back(it->second);
+        ++operations[it->second].pending;
+      }
     }
-  });
+  }
 
   // Prefer ending lifetimes, then avoid opening new ones. Break ties in
   // source order so the result is independent of pointer allocation.
@@ -486,6 +508,9 @@ static SmallVector<Operation*> schedule(Block& block) {
     ready.pop();
     order.push_back(item.op);
     scheduled.visit(item);
+    if (scheduled.peak >= original.peak) {
+      return sourceOrder();
+    }
     for (auto user : item.users) {
       if (--operations[user].pending == 0) {
         ready.push(user);
@@ -493,23 +518,151 @@ static SmallVector<Operation*> schedule(Block& block) {
     }
   }
   assert(order.size() == operations.size());
-  if (scheduled.peak >= original.peak) {
-    return sourceOrder();
-  }
-
   return order;
 }
 
-void scheduleReuse(Block& block) {
-  for (auto alloc :
-       llvm::make_early_inc_range(block.getOps<qtensor::AllocOp>())) {
-    scalarizeRegister(alloc);
+// Follow positional quantum results through gates and storage-free calls.
+static Value wireSource(Value value) {
+  while (auto result = dyn_cast<OpResult>(value)) {
+    auto* op = result.getOwner();
+    if (op->getNumOperands() == 1 &&
+        isa<QubitType>(op->getOperand(0).getType())) {
+      value = op->getOperand(0);
+    } else if (auto wire = dyn_cast<WireOpInterface>(op)) {
+      value = wire.getInputForOutput(value);
+    } else if (auto call = dyn_cast<func::CallOp>(op)) {
+      value = getCorrespondingQuantumValue(
+          call.getResults(), call.getOperands(), result.getResultNumber());
+    } else {
+      break;
+    }
   }
+  return value;
+}
+
+namespace {
+struct Slot {
+  Value first;
+  Value current;
+  qtensor::InsertOp last;
+};
+struct Register {
+  qtensor::AllocOp alloc;
+  qtensor::DeallocOp release;
+  llvm::SmallMapVector<int64_t, Slot, 4> slots;
+};
+} // namespace
+
+// Prove every return before forwarding any intermediate insert/extract pair.
+static bool prepareRegisters(Block& block,
+                             SmallVectorImpl<Register>& registers) {
+  SmallVector<std::pair<qtensor::ExtractOp, qtensor::InsertOp>> forwards;
+  for (auto alloc : block.getOps<qtensor::AllocOp>()) {
+    auto& reg = registers.emplace_back();
+    reg.alloc = alloc;
+    qtensor::TensorIterator cursor(alloc.getResult());
+    while (!isa<qtensor::DeallocOp>(*++cursor)) {
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(*cursor)) {
+        auto& slot = reg.slots[*getConstantIntValue(extract.getIndex())];
+        if (slot.last) {
+          forwards.push_back({extract, slot.last});
+          slot.last = {};
+        } else {
+          slot.first = extract.getResult();
+        }
+        slot.current = extract.getResult();
+      } else {
+        auto insert = cast<qtensor::InsertOp>(*cursor);
+        auto& slot = reg.slots[*getConstantIntValue(insert.getIndex())];
+        if (!slot.current || slot.last ||
+            wireSource(insert.getScalar()) != slot.current) {
+          return false;
+        }
+        slot.last = insert;
+      }
+    }
+    reg.release = cast<qtensor::DeallocOp>(*cursor);
+    for (auto slot : llvm::make_second_range(reg.slots)) {
+      if (!slot.last && slot.first == slot.current) {
+        return false;
+      }
+    }
+  }
+  for (auto [extract, insert] : llvm::reverse(forwards)) {
+    extract.getResult().replaceAllUsesWith(insert.getScalar());
+    extract.getOutTensor().replaceAllUsesWith(extract.getTensor());
+    insert.getResult().replaceAllUsesWith(insert.getDest());
+    extract.erase();
+    insert.erase();
+  }
+  // Keep complete registers. Sparse accesses and reborrows ending at
+  // scalar sinks need only the individual wires.
+  llvm::erase_if(registers, [](Register& reg) {
+    if (!std::cmp_equal(reg.slots.size(), reg.alloc.getType().getDimSize(0)) ||
+        llvm::any_of(llvm::make_second_range(reg.slots),
+                     [](Slot slot) { return !slot.last; })) {
+      scalarizeRegister(reg.alloc);
+      return true;
+    }
+    return false;
+  });
+  return true;
+}
+
+static void compactRegister(Register& reg) {
+  auto alloc = reg.alloc;
+  reg.slots.remove_if([](auto entry) {
+    auto slot = entry.second;
+    return slot.first.use_empty() || slot.first == slot.last.getScalar();
+  });
+  if (!reg.slots.empty()) {
+    auto loc = alloc.getLoc();
+    OpBuilder start(alloc);
+    OpBuilder finish(alloc->getBlock()->getTerminator());
+    auto size = arith::ConstantIndexOp::create(
+        start, loc, static_cast<int64_t>(reg.slots.size()));
+    auto storage = qtensor::AllocOp::create(start, loc, size);
+    storage->setDiscardableAttrs(alloc->getDiscardableAttrDictionary());
+    storage->removeAttr(mqt::kSourceQubitIndicesAttr);
+    auto tensor = storage.getResult();
+    SmallVector<std::pair<Value, Value>> returns;
+    for (auto slot : llvm::make_second_range(reg.slots)) {
+      auto index = arith::ConstantIndexOp::create(
+          start, loc, static_cast<int64_t>(returns.size()));
+      auto extract = qtensor::ExtractOp::create(start, loc, tensor, index);
+      slot.first.replaceAllUsesWith(extract.getResult());
+      tensor = extract.getOutTensor();
+      returns.emplace_back(index, slot.last.getScalar());
+    }
+    for (auto [index, value] : returns) {
+      tensor = qtensor::InsertOp::create(finish, loc, value, tensor, index)
+                   .getResult();
+    }
+    qtensor::DeallocOp::create(finish, loc, tensor);
+  }
+  qtensor::TensorIterator cursor(reg.release.getTensor());
+  reg.release.erase();
+  while (*cursor != alloc) {
+    auto* op = *cursor;
+    --cursor;
+    op->erase();
+  }
+  alloc.erase();
+}
+
+void scheduleReuse(Block& block) {
+  SmallVector<Register, 2> registers;
+  if (!prepareRegisters(block, registers)) {
+    return;
+  }
+  DenseMap<Operation*, Value> sources;
   for (auto& op : llvm::make_early_inc_range(block.without_terminator())) {
     if (auto sink = dyn_cast<SinkOp>(op)) {
       if (auto alloc = sink.getQubit().getDefiningOp<AllocOp>()) {
         sink.erase();
         alloc.erase();
+      } else if (!registers.empty()) {
+        sources.try_emplace(sink, wireSource(sink.getQubit()));
       }
     } else if (fixesFreshQubit(op)) {
       op.replaceAllUsesWith(op.getOperands().take_front(op.getNumResults()));
@@ -526,43 +679,75 @@ void scheduleReuse(Block& block) {
       }
     }
   }
-
-  // With at most one local wire there is no reuse or reordering to plan.
-  if (!llvm::hasNItemsOrMore(block.getOps<AllocOp>(), 2)) {
+  if (registers.empty() && !llvm::hasNItemsOrMore(block.getOps<AllocOp>(), 2)) {
     return;
   }
 
-  SmallVector<SinkOp> free;
+  for (auto& reg : registers) {
+    for (auto slot : llvm::make_second_range(reg.slots)) {
+      sources.try_emplace(slot.last, slot.first);
+    }
+  }
+  SmallVector<Value> free;
+  size_t next = 0;
   auto* ret = block.getTerminator();
   OpBuilder builder(ret);
   for (auto* op : schedule(block)) {
     for (Value input : op->getOperands()) {
-      auto alloc = input.getDefiningOp<AllocOp>();
-      if (!alloc) {
+      if (!startsLifetime(input)) {
         continue;
       }
-      if (free.empty()) {
-        alloc->moveBefore(ret);
+      auto* alloc = input.getDefiningOp();
+      if (next == free.size()) {
+        if (registers.empty()) {
+          alloc->moveBefore(ret);
+        }
+        continue;
+      }
+      // Use the oldest available slot first to spread resets across a register.
+      auto previous = registers.empty() ? free.pop_back_val() : free[next++];
+      auto* release = *previous.user_begin();
+      auto reset =
+          ResetOp::create(builder, alloc->getLoc(), input.getType(), previous);
+      input.replaceAllUsesWith(reset.getResult());
+      if (registers.empty()) {
+        release->erase();
+        alloc->erase();
       } else {
-        auto sink = free.pop_back_val();
-        auto reset = ResetOp::create(builder, alloc.getLoc(), input.getType(),
-                                     sink.getQubit());
-        input.replaceAllUsesWith(reset.getResult());
-        sink.erase();
-        alloc.erase();
+        // The last lifetime owns the storage. Redirect the first use of
+        // the entire chain to its slot, leaving the old slot unused.
+        auto source = sources.at(release);
+        source.replaceAllUsesWith(input);
+        if (isa<SinkOp>(release)) {
+          release->erase();
+          source.getDefiningOp()->erase();
+        }
       }
     }
     op->moveBefore(ret);
     for (auto output : op->getResults()) {
-      if (isa<QubitType>(output.getType())) {
-        if (auto sink = dyn_cast<SinkOp>(*output.user_begin())) {
-          free.push_back(sink);
-        }
+      if (endsLifetime(output)) {
+        free.push_back(output);
       }
     }
   }
-  for (auto sink : free) {
-    sink->moveBefore(ret);
+  // No operation in a classified circuit reads a classical register.
+  for (auto store : llvm::to_vector(block.getOps<cbit::StoreOp>())) {
+    store->moveBefore(ret);
+  }
+  for (auto value : llvm::drop_begin(free, next)) {
+    if (auto sink = dyn_cast<SinkOp>(*value.user_begin())) {
+      sink->moveBefore(ret);
+    }
+  }
+  for (auto& reg : registers) {
+    compactRegister(reg);
+  }
+  for (auto index :
+       llvm::make_early_inc_range(block.getOps<arith::ConstantIndexOp>())) {
+    if (index->use_empty()) {
+      index.erase();
+    }
   }
 }
 
@@ -573,7 +758,9 @@ struct ReuseQubits final : impl::ReuseQubitsBase<ReuseQubits> {
 protected:
   void runOnOperation() override {
     auto op = getOperation();
-    if (mqt::preservesProgramQubits(op)) {
+    // A recorded layout needs a distinct identity for every input qubit.
+    if (mqt::preservesProgramQubits(op) || op->hasAttr(mqt::kLayoutAttr) ||
+        op->hasAttr(mqt::kSourceQubitCountAttr)) {
       markAllAnalysesPreserved();
       return;
     }
