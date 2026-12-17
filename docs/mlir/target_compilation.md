@@ -631,11 +631,16 @@ pairs reported for two-qubit operations when the target provides them. Each
 assignment narrows the possible sites for neighboring qubits. The mapper tries
 forced assignments first. A complete placement can avoid routing trials.
 
-The mapper can also place the most frequent pairs and route the other gates. A
-loop with a positive static trip count weights each interaction by that count.
-Each branch and each other loop body contributes once. These weights guide
-placement without predicting execution frequencies. If the search runs out of
-budget, the mapper can complete a partial placement greedily.
+A few conflicting pairs can prevent placement of an entire circuit. For example,
+adding a diagonal to a square creates triangles that cannot fit a square grid.
+The mapper can leave conflicting pairs to the router and place the rest. It can
+also place just the most frequent pairs. Either placement must cover at least
+80% of the interaction weight.
+
+A positive static loop count weights each interaction by that count. Each branch
+and each other loop body contributes once. These weights guide placement without
+predicting execution frequencies. If the search runs out of budget, the mapper
+can complete a partial placement greedily.
 
 The mapper records the operations on each program wire once. Layout trials and
 final SWAP insertion use the same records, including the gates before, inside
