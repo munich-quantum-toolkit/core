@@ -250,10 +250,16 @@ you need control flow or directives specific to an execution format.
 
 Qiskit requires explicit qubit tuples for timed instructions. A timed two-qubit
 gate on an all-to-all device with `n` sites needs `n * (n - 1)` ordered pairs.
-Export raises `ValueError` before expanding more than one million such pairs
-across the target. Global instructions on three or more qubits also require
-dense site IDs and no timing. Variadic operations need a recognized Qiskit gate.
-For example, a variadic X provides CX on the device couplings.
+Coherence data needs one entry per physical ID through the largest ID, including
+gaps. Large all-to-all devices and sparse site IDs can therefore require
+substantial memory.
+
+Qiskit cannot schedule a timed zero-qubit gate and run layout on the same
+target. Export rejects such gates. Global instructions on three or more qubits
+require dense site IDs and no timing. Standard gate names must match Qiskit's
+qubit and parameter counts. Variadic operations need a recognized Qiskit gate. A
+variadic X provides CX on the device couplings. An explicit CX takes precedence
+on the placements it covers.
 
 A target describes supported angles. Check the mapped circuit against
 `target.instruction_supported()` when using a transpiler that can emit other

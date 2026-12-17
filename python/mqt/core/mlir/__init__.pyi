@@ -580,9 +580,11 @@ class CompilerTarget:
 
         Raises:
             ValueError: If the target lacks device constraints or explicit operations,
-                a variadic operation has no Qiskit representation, or a global
-                instruction requires enumerating more than two qubits per placement
-                or more than one million implicit all-to-all pairs across the target.
+                a standard gate has an incompatible signature, a variadic operation
+                has no Qiskit representation, or a zero-qubit operation has timing.
+                Export also rejects widths outside Qiskit's qubit count range and
+                global instructions that require enumerating placements of more
+                than two qubits.
         """
 
     @staticmethod

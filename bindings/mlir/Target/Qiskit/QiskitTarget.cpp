@@ -518,6 +518,7 @@ namespace {
 struct TargetInstruction {
   nb::object operation;
   bool isClass;
+  bool coversAllSites;
   size_t numQubits;
   size_t numParameters;
   std::vector<std::optional<double>> fixed;
@@ -535,8 +536,6 @@ struct TargetPlacements {
   std::optional<double> secondsPerTick;
   nb::object instructionProperties;
   llvm::DenseSet<Target::SiteId> allowed{};
-  // Limit implicit quadratic allocations across all instructions in one export.
-  size_t remainingPairs = 1'000'000;
 
   [[nodiscard]] bool includes(Target::SiteId site) const {
     return allowed.empty() || allowed.contains(site);
@@ -550,7 +549,8 @@ struct TargetPlacements {
   }
 
   [[nodiscard]] nb::dict
-  forInstruction(const Target::OperationCapability& capability, size_t arity) {
+  forInstruction(const Target::OperationCapability& capability,
+                 size_t arity) const {
     const auto calibration = [&](const Target::SiteTuple* locus =
                                      nullptr) -> nb::object {
       const auto duration = locus ? locus->duration() : std::nullopt;
@@ -562,7 +562,6 @@ struct TargetPlacements {
       return time || error ? instructionProperties(time, error) : nb::none();
     };
 
-    // Qiskit's VF2 layout cannot index an empty tuple. Only timing needs one.
     const bool global = (arity == 0 || sites.size() == width) &&
                         !seconds(capability.duration());
     const bool allToAll =
@@ -580,14 +579,6 @@ struct TargetPlacements {
         }
       }
     } else if (arity == 2 && (!allToAll || !global)) {
-      if (allToAll) {
-        const auto count = sites.size();
-        if (count - 1 > remainingPairs / count) {
-          throw nb::value_error("Qiskit export would expand more than 1000000 "
-                                "all-to-all placements");
-        }
-        remainingPairs -= count * (count - 1);
-      }
       for (const auto site : sites) {
         target.forEachNeighbour(
             *target.vertexForSite(site), [&](size_t vertex) {
@@ -600,7 +591,9 @@ struct TargetPlacements {
     } else if (global) {
       placements[nb::none()] = calibration();
     } else if (arity == 0) {
-      placements[nb::tuple()] = calibration();
+      // Qiskit scheduling needs a tuple, but VF2 cannot index an empty one.
+      throw nb::value_error(
+          "Qiskit cannot represent a timed zero-qubit instruction");
     } else if (arity == 1) {
       for (const auto site : sites) {
         placements[nb::make_tuple(site)] = calibration();
@@ -626,8 +619,12 @@ static nb::object projectTarget(
     llvm::ArrayRef<mlir::CompilerTarget::SiteId> placeable, bool strict) {
   using Target = mlir::CompilerTarget;
   const auto& unit = target.durationUnit();
-  const auto width =
-      static_cast<size_t>(*std::ranges::max_element(placeable)) + 1;
+  const auto maxSite = *std::ranges::max_element(placeable);
+  if (std::cmp_greater_equal(maxSite, std::numeric_limits<uint32_t>::max())) {
+    throw nb::value_error(
+        "Physical site IDs exceed Qiskit's qubit count range");
+  }
+  const auto width = static_cast<size_t>(maxSite) + 1;
   const auto circuit = nb::module_::import_("qiskit.circuit");
   const auto library = nb::module_::import_("qiskit.circuit.library");
   const auto transpiler = nb::module_::import_("qiskit.transpiler");
@@ -669,8 +666,6 @@ static nb::object projectTarget(
     if (!isClass && numQubits > placeable.size()) {
       return;
     }
-    auto properties =
-        isClass ? nb::dict() : placements.forInstruction(capability, numQubits);
     // Native alias gates omit their leading fixed parameters.
     const auto offset = isClass
                             ? 0
@@ -687,7 +682,16 @@ static nb::object projectTarget(
              llvm::equal(other.fixed, fixed) &&
              llvm::equal(other.bounds, bounds);
     });
+    // Skip derived controls when a named gate covers every site.
+    if (existing != variants.end() && existing->coversAllSites &&
+        numQubits > capability.arity().value()) {
+      return;
+    }
+    const bool coversAllSites = capability.siteTuples().empty();
+    auto properties =
+        isClass ? nb::dict() : placements.forInstruction(capability, numQubits);
     if (existing != variants.end()) {
+      existing->coversAllSites |= coversAllSites;
       for (const auto [locus, value] : properties) {
         existing->properties.attr("setdefault")(locus, value);
       }
@@ -703,15 +707,19 @@ static nb::object projectTarget(
       }
       operation.attr("params") = values;
     }
-    variants.push_back({
+    TargetInstruction entry{
         .operation = std::move(operation),
         .isClass = isClass,
+        .coversAllSites = coversAllSites,
         .numQubits = numQubits,
         .numParameters = capability.numParameters(),
         .fixed = {fixed.begin(), fixed.end()},
         .bounds = {bounds.begin(), bounds.end()},
         .properties = std::move(properties),
-    });
+    };
+    // Qiskit looks up variable-width gates such as MCX by their base name.
+    variants.insert(isClass ? variants.begin() : variants.end(),
+                    std::move(entry));
   };
 
   // Qiskit rejects distinct parameters with the same name in one circuit.
@@ -723,6 +731,8 @@ static nb::object projectTarget(
     }
     return symbol;
   };
+  std::vector<std::pair<const Target::OperationCapability*, std::string>>
+      variadicGates;
   for (const auto& capability : target.operations()) {
     if (capability.canonicalName() == "barrier") {
       continue;
@@ -749,6 +759,11 @@ static nb::object projectTarget(
                nb::len(nb::object(found->second.attr("params"))) ==
                    capability.numParameters()) {
       gate = found->second;
+    } else if (strict && found != standardByName.end()) {
+      // Qiskit can substitute a standard gate for an opaque gate by name.
+      throw nb::value_error(("Incompatible signature for Qiskit operation '" +
+                             capability.canonicalName().str() + "'")
+                                .c_str());
     }
     if (gate.is_none()) {
       if (variadic) {
@@ -768,12 +783,17 @@ static nb::object projectTarget(
       gate = circuit.attr("Gate")(capability.canonicalName().str(),
                                   capability.arity().value(), parameters);
     }
-    const auto baseName = nb::cast<std::string>(gate.attr("name"));
+    auto baseName = nb::cast<std::string>(gate.attr("name"));
     add(capability, baseName, gate);
-    if (!variadic) {
-      continue;
+    if (variadic) {
+      variadicGates.emplace_back(&capability, std::move(baseName));
     }
-    // A variadic gate also serves Qiskit's gates with closed controls on it.
+  }
+
+  // Named controlled gates take precedence. Only fill missing placements
+  // from variadic gates, regardless of the order reported by the device.
+  for (const auto& [base, baseName] : variadicGates) {
+    const auto& capability = *base;
     for (const auto [name, controlled] : standard) {
       if (nb::isinstance(controlled, controlledGate) &&
           !controlled.attr("base_gate").is_none() &&
