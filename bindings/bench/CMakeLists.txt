@@ -10,7 +10,7 @@ target_sources(
   ${MQT_CORE_TARGET_NAME}-bindings
   PRIVATE
     register_bench.cpp register_algorithms.cpp register_arithmetic.cpp register_estimation.cpp
-    register_routing.cpp)
+    register_routing.cpp register_tree.cpp)
 target_link_libraries(${MQT_CORE_TARGET_NAME}-bindings PRIVATE MQT::CoreBench)
 
 # Install the Python stub package in editable mode for IDE support.

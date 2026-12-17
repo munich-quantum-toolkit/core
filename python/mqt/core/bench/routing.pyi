@@ -8,6 +8,7 @@
 
 """Routing benchmarks and reference routes."""
 
+import mqt.core.bench
 import mqt.core.mlir
 
 class Routing:
@@ -29,6 +30,17 @@ class Routing:
     """
 
     def __init__(self, target: mqt.core.mlir.CompilerTarget, depth: int, *, seed: int = 10, swaps: int = 0) -> None: ...
+    @property
+    def reference(self) -> mqt.core.bench.CostReference:
+        """The objective and its exact minimum."""
+
+    def evaluate(self, cost: int, *, baseline: int | None = None) -> mqt.core.bench.CostEvaluation:
+        """Score a verified count against the exact minimum.
+
+        Pass nonnegative counts for the same instance and metric. Check equivalence
+        and target legality first. Counts below the minimum raise ValueError.
+        """
+
     @property
     def target(self) -> mqt.core.mlir.CompilerTarget:
         """The device supplied for compilation."""
