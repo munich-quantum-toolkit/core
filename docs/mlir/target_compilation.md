@@ -503,16 +503,11 @@ mapping. If a separate Clifford rewrite exists and the source exceeds the
 64-qubit parity window, only the fully rewritten circuit undergoes phase
 synthesis and the separate cancellation trial is skipped.
 
-On explicit coupling graphs, the compiler normally gives each network the
-requested mapping budget. One exception is a long circuit with repeated CNOT
-fans that exceed the maximum number of neighbors of any site. The compiler can
-focus the search on a single Clifford rewrite when it breaks up at least one
-such fan per program qubit on average. The rewrite must still contain at least
-512 two-qubit gates per program qubit on average. It must shorten the circuit
-and save at least 512 two-qubit gates and 512 two-qubit layers compared with the
-original and each of its alternatives. If a phase or cancellation alternative
-closes at least half the gap in either two-qubit metric, the compiler keeps the
-full search.
+On an explicit coupling graph, the compiler can focus the search on a single
+Clifford rewrite. It must save more than one two-qubit gate per program qubit
+and reduce two-qubit depth compared with the original and each of its phase and
+cancellation alternatives. If any comparison is unavailable or too close, each
+network keeps the requested mapping budget.
 
 In the shorter search, the compiler routes the original from up to two starting
 layouts without refinement. Only the rewritten network and its alternatives get

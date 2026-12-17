@@ -319,7 +319,6 @@ TEST_F(CNOTPhaseResynthesisTest, DefaultRejectsLongerCriticalPath) {
 TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
   // All circuits implement the identity. Each pair of CNOTs adds two
   // entanglers and two layers, independent of the target basis.
-  const unsigned window = ResynthesizeCNOTPhaseOptions{}.maxGates;
   const auto network = [&](unsigned pairs) {
     QCOProgramBuilder circuit(&context);
     circuit.initialize();
@@ -330,14 +329,13 @@ TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
     }
     return circuit.finalize();
   };
-  auto input = network(3 * window);
-  auto rewritten = network(window);
+  auto input = network(4);
+  auto rewritten = network(1);
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
-  alternatives.push_back(network(2 * window + 1));
+  alternatives.push_back(network(3));
   EXPECT_TRUE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
-  // A second candidate removes half as many CNOTs as the rewrite.
-  // Routing must still compare the two networks in that case.
-  alternatives.push_back(network(2 * window));
+  // A lead of exactly one CNOT per wire keeps the other networks in play.
+  alternatives.push_back(network(2));
   EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
 }
 

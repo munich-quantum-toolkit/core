@@ -36,7 +36,6 @@
 #include <algorithm>
 #include <compare>
 #include <cstddef>
-#include <numeric>
 #include <optional>
 
 namespace mlir::qco {
@@ -169,26 +168,11 @@ bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
       costs[i] = circuitCost(*variants[i - 2]);
     }
   });
-  const auto& candidate = costs.front();
-  const size_t window = ResynthesizeCNOTPhaseOptions{}.maxGates;
-  // Reserve the shorter search for long networks. If a phase or
-  // cancellation rewrite closes half the gap, the device can easily
-  // change the ranking. Keep those alternatives in the full search.
-  const auto& input = costs[1];
-  if (!candidate || !input || width == 0 ||
-      candidate->twoQubitGates / width < window) {
-    return false;
-  }
-  const auto ahead = [window](size_t best, size_t baseline, size_t other) {
-    return other >= best + window && other > std::midpoint(best, baseline);
-  };
-  return llvm::all_of(llvm::drop_begin(costs), [&](const auto& cost) {
-    return cost && cost->depth > candidate->depth &&
-           ahead(candidate->twoQubitGates, input->twoQubitGates,
-                 cost->twoQubitGates) &&
-           ahead(candidate->twoQubitDepth, input->twoQubitDepth,
-                 cost->twoQubitDepth);
-  });
+  const auto& best = costs.front();
+  return best && llvm::all_of(llvm::drop_begin(costs), [&](const auto& other) {
+           return other && other->twoQubitGates > best->twoQubitGates + width &&
+                  other->twoQubitDepth > best->twoQubitDepth;
+         });
 }
 
 void exchangeCircuits(ModuleOp first, ModuleOp second) {

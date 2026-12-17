@@ -733,7 +733,6 @@ protected:
       }
     }
     OwningOpRef<ModuleOp> original;
-    size_t oversizedFans = 0;
     bool changed = false;
     size_t eligible = 0;
     const bool prepared = entry && entry.getBody().hasOneBlock() &&
@@ -780,10 +779,9 @@ protected:
         }
         // The path uses more logical gates. Only consider it when the
         // original will be compared with the routed result.
-        const bool fan =
-            compare && permutationTarget && region.planFan(*permutationTarget);
-        if (fan || region.plan(graph, !top || preservePhase)) {
-          oversizedFans += static_cast<size_t>(fan);
+        if ((compare && permutationTarget &&
+             region.planFan(*permutationTarget)) ||
+            region.plan(graph, !top || preservePhase)) {
           if (((!changed && !original) || !region.sites.empty()) &&
               failed(verifyLinearity(moduleOp, origins))) {
             return WalkResult::interrupt();
@@ -843,7 +841,6 @@ protected:
       return signalPassFailure();
     }
     if (original) {
-      alternatives->oversizedFans = oversizedFans;
       // Terminal SWAPs can change the output layout. Keep each circuit's
       // attributes with its body and the original program as the incumbent.
       auto& full =
