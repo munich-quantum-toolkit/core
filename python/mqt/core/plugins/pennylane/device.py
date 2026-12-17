@@ -23,6 +23,7 @@ __lazy_modules__ = {
     "packaging.specifiers",
     "packaging.version",
     "pennylane",
+    "pennylane.devices.preprocess",
     "pennylane.tape",
     "pennylane.wires",
     "warnings",
@@ -39,6 +40,7 @@ import pennylane as qp
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pennylane.devices import Device, ExecutionConfig
+from pennylane.devices.preprocess import device_resolve_dynamic_wires
 from pennylane.tape import QuantumScript
 from pennylane.transforms.core import Transform
 from pennylane.wires import Wires
@@ -250,6 +252,7 @@ class QDMIDevice(Device):
         pipeline = super().preprocess_transforms(execution_config)
         pipeline.remove(qp.defer_measurements)
         pipeline.insert(0, _preprocess_tape(wires=self.wires))
+        pipeline.insert(0, device_resolve_dynamic_wires(wires=self.wires))
         return pipeline
 
     def _tape_wires(self, tape: QuantumScript) -> Wires:

@@ -310,6 +310,14 @@ support for measurement and feedback within a compiled program does not
 implement those callbacks. Catalyst mid-circuit measurements and
 `mcm_method="deferred"` are therefore unsupported.
 
+Use `qp.allocate` as a context manager for temporary PennyLane wires. Release
+them before terminal readout. Direct tape import and the Catalyst device reuse
+released slots after resetting them. Ordinary QNodes can need additional wires
+for deferred resets. Catalyst accepts single or batched allocations and partial
+releases. Released IDs become invalid. For a captured Catalyst circuit with two
+persistent wires and one temporary wire, use
+`qp.device("mqt.ddsim.default", wires=2, num_qubits=3)`.
+
 With Catalyst, `BasisState` accepts runtime bit arrays and reordered wire
 subsets. It must precede every other operation; repeated preparation and resets
 are unsupported. `QubitUnitary` accepts runtime matrices on at most two wires,

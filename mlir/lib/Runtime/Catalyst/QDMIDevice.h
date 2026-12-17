@@ -77,6 +77,8 @@ class QDMIDevice final : public Catalyst::Runtime::QuantumDevice {
 public:
   explicit QDMIDevice(std::shared_ptr<Context> context);
   ~QDMIDevice() override;
+  QubitIdType AllocateQubit() override { return AllocateQubits(1).front(); }
+  void ReleaseQubit(QubitIdType wire) override { ReleaseQubits({wire}); }
   std::vector<QubitIdType> AllocateQubits(size_t count) override;
   void ReleaseQubits(const std::vector<QubitIdType>& wires) override;
   [[nodiscard]] size_t GetNumQubits() const override;

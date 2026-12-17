@@ -188,7 +188,8 @@ QDMIDevice::QDMIDevice(std::shared_ptr<Context> context)
 QDMIDevice::~QDMIDevice() = default;
 
 std::vector<QubitIdType> QDMIDevice::AllocateQubits(size_t count) {
-  require(count <= context_->qubits(),
+  require(!result_, "Cannot allocate after terminal readout.");
+  require(count <= context_->qubits() - GetNumQubits(),
           "Qubit allocation exceeds the device capacity.");
   return recorder_.allocate(count);
 }
