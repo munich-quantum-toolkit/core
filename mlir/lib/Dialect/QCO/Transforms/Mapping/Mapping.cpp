@@ -1744,11 +1744,81 @@ private:
     return true;
   }
 
+  // A parity can use any tree rooted at the target. Reversing all
+  // CNOTs gives the same freedom for a fan-out.
+  struct ParityFan {
+    SmallVector<std::pair<Operation*, Operation*>> gates;
+    SmallVector<TreeVertex> tree;
+    unsigned operand = 0;
+
+    bool match(const Environment& env, const InteractionGraph& graph) {
+      const auto limit = env.target.maxDegree();
+      for (const auto [wire, edges] : llvm::enumerate(graph)) {
+        if (edges.size() <= limit) {
+          continue;
+        }
+        for (const auto& step : env.streams[wire]) {
+          if (!isCX(dyn_cast_if_present<CtrlOp>(step.op)) ||
+              graph[step.other].size() != 1 ||
+              graph[step.other].front().weight != 2) {
+            continue;
+          }
+          const auto i = step.operand;
+          const auto j = i ^ 1U;
+          const auto out = step.op->getResult(j);
+          auto* undo = *out.user_begin();
+          if (!isCX(dyn_cast<CtrlOp>(undo)) || undo->getOperand(j) != out) {
+            continue;
+          }
+          if (!gates.empty() &&
+              (operand != i ||
+               gates.back().first->getResult(i) != step.op->getOperand(i) ||
+               gates.back().second->getOperand(i) != undo->getResult(i))) {
+            break;
+          }
+          operand = i;
+          gates.emplace_back(step.op, undo);
+          tree.push_back({step.other});
+          // Leave one fixed interaction to anchor the root.
+          if (gates.size() + 1 == edges.size()) {
+            break;
+          }
+        }
+        tree.push_back({wire});
+        return edges.size() - gates.size() < limit;
+      }
+      return false;
+    }
+
+    void rewrite() const {
+      // Attach descendants before moving their parent.
+      const auto i = operand;
+      const auto j = i ^ 1U;
+      for (const auto [branch, v] :
+           llvm::zip_equal(gates, ArrayRef(tree).drop_back())) {
+        if (v.parent == gates.size()) {
+          continue;
+        }
+        const auto [first, last] = branch;
+        const auto [parent, inverse] = gates[v.parent];
+        first->getResult(i).replaceAllUsesWith(first->getOperand(i));
+        first->setOperand(i, parent->getOperand(j));
+        parent->setOperand(j, first->getResult(i));
+        last->getResult(i).replaceAllUsesWith(last->getOperand(i));
+        inverse->getResult(j).replaceAllUsesWith(last->getResult(i));
+        last->setOperand(i, inverse->getResult(j));
+        first->moveBefore(parent);
+        last->moveAfter(inverse);
+      }
+    }
+  };
+
   /// Try the full graph first, then spend the remaining budget on subgraphs.
   [[nodiscard]] static std::optional<Trial>
-  embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
-                    const CompilerTarget& target, size_t cutoff,
-                    size_t maxOmitted, SmallVectorImpl<size_t>& partial) {
+  embedInteractions(const Environment& env, const InteractionGraph& graph,
+                    size_t cutoff, size_t maxOmitted,
+                    SmallVectorImpl<size_t>& partial, ParityFan* fan) {
+    const auto& target = env.target;
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
     size_t remaining = budget - reserved;
@@ -1763,7 +1833,7 @@ private:
                           });
     auto vertices =
         findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
-    const bool adjacent = vertices.has_value() && !oddCycle;
+    bool adjacent = vertices.has_value() && !oddCycle;
     if (!vertices && maxOmitted != 0 && remaining >= graph.size()) {
       // A site cannot host more partners than its degree. On a bipartite
       // device two neighbors of the same wire cannot also be adjacent.
@@ -1791,6 +1861,19 @@ private:
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);
+    }
+    if (!vertices && fan != nullptr && fan->match(env, graph)) {
+      const auto tree = ArrayRef(fan->tree);
+      auto fixed = graph;
+      for (const auto leaf : tree.drop_back()) {
+        fixed[leaf.wire].clear();
+      }
+      llvm::erase_if(fixed[tree.back().wire], [&](const Interaction& edge) {
+        return fixed[edge.neighbor].empty();
+      });
+      vertices = findTopologyLayout(fixed, target, remaining, 0, false, nullptr,
+                                    fan->tree);
+      adjacent = vertices.has_value();
     }
     if (!vertices) {
       return std::nullopt;
@@ -1939,9 +2022,16 @@ private:
 
     const size_t maxOmitted = ntrials >= 3 ? totalWeight / 5 : 0;
     SmallVector<size_t> partial;
+    const bool native = estimate_ != nullptr && env.canScoreNative() &&
+                        !env.plan.hasControlFlow();
+    ParityFan fan;
     auto alternative = embedInteractions(
-        neighbours, env.target, lightWeight <= maxOmitted ? minimum : 0,
-        maxOmitted, partial);
+        env, neighbours, lightWeight <= maxOmitted ? minimum : 0, maxOmitted,
+        partial, native ? &fan : nullptr);
+    if (alternative && !fan.tree.empty()) {
+      fan.rewrite();
+      return {std::move(alternative), std::nullopt, false, {}};
+    }
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
@@ -2067,10 +2157,9 @@ private:
     }
     // When every pair interacts on a full device, every layout spans
     // the diameter. No placement can shorten the longest interaction.
-    const bool compare = estimate_ != nullptr && env.canScoreNative() &&
-                         !env.plan.hasControlFlow() &&
-                         (nprogram < nhardware ||
-                          weights.size() < nprogram * (nprogram - 1) / 2);
+    const bool compare =
+        native && (nprogram < nhardware ||
+                   weights.size() < nprogram * (nprogram - 1) / 2);
     return {
         Trial{std::move(greedy)},
         std::move(alternative),

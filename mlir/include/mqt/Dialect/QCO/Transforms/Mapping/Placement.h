@@ -32,8 +32,17 @@ struct Interaction {
   size_t weight;
 };
 
+/// A wire and the index of its parent in postorder.
+struct TreeVertex {
+  size_t wire;
+  size_t parent = 0;
+};
+
 /// Map a simple undirected interaction graph to adjacent target sites.
 ///
+/// With @p tree, the last wire is the root and must have a fixed
+/// interaction. All earlier wires must be isolated. On success each
+/// of them names a later parent connected by a supported edge.
 /// Include only edges whose weight exceeds @p cutoff. Complete the
 /// permutation with the unused sites.
 /// Deduct attempted program-wire assignments from @p budget.
@@ -45,7 +54,8 @@ struct Interaction {
 findTopologyLayout(ArrayRef<SmallVector<Interaction>> interactions,
                    const CompilerTarget& target, size_t& budget,
                    size_t cutoff = 0, bool attachLeaf = false,
-                   SmallVectorImpl<size_t>* partial = nullptr);
+                   SmallVectorImpl<size_t>* partial = nullptr,
+                   MutableArrayRef<TreeVertex> tree = {});
 
 /// Place the roots of the given wires at distinct vertices and fill idle sites.
 LogicalResult placeOnSites(func::FuncOp entry, const CompilerTarget& target,

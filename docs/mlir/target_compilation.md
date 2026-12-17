@@ -636,6 +636,13 @@ pairs reported for two-qubit operations when the target provides them. Each
 assignment narrows the possible sites for neighboring qubits. The mapper tries
 forced assignments first. A complete placement can avoid routing trials.
 
+Some circuits collect a parity with CNOTs, use it and undo the CNOTs in reverse
+order. When no site has enough neighbors, target compilation can collect the
+same parity along a tree. The other wires must pass directly from each CNOT to
+its inverse, with no other two-qubit interactions. The mapper places the rest of
+the circuit first and uses the tree only if every interaction fits on an
+adjacent pair. The same rule works with all CNOTs reversed.
+
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
 The mapper can leave conflicting pairs to the router and place the rest. It can
