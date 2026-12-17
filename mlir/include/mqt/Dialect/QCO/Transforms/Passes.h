@@ -66,8 +66,6 @@ void sharePauliRotations(ModuleOp moduleOp);
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
   OwningOpRef<ModuleOp> pauli, connected, regroup;
-  /// Number of rewritten CNOT fans exceeding the maximum site degree.
-  size_t oversizedFans = 0;
   bool direct = false;
 };
 
@@ -101,8 +99,8 @@ elidePermutations(ModuleOp moduleOp, bool terminalOnly,
 [[nodiscard]] SmallVector<OwningOpRef<ModuleOp>>
 createCNOTPhaseCandidates(ModuleOp moduleOp, bool earlyCancellation = true);
 
-/// Check whether the Clifford rewrite saves a full synthesis window over
-/// the original network and all its phase and cancellation alternatives.
+/// Does the Clifford rewrite save more than one two-qubit gate per qubit
+/// and reduce two-qubit depth against every competing network?
 [[nodiscard]] bool
 preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
                       ArrayRef<OwningOpRef<ModuleOp>> variants, size_t width);

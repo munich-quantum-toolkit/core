@@ -911,11 +911,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       auto input = index == 0 ? moduleOp : *candidates[index - 1];
       variants[i] = qco::createCNOTPhaseCandidates(input, expand);
     });
-    // A fan that exceeds the maximum site degree needs routing. Limit the
-    // extra search only if these fans recur across a long network and
-    // the rewrite beats every alternative before routing.
     if (networks == 1 && expand && width && width.getInt() > 0 &&
-        std::cmp_greater_equal(circuits.oversizedFans, width.getInt()) &&
         circuits.diagonal.empty() && !circuits.pauli && !circuits.connected &&
         !circuits.regroup && target.hasUniformOperationSupport() &&
         trials >= 2 && iterations != 0 &&
