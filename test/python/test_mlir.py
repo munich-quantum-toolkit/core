@@ -1927,6 +1927,18 @@ if (c) { x q; }
         valid.compile_for_target(TargetEnvironment(target, payload))
 
 
+def test_duration_unit_seconds() -> None:
+    """Convert scaled QDMI ticks without guessing the length of custom units."""
+    unit = CompilerTarget.DurationUnit
+    assert unit("cs", 2.5).seconds == pytest.approx(0.025)
+    assert unit("ms", 1.0).seconds == pytest.approx(1e-3, abs=0)
+    assert unit("Ms", 1.0).seconds == pytest.approx(1e6, abs=0)
+    assert unit("qs", 1.0).seconds == pytest.approx(1e-30, abs=0)
+    assert unit("Qs", 1.0).seconds == pytest.approx(1e30, abs=0)
+    assert unit("Qs", 1e300).seconds is None
+    assert unit("cycle", 1.0).seconds is None
+
+
 def test_compiler_target_constructors_preserve_python_api() -> None:
     """Construct every target metadata type and target overload."""
     duration_unit = CompilerTarget.DurationUnit("ns", 1.0)

@@ -1382,7 +1382,11 @@ these hardware facts with the format and program features accepted for execution
           "The reported duration unit.")
       .def_prop_ro("scale_factor",
                    &mlir::CompilerTarget::DurationUnit::scaleFactor,
-                   "The multiplier applied to raw timing values.");
+                   "The multiplier applied to raw timing values.")
+      .def_prop_ro(
+          "seconds", &mlir::CompilerTarget::DurationUnit::seconds,
+          "The length of one tick in seconds, or None for unknown units "
+          "or unrepresentable scales.");
 
   auto targetSite = nb::class_<mlir::CompilerTarget::Site>(
       compilerTarget, "Site", nb::pooled(),
