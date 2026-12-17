@@ -514,14 +514,12 @@ the full budget. This requires uniform operation support, at least two requested
 starts and at least one refinement round. It does not apply when a Pauli
 rotation or directly connected candidate also competes.
 
-The original route remains the reference unless the prioritized rewrite wins on
-both estimated two-qubit count and depth after mapping and saves more than the
-cost of two SWAPs. The compiler keeps routes without estimates. It can discard
-other routes before native synthesis if a competitor saves more than the cost of
-two SWAPs and either has lower two-qubit depth or uses fewer than half as many
-two-qubit gates. The margin allows one SWAP to fuse differently in each circuit.
-These search limits can miss a better route, and cleanup can still change the
-ranking.
+Before native synthesis, the compiler can discard a route if another route saves
+more than the estimated cost of two SWAPs and has lower two-qubit depth. The
+original route stays in the search unless the prioritized Clifford rewrite beats
+it by the same rule. Routes without estimates also stay in the search. The
+margin allows one SWAP to fuse differently in each circuit. Later cleanup can
+still change the ranking.
 
 After native synthesis and cleanup, the compiler compares all surviving circuits
 by two-qubit count, then two-qubit depth, total wire depth and total gate count.
