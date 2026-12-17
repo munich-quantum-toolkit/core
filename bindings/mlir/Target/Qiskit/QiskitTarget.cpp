@@ -543,9 +543,11 @@ struct TargetPlacements {
 
   [[nodiscard]] std::optional<double>
   seconds(std::optional<uint64_t> value) const {
-    return value && secondsPerTick
-               ? std::optional(static_cast<double>(*value) * *secondsPerTick)
-               : std::nullopt;
+    if (!value || !secondsPerTick) {
+      return std::nullopt;
+    }
+    const auto duration = static_cast<double>(*value) * *secondsPerTick;
+    return std::isfinite(duration) ? std::optional(duration) : std::nullopt;
   }
 
   [[nodiscard]] nb::dict

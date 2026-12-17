@@ -492,7 +492,8 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
     assert set(coupling.get_edges()) == {(0, 1)}
 
 
-def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("unit", "scale"), [("dt", 1.0), ("Qs", 1e278)])
+def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch, unit: str, scale: float) -> None:
     """Calibration values cannot be presented as seconds without physical units."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
@@ -502,7 +503,7 @@ def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPat
             capability("x", 1, 0, [CompilerTarget.SiteTuple([0], duration=20, fidelity=0.99)]),
             capability("measure", 1, 0),
         ]),
-        duration_unit=CompilerTarget.DurationUnit("dt", 1.0),
+        duration_unit=CompilerTarget.DurationUnit(unit, scale),
     )
     properties = backend_for_snapshot(monkeypatch, target).target["x"][0,]
     assert properties.duration is None
