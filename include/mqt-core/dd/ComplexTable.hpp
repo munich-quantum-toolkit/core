@@ -105,7 +105,7 @@ private:
   };
 
   MemoryManager memoryManager = MemoryManager::create<ComplexEntry>();
-  Table table = Table(NBUCKET);
+  Table table;
   /// Set elements keep their addresses across rehashes.
   std::unordered_set<Root, RootHash> exactRoots;
 

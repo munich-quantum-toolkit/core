@@ -26,7 +26,7 @@ namespace dd {
 
 ComplexTable::ComplexTable(const size_t initialGCLim)
     : initialGCLimit(initialGCLim) {
-  stats.numBuckets = NBUCKET + exactRoots.bucket_count();
+  stats.numBuckets = exactRoots.bucket_count();
 }
 
 fp ComplexTable::cell(const fp val) const noexcept {
@@ -193,6 +193,8 @@ void ComplexTable::updateTolerance() {
   if (std::exchange(cellWidth, width) != width &&
       memoryManager.getStats().numUsed != 0U) {
     rehash(table.size());
+  } else if (table.empty()) {
+    rehash(NBUCKET);
   }
   indexedTolerance = ComplexNumbers::tolerance();
 }
