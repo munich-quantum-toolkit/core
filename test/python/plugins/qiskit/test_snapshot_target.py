@@ -521,12 +521,12 @@ def test_native_rotation_name_takes_precedence() -> None:
                 serialize_native(target, circuit)
 
 
-@pytest.mark.parametrize("name", ["rz", "u", "rzx", "xx_plus_yy", "crx"])
+@pytest.mark.parametrize("name", ["rz", "u", "rzx", "xx_plus_yy", "crx", "cu"])
 def test_fixed_gate_variants(name: str) -> None:
     """Qiskit variants with one or more fixed angles retain their exact action."""
     gate = get_standard_gate_name_mapping()[name].copy()
     width, count = gate.num_qubits, len(gate.params)
-    gate.params = [0.5] * count
+    gate.params = [0.1, 0.2, 0.3, 0.4][:count]
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
         width,
@@ -541,9 +541,20 @@ def test_fixed_gate_variants(name: str) -> None:
     projected = CompilerTarget.from_qiskit(target.to_qiskit(), operation_names=[name, variant])
     source = QuantumCircuit(width)
     source.append(gate, range(width))
-    wrapped = QCProgram.from_qiskit(source, native=True).to_qiskit(target=projected)
+    qpy_format = PayloadSpecification.from_program_format(ProgramFormat.QPY)
+    if name == "cu":
+        # Native CU is an opaque call. QPY export supplies its exact definition.
+        call = QuantumCircuit(width)
+        call.append(Gate(variant, width, gate.params), range(width))
+        payload = serialize_program(call, target=TargetEnvironment(projected, qpy_format)).payload
+        assert isinstance(payload, bytes)
+        (wrapped,) = qpy.load(BytesIO(payload))
+        qasm = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+        assert serialize_program(wrapped, target=qasm).payload == serialize_program(source, target=qasm).payload
+    else:
+        wrapped = QCProgram.from_qiskit(source, native=True).to_qiskit(target=projected)
     assert wrapped.count_ops() == {variant: 1}
-    binary = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    binary = TargetEnvironment(target, qpy_format)
     payload = serialize_program(wrapped, target=binary).payload
     assert isinstance(payload, bytes)
     (decoded,) = qpy.load(BytesIO(payload))
@@ -604,20 +615,29 @@ def test_fixed_rx_variant_serializes_against_original_snapshot() -> None:
 
 @pytest.mark.parametrize(("unit", "scale"), [("dt", 1.0), ("Qs", 1e278)])
 def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch, unit: str, scale: float) -> None:
-    """Calibration values cannot be presented as seconds without physical units."""
+    """Keep representable timings and omit unknown or overflowing durations."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
-        1,
+        [CompilerTarget.Site(0, t1=10, t2=1)],
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             capability("x", 1, 0, [CompilerTarget.SiteTuple([0], duration=20, fidelity=0.99)]),
-            capability("measure", 1, 0),
+            capability("measure", 1, 0, duration=0),
         ]),
         duration_unit=CompilerTarget.DurationUnit(unit, scale),
     )
-    properties = backend_for_snapshot(monkeypatch, target).target["x"][0,]
+    projected = backend_for_snapshot(monkeypatch, target).target
+    properties = projected["x"][0,]
     assert properties.duration is None
     assert properties.error == pytest.approx(0.01)
+    coherence = projected.qubit_properties
+    if unit == "Qs":
+        assert coherence is not None
+        assert coherence[0].t1 is None
+        assert coherence[0].t2 == pytest.approx(1e308)
+        assert projected["measure"][0,].duration == pytest.approx(0.0, abs=0.0)
+    else:
+        assert coherence is None
 
 
 def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytest.MonkeyPatch) -> None:

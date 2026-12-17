@@ -1054,7 +1054,7 @@ public:
                                             "Qiskit gate has an invalid name");
         readParameters();
         if (target != nullptr && operation.type().is(types.gate)) {
-          result.standardGate = fixedVariant(operation, result, *target);
+          resolveFixedVariant(operation, result, *target);
         }
         return result;
       }
@@ -1366,14 +1366,14 @@ private:
 
   // Qiskit uses plain Gate wrappers for variants with fixed parameters.
   // Never reinterpret a name that the device itself advertises.
-  [[nodiscard]] static std::optional<StandardGateMapping>
-  fixedVariant(nb::handle operation, const Instruction& instruction,
-               const mlir::CompilerTarget& target) {
+  static void resolveFixedVariant(nb::handle operation,
+                                  Instruction& instruction,
+                                  const mlir::CompilerTarget& target) {
     if (instruction.parameters.empty() ||
         llvm::any_of(instruction.parameters, [](const auto& parameter) {
           return parameter.getNumber() == nullptr;
         })) {
-      return std::nullopt;
+      return;
     }
     const auto name = llvm::StringRef(instruction.name);
     auto base = variantBase(name);
@@ -1386,19 +1386,23 @@ private:
                .Case("rxpi2", angle == std::numbers::pi / 2.)
                .Case("rxpi2dg", angle == -std::numbers::pi / 2.)
                .Default(false)) {
-        return std::nullopt;
+        return;
       }
       base = "rx";
     }
+    if (llvm::any_of(target.operations(),
+                     [&](const auto& op) { return op.name() == name; })) {
+      return;
+    }
     const auto mapping = standardGateMapping(base);
     if (!mapping ||
-        llvm::any_of(target.operations(),
-                     [&](const auto& op) { return op.name() == name; }) ||
         !matchesGateDefinition(operation, instruction.qubits.size(), 0., base,
                                operation.attr("params"))) {
-      return std::nullopt;
+      return;
     }
-    return mapping;
+    // Compound gates such as CU still use the name for their opaque call.
+    instruction.name = base.str();
+    instruction.standardGate = mapping;
   }
 
   [[nodiscard]] static nb::object pythonOperation(nb::handle item) {
