@@ -233,6 +233,21 @@ This interface supports circuit-model devices, but not neutral-atom zone models.
 The bundled SC targets describe hardware for compilation and do not execute
 programs; see {doc}`../qdmi/sc_device`.
 
+Use {py:meth}`~mqt.core.mlir.CompilerTarget.to_qiskit` to transpile with Qiskit
+against a hardware snapshot. No job submission or execution format is required.
+
+```python
+from mqt.core.mlir import CompilerTarget
+from mqt.core.qdmi.builtin_driver import open_device
+
+device = open_device("mqt.sc.default")
+target = CompilerTarget.from_device(device).to_qiskit()
+```
+
+Each call creates a fresh Qiskit target with the reported physical site IDs,
+native gate placements and available calibration data. Use the QDMI backend when
+you need control flow or directives specific to an execution format.
+
 QDMI target snapshots omit the unsupported IQM dynamic primitives `cc_prx` and
 `measure_ff`.
 

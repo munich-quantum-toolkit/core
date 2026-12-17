@@ -570,6 +570,20 @@ class CompilerTarget:
     def from_device(device: Device) -> CompilerTarget:
         """Snapshot a circuit-model QDMI device."""
 
+    def to_qiskit(self) -> qiskit.transpiler.Target:
+        """Export this device snapshot as a Qiskit transpiler target.
+
+        Returns:
+            An independent target with the device's physical site IDs, native
+            instructions, placements, and available calibration data. Execution
+            directives and control flow depend on the program format and are omitted.
+
+        Raises:
+            ValueError: If the target has no device constraints or allows unrestricted
+                native operations, or a global variadic or higher-arity operation
+                would require enumerating placements for sparse site IDs or timing.
+        """
+
     @staticmethod
     def from_qiskit(
         source: qiskit.transpiler.Target | qiskit.providers.BackendV2,
