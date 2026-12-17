@@ -2248,6 +2248,32 @@ TEST_F(TargetSynthesisTest,
   EXPECT_EQ(printModule(*module), before);
 }
 
+TEST_F(TargetSynthesisTest, LocalizeRuntimePauliThroughFixedGates) {
+  auto original = build([](QCOProgramBuilder& builder) {
+    // H Z maps X to -Z. CX then maps -ZZ to -Z on its target.
+    auto [b, a] =
+        builder.rzx(.2, builder.staticQubit(1), builder.staticQubit(0));
+    std::tie(a, b) = builder.cx(builder.h(builder.z(a)), b);
+    builder.sink(a).sink(builder.h(b));
+    return llvm::SmallVector<Value>{};
+  });
+  auto function = mainFunction(*original);
+  ASSERT_TRUE(mlir::succeeded(function.insertArgument(
+      0, mlir::Float64Type::get(context.get()), {}, function.getLoc())));
+  auto rzx = *function.getOps<mlir::qco::RZXOp>().begin();
+  rzx.getThetaMutable().assign(function.getArgument(0));
+  OwningOpRef<ModuleOp> actual = original->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, makeUCxTarget(), mlir::qco::createTargetNativeSynthesis())));
+  EXPECT_EQ(countOps<CtrlOp>(*actual), 1U);
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+  for (auto moduleOp : {*original, *actual}) {
+    ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, -.71)));
+  }
+  expectEquivalent(original, actual);
+}
+
 TEST_F(TargetSynthesisTest, ConjugateRuntimeRotationsOnPlacedWires) {
   const auto target = valid(
       Target::create(2, Connectivity::allToAll(),
