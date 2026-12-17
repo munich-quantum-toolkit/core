@@ -707,6 +707,8 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     of native two-qubit gates decreases. Runs can include single-qubit gates.
     Barriers, non-unitary operations and unavailable matrices end a run.
     Equal-cost runs and failed decompositions fall back to individual lowering.
+    A runtime Pauli rotation can move past a constant run when conjugation
+    turns its generator into a signed single-qubit Pauli.
 
     Runtime angles are supported for parameterized single-qubit gates, Pauli
     rotations (`rxx`, `ryy`, `rzx`, `rzz`), single-controlled rotations

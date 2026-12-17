@@ -832,6 +832,18 @@ struct LocalRotation {
 };
 } // namespace
 
+/// The two factors of P in a rotation exp(-i*theta*P/2).
+static LocalRotation pauliProduct(Operation* op, double phase = 0.) {
+  const auto first = isa<RXXOp>(op)   ? XOp::getUnitaryMatrix()
+                     : isa<RYYOp>(op) ? YOp::getUnitaryMatrix()
+                                      : ZOp::getUnitaryMatrix();
+  return {
+      .first = first,
+      .second = isa<RZXOp>(op) ? XOp::getUnitaryMatrix() : first,
+      .phase = phase,
+  };
+}
+
 /// At k*pi, exp(-i*theta*P/2) is a product of local Paulis times a phase.
 ///
 /// For a controlled rotation at 2*k*pi, the phase acts on the control.
@@ -849,14 +861,7 @@ static std::optional<LocalRotation> localRotation(Operation* op,
       return LocalRotation{.phase = -*angle / 2.};
     }
     if (gate == Z) {
-      const auto first = isa<RXXOp>(op)   ? XOp::getUnitaryMatrix()
-                         : isa<RYYOp>(op) ? YOp::getUnitaryMatrix()
-                                          : ZOp::getUnitaryMatrix();
-      return LocalRotation{
-          .first = first,
-          .second = isa<RZXOp>(op) ? XOp::getUnitaryMatrix() : first,
-          .phase = -*angle / 2.,
-      };
+      return pauliProduct(op, -*angle / 2.);
     }
     return std::nullopt;
   }
@@ -1770,6 +1775,50 @@ static bool foldPauliConjugation(IRRewriter& rewriter, CtrlOp first) {
   return true;
 }
 
+/// Move a runtime Pauli rotation past a constant run of gates.
+///
+/// If U P = ±Q U for a single-qubit Pauli Q, then U R_P(t) = R_Q(±t) U.
+static bool localizeRotation(IRRewriter& rewriter, UnitaryOpInterface rotation,
+                             const CompilerTarget::SynthesisBasis& basis) {
+  const auto run = scanFusableTwoQubitRun(rotation, Matrix4x4::identity());
+  if (run.numTwoQ == 1) {
+    return false;
+  }
+  const auto product = pauliProduct(rotation);
+  const auto generator =
+      run.composed * Matrix4x4::kron(product.first, product.second);
+  using enum mqt::PauliAxis;
+  for (const auto& [axis, matrix] : {
+           std::pair{X, XOp::getUnitaryMatrix()},
+           std::pair{Y, YOp::getUnitaryMatrix()},
+           std::pair{Z, ZOp::getUnitaryMatrix()},
+       }) {
+    for (unsigned wire : {0U, 1U}) {
+      auto local = run.composed;
+      local.premultiplyByEmbedded1Q(matrix, wire);
+      const bool negative = !generator.isApprox(local);
+      if (negative && !generator.isApprox(local * -1.)) {
+        continue;
+      }
+
+      auto input = wire == 0 ? run.tailA : run.tailB;
+      auto& use = *input.use_begin();
+      rewriter.setInsertionPointAfterValue(input);
+      auto angle = rotation.getParameter(0);
+      auto loc = rotation.getLoc();
+      if (negative) {
+        angle = rewriter.createOrFold<arith::NegFOp>(loc, angle);
+      }
+      auto result = decomposition::synthesizePauliRotation1Q(
+          rewriter, loc, input, axis, angle, basis);
+      rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(result); });
+      rewriter.replaceOp(rotation, rotation.getInputQubits());
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Returns whether two-qubit fusion changed the IR.
 static FailureOr<bool>
 fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
@@ -1790,15 +1839,17 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
                      ? WalkResult::interrupt()
                      : WalkResult::advance();
         }
-        if (!canSynthesizePair) {
+        if (!canSynthesizePair || !unitary || !unitary.isTwoQubit() ||
+            !isWalkableUnitaryShell(operation) ||
+            (getWeylVertex(operation) && !canRejoin(unitary))) {
           return WalkResult::advance();
         }
-        if (unitary && unitary.isTwoQubit() && getWeylVertex(operation) &&
-            !canRejoin(unitary)) {
-          return WalkResult::advance();
-        }
-        const auto matrix = twoQubitRunMemberMatrix(unitary);
+        const auto matrix = unitary.getUnitaryMatrix<Matrix4x4>();
         if (!matrix) {
+          if (stage == Stage::NativeSynthesis &&
+              isSingleAngleRotation(operation) && canRejoin(unitary)) {
+            twoQubitChanged |= localizeRotation(rewriter, unitary, basis);
+          }
           return WalkResult::advance();
         }
         if (auto ctrl = dyn_cast<CtrlOp>(operation);

@@ -345,6 +345,12 @@ controlled phase gates at other supported angles. Native calls respect the
 operand order advertised for each pair. On a pair that supports CX in both
 directions, native synthesis can lower a SWAP to three alternating CX gates.
 
+After routing, fixed gates can turn a two-qubit Pauli rotation into a
+single-qubit rotation even when the angle is unknown. For example, an RZZ
+followed by a CX on the same pair is equivalent to that CX followed by an RZ on
+the target. The compiler checks the Pauli product through the whole run of fixed
+gates and reverses the angle if its sign changes.
+
 When two decompositions use the same number of entanglers, final synthesis
 prefers one without angle bounds. For example, choosing CZ over a bounded RZZ
 can save the pulses needed to reverse the rotation's sign. An arbitrary ZZ
