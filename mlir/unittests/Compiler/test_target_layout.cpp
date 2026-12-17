@@ -549,6 +549,31 @@ h q[3]; rzz(0.27) q[3], q[4];
                      environment, {}, 26, 20);
 }
 
+TEST_F(CompilerPipelineTest, SharePauliRotationsInsideLoopAndBranch) {
+  const std::string block = R"(
+    h q[0]; cx q[0], q[1]; cx q[1], q[2]; rz(0.3) q[2];
+    cx q[1], q[2]; cx q[0], q[1]; h q[0];
+    sx q[0]; cx q[0], q[1]; cx q[1], q[2]; rz(0.7) q[2];
+    cx q[1], q[2]; cx q[0], q[1]; inv @ sx q[0];
+  )";
+  auto qc = QCProgram::fromOpenQASMString(
+      "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit m; "
+      "for int i in [0:3] {" +
+      block + "} m = measure q[0]; if (m) {" + block + "}");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  const auto line = makeSparseUCZTarget(true);
+  auto candidate = qco::prepareRotations(program->module(), &line).pauli;
+  ASSERT_TRUE(candidate);
+  EXPECT_EQ(program->numTwoQubitGates(), 16U);
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*candidate)));
+  size_t controls = 0;
+  candidate->walk([&](CtrlOp) { ++controls; });
+  // Sharing the ZZ parity saves a pair of CNOTs in each body.
+  EXPECT_LE(controls, 12U);
+}
+
 TEST_F(CompilerPipelineTest, PlanDiagonalComponents) {
   const auto line = makeSparseUCZTarget(true);
   const auto check = [&](StringRef source, const CompilerTarget* target,

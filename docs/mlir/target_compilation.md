@@ -400,8 +400,9 @@ calls copy the smaller circuit. On an explicit coupling graph, the compiler
 inlines first so rotations in separate calls can share a parity. The new
 interactions can require extra SWAPs. When the compiler can compare native
 circuits, it keeps the original circuit and tries sharing on a second circuit.
-It computes the remaining parity along a chain to limit the number of partners
-per qubit. Both circuits use the same mapping settings and the native cost
+That alternative can share rotations within each branch and loop body. It
+computes the remaining parity along a chain to limit the number of partners per
+qubit. Both circuits use the same mapping settings and the native cost
 comparison described below.
 
 After routing, a SWAP and a runtime RZZ on the same pair can share three CZ

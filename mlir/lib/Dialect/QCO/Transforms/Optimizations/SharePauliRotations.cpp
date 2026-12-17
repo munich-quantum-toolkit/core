@@ -23,6 +23,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -767,11 +768,11 @@ OwningOpRef<ModuleOp> forkCircuit(ModuleOp moduleOp) {
   return candidate;
 }
 
-static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
-  OwningOpRef<ModuleOp> candidate;
+static void share(Block& block, RoutingCandidates* routed = nullptr) {
   const auto preserveOriginal = [&] {
-    if (routed && !candidate) {
-      candidate = forkCircuit(routed);
+    if (routed != nullptr && !routed->pauli) {
+      routed->pauli =
+          forkCircuit(block.getParentOp()->getParentOfType<ModuleOp>());
     }
   };
   SmallVector<Rotation, 0> rows;
@@ -792,7 +793,7 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
     }
   }
   if (rows.size() < 2) {
-    return candidate;
+    return;
   }
   // Link both orders in one pass once all factor addresses are stable.
   auto leaves = rows;
@@ -840,7 +841,6 @@ static OwningOpRef<ModuleOp> share(Block& block, ModuleOp routed = {}) {
       emitRotation(row, routed != nullptr);
     }
   }
-  return candidate;
 }
 
 void sharePauliRotations(ModuleOp moduleOp) {
@@ -856,10 +856,23 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
   RoutingCandidates result;
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock() ||
-      llvm::any_of(entry.front(), [](Operation& op) {
-        return isa<StaticOp>(op) ||
-               (op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op));
+      !entry.getOps<StaticOp>().empty()) {
+    return result;
+  }
+  if (llvm::any_of(entry.front(), [](Operation& op) {
+        return op.getNumRegions() != 0 && !isa<UnitaryOpInterface>(op);
       })) {
+    if (target != nullptr) {
+      entry.walk<WalkOrder::PreOrder>([&](Block* block) {
+        auto* owner = block->getParentOp();
+        if (owner != entry &&
+            !isa<IfOp, IndexSwitchOp, scf::ForOp, scf::WhileOp>(owner)) {
+          return WalkResult::skip();
+        }
+        share(*block, &result);
+        return WalkResult::advance();
+      });
+    }
     return result;
   }
   // Keep the original plans first. A wider sweep can save logical
@@ -924,7 +937,7 @@ RoutingCandidates prepareRotations(ModuleOp moduleOp,
     }
   }
   if (target != nullptr) {
-    result.pauli = share(mqt::getEntryPoint(moduleOp).front(), moduleOp);
+    share(mqt::getEntryPoint(moduleOp).front(), &result);
   }
   return result;
 }
