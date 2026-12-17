@@ -67,9 +67,6 @@ struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
   OwningOpRef<ModuleOp> pauli, connected, regroup, toffoli;
   bool direct = false;
-
-  /// Choose the best native circuit and keep the discarded modules for cleanup.
-  void select(ModuleOp moduleOp);
 };
 
 /// Plan rotations before simplification separates the CNOTs.
