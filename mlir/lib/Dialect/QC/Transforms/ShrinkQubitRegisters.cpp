@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 
@@ -114,6 +115,8 @@ struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
     auto newAlloc =
         memref::AllocOp::create(rewriter, allocOp.getLoc(), newMemRefType);
     newAlloc->setDiscardableAttrs(allocOp->getDiscardableAttrDictionary());
+    newAlloc->removeAttr(
+        mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr());
 
     for (auto loadOp : loadOps) {
       if (loadOp.getResult().use_empty()) {

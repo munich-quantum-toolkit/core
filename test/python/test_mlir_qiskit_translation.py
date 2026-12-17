@@ -2178,8 +2178,8 @@ def test_wide_parameter_expression_respects_replay_size_without_mutation() -> No
 
 @pytest.mark.parametrize("resource", ["quantum", "classical"])
 @pytest.mark.parametrize("layout", ["alias", "interleaved"])
-def test_noncanonical_register_membership_is_rejected(resource: str, layout: str) -> None:
-    """Reject aliases and interleaving for both resource kinds."""
+def test_noncanonical_register_membership(resource: str, layout: str) -> None:
+    """Resolve quantum views by circuit position and reject aliased classical storage."""
     bit_type = Qubit if resource == "quantum" else Clbit
     register_type = QuantumRegister if resource == "quantum" else ClassicalRegister
     bits = [bit_type() for _ in range(3)]
@@ -2187,20 +2187,65 @@ def test_noncanonical_register_membership_is_rejected(resource: str, layout: str
         first = register_type(bits=bits[:2], name="first")
         second = register_type(bits=bits[1:], name="second")
     else:
-        first = register_type(bits=[bits[0], bits[2]], name="first")
+        first = register_type(bits=[bits[2], bits[0]], name="first")
         second = register_type(bits=[bits[1]], name="second")
     circuit = QuantumCircuit()
     circuit.add_bits(bits)
     circuit.add_register(first)
     circuit.add_register(second)
     if resource == "quantum":
-        circuit.x(0)
+        circuit.x(first[1])
+        circuit.cx(second[0], first[0])
+        imported = QCProgram.from_qiskit(circuit)
+        restored = QCProgram.from_mlir_str(imported.ir).to_qco().to_qc().to_qiskit()
+        assert restored.num_qubits == len(bits)
+        assert [reg.name for reg in restored.qregs] == ["first", "second"]
+        for original, returned in zip(circuit.qregs, restored.qregs, strict=True):
+            assert [restored.find_bit(q).index for q in returned] == [circuit.find_bit(q).index for q in original]
+        assert Operator(restored).equiv(Operator(circuit))
+        return
 
     with pytest.raises(
         RuntimeError,
         match=rf"disjoint {resource} register|loose {resource} bits before contiguous registers",
     ):
         QCProgram.from_qiskit(circuit)
+
+
+def test_register_view_across_allocations() -> None:
+    """Keep the view order across allocations and drop incomplete views after compaction."""
+    program = QCProgram.from_mlir_str("""module {
+  func.func @main() attributes {mqt.entry_point} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = memref.alloc() {mqt.register_views = [
+      #mqt.register_view<"cross", [0, 1] at [2, 0] of 3>,
+      #mqt.register_view<"other", [1]>]} : memref<2x!qc.qubit>
+    %b = memref.alloc() {mqt.register_views = [
+      #mqt.register_view<"cross", [1] at [1] of 3>]} : memref<2x!qc.qubit>
+    %x = memref.load %a[%c0] : memref<2x!qc.qubit>
+    %y = memref.load %a[%c1] : memref<2x!qc.qubit>
+    %z = memref.load %b[%c1] : memref<2x!qc.qubit>
+    qc.x %x : !qc.qubit
+    qc.y %y : !qc.qubit
+    qc.z %z : !qc.qubit
+    memref.dealloc %b : memref<2x!qc.qubit>
+    memref.dealloc %a : memref<2x!qc.qubit>
+    return
+  }
+}""")
+    restored = program.to_qco(copy=True).to_qc().to_qiskit()
+    assert [reg.name for reg in restored.qregs] == ["cross", "other"]
+    assert [restored.find_bit(q).index for q in restored.qregs[0]] == [1, 3, 0]
+
+    compact = compile_program(program, output=OutputFormat.QCO_OPTIMIZED).to_qc().to_qiskit()
+    assert [reg.name for reg in compact.qregs] == ["other"]
+    assert compact.find_bit(compact.qregs[0][0]).index == 1
+    expected = QuantumCircuit(3)
+    expected.x(0)
+    expected.y(1)
+    expected.z(2)
+    assert Operator(compact).equiv(Operator(expected))
 
 
 def test_nested_structured_control_and_bound_loop_parameter() -> None:

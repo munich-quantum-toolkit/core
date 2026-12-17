@@ -15,6 +15,7 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
@@ -361,6 +362,7 @@ struct ExportState {
   llvm::DenseSet<mlir::Operation*> expressionOperations;
   llvm::DenseMap<mlir::Value, size_t> expressionDepths;
   std::vector<QuantumRegister> quantumRegisters;
+  std::vector<Register> views;
   ExportedParameters parameters;
   llvm::DenseMap<mlir::Value, ClassicalVariable> locals;
   size_t nextVariable = 0;
@@ -878,12 +880,22 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
   for (const auto& parameter : state.parameterNames) {
     usedNames.insert(parameter.getKey());
   }
+  using Part = std::pair<mlir::Value, mlir::mqt::RegisterViewAttr>;
+  llvm::MapVector<mlir::StringAttr, llvm::SmallVector<Part, 1>> registerViews;
   // Debug names must yield to declared registers, regardless of operation
   // order.
   for (auto& operation : function.getBody().front()) {
     if (const auto name = operation.getAttrOfType<mlir::StringAttr>(
             mlir::mqt::MQTDialect::RegisterNameAttrHelper::getNameStr())) {
       usedNames.insert(name.getValue());
+    }
+    if (auto views = operation.getAttrOfType<mlir::ArrayAttr>(
+            mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr())) {
+      for (auto view : views.getAsRange<mlir::mqt::RegisterViewAttr>()) {
+        usedNames.insert(view.getName().getValue());
+        registerViews[view.getName()].emplace_back(operation.getResult(0),
+                                                   view);
+      }
     }
     if (deviceTarget) {
       auto alloc = llvm::dyn_cast<mlir::memref::AllocOp>(operation);
@@ -979,18 +991,9 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
     state.qubitReferences.try_emplace(storage.getResult(),
                                       std::move(*references));
   }
-  function.walk([&](mlir::memref::LoadOp load) {
-    if (!llvm::isa<mlir::qc::QubitType>(load.getResult().getType()) ||
-        load.getIndices().size() != 1U) {
-      return;
-    }
-    const auto index = mlir::getConstantIntValue(load.getIndices().front());
-    if (!index) {
-      throw std::runtime_error(
-          "QC to Qiskit export does not support dynamic qubit indices");
-    }
-    const auto checked = checkedIndex(*index, "qubit");
-    if (const auto references = state.qubitReferences.find(load.getMemRef());
+  const auto qubitAt = [&](mlir::Value storage, int64_t index) {
+    const auto checked = checkedIndex(index, "qubit");
+    if (const auto references = state.qubitReferences.find(storage);
         references != state.qubitReferences.end()) {
       if (checked >= references->second.size()) {
         throw std::runtime_error(
@@ -1001,10 +1004,9 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
         throw std::runtime_error(
             "QC to Qiskit export could not resolve a qubit reference");
       }
-      state.qubits[load.getResult()] = qubit->second;
-      return;
+      return qubit->second;
     }
-    const auto allocation = state.quantumAllocations.find(load.getMemRef());
+    const auto allocation = state.quantumAllocations.find(storage);
     if (allocation == state.quantumAllocations.end()) {
       throw std::runtime_error(
           "QC to Qiskit export could not resolve a qubit-register allocation");
@@ -1013,9 +1015,39 @@ collectResources(mlir::func::FuncOp function, ExportState& state,
       throw std::runtime_error(
           "QC to Qiskit export encountered an out-of-bounds qubit index");
     }
-    state.qubits[load.getResult()] =
-        checkedAdd(allocation->second.base, checked, "qubit");
+    return checkedAdd(allocation->second.base, checked, "qubit");
+  };
+  function.walk([&](mlir::memref::LoadOp load) {
+    if (!llvm::isa<mlir::qc::QubitType>(load.getResult().getType()) ||
+        load.getIndices().size() != 1U) {
+      return;
+    }
+    const auto index = mlir::getConstantIntValue(load.getIndices().front());
+    if (!index) {
+      throw std::runtime_error(
+          "QC to Qiskit export does not support dynamic qubit indices");
+    }
+    state.qubits[load.getResult()] = qubitAt(load.getMemRef(), *index);
   });
+  for (auto& [name, parts] : registerViews) {
+    size_t size = 0;
+    for (auto& part : parts) {
+      size += part.second.getSlots().size();
+    }
+    // A backing allocation may have been compacted or removed.
+    if (parts.front().second.getWidth().value_or(size) != size) {
+      continue;
+    }
+    Register reg{.name = name.str(), .bits = std::vector<uint32_t>(size)};
+    for (auto [storage, view] : parts) {
+      for (auto [i, slot] : llvm::enumerate(view.getSlots())) {
+        auto position =
+            view.getWidth() ? static_cast<size_t>(view.getPositions()[i]) : i;
+        reg.bits[position] = qubitAt(storage, slot);
+      }
+    }
+    state.views.push_back(std::move(reg));
+  }
 
   for (const auto& [storage, references] : state.qubitReferences) {
     if (const auto name =
@@ -2183,6 +2215,8 @@ declareLocal(mlir::Type type, ExportedCircuit& circuit, ExportState& state) {
            llvm::any_of(state.classicalRegisters.values(),
                         [&](const auto& reg) { return reg.name == name; }) ||
            llvm::any_of(state.quantumRegisters,
+                        [&](const auto& reg) { return reg.name == name; }) ||
+           llvm::any_of(state.views,
                         [&](const auto& reg) { return reg.name == name; }));
   ClassicalVariable variable{
       .identity = name,
@@ -3171,6 +3205,9 @@ exportCircuitImpl(mlir::QCProgram program, const mlir::CompilerTarget* target,
   auto writer = translation->createCircuit(looseQubits, target);
   for (const auto& reg : state.quantumRegisters) {
     writer->addQuantumRegister(reg.name, reg.size);
+  }
+  for (const auto& view : state.views) {
+    writer->addQuantumView(view);
   }
   for (const auto& reg : state.classicalRegisters.values()) {
     writer->addClassicalRegister(reg.name, reg.size);

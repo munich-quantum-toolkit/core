@@ -56,6 +56,7 @@ TEST(QTensorTransformsTest, ShrinkToFitPreservesMetadata) {
         %c1 = arith.constant 1 : index
         %c3 = arith.constant 3 : index
         %reg = qtensor.alloc(%c3) {mqt.register_name = "q",
+            mqt.register_views = [#mqt.register_view<"old", [1, 0]>],
             mqt.source_qubit_indices = array<i64: 7, 2, 11>}
             : tensor<3x!qco.qubit>
         %rest, %qubit = qtensor.extract %reg[%c1] : tensor<3x!qco.qubit>
@@ -78,6 +79,7 @@ TEST(QTensorTransformsTest, ShrinkToFitPreservesMetadata) {
   qtensor::AllocOp allocation;
   moduleOp->walk([&](qtensor::AllocOp op) { allocation = op; });
   ASSERT_TRUE(allocation);
+  EXPECT_FALSE(allocation->hasAttr("mqt.register_views"));
   EXPECT_EQ(cast<RankedTensorType>(allocation.getType()).getShape(),
             ArrayRef<int64_t>{1});
   EXPECT_EQ(allocation->getAttrOfType<StringAttr>(

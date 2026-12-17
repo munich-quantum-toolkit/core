@@ -2317,6 +2317,12 @@ public:
     qk_quantum_register_free(reg);
   }
 
+  void addQuantumView(const Register& view) override {
+    auto reg = python_->circuit.attr("QuantumRegister")(
+        nb::arg("name") = view.name, nb::arg("bits") = pythonQubits(view.bits));
+    pythonCircuit_.attr("add_register")(reg);
+  }
+
   void addClassicalRegister(std::string_view name, uint32_t size) override {
     auto* reg = qk_classical_register_new(size, std::string(name).c_str());
     qk_circuit_add_classical_register(circuit_, reg);
