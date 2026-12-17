@@ -289,10 +289,12 @@ A shift of a `uint` keeps its width. For example, with `uint[8] n = 2`,
 at least the operand width produces zero. A runtime shift distance must be
 unsigned. A constant distance must be a nonnegative integer.
 
-For `&`, `|`, `^`, and `~`, an explicitly sized `uint` determines the width. Two
-explicitly sized `uint` operands must agree in width. Without one, the operation
-uses 64 bits. An unsized `uint` declaration uses 64 bits even when its
-initializer has a narrower type.
+The operators `&`, `|`, `^` and `~` act on single bits, including `bool` values.
+For example, `if (c[0] ^ c[1])` tests whether two measurements differ. For
+integers, an explicitly sized `uint` determines the width. Two explicitly sized
+`uint` operands must agree in width. Without one, the operation uses 64 bits. An
+unsized `uint` declaration uses 64 bits even when its initializer has a narrower
+type.
 
 For compatibility with Qiskit, a nonnegative integer constant can take the width
 of a bitwise operand or a destination bit register if it fits. Signed constants

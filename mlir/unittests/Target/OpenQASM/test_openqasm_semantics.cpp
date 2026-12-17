@@ -2187,6 +2187,7 @@ if (1.5 < operand) { x q; }
 if (operand <= 9.0) { x q; }
 if (10.0 > operand) { x q; }
 if (operand >= 9.0) { x q; }
+if (~(true ^ false) == false) { x q; }
 )qasm";
 
   auto analyzed = openqasm::frontend::analyzeOpenQASM(source);
@@ -2224,7 +2225,7 @@ if (operand >= 9.0) { x q; }
     }
   }
   EXPECT_EQ(parameterIndex, expectedParameters.size());
-  EXPECT_EQ(trueConditions, 4);
+  EXPECT_EQ(trueConditions, 5);
 }
 
 TEST(OpenQASMFrontendTest, PromotesReleasedConstInitializerSubset) {
@@ -2723,7 +2724,7 @@ TEST(OpenQASMFrontendTest, ReportsScalarOperandErrors) {
   };
 
   constexpr llvm::StringLiteral bitwise =
-      "bitwise operands require matching explicitly sized uint";
+      "bitwise operands require matching explicitly sized uint or single bits";
   for (const std::string prefix : {"const ", ""}) {
     const auto value = prefix + "uint[8] v = 3; ";
     reject(value + "uint r = v << -1;",
@@ -2731,7 +2732,7 @@ TEST(OpenQASMFrontendTest, ReportsScalarOperandErrors) {
     reject(value + "uint r = 300 & v;", bitwise);
     reject(value + "uint r = v & uint[16](1);", bitwise);
     reject(value + "bool b = false && ((v & uint[16](1)) == 0);", bitwise);
-    reject(prefix + "bool b = true; uint r = ~b;", bitwise);
+    reject(prefix + "bool b = true; bool r = b ^ uint[8](1);", bitwise);
     reject(prefix + "bool b = true; int r = -b;",
            "numeric negation requires a numeric operand");
     reject(prefix + "bool b = true; float r = sin(b);",
