@@ -19,6 +19,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -77,7 +78,20 @@ LogicalResult verifyDenseUnitaryMatrix(Operation* operation,
     values.push_back(value);
   }
 
-  const auto dimension = static_cast<size_t>(expectedDimension);
+  if (!isDenseUnitary(values, static_cast<size_t>(expectedDimension))) {
+    return operation->emitOpError()
+           << "matrix must be unitary within absolute tolerance "
+           << DENSE_UNITARY_TOLERANCE;
+  }
+  return success();
+}
+
+bool isDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
+                    size_t dimension) {
+  if (dimension == 0 || values.size() / dimension != dimension ||
+      values.size() % dimension != 0) {
+    return false;
+  }
   for (size_t lhsColumn = 0; lhsColumn < dimension; ++lhsColumn) {
     for (size_t rhsColumn = lhsColumn; rhsColumn < dimension; ++rhsColumn) {
       std::complex<double> innerProduct{};
@@ -90,13 +104,11 @@ LogicalResult verifyDenseUnitaryMatrix(Operation* operation,
       if (!std::isfinite(innerProduct.real()) ||
           !std::isfinite(innerProduct.imag()) ||
           std::abs(innerProduct - expected) > DENSE_UNITARY_TOLERANCE) {
-        return operation->emitOpError()
-               << "matrix must be unitary within absolute tolerance "
-               << DENSE_UNITARY_TOLERANCE;
+        return false;
       }
     }
   }
-  return success();
+  return true;
 }
 
 bool isExactIdentityMatrix(ElementsAttr matrixAttr) {
