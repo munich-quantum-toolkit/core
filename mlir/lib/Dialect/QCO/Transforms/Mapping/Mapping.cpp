@@ -1745,11 +1745,11 @@ private:
     return true;
   }
 
-  /// Try the full graph first and, if requested, omit its lightest edges.
+  /// Try the full graph first, then spend the remaining budget on subgraphs.
   [[nodiscard]] static std::optional<Trial>
   embedInteractions(ArrayRef<SmallVector<Interaction>> graph,
                     const CompilerTarget& target, size_t cutoff,
-                    SmallVectorImpl<size_t>& partial) {
+                    size_t maxOmitted, SmallVectorImpl<size_t>& partial) {
     constexpr size_t budget = 100'000;
     const size_t reserved = cutoff == 0 ? 0 : budget / 2;
     size_t remaining = budget - reserved;
@@ -1758,14 +1758,37 @@ private:
     const auto neighbors = [&](size_t wire) {
       return graph[wire] | std::views::transform(&Interaction::neighbor);
     };
-    const bool attachLeaf = cutoff == 0 &&
-                            !isBipartite(graph.size(), neighbors) &&
-                            isBipartite(target.numSites(), [&](size_t site) {
-                              return target.explicitNeighbours(site);
-                            });
+    const bool oddCycle = !isBipartite(graph.size(), neighbors) &&
+                          isBipartite(target.numSites(), [&](size_t site) {
+                            return target.explicitNeighbours(site);
+                          });
     auto vertices =
-        findTopologyLayout(graph, target, remaining, 0, attachLeaf, &partial);
-    const bool adjacent = vertices.has_value() && !attachLeaf;
+        findTopologyLayout(graph, target, remaining, 0, oddCycle, &partial);
+    const bool adjacent = vertices.has_value() && !oddCycle;
+    if (!vertices && maxOmitted != 0 && remaining >= graph.size()) {
+      // A site cannot host more partners than its degree. On a bipartite
+      // device two neighbors of the same wire cannot also be adjacent.
+      const auto limit = target.maxDegree();
+      InteractionGraph subset(graph.size());
+      size_t omitted = 0;
+      for (auto [u, row] : llvm::enumerate(graph)) {
+        for (const auto& edge : row) {
+          const auto v = edge.neighbor;
+          if (row.size() > limit || graph[v].size() > limit ||
+              (oddCycle && llvm::any_of(neighbors(u), [&](size_t w) {
+                 return llvm::is_contained(neighbors(v), w);
+               }))) {
+            omitted += edge.weight;
+          } else {
+            subset[u].push_back(edge);
+          }
+        }
+      }
+      // Each interaction appears at both endpoints.
+      if (omitted != 0 && omitted <= 2 * maxOmitted) {
+        vertices = findTopologyLayout(subset, target, remaining);
+      }
+    }
     if (!vertices && cutoff != 0) {
       remaining += reserved;
       vertices = findTopologyLayout(graph, target, remaining, cutoff);
@@ -1915,10 +1938,11 @@ private:
       }
     }
 
-    const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;
+    const size_t maxOmitted = ntrials >= 3 ? totalWeight / 5 : 0;
     SmallVector<size_t> partial;
-    auto alternative = embedInteractions(neighbours, env.target,
-                                         tryRepeated ? minimum : 0, partial);
+    auto alternative = embedInteractions(
+        neighbours, env.target, lightWeight <= maxOmitted ? minimum : 0,
+        maxOmitted, partial);
     if (alternative && alternative->adjacent &&
         (!rankAdjacent || ntrials < 3)) {
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};

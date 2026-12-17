@@ -3480,6 +3480,30 @@ TEST_F(MappingPassFixture, ScoreGreedyLayoutWithoutRefinement) {
   }
 }
 
+TEST_F(MappingPassFixture, PlaceGridWithOneExtraInteraction) {
+  const auto target = withNativeBasis(getSquareGridTarget(4), "cx");
+  // Rotate the labels so identity does not recover the grid.
+  SmallVector<std::pair<size_t, size_t>> edges;
+  for (const auto& [a, b] : target.couplings()) {
+    edges.emplace_back((a + 1) % 16, (b + 1) % 16);
+  }
+  // Close a triangle or give an interior wire a fifth neighbor.
+  for (const auto& [a, b, limit] :
+       {std::tuple{1U, 3U, 1U}, std::tuple{4U, 6U, 4U}}) {
+    auto gates = edges;
+    gates.emplace_back(a, b);
+    auto circuit =
+        makeRoutingBasisProgram(context.get(), false, false, 0x1515, gates, 16);
+    ASSERT_TRUE(succeeded(runMapping(
+        *circuit, target,
+        MappingPassOptions{.niterations = 0, .ntrials = 3, .seed = 42})));
+    EXPECT_TRUE(isExecutable(getEntryPoint(*circuit), target));
+    size_t swaps = 0;
+    circuit->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_LE(swaps, limit);
+  }
+}
+
 TEST_F(MappingPassFixture, RefineLadderPlacementOnLargerGrid) {
   const auto target = withNativeBasis(getSquareGridTarget(5), "cx");
   QCOProgramBuilder builder(context.get());

@@ -554,10 +554,12 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     body, including nested loops.
     On explicit targets the mapper uses the pairs that support two-qubit
     operations, falling back to physical links without placement data.
-    It tries to embed the full interaction graph. When discarding the
-    least frequent edges retains at least 80% of interactions, it can also
-    try that subgraph. Both searches share up to 100,000 attempted wire
-    assignments. Each assignment restricts neighboring wires to adjacent
+    After trying the full interaction graph, the mapper can omit edges
+    incident to wires with more partners than any site has neighbors. On
+    bipartite targets it can also omit edges in triangles. Another attempt
+    drops only the least frequent edges. Each subgraph must retain at least
+    80% of the interaction weight. All attempts share a budget of 100,000
+    wire assignments. Each assignment restricts neighboring wires to adjacent
     free sites. The search prioritizes forced assignments and wires with
     many constraints per remaining site. A separate budget bounds
     propagation beyond immediate neighbors. If the search runs out of
