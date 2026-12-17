@@ -219,21 +219,4 @@ bool selectCircuit(ModuleOp moduleOp,
   return true;
 }
 
-void RoutingCandidates::select(ModuleOp moduleOp) {
-  if (regroup) {
-    logical.push_back(std::move(regroup));
-  }
-  selectCircuit(moduleOp, logical, /*preserveDepth=*/false);
-  // Only accept the competing pairing if it also preserves total size.
-  if (toffoli) {
-    auto& candidate = logical.emplace_back(std::move(toffoli));
-    const auto current = circuitCost(moduleOp);
-    const auto proposed = circuitCost(*candidate);
-    if (current && proposed && *proposed < *current &&
-        proposed->gates <= current->gates) {
-      exchangeCircuits(moduleOp, *candidate);
-    }
-  }
-}
-
 } // namespace mlir::qco

@@ -966,11 +966,11 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
   if (failed(primary)) {
     return signalPassFailure();
   }
-  if (failed(secondary)) {
-    alternative = {};
-  }
-  circuits.select(moduleOp);
   auto& candidates = circuits.logical;
+  if (alternative && succeeded(secondary)) {
+    candidates.push_back(std::move(alternative));
+  }
+  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {
