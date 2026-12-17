@@ -1139,6 +1139,8 @@ bit[3] value = measure q;
 output bit[3] result;
 result = (~value & 6) | (value ^ 1);
 if ((result >> 1) < (result << 2)) { x q[0]; }
+if ((value[0] ^ value[1]) == true) { x q[1]; }
+if (~value[0] & (value[1] | value[2])) { z q[2]; }
 )qasm";
 
   auto analyzed = openqasm::frontend::analyzeOpenQASM(source);

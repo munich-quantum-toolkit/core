@@ -316,8 +316,11 @@ belongsToStdGates(const GateAvailability availability) {
   return std::get<int64_t>(constant.value);
 }
 
-/// Return the two's-complement bits of an int or uint constant.
+/// Return the bits of a Boolean or integer constant.
 [[nodiscard]] static uint64_t unsignedBits(const Constant& constant) {
+  if (constant.type == ScalarType::Bool) {
+    return static_cast<uint64_t>(std::get<bool>(constant.value));
+  }
   return constant.type == ScalarType::Uint
              ? std::get<uint64_t>(constant.value)
              : static_cast<uint64_t>(std::get<int64_t>(constant.value));
@@ -2015,11 +2018,8 @@ private:
                               type, width);
         }
       } else {
-        const auto bits =
-            operand.type == ScalarType::Bool
-                ? static_cast<uint64_t>(std::get<bool>(operand.value))
-                : unsignedBits(operand);
-        narrowed = llvm::APInt(64, bits).trunc(narrowed.getBitWidth());
+        narrowed = llvm::APInt(64, unsignedBits(operand))
+                       .trunc(narrowed.getBitWidth());
       }
       if (type == ScalarType::Int) {
         return Constant{
@@ -2650,6 +2650,14 @@ private:
                          bitwiseWidth(kind, program.expressions[lhs],
                                       program.expressions[rhs.value_or(lhs)],
                                       expression.location));
+      if (lhsType == ScalarType::Bool) {
+        return addExpression({
+            .kind = kind,
+            .type = lhsType,
+            .lhs = lhs,
+            .rhs = rhs.value_or(0),
+        });
+      }
       const auto width = sizedWidth != 0 ? sizedWidth : 64;
       MQT_OQ3_TRY_ASSIGN(value, castExpression(lhs, ScalarType::Uint,
                                                expression.location, width));
@@ -2814,7 +2822,7 @@ private:
                : "arithmetic operators require numeric operands";
   }
 
-  /// Check bitwise operands and return the explicit uint width, if any.
+  /// Check bitwise operands and return the explicit width, if any.
   ///
   /// A shift distance never sets the result width. Qiskit also emits untyped
   /// integer constants, which can take the other operand's width if they fit.
@@ -2824,6 +2832,11 @@ private:
                SMLoc location) const {
     const bool shift =
         kind == ExpressionKind::ShiftLeft || kind == ExpressionKind::ShiftRight;
+    // As values, bool and scalar bit are interchangeable.
+    if (!shift && lhs.type == ScalarType::Bool &&
+        rhs.type == ScalarType::Bool) {
+      return 1U;
+    }
     const auto sizedWidth = [](const Operand& value) {
       return value.type == ScalarType::Uint ? value.integerWidth : 0U;
     };
@@ -2849,8 +2862,8 @@ private:
     };
     if (!isInteger(lhs.type) || !isInteger(rhs.type) || !fits(lhs) ||
         (!shift && kind != ExpressionKind::BitNot && !fits(rhs))) {
-      return fail(location,
-                  "bitwise operands require matching explicitly sized uint");
+      return fail(location, "bitwise operands require matching explicitly "
+                            "sized uint or single bits");
     }
     if (shift && rhs.type == ScalarType::Int) {
       const auto distance = constant(rhs);
@@ -3032,10 +3045,17 @@ private:
     default:
       llvm_unreachable("not a bitwise operator");
     }
+    result &= llvm::maxUIntN(width);
+    if (lhs.type == ScalarType::Bool) {
+      return Constant{
+          .type = ScalarType::Bool,
+          .value = static_cast<bool>(result),
+      };
+    }
     return Constant{
         .type = ScalarType::Uint,
         .integerWidth = sizedWidth,
-        .value = result & llvm::maxUIntN(width),
+        .value = result,
     };
   }
 
@@ -5597,6 +5617,10 @@ private:
       return addCondition(typed);
     }
     switch (condition.kind) {
+    case Expr::Kind::BitAnd:
+    case Expr::Kind::BitOr:
+    case Expr::Kind::BitXor:
+    case Expr::Kind::BitNot:
     case Expr::Kind::Call: {
       MQT_OQ3_TRY_ASSIGN(value, analyzeExpression(syntaxId));
       if (program.expressions[value].type != ScalarType::Bool) {
