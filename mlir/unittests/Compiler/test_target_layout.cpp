@@ -672,7 +672,7 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
               llvm::cantFail(Capability::create("gphase", 0, 1)),
           }))),
       makePayloadSpecification());
-  // The parity trees span calls. Inlining makes the three rotations visible
+  // The parity trees span calls. Inlining makes the rotations visible
   // together before simplification cancels the intervening basis changes.
   constexpr auto prefix = R"qasm(OPENQASM 3; include "stdgates.inc";
     gate parity(t) a, b, c, d {
@@ -681,6 +681,13 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
     qubit[4] q;
   )qasm";
   for (const auto& [rotations, limit] : {
+           // RX and RY expose Y and -X. Share the two unchanged Z factors.
+           std::pair{R"qasm(
+             rx(pi/2) q[0]; ry(pi/2) q[3];
+             parity(-0.61) q[0],q[1],q[2],q[3];
+             rx(-pi/2) q[0]; ry(-pi/2) q[3];
+           )qasm",
+                     6U},
            // Sharing saves six CZs on the line.
            std::pair{R"qasm(
              h q[1]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[1]; h q[3];
@@ -695,21 +702,10 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
                      12U},
        }) {
     SCOPED_TRACE(rotations);
-    auto qc = QCProgram::fromOpenQASMString(
+    checkNativeCircuit(
         std::string(prefix) + rotations +
-        "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];");
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    ASSERT_TRUE(succeeded(program));
-    auto expected = program->copy();
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    EXPECT_LE(program->numTwoQubitGates(), limit);
-    auto layout = mlir::mqt::QubitLayout::fromAttr(
-        program->module()->getAttr("mqt.layout"),
-        [&] { return program->module().emitError(); });
-    ASSERT_TRUE(succeeded(layout));
-    ASSERT_EQ(layout->initial.size(), 4U);
-    checkPlacedUnitary(expected.module(), program->module(), *layout);
+            "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];",
+        environment, {}, limit, limit);
   }
 }
 

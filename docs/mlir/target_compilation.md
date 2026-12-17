@@ -420,8 +420,10 @@ ownership can require physical SWAPs.
 On targets with a common entangler, the compiler recognizes an RZ between a tree
 of CNOTs and its inverse. The tree can be a chain, a star or a branching
 computation. The compiler follows the qubit wires, so gates on other qubits can
-appear between the CNOTs. For a Y factor, the compiler recognizes either SX or
-S† followed by H before the tree, with the inverse gates after it.
+appear between the CNOTs. The compiler recognizes SX or S† followed by H for a Y
+factor, with the inverse gates after the tree. It also recognizes matching
+inverse quarter turns about X or Y. For example, RX(π/2) before the tree and
+RX(−π/2) after it give Y. The same angles about Y give −X.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on

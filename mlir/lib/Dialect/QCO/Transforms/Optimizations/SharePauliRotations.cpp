@@ -49,6 +49,7 @@
 #include <cstddef>
 #include <functional>
 #include <iterator>
+#include <numbers>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -90,6 +91,7 @@ struct Rotation {
   RZOp angle;
   bool negative = false;
   bool sameSupport = false;
+  bool isolated = false;
   bool reachesBasisChange = false;
   SmallVector<Factor> factors;
   SmallVector<std::pair<Operation*, Operation*>> pairs;
@@ -128,6 +130,16 @@ struct Rotation {
         } else if (isa<HOp>(a) && isa<HOp>(b)) {
           // A Y basis change ends this factor. Otherwise H exchanges X and Z.
           f.axis = f.axis == Axis::Z ? Axis::X : Axis::Z;
+        } else if (const auto theta = getLiteralRotationAngle(a);
+                   f.axis == Axis::Z && isa<RXOp, RYOp>(a) &&
+                   a->getName() == b->getName() && theta &&
+                   std::abs(*theta) == std::numbers::pi / 2 &&
+                   getLiteralRotationAngle(b) == -*theta) {
+          const bool aroundX = isa<RXOp>(a);
+          // RX(+pi/2) maps Z to Y. RY(+pi/2) maps Z to -X.
+          negative = negative != (aroundX ? *theta < 0 : *theta > 0);
+          f.axis = aroundX ? Axis::Y : Axis::X;
+          ++i;
         } else if ((f.axis == Axis::Z && isa<SXOp>(a) && isa<SXdgOp>(b)) ||
                    (f.axis == Axis::X && isa<SdgOp>(a) && isa<SOp>(b))) {
           f.axis = Axis::Y;
@@ -190,6 +202,14 @@ struct Run {
     if (a->next->row != b->next->row) {
       return;
     }
+    // For an isolated pair, share the unchanged axes as controls
+    // of one parity tree rooted at the change of basis.
+    const bool changes = a->axis != a->next->axis;
+    const bool pivot =
+        a->row->isolated && changes != (b->axis != b->next->axis);
+    if (pivot && changes) {
+      std::swap(a, b);
+    }
     for (const auto z : {Axis::Z, Axis::X, Axis::Y}) {
       for (const auto x : {Axis::X, Axis::Y, Axis::Z}) {
         size_t n = 0, complete = 0, prefix = 0;
@@ -204,9 +224,8 @@ struct Run {
           }
         }
         n = complete != 0 ? complete : n;
-        // Drop a common target when the control or support changes.
-        const bool keep = rootFirst && prefix >= n &&
-                          (!a->row->sameSupport || a->axis != a->next->axis);
+        const bool keep = pivot || (rootFirst && prefix >= n &&
+                                    (!a->row->sameSupport || changes));
         if (std::tie(n, keep) > std::tie(length, keepsControl)) {
           frame = {.control = a, .target = b, .z = z, .x = x};
           std::tie(length, keepsControl) = std::tie(n, keep);
@@ -807,6 +826,9 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
       g.row = &back;
       std::tie(f.next, g.next) = following.lookup(f.output);
       following[f.input->get()] = {&f, &g};
+      if (g.next != nullptr) {
+        g.next->row->isolated = false;
+      }
       row.reachesBasisChange |=
           f.axis != Axis::Z ||
           (f.next != nullptr && f.next->row->reachesBasisChange);
@@ -818,6 +840,10 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
                         return f.next != nullptr && f.next->row == next->row;
                       });
     back.sameSupport = row.sameSupport;
+    back.isolated =
+        row.sameSupport && llvm::all_of(row.factors, [](const Factor& f) {
+          return f.next->next == nullptr;
+        });
   }
   // Each shared frame saves a CNOT pair on all but one rotation.
   std::ptrdiff_t saved = 0, extra = 0;
