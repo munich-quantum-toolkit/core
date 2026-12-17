@@ -2465,69 +2465,6 @@ private:
     return swaps;
   }
 
-  /// Return a pair of SWAP sequences to transform two layouts into each other.
-  ///
-  /// Inspired by the 4-Approximation algorithm described in arXiv:1602.05150v3,
-  /// with the key difference that the goal permutation is not static.
-  [[nodiscard]] std::tuple<Layout<QubitIndex>, SmallVector<QubitIndexPair>,
-                           SmallVector<QubitIndexPair>>
-  converge(const Layout<QubitIndex>& lhs, const Layout<QubitIndex>& rhs,
-           const Environment& env) {
-    if (lhs == rhs) {
-      return {lhs, {}, {}};
-    }
-
-    std::array layouts{Layout(lhs), Layout(rhs)};
-    std::array graphs{
-        TokenSwapGraph(env.target),
-        TokenSwapGraph(env.target),
-    };
-    std::array<SmallVector<QubitIndexPair>, 2> swaps{};
-
-    auto gen = makeMt19937(env.seed);
-    std::uniform_int_distribution coin(0, 1);
-
-    while (true) {
-      size_t i = 0;
-      for (; i < 2; ++i) {
-        TokenSwapGraph& f = graphs[i];
-
-        f.construct(layouts[i], layouts[(i + 1) % 2]);
-
-        if (const auto happy = f.findHappySWAPChain()) {
-          for (const auto& swap : *happy) {
-            swaps[i].emplace_back(swap);
-            layouts[i].swap(swap.first, swap.second);
-          }
-          break;
-        }
-      }
-
-      // If we exit early from the loop, we've found a happy SWAP chain.
-      if (i != 2) {
-        continue;
-      }
-
-      // Otherwise, we randomly apply an unhappy SWAP to one of the layouts.
-      // If there is no happy or unhappy swaps anymore, the final placement of
-      // every token is reached.
-
-      i = coin(gen);
-
-      const auto unhappy = graphs[i].findUnhappySWAP();
-      if (!unhappy) {
-        break;
-      }
-
-      swaps[i].emplace_back(*unhappy);
-      layouts[i].swap(unhappy->first, unhappy->second);
-    }
-
-    assert(layouts[0] == layouts[1]);
-
-    return {layouts[0], std::move(swaps[0]), std::move(swaps[1])};
-  }
-
   /// Reconcile switch branches with one forward and one backward sweep of
   /// happy SWAP chains, starting from the first branch's layout.
   static Layout<QubitIndex> driveby(ArrayRef<RoutingState> children,
@@ -2756,11 +2693,23 @@ private:
               return children[0].layout;
             })
             .Case([&](IfOp) {
-              const auto [layout, first, second] =
-                  converge(children[0].layout, children[1].layout, env);
-              insertSWAPs<Mode>(first, children[0], arena, rewriter);
-              insertSWAPs<Mode>(second, children[1], arena, rewriter);
-              return layout;
+              // Restore in a canonical direction. Reversing the condition
+              // must not change which end gets the odd SWAP.
+              auto* from = &children.front();
+              auto* to = &children.back();
+              if (from->layout.getProgramToHardware() <
+                  to->layout.getProgramToHardware()) {
+                std::swap(from, to);
+              }
+              auto swaps = restore(from->layout, to->layout, env);
+              const auto half = swaps.size() / 2;
+              insertSWAPs<Mode>(ArrayRef(swaps).take_front(half), *from, arena,
+                                rewriter);
+              std::ranges::reverse(swaps);
+              insertSWAPs<Mode>(ArrayRef(swaps).drop_back(half), *to, arena,
+                                rewriter);
+              assert(from->layout == to->layout);
+              return from->layout;
             })
             .Case([&](IndexSwitchOp) {
               auto layout = driveby(children, env);

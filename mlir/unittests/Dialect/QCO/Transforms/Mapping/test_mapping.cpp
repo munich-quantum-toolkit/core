@@ -1696,6 +1696,43 @@ TEST_F(MappingPassFixture, MapScalarAllocation) {
   EXPECT_EQ(numStatics, 1);
 }
 
+TEST_F(MappingPassFixture, ExchangingIfArmsPreservesRoutingCost) {
+  const auto target = getSquareGridTarget(3);
+  const auto countSwaps = [&](bool first) {
+    QCOProgramBuilder builder(context.get());
+    builder.initialize();
+    SmallVector<Value> wires{
+        builder.allocQubit(),
+        builder.allocQubit(),
+        builder.allocQubit(),
+    };
+    cxcz(builder, wires);
+    const auto arm = [&](bool active) {
+      return [&, active](ValueRange args) {
+        SmallVector<Value> body(args);
+        if (active) {
+          cxcz(builder, body);
+        }
+        return body;
+      };
+    };
+    SmallVector<Value> results(
+        builder.qcoIf(first, wires, arm(first), arm(!first)));
+    cxcz(builder, results);
+    for (auto wire : results) {
+      builder.sink(wire);
+    }
+    auto moduleOp = builder.finalize();
+    EXPECT_TRUE(succeeded(runMapping(
+        *moduleOp, target,
+        MappingPassOptions{.niterations = 0, .ntrials = 1, .seed = 42})));
+    size_t swaps = 0;
+    moduleOp->walk([&](SWAPOp) { ++swaps; });
+    return swaps;
+  };
+  EXPECT_EQ(countSwaps(true), countSwaps(false));
+}
+
 TEST_F(MappingPassFixture, ExpandNonAdjacentTwoQubitIfOnLineTarget) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),

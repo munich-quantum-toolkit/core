@@ -616,9 +616,14 @@ later trial can stop if the earlier one reached this layout on its first forward
 traversal. The earlier trial has at least as many rounds left and wins ties.
 
 The mapper saves the SWAP sequences found by each trial and replays the winner
-without repeating the searches. Branches still need a common exit layout, and a
-loop must restore its entry layout for the next iteration. The extra storage
-scales with the wire records and saved SWAPs.
+without repeating the searches. The extra storage scales with the wire records
+and saved SWAPs.
+
+The two arms of an `if` must exit with the same layout. The mapper finds one
+SWAP sequence between their layouts and splits it at the midpoint. One arm
+applies the first half and the other applies the remaining SWAPs in reverse. The
+layouts determine the direction of the search, so exchanging the arms keeps the
+same meeting point. A loop restores its entry layout for the next iteration.
 
 If several layouts compete and the winner still needs SWAPs, the mapper can
 refine it under the same round limit. It favors moves that bring ready pairs
