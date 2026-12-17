@@ -11,7 +11,10 @@
 #pragma once
 
 #include "mqt/Compiler/CompilationOptions.h"
+#include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+
+#include "llvm/Support/Error.h"
 
 #include <memory>
 
@@ -19,6 +22,10 @@ namespace mlir {
 
 class OpPassManager;
 class Pass;
+
+/// Select the connected, calibrated device sites used for qubit placement.
+[[nodiscard]] llvm::Expected<CompilerTarget>
+getPlacementTarget(const CompilerTarget& target);
 
 /// Register target compilation passes for textual pipelines.
 ///

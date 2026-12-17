@@ -1292,4 +1292,9 @@ void registerTargetCompilationPasses() {
   static_cast<void>(REGISTERED);
 }
 
+llvm::Expected<CompilerTarget>
+getPlacementTarget(const CompilerTarget& target) {
+  return placementTarget(target, target.placeableSites());
+}
+
 } // namespace mlir
