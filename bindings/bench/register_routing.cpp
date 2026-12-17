@@ -25,7 +25,7 @@ using namespace nb::literals;
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 void registerRouting(const nb::module_& m) {
   using Routing = bench::RoutingBenchmark;
-  nb::class_<Routing>(
+  auto routing = nb::class_<Routing>(
       m, "Routing",
       R"pb(A circuit with a known minimum number of inserted SWAPs.
 
@@ -42,7 +42,9 @@ Args:
 
 Raises:
     ValueError: If the device or parameters cannot realize the requested case.
-)pb")
+)pb");
+  registerCostEvaluation(routing);
+  routing
       .def("__init__", benchmarkInit(&bench::generateRoutingBenchmark),
            "target"_a, "depth"_a, nb::kw_only(), "seed"_a = 10, "swaps"_a = 0,
            nb::sig("def __init__(self, target: mqt.core.mlir.CompilerTarget, "

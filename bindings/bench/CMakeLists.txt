@@ -25,6 +25,7 @@ set(BENCH_SOURCES
     register_routing.cpp
     register_shor.cpp
     register_teleportation.cpp
+    register_tree.cpp
     register_w_state.cpp)
 
 target_sources(${MQT_CORE_TARGET_NAME}-bindings PRIVATE ${BENCH_SOURCES})
