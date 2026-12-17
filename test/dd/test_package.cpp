@@ -2333,13 +2333,13 @@ TEST(DDPackageTest, AddCacheKeyRetainsCommonScale) {
 
   const auto first = PackageInternals::add2(
       package, vCachedEdge{zero.p, ComplexValue{0., -0.375}},
-      vCachedEdge{one.p, ComplexValue{0.75, 0.}}, 0);
+      vCachedEdge{one.p, ComplexValue{0.75, 0.}});
   const auto lookups = PackageInternals::vectorAdd(package).getStats().lookups;
   const auto hits = PackageInternals::vectorAdd(package).getStats().hits;
 
   const auto second = PackageInternals::add2(
       package, vCachedEdge{zero.p, ComplexValue{0., -0.75}},
-      vCachedEdge{one.p, ComplexValue{1.5, 0.}}, 0);
+      vCachedEdge{one.p, ComplexValue{1.5, 0.}});
   EXPECT_EQ(first.p, second.p);
   EXPECT_EQ(PackageInternals::vectorAdd(package).getStats().lookups,
             lookups + 1);
@@ -2437,8 +2437,7 @@ TEST(DDPackageTest, WideCoherentAdditionRetainsNormalizationAndPhase) {
         SCOPED_TRACE(scale);
         auto sum = PackageInternals::add2(
             *package, vCachedEdge{plus.p, SQRT2_2 * scale},
-            vCachedEdge{minus.p, phase * (SQRT2_2 * scale)},
-            static_cast<Qubit>(width - 1));
+            vCachedEdge{minus.p, phase * (SQRT2_2 * scale)});
         // Compare the normalized result without losing a tiny vector root.
         sum.w = sum.w / scale;
         auto state = package->cn.lookup(sum);
@@ -2600,6 +2599,45 @@ TEST(DDPackageTest, MatrixRootsRemainDistinctAndSurviveCollection) {
   const auto ordinary = package->cn.lookup(1.25 * ComplexNumbers::tolerance());
   EXPECT_EQ(ordinary.real(), 1.25 * ComplexNumbers::tolerance());
   EXPECT_EQ(package->cn.lookup(ordinary), ordinary);
+}
+
+TEST(DDPackageTest, PreciseMatricesPreserveSmallWeightsLocally) {
+  auto ordinary = value(Package::create(1));
+  auto precise = value(Package::create(1, {.exactMatrixWeights = true}));
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const auto matrix = [tiny](const fp weight) {
+    return CMat{{1., weight * tiny}, {0., 1.}};
+  };
+  const auto operand = value(precise->makeDDFromMatrix(matrix(1.)));
+  EXPECT_EQ(value(getMatrix(operand, 1)), matrix(1.));
+  EXPECT_EQ(value(getMatrix(precise->multiply(operand, operand), 1)),
+            matrix(2.));
+  EXPECT_EQ(value(getMatrix(value(ordinary->makeDDFromMatrix(matrix(1.))), 1)),
+            matrix(0.));
+
+  const std::array scalar{std::complex<fp>{1. - tiny, tiny}};
+  EXPECT_EQ(ComplexValue{value(precise->makeGateDD(scalar, {})).w},
+            ComplexValue{scalar.front()});
+  EXPECT_EQ(value(ordinary->makeGateDD(scalar, {})).w.real(), 1.);
+  EXPECT_EQ(precise->cn.lookup(vCachedEdge::terminal(ComplexValue{tiny})),
+            vEdge::zero());
+}
+
+TEST(DDPackageTest, MatrixSumSkipsCommonIdentityLevels) {
+  auto package = value(Package::create(3, {.exactMatrixWeights = true}));
+  const auto project = [&](Qubit wire, mEdge edge) {
+    const auto zero = mEdge::zero();
+    return package->makeDDNode(wire, std::array{edge, zero, zero, zero});
+  };
+  const auto a = project(0, mEdge::one());
+  // Normalizing two identical complex entries can round their ratio above
+  // one. A spurious level 1 in the cache would corrupt the one-wire sum.
+  const auto b =
+      mEdge::terminal(package->cn.lookupRoot({-37. / 99., 73. / 113.}));
+  const auto sum = package->add(project(2, a), project(2, b));
+  ASSERT_FALSE(sum.isTerminal());
+  EXPECT_EQ(sum.p->e[0].minWidth(), 1U);
+  EXPECT_EQ(package->add(a, b).minWidth(), 1U);
 }
 
 TEST(DDPackageTest, MatrixRootSerializationPreservesSubnormals) {

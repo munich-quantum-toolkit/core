@@ -35,7 +35,8 @@ class ComplexNumbers {
 
 public:
   /// Intern weights in the given table.
-  explicit ComplexNumbers(ComplexTable& table) : uniqueTable(&table) {}
+  explicit ComplexNumbers(ComplexTable& table, bool exactMatrixWeights = false)
+      : exactMatrixWeights_(exactMatrixWeights), uniqueTable(&table) {}
 
   /// Set the numerical tolerance for comparisons of floats.
   ///
@@ -140,9 +141,17 @@ public:
 
   /// Preserve matrix root components, including nonzero values below tolerance.
   ///
-  /// Nonzero special constants keep their existing tolerance priority.
+  /// Ordinary packages still snap near the nonzero special constants.
   [[nodiscard]] Complex lookupRoot(const ComplexValue& c) {
-    return uniqueTable->lookupRoot(c.r, c.i);
+    return uniqueTable->lookupRoot(c.r, c.i, !exactMatrixWeights_);
+  }
+
+  /// Whether this package retains distinct matrix weight components.
+  [[nodiscard]] bool exactMatrixWeights() const { return exactMatrixWeights_; }
+
+  /// Intern a normalized matrix edge weight.
+  [[nodiscard]] Complex lookupMatrixWeight(const ComplexValue& c) {
+    return exactMatrixWeights_ ? lookupRoot(c) : lookup(c);
   }
 
   /// Turn a root CachedEdge into Edge via lookup.
@@ -170,6 +179,8 @@ public:
   }
 
 private:
+  bool exactMatrixWeights_;
+
   /// The default is 1024 times the machine epsilon.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
   static inline fp tolerance_ = std::numeric_limits<fp>::epsilon() * 1024;

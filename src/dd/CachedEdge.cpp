@@ -133,7 +133,7 @@ E normalizeMatrix(mNode* p, const std::array<E, NEDGE>& edges,
     if constexpr (std::is_same_v<E, mCachedEdge>) {
       // Discard local roundoff before scaling. Interned roots have already
       // been canonicalized and can carry an arbitrarily small common factor.
-      if (w.approximatelyZero()) {
+      if (!cn.exactMatrixWeights() && w.approximatelyZero()) {
         continue;
       }
     }
@@ -169,8 +169,9 @@ E normalizeMatrix(mNode* p, const std::array<E, NEDGE>& edges,
       p->e[i] = mEdge::zero();
       continue;
     }
-    const auto w = i == dominant ? Complex::one()
-                                 : cn.lookup(weights[i] / weights[dominant]);
+    const auto w = i == dominant
+                       ? Complex::one()
+                       : cn.lookupMatrixWeight(weights[i] / weights[dominant]);
     p->e[i] = w.exactlyZero() ? mEdge::zero() : mEdge{edges[i].p, w};
   }
   return {p, edges[dominant].w};

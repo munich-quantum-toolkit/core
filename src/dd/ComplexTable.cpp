@@ -37,9 +37,8 @@ fp ComplexTable::cell(const fp val) const noexcept {
 }
 
 template <bool RootWeight>
-Complex ComplexTable::lookupImpl(const fp re, const fp im) {
+Complex ComplexTable::lookupImpl(const fp re, const fp im, const fp eps) {
   assert(!std::isnan(re) && !std::isnan(im));
-  const auto eps = ComplexNumbers::tolerance();
   // Static entries have one base-three digit per part. Matrix roots retain
   // nonzero magnitudes below tolerance.
   static constexpr unsigned DYNAMIC = 3U;
@@ -83,11 +82,13 @@ Complex ComplexTable::lookupImpl(const fp re, const fp im) {
 }
 
 Complex ComplexTable::lookup(const fp re, const fp im) {
-  return lookupImpl<false>(re, im);
+  return lookupImpl<false>(re, im, ComplexNumbers::tolerance());
 }
 
-Complex ComplexTable::lookupRoot(const fp re, const fp im) {
-  return lookupImpl<true>(re, im);
+Complex ComplexTable::lookupRoot(const fp re, const fp im,
+                                 const bool roundConstants) {
+  return lookupImpl<true>(re, im,
+                          roundConstants ? ComplexNumbers::tolerance() : 0.);
 }
 
 ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
