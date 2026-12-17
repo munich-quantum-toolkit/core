@@ -63,6 +63,84 @@ static void expectOpenQASMSampling(std::string_view source,
                        1, std::string(expected.rbegin(), expected.rend())));
 }
 
+static void expectRegisterReadout(mlir::QCOProgram qco) {
+  auto qc = value(std::move(qco).intoQC());
+  auto restored = value(qc.copy().intoQCO());
+  auto counts = value(
+      mlir::qco::sample(mlir::mqt::getEntryPoint(restored.module()), 1, 42));
+  ASSERT_EQ(counts.size(), 1);
+  EXPECT_EQ(counts.begin()->first, "11");
+  MQT_ASSERT_SUCCESS(std::move(restored).intoJeff());
+  auto qir = value(std::move(qc).intoQIR(mlir::QIRProfile::Adaptive));
+  auto session = value(qir::JitSession::create(
+      value(std::move(qir).intoLLVMIR()), "rotate", qir::Execution::Sampling,
+      42, nullptr, /*maxQubits=*/3));
+  std::vector<std::string> shots;
+  ASSERT_EQ(value(session->sample(2, shots)), 0);
+  EXPECT_EQ(shots, (std::vector<std::string>{"11", "11"}));
+}
+
+TEST(QIRExecution, ExecutesRuntimeRegisterPermutation) {
+  auto qco = value(mlir::QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @last(%reg: tensor<3x!qco.qubit>) -> (i1, tensor<3x!qco.qubit>) {
+      %two = arith.constant 2 : index
+      %tail, %q = qtensor.extract %reg[%two] : tensor<3x!qco.qubit>
+      %out, %result = qco.measure %q : !qco.qubit
+      %all = qtensor.insert %out into %tail[%two] : tensor<3x!qco.qubit>
+      return %result, %all : i1, tensor<3x!qco.qubit>
+    }
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %n = arith.constant 3 : index
+      %zero = arith.constant 0 : index
+      %reg = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %rest, %q = qtensor.extract %reg[%zero] : tensor<3x!qco.qubit>
+      %one = qco.x %q : !qco.qubit
+      %w, %bit = qco.measure %one : !qco.qubit
+      %cut = arith.index_castui %bit : i1 to index
+      %marked = qtensor.insert %w into %rest[%zero] : tensor<3x!qco.qubit>
+      %a, %b = qtensor.split %marked[%cut] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<3x!qco.qubit>
+      %result, %all = func.call @last(%rotated) : (tensor<3x!qco.qubit>) -> (i1, tensor<3x!qco.qubit>)
+      qtensor.dealloc %all : tensor<3x!qco.qubit>
+      return %bit, %result : i1, i1
+    }
+  })mlir"));
+  expectRegisterReadout(std::move(qco));
+}
+
+TEST(QIRExecution, SelectsBetweenIndependentAllocations) {
+  auto qco = value(mlir::QCOProgram::fromMLIRString(R"mlir(module {
+  func.func @main() -> (i1,i1) attributes {mqt.entry_point} {
+    %c1 = arith.constant 1 : index
+    %c0 = arith.constant 0 : index
+    %a = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+    %b = qtensor.alloc(%c1) : tensor<1x!qco.qubit>
+    %t, %q = qtensor.extract %b[%c0] : tensor<1x!qco.qubit>
+    %x = qco.x %q : !qco.qubit
+    %w, %bit = qco.measure %x : !qco.qubit
+    %ta, %qa = qtensor.extract %a[%c0] : tensor<1x!qco.qubit>
+    %wa, %second = qco.measure %qa : !qco.qubit
+    %ra = qtensor.insert %wa into %ta[%c0] : tensor<1x!qco.qubit>
+    %select = arith.xori %bit, %second : i1
+    %i = arith.index_castui %select : i1 to index
+    %r = qtensor.insert %w into %t[%c0] : tensor<1x!qco.qubit>
+    %j = qtensor.join %ra, %r : (tensor<1x!qco.qubit>, tensor<1x!qco.qubit>) -> tensor<2x!qco.qubit>
+    %v, %e = qtensor.extract %j[%i] : tensor<2x!qco.qubit>
+    %other = arith.subi %c1, %i : index
+    %u, %p = qtensor.extract %v[%other] : tensor<2x!qco.qubit>
+    %s, %d = qco.swap %e, %p : !qco.qubit, !qco.qubit
+    %f, %out = qco.measure %d : !qco.qubit
+    %rest = qtensor.insert %f into %u[%other] : tensor<2x!qco.qubit>
+    %all = qtensor.insert %s into %rest[%i] : tensor<2x!qco.qubit>
+    %l, %h = qtensor.split %all[%i] : tensor<2x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+    qtensor.dealloc %l : tensor<?x!qco.qubit>
+    qtensor.dealloc %h : tensor<?x!qco.qubit>
+    return %bit, %out : i1, i1
+  }
+})mlir"));
+  expectRegisterReadout(std::move(qco));
+}
+
 TEST(OpenQASMExecutionTest, ExecutesAffineQuantumSlices) {
   expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
 qubit[4] q;

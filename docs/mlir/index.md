@@ -111,7 +111,9 @@ representations it accepts.
 index is the prefix length and can be computed at runtime. Zero and the register
 length are valid cuts. `qtensor.join` concatenates complete registers in operand
 order. Joining the suffix before the prefix rotates the indexing without moving
-the qubits.
+the qubits. QC releases the original allocation once both slices have reached
+the end of their lifetime in the same block. QC import reconstructs disjoint
+slices borrowed by helper calls from their ordered references.
 
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:

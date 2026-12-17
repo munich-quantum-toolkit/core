@@ -24,6 +24,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/IR/ValueBoundsOpInterfaceImpl.h"
+#include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -45,18 +46,25 @@
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
+#include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <queue>
 #include <tuple>
 #include <utility>
 
@@ -184,12 +192,17 @@ static LogicalResult checkUnconvertedOp(Operation* op) {
 /// Check ownership and positional wire correspondence before changing any
 /// types.
 static LogicalResult verifyConversionInput(ModuleOp moduleOp,
-                                           AllocationMode& mode) {
+                                           AllocationMode& mode, bool& hasJoin,
+                                           bool& inlineBorrows) {
   DenseMap<Value, Value> origins;
   if (failed(qco::verifyLinearity(moduleOp, origins))) {
     return failure();
   }
 
+  llvm::SmallDenseSet<Value> runtimeViews;
+  auto isRuntime = [&](Value v) {
+    return runtimeViews.contains(origins.lookup(v)) || runtimeViews.contains(v);
+  };
   qco::TensorLifetimeAnalysis lifetimes;
   SmallVector<qtensor::FromElementsOp> buffers;
   const auto checkRegister = [&](Value tensor) -> LogicalResult {
@@ -226,7 +239,23 @@ static LogicalResult verifyConversionInput(ModuleOp moduleOp,
     if (auto function = dyn_cast<func::FuncOp>(op)) {
       return checkFunction(function, lifetimes);
     }
+    if (auto split = dyn_cast<qtensor::SplitOp>(op)) {
+      if (!getConstantIntValue(split.getIndex()) ||
+          isRuntime(split.getTensor())) {
+        runtimeViews.insert(split.getLeft());
+        runtimeViews.insert(split.getRight());
+      }
+      return WalkResult::advance();
+    }
+    if (auto join = dyn_cast<qtensor::JoinOp>(op)) {
+      hasJoin = true;
+      if (isRuntime(join.getLeft()) || isRuntime(join.getRight())) {
+        runtimeViews.insert(join.getResult());
+      }
+      return WalkResult::advance();
+    }
     if (auto call = dyn_cast<func::CallOp>(op)) {
+      inlineBorrows |= llvm::any_of(call.getOperands(), isRuntime);
       if (auto attrs = call.getResAttrsAttr()) {
         const auto count =
             qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
@@ -397,14 +426,14 @@ static LogicalResult lowerTensorAlloc(qtensor::AllocOp op, AllocationMode mode,
 /// Resolve ownership after all producers have been rewritten.
 ///
 /// A dominating allocation may follow its release in the textual block order.
-static LogicalResult lowerTensorRelease(qtensor::DeallocOp op,
+static LogicalResult lowerTensorRelease(qtensor::DeallocOp op, Value storage,
                                         AllocationMode mode,
                                         IRRewriter& rewriter) {
   rewriter.setInsertionPoint(op);
-  Value storage = op->getOperand(0);
+
   if (mode == AllocationMode::Dynamic ||
       storage.getDefiningOp<memref::AllocOp>()) {
-    rewriter.replaceOpWithNewOp<memref::DeallocOp>(op, storage);
+    memref::DeallocOp::create(rewriter, op.getLoc(), storage);
     return success();
   }
   if (mode == AllocationMode::Program) {
@@ -420,7 +449,6 @@ static LogicalResult lowerTensorRelease(qtensor::DeallocOp op,
       qc::DeallocOp::create(rewriter, op.getLoc(), qubit);
     }
   }
-  rewriter.eraseOp(op);
   return success();
 }
 
@@ -508,6 +536,119 @@ static void lowerBranch(Operation* op, IRRewriter& rewriter) {
 
 namespace {
 
+/// Keep the view graph symbolic. Visit only ancestors of an access, merging
+/// paths at each split before following the shared prefix.
+struct ViewIndices {
+  DenseMap<Value, Value> lengths;
+  DenseMap<Operation*, size_t> order;
+  struct Slot {
+    Value index;
+    Value selected;
+  };
+
+  // Views are resolved after loop arguments and call results have become
+  // references. Use the allocation operand for runtime-sized registers.
+  Value length(OpBuilder& rewriter, Value value, Location loc) {
+    if (auto size = lengths.lookup(value)) {
+      return size;
+    }
+    auto type = cast<ShapedType>(value.getType());
+    if (type.hasStaticShape()) {
+      return arith::ConstantIndexOp::create(rewriter, loc, type.getDimSize(0));
+    }
+    if (auto alloc = value.getDefiningOp<qtensor::AllocOp>()) {
+      return alloc.getSize();
+    }
+    if (auto alloc = value.getDefiningOp<memref::AllocOp>()) {
+      return alloc.getDynamicSizes().front();
+    }
+    return memref::DimOp::create(rewriter, loc, value, 0).getResult();
+  }
+
+  void add(OpBuilder& rewriter, Operation* op) {
+    order.try_emplace(op, order.size());
+    auto loc = op->getLoc();
+    auto size = length(rewriter, op->getOperand(0), loc);
+    auto rhs = op->getOperand(1);
+    if (isa<qtensor::SplitOp>(op)) {
+      lengths[op->getResult(0)] = rhs;
+      lengths[op->getResult(1)] =
+          rewriter.createOrFold<arith::SubIOp>(loc, size, rhs);
+    } else {
+      lengths[op->getResult(0)] = rewriter.createOrFold<arith::AddIOp>(
+          loc, size, length(rewriter, rhs, loc));
+    }
+  }
+
+  auto resolve(OpBuilder& rewriter, Location loc, Value view, Value index) {
+    llvm::SmallMapVector<Value, Slot, 4> slots;
+    std::priority_queue<std::pair<size_t, Operation*>> pending;
+    const auto put = [&](Value key, Slot slot) {
+      if (auto* op = key.getDefiningOp();
+          order.contains(op) && llvm::none_of(op->getResults(), [&](Value v) {
+            return slots.count(v);
+          })) {
+        pending.emplace(order.lookup(op), op);
+      }
+      slots[key] = slot;
+    };
+    const auto take = [&](Value key) {
+      auto slot = slots.lookup(key);
+      if (slot.index) {
+        slots.erase(key);
+      }
+      return slot;
+    };
+    put(view, {index, arith::ConstantIntOp::create(rewriter, loc, 1, 1)});
+    while (!pending.empty()) {
+      auto* op = pending.top().second;
+      pending.pop();
+      auto left = take(op->getResult(0));
+      if (auto split = dyn_cast<qtensor::SplitOp>(op)) {
+        auto right = take(split.getRight());
+        if (right.index) {
+          right.index = rewriter.createOrFold<arith::AddIOp>(
+              loc, split.getIndex(), right.index);
+          if (left.index) {
+            left.index = rewriter.createOrFold<arith::SelectOp>(
+                loc, left.selected, left.index, right.index);
+            left.selected = rewriter.createOrFold<arith::OrIOp>(
+                loc, left.selected, right.selected);
+          } else {
+            left = right;
+          }
+        }
+        if (left.index) {
+          put(op->getOperand(0), left);
+        }
+      } else if (left.index) {
+        auto size = length(rewriter, op->getOperand(0), loc);
+        auto before = rewriter.createOrFold<arith::CmpIOp>(
+            loc, arith::CmpIPredicate::slt, left.index, size);
+        auto known = getConstantIntValue(before);
+        if (!known || *known != 0) {
+          put(op->getOperand(0), {
+                                     left.index,
+                                     rewriter.createOrFold<arith::AndIOp>(
+                                         loc, before, left.selected),
+                                 });
+        }
+        if (!known || *known == 0) {
+          auto after = rewriter.createOrFold<arith::CmpIOp>(
+              loc, arith::CmpIPredicate::sle, size, left.index);
+          put(op->getOperand(1),
+              {
+                  rewriter.createOrFold<arith::SubIOp>(loc, left.index, size),
+                  rewriter.createOrFold<arith::AndIOp>(loc, after,
+                                                       left.selected),
+              });
+        }
+      }
+    }
+    return slots;
+  }
+};
+
 /// Lower the contents of each region before replacing its owner.
 ///
 /// Use operand ranges for wires, since a producer may already yield QC
@@ -521,6 +662,115 @@ struct Lowering {
   qc::QubitType qubitType;
   DictionaryAttr emptyAttributes;
   SmallVector<qtensor::DeallocOp> releases;
+  SmallVector<Operation*> views;
+  ViewIndices indices;
+
+  void lowerAccess(memref::LoadOp access) {
+    auto loc = access.getLoc();
+    auto slots = indices.resolve(rewriter, loc, access->getOperand(0),
+                                 access.getIndices().front());
+    if (slots.size() == 1) {
+      auto [storage, slot] = slots.front();
+      access->setOperands({storage, slot.index});
+      return;
+    }
+    // Only the selected register's local index is in bounds.
+    scf::IfOp first;
+    OpBuilder::InsertionGuard guard(rewriter);
+    for (auto& [storage, slot] : slots) {
+      auto load = [&] {
+        return memref::LoadOp::create(rewriter, loc, storage,
+                                      ValueRange{slot.index})
+            .getResult();
+      };
+      if (storage == slots.back().first) {
+        scf::YieldOp::create(rewriter, loc, load());
+        break;
+      }
+      auto branch = scf::IfOp::create(rewriter, loc, TypeRange{qubitType},
+                                      slot.selected, true, true);
+      if (first) {
+        scf::YieldOp::create(rewriter, loc, branch.getResults());
+      } else {
+        first = branch;
+      }
+      rewriter.setInsertionPointToEnd(&branch.getThenRegion().front());
+      scf::YieldOp::create(rewriter, loc, load());
+      rewriter.setInsertionPointToEnd(&branch.getElseRegion().front());
+    }
+    rewriter.replaceOp(access, first.getResults());
+  }
+
+  LogicalResult lowerViews() {
+    llvm::MapVector<Value, qtensor::DeallocOp> ends;
+    for (auto release : releases) {
+      ends[release->getOperand(0)] = release;
+    }
+    for (auto* view : views) {
+      rewriter.setInsertionPoint(view);
+      indices.add(rewriter, view);
+    }
+    // Propagate loads and lifetime ends backwards through the view graph.
+    // Both halves borrow the same allocation until the last half is released.
+    for (ArrayRef<Operation*> remaining = views; !remaining.empty();
+         remaining = remaining.drop_back()) {
+      auto* view = remaining.back();
+      qtensor::DeallocOp end;
+      for (Value result : view->getResults()) {
+        if (auto release = ends.lookup(result)) {
+          ends.erase(result);
+          if (end && end->getBlock() != release->getBlock()) {
+            return view->emitOpError(
+                "split registers must end in the same block");
+          }
+          if (!end || (end != release && end->isBeforeInBlock(release))) {
+            end = release;
+          }
+        }
+        for (auto& use : llvm::make_early_inc_range(result.getUses())) {
+          auto* user = use.getOwner();
+          auto loc = user->getLoc();
+          rewriter.setInsertionPoint(user);
+          if (auto access = dyn_cast<memref::LoadOp>(user)) {
+            lowerAccess(access);
+          } else if (isa<func::CallOp>(user)) {
+            // Borrowed function arguments have fixed extents.
+            auto type = cast<MemRefType>(referenceType(result.getType()));
+            auto buffer = memref::AllocaOp::create(rewriter, loc, type);
+            for (int64_t i = 0; i < type.getDimSize(0); ++i) {
+              Value index = arith::ConstantIndexOp::create(rewriter, loc, i);
+              auto access = memref::LoadOp::create(rewriter, loc, qubitType,
+                                                   result, ValueRange{index});
+              memref::StoreOp::create(rewriter, loc, access.getResult(), buffer,
+                                      ValueRange{index});
+              rewriter.setInsertionPoint(access);
+              lowerAccess(access);
+              rewriter.setInsertionPoint(user);
+            }
+            use.set(buffer);
+          }
+        }
+      }
+      if (end) {
+        ends[view->getOperand(0)] = end;
+        if (isa<qtensor::JoinOp>(view)) {
+          ends[view->getOperand(1)] = end;
+        }
+      }
+    }
+    for (auto [storage, release] : ends) {
+      if (failed(lowerTensorRelease(release, storage, mode, rewriter))) {
+        return failure();
+      }
+    }
+    for (auto release : releases) {
+      rewriter.eraseOp(release);
+    }
+    for (auto* view : llvm::reverse(views)) {
+      rewriter.eraseOp(view);
+    }
+    return success();
+  }
 
   Lowering(MLIRContext* context, AllocationMode allocationMode)
       : mode(allocationMode), rewriter(context),
@@ -622,6 +872,8 @@ struct Lowering {
       return lowerTensorAlloc(alloc, mode, rewriter);
     } else if (auto buf = dyn_cast<qtensor::FromElementsOp>(op)) {
       return lowerBuffer(buf, operands, mode, rewriter);
+    } else if (isa<qtensor::SplitOp, qtensor::JoinOp>(op)) {
+      views.push_back(op);
     } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
       releases.push_back(release);
     } else if (isa<qtensor::ExtractOp>(op)) {
@@ -646,12 +898,100 @@ struct Lowering {
   }
 };
 
+} // namespace
+
+/// Register operations in source order, grouped by the storage they share.
+/// Unrelated allocations (including loop-carried ones) need no legalization.
+static auto registerGroups(Block& block) {
+  llvm::EquivalenceClasses<Value> groups;
+  SmallVector<std::pair<Value, Operation*>> ops;
+  for (auto& op : block) {
+    if (!isa<qtensor::AllocOp, qtensor::ExtractOp, qtensor::InsertOp,
+             qtensor::JoinOp, qtensor::SplitOp, qtensor::DeallocOp>(op)) {
+      continue;
+    }
+    auto key = isa<qtensor::DeallocOp>(op) ? op.getOperand(0) : op.getResult(0);
+    for (auto operand : op.getOperands()) {
+      if (isa<RankedTensorType>(operand.getType())) {
+        groups.unionSets(key, operand);
+      }
+    }
+    if (auto split = dyn_cast<qtensor::SplitOp>(op)) {
+      groups.unionSets(key, split.getRight());
+    }
+    ops.emplace_back(key, &op);
+  }
+  llvm::MapVector<Value, SmallVector<Operation*>> sets;
+  for (auto [key, op] : ops) {
+    if (groups.contains(key)) {
+      sets[groups.getLeaderValue(key)].push_back(op);
+    }
+  }
+  return sets;
+}
+
+static bool hasRuntimeIndex(Operation* op) {
+  if (auto split = dyn_cast<qtensor::SplitOp>(op)) {
+    return !getConstantIntValue(split.getIndex());
+  }
+  auto extract = dyn_cast<qtensor::ExtractOp>(op);
+  return extract && !getConstantIntValue(extract.getIndex());
+}
+
+/// Give locally owned registers one index space when an access can select
+/// between allocations. Represent their original intervals as ordinary splits.
+static LogicalResult packJoinedRegisters(ArrayRef<Operation*> ops) {
+  SmallVector<qtensor::AllocOp> set;
+  for (auto* op : ops) {
+    if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+      set.push_back(alloc);
+    }
+  }
+  if (set.size() < 2 || !llvm::any_of(ops, hasRuntimeIndex)) {
+    return success();
+  }
+  IRRewriter rewriter(set.front().getContext());
+  auto first = set.front();
+  int64_t total = 0;
+  for (auto alloc : set) {
+    auto size = getConstantIntValue(alloc.getSize());
+    if (!size || !alloc->getDiscardableAttrDictionary().empty()) {
+      return success();
+    }
+    if (llvm::AddOverflow(total, *size, total) != 0) {
+      return alloc.emitError("combined register length overflows");
+    }
+  }
+  rewriter.setInsertionPoint(first);
+  auto loc = first.getLoc();
+  Value storage = qtensor::AllocOp::create(
+      rewriter, loc,
+      arith::ConstantIndexOp::create(rewriter, loc, total).getResult());
+  for (auto alloc : ArrayRef(set).drop_back()) {
+    auto width = *getConstantIntValue(alloc.getSize());
+    total -= width;
+    auto rest = total == getConstantIntValue(set.back().getSize())
+                    ? set.back().getType()
+                    : cast<RankedTensorType>(storage.getType()).clone({total});
+    auto split = qtensor::SplitOp::create(
+        rewriter, loc, alloc.getType(), rest, storage,
+        arith::ConstantIndexOp::create(rewriter, loc, width).getResult());
+    rewriter.replaceOp(alloc, split.getLeft());
+    storage = split.getRight();
+  }
+  rewriter.replaceOp(set.back(), storage);
+  return success();
+}
+
+namespace {
+
 /// Convert QCO's linear SSA chains to QC qubit references.
 struct QCOToQC final : impl::QCOToQCBase<QCOToQC> {
   using QCOToQCBase::QCOToQCBase;
 
   void getDependentDialects(DialectRegistry& registry) const override {
     QCOToQCBase::getDependentDialects(registry);
+    func::registerInlinerExtension(registry);
     arith::registerValueBoundsOpInterfaceExternalModels(registry);
   }
 
@@ -659,10 +999,35 @@ protected:
   void runOnOperation() override {
     auto moduleOp = getOperation();
     auto mode = AllocationMode::Unset;
-    if (failed(verifyConversionInput(moduleOp, mode))) {
+    bool hasJoin = false;
+    bool inlineBorrows = false;
+    if (failed(verifyConversionInput(moduleOp, mode, hasJoin, inlineBorrows))) {
       return signalPassFailure();
     }
 
+    if (mode == AllocationMode::Dynamic) {
+      // A reference buffer loses the relationship between independently
+      // indexed slots. Resolve runtime permutations inside borrowed helpers.
+      if (inlineBorrows) {
+        OpPassManager pm(ModuleOp::getOperationName());
+        pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+        if (failed(runPipeline(pm, moduleOp))) {
+          return signalPassFailure();
+        }
+      }
+      if (hasJoin) {
+        for (auto func : moduleOp.getOps<func::FuncOp>()) {
+          for (auto& block : func) {
+            auto sets = registerGroups(block);
+            for (auto& group : llvm::make_second_range(sets)) {
+              if (failed(packJoinedRegisters(group))) {
+                return signalPassFailure();
+              }
+            }
+          }
+        }
+      }
+    }
     Lowering lowering(&getContext(), mode);
     auto result = moduleOp.walk(
         [&](Operation* op) -> WalkResult { return lowering.lower(op); });
@@ -673,10 +1038,8 @@ protected:
     for (auto function : lowering.functions) {
       lowerFunction(function);
     }
-    for (auto release : lowering.releases) {
-      if (failed(lowerTensorRelease(release, mode, lowering.rewriter))) {
-        return signalPassFailure();
-      }
+    if (failed(lowering.lowerViews())) {
+      return signalPassFailure();
     }
   }
 };

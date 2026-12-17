@@ -142,6 +142,12 @@ struct LoweringState {
 
   /// Immutable qubit reference buffers, in slot order.
   DenseMap<Value, SmallVector<Value>> referenceBuffers;
+  // Keep contiguous runs together, in helper argument order.
+  struct Slice {
+    memref::LoadOp first;
+    int64_t width;
+  };
+  DenseMap<Value, SmallVector<Slice, 1>> slices;
 };
 
 } // namespace
@@ -239,6 +245,18 @@ static bool isOwnedBufferElement(Value qubit) {
   return true;
 }
 
+/// Return the extent when it is known, including constant dynamic sizes.
+static std::optional<int64_t> registerExtent(Value reg) {
+  const auto size = cast<MemRefType>(reg.getType()).getDimSize(0);
+  if (!ShapedType::isDynamic(size)) {
+    return size;
+  }
+  if (auto alloc = reg.getDefiningOp<memref::AllocOp>()) {
+    return getConstantIntValue(alloc.getDynamicSizes().front());
+  }
+  return std::nullopt;
+}
+
 /// Validates a static reference buffer and records its slots.
 [[nodiscard]] static LogicalResult
 collectReferenceBuffer(memref::AllocaOp allocation, LoweringState& state,
@@ -260,6 +278,7 @@ collectReferenceBuffer(memref::AllocaOp allocation, LoweringState& state,
     auto store = dyn_cast<memref::StoreOp>(user);
     if (!store || store->getBlock() != allocation->getBlock() ||
         (!store.getValue().getDefiningOp<qc::StaticOp>() &&
+         !store.getValue().getDefiningOp<memref::LoadOp>() &&
          !isOwnedBufferElement(store.getValue()))) {
       continue;
     }
@@ -273,15 +292,69 @@ collectReferenceBuffer(memref::AllocaOp allocation, LoweringState& state,
   }
 
   auto reg = allocation.getResult();
-  auto& elements = state.referenceBuffers[allocation];
-  elements.reserve(initializers.size());
   Operation* finalInitialization = nullptr;
   for (auto store : initializers) {
     if (!store) {
       return allocation.emitOpError(
           "reference buffers must be fully initialized");
     }
+    if (finalInitialization == nullptr ||
+        finalInitialization->isBeforeInBlock(store)) {
+      finalInitialization = store;
+    }
+  }
+  const auto first = initializers.front().getValue();
+  auto borrowed = first.getDefiningOp<memref::LoadOp>();
+  for (auto* user : allocation->getUsers()) {
+    if (isa<memref::StoreOp>(user)) {
+      if (borrowed) {
+        auto slot = getConstantIntValue(
+            cast<memref::StoreOp>(user).getIndices().front());
+        if (!slot || *slot < 0 || *slot >= type.getDimSize(0) ||
+            initializers[*slot] != user) {
+          return user->emitOpError("cannot overwrite a borrowed register");
+        }
+      }
+      continue;
+    }
+    if (!(isa<func::CallOp>(user) ||
+          (!borrowed && isa<memref::LoadOp>(user))) ||
+        !dominance.properlyDominates(finalInitialization, user)) {
+      return user->emitOpError("reference initialization must precede "
+                               "all register loads and helper calls");
+    }
+  }
+  if (borrowed) {
+    auto& slices = state.slices[reg];
+    RegisterAccess previous;
+    for (auto store : initializers) {
+      auto load = store.getValue().getDefiningOp<memref::LoadOp>();
+      if (!load) {
+        return store.emitOpError("cannot mix owned and borrowed qubits");
+      }
+      auto access = state.accessFor(load);
+      auto extent = registerExtent(access.reg);
+      if (access.position &&
+          (*access.position < 0 || (extent && *access.position >= *extent))) {
+        return store.emitOpError("borrowed register is out of bounds");
+      }
+      if (previous.reg == access.reg && previous.position && access.position &&
+          *access.position - *previous.position == 1) {
+        ++slices.back().width;
+      } else {
+        slices.push_back({load, 1});
+      }
+      previous = access;
+    }
+    return success();
+  }
+  auto& elements = state.referenceBuffers[allocation];
+  elements.reserve(initializers.size());
+  for (auto store : initializers) {
     auto qubit = store.getValue();
+    if (qubit.getDefiningOp<memref::LoadOp>()) {
+      return store.emitOpError("cannot mix owned and borrowed qubits");
+    }
     if (!state.accesses
              .try_emplace(qubit,
                           RegisterAccess{
@@ -293,10 +366,6 @@ collectReferenceBuffer(memref::AllocaOp allocation, LoweringState& state,
                                "initialized once per slot");
     }
     elements.push_back(qubit);
-    if (finalInitialization == nullptr ||
-        finalInitialization->isBeforeInBlock(store)) {
-      finalInitialization = store;
-    }
   }
   for (auto reference : elements) {
     const bool owned = !reference.getDefiningOp<qc::StaticOp>();
@@ -312,16 +381,6 @@ collectReferenceBuffer(memref::AllocaOp allocation, LoweringState& state,
             "reference buffers must precede physical qubit uses and owned "
             "qubit releases");
       }
-    }
-  }
-  for (auto* user : allocation->getUsers()) {
-    if (isa<memref::StoreOp>(user)) {
-      continue;
-    }
-    if (!isa<memref::LoadOp, func::CallOp>(user) ||
-        !dominance.properlyDominates(finalInitialization, user)) {
-      return user->emitOpError("reference initialization must precede "
-                               "all register loads and helper calls");
     }
   }
   return success();
@@ -343,6 +402,18 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
       if (isQubitMemrefType(operand.getType()) &&
           !borrowedRegisters.insert(operand).second) {
         return call.emitOpError("requires distinct borrowed register operands");
+      }
+    }
+    for (auto view : operands) {
+      auto slices = state.slices.find(view);
+      if (slices == state.slices.end()) {
+        continue;
+      }
+      for (auto slice : slices->second) {
+        if (borrowedRegisters.contains(slice.first.getMemref())) {
+          return call.emitOpError(
+              "cannot borrow a register together with a slice of it");
+        }
       }
     }
   }
@@ -481,18 +552,6 @@ static LogicalResult checkRegisterUsers(Value ref, bool canRelease) {
     }
   }
   return success();
-}
-
-/// Return the extent when it is known, including constant dynamic sizes.
-static std::optional<int64_t> registerExtent(Value reg) {
-  const auto size = cast<MemRefType>(reg.getType()).getDimSize(0);
-  if (!ShapedType::isDynamic(size)) {
-    return size;
-  }
-  if (auto alloc = reg.getDefiningOp<memref::AllocOp>()) {
-    return getConstantIntValue(alloc.getDynamicSizes().front());
-  }
-  return std::nullopt;
 }
 
 /// Check source identities before coalescing static qubits. Only operations
@@ -708,7 +767,8 @@ static std::optional<int64_t> registerExtent(Value reg) {
     }
   }
   for (auto store : stores) {
-    if (failed(checkRegisterStore(store, state))) {
+    if (!state.slices.contains(store.getMemref()) &&
+        failed(checkRegisterStore(store, state))) {
       return failure();
     }
   }
@@ -927,7 +987,13 @@ struct Scope {
         if (auto access = state.accessFor(value); access.reg) {
           addSlot(access.reg, access.position, access.index);
         } else if (isQubitMemrefType(value.getType())) {
-          addSlot(value, std::nullopt, {});
+          if (auto it = state.slices.find(value); it != state.slices.end()) {
+            for (auto slice : it->second) {
+              addSlot(slice.first.getMemref(), std::nullopt, {});
+            }
+          } else {
+            addSlot(value, std::nullopt, {});
+          }
         } else if (isa<qc::QubitType>(value.getType()) &&
                    value.getParentRegion() != &region) {
           refs.insert(value);
@@ -1133,6 +1199,89 @@ struct Scope {
   }
 
   LogicalResult lowerCall(func::CallOp op) {
+    struct Borrow {
+      Value view;
+      RegisterAccess slice;
+      int64_t width;
+      Value part{};
+      Value suffix{};
+      Type sourceType{};
+    };
+    SmallVector<Borrow, 2> borrows;
+    llvm::SmallDenseSet<Value, 2> sources;
+    auto loc = op.getLoc();
+    for (auto operand : op.getOperands()) {
+      if (auto it = state.slices.find(operand); it != state.slices.end()) {
+        for (auto [load, width] : it->second) {
+          auto source = load.getMemref();
+          sources.insert(source);
+          borrows.push_back({
+              .view = operand,
+              .slice = {source, load.getIndices().front()},
+              .width = width,
+          });
+        }
+      }
+    }
+    if (!sources.empty()) {
+      for (auto operand : op.getOperands()) {
+        auto access = state.accessFor(operand);
+        if (sources.contains(access.reg)) {
+          borrows.push_back({.view = operand, .slice = access, .width = 1});
+        }
+      }
+    }
+    // Peel disjoint intervals from the right so earlier offsets stay valid.
+    auto order = llvm::map_to_vector(borrows, [](Borrow& b) { return &b; });
+    llvm::sort(order, [](const Borrow* a, const Borrow* b) {
+      return a->slice.position > b->slice.position;
+    });
+    DenseMap<Value, std::optional<int64_t>> limits;
+    for (auto* borrow : order) {
+      auto& [view, slice, width, part, suffix, sourceType] = *borrow;
+      if (slice.position && *slice.position < 0) {
+        return op.emitOpError("borrowed operand is out of bounds");
+      }
+      auto [it, first] = limits.try_emplace(slice.reg, slice.position);
+      if (!first && (!it->second || !slice.position ||
+                     *it->second - *slice.position < width)) {
+        return op.emitOpError("requires disjoint borrowed slices");
+      }
+      it->second = slice.position;
+      auto& reg = registers[slice.reg];
+      if (!reg.tensor) {
+        return op.emitOpError(
+            "borrowed register requires live storage in the same scope");
+      }
+      auto source = flush(loc, slice.reg);
+      sourceType = source.getType();
+      auto start = qtensor::SplitOp::create(rewriter, loc, source, slice.index);
+      auto size = arith::ConstantIndexOp::create(rewriter, loc, width);
+      auto end =
+          qtensor::SplitOp::create(rewriter, loc, start.getRight(), size);
+      reg.tensor = start.getLeft();
+      suffix = end.getRight();
+      part = end.getLeft();
+    }
+    // Assemble in argument order, undoing both steps after the call.
+    Value zero;
+    for (auto& borrow : borrows) {
+      if (isa<qc::QubitType>(borrow.view.getType())) {
+        if (!zero) {
+          zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
+        }
+        auto slot =
+            qtensor::ExtractOp::create(rewriter, loc, borrow.part, zero);
+        qubits[borrow.view] = slot.getResult();
+        borrow.part = slot.getOutTensor();
+        continue;
+      }
+      auto& tensor = registers[borrow.view].tensor;
+      tensor = tensor
+                   ? qtensor::JoinOp::create(rewriter, loc, tensor, borrow.part)
+                         .getResult()
+                   : borrow.part;
+    }
     auto args = prepare(op);
     auto types = llvm::map_to_vector(op.getResultTypes(), convertQCType);
     for (const auto& wire : args.wires) {
@@ -1147,6 +1296,32 @@ struct Scope {
       call.setResAttrsAttr(rewriter.getArrayAttr(results));
     }
     commit(op.getLoc(), args, call.getResults().drop_front(op.getNumResults()));
+    for (auto& borrow : borrows) {
+      if (isa<qc::QubitType>(borrow.view.getType())) {
+        borrow.part = qtensor::InsertOp::create(
+            rewriter, loc, qubits.lookup(borrow.view), borrow.part, zero);
+        qubits.erase(borrow.view);
+        continue;
+      }
+      auto& tensor = registers[borrow.view].tensor;
+      if (tensor.getType() == borrow.part.getType()) {
+        borrow.part = tensor;
+        registers.erase(borrow.view);
+      } else {
+        auto width =
+            arith::ConstantIndexOp::create(rewriter, loc, borrow.width);
+        auto split = qtensor::SplitOp::create(rewriter, loc, tensor, width);
+        borrow.part = split.getLeft();
+        tensor = split.getRight();
+      }
+    }
+    for (auto* borrow : llvm::reverse(order)) {
+      auto end =
+          qtensor::JoinOp::create(rewriter, loc, borrow->part, borrow->suffix);
+      auto& prefix = registers[borrow->slice.reg].tensor;
+      prefix = qtensor::JoinOp::create(rewriter, loc, borrow->sourceType,
+                                       prefix, end);
+    }
     for (auto [i, source] : llvm::enumerate(op.getResults())) {
       if (isa<qc::QubitType>(source.getType())) {
         qubits[source] = call.getResult(i);
@@ -1194,6 +1369,9 @@ struct Scope {
       if (isa<func::FuncOp>(op->getParentOp()) && !qc::hasLocalRelease(op)) {
         toRelease.push_back(storage);
       }
+      return success();
+    }
+    if (state.slices.contains(storage)) {
       return success();
     }
     SmallVector<Value> elements;

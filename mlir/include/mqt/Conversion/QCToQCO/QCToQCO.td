@@ -31,7 +31,10 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
     control flow can carry individual slots when their indices are statically
     in bounds. Dynamic accesses and whole-register uses require the complete
     tensor. A store may initialize a slot in a reference buffer or write the
-    same reference back to its slot. Reference buffers become tensors of
+    same reference back to its slot. A buffer initialized from register
+    loads may pass disjoint slices to helpers. The pass joins the slices in
+    argument order and restores each source register after the call.
+    Buffers initialized from individual qubits become tensors of
     distinct physical qubits or, in
     [gate-set synthesis](target_compilation.md#gate-set-synthesis), program
     qubits. Static qubit references are hoisted and coalesced as needed.

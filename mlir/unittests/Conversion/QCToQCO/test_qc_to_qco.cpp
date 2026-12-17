@@ -2474,6 +2474,58 @@ TEST_F(QCToQCORegressionTest, RoundTripsBorrowedRegistersThroughNestedHelpers) {
   }
 }
 
+TEST_F(QCToQCORegressionTest, ReborrowsRuntimeSliceAndDisjointScalar) {
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func private @flip(%slice: memref<1x!qc.qubit>) {
+      %zero = arith.constant 0 : index
+      %q = memref.load %slice[%zero] : memref<1x!qc.qubit>
+      qc.x %q : !qc.qubit
+      return
+    }
+    func.func private @flipBoth(%slice: memref<1x!qc.qubit>, %q: !qc.qubit) {
+      qc.x %q : !qc.qubit
+      func.call @flip(%slice) : (memref<1x!qc.qubit>) -> ()
+      return
+    }
+    func.func private @nested(%reg: memref<2x!qc.qubit>, %i: index) {
+      %zero = arith.constant 0 : index
+      %slice = memref.alloca() : memref<1x!qc.qubit>
+      %q = memref.load %reg[%i] : memref<2x!qc.qubit>
+      memref.store %q, %slice[%zero] : memref<1x!qc.qubit>
+      func.call @flip(%slice) : (memref<1x!qc.qubit>) -> ()
+      return
+    }
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %reg = memref.alloc() : memref<2x!qc.qubit>
+      func.call @nested(%reg, %one) : (memref<2x!qc.qubit>, index) -> ()
+      %slice = memref.alloca() : memref<1x!qc.qubit>
+      %left = memref.load %reg[%zero] : memref<2x!qc.qubit>
+      %right = memref.load %reg[%one] : memref<2x!qc.qubit>
+      memref.store %left, %slice[%zero] : memref<1x!qc.qubit>
+      func.call @flipBoth(%slice, %right) : (memref<1x!qc.qubit>, !qc.qubit) -> ()
+      %a = qc.measure %left : !qc.qubit -> i1
+      %b = qc.measure %right : !qc.qubit -> i1
+      memref.dealloc %reg : memref<2x!qc.qubit>
+      return %a, %b : i1, i1
+    }
+  })mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  for (unsigned round = 0; round < 2; ++round) {
+    ASSERT_TRUE(succeeded(runQCToQCOConversion(*moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+    auto counts = qco::sample(mlir::mqt::getEntryPoint(*moduleOp), 8, 17);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, "01");
+    EXPECT_EQ(counts->begin()->second, 8U);
+    ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
+  }
+}
+
 TEST_F(QCToQCORegressionTest, RoundTripsStableBorrowedRegister) {
   context.getOrLoadDialect<cbit::CBitDialect>();
   const std::string source = R"mlir(module {

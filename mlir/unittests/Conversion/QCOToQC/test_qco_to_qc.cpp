@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
+#include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -745,6 +746,45 @@ module {
   EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
       moduleOp->getOperation(), original->getOperation(),
       OperationEquivalence::Flags::None));
+}
+
+TEST(QCOToQCRegressionTest, RoundTripsBorrowedPermutation) {
+  DialectRegistry registry;
+  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                  qtensor::QTensorDialect, arith::ArithDialect,
+                  func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
+  MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  qco::QCOProgramBuilder builder(&context);
+  builder.initialize();
+  auto type = RankedTensorType::get({3}, qco::QubitType::get(&context));
+  auto helper =
+      builder.createFunction("mark", TypeRange{type}, [&](ValueRange args) {
+        auto [rest, q] = builder.qtensorExtract(args.front(), 0);
+        return SmallVector<Value>{builder.qtensorInsert(builder.x(q), rest, 0)};
+      });
+  auto [left, right] = builder.qtensorSplit(builder.qtensorAlloc(3), 2);
+  auto updated = builder.call(helper, {builder.qtensorJoin(right, left)});
+  builder.qtensorDealloc(updated.front());
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
+  auto& entry = mlir::mqt::getEntryPoint(*moduleOp).getBody().front();
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<memref::AllocOp>()));
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<memref::DeallocOp>()));
+  auto stores = entry.getOps<memref::StoreOp>();
+  ASSERT_EQ(std::distance(stores.begin(), stores.end()), 3);
+  auto source = (*stores.begin()).getValue().getDefiningOp<memref::LoadOp>();
+  ASSERT_TRUE(source);
+  EXPECT_EQ(source.getIndices()
+                .front()
+                .getDefiningOp<arith::ConstantIndexOp>()
+                .value(),
+            2);
+  PassManager pm(&context);
+  pm.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<func::CallOp>()));
 }
 
 TEST(QCOToQCRegressionTest, RetainsQubitRegisterName) {
