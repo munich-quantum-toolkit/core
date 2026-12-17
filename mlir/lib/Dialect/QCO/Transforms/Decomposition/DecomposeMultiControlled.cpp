@@ -1676,21 +1676,18 @@ class ToffoliPairs {
 
   // On a = 1, a CX from a flips the bit and a gate controlled by !a is idle.
   Bit onOne(Bit b, Bit a, CtrlOp first = {}) {
-    if (!products_) {
-      return b;
-    }
     while (auto ctrl = b.root.getDefiningOp<CtrlOp>()) {
-      if (ctrl.getNumTargets() != 1 || pairs_.contains(ctrl) ||
+      if (!products_ || ctrl.getNumTargets() != 1 || pairs_.contains(ctrl) ||
           (first && (ctrl->getBlock() != first->getBlock() ||
                      ctrl->isBeforeInBlock(first)))) {
         break;
       }
-      if (isCX(ctrl) && bit(ctrl.getInputControl(0)) == a) {
-        b.flipped = !b.flipped;
-      } else if (!llvm::any_of(ctrl.getControlsIn(),
-                               [&](Value c) { return bit(c) == !a; })) {
+      const bool flip = isCX(ctrl) && bit(ctrl.getInputControl(0)) == a;
+      if (!flip && llvm::none_of(ctrl.getControlsIn(),
+                                 [&](Value c) { return bit(c) == !a; })) {
         break;
       }
+      b.flipped = b.flipped != flip;
       auto in = bit(ctrl.getInputTarget(0));
       b = {in.root, in.flipped != b.flipped};
     }
@@ -1700,37 +1697,35 @@ class ToffoliPairs {
   // On a = 0 the controlled operations disappear and opposite phases
   // cancel. The two CXs on b then cancel too. On a = 1 they implement
   // the original CCXs. Reject any other use of the target.
-  std::optional<size_t> redundantControl(CtrlOp first, CtrlOp last) {
+  Pair exactPair(CtrlOp first, CtrlOp last, size_t reversed) {
+    const Pair standard{first, reversed, Kind::Standard, 0};
     Bit common;
     std::optional<double> phase;
     for (WireIterator it(last.getInputTarget(0));
          it.qubit() != first.getOutputTarget(0); --it) {
       if (auto ctrl = dyn_cast<CtrlOp>(*it)) {
         if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
-            ctrl.getOutputTarget(0) != it.qubit()) {
-          return {};
+            ctrl.getOutputTarget(0) != it.qubit() ||
+            (common.root && bit(ctrl.getInputControl(0)) != common)) {
+          return standard;
         }
-        auto control = bit(ctrl.getInputControl(0));
-        if (common.root && control != common) {
-          return {};
-        }
-        common = control;
+        common = bit(ctrl.getInputControl(0));
       } else if (isa<POp, RZOp>(*it)) {
         const auto angle = mqt::valueToDouble((*it)->getOperand(1));
         if (!angle || (phase && *phase != -*angle)) {
-          return {};
+          return standard;
         }
         phase = phase ? std::nullopt : angle;
       } else {
-        return {};
+        return standard;
       }
     }
     for (auto [i, control] : llvm::enumerate(first.getControlsIn())) {
-      if (common.root && !phase && common == bit(control)) {
-        return i;
+      if (!phase && common == bit(control)) {
+        return Pair{first, reversed, Kind::Drop, 1 - i};
       }
     }
-    return {};
+    return standard;
   }
 
   // ab XOR d(a XOR b) = a XOR (a XOR d)(a XOR b). Keep d and the
@@ -1794,70 +1789,54 @@ class ToffoliPairs {
     return true;
   }
 
-  // The target identifies the opening gate, including across nested pairs.
-  [[nodiscard]] CtrlOp opening(CtrlOp last, Bit t) const {
-    auto first = t.root.getDefiningOp<CtrlOp>();
-    if (t.flipped || !isControlledX(first) ||
+  // For a fixed leading control a, the RCCX phase depends on ab and at.
+  // Only compare b and t on a = 1. An idle target also permits a single
+  // complemented factor, leaving the other as a CX control.
+  std::optional<Pair> match(CtrlOp last, size_t j, bool flipA) {
+    auto t = bit(last.getInputTarget(0));
+    auto a = bit(last.getInputControl(j));
+    a.flipped = a.flipped != flipA;
+    auto target = !flipA && last.getNumControls() == 2 ? onOne(t, a) : t;
+    auto first = target.root.getDefiningOp<CtrlOp>();
+    if (target.flipped || !isControlledX(first) ||
         first.getNumControls() != last.getNumControls() ||
         first->getBlock() != last->getBlock() || pairs_.contains(first) ||
-        first.getOutputTarget(0) != t.root) {
+        first.getOutputTarget(0) != target.root) {
       return {};
     }
-    return first;
-  }
-
-  std::optional<Pair> match(CtrlOp last, Bit t) {
-    // With a fixed, the RCCX phases only depend on b and t when a is one.
-    // Try both control orders before looking for a single-CX correction.
-    constexpr std::array orders{
-        std::pair{0U, false},
-        std::pair{1U, false},
-        std::pair{0U, true},
-        std::pair{1U, true},
-    };
-    for (auto [j, complement] :
-         llvm::ArrayRef(orders).take_front(products_ ? orders.size() : 1)) {
-      auto a = bit(last.getInputControl(j));
-      a.flipped = a.flipped != complement;
-      auto target = complement ? t : onOne(t, a);
-      auto first = opening(last, target);
-      if (!first) {
-        continue;
-      }
-      const size_t i = bit(first.getInputControl(0)) == a ? 0 : 1;
-      if (i != 0 && bit(first.getInputControl(1)) != a) {
-        continue;
-      }
-      auto b = bit(first.getInputControl(1 - i));
-      auto end = bit(last.getInputControl(1 - j));
-      auto after = b == end ? end : onOne(end, a, first);
-      const bool idle = first.getOutputTarget(0) == last.getInputTarget(0);
-      // ab XOR (!a)b' = b' if ab = ab'. Likewise ab XOR a(!b) = a.
-      if (idle && complement && b == after) {
-        return Pair{first, i ^ j, Kind::Correction, 1 - i};
-      }
-      if (idle && !complement && b == !after) {
-        return Pair{first, i ^ j, Kind::Correction, i};
-      }
-      if (complement || b != after) {
-        continue;
-      }
-      // Only unconditional restoration can justify an enclosing pair.
-      if (target == t) {
-        restore(first, last);
-      }
-      if (products_ && idle) {
-        return Pair{first, i ^ j, Kind::Cancel, i};
-      }
-      if (b != end || target != t) {
-        return Pair{first, i ^ j, Kind::Relative, i};
-      }
-      if (auto drop = redundantControl(first, last)) {
-        return Pair{first, i ^ j, Kind::Drop, 1 - *drop};
-      }
-      return Pair{first, i ^ j, Kind::Standard, 0};
+    auto controls = first.getControlsIn();
+    auto common = llvm::find_if(controls, [&](Value c) { return bit(c) == a; });
+    if (common == controls.end()) {
+      return {};
     }
-    return {};
+    // A CX pair only restores a bit for an enclosing Toffoli.
+    if (last.getNumControls() == 1) {
+      restore(first, last);
+      return {};
+    }
+    const auto i = static_cast<size_t>(common - controls.begin());
+    auto b = bit(first.getInputControl(1 - i));
+    auto end = bit(last.getInputControl(1 - j));
+    auto after = onOne(end, a, first);
+    const bool idle =
+        products_ && first.getOutputTarget(0) == last.getInputTarget(0);
+    const auto flips = static_cast<unsigned>(flipA) +
+                       static_cast<unsigned>(b.flipped != after.flipped);
+    if (b.root != after.root || flips > (idle ? 1U : 0U)) {
+      return {};
+    }
+    // Only unconditional restoration can justify an enclosing pair.
+    if (flips == 0 && target == t) {
+      restore(first, last);
+    }
+    if (idle) {
+      const auto kind = flips == 0 ? Kind::Cancel : Kind::Correction;
+      return Pair{first, i ^ j, kind, flipA ? 1 - i : i};
+    }
+    if (b != end || target != t) {
+      return Pair{first, i ^ j, Kind::Relative, i};
+    }
+    return exactPair(first, last, i ^ j);
   }
 
   void restore(CtrlOp first, CtrlOp last) {
@@ -1874,18 +1853,20 @@ public:
     if (!isControlledX(last) || mayBeGraphRegion(*last->getParentRegion())) {
       return;
     }
-    auto t = bit(last.getInputTarget(0));
-    // CX pairs only restore bits for surrounding Toffolis.
-    if (last.getNumControls() == 1) {
-      if (auto first = opening(last, t);
-          first &&
-          bit(first.getInputControl(0)) == bit(last.getInputControl(0))) {
-        restore(first, last);
-      }
-      return;
+    constexpr std::array orders{
+        std::pair{0U, false},
+        std::pair{1U, false},
+        std::pair{0U, true},
+        std::pair{1U, true},
+    };
+    const auto count =
+        products_ && last.getNumControls() == 2 ? orders.size() : 1;
+    std::optional<Pair> pair;
+    for (size_t k = 0; k < count && !pair; ++k) {
+      auto [j, flip] = orders[k];
+      pair = match(last, j, flip);
     }
-    if (auto pair = match(last, t);
-        pair && !isWithinTargetNativeUnitary(pair->first, target, sites) &&
+    if (pair && !isWithinTargetNativeUnitary(pair->first, target, sites) &&
         !isWithinTargetNativeUnitary(last, target, sites)) {
       pairs_.try_emplace(last, *pair);
     }

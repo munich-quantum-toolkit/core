@@ -1702,9 +1702,11 @@ TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
   for (const StringRef middle : {
            "control",
            "complement",
+           "both complemented",
            "idle target",
            "changed other",
            "changed target",
+           "masked target",
            "changed product",
            "restored target",
            "Z",
@@ -1739,6 +1741,14 @@ TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
             // The target flips only when c is zero.
             std::tie(c, t) = b.cx(c, b.t(t));
             t = b.x(t);
+          } else if (middle == "both complemented") {
+            a = b.x(a);
+            c = b.x(c);
+          } else if (middle == "masked target") {
+            // The nearer Toffoli is idle whenever a is one.
+            auto [inputs, value] = b.mcx({b.x(a), b.staticQubit(3)}, t);
+            a = b.x(inputs[0]);
+            t = value;
           } else if (middle == "complement" || middle == "changed other" ||
                      middle == "changed product") {
             // The inner Toffoli is idle on c = 1. Without the final X
@@ -1794,7 +1804,7 @@ TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
       EXPECT_LE(cost, 7U);
     } else if (middle == "idle target") {
       EXPECT_EQ(cost, 0U);
-    } else if (middle == "changed other") {
+    } else if (middle == "changed other" || middle == "masked target") {
       EXPECT_LE(cost, 12U);
     } else if (middle == "Z") {
       EXPECT_LE(cost, 1U);
