@@ -149,8 +149,25 @@ must support the operations the circuit uses.
 | Free symbols and supported real parameter expressions                   | Supported            | Supported                          |
 | Parameter-vector elements                                               | Supported            | Supported                          |
 | Dense numeric unitaries up to eight qubits                              | Supported            | Supported                          |
-| Empty registers, root aliases, or interleaved root membership           | Rejected             | Rejected                           |
+| Aliased or interleaved quantum registers                                | By circuit position  | Names and ordered views preserved  |
+| Empty registers, aliased or interleaved classical registers             | Rejected             | Rejected                           |
 | Complete transpiler layout metadata                                     | Preserved            | Reconstructed when still valid     |
+
+For overlapping or interleaved quantum registers, import allocates the circuit
+qubits once in circuit order. `mqt.register_views` records the register names
+and their ordered membership. QC and QCO programs can also describe a single
+view across several allocations. For example, these two registers contribute the
+qubits `a[1]`, `b[1]`, and `a[0]` to `cross`, in that order.
+
+```mlir
+%a = memref.alloc() {mqt.register_views = [
+  #mqt.register_view<"cross", [1, 0] at [0, 2] of 3>]} : memref<2x!qc.qubit>
+%b = memref.alloc() {mqt.register_views = [
+  #mqt.register_view<"cross", [1] at [1] of 3>]} : memref<2x!qc.qubit>
+```
+
+If compaction shrinks or removes a backing register, export omits the affected
+views. Views using only unchanged registers remain available.
 
 MQT Core accepts Qiskit delays with literal durations in device ticks or SI
 units. For example, `circuit.delay(32, [0, 1], unit="dt")` inserts an

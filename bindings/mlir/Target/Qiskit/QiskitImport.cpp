@@ -12,6 +12,7 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
@@ -2621,6 +2622,8 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   }
   const auto looseQubits =
       validateRegisterLayout(quantumRegisters, view->numQubits(), "quantum");
+  const bool views =
+      looseQubits == view->numQubits() && !quantumRegisters.empty();
   const auto looseClbits = validateRegisterLayout(
       classicalRegisters, view->numClbits(), "classical");
 
@@ -2694,11 +2697,25 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
       const auto loose =
           builder.allocQubitRegister(static_cast<int64_t>(looseQubits));
       llvm::append_range(qubits, loose.qubits);
+      if (views) {
+        auto registers = llvm::map_to_vector(
+            quantumRegisters, [&](const Register& reg) -> mlir::Attribute {
+              llvm::SmallVector<int64_t> bits(reg.bits.begin(), reg.bits.end());
+              return mlir::mqt::RegisterViewAttr::get(
+                  context.get(), builder.getStringAttr(reg.name), bits, {},
+                  std::nullopt);
+            });
+        loose.value.getDefiningOp()->setAttr(
+            mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
+            builder.getArrayAttr(registers));
+      }
     }
-    for (const auto& reg : quantumRegisters) {
-      const auto allocated = builder.allocQubitRegister(
-          static_cast<int64_t>(reg.bits.size()), reg.name);
-      llvm::append_range(qubits, allocated.qubits);
+    if (!views) {
+      for (const auto& reg : quantumRegisters) {
+        const auto allocated = builder.allocQubitRegister(
+            static_cast<int64_t>(reg.bits.size()), reg.name);
+        llvm::append_range(qubits, allocated.qubits);
+      }
     }
   }
 

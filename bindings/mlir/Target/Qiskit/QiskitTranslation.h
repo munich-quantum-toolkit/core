@@ -71,7 +71,7 @@ struct RegisterReference {
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
-/// Validate canonical register membership and return the leading loose bits.
+/// Return the leading loose bits, flattening noncanonical quantum views.
 [[nodiscard]] uint32_t
 validateRegisterLayout(const std::vector<Register>& registers, uint32_t total,
                        std::string_view kind);
@@ -449,6 +449,7 @@ public:
   virtual ~CircuitWriter() = default;
 
   virtual void addQuantumRegister(std::string_view name, uint32_t size) = 0;
+  virtual void addQuantumView(const Register& view) = 0;
   virtual void addClassicalRegister(std::string_view name, uint32_t size) = 0;
   virtual void declareVariable(ClassicalVariable variable) = 0;
   virtual void setGlobalPhase(const Parameter& phase) = 0;

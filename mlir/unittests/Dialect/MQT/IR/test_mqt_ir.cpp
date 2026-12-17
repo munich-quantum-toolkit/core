@@ -1258,6 +1258,31 @@ TEST_F(MQTIRTest, RejectsInvalidRegisterNamesAndOwners) {
   )mlir"));
 }
 
+TEST_F(MQTIRTest, VerifiesRegisterViews) {
+  const auto withViews = [&](const std::string& views) {
+    return parse(
+        "module { func.func @main() { "
+        "%a = memref.alloc() {mqt.register_name = \"q\", "
+        "mqt.register_views = [#mqt.register_view<\"z\", [1] at [1] of 2>]} "
+        ": memref<2x!qc.qubit> "
+        "%b = memref.alloc() {mqt.register_views = [" +
+        views + "]} : memref<2x!qc.qubit> return } }");
+  };
+  auto program = withViews(
+      R"(#mqt.register_view<"z", [1] at [0] of 2>, #mqt.register_view<"a", [0]>)");
+  ASSERT_TRUE(program);
+  EXPECT_TRUE(roundTrip(*program));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"q", [0]>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0]>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [1] of 2>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0] of 3>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0, 1] of 2>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [1, 1]>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [2]>)"));
+  EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", []>)"));
+  EXPECT_FALSE(withViews(R"("z")"));
+}
+
 TEST_F(MQTIRTest, RejectsDuplicateProgramNames) {
   EXPECT_FALSE(parse(R"mlir(
     module {

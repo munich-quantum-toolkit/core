@@ -95,21 +95,25 @@ uint32_t validateRegisterLayout(const std::vector<Register>& registers,
     }
   }
   const auto loose = registers.empty() ? total : registers.front().bits.front();
-  uint32_t expected = loose;
+  uint64_t expected = loose;
+  bool canonical = true;
   for (const auto& reg : registers) {
     for (const auto bit : reg.bits) {
-      if (bit >= total || bit != expected) {
-        throw std::runtime_error("Qiskit circuit translation requires loose " +
-                                 std::string(kind) +
-                                 " bits before contiguous registers");
+      if (bit >= total) {
+        throw std::runtime_error("Qiskit register bit is out of bounds");
       }
+      canonical &= bit == expected;
       ++expected;
     }
   }
-  if (expected != total) {
-    throw std::runtime_error("Qiskit circuit translation requires loose " +
-                             std::string(kind) +
-                             " bits before contiguous registers");
+  if (!canonical || expected != total) {
+    // Operations address circuit positions. Overlapping or interleaved
+    // quantum registers are views, so allocate the underlying wires once.
+    if (kind == "quantum") {
+      return total;
+    }
+    throw std::runtime_error("Qiskit circuit translation requires loose "
+                             "classical bits before contiguous registers");
   }
   return loose;
 }
