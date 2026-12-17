@@ -482,6 +482,8 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
   ASSERT_TRUE(mlir::succeeded(
       runPass(*synthesized, mlir::qco::createVerifyTargetConformance())));
   EXPECT_LE(countOps<mlir::qco::ROp>(*synthesized), 6U);
+  // Normalize the input angle once, without reducing the carried pulse axis.
+  EXPECT_LE(countOps<mlir::math::AtanOp>(*synthesized), 1U);
   for (const double theta : {-7.1, 0., .37, std::numbers::pi / 2., 1e20}) {
     SCOPED_TRACE(theta);
     OwningOpRef<ModuleOp> expected = original->clone();
@@ -3750,8 +3752,10 @@ TEST_F(TargetSynthesisTest, EquatorialFusionPreservesInterleavedRunsAndPhase) {
     c = builder.rx(2. * std::numbers::pi, c);
     c = builder.h(c);
     c = builder.h(c);
-    builder.sink(c);
-    builder.sink(builder.ry(-0.17, d));
+    // The half turn can absorb the Z frame before the second CZ.
+    auto [e, f] = builder.cz(c, builder.rx(std::numbers::pi, d));
+    builder.sink(e);
+    builder.sink(builder.ry(-0.17, f));
     return llvm::SmallVector<Value>{};
   });
   auto propagated = OwningOpRef<ModuleOp>(original->clone());
@@ -3762,6 +3766,7 @@ TEST_F(TargetSynthesisTest, EquatorialFusionPreservesInterleavedRunsAndPhase) {
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*propagated)));
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *propagated, target, mlir::qco::createVerifyTargetConformance())));
+  EXPECT_LE(countOps<mlir::qco::ROp>(*propagated), 5U);
   expectEquivalent(original, propagated);
 }
 
