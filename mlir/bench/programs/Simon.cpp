@@ -44,7 +44,6 @@ SmallVector<Value> simon(qc::QCProgramBuilder& builder,
     builder.h(input);
     builder.cx(input, builder.loadQubit(qubits, output));
   });
-  // MQT Bench uses the lowest set logical bit j in f(x) = x XOR (x_j * s).
   const auto pivot =
       static_cast<int64_t>(hidden.size() - 1 - hidden.rfind('1'));
   auto control = builder.loadQubit(qubits, builder.indexConstant(2 * pivot));

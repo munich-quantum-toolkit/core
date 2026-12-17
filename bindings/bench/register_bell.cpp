@@ -33,7 +33,7 @@ void registerBell(const nb::module_& m) {
   auto bell = nb::class_<bench::Bell>(
       m, "Bell",
       "Prepare independent Bell pairs and measure both qubits of each pair.");
-  registerReferenceBenchmark(bell);
+  registerBenchmarkAPI(bell);
   registerBenchmarkIO(bell, &bench::bellFromInstanceSpecificationJSON,
                       &bench::bellFromManifestJSON);
 }

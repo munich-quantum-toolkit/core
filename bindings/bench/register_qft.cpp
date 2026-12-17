@@ -14,9 +14,6 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 
@@ -52,17 +49,7 @@ prepares each input bit as needed and reuses one measured and reset qubit.
 The standard method uses a full register. Both methods return the same number
 of bits; qubit reuse is an implementation choice in addition to the
 semiclassical transform.)pb");
-  qft.def("__init__", benchmarkInit(&bench::QFT::create), "options"_a)
-      .def_prop_ro("options", &bench::QFT::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::QFT::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&bench::QFT::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::QFT::evaluate), "counts"_a,
-           "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(qft);
   registerBenchmarkIO(qft, &bench::qftFromInstanceSpecificationJSON,
                       &bench::qftFromManifestJSON);
 }

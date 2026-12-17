@@ -297,9 +297,11 @@ Adding a family requires five extension points:
 3. Implement the structured emitter under `mlir/bench/` and add its source to
    the program library. The catalog supplies the emitter declaration, typed
    `generate(...)` overload, generation wrapper, and JSON dispatch row.
-4. Add the explicit Python types in a family registration source under
-   `bindings/bench/`, use `registerBenchmarkIO` for generation and JSON methods,
-   register its direct submodule in `register_bench.cpp`, and add the source to
+4. Define the Python types in a family registration source under
+   `bindings/bench/`. For benchmarks with options and an analytical
+   distribution, use `registerBenchmarkAPI` for construction, properties, and
+   evaluation. Use `registerBenchmarkIO` for generation and JSON methods.
+   Register the submodule in `register_bench.cpp` and add its source to
    `bindings/bench/CMakeLists.txt`.
 5. Test the reference, instance specification validation, emitter structure,
    `jeff` conversion, and Python generation.
@@ -328,8 +330,8 @@ $2^{-m}$ if both bits in every pair agree, and zero otherwise.
 from mqt.core.bench import bell
 
 pairs = bell.Bell(bell.Options(pairs=2))
-assert pairs.probability("0011") == 0.25
-assert pairs.probability("0110") == 0.0
+for outcome in ("0011", "0110"):
+    print(outcome, pairs.probability(outcome))
 ```
 
 ### Deutsch–Jozsa
@@ -345,10 +347,9 @@ the mask in an ideal run.
 ```{code-cell} ipython3
 from mqt.core.bench import dj
 
-constant = dj.DJ(dj.Options(mask="000", offset=True))
 balanced = dj.DJ(dj.Options(mask="110"))
-assert constant.probability("000") == 1.0
-assert balanced.evaluate({"110": 90, "000": 10}).success_probability == 0.9
+counts = {"110": 90, "000": 10}
+print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success_probability:.0%}")
 ```
 
 ### Fan-out
@@ -831,18 +832,18 @@ $2^{1-n}$. All other outcomes have probability zero. The width limits for
 Simon's algorithm and Bell pairs keep nonzero probabilities representable in
 double precision.
 
-MQT Bench puts input qubit zero at the left of `hidden_string`. MQT Core puts it
-at the right of `hidden_bitstring`. Reverse the string when porting an instance
-from MQT Bench to reproduce its oracle function. Both use the lowest-index input
-qubit whose period bit is one as the oracle control.
+Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
+uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
+the two rightmost bits of each measured string must agree.
 
 ```{code-cell} ipython3
 from mqt.core.bench import simon
 
-hidden_string = "110"  # MQT Bench
-period = simon.Simon(simon.Options(hidden_bitstring=hidden_string[::-1]))
-assert period.probability("100") == 0.25
-assert period.probability("001") == 0.0
+period = simon.Simon(simon.Options(hidden_bitstring="011"))
+for k in range(8):
+    outcome = f"{k:03b}"
+    if probability := period.probability(outcome):
+        print(outcome, probability)
 ```
 
 ### Superdense coding
@@ -856,10 +857,10 @@ protocol.
 
 ```{code-cell} ipython3
 from mqt.core.bench import superdense_coding
+from mqt.core.mlir import sample
 
 coding = superdense_coding.SuperdenseCoding(superdense_coding.Options(message="0010"))
-assert coding.probability("0010") == 1.0
-assert coding.generate().is_valid
+print(sample(coding.generate(), shots=64, seed=17))
 ```
 
 ### W-state preparation

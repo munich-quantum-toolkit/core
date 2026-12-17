@@ -47,4 +47,10 @@ TEST(SuperdenseCoding, RequiresAtLeastTwoBinaryDigits) {
   EXPECT_DOUBLE_EQ(pair.probability("10"), 1.);
 }
 
+TEST(SuperdenseCoding, DescribesInputAndReference) {
+  test::expectSchemaAndReference(
+      R"({"schema_version":1,"benchmark":"superdense-coding","parameters":{"message":"01"}})",
+      "message", "superdense_coding");
+}
+
 } // namespace mqt::bench

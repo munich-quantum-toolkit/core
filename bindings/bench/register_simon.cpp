@@ -36,7 +36,7 @@ void registerSimon(const nb::module_& m) {
 
 Ideal outcomes are uniform over bitstrings whose dot product with the
 hidden bitstring is zero modulo two.)pb");
-  registerReferenceBenchmark(simon);
+  registerBenchmarkAPI(simon);
   registerBenchmarkIO(simon, &bench::simonFromInstanceSpecificationJSON,
                       &bench::simonFromManifestJSON);
 }

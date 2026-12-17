@@ -44,4 +44,10 @@ TEST(Bell, LimitsPairsToRepresentableProbabilities) {
             std::numeric_limits<double>::denorm_min());
 }
 
+TEST(Bell, DescribesInputAndReference) {
+  test::expectSchemaAndReference(
+      R"({"schema_version":1,"benchmark":"bell","parameters":{"pairs":2}})",
+      "pairs", "bell_pairs");
+}
+
 } // namespace mqt::bench

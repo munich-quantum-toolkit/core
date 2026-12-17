@@ -39,6 +39,7 @@ class ModularMultiplier:
     The initially zero product register stores :math:`c \\cdot a \\cdot x \\bmod N`,
     where :math:`c` is the control, :math:`a` is the classical multiplier,
     :math:`x` is the multiplicand, and :math:`N` is the modulus.
+    The output contains the control, multiplicand, and accumulator in that order.
     """
 
     def __init__(self, options: Options) -> None: ...
@@ -48,17 +49,17 @@ class ModularMultiplier:
 
     @property
     def output(self) -> mqt.core.bench.Output:
-        """The logical control, multiplicand, and accumulator output."""
-
-    @property
-    def expected_result(self) -> str | None:
-        """The unique outcome, or ``None`` for superposed inputs."""
+        """The logical output register."""
 
     def probability(self, outcome: str) -> float:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> mqt.core.bench.Evaluation:
         """Compare sampled counts with the ideal distribution."""
+
+    @property
+    def expected_result(self) -> str | None:
+        """The unique outcome, or ``None`` for superposed inputs."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""

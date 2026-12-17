@@ -34,7 +34,7 @@ void registerSuperdenseCoding(const nb::module_& m) {
   auto superdenseCoding = nb::class_<bench::SuperdenseCoding>(
       m, "SuperdenseCoding",
       "Encode and recover a classical message using a shared GHZ state.");
-  registerReferenceBenchmark(superdenseCoding);
+  registerBenchmarkAPI(superdenseCoding);
   registerBenchmarkIO(superdenseCoding,
                       &bench::superdenseCodingFromInstanceSpecificationJSON,
                       &bench::superdenseCodingFromManifestJSON);

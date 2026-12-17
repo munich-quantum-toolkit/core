@@ -52,4 +52,10 @@ TEST(Simon, RequiresANonzeroPeriodAndRepresentableProbabilities) {
             std::numeric_limits<double>::denorm_min());
 }
 
+TEST(Simon, DescribesInputAndReference) {
+  test::expectSchemaAndReference(
+      R"({"schema_version":1,"benchmark":"simon","parameters":{"hidden_bitstring":"101"}})",
+      "hidden_bitstring", "simon");
+}
+
 } // namespace mqt::bench

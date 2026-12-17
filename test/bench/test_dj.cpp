@@ -10,6 +10,7 @@
 
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
+#include "bench/JSON.hpp"
 
 #include "JSONTestUtils.hpp"
 
@@ -45,6 +46,29 @@ TEST(DJ, RejectsInvalidMasks) {
   test::expectError(
       DJ::create({.mask = std::string(DJOptions::MAX_BITS + 1, '0')}),
       std::errc::invalid_argument);
+}
+
+TEST(DJ, DescribesInputAndReference) {
+  test::expectSchemaAndReference(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})",
+      "mask", "deutsch_jozsa");
+}
+
+TEST(DJ, ResolvesTheOffset) {
+  const auto benchmark = llvm::cantFail(djFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011"}})"));
+  EXPECT_EQ(
+      toInstanceSpecificationJSON(benchmark),
+      R"({"benchmark":"dj","parameters":{"mask":"011","offset":false},"schema_version":1})");
+  const auto inverted = llvm::cantFail(djFromInstanceSpecificationJSON(
+      R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":true}})"));
+  EXPECT_NE(caseId(benchmark), caseId(inverted));
+  test::expectInvalidJSON(
+      [] {
+        return djFromInstanceSpecificationJSON(
+            R"({"schema_version":1,"benchmark":"dj","parameters":{"mask":"011","offset":1}})");
+      },
+      "offset");
 }
 
 } // namespace mqt::bench

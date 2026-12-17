@@ -8,8 +8,6 @@
  * Licensed under the MIT License
  */
 
-#include "bench/Bell.hpp"
-#include "bench/DJ.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/JSON.hpp"
 #include "bench/ModularMultiplier.hpp"
@@ -17,19 +15,15 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/Shor.hpp"
-#include "bench/Simon.hpp"
-#include "bench/SuperdenseCoding.hpp"
 #include "bench/WState.hpp"
-#include "dd/Edge.hpp"
-#include "dd/Package.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QIR/Execution/JIT/Session.h"
 #include "mqt/bench/Generate.h"
 
+#include "PortableExecution.h"
 #include "TestUtils.h"
 #include "support/TestSupport.hpp"
 
@@ -37,24 +31,21 @@
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numbers>
-#include <string>
 #include <utility>
 #include <variant>
-
-using mqt::test::value;
 
 namespace mqt::bench {
 
 using namespace mlir;
+using test::expectPortableExecution;
+using test::expectQIRSampling;
+using test::expectReference;
 
 TEST(GenerateProgramTest, ResolvesInstanceMetadata) {
   const auto benchmark = llvm::cantFail(GHZ::create({.qubits = 3}));
@@ -77,159 +68,6 @@ TEST(GenerateProgramTest, RejectsInvalidInstanceSpecifications) {
       }) {
     EXPECT_TRUE(mlir::failed(generate(specification)));
   }
-}
-
-template <class Benchmark>
-static void expectReference(const Benchmark& benchmark, const Counts& counts) {
-  EXPECT_LT(llvm::cantFail(benchmark.evaluate(counts)).totalVariationDistance,
-            0.08);
-}
-
-static void expectReference(const Shor& benchmark, const Counts& counts) {
-  const auto result = llvm::cantFail(benchmark.evaluate(counts));
-  ASSERT_TRUE(result.factors);
-  EXPECT_EQ(result.factors->first * result.factors->second,
-            benchmark.options().number);
-  for (const auto& [outcome, count] : counts) {
-    EXPECT_TRUE(outcome == "00000000" || outcome == "01000000" ||
-                outcome == "10000000" || outcome == "11000000");
-  }
-}
-
-template <class Benchmark>
-static void expectQIRSampling(const Benchmark& benchmark, QIRProgram qirProgram,
-                              size_t shots) {
-  const auto bitcode = std::move(qirProgram).intoBitcode();
-  ASSERT_TRUE(mlir::succeeded(bitcode));
-  ASSERT_FALSE(bitcode->empty());
-  auto session = value(qir::JitSession::create(
-      llvm::StringRef(reinterpret_cast<const char*>(bitcode->data()),
-                      bitcode->size()),
-      "benchmark-bitcode", qir::Execution::Sampling, 17));
-  Counts recordedCounts;
-  ASSERT_EQ(value(session->sampleCounts(shots, recordedCounts)), 0);
-  Counts qirCounts;
-  size_t recordedShots = 0;
-  for (const auto& [outcome, count] : recordedCounts) {
-    // QIR records bit zero first; benchmark evaluators use big-endian strings.
-    qirCounts.emplace(std::string(outcome.rbegin(), outcome.rend()), count);
-    recordedShots += count;
-  }
-  ASSERT_EQ(recordedShots, shots);
-  expectReference(benchmark, qirCounts);
-}
-
-template <class Benchmark>
-static void expectPortableExecution(const Benchmark& benchmark, size_t shots) {
-  auto qc = generate(benchmark);
-  ASSERT_TRUE(mlir::succeeded(qc));
-  auto compiled =
-      runDefaultPipeline(CompilerInput{qc->copy()}, ProgramFormat::Jeff);
-  MQT_ASSERT_SUCCESS(compiled);
-  auto& jeff = std::get<JeffProgram>(*compiled);
-  const auto bytes = jeff.toBytes();
-  ASSERT_FALSE(bytes.empty());
-  auto restored = JeffProgram::fromBytes(bytes);
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(mlir::succeeded(qco));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), shots, 17);
-  ASSERT_TRUE(succeeded(counts));
-  expectReference(benchmark, *counts);
-
-  compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
-                                ProgramFormat::QIRAdaptive);
-  MQT_ASSERT_SUCCESS(compiled);
-  expectQIRSampling(benchmark, std::get<QIRProgram>(std::move(*compiled)),
-                    shots);
-}
-
-TEST(GenerateProgramTest,
-     SamplesIndependentBellPairsThroughJeffAndAdaptiveQIR) {
-  expectPortableExecution(llvm::cantFail(Bell::create({.pairs = 2})), 2048);
-}
-
-TEST(GenerateProgramTest, DecodesConstantAndBalancedDeutschJozsaOracles) {
-  expectPortableExecution(
-      llvm::cantFail(DJ::create({.mask = "000", .offset = true})), 1);
-  expectPortableExecution(llvm::cantFail(DJ::create({.mask = "011"})), 1);
-}
-
-TEST(GenerateProgramTest, DeutschJozsaOffsetChangesTheOraclePhase) {
-  // For a zero mask the state is (-1)^offset |0>|->. Counts lose the sign.
-  for (const bool offset : {false, true}) {
-    SCOPED_TRACE(offset);
-    auto program = test::generateQCO(
-        llvm::cantFail(DJ::create({.mask = "0", .offset = offset})));
-    ASSERT_TRUE(succeeded(program));
-    auto package = llvm::cantFail(dd::Package::create(0));
-    auto state = qco::simulateStatevector(
-        mlir::mqt::getEntryPoint(program->module()), *package);
-    ASSERT_TRUE(succeeded(state));
-    const auto amplitude = llvm::cantFail(state->getValueByPath(2, "00"));
-    EXPECT_NEAR(amplitude.real(), (offset ? -1. : 1.) / std::numbers::sqrt2,
-                1e-10);
-  }
-}
-
-TEST(GenerateProgramTest,
-     SamplesSimonsOrthogonalSubspaceThroughJeffAndAdaptiveQIR) {
-  expectPortableExecution(
-      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})), 2048);
-}
-
-TEST(GenerateProgramTest, SimonUsesLowestSetBitAsOracleControl) {
-  auto program = test::generateQCO(
-      llvm::cantFail(Simon::create({.hiddenBitstring = "110"})));
-  ASSERT_TRUE(succeeded(program));
-  auto package = llvm::cantFail(dd::Package::create(0));
-  auto state = qco::simulateStatevector(
-      mlir::mqt::getEntryPoint(program->module()), *package);
-  ASSERT_TRUE(succeeded(state));
-  // For s=110 the oracle clears output bit 1. With query 000, output 100
-  // is possible and 010 is forbidden. Output wires occupy odd positions.
-  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b10'00'00)).real(),
-              0.25, 1e-10);
-  EXPECT_NEAR(llvm::cantFail(dd::getValueByIndex(*state, 0b00'10'00)).real(),
-              0., 1e-10);
-}
-
-TEST(GenerateProgramTest, KeepsSimonsDecisionDiagramCompact) {
-  const std::string hidden(10, '1');
-  auto program = test::generateQCO(
-      llvm::cantFail(Simon::create({.hiddenBitstring = hidden})));
-  ASSERT_TRUE(succeeded(program));
-  auto package = llvm::cantFail(dd::Package::create(0));
-  auto state = qco::simulateStatevector(
-      mlir::mqt::getEntryPoint(program->module()), *package);
-  ASSERT_TRUE(succeeded(state));
-  // Even a dense period needs only a few nodes per interleaved pair.
-  EXPECT_LE(state->size(), 8 * hidden.size());
-}
-
-TEST(GenerateProgramTest, RecoversTwoBitAndMultipartiteSuperdenseMessages) {
-  for (const auto* message : {"01", "1010", "0111"}) {
-    SCOPED_TRACE(message);
-    expectPortableExecution(
-        llvm::cantFail(SuperdenseCoding::create({.message = message})), 1);
-  }
-}
-
-TEST(GenerateProgramTest, KeepsPairAndBitstringCircuitsStructured) {
-  const auto expectCompact = [](const auto& benchmark) {
-    auto program = generate(benchmark);
-    ASSERT_TRUE(mlir::succeeded(program));
-    EXPECT_GT(test::countOps<scf::ForOp>(program->module()), 0U);
-    EXPECT_LT(test::countOperations(program->module()), 100U);
-  };
-  std::string bits(512, '0');
-  for (size_t index = 0; index < bits.size(); index += 2) {
-    bits[index] = '1';
-  }
-  expectCompact(llvm::cantFail(Bell::create({.pairs = 256})));
-  expectCompact(llvm::cantFail(DJ::create({.mask = bits})));
-  expectCompact(llvm::cantFail(Simon::create({.hiddenBitstring = bits})));
-  expectCompact(llvm::cantFail(SuperdenseCoding::create({.message = bits})));
 }
 
 TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {

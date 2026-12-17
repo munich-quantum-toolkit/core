@@ -75,12 +75,14 @@ auto benchmarkOutcome(T (Benchmark::*method)(std::string_view) const) {
   };
 }
 
-template <class Benchmark>
-void registerReferenceBenchmark(nanobind::class_<Benchmark>& benchmark) {
+template <class Benchmark, class OptionsArg = nanobind::arg>
+void registerBenchmarkAPI(
+    nanobind::class_<Benchmark>& benchmark,
+    const OptionsArg& options = nanobind::arg("options")) {
   namespace nb = nanobind;
   using namespace nb::literals;
 
-  benchmark.def("__init__", benchmarkInit(&Benchmark::create), "options"_a)
+  benchmark.def("__init__", benchmarkInit(&Benchmark::create), options)
       .def_prop_ro("options", &Benchmark::options,
                    nb::rv_policy::reference_internal,
                    "The resolved benchmark parameters.")

@@ -40,7 +40,7 @@ void registerDJ(const nb::module_& m) {
 
 An all-zero mask gives a constant oracle. Every other mask gives a
 balanced oracle. The ideal output is the mask for either offset.)pb");
-  registerReferenceBenchmark(dj);
+  registerBenchmarkAPI(dj);
   registerBenchmarkIO(dj, &bench::djFromInstanceSpecificationJSON,
                       &bench::djFromManifestJSON);
 }
