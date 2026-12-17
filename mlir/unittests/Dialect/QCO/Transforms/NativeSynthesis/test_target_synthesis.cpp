@@ -4127,21 +4127,21 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
 }
 
 TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
-  for (const auto& [body, expectedEntanglers] : {
-           std::pair{R"mlir(
+  for (const auto& [body, expectedEntanglers, sqrtEntanglers] : {
+           std::tuple{R"mlir(
              %u0, %u1 = qco.rzx(%offset) %q0, %q1 : !qco.qubit, !qco.qubit
              %v1, %v0 = qco.ryy(%b) %u1, %u0 : !qco.qubit, !qco.qubit
              %out0, %out1 = qco.rzx(%a) %v0, %v1 : !qco.qubit, !qco.qubit
            )mlir",
-                     2U},
-           std::pair{R"mlir(
+                      2U, 2U},
+           std::tuple{R"mlir(
              %negative = arith.negf %a : f64
              %u0, %u1 = qco.rzz(%a) %q0, %q1 : !qco.qubit, !qco.qubit
              %v1, %v0 = qco.rzz(%negative) %u1, %u0 : !qco.qubit, !qco.qubit
              %out0, %out1 = qco.rzz(%offset) %v0, %v1 : !qco.qubit, !qco.qubit
            )mlir",
-                     2U},
-           std::pair{R"mlir(
+                      2U, 2U},
+           std::tuple{R"mlir(
              %u0, %u1 = qco.ctrl(%q0) targets(%arg = %q1) {
                %p = qco.p(%a) %arg : !qco.qubit
                qco.yield %p : !qco.qubit
@@ -4151,19 +4151,40 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
                qco.yield %p : !qco.qubit
              } : ({!qco.qubit}, {!qco.qubit})
            )mlir",
-                     2U},
-           std::pair{R"mlir(
+                      2U, 2U},
+           std::tuple{R"mlir(
              %u0, %u1 = qco.rxx(%a) %q0, %q1 : !qco.qubit, !qco.qubit
              %v1, %v0 = qco.ryy(%b) %u1, %u0 : !qco.qubit, !qco.qubit
              %out0, %out1 = qco.rzz(%offset) %v0, %v1 : !qco.qubit, !qco.qubit
            )mlir",
-                     3U},
-           std::pair{R"mlir(
+                      3U, 4U},
+           std::tuple{R"mlir(
              %u0, %u1 = qco.rzx(%a) %q0, %q1 : !qco.qubit, !qco.qubit
              %v0, %v1 = qco.ryy(%b) %u0, %u1 : !qco.qubit, !qco.qubit
              %out1, %out0 = qco.rzx(%offset) %v1, %v0 : !qco.qubit, !qco.qubit
            )mlir",
-                     3U},
+                      3U, 4U},
+           std::tuple{R"mlir(
+             %u0, %u1 = qco.ctrl(%q0) targets(%arg = %q1) {
+               %p = qco.ry(%a) %arg : !qco.qubit
+               qco.yield %p : !qco.qubit
+             } : ({!qco.qubit}, {!qco.qubit})
+             %out1, %out0 = qco.swap %u1, %u0 : !qco.qubit, !qco.qubit
+           )mlir",
+                      3U, 5U},
+           std::tuple{R"mlir(
+             %u0, %u1 = qco.rxx(%a) %q0, %q1 : !qco.qubit, !qco.qubit
+             %v1, %v0 = qco.ryy(%b) %u1, %u0 : !qco.qubit, !qco.qubit
+             %out0, %out1 = qco.swap %v0, %v1 : !qco.qubit, !qco.qubit
+           )mlir",
+                      3U, 5U},
+           std::tuple{R"mlir(
+             %u0, %u1 = qco.swap %q0, %q1 : !qco.qubit, !qco.qubit
+             %v0, %v1 = qco.rzx(%a) %u0, %u1 : !qco.qubit, !qco.qubit
+             %w0, %w1 = qco.ryy(%b) %v0, %v1 : !qco.qubit, !qco.qubit
+             %out0, %out1 = qco.swap %w0, %w1 : !qco.qubit, !qco.qubit
+           )mlir",
+                      2U, 2U},
        }) {
     SCOPED_TRACE(body);
     const std::string source = std::string(R"mlir(
@@ -4179,10 +4200,19 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
     )mlir";
     auto original = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(original);
-    for (const std::string entangler :
-         {"cz", "ecr", "iswap", "rzz", "sqrt_iswap", "cz+sqrt_iswap"}) {
+    for (const std::string entangler : {
+             "cz",
+             "ecr",
+             "iswap",
+             "rxx",
+             "ryy",
+             "rzx",
+             "rzz",
+             "sqrt_iswap",
+             "cz+sqrt_iswap",
+         }) {
       SCOPED_TRACE(entangler);
-      const bool bounded = entangler == "rzz";
+      const bool bounded = entangler.starts_with('r');
       std::vector<std::optional<OperationCapability::ParameterBounds>> bounds;
       if (bounded) {
         bounds.emplace_back(std::pair{0., std::numbers::pi / 2.});
@@ -4212,9 +4242,8 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
       synthesized->walk([&](mlir::qco::UnitaryOpInterface op) {
         entanglers += static_cast<size_t>(op.isTwoQubit());
       });
-      EXPECT_LE(entanglers, entangler == "sqrt_iswap" && expectedEntanglers == 3
-                                ? 4U
-                                : expectedEntanglers);
+      EXPECT_LE(entanglers, entangler == "sqrt_iswap" ? sqrtEntanglers
+                                                      : expectedEntanglers);
       for (const auto& angles : {
                std::array{0., 0.},
                std::array{std::numbers::pi / 2., std::numbers::pi / 2.},
@@ -4223,6 +4252,7 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
                std::array{-.6, .4},
                std::array{7.1, -2.3},
            }) {
+        SCOPED_TRACE(testing::Message() << angles[0] << ", " << angles[1]);
         auto expected = OwningOpRef<ModuleOp>(original->clone());
         auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
         for (auto moduleOp : {*expected, *actual}) {

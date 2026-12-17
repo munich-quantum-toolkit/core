@@ -115,8 +115,8 @@ emitPauliRotations(RewriterBase& rewriter, Operation* operation,
                    const CompilerTarget::SynthesisBasis& basis, bool reverse,
                    bool allowRuntimeApproximation = false);
 
-/// Compose adjacent commuting Pauli operations with runtime parameters when
-/// their native two-qubit count decreases.
+/// Combine commuting runtime Pauli rotations and intervening SWAPs without
+/// increasing the native two-qubit count.
 ///
 /// A successful rewrite erases the complete matched run.
 LogicalResult

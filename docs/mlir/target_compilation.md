@@ -395,6 +395,12 @@ It computes the remaining parity along a chain to limit the number of partners
 per qubit. Both circuits use the same mapping settings and the native cost
 comparison described below.
 
+After routing, a SWAP and a runtime RZZ on the same pair can share three CZ
+gates. Lowering them separately takes five. The compiler tracks which wire each
+Pauli axis acts on across SWAPs. This also handles asymmetric rotations such as
+RZX and controlled RY. The fixed quarter turns for the SWAP become part of the
+local basis changes, so no extra arithmetic is needed at runtime.
+
 ### Diagonal rotations
 
 The compiler groups commuting phases by qubit pair before simplification. RZZ
