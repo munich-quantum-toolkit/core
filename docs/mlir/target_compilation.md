@@ -382,9 +382,12 @@ S† followed by H before the tree, with the inverse gates after it.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
-its target. An intervening operation on either wire stops sharing for that pair.
-The compiler cancels matching rotations with opposite constant angles and keeps
-the order and angles of the remaining rotations.
+its target. The compiler also absorbs matching Pauli gates around a rotation.
+For example, X changes a Z factor to −Z, so the compiler negates the angle even
+when it is a runtime parameter. Matching rotations with opposite constant angles
+cancel. The remaining rotations stay in order. The compiler considers both
+directions along the factors of each parity tree and emits the plan that saves
+more CNOT pairs.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
 calls copy the smaller circuit. On an explicit coupling graph, the compiler
