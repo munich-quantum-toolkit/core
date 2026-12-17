@@ -14,10 +14,8 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 #include <optional>
@@ -41,19 +39,9 @@ void registerGrover(const nb::module_& m) {
 
   auto grover = nb::class_<bench::Grover>(
       m, "Grover", "A validated single-solution Grover benchmark.");
-  grover.def("__init__", benchmarkInit(&bench::Grover::create), "options"_a)
-      .def_prop_ro("options", &bench::Grover::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::Grover::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def_prop_ro("qubits", &bench::Grover::qubits,
-                   "The number of search qubits.")
-      .def("probability", benchmarkOutcome(&bench::Grover::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::Grover::evaluate), "counts"_a,
-           "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(grover);
+  grover.def_prop_ro("qubits", &bench::Grover::qubits,
+                     "The number of search qubits.");
   registerBenchmarkIO(grover, &bench::groverFromInstanceSpecificationJSON,
                       &bench::groverFromManifestJSON);
 }

@@ -16,10 +16,11 @@ from typing import TYPE_CHECKING, assert_type, cast
 import pytest
 
 from mqt.core import ddsim
-from mqt.core.bench import qae, qpe, repeat_until_success, shor
+from mqt.core.bench import qae, qpe, repeat_until_success, ripple_carry_adder, shor
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
+    JeffProgram,
     OpenQASMProgram,
     OutputFormat,
     QCProgram,
@@ -332,6 +333,22 @@ def test_shor_device_execution(
     assert result.status == shor.FactorStatus.SUCCESS
     assert result.factors == factors
     assert result.attempts == 1
+
+
+def test_ripple_carry_adder_device_execution() -> None:
+    """Preserve the carry chain of a 22-bit CDKM adder through JEFF and OpenQASM 3."""
+    adder = ripple_carry_adder.RippleCarryAdder(
+        ripple_carry_adder.Options(
+            addend="1010110101011010101101",
+            accumulator="0110010011001001100100",
+            method=ripple_carry_adder.Method.CDKM,
+            carry_in=True,
+        )
+    )
+    program = JeffProgram.from_bytes(adder.generate().to_qco().to_jeff().to_bytes())
+    job = submit_program(program, target=open_ddsim_device(46), program_format=ProgramFormat.QASM3, num_shots=1)
+    assert job.wait()
+    assert job.get_counts() == {"10001001000100100010010": 1}
 
 
 def test_qae_device_execution(ddsim_device: Device) -> None:

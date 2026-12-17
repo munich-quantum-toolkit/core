@@ -15,13 +15,12 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/pair.h"        // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/variant.h"     // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/map.h"      // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/pair.h"     // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/variant.h"  // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/vector.h"   // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 #include <string>
@@ -88,20 +87,10 @@ Grover iteration. Each subsequent round doubles that count.)pb");
               "The selected QAE method and its circuit parameter.");
 
   auto benchmark =
-      nb::class_<bench::QAE>(m, "QAE", "A validated QAE benchmark.");
-  benchmark.def("__init__", benchmarkInit(&bench::QAE::create), "options"_a)
-      .def_prop_ro("options", &bench::QAE::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::QAE::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&bench::QAE::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::QAE::evaluate), "counts"_a,
-           R"pb(Compare sampled counts with the ideal distribution.
+      nb::class_<bench::QAE>(m, "QAE", R"pb(A validated QAE benchmark.
 
-Canonical QAE also returns a probability estimate.)pb");
+For canonical QAE, :meth:`evaluate` also returns a probability estimate.)pb");
+  registerBenchmarkAPI(benchmark);
   registerBenchmarkIO(benchmark, &bench::qaeFromInstanceSpecificationJSON,
                       &bench::qaeFromManifestJSON);
 
