@@ -149,15 +149,17 @@ must support the operations the circuit uses.
 | Free symbols and supported real parameter expressions                   | Supported            | Supported                          |
 | Parameter-vector elements                                               | Supported            | Supported                          |
 | Dense numeric unitaries up to eight qubits                              | Supported            | Supported                          |
-| Aliased or interleaved quantum registers                                | By circuit position  | Names and ordered views preserved  |
-| Empty registers, aliased or interleaved classical registers             | Rejected             | Rejected                           |
+| Aliased or interleaved quantum and classical registers                  | By circuit position  | Names and ordered views preserved  |
+| Empty registers                                                         | Rejected             | Rejected                           |
 | Complete transpiler layout metadata                                     | Preserved            | Reconstructed when still valid     |
 
-For overlapping or interleaved quantum registers, import allocates the circuit
-qubits once in circuit order. `mqt.register_views` records the register names
-and their ordered membership. QC and QCO programs can also describe a single
-view across several allocations. For example, these two registers contribute the
-qubits `a[1]`, `b[1]`, and `a[0]` to `cross`, in that order.
+For overlapping, reordered or interleaved registers, import allocates each qubit
+or classical bit once in circuit order. `mqt.register_views` records the
+register names and their ordered membership. Multiple views can share a bit.
+Each view can contain a given bit only once and must use one kind of bit. QC and
+QCO programs can also describe a single view across several allocations. For
+example, these two registers contribute the qubits `a[1]`, `b[1]`, and `a[0]` to
+`cross`, in that order.
 
 ```mlir
 %a = memref.alloc() {mqt.register_views = [
@@ -321,10 +323,25 @@ execution backends may support a narrower set of integer widths.
 
 ### Registers and measurements
 
-Every public CBit output is exported as a Qiskit `ClassicalRegister`; an unnamed
-allocation receives a collision-free `_mqt_cN` name. This preserves the CBit
-register boundary and gives whole-register writes a valid Qiskit lvalue. Loose
-input Clbits therefore round trip semantically, but not as loose output bits.
+Classical views share the same Qiskit `Clbit` objects. For example, if
+`a = [c[0], c[1]]` and `b = [c[1], c[2]]`, a measurement into `a[1]` updates
+`b[0]`. Conditions read the bits in register order, with the first bit least
+significant. An assignment such as `circuit.store(b, a)` reads all source bits
+before updating the destination. Indexed assignments use the same rule for the
+index. Export can express one assignment as several bit stores.
+
+An unnamed CBit allocation with views exports only those views. Uncovered bits
+remain loose. Without views, an unnamed allocation receives a collision-free
+`_mqt_cN` register name. Whole-register and dynamically indexed operations on
+the backing allocation require a register that covers it in order.
+
+OpenQASM export declares the backing bits in circuit order. It preserves
+measurement destinations and the values of expressions, but drops view names and
+aliases.
+
+The Qiskit backend requires the registers to partition `circuit.clbits` in order
+to format counts and memory. MQT Core can translate circuits with other layouts,
+but the backend rejects these jobs before submission.
 
 Qiskit circuit storage starts at zero. Reading an undefined CBit before its
 first write is undefined behavior. The exporter preserves scalar snapshots,

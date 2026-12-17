@@ -2324,9 +2324,27 @@ public:
   }
 
   void addClassicalRegister(std::string_view name, uint32_t size) override {
+    if (name.empty()) {
+      nb::list bits;
+      for (uint32_t i = 0; i < size; ++i) {
+        bits.append(python_->clbit());
+      }
+      pythonCircuit_.attr("add_bits")(bits);
+      return;
+    }
     auto* reg = qk_classical_register_new(size, std::string(name).c_str());
     qk_circuit_add_classical_register(circuit_, reg);
     qk_classical_register_free(reg);
+  }
+
+  void addClassicalView(const Register& view) override {
+    nb::list bits;
+    const nb::object clbits = pythonCircuit_.attr("clbits");
+    for (auto index : view.bits) {
+      bits.append(clbits[index]);
+    }
+    pythonCircuit_.attr("add_register")(python_->classicalRegister(
+        nb::arg("name") = view.name, nb::arg("bits") = bits));
   }
 
   void setGlobalPhase(const Parameter& phase) override {

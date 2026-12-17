@@ -39,7 +39,6 @@ from mqt.core.plugins.qiskit import (
     JobSubmissionError,
     QDMIBackend,
     QDMIJob,
-    TranslationError,
 )
 from mqt.core.qdmi import CustomJobParameter, Job, ProgramFormat, open_ddsim_device
 
@@ -439,7 +438,7 @@ def test_reject_nonpartitioned_classical_bits(recording_backend: RecordingBacken
     qc = QuantumCircuit(1)
     qc.add_bits([Clbit(), Clbit()])
     qc.add_register(ClassicalRegister(bits=qc.clbits[::-1], name="reversed"))
-    with pytest.raises(TranslationError, match="loose classical bits before contiguous registers"):
+    with pytest.raises(JobError, match="partition"):
         backend.run(qc, memory=True)
     loose = QuantumCircuit(1)
     loose.add_bits([Clbit()])

@@ -79,7 +79,8 @@ struct CBitInlinerInterface final : DialectInlinerInterface {
                        bool /*wouldBeCloned*/,
                        IRMapping& /*valueMapping*/) const final {
     // Program register names must stay unique in the function entry block.
-    return !operation->hasAttr("mqt.register_name");
+    return !operation->hasAttr("mqt.register_name") &&
+           !operation->hasAttr("mqt.register_views");
   }
 };
 

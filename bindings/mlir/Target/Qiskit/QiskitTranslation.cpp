@@ -90,7 +90,7 @@ uint32_t validateRegisterLayout(const std::vector<Register>& registers,
   for (const auto& reg : registers) {
     validateRegisterName(reg.name, names, kind);
     if (reg.bits.empty()) {
-      throw std::runtime_error("Qiskit does not support empty " +
+      throw std::runtime_error("MQT Core does not support empty " +
                                std::string(kind) + " registers");
     }
   }
@@ -106,16 +106,9 @@ uint32_t validateRegisterLayout(const std::vector<Register>& registers,
       ++expected;
     }
   }
-  if (!canonical || expected != total) {
-    // Operations address circuit positions. Overlapping or interleaved
-    // quantum registers are views, so allocate the underlying wires once.
-    if (kind == "quantum") {
-      return total;
-    }
-    throw std::runtime_error("Qiskit circuit translation requires loose "
-                             "classical bits before contiguous registers");
-  }
-  return loose;
+  // Operations address circuit positions. Use views when allocating each
+  // register separately would duplicate or reorder bits.
+  return canonical && expected == total ? loose : total;
 }
 
 } // namespace mqt::bindings::qiskit

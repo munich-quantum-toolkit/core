@@ -779,6 +779,18 @@ registerStorage(const llvm::ArrayRef<ClassicalBitRef> classicalBits,
           static_cast<int64_t>(reg.bits.size())) {
     return {};
   }
+  // A block can capture the entire backing allocation in order even when
+  // no register in the parent circuit names that sequence of bits.
+  if (auto views = storage.getDefiningOp()->getAttrOfType<mlir::ArrayAttr>(
+          mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr())) {
+    for (auto view : views.getAsRange<mlir::mqt::RegisterViewAttr>()) {
+      if (view.getSlots().size() == reg.bits.size() &&
+          llvm::is_sorted(view.getSlots())) {
+        return storage;
+      }
+    }
+    return {};
+  }
   return storage;
 }
 
@@ -1262,15 +1274,28 @@ static void emitStore(mlir::qc::QCProgramBuilder& builder,
     return;
   }
   case ClassicalTargetKind::ClassicalRegister: {
-    auto storage =
-        registerStorage(classicalBits, clbitMap, assignment.target.reg);
-    if (!storage ||
-        value.getType() != builder.getIntegerType(static_cast<unsigned>(
-                               assignment.target.reg.bits.size()))) {
+    const auto& reg = assignment.target.reg;
+    const auto width = static_cast<unsigned>(reg.bits.size());
+    if (!value.getType().isInteger(width)) {
       throw std::runtime_error(
-          "Qiskit register Store requires a matching canonical register");
+          "Qiskit register Store requires a matching integer width");
     }
-    mlir::cbit::WriteOp::create(builder, value, storage);
+    if (auto storage = registerStorage(classicalBits, clbitMap, reg)) {
+      mlir::cbit::WriteOp::create(builder, value, storage);
+      return;
+    }
+    // Extract from the original SSA value even when the two views overlap.
+    for (auto [position, bit] : llvm::enumerate(reg.bits)) {
+      auto element = value;
+      if (position != 0U) {
+        element = mlir::arith::ShRUIOp::create(
+            builder, value, integerConstant(builder, width, position));
+      }
+      const auto& ref = classicalBitRef(classicalBits, clbitMap, bit);
+      builder.storeClassicalBit(
+          castInteger(builder, element, builder.getI1Type()), ref.storage,
+          ref.index);
+    }
     return;
   }
   case ClassicalTargetKind::Expression:
@@ -1294,20 +1319,44 @@ static void emitStore(mlir::qc::QCProgramBuilder& builder,
     throw std::runtime_error(
         "Qiskit Store supports only register-index lvalue expressions");
   }
-  auto storage = registerStorage(classicalBits, clbitMap, target->left->reg);
-  if (!storage) {
-    throw std::runtime_error(
-        "Qiskit indexed Store requires a canonical classical register");
-  }
   auto index = emitExpression(builder, *target->right, classicalBits, clbitMap,
                               variables);
-  if (!llvm::isa<mlir::IntegerType>(index.getType())) {
+  const auto indexType = llvm::dyn_cast<mlir::IntegerType>(index.getType());
+  if (!indexType) {
     throw std::runtime_error("Qiskit Store index must have Uint type");
   }
-  index =
-      mlir::arith::IndexCastUIOp::create(builder, builder.getIndexType(), index)
-          .getResult();
-  builder.storeClassicalBit(value, storage, index);
+  const auto& reg = target->left->reg;
+  if (auto storage = registerStorage(classicalBits, clbitMap, reg)) {
+    index = mlir::arith::IndexCastUIOp::create(builder, builder.getIndexType(),
+                                               index);
+    builder.storeClassicalBit(value, storage, index);
+    return;
+  }
+  // Map the index from the view to the backing storage.
+  llvm::APInt literal;
+  if (mlir::matchPattern(index, mlir::m_ConstantInt(&literal))) {
+    const auto position = literal.getLimitedValue();
+    if (position >= reg.bits.size()) {
+      throw std::runtime_error("Qiskit Store index is out of bounds");
+    }
+    const auto& ref =
+        classicalBitRef(classicalBits, clbitMap, reg.bits[position]);
+    builder.storeClassicalBit(value, ref.storage, ref.index);
+    return;
+  }
+  for (auto [position, bit] : llvm::enumerate(reg.bits)) {
+    if (!llvm::isUIntN(indexType.getWidth(), position)) {
+      break;
+    }
+    const auto& ref = classicalBitRef(classicalBits, clbitMap, bit);
+    auto matches = mlir::arith::CmpIOp::create(
+        builder, mlir::arith::CmpIPredicate::eq, index,
+        integerConstant(builder, indexType.getWidth(), position));
+    auto previous = builder.loadClassicalBit(ref.storage, ref.index);
+    auto updated =
+        mlir::arith::SelectOp::create(builder, matches, value, previous);
+    builder.storeClassicalBit(updated, ref.storage, ref.index);
+  }
 }
 
 [[nodiscard]] static mlir::Value emitCondition(
@@ -2622,7 +2671,7 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   }
   const auto looseQubits =
       validateRegisterLayout(quantumRegisters, view->numQubits(), "quantum");
-  const bool views =
+  const bool quantumViews =
       looseQubits == view->numQubits() && !quantumRegisters.empty();
   const auto looseClbits = validateRegisterLayout(
       classicalRegisters, view->numClbits(), "classical");
@@ -2687,6 +2736,19 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
                                  *symbol);
   }
 
+  const auto attachViews = [&](mlir::Value storage,
+                               const std::vector<Register>& registers) {
+    auto views = llvm::map_to_vector(
+        registers, [&](const Register& reg) -> mlir::Attribute {
+          llvm::SmallVector<int64_t> bits(reg.bits.begin(), reg.bits.end());
+          return mlir::mqt::RegisterViewAttr::get(
+              context.get(), builder.getStringAttr(reg.name), bits, {},
+              std::nullopt);
+        });
+    storage.getDefiningOp()->setAttr(
+        mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
+        builder.getArrayAttr(views));
+  };
   llvm::SmallVector<mlir::Value> qubits;
   qubits.reserve(view->numQubits());
   if (native) {
@@ -2697,20 +2759,11 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
       const auto loose =
           builder.allocQubitRegister(static_cast<int64_t>(looseQubits));
       llvm::append_range(qubits, loose.qubits);
-      if (views) {
-        auto registers = llvm::map_to_vector(
-            quantumRegisters, [&](const Register& reg) -> mlir::Attribute {
-              llvm::SmallVector<int64_t> bits(reg.bits.begin(), reg.bits.end());
-              return mlir::mqt::RegisterViewAttr::get(
-                  context.get(), builder.getStringAttr(reg.name), bits, {},
-                  std::nullopt);
-            });
-        loose.value.getDefiningOp()->setAttr(
-            mlir::mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
-            builder.getArrayAttr(registers));
+      if (quantumViews) {
+        attachViews(loose.value, quantumRegisters);
       }
     }
-    if (!views) {
+    if (!quantumViews) {
       for (const auto& reg : quantumRegisters) {
         const auto allocated = builder.allocQubitRegister(
             static_cast<int64_t>(reg.bits.size()), reg.name);
@@ -2733,10 +2786,14 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     }
   };
   if (looseClbits != 0U) {
-    allocateClassical(looseClbits, "");
-  }
-  for (const auto& reg : classicalRegisters) {
-    allocateClassical(static_cast<uint32_t>(reg.bits.size()), reg.name);
+    allocateClassical(view->numClbits(), "");
+    if (!classicalRegisters.empty()) {
+      attachViews(classicalStorage.back(), classicalRegisters);
+    }
+  } else {
+    for (const auto& reg : classicalRegisters) {
+      allocateClassical(static_cast<uint32_t>(reg.bits.size()), reg.name);
+    }
   }
 
   std::vector<uint32_t> qubitMap(view->numQubits());
