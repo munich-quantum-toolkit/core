@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <numeric>
 #include <utility>
 
@@ -92,10 +93,9 @@ CircuitRecorder::wireIndices(llvm::ArrayRef<intptr_t> first,
   llvm::SmallVector<size_t> result;
   result.reserve(first.size() + second.size());
   for (const auto wire : llvm::concat<const intptr_t>(first, second)) {
-    require(wire >= ids_.front() &&
-                static_cast<uint64_t>(wire - ids_.front()) < ids_.size(),
-            "Invalid or released qubit ID.");
-    const auto index = static_cast<size_t>(wire - ids_.front());
+    const auto it = std::ranges::lower_bound(ids_, wire);
+    require(it != ids_.end() && *it == wire, "Invalid or released qubit ID.");
+    const auto index = static_cast<size_t>(it - ids_.begin());
     require(std::ranges::find(result, index) == result.end(),
             "Duplicate qubit operand.");
     result.push_back(index);
@@ -104,35 +104,57 @@ CircuitRecorder::wireIndices(llvm::ArrayRef<intptr_t> first,
 }
 
 std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
-  require(ids_.empty(), "Dynamic qubit allocation is unsupported.");
+  require(ids_.empty() || builder_, "Cannot allocate after terminal readout.");
   require(count > 0 && count <= static_cast<size_t>(INTPTR_MAX) -
                                     static_cast<size_t>(nextQubit_),
           "Qubit allocation exceeds the supported range.");
-  // shortcut: retain uniqued attributes of at most 256 recordings and their
-  // compilations; use a per-recording context if individual circuits need a
-  // tighter memory bound.
-  if (recordings_++ % 256 == 0) {
-    compiler_ = mlir::createCompilerContext();
+  if (ids_.empty()) {
+    // Bound the lifetime of uniqued attributes across recordings.
+    if (recordings_++ % 256 == 0) {
+      compiler_ = mlir::createCompilerContext();
+    }
+    builder_ = std::make_unique<mlir::qc::QCProgramBuilder>(compiler_.get());
+    builder_->initialize();
+    initialState_ = true;
   }
-  builder_ = std::make_unique<mlir::qc::QCProgramBuilder>(compiler_.get());
-  builder_->initialize();
-  auto reg = builder_->allocQubitRegister(static_cast<int64_t>(count));
-  qubits_ = std::move(reg.qubits);
-  touched_.assign(count, false);
-  ids_.resize(count);
-  std::iota(ids_.begin(), ids_.end(), nextQubit_);
+  // Recycle physical slots only after resetting them. Logical IDs never
+  // repeat, even if a later allocation reuses the same qubit.
+  const auto reused = std::min(count, available_.size());
+  for (size_t i = 0; i < reused; ++i) {
+    auto qubit = available_.pop_back_val();
+    builder_->reset(qubit);
+    qubits_.push_back(qubit);
+  }
+  if (count > reused) {
+    auto reg =
+        builder_->allocQubitRegister(static_cast<int64_t>(count - reused));
+    llvm::append_range(qubits_, reg.qubits);
+  }
+  touched_.resize(qubits_.size(), false);
+  std::vector<intptr_t> fresh(count);
+  std::iota(fresh.begin(), fresh.end(), nextQubit_);
   nextQubit_ += static_cast<intptr_t>(count);
-  initialState_ = true;
-  return ids_;
+  llvm::append_range(ids_, fresh);
+  return fresh;
 }
 
 void CircuitRecorder::release(llvm::ArrayRef<intptr_t> wires) {
-  const auto indices = wireIndices(wires);
-  require(indices.size() == ids_.size(),
-          "Partial qubit release is unsupported.");
-  builder_.reset();
-  qubits_.clear();
-  ids_.clear();
+  auto indices = wireIndices(wires);
+  if (indices.size() == ids_.size()) {
+    builder_.reset();
+    qubits_.clear();
+    available_.clear();
+    ids_.clear();
+    touched_.clear();
+    return;
+  }
+  llvm::sort(indices, std::greater<>());
+  for (auto index : indices) {
+    available_.push_back(qubits_[index]);
+    qubits_.erase(qubits_.begin() + index);
+    ids_.erase(ids_.begin() + static_cast<ptrdiff_t>(index));
+    touched_.erase(touched_.begin() + static_cast<ptrdiff_t>(index));
+  }
 }
 
 void CircuitRecorder::namedOperation(const std::string& name,

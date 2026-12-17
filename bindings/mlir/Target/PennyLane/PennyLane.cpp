@@ -54,10 +54,15 @@ using Samples =
 /// Record the tape's gates on freshly allocated recorder wires.
 static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
                           const nb::object& tape, const nb::object& wires) {
-  const auto labels = wires.is_none() ? tape.attr("wires") : wires;
+  const auto declared = wires.is_none() ? tape.attr("wires") : wires;
+  const auto dynamicWire =
+      nb::module_::import_("pennylane.wires").attr("DynamicWire");
   nb::dict wireMap;
   size_t width = 0;
-  for (const auto wire : nb::borrow<nb::iterable>(labels)) {
+  for (const auto wire : nb::borrow<nb::iterable>(declared)) {
+    if (nb::isinstance(wire, dynamicWire)) {
+      continue;
+    }
     if (wireMap.contains(wire)) {
       throw nb::value_error("PennyLane wire labels must be unique");
     }
@@ -99,6 +104,32 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
       operation = operation.attr("base");
     }
     const auto name = nb::cast<std::string>(operation.attr("name"));
+    if (name == "Allocate" || name == "Deallocate") {
+      const nb::object labels = operation.attr("wires");
+      const bool allocate = name == "Allocate";
+      if (inverse || !controls.empty()) {
+        throw nb::value_error("Cannot control or invert a wire lifetime");
+      }
+      for (auto wire : nb::borrow<nb::iterable>(labels)) {
+        if (!nb::isinstance(wire, dynamicWire) ||
+            wireMap.contains(wire) == allocate) {
+          throw nb::value_error("Invalid dynamic wire lifetime");
+        }
+      }
+      if (allocate) {
+        const auto ids = recorder.allocate(nb::len(labels));
+        size_t index = 0;
+        for (auto wire : nb::borrow<nb::iterable>(labels)) {
+          wireMap[wire] = nb::int_(ids[index++] - first);
+        }
+      } else {
+        recorder.release(indices(labels));
+        for (auto wire : nb::borrow<nb::iterable>(labels)) {
+          nb::del(wireMap[wire]);
+        }
+      }
+      continue;
+    }
     auto operands = indices(operation.attr("wires"));
     if (name == "BasisState") {
       if (inverse || !controls.empty()) {
@@ -142,6 +173,9 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     }
     recorder.namedOperation(name, parameters, operands, inverse, controls,
                             controlValues);
+  }
+  if (recorder.wires().size() != width) {
+    throw nb::value_error("Dynamic wires must be released before readout");
   }
 }
 

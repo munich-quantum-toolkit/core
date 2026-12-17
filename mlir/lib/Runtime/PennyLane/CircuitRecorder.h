@@ -72,6 +72,7 @@ private:
   std::shared_ptr<mlir::MLIRContext> compiler_;
   std::unique_ptr<mlir::qc::QCProgramBuilder> builder_;
   llvm::SmallVector<mlir::Value> qubits_;
+  llvm::SmallVector<mlir::Value> available_;
   std::vector<intptr_t> ids_;
   std::vector<bool> touched_;
   intptr_t nextQubit_ = 0;

@@ -150,6 +150,41 @@ def test_public_tape_import_returns_all_declared_wires(wires: list[str] | None, 
     assert shots == [expected] * 3
 
 
+def test_dynamic_wire_lifetimes() -> None:
+    """A later allocation starts clean even when the previous workspace was dirty."""
+    import pennylane as qp
+
+    from mqt.core.plugins.pennylane import DDSIMDevice
+
+    def circuit() -> None:
+        qp.X("a")
+        with qp.allocate(1) as first:
+            qp.CNOT(["a", first[0]])
+            qp.CNOT([first[0], "b"])
+        with qp.allocate(1) as second:
+            qp.CNOT([second[0], "a"])
+
+    with qp.tape.QuantumTape() as tape:
+        circuit()
+    device = open_ddsim_device(3)
+    program = compile_program(QCProgram.from_pennylane(tape), target=device)
+    job = submit_program(program, target=device, num_shots=3)
+    assert job.wait()
+    shots = job.get_shots()
+    if program.result_layout is not None:
+        shots = [program.result_layout.decode_bits(bits) for bits in shots]
+    assert shots == ["11"] * 3
+
+    # QNode preprocessing defers the reset onto a spare device wire.
+    @qp.set_shots(3)
+    @qp.qnode(DDSIMDevice(wires=["a", "b", "c", "d"]))
+    def run() -> SampleMP:
+        circuit()
+        return qp.sample(wires=["a", "b"])
+
+    np.testing.assert_array_equal(run(), np.ones((3, 2)))
+
+
 def test_plugin_registration_and_wire_order() -> None:
     """Load the device plugin and preserve named-wire order."""
     import pennylane as qp
