@@ -116,7 +116,7 @@ decodeCodePoint(const char* position, const char* end) {
       {"defcal", TokenKind::UnsupportedKeyword},
       {"extern", TokenKind::UnsupportedKeyword},
       {"box", TokenKind::UnsupportedKeyword},
-      {"let", TokenKind::UnsupportedKeyword},
+      {"let", TokenKind::Let},
       {"end", TokenKind::UnsupportedKeyword},
       {"pragma", TokenKind::UnsupportedKeyword},
       {"complex", TokenKind::UnsupportedKeyword},

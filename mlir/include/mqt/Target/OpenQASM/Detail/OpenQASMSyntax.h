@@ -233,6 +233,11 @@ struct SyntaxArrayDeclaration {
   std::optional<SyntaxArrayInitializer> initializer;
 };
 
+struct SyntaxAlias {
+  StringRef identifier;
+  std::vector<Operand> operands;
+};
+
 struct SyntaxQubitDeclaration {
   StringRef identifier;
   std::optional<SyntaxExpressionId> size;
@@ -363,15 +368,14 @@ struct SyntaxStandardLibraryInclude {
   StandardLibraryKind kind = StandardLibraryKind::StdGates;
 };
 
-using SyntaxStatementData =
-    std::variant<SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
-                 SyntaxDurationDeclaration, SyntaxArrayDeclaration,
-                 SyntaxAssignment, SyntaxQubitDeclaration, SyntaxBitDeclaration,
-                 SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier,
-                 SyntaxGateCall, SyntaxGateDefinition, SyntaxIf, SyntaxFor,
-                 SyntaxWhile, SyntaxSwitch, SyntaxBreak, SyntaxContinue,
-                 SyntaxSubroutineDefinition, SyntaxReturn,
-                 SyntaxSubroutineCallStatement>;
+using SyntaxStatementData = std::variant<
+    SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
+    SyntaxDurationDeclaration, SyntaxArrayDeclaration, SyntaxAssignment,
+    SyntaxAlias, SyntaxQubitDeclaration, SyntaxBitDeclaration,
+    SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier, SyntaxGateCall,
+    SyntaxGateDefinition, SyntaxIf, SyntaxFor, SyntaxWhile, SyntaxSwitch,
+    SyntaxBreak, SyntaxContinue, SyntaxSubroutineDefinition, SyntaxReturn,
+    SyntaxSubroutineCallStatement>;
 
 struct SyntaxStatement {
   SMLoc location;

@@ -150,6 +150,34 @@ private:
     case TokenKind::Angle:
     case TokenKind::Duration:
       return parseScalarDeclaration(IOQualifier::None);
+    case TokenKind::Let: {
+      const auto loc = current().loc;
+      advance();
+      if (current().kind != TokenKind::Identifier) {
+        return expectedIdentifier("expected an alias name");
+      }
+      SyntaxAlias alias{.identifier = current().identifier};
+      advance();
+      if (failed(expect(TokenKind::Equals))) {
+        return failure();
+      }
+      while (true) {
+        auto operand = parseGateOperand();
+        if (failed(operand)) {
+          return failure();
+        }
+        alias.operands.push_back(*operand);
+        if (current().kind != TokenKind::DoublePlus) {
+          break;
+        }
+        advance();
+      }
+      if (failed(expect(TokenKind::Semicolon))) {
+        return failure();
+      }
+      sink.addStatement(loc, std::move(alias));
+      return success();
+    }
     case TokenKind::Qubit:
       return parseQuantumDecl(/*legacy=*/false);
     case TokenKind::Qreg:

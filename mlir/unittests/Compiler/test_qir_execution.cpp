@@ -160,6 +160,20 @@ result = measure r;
                          "0101");
 }
 
+TEST(OpenQASMExecutionTest, ExecutesAliasedQuantumSlices) {
+  expectOpenQASMSampling(R"qasm(OPENQASM 3.1;
+qubit[4] q;
+qubit[2] b;
+let chunks = q[1:2] ++ b ++ q[0];
+let flipped = chunks[4:-2:0];
+x flipped;
+cx chunks[0], q[2];
+output bit[5] out;
+out = measure chunks;
+)qasm",
+                         "10111");
+}
+
 TEST(OpenQASMExecutionTest, ExecutesMeasurementDependentArithmetic) {
   auto qc = mlir::QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
 qubit q;
