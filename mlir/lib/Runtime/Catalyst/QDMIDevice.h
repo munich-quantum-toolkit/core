@@ -22,7 +22,6 @@
 #include "QDMIReadout.h"
 #include "QuantumDevice.hpp"
 
-#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
@@ -119,8 +118,6 @@ public:
 
 private:
   using ObservableWires = llvm::SmallVector<size_t>;
-  [[nodiscard]] llvm::SmallVector<size_t>
-  wireIndices(llvm::ArrayRef<QubitIdType> wires) const;
   [[nodiscard]] const ObservableWires& getObservable(ObsIdType id) const;
   ObsIdType addObservable(ObservableWires value);
   const runtime::Readout& read(bool samples = false);

@@ -448,6 +448,8 @@ source checkout, use `pytest -m linkcheck` to select one suite or `pytest -m ""`
 to run all suites. The command-line marker expression replaces the default
 selection, including when selecting a test file explicitly. Nox uses the same
 default selection; pass `nox -s tests -- -m linkcheck` to run a script suite.
+The upstream workflow runs the `qiskit_c_api` suite weekly and whenever the
+adoption script or the vendored Qiskit headers change.
 
 ## Documentation validation
 

@@ -135,6 +135,25 @@ static void apply2x2LeftToRowPair(const ArrayRef<Complex> gate, Complex& a,
   b = newB;
 }
 
+/// Apply a single-qubit gate to the row pairs that differ in its target bit.
+static void applyEmbedded1Q(MutableArrayRef<Complex> data, size_t dim,
+                            const Matrix2x2& gate, size_t numQubits,
+                            size_t qubitIndex) {
+  const size_t mask = size_t{1} << (numQubits - 1 - qubitIndex);
+  const size_t step = mask << 1U;
+  for (size_t chunk = 0; chunk < dim; chunk += step) {
+    for (size_t inner = 0; inner < mask; ++inner) {
+      const size_t base = chunk | inner;
+      const size_t row1 = base | mask;
+      for (size_t col = 0; col < dim; ++col) {
+        const size_t idx0 = (base * dim) + col;
+        const size_t idx1 = (row1 * dim) + col;
+        apply2x2LeftToRowPair(gate.data, data[idx0], data[idx1]);
+      }
+    }
+  }
+}
+
 /// Left-applies a 4x4 gate to a column 4-vector (`[a; b; c; d] = gate *
 /// [a; b; c; d]`).
 static void apply4x4LeftToColumn(const ArrayRef<Complex> gate, Complex& a,
@@ -399,6 +418,15 @@ Matrix4x4 Matrix4x4::operator*(const Matrix4x4& rhs) const {
 }
 
 void Matrix4x4::premultiplyBy(const Matrix4x4& lhs) { *this = lhs * *this; }
+
+void Matrix4x4::premultiplyByEmbedded1Q(const Matrix2x2& gate,
+                                        const size_t qubitIndex) {
+  if (qubitIndex >= 2) {
+    llvm::reportFatalInternalError(
+        "Invalid qubit index for single-qubit embed");
+  }
+  applyEmbedded1Q(data, K_ROWS, gate, 2, qubitIndex);
+}
 
 Matrix4x4 Matrix4x4::operator*(const Complex& scalar) const {
   Matrix4x4 out = *this;
@@ -2004,21 +2032,8 @@ void DynamicMatrix::premultiplyByEmbedded1Q(const Matrix2x2& gate,
     impl_->data.assign(tmp.begin(), tmp.end());
     return;
   }
-  const auto udim = checkedDim(impl_->dim);
-  const size_t mask = size_t{1} << (numQubits - 1 - qubitIndex);
-  const size_t step = mask << 1U;
-  auto& data = impl_->data;
-  for (size_t chunk = 0; chunk < udim; chunk += step) {
-    for (size_t inner = 0; inner < mask; ++inner) {
-      const size_t base = chunk | inner;
-      const size_t row1 = base | mask;
-      for (size_t col = 0; col < udim; ++col) {
-        const size_t idx0 = (base * udim) + col;
-        const size_t idx1 = (row1 * udim) + col;
-        apply2x2LeftToRowPair(gate.data, data[idx0], data[idx1]);
-      }
-    }
-  }
+  applyEmbedded1Q(impl_->data, checkedDim(impl_->dim), gate, numQubits,
+                  qubitIndex);
 }
 
 void DynamicMatrix::premultiplyByEmbedded2Q(const Matrix4x4& gate,

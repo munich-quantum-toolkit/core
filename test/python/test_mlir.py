@@ -243,6 +243,28 @@ def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
 
 
+def test_symbolic_rotations_for_openqasm_output() -> None:
+    """Keep mixed rotations bindable when OpenQASM is the requested or inferred format."""
+    source = 'OPENQASM 3; include "stdgates.inc"; input float theta; qubit q; rx(theta) q; ry(0.2) q;'
+    implicit = compile_program(source)
+    assert isinstance(implicit, OpenQASMProgram)
+    program = QCProgram.from_openqasm_str(source)
+    explicit = compile_program(program, output=OutputFormat.OPENQASM3, copy=True)
+
+    qco = program.to_qco()
+    target = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.unrestricted())
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    qco.run_pass_pipeline("mqt-qco-default", target_environment=environment)
+
+    expected = QuantumCircuit(1)
+    expected.rx(0.37, 0)
+    expected.ry(0.2, 0)
+    for result in (implicit, explicit, qco.to_qc().to_openqasm3()):
+        restored = QCProgram.from_openqasm_str(result.source)
+        restored.bind_parameters({"theta": 0.37})
+        np.testing.assert_allclose(build_functionality(restored), Operator(expected).data, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("bind_in_qco", [False, True])
 def test_classical_array_input_parameters(*, bind_in_qco: bool) -> None:
     """Bind array initializers in QC or QCO before execution."""
@@ -641,6 +663,7 @@ def test_compile_program_output_format_convert_to_qir() -> None:
 
     assert isinstance(result, QIRProgram)
     assert result.profile == QIRProfile.ADAPTIVE
+    result.cleanup()
     assert "@__quantum__qis__h__body" in result.to_llvm_ir()
     assert not result.is_valid
 
@@ -1335,7 +1358,7 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
         ("inverse", "cz", 0),
         ("sum", "rzz", 1),
         ("diagonal", "cz", 2),
-        ("diagonal_reversed", "bounded_rzz", 2),
+        ("diagonal_reversed", "bounded_rzz", 1),
         ("cartan", "cz", 2),
         ("cartan", "ecr", 2),
         ("cartan", "iswap", 2),
@@ -1409,8 +1432,6 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
     assert result.count_ops().get(native, 0) <= expected_entanglers
     if shape == "cartan" and entangler == "rzz":
         assert sum(result.count_ops().get(gate, 0) for gate in ["rx", "rz"]) <= 12
-    if entangler == "bounded_rzz":
-        assert all(0 <= item.operation.params[0] <= np.pi / 2 for item in result.data if item.operation.name == native)
     for values in [
         (0.0, 0.0, 0.0),
         (0.0, np.pi / 2, 0.0),
@@ -1421,8 +1442,13 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
         (1e300, -1e300, 1e20),
     ]:
         bindings = dict(zip([a, b, c], values, strict=True))
+        bound = result.assign_parameters(bindings, strict=False)
+        if entangler == "bounded_rzz":
+            assert all(
+                0 <= item.operation.params[0] <= np.pi / 2 for item in bound.data if item.operation.name == native
+            )
         assert np.allclose(
-            Operator.from_circuit(result.assign_parameters(bindings, strict=False)).data,
+            Operator.from_circuit(bound).data,
             Operator(source.assign_parameters(bindings, strict=False)).data,
             atol=1e-10,
             rtol=0,

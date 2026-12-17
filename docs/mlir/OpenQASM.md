@@ -18,9 +18,7 @@ auto fromFile = mlir::QCProgram::fromOpenQASMFile("program.qasm");
 
 The lower-level `mlir::qc::translateOpenQASMToQC` importer accepts
 `OpenQASMImportOptions`. Its `gatePolicy` field selects strict or MQT
-compatibility mode, and `maxOperations` limits the number of inserted QC
-operations (1,000,000,000 by default). Exceeding the limit emits a diagnostic
-and returns no program.
+compatibility mode.
 
 Python provides the corresponding constructors:
 
@@ -233,6 +231,11 @@ unbound QC program writes `input float[64]` declarations and preserves their
 names. OpenQASM carries names, but not Qiskit parameter identities or vector
 grouping. QIR Base and Adaptive lowering require inputs to be bound first.
 
+Single-qubit fusion preserves named inputs for export. It combines rotations
+when it can express the new angles without runtime branches or unsupported
+functions such as `atan2`. Binding the inputs before fusion can reduce the gate
+count further.
+
 ### Scalar types and expressions
 
 Sized `uint[N](bits)` and `int[N](bits)` casts accept an initialized `bit[N]`
@@ -281,18 +284,29 @@ language's usual integer promotion. The frontend also accepts these conditions
 in OpenQASM 2 as a compatibility extension; version-specific initialization and
 gates are unchanged.
 
-Runtime shift distances are interpreted as unsigned integers. Shifting by at
-least the operand width produces zero; constant shifts are evaluated during
-compilation.
+A shift of a `uint` keeps its width. For example, with `uint[8] n = 2`,
+`100 << n` evaluates to 400 and `uint[8](100) << n` evaluates to 144. A shift by
+at least the operand width produces zero. A runtime shift distance must be
+unsigned. A constant distance must be a nonnegative integer.
 
-For Qiskit-generated source, nonnegative constant operands of typed bitwise
-expressions are accepted when they fit the unsigned operand width. Standalone
-unsized constant bitwise expressions use the 64-bit machine width. This does not
-give runtime signed integers an implicit unsigned interpretation.
+The operators `&`, `|`, `^` and `~` act on single bits, including `bool` values.
+For example, `if (c[0] ^ c[1])` tests whether two measurements differ. For
+integers, an explicitly sized `uint` determines the width. Two explicitly sized
+`uint` operands must agree in width. Without one, the operation uses 64 bits. An
+unsized `uint` declaration uses 64 bits even when its initializer has a narrower
+type.
 
-For the same compatibility reason, a whole-register assignment accepts a
-nonnegative integer constant that fits the register width. Use an exact-width
-bit-string literal for strict OpenQASM source.
+For compatibility with Qiskit, a nonnegative integer constant can take the width
+of a bitwise operand or a destination bit register if it fits. Signed constants
+count as unsized in these operations. Use an exact-width bit-string literal for
+strict OpenQASM register assignments.
+
+Explicit integer casts of constant floats truncate toward zero. For example,
+`int[8](127.9)` gives 127. MQT Core reports an error if the truncated value
+falls outside the target range. When `&&` or `||` skips an operand at compile
+time, MQT Core still checks types, widths, and array shapes. For example,
+`true || (x / 0 == 1)` is valid for an uninitialized `int x` because the
+expression never reads `x` or divides by zero.
 
 ### Fixed-width angles
 
@@ -432,7 +446,7 @@ with an `mqt.entry_point` function. Run classical memory promotion and OpenQASM
 export preparation in place. The preparation pass inlines helpers that cannot
 become gate or subroutine definitions and folds array views. It preserves global
 phases. The emitter borrows the prepared module, so you can emit it again. It
-writes to the stream only after translating the complete program.
+returns the complete source, or a failure after reporting diagnostics.
 
 ```cpp
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
@@ -440,16 +454,14 @@ writes to the stream only after translating the complete program.
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/PassManager.h"
 
-mlir::LogicalResult writeOpenQASM3(mlir::ModuleOp moduleOp,
-                                   llvm::raw_ostream& output) {
+mlir::FailureOr<std::string> toOpenQASM3(mlir::ModuleOp moduleOp) {
   mlir::PassManager pm(moduleOp.getContext());
   pm.addPass(mlir::mqt::createPromoteClassicalMemory());
   pm.addPass(mlir::qc::createPrepareOpenQASMExport());
   if (mlir::failed(pm.run(moduleOp))) {
     return mlir::failure();
   }
-  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3,
-                                output);
+  return mlir::qc::emitOpenQASM(moduleOp, mlir::ProgramFormat::OpenQASM3);
 }
 ```
 
@@ -755,12 +767,11 @@ Inline expressions, including those in gate functions, have a nesting limit of
 256 and an expansion budget of 4,096 values per expression. The total width of
 classical registers, including wide snapshots, is limited to 1,048,576 bits.
 Import limits affine proofs to 256 levels and 4,096 distinct expressions per
-proof and QC emission to 1,000,000,000 inserted operations. Textual expansion is
-limited to 100,000,000 statements and 1,000,000 file-include expansions,
-including empty files. Standard-library includes count as statements. Include
-nesting is limited to 64 levels. Each expanded register operand or barrier is
-limited to 100,000,000 references, checked before allocation. Exceeding any
-bound produces a diagnostic and no program.
+proof. Textual expansion is limited to 100,000,000 statements and 1,000,000
+file-include expansions, including empty files. Standard-library includes count
+as statements. Include nesting is limited to 64 levels. Each expanded register
+operand or barrier is limited to 100,000,000 references, checked before
+allocation. Exceeding any bound produces a diagnostic and no program.
 
 The exporter rejects runtime assertions (`cf.assert`) and undefined values
 (`poison`) that are still used by the program. Programs with supported qubit

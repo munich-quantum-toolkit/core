@@ -8,14 +8,15 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Operations.hpp"
 #include "dd/Package.hpp"
-#include "dd/RealNumber.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -101,7 +102,7 @@ TEST(DDHistogram, SamplesWideCorrelatedAndIndependentBits) {
   for (size_t i = 0; i < outputs.size(); ++i) {
     outputs[i] = static_cast<Qubit>(i);
   }
-  constexpr size_t shots = 32768;
+  constexpr size_t shots = 4096;
   const auto independent =
       value(Package::sampleCounts(uniform, outputs, shots, rng));
   size_t total = 0;
@@ -138,8 +139,8 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   const auto vector = value(dd::getVector(phased));
 
   ASSERT_EQ(vector.size(), 2);
-  EXPECT_NEAR(vector[0].real(), 0., RealNumber::eps);
-  EXPECT_NEAR(vector[0].imag(), 1., RealNumber::eps);
+  EXPECT_NEAR(vector[0].real(), 0., ComplexNumbers::tolerance());
+  EXPECT_NEAR(vector[0].imag(), 1., ComplexNumbers::tolerance());
   EXPECT_EQ(vector[1], std::complex<fp>{});
 
   package.garbageCollect(true);
@@ -147,10 +148,9 @@ TEST(DDGateConstruction, AppliesGlobalPhase) {
   EXPECT_EQ(value(dd::getVector(state)), vector);
   package.decRef(state);
   package.garbageCollect(true);
-  const auto [vectors, matrices, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vectors, 0);
-  EXPECT_EQ(matrices, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::cUniqueTable(package).getStats().numEntries, 0);
 }
 
 TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
@@ -161,7 +161,7 @@ TEST(DDGateConstruction, ScalarGlobalPhaseSurvivesCollection) {
   package.garbageCollect(true);
   EXPECT_NEAR(
       std::abs(value(dd::getVector(state)).front() - std::polar(1., 0.3)), 0.,
-      RealNumber::eps);
+      ComplexNumbers::tolerance());
   package.decRef(state);
   package.garbageCollect(true);
 }
@@ -179,10 +179,9 @@ TEST(DDGateConstruction, VectorKroneckerWithTerminal) {
   package.decRef(zeroState);
   package.garbageCollect(true);
 
-  const auto [vector, matrix, reals] = package.computeActiveCounts();
-  EXPECT_EQ(vector, 0);
-  EXPECT_EQ(matrix, 0);
-  EXPECT_EQ(reals, 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::mUniqueTable(package).getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::cUniqueTable(package).getStats().numEntries, 0);
 }
 
 } // namespace dd

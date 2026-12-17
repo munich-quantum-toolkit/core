@@ -268,41 +268,8 @@ TEST(DDAdapterTest, MatchesRawSingleQubitConstructor) {
 
   EXPECT_EQ(llvm::cantFail(
                 makeGateDD(package, toDynamicMatrix(literal), {2}, controls)),
-            llvm::cantFail(package.makeGateDD(raw, controls, 2)));
-}
-
-TEST(DDAdapterTest, PreservesTwoQubitOperandOrder) {
-  constexpr std::array<size_t, 4> rowForColumn{2, 0, 3, 1};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 5;
-  const dd::Controls controls{{4, dd::Control::Type::Neg}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 2> targets :
-       {std::array<dd::Qubit, 2>{3, 1}, {1, 3}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeTwoQubitGateDD(
-                  literal, controls, targets[0], targets[1])));
-  }
-}
-
-TEST(DDAdapterTest, PreservesThreeQubitOperandOrder) {
-  constexpr std::array<size_t, 8> rowForColumn{3, 6, 1, 4, 7, 0, 5, 2};
-  constexpr auto literal = makePermutationMatrix(rowForColumn);
-  constexpr size_t numQubits = 6;
-  const dd::Controls controls{{5}};
-  auto packageOwner = llvm::cantFail(dd::Package::create(numQubits));
-  auto& package = *packageOwner;
-
-  for (const std::array<dd::Qubit, 3> targets :
-       {std::array<dd::Qubit, 3>{4, 1, 3}, {1, 3, 4}}) {
-    EXPECT_EQ(llvm::cantFail(makeGateDD(package, toDynamicMatrix(literal),
-                                        targets, controls)),
-              llvm::cantFail(package.makeThreeQubitGateDD(
-                  literal, controls, targets[0], targets[1], targets[2])));
-  }
+            llvm::cantFail(package.makeGateDD(raw, std::array<dd::Qubit, 1>{2},
+                                              controls)));
 }
 
 TEST(DDAdapterTest, EmbedsFourQubitMatrixOnNoncontiguousTargets) {
@@ -756,7 +723,7 @@ TEST_F(QCODDFunctionalityTest, FailedScalarConstructionReleasesPhase) {
   ASSERT_TRUE(mod);
   auto dd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(buildFunctionality(mainFunc(*mod), *dd)));
-  EXPECT_TRUE(dd->getRootSet<dd::mNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<dd::mNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest, RejectsUnmappedReturnedQubit) {
@@ -824,40 +791,39 @@ TEST_F(QCODDFunctionalityTest, SimulationConsumesInputReference) {
   ASSERT_TRUE(tooWide);
 
   auto dd = llvm::cantFail(dd::Package::create(1));
-  auto& roots = dd->getRootSet<dd::vNode>();
   for (size_t i = 0; i < 3; ++i) {
     const auto output = simulate(
         mainFunc(*valid), llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng);
     ASSERT_TRUE(succeeded(output));
-    EXPECT_EQ(roots.size(), 1U);
-    EXPECT_EQ(roots.at(*output), 1U);
+    EXPECT_EQ(dd->numReferencedDDs<dd::vNode>(), 1U);
+    EXPECT_EQ(dd->referenceCount(*output), 1U);
     dd->decRef(*output);
-    EXPECT_TRUE(roots.empty());
+    EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
   }
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_TRUE(
         failed(simulate(mainFunc(*tooWide),
                         llvm::cantFail(dd::makeZeroState(1, *dd)), *dd, rng)));
-    EXPECT_TRUE(roots.empty());
+    EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
   }
 
   auto twoQubitDd = llvm::cantFail(dd::Package::create(2));
   EXPECT_TRUE(failed(simulate(mainFunc(*tooWide),
                               llvm::cantFail(dd::makeZeroState(1, *twoQubitDd)),
                               *twoQubitDd, rng)));
-  EXPECT_TRUE(twoQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(twoQubitDd->numReferencedDDs<dd::vNode>() == 0U);
   const auto widerOutput = simulate(
       mainFunc(*valid), llvm::cantFail(dd::makeZeroState(2, *twoQubitDd)),
       *twoQubitDd, rng);
   ASSERT_TRUE(succeeded(widerOutput));
   EXPECT_EQ(llvm::cantFail(dd::getVector(*widerOutput)).size(), 4U);
   twoQubitDd->decRef(*widerOutput);
-  EXPECT_TRUE(twoQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(twoQubitDd->numReferencedDDs<dd::vNode>() == 0U);
 
   auto zeroQubitDd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(
       simulate(mainFunc(*valid), dd::VectorDD::one(), *zeroQubitDd, rng)));
-  EXPECT_TRUE(zeroQubitDd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(zeroQubitDd->numReferencedDDs<dd::vNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest,
@@ -3843,7 +3809,7 @@ TEST_F(QCODDFunctionalityTest, AllocationPreservesComplexInputAmplitudes) {
     EXPECT_EQ(llvm::cantFail(dd::getVector(*state)), actual);
     package.decRef(*state);
     package.garbageCollect(true);
-    EXPECT_EQ(package.vUniqueTable.getNumEntries(), 0);
+    EXPECT_EQ(package.numReferencedDDs<dd::vNode>(), 0U);
   }
 }
 
@@ -4327,7 +4293,7 @@ TEST_F(QCODDFunctionalityTest, RejectsRepresentativeClassicalRuntimeErrors) {
       IntegerAttr::get(IndexType::get(context.get()), 0);
   auto dd = llvm::cantFail(dd::Package::create(0));
   EXPECT_TRUE(failed(simulate(func, dd::VectorDD::one(), *dd, rng, bindings)));
-  EXPECT_TRUE(dd->getRootSet<dd::vNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<dd::vNode>() == 0U);
 }
 
 TEST_F(QCODDFunctionalityTest,

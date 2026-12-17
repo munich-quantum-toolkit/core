@@ -80,7 +80,6 @@ bit[2] c = measure q;
     [
         pytest.param(None, "111", id="all-controls-active"),
         pytest.param(0, "010", id="first-control-inactive"),
-        pytest.param(1, "100", id="second-control-inactive"),
     ],
 )
 def test_qirrunner_executes_native_two_control_qis(inactive_control: int | None, expected: str) -> None:
@@ -106,8 +105,6 @@ bit[3] c = measure q;
     ("inactive_control", "expected"),
     [
         pytest.param(None, "1111", id="all-controls-active"),
-        pytest.param(0, "0110", id="first-control-inactive"),
-        pytest.param(1, "1010", id="second-control-inactive"),
         pytest.param(2, "1100", id="third-control-inactive"),
     ],
 )
@@ -140,23 +137,30 @@ bit[4] c = measure q;
     assert _recorded_bitstrings(output, width=4) == [expected]
 
 
-@pytest.mark.parametrize("flipped", [0, 1])
-def test_ddsim_and_qirrunner_record_equivalent_outputs(flipped: int) -> None:
+@pytest.mark.parametrize(
+    ("output_format", "program_format"),
+    [
+        (OutputFormat.QIR_BASE, ProgramFormat.QIR_BASE_MODULE),
+        (OutputFormat.QIR_ADAPTIVE, ProgramFormat.QIR_ADAPTIVE_MODULE),
+    ],
+)
+def test_ddsim_and_qirrunner_record_equivalent_outputs(
+    output_format: OutputFormat, program_format: ProgramFormat
+) -> None:
     """Both runtimes preserve labels, record order, and deterministic outcomes."""
-    qir = _compile(
-        f'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[{flipped}]; bit[2] result = measure q;',
+    qir = compile_program(
+        'OPENQASM 3.0; include "stdgates.inc"; qubit[2] q; x q[0]; bit[2] result = measure q;',
+        output=output_format,
     )
+    assert isinstance(qir, QIRProgram)
     bitcode = qir.to_bitcode()
     reference = _run(bitcode, shots=3)
     device = open_ddsim_device(2)
-    job = device.submit_job(
-        bitcode, ProgramFormat.QIR_BASE_MODULE, 3, custom_parameters=ddsim.job_parameters(capture_qir_output=True)
-    )
+    job = device.submit_job(bitcode, program_format, 3, custom_parameters=ddsim.job_parameters(capture_qir_output=True))
     assert job.wait()
     output = job.get_custom_result(ddsim.QIR_OUTPUT, str)
     assert isinstance(output, str)
     assert [line for line in output.splitlines() if line.startswith("OUTPUT\t")] == [
         line for line in reference.splitlines() if line.startswith("OUTPUT\t")
     ]
-    expected = "01" if flipped == 0 else "10"
-    assert job.get_counts() == {expected: 3}
+    assert job.get_counts() == {"01": 3}

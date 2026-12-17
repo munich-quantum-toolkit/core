@@ -165,6 +165,19 @@ const std::vector<Scenario> SCENARIOS{
         4,
         {{"QB1", "QB2"}, {"QB3", "QB4"}, {"QB1", "QB3"}, {"QB2", "QB4"}},
     },
+    // QB1 can only MOVE. Using three sites with both operations lets
+    // the two CZs share a single load and return.
+    {
+        "PartialCZ",
+        {5, 17, 19, 23},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+        {{17, 2}, {19, 2}, {23, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "h q; cz q[0],q[1]; cz q[0],q[2]; c=measure q;",
+        2,
+        false,
+        2,
+    },
 };
 
 } // namespace

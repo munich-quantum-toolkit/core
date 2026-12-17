@@ -14,6 +14,8 @@
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QC/Translation/StandardGate.h"
 
+#include "Checks.h"
+
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -27,22 +29,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <numeric>
-#include <stdexcept>
 #include <utility>
 
 namespace mqt::pennylane {
-static void require(bool valid, const llvm::Twine& message) {
-  if (!valid) {
-    throw std::runtime_error(message.str());
-  }
-}
-static size_t dimension(size_t width) {
-  require(width < std::numeric_limits<size_t>::digits,
-          "Dense result dimension does not fit size_t.");
-  return size_t{1} << width;
-}
+using runtime::dimension;
+using runtime::require;
+
 namespace {
 using Gate = mlir::qc::StandardGate;
 struct NamedGate {
@@ -93,11 +86,12 @@ CircuitRecorder::CircuitRecorder(size_t count) {
 CircuitRecorder::~CircuitRecorder() = default;
 
 llvm::SmallVector<size_t>
-CircuitRecorder::wireIndices(llvm::ArrayRef<intptr_t> wires) const {
+CircuitRecorder::wireIndices(llvm::ArrayRef<intptr_t> first,
+                             llvm::ArrayRef<intptr_t> second) const {
   require(!ids_.empty(), "No active qubit register.");
   llvm::SmallVector<size_t> result;
-  result.reserve(wires.size());
-  for (const auto wire : wires) {
+  result.reserve(first.size() + second.size());
+  for (const auto wire : llvm::concat<const intptr_t>(first, second)) {
     require(wire >= ids_.front() &&
                 static_cast<uint64_t>(wire - ids_.front()) < ids_.size(),
             "Invalid or released qubit ID.");
@@ -114,8 +108,9 @@ std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
   require(count > 0 && count <= static_cast<size_t>(INTPTR_MAX) -
                                     static_cast<size_t>(nextQubit_),
           "Qubit allocation exceeds the supported range.");
-  // shortcut: retain uniqued attributes for at most 256 recordings; use a
-  // per-recording context if individual circuits need a tighter memory bound.
+  // shortcut: retain uniqued attributes of at most 256 recordings and their
+  // compilations; use a per-recording context if individual circuits need a
+  // tighter memory bound.
   if (recordings_++ % 256 == 0) {
     compiler_ = mlir::createCompilerContext();
   }
@@ -155,18 +150,16 @@ void CircuitRecorder::namedOperation(const std::string& name,
       llvm::find_if(gates, [&](const NamedGate& candidate) {
         return candidate.name == name;
       });
-  require(gate != gates.end(), "Unsupported gate: " + name);
+  require(gate != gates.end(), llvm::Twine("Unsupported gate: ") + name);
   const auto& descriptor = mlir::qc::getStandardGateDescriptor(gate->gate);
   require(parameters.size() == descriptor.parameterCount &&
               (gate->gate == Gate::GPhase || gate->gate == Gate::Id ||
                wires.size() == descriptor.targetCount + gate->controls),
-          "Invalid parameter or wire count for " + name + '.');
+          llvm::Twine("Invalid parameter or wire count for ") + name + ".");
   require(std::ranges::all_of(
               parameters, [](double value) { return std::isfinite(value); }),
-          "Non-finite parameter for " + name + '.');
-  auto operands = controls;
-  operands.insert(operands.end(), wires.begin(), wires.end());
-  const auto indices = wireIndices(operands);
+          llvm::Twine("Non-finite parameter for ") + name + ".");
+  const auto indices = wireIndices(controls, wires);
   for (const auto index : indices) {
     touched_[index] = true;
   }
@@ -189,7 +182,7 @@ void CircuitRecorder::namedOperation(const std::string& name,
       inverse, [&](mlir::ValueRange values) {
         require(mlir::succeeded(mlir::qc::emitStandardGate(
                     builder, builder.getLoc(), gate->gate, angles, values)),
-                "Cannot emit gate " + name + '.');
+                llvm::Twine("Cannot emit gate ") + name + ".");
       });
 }
 
@@ -229,9 +222,7 @@ void CircuitRecorder::matrixOperation(
   const auto size = dimension(wires.size());
   require(matrix.size() == size * size,
           "Unitary matrix dimensions do not match its wires.");
-  auto operands = controls;
-  operands.insert(operands.end(), wires.begin(), wires.end());
-  const auto indices = wireIndices(operands);
+  const auto indices = wireIndices(controls, wires);
   llvm::SmallVector<mlir::Value> targets;
   for (const auto index : llvm::ArrayRef(indices).drop_front(controls.size())) {
     targets.push_back(qubits_[index]);
@@ -250,7 +241,7 @@ void CircuitRecorder::matrixOperation(
       });
   const auto valid = mlir::succeeded(mlir::mqt::verifyDenseUnitaryMatrix(
       builder_->getInsertionBlock()->getParentOp(), values, targets));
-  require(valid, "Invalid unitary matrix: " + diagnostics);
+  require(valid, llvm::Twine("Invalid unitary matrix: ") + diagnostics);
   for (const auto index : indices) {
     touched_[index] = true;
   }

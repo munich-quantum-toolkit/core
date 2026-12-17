@@ -19,6 +19,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
@@ -86,6 +87,15 @@ using JeffRoundTripTest = ::mqt::test::TestWithMLIRContext<
     memref::MemRefDialect, qco::QCODialect, scf::SCFDialect>;
 
 } // namespace
+
+static Value lastMeasurement(qco::QCOProgramBuilder& b) {
+  auto q = b.allocQubit();
+  auto c = b.allocClassicalBitRegister(1);
+  q = b.measure(q).first;
+  q = b.measure(q).first;
+  b.measure(q, c, 0);
+  return c;
+}
 
 static Value measureToRegister(qco::QCOProgramBuilder& b, ValueRange qubits) {
   auto c = b.allocClassicalBitRegister(static_cast<int64_t>(qubits.size()));
@@ -622,6 +632,15 @@ TEST(JeffRoundTripRegressionTest, PreservesLiteralArraySnapshots) {
   ASSERT_TRUE(succeeded(samples));
   ASSERT_EQ(samples->size(), 1U);
   EXPECT_EQ(samples->begin()->first, "1111");
+
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(main.getOps<mlir::jeff::ForOp>().empty());
+  EXPECT_FALSE(main.getOps<mlir::jeff::FloatArrayConst64Op>().empty());
+  // A 10,001-element zero initializer must stay compact on the wire.
+  auto words = serialize(*program);
+  ASSERT_TRUE(deserialize(&context, words));
+  EXPECT_LT(words.size(), 1000U);
 }
 
 TEST(JeffRoundTripRegressionTest, RejectsUnsupportedArrayPreconditions) {
@@ -750,6 +769,33 @@ TEST_F(JeffRoundTripTest, RejectsNonNormalizedModifiersBeforeMutation) {
     llvm::raw_string_ostream afterStream(after);
     module->print(afterStream);
     EXPECT_EQ(after, before);
+  }
+}
+
+TEST_F(JeffRoundTripTest, ChecksBarrierWidthBeforeNarrowing) {
+  for (int64_t width : {255, 256}) {
+    SCOPED_TRACE(width);
+    auto program = qco::QCOProgramBuilder::build(
+        context.get(), [&](qco::QCOProgramBuilder& builder) {
+          auto inputs = builder.allocQubitRegister(width);
+          return measureToRegister(builder,
+                                   builder.barrier(inputs.qubits).take_front());
+        });
+    ASSERT_TRUE(program);
+    PassManager pm(context.get());
+    // The converter must reject overflow even without the IR verifier.
+    pm.enableVerifier(false);
+    pm.addPass(createQCOToJeff());
+    if (width == 256) {
+      EXPECT_TRUE(failed(pm.run(*program)));
+      continue;
+    }
+    ASSERT_TRUE(succeeded(pm.run(*program)));
+    ASSERT_TRUE(succeeded(verify(*program)));
+    program = deserialize(context.get(), serialize(*program));
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
   }
 }
 
@@ -1023,8 +1069,12 @@ TEST(JeffRoundTripRegressionTest, RestoresEntryPointWithObservableResults) {
   auto jeffReturn =
       cast<func::ReturnOp>(jeffMain.getBody().front().getTerminator());
   ASSERT_EQ(jeffReturn.getNumOperands(), 1);
+  auto bits =
+      jeffReturn.getOperand(0).getDefiningOp<mlir::jeff::IntArrayCreateOp>();
+  ASSERT_TRUE(bits);
+  ASSERT_EQ(bits.getInArray().size(), 1U);
   EXPECT_TRUE(
-      jeffReturn.getOperand(0).getDefiningOp<mlir::jeff::IntArraySetIndexOp>());
+      bits.getInArray().front().getDefiningOp<mlir::jeff::QubitMeasureOp>());
 
   ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
   auto main = program->lookupSymbol<func::FuncOp>("main");
@@ -1036,6 +1086,54 @@ TEST(JeffRoundTripRegressionTest, RestoresEntryPointWithObservableResults) {
   auto returnOp = cast<func::ReturnOp>(main.getBody().front().getTerminator());
   ASSERT_EQ(returnOp.getNumOperands(), 1);
   EXPECT_EQ(returnOp.getOperand(0).getType(), cregType);
+}
+
+TEST_F(JeffRoundTripTest, CompactsReadoutInResultOrder) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        auto q = b.allocQubitRegister(2);
+        auto c = b.allocClassicalBitRegister(3);
+        auto measured = b.measure(b.x(q[1]), c, 2).first;
+        b.measure(b.x(measured), c, 0);
+        b.measure(q[0], c, 1);
+        return c;
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(main.getOps<mlir::jeff::QuregAllocOp>().empty());
+  EXPECT_TRUE(
+      llvm::hasSingleElement(main.getOps<mlir::jeff::QubitMeasureNDOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<mlir::jeff::QubitMeasureOp>()), 2U);
+  EXPECT_TRUE(
+      llvm::hasSingleElement(main.getOps<mlir::jeff::IntArrayCreateOp>()));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("100"), 1);
+}
+
+TEST_F(JeffRoundTripTest, ReleasesUnknownStatesWithoutAssumingZero) {
+  auto program = qco::QCOProgramBuilder::build(
+      context.get(), [](qco::QCOProgramBuilder& b) {
+        b.sink(b.x(b.allocQubit()));
+        auto reg = b.qtensorAlloc(2);
+        auto [rest, q] = b.qtensorExtract(reg, 1);
+        b.qtensorDealloc(b.qtensorInsert(b.x(q), rest, 1));
+        return SmallVector<Value>{};
+      });
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<mlir::jeff::QubitFreeOp>()));
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<mlir::jeff::QuregFreeOp>()));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
 }
 
 TEST(JeffRoundTripRegressionTest, ConvertsJeffBitArraysDirectlyToCBit) {
@@ -1193,27 +1291,23 @@ TEST(JeffRoundTripRegressionTest, PreservesLiveOldArrayValues) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect, mlir::jeff::JeffDialect>();
-  auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
-      %q = qco.alloc : !qco.qubit
-      %c = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-      %index = arith.constant 0 : index
-      %true = arith.constant true
-      cbit.store %true, %c[%index] : !cbit.reg<1>
-      qco.sink %q : !qco.qubit
-      return %c : !cbit.reg<1>
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main"],
+      jeff.tool = "test", jeff.toolVersion = "1", jeff.version = 0 : ui16,
+      jeff.versionMinor = 3 : ui16, jeff.versionPatch = 0 : ui16} {
+      func.func @main() -> (tensor<1xi1>, tensor<1xi1>) {
+        %size = jeff.int_const32(1) : i32
+        %index = jeff.int_const32(0) : i32
+        %true = jeff.int_const1(true) : i1
+        %old = jeff.int_array_zero(%size) : tensor<1xi1>
+        %new = jeff.int_array_set_index(%index) %old %true
+            : i32, tensor<1xi1>, i1 -> tensor<1xi1>
+        return %old, %new : tensor<1xi1>, tensor<1xi1>
+      }
     }
-  })mlir",
+  )mlir",
                                              &context);
   ASSERT_TRUE(program);
-  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  auto main = program->lookupSymbol<func::FuncOp>("main");
-  auto returned = cast<func::ReturnOp>(main.getBody().front().getTerminator());
-  auto original = *main.getOps<mlir::jeff::IntArrayZeroOp>().begin();
-  auto updated = returned.getOperand(0);
-  returned->setOperands({original.getResult(), updated});
-  main.setFunctionType(
-      FunctionType::get(&context, {}, {updated.getType(), updated.getType()}));
   auto bytes = serialize(*program);
   program = deserialize(&context, bytes);
   ASSERT_TRUE(program);
@@ -1278,6 +1372,33 @@ TEST(JeffRoundTripRegressionTest,
   EXPECT_EQ(counts->at("110"), 1);
 }
 
+TEST_F(JeffRoundTripTest, MovesLoopBodyWithoutCarriedValues) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main() attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %end = arith.constant 5 : index
+      scf.for %i = %zero to %end step %one {
+        %q = qco.alloc : !qco.qubit
+        %out, %bit = qco.measure %q : !qco.qubit
+        qco.sink %out : !qco.qubit
+      }
+      return
+    }
+  )mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto loops = program->lookupSymbol<func::FuncOp>("main").getOps<scf::ForOp>();
+  ASSERT_TRUE(llvm::hasSingleElement(loops));
+  EXPECT_TRUE(llvm::hasSingleElement(
+      (*loops.begin()).getBody()->getOps<qco::MeasureOp>()));
+}
+
 TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
@@ -1321,6 +1442,13 @@ TEST(JeffRoundTripRegressionTest, PreservesConstantBitArrayInLoop) {
   auto histogram = qco::sample(main, 1, 1);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(histogram->at("1011"), 1);
+
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto literals = program->lookupSymbol<func::FuncOp>("main")
+                      .getOps<mlir::jeff::IntArrayConst1Op>();
+  ASSERT_TRUE(llvm::hasSingleElement(literals));
+  EXPECT_EQ((*literals.begin()).getInArray(),
+            (ArrayRef<bool>{true, true, false, true}));
 }
 
 TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
@@ -1374,30 +1502,107 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   EXPECT_EQ(histogram->at("1"), 16);
 }
 
-TEST(JeffRoundTripRegressionTest, ConvertsSignedIndexComparison) {
+TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read"]} {
+      func.func @main() -> tensor<1xi1> {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %wire, %bit = func.call @read(%q) {
+          res_attrs = [{tag = "wire"}, {tag = "bit"}]
+        } : (!jeff.qubit) -> (!jeff.qubit, i1)
+        %out = jeff.switch (%bit, %wire) : (i1, !jeff.qubit) -> (!jeff.qubit)
+        case 0 args(%a) {
+          jeff.yield %a : !jeff.qubit
+        }
+        default args(%b) {
+          %reset = jeff.qubit_reset %b : !jeff.qubit
+          jeff.yield %reset : !jeff.qubit
+        }
+        %result = jeff.qubit_measure %out : i1
+        %bits = jeff.int_array_create %result : i1 -> tensor<1xi1>
+        return %bits : tensor<1xi1>
+      }
+      func.func @read(%q: !jeff.qubit) -> (!jeff.qubit {test.wire}, i1 {test.bit}) {
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
+        return %out, %bit : !jeff.qubit, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto helper = program->lookupSymbol<func::FuncOp>("read");
+  EXPECT_TRUE(helper.getResultAttr(0, "test.bit"));
+  EXPECT_TRUE(helper.getResultAttr(1, "test.wire"));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getOps<func::CallOp>().begin();
+  auto attrs = call.getResAttrsAttr();
+  ASSERT_TRUE(attrs);
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[0]).get("tag"),
+            StringAttr::get(context.get(), "bit"));
+  EXPECT_EQ(cast<DictionaryAttr>(attrs[1]).get("tag"),
+            StringAttr::get(context.get(), "wire"));
+  auto counts = qco::sample(main, 1, 1);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->at("0"), 1);
+}
+
+TEST_F(JeffRoundTripTest, RejectsIncompleteOrNonBooleanSwitch) {
+  for (StringRef type : {"i1", "i32"}) {
+    SCOPED_TRACE(type.str());
+    auto source =
+        llvm::formatv(
+            R"mlir(
+      module attributes {{jeff.entrypoint = 0 : ui16, jeff.strings = ["main"]} {{
+        func.func @main(%sel: {0}, %bit: i1) -> i1 {{
+          %out = jeff.switch (%sel, %bit) : ({0}, i1) -> (i1)
+          case 0 args(%x) {{ jeff.yield %x : i1 }
+          {1}
+          return %out : i1
+        }
+      })mlir",
+            type, type == "i1" ? "" : "default args(%x) { jeff.yield %x : i1 }")
+            .str();
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+  }
+}
+
+TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   MLIRContext context;
   context.loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect,
                       mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%lhs: index, %rhs: index) -> i1 attributes {mqt.entry_point} {
+    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %result = arith.cmpi slt, %lhs, %rhs : index
+      %greater = arith.cmpi sgt, %n, %m : i32
       qco.sink %q : !qco.qubit
-      return %result : i1
+      return %result, %greater : i1, i1
     }
   })mlir",
                                              &context);
   ASSERT_TRUE(program);
   ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
-  EXPECT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(verify(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto ret = cast<func::ReturnOp>(main.getBody().front().getTerminator());
+  auto cmp = ret.getOperand(1).getDefiningOp<mlir::jeff::IntComparisonOp>();
+  ASSERT_TRUE(cmp);
+  EXPECT_EQ(cmp.getOp(), mlir::jeff::IntComparisonOperation::_ltS);
+  EXPECT_EQ(cmp.getA(), main.getArgument(3));
+  EXPECT_EQ(cmp.getB(), main.getArgument(2));
 }
 
-TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
+TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedOrdering) {
   MLIRContext context;
   context.loadDialect<cbit::CBitDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect, mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>) attributes {mqt.entry_point} {
+    func.func @main() -> (!cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %source = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       %negative = arith.constant -3 : i3
@@ -1410,8 +1615,11 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
       %max = cbit.alloc(#cbit.init<zero>) : !cbit.reg<3>
       cbit.write %minimum, %min : i3, !cbit.reg<3>
       cbit.write %maximum, %max : i3, !cbit.reg<3>
+      %less = arith.cmpi slt, %value, %positive : i3
+      %flag = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      cbit.write %less, %flag : i1, !cbit.reg<1>
       qco.sink %q : !qco.qubit
-      return %min, %max : !cbit.reg<3>, !cbit.reg<3>
+      return %min, %max, %flag : !cbit.reg<3>, !cbit.reg<3>, !cbit.reg<1>
     }
   })mlir",
                                              &context);
@@ -1424,7 +1632,7 @@ TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedMinMax) {
   auto histogram =
       qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 1);
   ASSERT_TRUE(succeeded(histogram));
-  EXPECT_EQ(histogram->at("010101"), 1);
+  EXPECT_EQ(histogram->at("1010101"), 1);
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesIntegerWidthsInIndexCasts) {
@@ -1811,9 +2019,21 @@ TEST_P(JeffRoundTripTest, ProgramEquivalence) {
 
   ASSERT_TRUE(succeeded(runPassPipeline(reference.get(), "simplify-quantum")));
   EXPECT_TRUE(runQCOCleanupPipeline(reference.get()).succeeded());
+  qco::scalarizeLocalRegisters(*reference);
+  ASSERT_TRUE(succeeded(runPassPipeline(*reference, "canonicalize")));
   printer.record(reference.get(), "Canonicalized Reference QCO IR" + name);
   EXPECT_TRUE(verify(*reference).succeeded());
 
+  // A result array can now be created at its final write. Match independent
+  // output allocations by return position instead of their creation order.
+  for (auto mod : {program.get(), reference.get()}) {
+    auto& block = mod.lookupSymbol<func::FuncOp>("main").front();
+    for (auto result : block.getTerminator()->getOperands()) {
+      if (auto alloc = result.getDefiningOp<cbit::AllocOp>()) {
+        alloc->moveBefore(&block, block.begin());
+      }
+    }
+  }
   EXPECT_TRUE(
       areModulesEquivalentWithPermutations(program.get(), reference.get()));
 }
@@ -2347,7 +2567,7 @@ INSTANTIATE_TEST_SUITE_P(
         JeffRoundTripTestCase{
             "RepeatedMeasurementToSameBit",
             MQT_NAMED_BUILDER(qco::repeatedMeasurementToSameBit),
-            MQT_NAMED_BUILDER(qco::repeatedMeasurementToSameBit)},
+            MQT_NAMED_BUILDER(lastMeasurement)},
         JeffRoundTripTestCase{
             "RepeatedMeasurementToDifferentBits",
             MQT_NAMED_BUILDER(qco::repeatedMeasurementToDifferentBits),

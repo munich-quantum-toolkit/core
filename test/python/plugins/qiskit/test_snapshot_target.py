@@ -81,7 +81,7 @@ def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.
         duration_unit=CompilerTarget.DurationUnit("ns", 2.0),
     )
     backend = backend_for_snapshot(monkeypatch, target)
-    assert "global_phase" in backend.target.operation_names
+    assert set(backend.target["global_phase"]) == {None}
     assert backend.num_qubits == 3
     assert set(backend.target["r"]) == {(1,), (2,)}
     assert backend.target["rzz"][1, 2].duration == pytest.approx(40e-9)
@@ -108,7 +108,119 @@ def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.
         backend.run(circuit)
 
 
-def test_qiskit_calibration_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_device_target_without_execution_format() -> None:
+    """A hardware-only QDMI device provides a transpiler target without a backend."""
+    device = open_device("mqt.sc.default")
+    snapshot = CompilerTarget.from_device(device)
+    target = snapshot.to_qiskit()
+    assert target.description == snapshot.name
+    assert target.num_qubits == device.qubits_num()
+    assert set(target.operation_names) == {"r", "cz", "measure"}
+    circuit = QuantumCircuit(2)
+    circuit.h(0)
+    circuit.cx(0, 1)
+    assert transpile(circuit, target=target, optimization_level=0).count_ops().keys() <= target.operation_names
+
+
+def test_global_operations_respect_topology() -> None:
+    """Global operations apply only on physical sites and connected pairs."""
+    capability = CompilerTarget.OperationCapability
+    snapshot = CompilerTarget(
+        [CompilerTarget.Site(i) for i in (0, 2, 3)],
+        connectivity=CompilerTarget.Connectivity([(0, 2), (2, 3)]),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("x", 1, 0),
+            capability("cx", 2, 0, fidelity=0.9),
+        ]),
+    )
+    target = snapshot.to_qiskit()
+    assert target.num_qubits == 4
+    assert set(target["x"]) == {(0,), (2,), (3,)}
+    assert set(target["cx"]) == {(0, 2), (2, 0), (2, 3), (3, 2)}
+    circuit = QuantumCircuit(2)
+    circuit.cx(0, 1)
+    routed = transpile(circuit, target=target, initial_layout=[0, 2], optimization_level=0)
+    assert [routed.find_bit(q).index for q in routed.data[0].qubits] == [0, 2]
+    target["cx"][0, 2].error = 0.5
+    assert target["cx"][2, 0].error == pytest.approx(0.1)
+    assert snapshot.to_qiskit()["cx"][0, 2].error == pytest.approx(0.1)
+
+
+def test_variadic_controls_respect_couplings() -> None:
+    """Derived controls use their own calibration objects and physical placements."""
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("x", CompilerTarget.OperationArity.variadic(1), 0, fidelity=0.99)
+        ]),
+    ).to_qiskit()
+    assert target.instruction_supported("cx", (1, 0))
+    assert not target.instruction_supported("cx", (0, 2))
+    assert "mcx" not in target.operation_names
+    target["x"][None].error = 0.1
+    assert target["cx"][1, 0].error == pytest.approx(0.01)
+    assert target["ccx"][None].error == pytest.approx(0.01)
+
+
+def test_timed_all_to_all_operation() -> None:
+    """Qiskit can schedule every ordered pair without a global duration key."""
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("cz", 2, 0, duration=20),
+            CompilerTarget.OperationCapability("gphase", 0, 1, duration=4),
+        ]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    ).to_qiskit()
+    assert target.durations().get("global_phase", [], unit="s") == pytest.approx(4e-9)
+    assert len(target["cz"]) == 6
+    assert target.durations().get("cz", [1, 0], unit="s") == pytest.approx(20e-9)
+
+
+def test_timed_global_three_qubit_gate_is_rejected() -> None:
+    """Avoid enumerating every ordered triple for a timed global gate."""
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("ccx", 3, 0, duration=20)
+        ]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    )
+    with pytest.raises(ValueError, match="higher-arity"):
+        target.to_qiskit()
+
+
+def test_export_requires_device_and_native_operations() -> None:
+    """Qiskit export requires a physical width and a concrete instruction set."""
+    operations = CompilerTarget.NativeOperations([CompilerTarget.OperationCapability("x", 1, 0)])
+    with pytest.raises(ValueError, match="device sites"):
+        CompilerTarget.for_gate_set(operations).to_qiskit()
+    unrestricted = CompilerTarget(
+        2,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations.unrestricted(),
+    )
+    with pytest.raises(ValueError, match="explicit native operations"):
+        unrestricted.to_qiskit()
+
+
+def test_unrepresentable_variadic_operation() -> None:
+    """An unknown variadic family cannot silently disappear from the target."""
+    snapshot = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("native_family", CompilerTarget.OperationArity.variadic(1), 0)
+        ]),
+    )
+    with pytest.raises(ValueError, match="variadic operation 'native_family'"):
+        snapshot.to_qiskit()
+
+
+def test_qiskit_calibration_round_trip() -> None:
     """Preserve global and directed calibrations and site coherence through a device snapshot."""
     source = Target(
         num_qubits=3,
@@ -138,13 +250,13 @@ def test_qiskit_calibration_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
         ([1, 2], None, None),
     ]
 
-    restored = backend_for_snapshot(monkeypatch, snapshot).target
+    restored = snapshot.to_qiskit()
     coherence = restored.qubit_properties
     assert coherence is not None
     assert [site.t1 for site in coherence] == [pytest.approx(37e-6), None, None]
     assert [site.t2 for site in coherence] == [None, pytest.approx(41e-6), None]
-    assert restored.qargs_for_operation_name("rz") is None
-    assert (restored["rz"][None].duration, restored["rz"][None].error) == (0.0, 0.0)
+    assert set(restored["rz"]) == {(0,), (1,), (2,)}
+    assert (restored["rz"][0,].duration, restored["rz"][0,].error) == (0.0, 0.0)
     assert (restored["rz"][2,].duration, restored["rz"][2,].error) == (None, 0.125)
     assert set(restored["cx"]) == {(1, 0), (1, 2)}
     assert restored["cx"][1, 0].duration == pytest.approx(321e-9)
@@ -193,6 +305,15 @@ def test_snapshot_global_operations_stay_global(monkeypatch: pytest.MonkeyPatch)
     assert backend.coupling_map is None
     assert backend.num_qubits == 65535
     assert backend.target.qubit_properties is None
+
+    timed = CompilerTarget(
+        1024,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([capability("cz", 2, 0, duration=5)]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    )
+    with pytest.raises(ValueError, match="all-to-all placements"):
+        timed.to_qiskit()
 
 
 def test_snapshot_without_placeable_sites_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,10 +401,11 @@ def test_device_snapshot_retains_opaque_native_gates(monkeypatch: pytest.MonkeyP
     target = CompilerTarget.from_device(device)
     backend = backend_for_snapshot(monkeypatch, target)
     circuit = QuantumCircuit(2)
-    for name, parameters, sites in signatures:
+    for name, _, sites in signatures:
         assert name in backend.target.operation_names
         assert set(backend.target[name]) == {tuple(sites)}
-        circuit.append(Gate(name, len(sites), [0.25] * parameters), sites)
+        circuit.append(backend.target.operation_from_name(name), sites)
+    circuit.assign_parameters([0.25] * circuit.num_parameters, inplace=True)
     program = serialize_program(
         circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
     )
@@ -376,7 +498,8 @@ def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytes
     )
     backend = backend_for_snapshot(monkeypatch, target)
     assert {"cx", "sx", "p"} <= backend.target.operation_names
-    assert backend.target["sx"][None].duration == pytest.approx(12e-9)
+    for qubit in range(2):
+        assert backend.target.durations().get("sx", [qubit], unit="s") == pytest.approx(12e-9)
     circuit = QuantumCircuit(2)
     circuit.sx(0)
     circuit.p(0.3, 0)

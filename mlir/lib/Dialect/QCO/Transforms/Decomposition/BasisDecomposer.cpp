@@ -184,6 +184,19 @@ static double interactionInfidelity(double a, double b, double c) {
 uint8_t TwoQubitBasisDecomposer::numBasisGates(
     std::array<double, 3> coordinates) const {
   const auto [a, b, c] = coordinates;
+  // With a perfect supercontrolled basis the first exact count wins.
+  if (isSuperControlled && basisFidelity == 1.) {
+    constexpr double eps = WEYL_DIAGONALIZATION_TOLERANCE;
+    if (std::abs(a) <= eps && std::abs(b) <= eps && std::abs(c) <= eps) {
+      return 0;
+    }
+    if (std::abs(a - basisWeyl.a()) <= eps &&
+        std::abs(b - basisWeyl.b()) <= eps &&
+        std::abs(c - basisWeyl.c()) <= eps) {
+      return 1;
+    }
+    return std::abs(c) <= eps ? 2 : 3;
+  }
   const std::array infidelities{
       interactionInfidelity(a, b, c),
       interactionInfidelity(a - basisWeyl.a(), b - basisWeyl.b(),
@@ -292,7 +305,10 @@ void TwoQubitBasisDecomposer::decomp3Supercontrolled(
 SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
     RewriterBase& rewriter, Location loc, Value qubit0, Value qubit1,
     std::array<Value, 3> angles, const std::array<Matrix2x2, 2>& frames,
-    const CompilerTarget::SynthesisBasis& basis) const {
+    const CompilerTarget::SynthesisBasis& basis, bool swapped) const {
+  // Absorb the three quarter turns of SWAP without shifting runtime
+  // angles. The second rotation enters this decomposition negated.
+  const auto turn = RZOp::unitaryMatrix(BASIS_PI / 2.);
   // Split the same three-gate template at its parameterized RZ factors.
   const std::array<TwoQubitNativeDecomposition, 3> stages{
       {
@@ -300,15 +316,21 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
               .numBasisUses = 1,
               .singleQubitFactors =
                   {
-                      smb.u3r * frames[1].adjoint(),
-                      smb.u3l * frames[0].adjoint(),
-                      smb.u2rb,
-                      smb.u2lb,
+                      smb.u3r * frames[swapped ? 0 : 1].adjoint(),
+                      smb.u3l * frames[swapped ? 1 : 0].adjoint(),
+                      swapped ? turn.adjoint() * smb.u2rb : smb.u2rb,
+                      swapped ? turn * smb.u2lb : smb.u2lb,
                   },
           },
           {
               .numBasisUses = 1,
-              .singleQubitFactors = {smb.u2ra, smb.u2la, smb.u1rb, smb.u1l},
+              .singleQubitFactors =
+                  {
+                      smb.u2ra,
+                      smb.u2la,
+                      swapped ? turn * smb.u1rb : smb.u1rb,
+                      smb.u1l,
+                  },
           },
           {
               .numBasisUses = 1,
@@ -322,7 +344,8 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
           },
       },
   };
-  double phase = -3. * basisWeyl.globalPhase();
+  double phase =
+      (swapped ? BASIS_PI_OVER_4 : 0.) - 3. * basisWeyl.globalPhase();
   std::array wires{qubit0, qubit1};
   for (size_t i = 0; i < stages.size(); ++i) {
     const auto result =
@@ -332,10 +355,12 @@ SmallVector<Value, 2> TwoQubitBasisDecomposer::emitCartan(
     if (i == 0) {
       wires[0] = synthesizePauliRotation1Q(rewriter, loc, wires[0],
                                            PauliAxis::Z, angles[0], basis);
-      wires[1] = synthesizePauliRotation1Q(
-          rewriter, loc, wires[1], PauliAxis::Z,
-          rewriter.createOrFold<arith::NegFOp>(loc, angles[1]), basis);
-    } else if (i == 1) {
+      if (angles[1]) {
+        wires[1] = synthesizePauliRotation1Q(
+            rewriter, loc, wires[1], PauliAxis::Z,
+            rewriter.createOrFold<arith::NegFOp>(loc, angles[1]), basis);
+      }
+    } else if (i == 1 && angles[2]) {
       wires[1] = synthesizePauliRotation1Q(rewriter, loc, wires[1],
                                            PauliAxis::Z, angles[2], basis);
     }
