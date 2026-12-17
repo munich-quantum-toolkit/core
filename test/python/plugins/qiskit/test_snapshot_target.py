@@ -494,20 +494,29 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize(("unit", "scale"), [("dt", 1.0), ("Qs", 1e278)])
 def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch, unit: str, scale: float) -> None:
-    """Calibration values cannot be presented as seconds without physical units."""
+    """Keep representable timings and omit unknown or overflowing durations."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
-        1,
+        [CompilerTarget.Site(0, t1=10, t2=1)],
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             capability("x", 1, 0, [CompilerTarget.SiteTuple([0], duration=20, fidelity=0.99)]),
-            capability("measure", 1, 0),
+            capability("measure", 1, 0, duration=0),
         ]),
         duration_unit=CompilerTarget.DurationUnit(unit, scale),
     )
-    properties = backend_for_snapshot(monkeypatch, target).target["x"][0,]
+    projected = backend_for_snapshot(monkeypatch, target).target
+    properties = projected["x"][0,]
     assert properties.duration is None
     assert properties.error == pytest.approx(0.01)
+    coherence = projected.qubit_properties
+    if unit == "Qs":
+        assert coherence is not None
+        assert coherence[0].t1 is None
+        assert coherence[0].t2 == pytest.approx(1e308)
+        assert projected["measure"][0,].duration == pytest.approx(0.0, abs=0.0)
+    else:
+        assert coherence is None
 
 
 def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytest.MonkeyPatch) -> None:
