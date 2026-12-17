@@ -10,17 +10,22 @@
 
 #pragma once
 
+#include "dd/DDDefinitions.hpp"
 #include "dd/Package_fwd.hpp"
 #include "dd/Pauli.hpp"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/Support/Error.h"
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -29,6 +34,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -48,6 +54,59 @@ struct DDExecutionOptions {
   /// Maximum number of DD wires, including wires whose lifetimes have ended.
   size_t maxQubits = std::numeric_limits<size_t>::max();
 };
+
+/// A gate with concrete parameters and compact wire indices.
+///
+/// A standard gate carries its builder and resolved parameters. Other gates
+/// carry a row-major matrix in operand order. A scalar denotes global phase.
+/// Control indices refer to positive controls. All ranges are borrowed until
+/// the callback returns.
+struct DDGate {
+  using Builder = llvm::Expected<dd::MatrixDD> (*)(dd::Package&,
+                                                   ArrayRef<double>,
+                                                   ArrayRef<dd::Qubit>,
+                                                   const dd::Controls&);
+  Builder build = nullptr;
+  ArrayRef<double> parameters;
+  ArrayRef<std::complex<double>> matrix;
+  ArrayRef<dd::Qubit> targets;
+  ArrayRef<dd::Qubit> controls;
+
+  /// Build the gate on its current wires, without registering a root.
+  [[nodiscard]] llvm::Expected<dd::MatrixDD> getDD(dd::Package& package) const;
+};
+
+/// MLIR origin of a compact wire, including its position in a QTensor.
+struct DDWireRoot {
+  Value source;
+  size_t elementIndex;
+};
+
+/// Each block entry and non-terminator operation costs one step.
+///
+/// The entry function counts as one call. These limits do not bound memory.
+struct DDVisitOptions {
+  size_t maxSteps = 1'000'000;
+  size_t maxCallDepth = 64;
+  size_t maxQubits = 4096;
+  std::stop_token stop{};
+};
+
+/// Visit a concrete unitary execution without constructing a DD.
+///
+/// Verify the module and QCO linearity first. This walk uses the operations,
+/// bindings and canonical return order of `buildFunctionality`. Static sites
+/// and quantum arguments cannot be mixed. Only the declared entry can allocate
+/// qubits in a marked module. Compact wire indices address the returned
+/// origins, which borrow the IR and preserve sparse static site IDs.
+///
+/// The callback must leave the IR unchanged. Returning failure stops the walk.
+/// The callback can observe a prefix before failure. Discard any collected
+/// gates unless the whole visit succeeds.
+[[nodiscard]] FailureOr<std::vector<DDWireRoot>>
+visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
+             const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
+             const DDVisitOptions& options = {});
 
 /// An uncollapsed sampling state and the package that owns its DD nodes.
 ///

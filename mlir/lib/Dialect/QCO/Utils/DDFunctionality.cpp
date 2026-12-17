@@ -20,6 +20,7 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -38,7 +39,9 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
@@ -53,12 +56,14 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
@@ -68,6 +73,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -168,6 +174,23 @@ struct TensorMap {
       copy.bind(value, target);
     }
     return copy;
+  }
+};
+
+struct GateWalk {
+  function_ref<LogicalResult(DDGate)> visit;
+  const DDVisitOptions& options;
+  std::vector<DDWireRoot> roots;
+  size_t steps = 0;
+
+  LogicalResult step(Operation* op) {
+    if (options.stop.stop_requested()) {
+      return op->emitError("gate visit cancelled");
+    }
+    if (++steps > options.maxSteps) {
+      return op->emitError("gate visit exceeded its step limit");
+    }
+    return success();
   }
 };
 
@@ -306,6 +329,7 @@ struct WalkState {
   TensorMap* tensors;
   ClassicalEnv* classical;
   dd::Package* dd;
+  GateWalk* visitor = nullptr;
   GateCache* gates = nullptr;
   std::mt19937_64* rng = nullptr;
   const DenseSet<Operation*>* deferredMeasurements = nullptr;
@@ -364,12 +388,9 @@ resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
          << "floating-point SSA value has no concrete QCO DD binding";
 }
 
-using StandardGateFactory = llvm::Expected<dd::MatrixDD> (*)(
-    dd::Package&, ArrayRef<double>, ArrayRef<dd::Qubit>, const dd::Controls&);
-
 namespace {
 struct DecodedStandardGate {
-  StandardGateFactory build;
+  DDGate::Builder build;
   SmallVector<double, 3> parameters;
 };
 } // namespace
@@ -379,7 +400,9 @@ static auto
 buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
                     ArrayRef<dd::Qubit> targets, const dd::Controls& controls)
     -> llvm::Expected<dd::MatrixDD> {
-  assert(parameters.size() == NumParams);
+  if (parameters.size() != NumParams) {
+    return llvm::createStringError("wrong number of gate parameters");
+  }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
   return makeGateDD(package, getStandardGateMatrix<GateOp>(values), targets,
@@ -391,7 +414,7 @@ buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
 static FailureOr<std::optional<DecodedStandardGate>>
 decodeStandardGate(UnitaryOpInterface unitary, const ClassicalEnv& classical) {
   Operation* op = unitary.getOperation();
-  TypeSwitch<Operation*, StandardGateFactory> typeSwitch(op);
+  TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
   typeSwitch.Case<KEY##Op>(                                                    \
       [](auto) { return &buildStandardGateDD<KEY##Op, PARAMS>; });
@@ -430,6 +453,9 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
              << "global phase must be finite for QCO DD simulation";
     }
     const auto phase = GPhaseOp::unitaryMatrix(*theta).value;
+    if (walk.visitor != nullptr) {
+      return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
+    }
     auto id = dd::Package::makeIdent();
     id.w = walk.dd->cn.lookup(phase.real(), phase.imag());
     state = walk.dd->applyOperation(id, state);
@@ -467,31 +493,67 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
            << "unitary matrix dimension does not match its target count";
   }
 
-  auto matrix = makeGateDD(*walk.dd, local, wires);
-  if (!matrix) {
-    return op->emitError(llvm::toString(matrix.takeError()));
+  if (walk.visitor != nullptr) {
+    if (llvm::any_of(local.entries(), [](auto z) {
+          return !std::isfinite(z.real()) || !std::isfinite(z.imag());
+        })) {
+      return op->emitError("resolved matrix must be finite");
+    }
+    if (failed(
+            walk.visitor->visit({nullptr, {}, local.entries(), wires, {}}))) {
+      return failure();
+    }
+  } else {
+    auto matrix = makeGateDD(*walk.dd, local, wires);
+    if (!matrix) {
+      return op->emitError(llvm::toString(matrix.takeError()));
+    }
+    state = walk.dd->applyOperation(*matrix, state);
   }
-  state = walk.dd->applyOperation(*matrix, state);
   return walk.qubits->remapWires(unitary);
+}
+
+llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
+  dd::Controls sparse(controls.begin(), controls.end());
+  if (sparse.size() != controls.size()) {
+    return llvm::createStringError("gate controls overlap");
+  }
+  return build != nullptr ? build(package, parameters, targets, sparse)
+                          : makeGateDD(package, matrix, targets, sparse);
 }
 
 template <typename StateDD>
 static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
                                           const DecodedStandardGate& gate,
-                                          const dd::Controls& controls,
-                                          WalkState& walk, StateDD& state) {
+                                          ArrayRef<dd::Qubit> controlWires,
+                                          WalkState& walk, StateDD& state,
+                                          UnitaryOpInterface inner = {}) {
   SmallVector<Value> targetVals;
-  for (size_t i = 0; i < unitary.getNumTargets(); ++i) {
-    targetVals.push_back(unitary.getInputTarget(i));
+  if (inner) {
+    // A modifier can have idle targets or use them in a different order.
+    for (Value input : inner.getInputTargets()) {
+      targetVals.push_back(
+          mqt::getValueFromBlockArgument(input, unitary.getInputTargets()));
+    }
   }
-  auto targets = walk.qubits->lookupRange(targetVals, unitary.getOperation());
+  auto targets = walk.qubits->lookupRange(
+      inner ? ValueRange(targetVals) : ValueRange(unitary.getInputTargets()),
+      unitary.getOperation());
   if (failed(targets)) {
     return failure();
   }
-  dd::MatrixDD matrix;
+  DDGate resolved{gate.build, gate.parameters, {}, *targets, controlWires};
+  if (walk.visitor != nullptr) {
+    if (failed(walk.visitor->visit(resolved))) {
+      return failure();
+    }
+    return walk.qubits->remapWires(unitary);
+  }
   if constexpr (std::is_same_v<StateDD, dd::VectorDD>) {
     if (walk.gates != nullptr &&
         unitary->getBlock() != walk.gates->uncachedBlock) {
+      dd::MatrixDD matrix;
+      dd::Controls controls(controlWires.begin(), controlWires.end());
       auto& variants = walk.gates->entries[unitary.getOperation()];
       auto found = llvm::find_if(variants, [&](const GateCache::Entry& entry) {
         return entry.numQubits == walk.qubits->numQubits &&
@@ -521,21 +583,15 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
           });
         }
       }
-    } else {
-      auto result = gate.build(*walk.dd, gate.parameters, *targets, controls);
-      if (!result) {
-        return unitary.emitError(llvm::toString(result.takeError()));
-      }
-      matrix = *result;
+      state = walk.dd->applyOperation(matrix, state);
+      return walk.qubits->remapWires(unitary);
     }
-  } else {
-    auto result = gate.build(*walk.dd, gate.parameters, *targets, controls);
-    if (!result) {
-      return unitary.emitError(llvm::toString(result.takeError()));
-    }
-    matrix = *result;
   }
-  state = walk.dd->applyOperation(matrix, state);
+  auto result = resolved.getDD(*walk.dd);
+  if (!result) {
+    return unitary.emitError(llvm::toString(result.takeError()));
+  }
+  state = walk.dd->applyOperation(*result, state);
   return walk.qubits->remapWires(unitary);
 }
 
@@ -1638,7 +1694,14 @@ walkFunctionBody(func::FuncOp func, WalkState& walk, StateDD& state);
 
 template <typename StateDD>
 static LogicalResult walkBlock(Block& block, WalkState& walk, StateDD& state) {
+  if (walk.visitor != nullptr &&
+      failed(walk.visitor->step(block.getParentOp()))) {
+    return failure();
+  }
   for (Operation& op : block.without_terminator()) {
+    if (walk.visitor != nullptr && failed(walk.visitor->step(&op))) {
+      return failure();
+    }
     if (failed(applyOp(op, walk, state))) {
       return failure();
     }
@@ -2093,10 +2156,12 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           if (failed(bindValuePairs(carried, iterArgs, walk, forOp))) {
             return failure();
           }
-          bindInteger(
-              body.getArgument(0),
-              range->induction.trunc(range->induction.getBitWidth() - 1),
-              *walk.classical);
+          if (!forOp.getInductionVar().use_empty()) {
+            bindInteger(
+                forOp.getInductionVar(),
+                range->induction.trunc(range->induction.getBitWidth() - 1),
+                *walk.classical);
+          }
           if (failed(walkBlock(body, walk, state))) {
             return failure();
           }
@@ -2153,6 +2218,10 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return call.emitError() << "call callee must have a body";
         }
         Operation* calleeOp = callee.getOperation();
+        if (walk.visitor != nullptr &&
+            walk.activeCalls.size() >= walk.visitor->options.maxCallDepth) {
+          return call.emitError("gate visit exceeded its call-depth limit");
+        }
         if (!walk.activeCalls.insert(calleeOp).second) {
           return call.emitError()
                  << "recursive call is not supported for QCO DD "
@@ -2191,12 +2260,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
             if (failed(controlQubits)) {
               return failure();
             }
-            dd::Controls controls;
-            for (dd::Qubit q : *controlQubits) {
-              controls.emplace(q);
-            }
-            return applyDecodedStandard(ctrlOp, **decoded, controls, walk,
-                                        state);
+            return applyDecodedStandard(ctrlOp, **decoded, *controlQubits, walk,
+                                        state, inner);
           }
         }
         return applyUnitaryMatrix(ctrlOp, walk, state);
@@ -2262,9 +2327,10 @@ struct PreparedState {
 } // namespace
 
 static FailureOr<PreparedState>
-prepare(func::FuncOp func, dd::Package& dd,
+prepare(func::FuncOp func, dd::Package* dd,
         const DDArgumentBindings& argumentBindings, size_t maxQubits,
-        bool bindEntryAllocations = false) {
+        bool bindEntryAllocations = false,
+        std::vector<DDWireRoot>* roots = nullptr) {
   if (func.isDeclaration() || !func.getBody().hasOneBlock()) {
     return func.emitError()
            << "QCO DD execution requires a one-block function body";
@@ -2276,14 +2342,22 @@ prepare(func::FuncOp func, dd::Package& dd,
           applyArgumentBindings(func, argumentBindings, prepared.classical))) {
     return failure();
   }
+  const auto recordOrigin = [roots](Value source, size_t element = 0) {
+    if (roots != nullptr) {
+      roots->push_back({source, element});
+    }
+  };
   QubitMap& qubits = prepared.qubits;
   for (StaticOp staticOp : func.getBody().front().getOps<StaticOp>()) {
-    const auto index = static_cast<size_t>(staticOp.getIndex());
+    const auto index = roots != nullptr
+                           ? roots->size()
+                           : static_cast<size_t>(staticOp.getIndex());
     if (index >= maxQubits) {
       return staticOp.emitError()
              << "static qubit index exceeds the supported qubit range";
     }
     const auto q = static_cast<dd::Qubit>(index);
+    recordOrigin(staticOp.getQubit());
     qubits.bind(staticOp.getQubit(), q);
     qubits.numQubits = std::max(qubits.numQubits, static_cast<size_t>(q) + 1);
   }
@@ -2295,6 +2369,7 @@ prepare(func::FuncOp func, dd::Package& dd,
           return func.emitError()
                  << "QCO function exceeds the supported qubit range";
         }
+        recordOrigin(arg);
         qubits.bind(arg, static_cast<dd::Qubit>(next++));
       } else if (isQTensorType(arg.getType())) {
         const auto type = cast<RankedTensorType>(arg.getType());
@@ -2319,6 +2394,7 @@ prepare(func::FuncOp func, dd::Package& dd,
         TensorSlots slots;
         slots.reserve(count);
         for (size_t i = 0; i < count; ++i) {
+          recordOrigin(arg, i);
           slots.emplace_back(static_cast<dd::Qubit>(next++));
         }
         prepared.tensors.bind(arg,
@@ -2326,6 +2402,11 @@ prepare(func::FuncOp func, dd::Package& dd,
       }
     }
     qubits.numQubits = next;
+  } else if (roots != nullptr &&
+             llvm::any_of(func.getArgumentTypes(), [](Type type) {
+               return isa<QubitType>(type) || isQTensorType(type);
+             })) {
+    return func.emitError("cannot mix static roots and quantum arguments");
   }
   if (bindEntryAllocations) {
     for (Operation& operation : func.getBody().front()) {
@@ -2334,6 +2415,7 @@ prepare(func::FuncOp func, dd::Package& dd,
           return alloc.emitError()
                  << "QCO function exceeds the supported qubit range";
         }
+        recordOrigin(alloc.getResult());
         qubits.bind(alloc.getResult(),
                     static_cast<dd::Qubit>(qubits.numQubits++));
       } else if (auto tensorAlloc = dyn_cast<qtensor::AllocOp>(operation)) {
@@ -2349,6 +2431,7 @@ prepare(func::FuncOp func, dd::Package& dd,
         TensorSlots slots;
         slots.reserve(count);
         for (size_t i = 0; i < count; ++i) {
+          recordOrigin(tensorAlloc.getResult(), i);
           slots.emplace_back(static_cast<dd::Qubit>(qubits.numQubits++));
         }
         prepared.tensors.bind(tensorAlloc.getResult(),
@@ -2356,46 +2439,75 @@ prepare(func::FuncOp func, dd::Package& dd,
       }
     }
   }
-  if (dd.qubits() < qubits.numQubits) {
-    if (auto error = dd.resize(qubits.numQubits)) {
+  if (dd != nullptr && dd->qubits() < qubits.numQubits) {
+    if (auto error = dd->resize(qubits.numQubits)) {
       return func.emitError(llvm::toString(std::move(error)));
     }
   }
   return prepared;
 }
 
-FailureOr<dd::MatrixDD>
-buildFunctionality(func::FuncOp func, dd::Package& dd,
-                   const DDArgumentBindings& argumentBindings,
-                   const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits,
-                          /*bindEntryAllocations=*/true);
+static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
+                                           const DDArgumentBindings& bindings,
+                                           const DDExecutionOptions& options,
+                                           GateWalk* visit = nullptr) {
+  bool bindAllocations = true;
+  if (visit != nullptr) {
+    // Selecting a helper cannot turn its local scratch into circuit inputs.
+    if (auto moduleOp = func->getParentOfType<ModuleOp>()) {
+      auto entry = mqt::getEntryPoint(moduleOp);
+      bindAllocations = !entry || entry == func;
+    }
+  }
+  auto prepared =
+      prepare(func, dd, bindings, options.maxQubits, bindAllocations,
+              visit != nullptr ? &visit->roots : nullptr);
   if (failed(prepared)) {
     return failure();
   }
-  QubitMap qubits = std::move(prepared->qubits);
-  TensorMap tensors = std::move(prepared->tensors);
-  ClassicalEnv classical = std::move(prepared->classical);
   SymbolTableCollection symbols;
   WalkState walkState{
-      .qubits = &qubits,
-      .tensors = &tensors,
-      .classical = &classical,
-      .dd = &dd,
-      .rng = nullptr,
+      .qubits = &prepared->qubits,
+      .tensors = &prepared->tensors,
+      .classical = &prepared->classical,
+      .dd = dd,
+      .visitor = visit,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
       .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
-
   dd::MatrixDD state = dd::MatrixDD::one();
   if (failed(walkFunction(func, walkState, state))) {
-    dd.decRef(state);
+    if (dd != nullptr) {
+      dd->decRef(state);
+    }
     return failure();
   }
   return state;
+}
+
+FailureOr<dd::MatrixDD>
+buildFunctionality(func::FuncOp func, dd::Package& dd,
+                   const DDArgumentBindings& argumentBindings,
+                   const DDExecutionOptions& options) {
+  return walkUnitary(func, &dd, argumentBindings, options);
+}
+
+FailureOr<std::vector<DDWireRoot>>
+visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
+             const DDArgumentBindings& bindings,
+             const DDVisitOptions& options) {
+  if (options.maxCallDepth == 0) {
+    return func.emitError("gate visit requires a positive call depth");
+  }
+  GateWalk visitor{visit, options, {}};
+  if (failed(walkUnitary(func, nullptr, bindings,
+                         {.maxQubits = options.maxQubits}, &visitor))) {
+    return failure();
+  }
+  return std::move(visitor.roots);
 }
 
 static FailureOr<dd::VectorDD>
@@ -2459,7 +2571,7 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
                                  dd::Package& dd, std::mt19937_64& rng,
                                  const DDArgumentBindings& argumentBindings,
                                  const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, &dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     dd.decRef(in);
     return failure();
@@ -2477,7 +2589,7 @@ simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
     return func.emitError(llvm::toString(owner.takeError()));
   }
   auto& package = **owner;
-  auto prepared = prepare(func, package, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, &package, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
   }
@@ -2608,7 +2720,7 @@ FailureOr<dd::VectorDD>
 simulateStatevector(func::FuncOp func, dd::Package& dd,
                     const DDArgumentBindings& argumentBindings,
                     const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, &dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
   }
@@ -3265,7 +3377,7 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   auto dd = std::move(*packageResult);
   const auto baseSeed = seed ? *seed : std::random_device{}();
   std::mt19937_64 rng(baseSeed);
-  auto prepared = prepare(func, *dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, dd.get(), argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
   }

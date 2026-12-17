@@ -51,6 +51,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -68,6 +69,7 @@
 #include <memory>
 #include <numbers>
 #include <random>
+#include <stop_token>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -2446,6 +2448,33 @@ TEST_F(QCODDFunctionalityTest, ExecuteParameterizedGateCallsWithGlobalPhase) {
   auto& package = *packageOwner;
   auto result = buildFunctionality(function, package, bindings);
   ASSERT_TRUE(succeeded(result));
+  auto state = llvm::cantFail(dd::makeZeroState(1, package));
+  ASSERT_TRUE(succeeded(visitDDGates(
+      function,
+      [&](DDGate gate) {
+        state =
+            package.applyOperation(llvm::cantFail(gate.getDD(package)), state);
+        return success();
+      },
+      bindings)));
+  EXPECT_NEAR(std::abs(llvm::cantFail(dd::getVector(state))[1] + 1.), 0.,
+              1e-12);
+  package.decRef(state);
+
+  size_t visits = 0;
+  EXPECT_TRUE(failed(visitDDGates(
+      function,
+      [&](DDGate) {
+        ++visits;
+        return failure();
+      },
+      bindings)));
+  EXPECT_EQ(visits, 1U);
+  const auto ignore = [](DDGate) { return success(); };
+  EXPECT_TRUE(failed(visitDDGates(function, ignore)));
+  EXPECT_TRUE(
+      failed(visitDDGates(function, ignore, bindings, {.maxCallDepth = 1})));
+
   const auto matrix = llvm::cantFail(dd::getMatrix(*result, 1));
   for (size_t row = 0; row < 2; ++row) {
     for (size_t column = 0; column < 2; ++column) {
@@ -2492,6 +2521,12 @@ TEST_F(QCODDFunctionalityTest, SimulateScfForAndFuncCallWithClassicalValues) {
                                          context.get());
   ASSERT_TRUE(mod);
   expectSimulatesFromZero(mainFunc(*mod), true);
+  size_t visits = 0;
+  ASSERT_TRUE(succeeded(visitDDGates(mainFunc(*mod), [&](DDGate) {
+    ++visits;
+    return success();
+  })));
+  EXPECT_EQ(visits, 1U);
 }
 
 TEST_F(QCODDFunctionalityTest, ScfForCarriesQubitsSimultaneously) {
@@ -2929,9 +2964,25 @@ TEST_F(QCODDFunctionalityTest, RejectsUnboundedWhileLoop) {
       }
       return
     }
+    func.func private @counted() {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %limit = arith.constant 40 : index
+      scf.for %i = %zero to %limit step %one {}
+      return
+    }
   })mlir",
                                               context.get());
   ASSERT_TRUE(moduleOp);
+  auto counted = moduleOp->lookupSymbol<func::FuncOp>("counted");
+  ASSERT_TRUE(counted);
+  const auto ignore = [](DDGate) { return success(); };
+  EXPECT_TRUE(failed(
+      visitDDGates(counted, ignore, DDArgumentBindings{}, {.maxSteps = 10})));
+  std::stop_source stop;
+  stop.request_stop();
+  EXPECT_TRUE(failed(visitDDGates(counted, ignore, DDArgumentBindings{},
+                                  {.stop = stop.get_token()})));
   auto packageOwner = llvm::cantFail(dd::Package::create(0));
   auto& package = *packageOwner;
   EXPECT_TRUE(failed(simulate(
@@ -3875,6 +3926,21 @@ TEST_F(QCODDFunctionalityTest, DynamicQTensorArgumentUsesBoundExtent) {
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(*histogram, (std::map<std::string, size_t>{{"10", 4}}));
 
+  const auto roots = visitDDGates(
+      func,
+      [](DDGate gate) {
+        const std::array<dd::Qubit, 1> targets{1};
+        EXPECT_EQ(gate.targets, ArrayRef<dd::Qubit>{targets});
+        return success();
+      },
+      bindings);
+  ASSERT_TRUE(succeeded(roots));
+  ASSERT_EQ(roots->size(), 2U);
+  EXPECT_EQ((*roots)[1].source, func.getArgument(0));
+  EXPECT_EQ((*roots)[1].elementIndex, 1U);
+  EXPECT_TRUE(failed(visitDDGates(func, [](DDGate) { return success(); },
+                                  bindings, {.maxQubits = 1})));
+
   EXPECT_TRUE(failed(buildFunctionality(func, *dd)));
   bindings[func.getArgument(0)] =
       IntegerAttr::get(IndexType::get(context.get()), -1);
@@ -4509,6 +4575,8 @@ TEST_F(QCODDFunctionalityTest, StatevectorRejectsNonTerminalMeasurement) {
   EXPECT_TRUE(failed(expectationValues(mainFunc(*reuse), observables)));
   EXPECT_TRUE(failed(expectationValues(mainFunc(*reset), observables)));
   EXPECT_TRUE(failed(expectationValues(mainFunc(*call), observables)));
+  EXPECT_TRUE(
+      failed(visitDDGates(mainFunc(*call), [](DDGate) { return success(); })));
 }
 
 TEST_F(QCODDFunctionalityTest, LifetimeMarkersPreserveEntangledState) {
@@ -4955,6 +5023,58 @@ TEST_F(QCODDFunctionalityTest, RejectsShiftAndMathDomainErrors) {
                                        .str());
     }
   }
+}
+
+TEST_F(QCODDFunctionalityTest, VisitsSparseRootsAndControlledTargets) {
+  auto mod = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() attributes {mqt.entry_point} {
+      %c = qco.static 50000 : !qco.qubit
+      %a = qco.static 42 : !qco.qubit
+      %b = qco.static 101 : !qco.qubit
+      %idle = qco.static 45 : !qco.qubit
+      %c1, %t:3 = qco.ctrl(%c) targets(%x = %a, %y = %b, %z = %idle) {
+        %y1, %x1 = qco.dcx %y, %x : !qco.qubit, !qco.qubit
+        qco.yield %x1, %y1, %z : !qco.qubit, !qco.qubit, !qco.qubit
+      } : ({!qco.qubit}, {!qco.qubit, !qco.qubit, !qco.qubit})
+      qco.sink %c1 : !qco.qubit
+      qco.sink %t#0 : !qco.qubit
+      qco.sink %t#1 : !qco.qubit
+      qco.sink %t#2 : !qco.qubit
+      return
+    }
+  })mlir",
+                                         context.get());
+  ASSERT_TRUE(mod);
+  size_t visits = 0;
+  const auto roots = visitDDGates(mainFunc(*mod), [&](DDGate gate) {
+    ++visits;
+    const std::array<dd::Qubit, 2> targets{2, 1};
+    const std::array<dd::Qubit, 1> controls{0};
+    EXPECT_EQ(gate.targets, ArrayRef<dd::Qubit>{targets});
+    EXPECT_EQ(gate.controls, ArrayRef<dd::Qubit>{controls});
+    return success();
+  });
+  ASSERT_TRUE(succeeded(roots));
+  ASSERT_EQ(roots->size(), 4U);
+  EXPECT_EQ(visits, 1U);
+  auto staticOp = roots->front().source.getDefiningOp<StaticOp>();
+  ASSERT_TRUE(staticOp);
+  EXPECT_EQ(staticOp.getIndex(), 50000U);
+}
+
+TEST_F(QCODDFunctionalityTest, GateVisitRejectsScopedScratch) {
+  auto mod = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main() attributes {mqt.entry_point} { return }
+    func.func private @scratch() {
+      %q = qco.alloc : !qco.qubit
+      qco.sink %q : !qco.qubit
+      return
+    }
+  })mlir",
+                                         context.get());
+  ASSERT_TRUE(mod);
+  EXPECT_TRUE(failed(visitDDGates(mod->lookupSymbol<func::FuncOp>("scratch"),
+                                  [](DDGate) { return success(); })));
 }
 
 } // namespace
