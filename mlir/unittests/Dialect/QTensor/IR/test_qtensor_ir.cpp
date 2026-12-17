@@ -575,6 +575,85 @@ TEST_F(QTensorTest, ResetsOnUsedSlotsSurviveAcrossAWideTensor) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*program)));
 }
 
+TEST_F(QTensorTest, SplitJoinRejectsInvalidLengthsAndCuts) {
+  ImplicitLocOpBuilder b(UnknownLoc::get(context.get()), context.get());
+  OwningOpRef<ModuleOp> module = ModuleOp::create(b.getLoc());
+  b.setInsertionPointToStart(module->getBody());
+  auto two = arith::ConstantIndexOp::create(b, 2);
+  auto three = arith::ConstantIndexOp::create(b, 3);
+  auto pair = RankedTensorType::get({2}, qco::QubitType::get(context.get()));
+  auto reg = qtensor::AllocOp::create(b, pair, two.getResult());
+  EXPECT_TRUE(failed(SplitOp::create(b, reg, three).verify()));
+  EXPECT_TRUE(failed(SplitOp::create(b, pair, pair, reg, two).verify()));
+  EXPECT_TRUE(failed(JoinOp::create(b, pair, reg, reg).verify()));
+}
+
+TEST_F(QTensorTest, SplitJoinPreservesBorrowedRegisterWithDynamicCut) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto type = RankedTensorType::get({4}, qco::QubitType::get(context.get()));
+  auto helper = builder.createFunction(
+      "mark", TypeRange{builder.getIndexType(), type}, [&](ValueRange args) {
+        auto [left, right] = builder.qtensorSplit(args[1], args[0]);
+        auto [rest, q] = builder.qtensorExtract(right, 0);
+        auto updated = builder.qtensorInsert(builder.x(q), rest, 0);
+        return SmallVector<Value>{builder.qtensorJoin(left, updated)};
+      });
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  EXPECT_EQ(helper.getResultTypes().front(), type);
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  ASSERT_TRUE(succeeded(canonicalize(*program)));
+  EXPECT_EQ(countOps<SplitOp>(*program), 0U);
+  EXPECT_EQ(countOps<JoinOp>(*program), 0U);
+}
+
+TEST_F(QTensorTest, ChecksLifetimeAcrossManyFlatSplits) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  constexpr int64_t width = 96;
+  auto root = builder.qtensorAlloc(width);
+  auto suffix = root;
+  for (int64_t slot = 1; slot < width; ++slot) {
+    auto [head, tail] = builder.qtensorSplit(suffix, 1);
+    builder.qtensorDealloc(head);
+    suffix = tail;
+  }
+  builder.qtensorDealloc(suffix);
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(verify(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  qco::TensorLifetimeAnalysis lifetimes;
+  EXPECT_TRUE(lifetimes.isComplete(root));
+}
+
+TEST_F(QTensorTest, RejoinsUpdatedSlicesWithoutMovingWires) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto [left, right] = builder.qtensorSplit(builder.qtensorAlloc(5), 2);
+  EXPECT_EQ(cast<RankedTensorType>(left.getType()).getDimSize(0), 2);
+  EXPECT_EQ(cast<RankedTensorType>(right.getType()).getDimSize(0), 3);
+  auto [suffix, target] = builder.qtensorExtract(right, 1);
+  auto [prefix, control] = builder.qtensorExtract(left, 0);
+  auto [c, t] = builder.cx(control, target);
+  auto front = builder.qtensorInsert(c, prefix, 0);
+  auto back = builder.qtensorInsert(t, suffix, 1);
+  builder.qtensorDealloc(builder.qtensorJoin(front, back));
+  auto program = builder.finalize();
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(canonicalize(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  EXPECT_EQ(countOps<SplitOp>(*program), 0U);
+  EXPECT_EQ(countOps<JoinOp>(*program), 0U);
+  SmallVector<int64_t> slots;
+  program->walk([&](ExtractOp op) {
+    slots.push_back(
+        cast<arith::ConstantIndexOp>(op.getIndex().getDefiningOp()).value());
+  });
+  EXPECT_EQ(slots, (SmallVector<int64_t>{3, 0}));
+}
+
 TEST_F(QTensorTest, FreshSlotResetFoldingStopsAtUnknownIndices) {
   constexpr auto source = R"mlir(module {
     func.func @test(%index: index) {

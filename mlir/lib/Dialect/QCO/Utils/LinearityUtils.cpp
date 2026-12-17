@@ -87,44 +87,57 @@ ArrayRef<Value> TensorLifetimeAnalysis::getContinuations(OpOperand& use) {
   return ArrayRef(next).slice(use.getOperandNumber() * stride, stride);
 }
 
-bool TensorLifetimeAnalysis::isComplete(Value tensor, unsigned depth) {
-  // Bound recursive stack use at nesting depth 64.
-  if (depth >= 64) {
-    return false;
-  }
-  unsigned extracted = 0;
-  while (tensor.hasOneUse()) {
-    auto& use = *tensor.use_begin();
-    auto* user = use.getOwner();
-    if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
-      ++extracted;
-      tensor = extract.getOutTensor();
-    } else if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
-      if (extracted == 0) {
+bool TensorLifetimeAnalysis::isComplete(Value tensor) {
+  SmallVector<Value, 2> pending{tensor};
+  while (!pending.empty()) {
+    auto current = pending.pop_back_val();
+    unsigned extracted = 0;
+    for (;;) {
+      if (!current || !current.hasOneUse()) {
         return false;
       }
-      --extracted;
-      tensor = insert.getResult();
-    } else if (isa<scf::ForOp, scf::WhileOp, qco::IfOp, qco::IndexSwitchOp,
-                   func::CallOp>(user)) {
+      auto& use = *current.use_begin();
+      auto* user = use.getOwner();
+      if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
+        ++extracted;
+        current = extract.getOutTensor();
+        continue;
+      }
+      if (auto insert = dyn_cast<qtensor::InsertOp>(user)) {
+        if (extracted == 0) {
+          return false;
+        }
+        --extracted;
+        current = insert.getResult();
+        continue;
+      }
       if (extracted != 0) {
         return false;
       }
-      const auto next = getContinuations(use);
-      if (!next.front() ||
-          !llvm::all_of(next.drop_front(), [&](Value argument) {
-            return argument && isComplete(argument, depth + 1);
-          })) {
-        return false;
+      if (auto split = dyn_cast<qtensor::SplitOp>(user)) {
+        pending.push_back(split.getRight());
+        current = split.getLeft();
+      } else if (auto join = dyn_cast<qtensor::JoinOp>(user)) {
+        // Visit the shared continuation once, from the left operand.
+        if (current == join.getRight()) {
+          break;
+        }
+        current = join.getResult();
+      } else if (isa<scf::ForOp, scf::WhileOp, qco::IfOp, qco::IndexSwitchOp,
+                     func::CallOp>(user)) {
+        const auto next = getContinuations(use);
+        llvm::append_range(pending, next.drop_front());
+        current = next.front();
+      } else {
+        if (!isa<qtensor::DeallocOp, qco::YieldOp, scf::YieldOp,
+                 scf::ConditionOp, func::ReturnOp>(user)) {
+          return false;
+        }
+        break;
       }
-      tensor = next.front();
-    } else {
-      return isa<qtensor::DeallocOp, qco::YieldOp, scf::YieldOp,
-                 scf::ConditionOp, func::ReturnOp>(user) &&
-             extracted == 0;
     }
   }
-  return false;
+  return true;
 }
 
 [[nodiscard]] static LogicalResult
@@ -186,16 +199,17 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
     // A register crosses a call or structured region boundary as a whole.
     // Check before visiting the regions, while the caller's slot state is live.
     if (stage.isBeforeAllRegions() && !extractedSlots.empty() &&
-        isa<func::CallOp, func::ReturnOp, qco::IfOp, qco::IndexSwitchOp,
-            qco::YieldOp, scf::ForOp, scf::WhileOp, scf::YieldOp,
-            scf::ConditionOp>(op)) {
+        isa<qtensor::SplitOp, qtensor::JoinOp, func::CallOp, func::ReturnOp,
+            qco::IfOp, qco::IndexSwitchOp, qco::YieldOp, scf::ForOp,
+            scf::WhileOp, scf::YieldOp, scf::ConditionOp>(op)) {
       for (Value operand : op->getOperands()) {
         if (!isa<RankedTensorType>(operand.getType())) {
           continue;
         }
         if (extractedSlots.contains(origin(operand))) {
           op->emitOpError("must restore all extracted slots before passing "
-                          "a register across a function or region boundary");
+                          "a register across a function or region boundary or "
+                          "changing its shape");
           return WalkResult::interrupt();
         }
       }
@@ -259,6 +273,14 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
                        returned.getOperands().take_back(arguments.size()))) {
         function.emitOpError("must return its quantum arguments positionally");
         return WalkResult::interrupt();
+      }
+    } else if (auto join = dyn_cast<qtensor::JoinOp>(op)) {
+      // Only an ordered reunion restores a borrowed register's identity.
+      auto left = origin(join.getLeft());
+      if (auto split = left.getDefiningOp<qtensor::SplitOp>();
+          split && split.getLeft() == left &&
+          split.getRight() == origin(join.getRight())) {
+        record(split.getTensor(), join.getResult());
       }
     } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
       auto tensor = origin(extract.getTensor());
@@ -345,14 +367,32 @@ struct AllocationWires {
 [[nodiscard]] static Operation* findReleaseInBlock(Value created,
                                                    const AllocationWires& wires,
                                                    Value owningTensor = {}) {
-  auto value = created;
-  while (value && value.hasOneUse()) {
+  SmallVector<Value, 2> pending{created};
+  llvm::SmallDenseSet<Value, 4> joined;
+  Operation* release = nullptr;
+  while (!pending.empty()) {
+    auto value = pending.pop_back_val();
+    if (!value || !value.hasOneUse()) {
+      return nullptr;
+    }
     auto* user = *value.user_begin();
     if (user->getBlock() != created.getParentBlock()) {
       return nullptr;
     }
     if (isa<qco::SinkOp, qtensor::DeallocOp>(user)) {
-      return user;
+      release = user;
+      continue;
+    }
+    if (auto split = dyn_cast<qtensor::SplitOp>(user)) {
+      pending.push_back(split.getLeft());
+      pending.push_back(split.getRight());
+      continue;
+    }
+    if (auto join = dyn_cast<qtensor::JoinOp>(user)) {
+      if (joined.insert(join.getResult()).second) {
+        pending.push_back(join.getResult());
+      }
+      continue;
     }
     if (auto insert = dyn_cast<qtensor::InsertOp>(user);
         insert && value == insert.getScalar()) {
@@ -364,14 +404,16 @@ struct AllocationWires {
     }
     // Extraction splits ownership. Its scalar must be released separately or
     // restored to this tensor. Scalar paths cannot extract again.
-    if (auto extract = dyn_cast<qtensor::ExtractOp>(user);
-        extract &&
-        findReleaseInBlock(extract.getResult(), wires, created) == nullptr) {
-      return nullptr;
+    if (auto extract = dyn_cast<qtensor::ExtractOp>(user)) {
+      auto origin = wires.origins.lookup(value);
+      if (findReleaseInBlock(extract.getResult(), wires,
+                             origin ? origin : value) == nullptr) {
+        return nullptr;
+      }
     }
-    value = wires.successors.lookup(value);
+    pending.push_back(wires.successors.lookup(value));
   }
-  return nullptr;
+  return release;
 }
 
 LogicalResult mlir::qco::verifyScopedAllocations(func::FuncOp function,
@@ -462,7 +504,8 @@ LogicalResult mlir::qco::verifyLinearity(Operation* root,
         needsWireChecks =
             !getQuantumArgumentIndices(function.getArgumentTypes()).empty();
       } else {
-        needsWireChecks = isa<qtensor::ExtractOp, qtensor::InsertOp>(op) ||
+        needsWireChecks = isa<qtensor::ExtractOp, qtensor::InsertOp,
+                              qtensor::SplitOp, qtensor::JoinOp>(op) ||
                           (op->getNumRegions() != 0 &&
                            !isa<ModuleOp, UnitaryOpInterface>(op));
       }

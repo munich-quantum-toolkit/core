@@ -348,6 +348,13 @@ public:
   /// ```
   Value qtensorAlloc(const std::variant<int64_t, Value>& size);
 
+  /// Consume a complete tensor and return its prefix and suffix.
+  std::pair<Value, Value>
+  qtensorSplit(Value tensor, const std::variant<int64_t, Value>& index);
+
+  /// Consume two complete tensors and concatenate their qubits in order.
+  Value qtensorJoin(Value left, Value right);
+
   /// Allocate a qubit tensor from a list of qubit values
   ///
   /// Consumes the input qubits and creates a one-dimensional tensor of
