@@ -1200,19 +1200,18 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
     return signalPassFailure();
   }
   if (routed) {
-    // Change the incumbent only when both routes succeeded and the
-    // rewritten circuit still saves entanglers and depth after mapping.
-    // Keep near ties and routes with unknown costs for native synthesis.
-    if (features.prioritizeRewrite && estimates[0] && estimates[1] &&
-        estimates[0]->twoQubitGates >
-            estimates[1]->twoQubitGates + estimates[0]->fusionMargin &&
-        estimates[0]->twoQubitDepth > estimates[1]->twoQubitDepth) {
+    // Route estimates precede native cleanup. Preserve the incumbent,
+    // unknown costs and near ties. Depth provides a second check when
+    // different fusions can reverse the gate count comparison.
+    const auto dominates = [](const auto& a, const auto& b) {
+      return a && b && a->twoQubitGates + b->fusionMargin < b->twoQubitGates &&
+             a->twoQubitDepth < b->twoQubitDepth;
+    };
+    if (features.prioritizeRewrite && dominates(estimates[1], estimates[0])) {
       qco::exchangeCircuits(moduleOp, *candidates.front());
       std::swap(estimates[0], estimates[1]);
     }
     discarded.resize(candidates.size());
-    // A speculative route must never prune an ordinary one.
-    auto ordinary = ArrayRef(estimates).take_front(originalCount);
     for (auto [i, route] : llvm::enumerate(estimates)) {
       if (!route) {
         continue;
@@ -1220,17 +1219,9 @@ void CompileForTargetPass::lowerCandidates(const CompilerTarget& target,
       if (route->compact) {
         candidates.push_back(std::move(route->compact));
       }
-      if (i != 0 && i < originalCount &&
-          llvm::any_of(
-              ordinary,
-              [&](const auto& other) {
-                return other &&
-                       other->twoQubitGates + route->fusionMargin <
-                           route->twoQubitGates &&
-                       (other->twoQubitDepth < route->twoQubitDepth ||
-                        route->twoQubitGates - other->twoQubitGates >
-                            other->twoQubitGates);
-              })) {
+      if (i != 0 && llvm::any_of(estimates, [&](const auto& other) {
+            return dominates(other, route);
+          })) {
         discarded[i - 1] = std::move(candidates[i - 1]);
         continue;
       }
