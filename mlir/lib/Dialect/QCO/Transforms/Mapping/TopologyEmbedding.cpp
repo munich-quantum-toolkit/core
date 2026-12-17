@@ -201,8 +201,13 @@ struct Embedding {
                             [&](size_t next) { return !used[next]; });
     };
     auto best = static_cast<size_t>(choices.find_first());
+    auto fewest = degree(best);
     for (const auto other : llvm::drop_begin(choices.set_bits())) {
-      if (degree(other) < degree(best)) {
+      if (fewest == 0) {
+        break;
+      }
+      if (const auto count = degree(other); count < fewest) {
+        fewest = count;
         best = other;
       }
     }
