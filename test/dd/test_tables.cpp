@@ -8,7 +8,9 @@
  * Licensed under the MIT License
  */
 
+#include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
+#include "dd/ComplexNumbers.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -44,6 +46,21 @@ TEST(DDTableTest, MemoryManagerRejectsOverflowingInitialSlab) {
   const auto entries = (std::numeric_limits<size_t>::max() / sizeof(vNode)) + 1;
   EXPECT_DEATH(static_cast<void>(MemoryManager::create<vNode>(entries)),
                "DD allocation size overflow");
+}
+
+TEST(DDTableTest, CachedAdditionKeepsDistinctOperandsInOneBucket) {
+  auto table =
+      value(ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)>::create(1));
+  const auto tiny = ComplexNumbers::tolerance() / 8.;
+  const auto left = mCachedEdge::one();
+  const auto right = mCachedEdge::terminal(ComplexValue{tiny});
+  const auto different = mCachedEdge::terminal(ComplexValue{2. * tiny});
+  const auto signedZero = mCachedEdge::terminal(ComplexValue{tiny, -0.});
+  EXPECT_EQ(std::hash<mCachedEdge>{}(right),
+            std::hash<mCachedEdge>{}(signedZero));
+  table.insert(left, right, right);
+  ASSERT_NE(table.lookup(left, signedZero), nullptr);
+  EXPECT_EQ(table.lookup(left, different), nullptr);
 }
 
 TEST(DDTableTest, CanonicalHashesAreIndependentOfAllocationAddresses) {

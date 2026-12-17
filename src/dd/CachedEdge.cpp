@@ -20,9 +20,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <type_traits>
 
@@ -191,7 +193,10 @@ template <class Node>
 auto std::hash<dd::CachedEdge<Node>>::operator()(
     const dd::CachedEdge<Node>& e) const noexcept -> std::size_t {
   const auto h1 = dd::murmur64(e.p == nullptr ? 0U : e.p->id);
-  const auto h2 = std::hash<dd::ComplexValue>{}(e.w);
+  const auto hashPart = [](dd::fp scalar) -> size_t {
+    return scalar == 0. ? 0U : dd::murmur64(std::bit_cast<uint64_t>(scalar));
+  };
+  const auto h2 = dd::combineHash(hashPart(e.w.r), hashPart(e.w.i));
   return dd::combineHash(h1, h2);
 }
 
