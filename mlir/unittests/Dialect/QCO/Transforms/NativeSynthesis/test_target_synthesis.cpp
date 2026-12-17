@@ -4173,12 +4173,18 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
            )mlir",
                       3U, 5U},
            std::tuple{R"mlir(
+             %u0, %u1 = qco.rxx(%a) %q0, %q1 : !qco.qubit, !qco.qubit
+             %v1, %v0 = qco.ryy(%b) %u1, %u0 : !qco.qubit, !qco.qubit
+             %out0, %out1 = qco.swap %v0, %v1 : !qco.qubit, !qco.qubit
+           )mlir",
+                      3U, 5U},
+           std::tuple{R"mlir(
              %u0, %u1 = qco.swap %q0, %q1 : !qco.qubit, !qco.qubit
              %v0, %v1 = qco.rzx(%a) %u0, %u1 : !qco.qubit, !qco.qubit
              %w0, %w1 = qco.ryy(%b) %v0, %v1 : !qco.qubit, !qco.qubit
              %out0, %out1 = qco.swap %w0, %w1 : !qco.qubit, !qco.qubit
            )mlir",
-                      2U, 8U},
+                      2U, 2U},
        }) {
     SCOPED_TRACE(body);
     const std::string source = std::string(R"mlir(
@@ -4194,10 +4200,19 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
     )mlir";
     auto original = mlir::parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(original);
-    for (const std::string entangler :
-         {"cz", "ecr", "iswap", "rzz", "sqrt_iswap", "cz+sqrt_iswap"}) {
+    for (const std::string entangler : {
+             "cz",
+             "ecr",
+             "iswap",
+             "rxx",
+             "ryy",
+             "rzx",
+             "rzz",
+             "sqrt_iswap",
+             "cz+sqrt_iswap",
+         }) {
       SCOPED_TRACE(entangler);
-      const bool bounded = entangler == "rzz";
+      const bool bounded = entangler.starts_with('r');
       std::vector<std::optional<OperationCapability::ParameterBounds>> bounds;
       if (bounded) {
         bounds.emplace_back(std::pair{0., std::numbers::pi / 2.});
@@ -4237,6 +4252,7 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
                std::array{-.6, .4},
                std::array{7.1, -2.3},
            }) {
+        SCOPED_TRACE(testing::Message() << angles[0] << ", " << angles[1]);
         auto expected = OwningOpRef<ModuleOp>(original->clone());
         auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
         for (auto moduleOp : {*expected, *actual}) {

@@ -913,18 +913,12 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   bool prefixSwap = false;
   bool suffixSwap = false;
   size_t separateCost = 0;
-  std::optional<NativeCostAnalysis::Selection> cartan;
+  size_t swapCost = 0;
   const auto append = [&](UnitaryOpInterface current, bool reversed,
                           bool prefix) {
     auto sequence = getPauliRotations(current);
     const bool swap = isa<SWAPOp>(current.getOperation());
     if (swap && !operations.empty()) {
-      // A SWAP only permutes the axes. Keep matching if the basis
-      // supports the three-gate Cartan template.
-      cartan = analysis.select(3, target, sites);
-      if (!cartan || cartan->count != 3) {
-        return false;
-      }
       sequence.emplace();
     } else if (!sequence ||
                ((prefix || operations.empty()) &&
@@ -947,7 +941,7 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
         current, target,
         sites ? std::optional<ArrayRef<CompilerTarget::SiteId>>{operationSites}
               : std::nullopt);
-    if (!cost || (swap && *cost == 1)) {
+    if (!cost) {
       return false;
     }
     if (llvm::any_of(sequence->rotations, [&](const auto& term) {
@@ -970,6 +964,9 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
     if (sequence->globalPhaseScale != 0.) {
       phase.push_back(
           {.value = sequence->angle, .scale = sequence->globalPhaseScale});
+    }
+    if (swap) {
+      swapCost = *cost;
     }
     swapped ^= swap;
     operations.push_back(current);
@@ -1014,21 +1011,29 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   if (operations.size() < 2) {
     return failure();
   }
-  // Move the net SWAP to the inputs. All rotations, including local
-  // factors of controlled gates, now use the output wire order.
+  // Move the net SWAP to the inputs. A native SWAP or a basis
+  // without a three-gate Cartan template keeps the SWAP separate.
   const bool swapped = prefixSwap != suffixSwap;
+  const auto cartan = swapped && swapCost > 1
+                          ? analysis.select(3, target, sites)
+                          : std::nullopt;
+  const bool foldSwap = cartan && cartan->count == 3;
+  const bool keepSwap = swapped && !foldSwap;
+  if (keepSwap) {
+    separateCost -= swapCost;
+  }
   SmallVector<const PauliGroup*, 3> entangling;
   for (auto& group : groups) {
     if (suffixSwap) {
       std::swap(group.axes[0], group.axes[1]);
     }
     simplifyRotationAngles(group.angle);
-    if (group.entangling() && (swapped || !group.angle.empty())) {
+    if (group.entangling() && (foldSwap || !group.angle.empty())) {
       entangling.push_back(&group);
     }
   }
   const auto choice =
-      swapped ? cartan : analysis.select(entangling.size(), target, sites);
+      foldSwap ? cartan : analysis.select(entangling.size(), target, sites);
   if (!choice || choice->count > separateCost) {
     return failure();
   }
@@ -1036,7 +1041,7 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   basis.entangler = entangler;
   const bool reverse = choice->reverse;
   const bool shared =
-      swapped ||
+      foldSwap ||
       (entangling.size() >= 2 &&
        (!entangler.parameterized() ||
         (entangler.angles != CompilerTarget::AngleSupport::Unrestricted &&
@@ -1058,7 +1063,11 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
   rewriter.setInsertionPoint(operations.back());
   auto loc = head->getLoc();
   auto outputs = llvm::to_vector<2>(inputs);
-  if (shared && !swapped && (sqrtPair || entangling.size() == 2)) {
+  if (keepSwap) {
+    auto swap = SWAPOp::create(rewriter, loc, inputs[0], inputs[1]);
+    outputs = {swap.getResult(0), swap.getResult(1)};
+  }
+  if (shared && !foldSwap && (sqrtPair || entangling.size() == 2)) {
     outputs = emitPauliPair(
         rewriter, loc, outputs, {entangling[0]->axes, entangling[1]->axes},
         {
@@ -1092,7 +1101,7 @@ fusePauliRotationRun(PatternRewriter& rewriter, Operation* head,
     const auto result =
         cachedNativeBasisDecomposer(basis.entangler->gate)
             .emitCartan(rewriter, loc, outputs[index0], outputs[index1], angles,
-                        frames, basis, swapped);
+                        frames, basis, foldSwap);
     outputs[index0] = result[0];
     outputs[index1] = result[1];
   }
