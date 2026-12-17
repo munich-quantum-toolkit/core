@@ -193,9 +193,9 @@ static double normalSample(std::mt19937& rng) {
 }
 
 static std::optional<std::pair<Matrix4x4, std::array<Complex, 4>>>
-diagonalizeComplexSymmetric(const Matrix4x4& m, uint64_t seed,
-                            double precision = WEYL_DIAGONALIZATION_TOLERANCE) {
+diagonalizeComplexSymmetric(const Matrix4x4& m, uint64_t seed) {
   std::optional<std::mt19937> state;
+  std::optional<std::pair<Matrix4x4, std::array<Complex, 4>>> fallback;
 
   const auto mReal = m.realPart();
   const auto mImag = m.imagPart();
@@ -229,11 +229,19 @@ diagonalizeComplexSymmetric(const Matrix4x4& m, uint64_t seed,
     const std::array<Complex, 4> d = diagonalized.diagonal();
 
     const auto compare = p * Matrix4x4::fromDiagonal(d) * p.transpose();
-    if (compare.isApprox(m, precision)) {
+    if (compare.isApprox(m, MATRIX_TOLERANCE)) {
       return std::pair{p, d};
     }
+    if (fallback) {
+      break;
+    }
+    if (compare.isApprox(m, WEYL_DIAGONALIZATION_TOLERANCE)) {
+      // One more projection can resolve a small eigenvalue gap, while the
+      // current basis already satisfies the diagonalization tolerance.
+      fallback.emplace(p, d);
+    }
   }
-  return std::nullopt;
+  return fallback;
 }
 
 static std::optional<std::tuple<Matrix2x2, Matrix2x2, double>>
