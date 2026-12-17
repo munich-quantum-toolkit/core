@@ -346,9 +346,13 @@ def test_ripple_carry_adder_device_execution() -> None:
         )
     )
     program = JeffProgram.from_bytes(adder.generate().to_qco().to_jeff().to_bytes())
-    job = submit_program(program, target=open_ddsim_device(46), program_format=ProgramFormat.QASM3, num_shots=1)
+    device = open_ddsim_device(46)
+    environment = TargetEnvironment.from_device(device, program_format=ProgramFormat.QASM3)
+    compiled = compile_program(program, target=environment)
+    job = submit_program(compiled, target=device, num_shots=1)
     assert job.wait()
-    assert job.get_counts() == {"10001001000100100010010": 1}
+    counts = decode_counts(job.get_counts(), compiled.result_width, 1, compiled.result_layout)
+    assert counts == {"10001001000100100010010": 1}
 
 
 def test_qae_device_execution(ddsim_device: Device) -> None:
