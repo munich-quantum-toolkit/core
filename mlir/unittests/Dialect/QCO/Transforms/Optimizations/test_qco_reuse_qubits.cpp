@@ -176,7 +176,7 @@ TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
   EXPECT_EQ((*samples)["01"], 16U);
 }
 
-TEST_F(QCOQubitReuseTest, KeepsDynamicIndicesAndUnrestoredSlots) {
+TEST_F(QCOQubitReuseTest, KeepsRegistersWithUnprovenSlotLifetimes) {
   context.loadDialect<qtensor::QTensorDialect>();
   module = parseSourceString<ModuleOp>(R"mlir(
     !q = !qco.qubit
@@ -191,8 +191,22 @@ TEST_F(QCOQubitReuseTest, KeepsDynamicIndicesAndUnrestoredSlots) {
         qtensor.dealloc %back : !reg
         return %bit : i1
       }
+      func.func @swapped() {
+        %n = arith.constant 2 : index
+        %i = arith.constant 0 : index
+        %j = arith.constant 1 : index
+        %a = qtensor.alloc(%n) : !reg
+        %s, %a0 = qtensor.extract %a[%i] : !reg
+        %t, %a1 = qtensor.extract %s[%j] : !reg
+        %u = qtensor.insert %a0 into %t[%j] : !reg
+        %v = qtensor.insert %a1 into %u[%i] : !reg
+        qtensor.dealloc %v : !reg
+        return
+      }
       func.func @incomplete() -> (i1, i1) {
         %n = arith.constant 2 : index
+        %idle = qtensor.alloc(%n) : !reg
+        qtensor.dealloc %idle : !reg
         %i = arith.constant 0 : index
         %j = arith.constant 1 : index
         %a = qtensor.alloc(%n) : !reg
@@ -214,7 +228,8 @@ TEST_F(QCOQubitReuseTest, KeepsDynamicIndicesAndUnrestoredSlots) {
   ASSERT_TRUE(succeeded(pm.run(*module)));
   ASSERT_TRUE(succeeded(verifyLinearity(*module)));
   for (auto func : module->getOps<func::FuncOp>()) {
-    EXPECT_TRUE(llvm::hasSingleElement(func.getOps<qtensor::AllocOp>()));
+    EXPECT_FALSE(func.getOps<qtensor::AllocOp>().empty());
+    EXPECT_TRUE(func.getOps<AllocOp>().empty());
     EXPECT_TRUE(func.getOps<ResetOp>().empty());
   }
 }

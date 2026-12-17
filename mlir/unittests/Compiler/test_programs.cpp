@@ -1333,9 +1333,9 @@ TEST_F(CompilerPipelineTest, ReusesOnlyReleasedRegisterSlots) {
     qubit[2] b;
     bit[2] first;
     bit[2] second;
+    x b[1];
     x a[0];
     cx a[0], a[1];
-    x b[1];
     ccx a[1], b[1], a[0];
     x a[0];
     first[0] = measure a[0];
@@ -1354,7 +1354,7 @@ TEST_F(CompilerPipelineTest, ReusesOnlyReleasedRegisterSlots) {
   for (auto alloc : entry.getOps<qtensor::AllocOp>()) {
     widths.push_back(alloc.getType().getDimSize(0));
   }
-  // Only a[0] is free when b[0] starts. Both controls must stay live.
+  // b starts first, but only a[0] is free when b[0] starts.
   EXPECT_EQ(widths, (SmallVector<int64_t>{1, 2})) << program.str();
   ASSERT_TRUE(succeeded(program.runPassPipeline(
       "canonicalize,qtensor-shrink-to-fit,qco-verify")));
@@ -1383,15 +1383,16 @@ TEST_F(CompilerPipelineTest, ReusesSmallerRegisterForWiderComputation) {
     bit[2] first;
     bit[3] second;
     x a;
-    first = measure a;
     x b[2];
     x b[0];
+    first = measure a;
     ccx b[2], b[0], b[1];
     second = measure b;
   )qasm"));
   auto program = value(std::move(qc).intoQCO());
   ASSERT_TRUE(succeeded(program.reuseQubits()));
   auto entry = mlir::mqt::getEntryPoint(program.module());
+  // Scheduling the measurements earlier frees two slots for b.
   ASSERT_TRUE(llvm::hasSingleElement(entry.getOps<qtensor::AllocOp>()));
   EXPECT_EQ(program.inspect().numQubits, 3U);
   EXPECT_EQ(llvm::range_size(entry.getOps<qco::ResetOp>()), 2U);
