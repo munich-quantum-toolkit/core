@@ -705,12 +705,10 @@ SWAP can reduce the count if it fuses with a neighboring gate. For straight-line
 circuits the compiler carries distinct routes within the same two-SWAP margin
 through native synthesis, since cleanup can reverse their estimated order.
 
-When an interaction spans more than two hops in the winning placement, the
-mapper can try one additional forward route. It orders active wires and device
-sites with Cuthill–McKee and pairs the wires with the first sites in that order.
-This can move a wire to a spare site. The mapper tries the route only if it
-shortens the longest interaction and reduces the sum of squared distances
-weighted by interaction frequency. The same ranking applies to this route.
+For straight-line circuits the mapper also tries a forward route from a compact
+placement. It orders active wires and hardware sites with Cuthill–McKee and maps
+the wires to the first sites in that order. This can move a wire to a spare
+site. The same native cost and depth estimates rank this route with the others.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set
