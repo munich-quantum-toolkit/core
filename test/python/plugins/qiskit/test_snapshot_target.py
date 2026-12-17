@@ -29,6 +29,7 @@ from mqt.core.mlir import (
     ProgramCapability,
     ProgramConstraint,
     TargetEnvironment,
+    compile_program,
     serialize_program,
 )
 from mqt.core.plugins.qiskit import QDMIBackend
@@ -490,6 +491,54 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
     coupling = backend.coupling_map
     assert coupling is not None
     assert set(coupling.get_edges()) == {(0, 1)}
+
+
+def test_fixed_rx_variant_serializes_against_original_snapshot() -> None:
+    """A Qiskit variant name must not hide the device's fixed RX or change its phase."""
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("rx", 1, 1, fixed_parameters=[np.pi]),
+            capability("rx", 1, 1, fixed_parameters=[np.pi / 2]),
+            capability("rz", 1, 1),
+            capability("gphase", 0, 1),
+        ]),
+    )
+    source = QuantumCircuit(1, global_phase=0.25)
+    source.rx(np.pi / 2, 0)
+    projected = TargetEnvironment.from_qiskit(target.to_qiskit(), strict=True)
+    compiled = compile_program(source, target=projected, include_output_layout=False)
+    assert isinstance(compiled, QuantumCircuit)
+    assert compiled.count_ops() == {"rx_1": 1}
+
+    qasm = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    assert serialize_program(compiled, target=qasm).payload == serialize_program(source, target=qasm).payload
+    binary = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    payload = serialize_program(compiled, target=binary).payload
+    assert isinstance(payload, bytes)
+    (decoded,) = qpy.load(BytesIO(payload))
+    assert decoded.count_ops() == {"rx": 1}
+    np.testing.assert_allclose(Operator(decoded).data, Operator(source).data, atol=1e-12)
+
+    for name, angle, phase in [
+        ("rxpi2", np.pi / 2, 0.0),
+        ("rx_device", np.pi / 2, 0.0),
+        ("rx_1", np.pi, 0.0),
+        ("rx_1", np.pi / 2, 0.1),
+    ]:
+        definition = QuantumCircuit(1, global_phase=phase)
+        definition.rx(angle, 0)
+        gate = Gate(name, 1, [np.pi / 2])
+        gate.definition = definition
+        circuit = QuantumCircuit(1)
+        circuit.append(gate, [0])
+        if name == "rxpi2":
+            serialize_native(target, circuit)
+        else:
+            with pytest.raises(ValueError, match=f"not native for the target: {name}"):
+                serialize_native(target, circuit)
 
 
 def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch) -> None:

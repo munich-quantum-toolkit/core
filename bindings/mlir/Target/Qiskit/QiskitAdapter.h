@@ -53,6 +53,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1051,6 +1052,10 @@ public:
         result.name = pythonStringAttribute(operation, "name",
                                             "Qiskit gate has an invalid name");
         readParameters();
+        if (isFixedRXAlias(operation, result)) {
+          result.standardGate =
+              StandardGateMapping{mlir::qc::StandardGate::RX, 0};
+        }
         return result;
       }
       normalizePythonGate(types, operation, result);
@@ -1357,6 +1362,51 @@ private:
       throwPythonError("Qiskit failed to resolve instruction bits", error);
     }
     return result;
+  }
+
+  // Qiskit target variants wrap a fixed RX in a plain Gate to preserve its
+  // name through QPY. Only recover RX when the entire definition agrees.
+  [[nodiscard]] bool isFixedRXAlias(nb::handle operation,
+                                    const Instruction& instruction) const {
+    const auto& types = definitions_.python;
+    if (!operation.type().is(types.gate) || instruction.qubits.size() != 1U ||
+        instruction.parameters.size() != 1U) {
+      return false;
+    }
+    const auto* angle = instruction.parameters.front().getNumber();
+    if (angle == nullptr) {
+      return false;
+    }
+    auto name = llvm::StringRef(instruction.name);
+    if (name.consume_front("rx_")) {
+      if (name.empty() || !llvm::all_of(name, llvm::isDigit)) {
+        return false;
+      }
+    } else if (!llvm::StringSwitch<bool>(name)
+                    .Case("rxpi", angle->value == std::numbers::pi)
+                    .Case("rxpidg", angle->value == -std::numbers::pi)
+                    .Case("rxpi2", angle->value == std::numbers::pi / 2.)
+                    .Case("rxpi2dg", angle->value == -std::numbers::pi / 2.)
+                    .Default(false)) {
+      return false;
+    }
+    const nb::object body = operation.attr("definition");
+    if (!body.type().is(types.circuit.attr("QuantumCircuit")) ||
+        nb::cast<size_t>(body.attr("num_qubits")) != 1U ||
+        nb::cast<size_t>(body.attr("num_clbits")) != 0U ||
+        nb::cast<size_t>(body.attr("num_vars")) != 0U ||
+        !body.attr("global_phase").equal(nb::float_(0.))) {
+      return false;
+    }
+    const nb::object data = body.attr("data");
+    if (nb::len(data) != 1U) {
+      return false;
+    }
+    const nb::object item = data[nb::int_(0)];
+    const nb::object parameters = item.attr("params");
+    return pythonOperation(item).type().is(types.library.attr("RXGate")) &&
+           nb::len(parameters) == 1U &&
+           parameters[nb::int_(0)].equal(nb::float_(angle->value));
   }
 
   [[nodiscard]] static nb::object pythonOperation(nb::handle item) {

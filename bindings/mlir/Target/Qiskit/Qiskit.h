@@ -52,7 +52,8 @@ backendTarget(const mlir::TargetEnvironment& environment,
 ///
 /// Ordinary import translates gate definitions and allocates program qubits.
 /// Native import fixes circuit indices to device qubits and uses standard QC
-/// operations or opaque native calls, without reading gate definitions.
+/// operations or opaque native calls. Only plain Gate wrappers for fixed RX
+/// variants have their definitions inspected during native import.
 /// Serialization checks device support and placements. A complete transpiler
 /// layout is retained as metadata; it does not remap circuit indices.
 ///

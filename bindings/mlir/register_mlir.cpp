@@ -2188,8 +2188,9 @@ Args:
     circuit: Circuit to import. A complete transpiler layout is retained as
         metadata.
     native: Whether the circuit is already compiled for a device. Fixes circuit
-        indices to device qubits and preserves gate names and operands without
-        importing definitions. The caller validates device support and placements.)pb")
+        indices to device qubits and preserves native calls. Fixed RX aliases
+        with an exact one-gate definition are imported as RX. The caller
+        validates device support and placements.)pb")
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
           nb::kw_only(), "wires"_a = nb::none(),

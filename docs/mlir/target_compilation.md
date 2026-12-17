@@ -1012,6 +1012,11 @@ circuit. Pass `target=compiler_target` to select the mapping explicitly. QPY
 serialization for a device requires qubits to be placed on its sites. Use
 `compile_program()` to place program qubits before serialization.
 
+Qiskit can assign distinct names such as `rx_1` to fixed-angle RX variants.
+Native import recovers the RX operation when the wrapper defines exactly that
+rotation with no extra phase. Serialization still checks the angle and sites
+against the device.
+
 ## Layout metadata
 
 When compiling allocated program qubits for a device, MQT Core attaches
