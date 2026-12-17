@@ -179,13 +179,13 @@ mqt\.core\.mlir\.CompilerTarget\.OperationCapability\.__init__$:
 mqt\.core\.mlir\.CompilerTarget\.from_device$:
     \from mqt.core.qdmi import Device
     @staticmethod
-    def from_device(device: Device) -> CompilerTarget:
+    def from_device(device: Device, *, include_implicit_pairs: bool = False) -> CompilerTarget:
         \doc
 
 mqt\.core\.mlir\.CompilerTarget\.from_device_id$:
     \from collections.abc import Mapping
     @staticmethod
-    def from_device_id(device_id: str, *, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None) -> CompilerTarget:
+    def from_device_id(device_id: str, *, include_implicit_pairs: bool = False, driver_path: str | os.PathLike[str] | None = None, token: str | None = None, auth_file: str | os.PathLike[str] | None = None, auth_url: str | None = None, username: str | None = None, password: str | None = None, project_id: str | None = None, custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None) -> CompilerTarget:
         \doc
 
 mqt\.core\.mlir\.__prefix__$:

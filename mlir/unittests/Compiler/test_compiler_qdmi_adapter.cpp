@@ -46,6 +46,7 @@
 
 #include <cassert>
 #include <complex>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -484,6 +485,60 @@ TEST(CompilerQDMIAdapterTest,
   EXPECT_EQ(cx.siteTuples()[1].sites(),
             (llvm::ArrayRef<CompilerTarget::SiteId>{1, 0}));
   EXPECT_DOUBLE_EQ(*cx.siteTuples()[1].fidelity(), 0.92);
+}
+
+TEST(CompilerQDMIAdapterTest, SnapshotsImplicitPlacementCalibration) {
+  const auto device = openScDevice("directional-two-way-sc.json");
+  auto* api =
+      &const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
+  static thread_local decltype(QDMI_device_session_query_operation_property)*
+      query;
+  static thread_local QDMI_Site firstSite;
+  static thread_local bool queriedPair;
+  firstSite = llvm::cantFail(device.getSites()).front();
+  queriedPair = false;
+  query = api->device_session_query_operation_property;
+  const auto restore = llvm::scope_exit(
+      [&] { api->device_session_query_operation_property = query; });
+  api->device_session_query_operation_property =
+      [](QDMI_Device_Session session, QDMI_Operation operation, size_t numSites,
+         const QDMI_Site* sites, size_t numParams, const double* params,
+         QDMI_Operation_Property property, size_t size, void* value,
+         size_t* sizeRet) -> int {
+    if (property == QDMI_OPERATION_PROPERTY_SITES) {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    if (numSites == 1 && *sites == firstSite &&
+        property == QDMI_OPERATION_PROPERTY_DURATION) {
+      return qdmi::writeValue(uint64_t{0}, size, value, sizeRet);
+    }
+    queriedPair |= numSites == 2;
+    if (numSites == 2 && *sites == firstSite &&
+        property == QDMI_OPERATION_PROPERTY_FIDELITY) {
+      // Only the second pair differs from the gate-wide calibration.
+      return qdmi::writeValue(0.9, size, value, sizeRet);
+    }
+    return query(session, operation, numSites, sites, numParams, params,
+                 property, size, value, sizeRet);
+  };
+
+  const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));
+  const auto& measure = findOperation(target, "measure");
+  ASSERT_EQ(measure.siteTuples().size(), 2U);
+  EXPECT_EQ(measure.siteTuples()[0].duration(), 0);
+  EXPECT_FALSE(measure.siteTuples()[1].duration());
+  EXPECT_FALSE(queriedPair);
+  EXPECT_TRUE(findOperation(target, "cx").siteTuples().empty());
+  EXPECT_EQ(findOperation(target, "cx").fidelity(), 0.9);
+
+  const auto detailed = llvm::cantFail(
+      mlir::compilerTargetFromDevice(device, /*includeImplicitPairs=*/true));
+  const auto pairs = findOperation(detailed, "cx").siteTuples();
+  ASSERT_EQ(pairs.size(), 2U);
+  EXPECT_EQ(pairs[0].sites(), (llvm::ArrayRef<CompilerTarget::SiteId>{0, 1}));
+  EXPECT_FALSE(pairs[0].fidelity());
+  EXPECT_EQ(pairs[1].sites(), (llvm::ArrayRef<CompilerTarget::SiteId>{1, 0}));
+  EXPECT_EQ(pairs[1].fidelity(), 0.92);
 }
 
 TEST(CompilerQDMIAdapterTest,

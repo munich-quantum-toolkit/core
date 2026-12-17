@@ -111,7 +111,7 @@ def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.
 def test_device_target_without_execution_format() -> None:
     """A hardware-only QDMI device provides a transpiler target without a backend."""
     device = open_device("mqt.sc.default")
-    snapshot = CompilerTarget.from_device(device)
+    snapshot = CompilerTarget.from_device(device, include_implicit_pairs=True)
     target = snapshot.to_qiskit()
     assert target.description == snapshot.name
     assert target.num_qubits == device.qubits_num()

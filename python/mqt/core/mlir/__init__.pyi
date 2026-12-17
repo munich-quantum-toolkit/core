@@ -571,8 +571,20 @@ class CompilerTarget:
         """Whether compilation assigns program qubits to device sites."""
 
     @staticmethod
-    def from_device(device: Device) -> CompilerTarget:
-        """Snapshot a circuit-model QDMI device."""
+    def from_device(device: Device, *, include_implicit_pairs: bool = False) -> CompilerTarget:
+        """Snapshot a circuit-model QDMI device.
+
+        When the device lists no placements for a global operation, MQT Core uses
+        operation-wide calibration. It also checks each site for operations on
+        exactly one qubit. Operations with arbitrary controls are variadic and skip
+        both site and pair queries.
+
+        Args:
+            device: Device whose native operations and calibration to query.
+            include_implicit_pairs: Query every ordered pair of distinct sites for
+                global operations on exactly two qubits without listed placements.
+                The query count grows quadratically with the number of sites.
+        """
 
     def to_qiskit(self) -> qiskit.transpiler.Target:
         """Export this device snapshot as a Qiskit transpiler target.
@@ -622,6 +634,7 @@ class CompilerTarget:
     def from_device_id(
         device_id: str,
         *,
+        include_implicit_pairs: bool = False,
         driver_path: str | os.PathLike[str] | None = None,
         token: str | None = None,
         auth_file: str | os.PathLike[str] | None = None,
@@ -631,7 +644,11 @@ class CompilerTarget:
         project_id: str | None = None,
         custom_parameters: Mapping[mqt.core.qdmi.CustomSessionParameter, str] | None = None,
     ) -> CompilerTarget:
-        """Open a device through :func:`mqt.core.qdmi.open_device` and snapshot its compiler target."""
+        """Open a QDMI device by ID and snapshot its compiler target.
+
+        The calibration option ``include_implicit_pairs`` works as in :meth:`from_device`.
+        Additional keyword arguments go to :func:`mqt.core.qdmi.open_device`.
+        """
 
     @property
     def name(self) -> str | None:

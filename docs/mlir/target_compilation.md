@@ -253,6 +253,15 @@ Each call creates a fresh Qiskit target with the reported physical site IDs,
 native gate placements and available calibration data. Use the QDMI backend when
 you need control flow or directives specific to an execution format.
 
+A QDMI operation can apply everywhere and still have different calibration
+values at each placement. If the device lists no placements, MQT Core queries
+each site for operations on exactly one qubit and uses operation-wide values for
+other operations. For operations on exactly two qubits, pass
+`include_implicit_pairs=True` to `CompilerTarget.from_device` or
+`CompilerTarget.from_device_id` to query all `n * (n - 1)` ordered pairs of
+distinct sites. Operations with arbitrary controls are variadic and keep
+operation-wide calibration in both modes when the device lists no placements.
+
 Qiskit requires explicit qubit tuples for timed instructions. A timed two-qubit
 gate on an all-to-all device with `n` sites needs `n * (n - 1)` ordered pairs.
 Coherence data needs one entry per physical ID through the largest ID, including

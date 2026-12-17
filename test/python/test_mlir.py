@@ -2160,7 +2160,9 @@ def test_compiler_target_from_device_id_forwards_parameters_and_compiles(monkeyp
 
     monkeypatch.setattr("mqt.core.qdmi.open_device", capture_open)
     custom_parameters = {CustomSessionParameter.CUSTOM2: "typed"}
-    by_id = CompilerTarget.from_device_id("mqt.ddsim.default", project_id="test", custom_parameters=custom_parameters)
+    by_id = CompilerTarget.from_device_id(
+        "mqt.ddsim.default", include_implicit_pairs=True, project_id="test", custom_parameters=custom_parameters
+    )
 
     assert calls == [("mqt.ddsim.default", {"project_id": "test", "custom_parameters": custom_parameters})]
     source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q; bit c = measure q;'

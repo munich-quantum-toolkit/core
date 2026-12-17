@@ -1731,6 +1731,12 @@ Returns:
           },
           "The explicit operations, if present.");
 
+  const auto snapshotDevice = [](const qdmi::Device& device,
+                                 bool includeImplicitPairs) {
+    const nb::gil_scoped_release release;
+    return unwrap(mlir::compilerTargetFromDevice(device, includeImplicitPairs));
+  };
+
   compilerTarget
       .def_static(
           "for_gate_set",
@@ -1811,16 +1817,20 @@ Returns:
             return result;
           },
           "Serialize the target as a typed MLIR attribute.")
-      .def_static(
-          "from_device",
-          [](const qdmi::Device& device) {
-            auto target = [&device] {
-              const nb::gil_scoped_release release;
-              return mlir::compilerTargetFromDevice(device);
-            }();
-            return unwrap(std::move(target));
-          },
-          "device"_a, "Snapshot a circuit-model QDMI device.")
+      .def_static("from_device", snapshotDevice, "device"_a, nb::kw_only(),
+                  "include_implicit_pairs"_a = false,
+                  R"pb(Snapshot a circuit-model QDMI device.
+
+When the device lists no placements for a global operation, MQT Core uses
+operation-wide calibration. It also checks each site for operations on
+exactly one qubit. Operations with arbitrary controls are variadic and skip
+both site and pair queries.
+
+Args:
+    device: Device whose native operations and calibration to query.
+    include_implicit_pairs: Query every ordered pair of distinct sites for
+        global operations on exactly two qubits without listed placements.
+        The query count grows quadratically with the number of sites.)pb")
       .def("to_qiskit", &bindings::qiskit::exportTarget,
            nb::sig("def to_qiskit(self) -> qiskit.transpiler.Target"),
            R"pb(Export this device snapshot as a Qiskit transpiler target.
@@ -1865,19 +1875,20 @@ Raises:
     ValueError: If the selected operations or connectivity cannot be represented.)pb")
       .def_static(
           "from_device_id",
-          [](const std::string& deviceId, const nb::kwargs& sessionParameters) {
+          [snapshotDevice](const std::string& deviceId,
+                           bool includeImplicitPairs,
+                           const nb::kwargs& sessionParameters) {
             const auto device = nb::cast<qdmi::Device>(
                 nb::module_::import_("mqt.core.qdmi")
                     .attr("open_device")(deviceId, **sessionParameters));
-            auto target = [&device] {
-              const nb::gil_scoped_release release;
-              return mlir::compilerTargetFromDevice(device);
-            }();
-            return unwrap(std::move(target));
+            return snapshotDevice(device, includeImplicitPairs);
           },
-          "device_id"_a, "session_parameters"_a,
-          "Open a device through :func:`mqt.core.qdmi.open_device` and "
-          "snapshot its compiler target.")
+          "device_id"_a, nb::kw_only(), "include_implicit_pairs"_a = false,
+          "session_parameters"_a,
+          R"pb(Open a QDMI device by ID and snapshot its compiler target.
+
+The calibration option ``include_implicit_pairs`` works as in :meth:`from_device`.
+Additional keyword arguments go to :func:`mqt.core.qdmi.open_device`.)pb")
       .def_prop_ro(
           "name",
           [](const mlir::CompilerTarget& target) {
