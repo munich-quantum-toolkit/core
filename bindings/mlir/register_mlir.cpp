@@ -661,7 +661,12 @@ payloadForOutput(OutputFormat output) {
   auto result = nb::cast(std::move(compiled));
   if (nb::hasattr(program, "cregs")) {
     nb::list bits;
+    nb::list registers;
     for (auto reg : program.attr("cregs")) {
+      nb::list item;
+      item.append(reg.attr("name"));
+      item.append(reg.attr("size"));
+      registers.append(item);
       for (auto bit : reg) {
         bits.append(bit);
       }
@@ -673,16 +678,10 @@ payloadForOutput(OutputFormat output) {
     header["memory_slots"] = program.attr("num_clbits");
     header["metadata"] =
         nb::module_::import_("copy").attr("deepcopy")(program.attr("metadata"));
-    nb::list registers;
-    for (auto reg : program.attr("cregs")) {
-      nb::list item;
-      item.append(reg.attr("name"));
-      item.append(reg.attr("size"));
-      registers.append(item);
-    }
-    header["creg_sizes"] = registers;
-    result.attr("_qiskit_header") =
-        partitioned ? nb::object(header) : nb::none();
+    // Qiskit slices a flat shot at these boundaries. Only a partition in
+    // circuit order can be represented without duplicating or losing bits.
+    header["creg_sizes"] = partitioned ? registers : nb::list{};
+    result.attr("_qiskit_header") = header;
   }
   return result;
 }

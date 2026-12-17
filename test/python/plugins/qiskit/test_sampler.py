@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
-from qiskit.circuit import ClassicalRegister, Parameter
+from qiskit.circuit import ClassicalRegister, Clbit, Parameter
 from qiskit.primitives import BackendSamplerV2
 
 if TYPE_CHECKING:
@@ -76,6 +76,31 @@ def test_sampler_unmeasured_bits_and_mapping(sampler: BackendSamplerV2) -> None:
     result = sampler.run([qc], shots=4).result()[0]
     assert result.data["a"].get_bitstrings() == ["00"] * 4
     assert result.data["b"].get_bitstrings() == ["010"] * 4
+
+
+def test_sampler_register_views_and_broadcasts(sampler: BackendSamplerV2) -> None:
+    """Read shared, reordered bits across byte boundaries in a mixed batch."""
+    theta = Parameter("theta")
+    qc = QuantumCircuit(3, metadata={"experiment": "shared"})
+    qc.add_bits([Clbit() for _ in range(10)])
+    qc.add_register(ClassicalRegister(bits=[qc.clbits[8], qc.clbits[0]], name="a"))
+    qc.add_register(ClassicalRegister(bits=[qc.clbits[2], qc.clbits[8], qc.clbits[0]], name="b"))
+    qc.x(0)
+    qc.ry(theta, 1)
+    qc.x(2)
+    qc.measure([0, 1, 2], [8, 0, 9])
+    ordinary = QuantumCircuit(1, 1)
+    ordinary.measure(0, 0)
+    result = sampler.run([ordinary, (qc, {theta: [[0], [np.pi]]}), ordinary], shots=1).result()
+    assert result[0].data["c"].get_counts() == result[2].data["c"].get_counts() == {"0": 1}
+    assert result[1].metadata == {"shots": 1, "circuit_metadata": qc.metadata}
+    a = result[1].data["a"]
+    b = result[1].data["b"]
+    assert a.shape == b.shape == (2,)
+    assert a.get_bitstrings(0) == ["01"]
+    assert a.get_bitstrings(1) == ["11"]
+    assert b.get_bitstrings(0) == ["010"]
+    assert b.get_bitstrings(1) == ["110"]
 
 
 def test_ddsim_sampler_joint_samples(sampler: BackendSamplerV2) -> None:

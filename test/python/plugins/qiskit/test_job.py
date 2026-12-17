@@ -151,6 +151,12 @@ def test_memory_order_registers_and_correlations(
     assert joint.get_bitstrings() == samples
     assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011"]
 
+    qc.add_register(ClassicalRegister(bits=[qc.clbits[2], qc.clbits[0]], name="cross"))
+    shared = backend.sampler().run([qc], shots=4).result()[0]
+    assert shared.data["a"].get_bitstrings() == pub.data["a"].get_bitstrings()
+    assert shared.data["b"].get_bitstrings() == pub.data["b"].get_bitstrings()
+    assert shared.data["cross"].get_bitstrings() == ["11", "00", "10", "01"]
+
 
 def test_result_header_snapshot(recording_backend: RecordingBackend) -> None:
     """Changes to a circuit after submission cannot change an existing job's result layout."""
@@ -432,20 +438,48 @@ def test_estimator_grouping_and_uncertainty(
     assert result[0].metadata == {"target_precision": 0.5, "shots": 4, "circuit_metadata": qc.metadata}
 
 
-def test_reject_nonpartitioned_classical_bits(recording_backend: RecordingBackend) -> None:
-    """Reject register layouts that native result headers cannot represent faithfully."""
-    backend, jobs, _ = recording_backend
+@pytest.mark.parametrize("memory", [False, True])
+def test_nonpartitioned_classical_bits(ddsim_backend: QDMIBackend, *, memory: bool) -> None:
+    """Keep one slot per circuit bit for shared registers and compiled loose bits."""
+    qc = QuantumCircuit(2, name="shared", metadata={"source": "original"})
+    qc.add_bits([Clbit(), Clbit(), Clbit()])
+    qc.add_register(ClassicalRegister(bits=qc.clbits[:2], name="a"))
+    qc.add_register(ClassicalRegister(bits=qc.clbits[1:], name="b"))
+    qc.x(0)
+    qc.measure([0, 1], [1, 0])
+    loose = QuantumCircuit(1, name="loose")
+    loose.add_bits([Clbit(), Clbit()])
+    loose.x(0)
+    loose.measure(0, 1)
+    compiled = ddsim_backend.compile(loose)
+    assert isinstance(compiled, CompiledProgram)
+    result = ddsim_backend.run([qc, compiled], shots=4, memory=memory).result()
+    assert result.get_counts("shared") == {"010": 4}
+    assert result.get_counts("loose") == {"10": 4}
+    assert result.results is not None
+    assert result.results[0].header == {
+        "name": "shared",
+        "memory_slots": 3,
+        "creg_sizes": [],
+        "metadata": qc.metadata,
+    }
+    if memory:
+        assert result.get_memory("shared") == ["010"] * 4
+        assert result.get_memory("loose") == ["10"] * 4
+
+
+def test_reversed_register_preserves_circuit_and_register_order(ddsim_backend: QDMIBackend) -> None:
+    """Raw memory follows circuit positions and sampled register bits follow membership."""
     qc = QuantumCircuit(1)
     qc.add_bits([Clbit(), Clbit()])
     qc.add_register(ClassicalRegister(bits=qc.clbits[::-1], name="reversed"))
-    with pytest.raises(JobError, match="partition"):
-        backend.run(qc, memory=True)
-    loose = QuantumCircuit(1)
-    loose.add_bits([Clbit()])
-    compiled = backend.compile(loose)
-    with pytest.raises(JobError, match="partition"):
-        backend.run(compiled, memory=True)
-    assert not jobs
+    qc.x(0)
+    qc.measure(0, 0)
+    raw = ddsim_backend.run(qc, shots=1, memory=True).result()
+    assert raw.get_counts() == {"01": 1}
+    assert raw.get_memory() == ["01"]
+    sampled = ddsim_backend.sampler().run([qc], shots=1).result()[0]
+    assert sampled.data["reversed"].get_bitstrings() == ["10"]
 
 
 def test_estimator_mixed_precision(recording_backend: RecordingBackend) -> None:

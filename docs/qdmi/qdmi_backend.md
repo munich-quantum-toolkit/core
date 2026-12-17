@@ -126,18 +126,20 @@ and primitives.
 ## Job Handling
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
-counts, optional shot memory, and the original circuit/register metadata. The
-adapter checks widths, binary digits, and shot totals. When shot memory is
-requested for a circuit with classical bits, the adapter derives counts from the
-individual samples. A circuit with no classical bits returns empty counts and,
-when requested, an empty memory list.
+counts, optional shot memory, and the circuit's name and metadata. The adapter
+checks widths, binary digits, and shot totals. When shot memory is requested for
+a circuit with classical bits, the adapter derives counts from the individual
+samples. A circuit with no classical bits returns empty counts and, when
+requested, an empty memory list.
 
 Results use Qiskit's classical-bit order (`clbits[0]` on the right), preserving
-leading zeros and correlations across registers. Classical registers must
-partition `circuit.clbits` in register order; loose, aliased, and reordered bits
-are rejected. Compiled programs retain a result layout that maps measured site
-results to the input circuit's classical bits; see
-[terminal readout](../mlir/target_compilation.md#terminal-readout-and-results).
+leading zeros and correlations across registers. When concatenating the
+registers gives exactly `circuit.clbits`, spaces separate registers in counts
+and memory. Otherwise, each shot is a single bit string with one position per
+circuit bit. This includes loose bits and counts each shared bit once. Compiled
+programs retain a
+[result layout](../mlir/target_compilation.md#terminal-readout-and-results) that
+maps measured site results to the input circuit's classical bits.
 
 ### Recovering a failed batch
 
@@ -162,9 +164,9 @@ cancellation.
 
 ## Qiskit Primitives
 
-The factories return Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` with
-Qiskit's own options and PUB broadcasting. The Bell circuit above already uses
-DDSIM's native gates:
+The factories support Qiskit's `BackendSamplerV2` and `BackendEstimatorV2`
+options and PUB broadcasting. The Bell circuit above already uses DDSIM's native
+gates.
 
 ```{code-cell} ipython3
 from qiskit.quantum_info import SparsePauliOp
@@ -178,6 +180,13 @@ estimator = backend.estimator(default_precision=0.1)
 estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
 print(f"Sampled ZZ expectation: {estimate.data.evs}")
 ```
+
+Use `backend.sampler()` for registers that overlap, skip bits or change bit
+order. It selects each register's bits from the same shots in the order of the
+register declaration. If `a` contains bits 0 and 1 and `b` contains bits 1 and
+2, the backend shot `010` gives `10` in `a` and `01` in `b`. Loose bits remain
+available through `backend.run(..., memory=True)`. Constructing Qiskit's
+`BackendSamplerV2` directly assumes contiguous register slices.
 
 Estimator also needs the basis rotations and measurements generated for its
 observables. Apply the circuit's layout to logical observables after routing.

@@ -339,9 +339,9 @@ OpenQASM export declares the backing bits in circuit order. It preserves
 measurement destinations and the values of expressions, but drops view names and
 aliases.
 
-The Qiskit backend requires the registers to partition `circuit.clbits` in order
-to format counts and memory. MQT Core can translate circuits with other layouts,
-but the backend rejects these jobs before submission.
+For overlapping or reordered registers and loose bits, the
+[Qiskit backend](../qdmi/qdmi_backend.md#job-handling) returns counts and memory
+in circuit-bit order. Use `backend.sampler()` for per-register results.
 
 Qiskit circuit storage starts at zero. Reading an undefined CBit before its
 first write is undefined behavior. The exporter preserves scalar snapshots,
