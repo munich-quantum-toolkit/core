@@ -23,21 +23,29 @@ remote resources.
 
 ## Install
 
-The examples use the PennyLane 2 beta. Install it from PyPI with Python 3.12
-through 3.14.
+The PennyLane 2 beta requires CPython 3.12–3.14 for this integration.
+Free-threaded builds are unsupported. On Python 3.11 or 3.15, the command below
+installs MQT Core without PennyLane 2.
 
 ```bash
 uv pip install "mqt-core[pennylane2]"
 ```
 
-PennyLane 2 installs Lightning and, on Linux (x86-64 or AArch64) and macOS 15 or
-newer (Apple silicon), Catalyst 0.16.0b3 or newer. On Windows x86-64, use
-ordinary QNodes without `@qp.qjit`. MQT Core warns when loading a newer Catalyst
-minor version than 0.16. An incompatible native interface can crash the process.
+| Platform                          | Ordinary QNodes | Catalyst (`@qp.qjit`) |
+| --------------------------------- | --------------- | --------------------- |
+| Linux (x86-64 or AArch64)         | Yes             | Yes                   |
+| macOS 15 or newer (Apple silicon) | Yes             | Yes                   |
+| Windows (x86-64)                  | Yes             | No                    |
+| Windows (ARM64)                   | No              | No                    |
 
-For PennyLane Classic, keep using `mqt-core[pennylane]` and
-`import pennylane as qp`. To compile Classic QNodes, install Catalyst 0.15 in a
-separate environment.
+On Windows, use Windows Subsystem for Linux (WSL) to run compiled QNodes.
+PennyLane 2 installs Catalyst 0.16.0b3 or newer on supported Linux and macOS
+systems. MQT Core warns when loading a Catalyst minor version newer than 0.16.
+An incompatible native interface can crash the process.
+
+For PennyLane Classic on CPython 3.11.5–3.15, use `mqt-core[pennylane]` and
+`import pennylane as qp`. To compile Classic QNodes, use CPython 3.11.5–3.14 and
+install Catalyst 0.15 in a separate environment.
 
 ```bash
 uv pip install "mqt-core[pennylane,catalyst]" "pennylane-catalyst==0.15.*"
