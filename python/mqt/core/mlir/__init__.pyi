@@ -282,6 +282,10 @@ class CompilerTarget:
         def scale_factor(self) -> float:
             """The multiplier applied to raw timing values."""
 
+        @property
+        def seconds(self) -> float | None:
+            """The length of one tick in seconds, or None for unknown units or unrepresentable scales."""
+
     class Site:
         """A hardware site and its optional metadata."""
 

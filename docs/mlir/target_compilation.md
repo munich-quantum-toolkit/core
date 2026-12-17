@@ -212,6 +212,11 @@ Each operation capability describes a gate's qubit and parameter counts, the
 ordered sites on which it can act, and any parameter restrictions or calibration
 values. Represent alternative implementations as separate capabilities.
 
+For a target with timing metadata, `target.duration_unit.seconds` gives the
+length of one device tick in seconds, including the scale factor. It accepts all
+QDMI SI symbols from `qs` to `Qs` and returns `None` if a tick has no
+representable physical duration.
+
 Physical site IDs can start above zero or have gaps. For sites 1, 2, and 5,
 {py:attr}`~mqt.core.mlir.CompilerTarget.num_sites` is 3 and
 {py:attr}`~mqt.core.mlir.CompilerTarget.max_site_id` is 5. A gate-set target has
