@@ -19,6 +19,7 @@ import pytest
 from qiskit import qpy, transpile
 from qiskit.circuit import AnnotatedOperation, ControlModifier, Gate, Measure, Parameter, QuantumCircuit
 from qiskit.circuit.library import CU3Gate, CXGate, RZGate, U1Gate
+from qiskit.circuit.library.standard_gates import get_standard_gate_name_mapping
 from qiskit.quantum_info import Operator
 from qiskit.transpiler import InstructionProperties, QubitProperties, Target
 
@@ -28,6 +29,7 @@ from mqt.core.mlir import (
     PayloadSpecification,
     ProgramCapability,
     ProgramConstraint,
+    QCProgram,
     TargetEnvironment,
     compile_program,
     serialize_program,
@@ -493,6 +495,65 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
     assert set(coupling.get_edges()) == {(0, 1)}
 
 
+def test_native_rotation_name_takes_precedence() -> None:
+    """An explicit device name has its own site and parameter constraints."""
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        2,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            capability("rx_1", 1, 1, [[0]], fixed_parameters=[np.pi / 2]),
+            capability("rx", 1, 1, [[1]]),
+            capability("measure", 1, 0),
+        ]),
+    )
+    for site, angle in [(0, np.pi / 2), (1, np.pi / 2), (0, np.pi)]:
+        definition = QuantumCircuit(1)
+        definition.rx(angle, 0)
+        gate = Gate("rx_1", 1, [angle])
+        gate.definition = definition
+        circuit = QuantumCircuit(2)
+        circuit.append(gate, [site])
+        if site == 0 and angle == np.pi / 2:
+            serialize_native(target, circuit)
+        else:
+            with pytest.raises(ValueError, match="rx_1"):
+                serialize_native(target, circuit)
+
+
+@pytest.mark.parametrize("name", ["rz", "u", "rzx", "xx_plus_yy", "crx"])
+def test_fixed_gate_variants(name: str) -> None:
+    """Qiskit variants with one or more fixed angles retain their exact action."""
+    gate = get_standard_gate_name_mapping()[name].copy()
+    width, count = gate.num_qubits, len(gate.params)
+    gate.params = [0.5] * count
+    capability = CompilerTarget.OperationCapability
+    target = CompilerTarget(
+        width,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            capability(name, width, count, fixed_parameters=[0.25] * count),
+            capability(name, width, count, fixed_parameters=gate.params),
+            capability("measure", 1, 0),
+        ]),
+    )
+    variant = f"{name}_1"
+    projected = CompilerTarget.from_qiskit(target.to_qiskit(), operation_names=[name, variant])
+    source = QuantumCircuit(width)
+    source.append(gate, range(width))
+    wrapped = QCProgram.from_qiskit(source, native=True).to_qiskit(target=projected)
+    assert wrapped.count_ops() == {variant: 1}
+    binary = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    payload = serialize_program(wrapped, target=binary).payload
+    assert isinstance(payload, bytes)
+    (decoded,) = qpy.load(BytesIO(payload))
+    np.testing.assert_allclose(Operator(decoded).data, Operator(source).data, atol=1e-14)
+    if name == "rzx":
+        wrapped.data[0].operation.definition = source.reverse_bits()
+        with pytest.raises(ValueError, match=variant):
+            serialize_program(wrapped, target=binary)
+
+
 def test_fixed_rx_variant_serializes_against_original_snapshot() -> None:
     """A Qiskit variant name must not hide the device's fixed RX or change its phase."""
     capability = CompilerTarget.OperationCapability
@@ -525,7 +586,7 @@ def test_fixed_rx_variant_serializes_against_original_snapshot() -> None:
     for name, angle, phase in [
         ("rxpi2", np.pi / 2, 0.0),
         ("rx_device", np.pi / 2, 0.0),
-        ("rx_1", np.pi, 0.0),
+        ("rx_1", np.pi / 2 + 1e-12, 0.0),
         ("rx_1", np.pi / 2, 0.1),
     ]:
         definition = QuantumCircuit(1, global_phase=phase)
@@ -541,7 +602,8 @@ def test_fixed_rx_variant_serializes_against_original_snapshot() -> None:
                 serialize_native(target, circuit)
 
 
-def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("unit", "scale"), [("dt", 1.0), ("Qs", 1e278)])
+def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch, unit: str, scale: float) -> None:
     """Calibration values cannot be presented as seconds without physical units."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
@@ -551,7 +613,7 @@ def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPat
             capability("x", 1, 0, [CompilerTarget.SiteTuple([0], duration=20, fidelity=0.99)]),
             capability("measure", 1, 0),
         ]),
-        duration_unit=CompilerTarget.DurationUnit("dt", 1.0),
+        duration_unit=CompilerTarget.DurationUnit(unit, scale),
     )
     properties = backend_for_snapshot(monkeypatch, target).target["x"][0,]
     assert properties.duration is None

@@ -985,8 +985,7 @@ class QCProgram(Program):
             circuit: Circuit to import. A complete transpiler layout is retained as
                 metadata.
             native: Whether the circuit is already compiled for a device. Fixes circuit
-                indices to device qubits and preserves native calls. Fixed RX aliases
-                with an exact one-gate definition are imported as RX. The caller
+                indices to device qubits and preserves native calls. The caller
                 validates device support and placements.
         """
 

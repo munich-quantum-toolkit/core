@@ -158,6 +158,7 @@ struct GateImportState {
   ExpansionBudget budget;
   ParameterGroupRegistry parameterGroups;
   bool native = false;
+  const mlir::CompilerTarget* target = nullptr;
   /// Whether translation emitted structured control flow.
   bool translatedControlFlow = false;
   bool hasDenseUnitary = false;
@@ -2041,7 +2042,8 @@ void translateCircuit(mlir::qc::QCProgramBuilder& builder,
     if (!variables.reachable) {
       break;
     }
-    auto instruction = circuit.instruction(index, gateState.native);
+    auto instruction =
+        circuit.instruction(index, gateState.native, gateState.target);
     validateInstruction(instruction, numQubits, numClbits, gateDefinition,
                         gateState.native);
     switch (instruction.kind) {
@@ -2599,12 +2601,14 @@ static void validateGeneratedControlFlow(mlir::Operation* operation,
 }
 
 mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
-                              const bool ignoreLayout) {
+                              const bool ignoreLayout,
+                              const mlir::CompilerTarget* target) {
   auto translation = selectTranslation();
   auto view = translation->openCircuit(circuit);
   const auto freeParameters = view->parameters();
   GateImportState gateState;
   gateState.native = native;
+  gateState.target = target;
   gateState.budget.root.add(view->numInstructions());
   for (const auto& parameter : freeParameters) {
     gateState.declareParameter(parameter, /*loop=*/false);

@@ -28,6 +28,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
@@ -48,6 +49,39 @@
 
 namespace mqt::bindings::qiskit {
 namespace nb = nanobind;
+
+llvm::StringRef variantBase(const llvm::StringRef name) {
+  const auto [base, suffix] = name.rsplit('_');
+  return !suffix.empty() && llvm::all_of(suffix, llvm::isDigit) ? base : name;
+}
+
+bool matchesGateDefinition(nb::handle operation, const size_t width,
+                           const double phase, const std::string_view name,
+                           nb::handle parameters) {
+  const nb::object body = operation.attr("definition");
+  if (!body.type().is(
+          nb::module_::import_("qiskit.circuit").attr("QuantumCircuit")) ||
+      nb::cast<size_t>(body.attr("num_qubits")) != width ||
+      nb::cast<size_t>(body.attr("num_clbits")) != 0U ||
+      nb::cast<size_t>(body.attr("num_vars")) != 0U ||
+      !body.attr("global_phase").equal(nb::float_(phase))) {
+    return false;
+  }
+  const nb::object data = body.attr("data");
+  if (nb::len(data) != 1U) {
+    return false;
+  }
+  const nb::object item = data[nb::int_(0)];
+  const nb::object gate = item.attr("operation");
+  const auto identity = nb::getattr(gate.type(), "_standard_gate", nb::none());
+  const nb::object wires = body.attr("qubits");
+  // A controlled gate with an open control has a different operation name.
+  return !identity.is_none() && gate.type().is(identity.attr("gate_class")) &&
+         identity.attr("name").equal(nb::str(name.data(), name.size())) &&
+         gate.attr("name").equal(identity.attr("name")) &&
+         item.attr("qubits").equal(nb::tuple(wires)) &&
+         gate.attr("params").equal(parameters);
+}
 
 /// GPI and GPI2 are target names for fixed-angle R gates with one phase.
 [[nodiscard]] static std::optional<double>
@@ -543,9 +577,11 @@ struct TargetPlacements {
 
   [[nodiscard]] std::optional<double>
   seconds(std::optional<uint64_t> value) const {
-    return value && secondsPerTick
-               ? std::optional(static_cast<double>(*value) * *secondsPerTick)
-               : std::nullopt;
+    if (!value || !secondsPerTick) {
+      return std::nullopt;
+    }
+    const auto duration = static_cast<double>(*value) * *secondsPerTick;
+    return std::isfinite(duration) ? std::optional(duration) : std::nullopt;
   }
 
   [[nodiscard]] nb::dict

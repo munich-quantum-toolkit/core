@@ -42,6 +42,9 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
+/// Strip a numeric suffix assigned to a Qiskit target variant.
+[[nodiscard]] llvm::StringRef variantBase(llvm::StringRef name);
+
 [[nodiscard]] uint64_t closedControlState(uint64_t controls);
 
 enum class OperationKind : uint8_t {
@@ -404,8 +407,9 @@ public:
   [[nodiscard]] virtual std::optional<mlir::mqt::QubitLayout>
   layout() const = 0;
   /// Opaque gates retain their spellings instead of normalizing modifiers.
-  [[nodiscard]] virtual Instruction instruction(size_t index,
-                                                bool opaque = false) const = 0;
+  [[nodiscard]] virtual Instruction
+  instruction(size_t index, bool opaque = false,
+              const mlir::CompilerTarget* target = nullptr) const = 0;
   [[nodiscard]] virtual ClassicalAssignment store(size_t index) const = 0;
   /// Read the matrix of the validated target dimension, excluding controls.
   [[nodiscard]] virtual std::vector<std::complex<double>>

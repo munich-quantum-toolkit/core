@@ -25,6 +25,12 @@ namespace mqt::bindings::qiskit {
 
 namespace nb = nanobind;
 
+/// Match an exact one-gate definition, including phase, parameters and wire
+/// order.
+[[nodiscard]] bool matchesGateDefinition(nb::handle operation, size_t width,
+                                         double phase, std::string_view name,
+                                         nb::handle parameters);
+
 /// Register QDMI result conversion in the private Qiskit module.
 void registerResultBindings(nb::module_& m);
 
@@ -52,21 +58,23 @@ backendTarget(const mlir::TargetEnvironment& environment,
 ///
 /// Ordinary import translates gate definitions and allocates program qubits.
 /// Native import fixes circuit indices to device qubits and uses standard QC
-/// operations or opaque native calls. Only plain Gate wrappers for fixed RX
-/// variants have their definitions inspected during native import.
+/// operations or opaque native calls. With a target, import can resolve
+/// fixed-parameter wrappers that the device does not advertise by name.
 /// Serialization checks device support and placements. A complete transpiler
 /// layout is retained as metadata; it does not remap circuit indices.
 ///
 /// @param circuit Borrowed Python circuit; it is neither modified nor consumed.
 /// @param native Whether the circuit is already compiled for a device.
 /// @param ignoreLayout Whether to skip importing the transpiler layout.
+/// @param target Native destination whose explicit gate names take precedence.
 /// @returns A program owning its MLIR context and translated module.
 /// @throws std::runtime_error If the circuit is outside the supported import
 /// subset.
 /// @throws nanobind::python_error If a Python API call fails.
-[[nodiscard]] mlir::QCProgram importCircuit(nb::handle circuit,
-                                            bool native = false,
-                                            bool ignoreLayout = false);
+[[nodiscard]] mlir::QCProgram
+importCircuit(nb::handle circuit, bool native = false,
+              bool ignoreLayout = false,
+              const mlir::CompilerTarget* target = nullptr);
 
 /// Snapshot a Qiskit Target or BackendV2 into an owned compiler target.
 ///

@@ -903,20 +903,32 @@ payloadForOutput(OutputFormat output) {
 
 [[nodiscard]] static nb::object serializeProgram(const nb::handle program,
                                                  const nb::handle target) {
-  auto native = nb::isinstance<mlir::QCProgram>(program)
-                    ? nb::cast<const mlir::QCProgram&>(program).copy()
-                    : bindings::qiskit::importCircuit(program, true);
+  const auto serialize = [&](const mlir::TargetEnvironment& environment) {
+    auto native = nb::isinstance<mlir::QCProgram>(program)
+                      ? nb::cast<const mlir::QCProgram&>(program).copy()
+                      : bindings::qiskit::importCircuit(program, true, false,
+                                                        &environment.target());
+    const nb::gil_scoped_release release;
+    return unwrap(
+        mlir::CompiledProgram::serialize(std::move(native), environment));
+  };
   auto compiled = [&] {
     if (nb::isinstance<mlir::TargetEnvironment>(target)) {
-      const auto& environment =
-          nb::cast<const mlir::TargetEnvironment&>(target);
-      const nb::gil_scoped_release release;
-      return unwrap(
-          mlir::CompiledProgram::serialize(std::move(native), environment));
+      return serialize(nb::cast<const mlir::TargetEnvironment&>(target));
     }
     const auto device = resolveDevice(target);
-    const nb::gil_scoped_release release;
-    return unwrap(mlir::CompiledProgram::serialize(std::move(native), device));
+    if (nb::isinstance<mlir::QCProgram>(program)) {
+      auto native = nb::cast<const mlir::QCProgram&>(program).copy();
+      const nb::gil_scoped_release release;
+      return unwrap(
+          mlir::CompiledProgram::serialize(std::move(native), device));
+    }
+    const auto environment = [&] {
+      const nb::gil_scoped_release release;
+      return unwrap(mlir::inspectTargetEnvironment(
+          device, std::nullopt, /*includeCalibration=*/false));
+    }();
+    return serialize(environment);
   }();
   return compiledResult(std::move(compiled), program);
 }
@@ -2188,8 +2200,7 @@ Args:
     circuit: Circuit to import. A complete transpiler layout is retained as
         metadata.
     native: Whether the circuit is already compiled for a device. Fixes circuit
-        indices to device qubits and preserves native calls. Fixed RX aliases
-        with an exact one-gate definition are imported as RX. The caller
+        indices to device qubits and preserves native calls. The caller
         validates device support and placements.)pb")
       .def_static(
           "from_pennylane", &bindings::pennylane::importCircuit, "tape"_a,
