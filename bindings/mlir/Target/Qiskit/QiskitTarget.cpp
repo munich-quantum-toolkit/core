@@ -562,6 +562,11 @@ struct TargetPlacements {
       return time || error ? instructionProperties(time, error) : nb::none();
     };
 
+    // Qiskit's VF2 layout cannot index an empty tuple. Only timing needs one.
+    const bool global = (arity == 0 || sites.size() == width) &&
+                        !seconds(capability.duration());
+    const bool allToAll =
+        target.connectivityKind() == Target::Connectivity::Kind::AllToAll;
     nb::dict placements;
     if (!capability.siteTuples().empty()) {
       for (const auto& placement : capability.siteTuples()) {
@@ -574,35 +579,31 @@ struct TargetPlacements {
           placements[tuple.commit()] = calibration(&placement);
         }
       }
+    } else if (arity == 2 && (!allToAll || !global)) {
+      if (allToAll) {
+        const auto count = sites.size();
+        if (count - 1 > remainingPairs / count) {
+          throw nb::value_error("Qiskit export would expand more than 1000000 "
+                                "all-to-all placements");
+        }
+        remainingPairs -= count * (count - 1);
+      }
+      for (const auto site : sites) {
+        target.forEachNeighbour(
+            *target.vertexForSite(site), [&](size_t vertex) {
+              const auto neighbour = target.siteForVertex(vertex);
+              if (includes(neighbour)) {
+                placements[nb::make_tuple(site, neighbour)] = calibration();
+              }
+            });
+      }
+    } else if (global) {
+      placements[nb::none()] = calibration();
     } else if (arity == 0) {
       placements[nb::tuple()] = calibration();
-    } else if (arity == 2 && target.connectivityKind() ==
-                                 Target::Connectivity::Kind::Explicit) {
-      for (const auto& [a, b] : target.couplings()) {
-        if (includes(a) && includes(b)) {
-          placements[nb::make_tuple(a, b)] = calibration();
-          placements[nb::make_tuple(b, a)] = calibration();
-        }
-      }
-    } else if (sites.size() == width && !seconds(capability.duration())) {
-      placements[nb::none()] = calibration();
     } else if (arity == 1) {
       for (const auto site : sites) {
         placements[nb::make_tuple(site)] = calibration();
-      }
-    } else if (arity == 2) {
-      const auto count = sites.size();
-      if (count - 1 > remainingPairs / count) {
-        throw nb::value_error("Qiskit export would expand more than 1000000 "
-                              "all-to-all placements");
-      }
-      remainingPairs -= count * (count - 1);
-      for (const auto a : sites) {
-        for (const auto b : sites) {
-          if (a != b) {
-            placements[nb::make_tuple(a, b)] = calibration();
-          }
-        }
       }
     } else {
       throw nb::value_error(
@@ -620,18 +621,10 @@ bool allowsClassicalAssignment(const mlir::PayloadSpecification& payload) {
   });
 }
 
-static nb::object projectTarget(const mlir::CompilerTarget& target,
-                                const std::string& description,
-                                const mlir::PayloadSpecification* payload) {
+static nb::object projectTarget(
+    const mlir::CompilerTarget& target, const std::string& description,
+    llvm::ArrayRef<mlir::CompilerTarget::SiteId> placeable, bool strict) {
   using Target = mlir::CompilerTarget;
-  // Execution backends restrict placement to computational sites. A hardware
-  // snapshot retains every reported site, including those without readout.
-  const auto subset =
-      payload != nullptr ? target.placeableSiteSubset() : std::nullopt;
-  const auto placeable = subset ? llvm::ArrayRef(*subset) : target.siteIds();
-  if (placeable.empty()) {
-    return nb::none();
-  }
   const auto& unit = target.durationUnit();
   const auto width =
       static_cast<size_t>(*std::ranges::max_element(placeable)) + 1;
@@ -647,7 +640,7 @@ static nb::object projectTarget(const mlir::CompilerTarget& target,
       .secondsPerTick = unit ? unit->seconds() : std::nullopt,
       .instructionProperties = transpiler.attr("InstructionProperties"),
   };
-  if (subset) {
+  if (placeable.size() != target.numSites()) {
     placements.allowed.insert(placeable.begin(), placeable.end());
   }
   const nb::object controlledGate = circuit.attr("ControlledGate");
@@ -759,7 +752,7 @@ static nb::object projectTarget(const mlir::CompilerTarget& target,
     }
     if (gate.is_none()) {
       if (variadic) {
-        if (payload == nullptr) {
+        if (strict) {
           throw nb::value_error(
               ("Qiskit cannot represent variadic operation '" +
                capability.name().str() + "'")
@@ -865,10 +858,32 @@ static nb::object projectTarget(const mlir::CompilerTarget& target,
     }
   }
 
-  if (payload == nullptr) {
-    return result;
+  return result;
+}
+
+nb::object exportTarget(const mlir::CompilerTarget& target) {
+  if (!target.hasDeviceConstraints() ||
+      target.nativeOperationsKind() ==
+          mlir::CompilerTarget::NativeOperations::Kind::Unrestricted) {
+    throw nb::value_error(
+        "Qiskit export requires device sites and explicit native operations");
   }
-  const auto support = mlir::mqt::PayloadControlSupport::forPayload(*payload);
+  return projectTarget(target, target.name().value_or("").str(),
+                       target.siteIds(), /*strict=*/true);
+}
+
+nb::object backendTarget(const mlir::TargetEnvironment& environment,
+                         const std::string& description) {
+  const auto& target = environment.target();
+  const auto subset = target.placeableSiteSubset();
+  auto placeable = subset ? llvm::ArrayRef(*subset) : target.siteIds();
+  if (placeable.empty()) {
+    return nb::none();
+  }
+  auto result = projectTarget(target, description, placeable, /*strict=*/false);
+  const auto circuit = nb::module_::import_("qiskit.circuit");
+  const auto& payload = environment.payloadSpecification();
+  const auto support = mlir::mqt::PayloadControlSupport::forPayload(payload);
   using Feature = mlir::mqt::PayloadControlFeature;
   const auto addInstructionClass = [&](const char* name, const char* type) {
     result.attr("add_instruction")(circuit.attr(type), nb::arg("name") = name);
@@ -887,27 +902,11 @@ static nb::object projectTarget(const mlir::CompilerTarget& target,
   if (support.coversDepth(Feature::MultiwayBranching, 1U)) {
     addInstructionClass("switch_case", "SwitchCaseOp");
   }
-  if (allowsClassicalAssignment(*payload)) {
+  if (allowsClassicalAssignment(payload)) {
     addInstructionClass("store", "Store");
   }
   addInstructionClass("barrier", "Barrier");
   return result;
-}
-
-nb::object exportTarget(const mlir::CompilerTarget& target) {
-  if (!target.hasDeviceConstraints() ||
-      target.nativeOperationsKind() ==
-          mlir::CompilerTarget::NativeOperations::Kind::Unrestricted) {
-    throw nb::value_error(
-        "Qiskit export requires device sites and explicit native operations");
-  }
-  return projectTarget(target, target.name().value_or("").str(), nullptr);
-}
-
-nb::object backendTarget(const mlir::TargetEnvironment& environment,
-                         const std::string& description) {
-  return projectTarget(environment.target(), description,
-                       &environment.payloadSpecification());
 }
 
 } // namespace mqt::bindings::qiskit

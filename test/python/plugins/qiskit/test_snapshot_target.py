@@ -81,7 +81,7 @@ def test_snapshot_properties_variants_and_opaque_operations(monkeypatch: pytest.
         duration_unit=CompilerTarget.DurationUnit("ns", 2.0),
     )
     backend = backend_for_snapshot(monkeypatch, target)
-    assert "global_phase" in backend.target.operation_names
+    assert set(backend.target["global_phase"]) == {None}
     assert backend.num_qubits == 3
     assert set(backend.target["r"]) == {(1,), (2,)}
     assert backend.target["rzz"][1, 2].duration == pytest.approx(40e-9)
@@ -137,6 +137,10 @@ def test_global_operations_respect_topology() -> None:
     assert target.num_qubits == 4
     assert set(target["x"]) == {(0,), (2,), (3,)}
     assert set(target["cx"]) == {(0, 2), (2, 0), (2, 3), (3, 2)}
+    circuit = QuantumCircuit(2)
+    circuit.cx(0, 1)
+    routed = transpile(circuit, target=target, initial_layout=[0, 2], optimization_level=0)
+    assert [routed.find_bit(q).index for q in routed.data[0].qubits] == [0, 2]
     target["cx"][0, 2].error = 0.5
     assert target["cx"][2, 0].error == pytest.approx(0.1)
     assert snapshot.to_qiskit()["cx"][0, 2].error == pytest.approx(0.1)
@@ -173,6 +177,20 @@ def test_timed_all_to_all_operation() -> None:
     assert target.durations().get("global_phase", [], unit="s") == pytest.approx(4e-9)
     assert len(target["cz"]) == 6
     assert target.durations().get("cz", [1, 0], unit="s") == pytest.approx(20e-9)
+
+
+def test_timed_global_three_qubit_gate_is_rejected() -> None:
+    """Avoid enumerating every ordered triple for a timed global gate."""
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("ccx", 3, 0, duration=20)
+        ]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    )
+    with pytest.raises(ValueError, match="higher-arity"):
+        target.to_qiskit()
 
 
 def test_export_requires_device_and_native_operations() -> None:
