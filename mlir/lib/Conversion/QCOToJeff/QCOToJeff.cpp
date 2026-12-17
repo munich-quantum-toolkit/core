@@ -1110,6 +1110,11 @@ struct ConvertIntegerExpression final : ConversionPattern {
           op, op->getResult(0).getType(), value);
       return success();
     }
+    if (isa<arith::SelectOp>(op) && isa<IntegerType>(operands[1].getType())) {
+      rewriter.replaceOpWithNewOp<jeff::IntSelectOp>(
+          op, operands[1].getType(), operands[0], operands[1], operands[2]);
+      return success();
+    }
     if (op->getNumResults() != 1 ||
         !isa<IntegerType>(op->getResult(0).getType())) {
       return failure();
@@ -1146,11 +1151,6 @@ struct ConvertIntegerExpression final : ConversionPattern {
               : jeff::FloatToUIntOp::create(rewriter, loc, type, operands[0])
                     .getResult();
       rewriter.replaceOp(op, maskInteger(rewriter, loc, result, width));
-      return success();
-    }
-    if (isa<arith::SelectOp>(op)) {
-      rewriter.replaceOpWithNewOp<jeff::IntSelectOp>(op, type, operands[0],
-                                                     operands[1], operands[2]);
       return success();
     }
     if (auto comparison = dyn_cast<arith::CmpIOp>(op)) {

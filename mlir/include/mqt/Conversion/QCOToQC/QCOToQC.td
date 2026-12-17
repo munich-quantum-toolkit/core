@@ -29,6 +29,12 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     and when returned. A scalar helper can operate on an extracted qubit while
     the remaining tensor stays in the caller.
 
+    Split and join change the indexing of complete registers. Runtime
+    positions select a reference before the operation. Locally owned
+    registers can share storage when joined. A split keeps the original
+    allocation live until both parts are released in the same block. Calls
+    that borrow a view use a fixed-size buffer of references.
+
     A module may use dynamic allocations or static physical qubits. Restore
     all slots before deallocating an owned register. A buffer of references
     to physical sites may still have extracted slots when it is discarded.
