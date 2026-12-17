@@ -22,6 +22,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
@@ -1114,6 +1115,50 @@ TEST_F(JeffRoundTripTest, CompactsReadoutInResultOrder) {
   auto counts = qco::sample(mlir::mqt::getEntryPoint(*program), 1, 1);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->at("100"), 1);
+}
+
+TEST_F(JeffRoundTripTest, RotatesRegisterAtRuntimeSplitPosition) {
+  context->loadDialect<qtensor::QTensorDialect>();
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    func.func @main(%cut: i32) -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %n = arith.constant 3 : index
+      %zero = arith.constant 0 : index
+      %slot = arith.constant 1 : index
+      %i = arith.index_cast %cut : i32 to index
+      %reg = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %rest, %q = qtensor.extract %reg[%zero] : tensor<3x!qco.qubit>
+      %one = qco.x %q : !qco.qubit
+      %marked = qtensor.insert %one into %rest[%zero] : tensor<3x!qco.qubit>
+      %a, %b = qtensor.split %marked[%i] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      %tail, %second = qtensor.extract %rotated[%slot] : tensor<?x!qco.qubit>
+      %out, %bit = qco.measure %second : !qco.qubit
+      %all = qtensor.insert %out into %tail[%slot] : tensor<?x!qco.qubit>
+      qtensor.dealloc %all : tensor<?x!qco.qubit>
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      cbit.store %bit, %bits[%zero] : !cbit.reg<1>
+      return %bits : !cbit.reg<1>
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  for (int cut : {-1, 0, 1, 2, 3, 4}) {
+    SCOPED_TRACE(cut);
+    qco::DDArgumentBindings args;
+    args[main.getArgument(0)] = Builder(context.get()).getI32IntegerAttr(cut);
+    auto counts = qco::sample(main, 1, 1, args);
+    if (cut < 0 || cut > 3) {
+      EXPECT_TRUE(failed(counts));
+    } else {
+      ASSERT_TRUE(succeeded(counts));
+      EXPECT_EQ(counts->at(cut == 2 ? "1" : "0"), 1);
+    }
+  }
 }
 
 TEST_F(JeffRoundTripTest, ReleasesUnknownStatesWithoutAssumingZero) {

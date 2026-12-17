@@ -37,6 +37,23 @@ inline void convertBoundaryTypes(Operation* op, Type from, Type to) {
   }
 }
 
+/// Convert a register operation with identical operand and result ordering.
+template <typename From, typename To>
+struct ConvertRegisterOp final : OpConversionPattern<From> {
+  using OpConversionPattern<From>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(From op, typename From::Adaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    SmallVector<Type> types;
+    if (failed(this->getTypeConverter()->convertTypes(op->getResultTypes(),
+                                                      types))) {
+      return failure();
+    }
+    rewriter.replaceOpWithNewOp<To>(op, types, adaptor.getOperands());
+    return success();
+  }
+};
+
 /// Inlines @p source into @p dest and converts the entry block signature.
 ///
 /// Moves all blocks of @p source to the end of @p dest and converts the

@@ -894,16 +894,17 @@ struct ConvertJeffQuregInsertIndexOpToQCO final
   }
 };
 
-/// QTensor deallocation has no zero-state precondition.
-template <typename FreeOp>
-struct ConvertJeffQuregFree final : OpConversionPattern<FreeOp> {
-  using OpConversionPattern<FreeOp>::OpConversionPattern;
-  using typename OpConversionPattern<FreeOp>::OpAdaptor;
-
+/// The jeff split position is an i32, whereas QTensor uses index.
+struct ConvertJeffSplit final : OpConversionPattern<jeff::QuregSplitOp> {
+  using OpConversionPattern::OpConversionPattern;
   LogicalResult
-  matchAndRewrite(FreeOp op, OpAdaptor adaptor,
+  matchAndRewrite(jeff::QuregSplitOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<qtensor::DeallocOp>(op, adaptor.getQreg());
+    rewriter.replaceOpWithNewOp<qtensor::SplitOp>(
+        op, getTypeConverter()->convertType(op.getOutQregOne().getType()),
+        getTypeConverter()->convertType(op.getOutQregTwo().getType()),
+        adaptor.getInQreg(),
+        toIndex(op.getLoc(), adaptor.getIndex(), rewriter));
     return success();
   }
 };
@@ -1376,11 +1377,13 @@ protected:
         typeConverter, context, PatternBenefit(2));
     patterns
         .add<ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
-             ConvertJeffQuregInsertIndexOpToQCO,
-             ConvertJeffQuregFree<jeff::QuregFreeZeroOp>,
-             ConvertJeffQuregFree<jeff::QuregFreeOp>, ConvertJeffSwitchOpToQCO,
-             ConvertJeffForOpToQCO, ConvertJeffWhileOpToQCO,
-             ConvertJeffYieldOpToQCO>(typeConverter, context);
+             ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffSplit,
+             ConvertRegisterOp<jeff::QuregJoinOp, qtensor::JoinOp>,
+             ConvertRegisterOp<jeff::QuregFreeZeroOp, qtensor::DeallocOp>,
+             ConvertRegisterOp<jeff::QuregFreeOp, qtensor::DeallocOp>,
+             ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
+             ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
+                                                               context);
 
     // Apply the conversion
     if (applyPartialConversion(moduleOp, target, std::move(patterns))

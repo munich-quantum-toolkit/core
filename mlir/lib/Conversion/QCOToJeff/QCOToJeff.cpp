@@ -1258,34 +1258,6 @@ struct ConvertIntegerExpression final : ConversionPattern {
   }
 };
 
-/// Converts qtensor.alloc to jeff.qureg_alloc
-struct ConvertQTensorAllocOp final : OpConversionPattern<qtensor::AllocOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::AllocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto qregType =
-        jeff::QuregType::get(rewriter.getContext(), op.getType().getShape()[0]);
-    rewriter.replaceOpWithNewOp<jeff::QuregAllocOp>(op, qregType,
-                                                    adaptor.getSize());
-    return success();
-  }
-};
-
-/// Converts qtensor.extract to jeff.qureg_extract_index
-struct ConvertQTensorExtractOp final : OpConversionPattern<qtensor::ExtractOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::ExtractOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<jeff::QuregExtractIndexOp>(
-        op, adaptor.getTensor(), adaptor.getIndex());
-    return success();
-  }
-};
-
 /// Converts qtensor.insert to jeff.qureg_insert_index
 struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -1295,18 +1267,6 @@ struct ConvertQTensorInsertOp final : OpConversionPattern<qtensor::InsertOp> {
                   ConversionPatternRewriter& rewriter) const override {
     rewriter.replaceOpWithNewOp<jeff::QuregInsertIndexOp>(
         op, adaptor.getDest(), adaptor.getIndex(), adaptor.getScalar());
-    return success();
-  }
-};
-
-/// Converts qtensor.dealloc to jeff.qureg_free
-struct ConvertQTensorDeallocOp final : OpConversionPattern<qtensor::DeallocOp> {
-  using OpConversionPattern::OpConversionPattern;
-
-  LogicalResult
-  matchAndRewrite(qtensor::DeallocOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    rewriter.replaceOpWithNewOp<jeff::QuregFreeOp>(op, adaptor.getTensor());
     return success();
   }
 };
@@ -1862,9 +1822,14 @@ protected:
              ConvertTerminator<scf::YieldOp>,
              ConvertTerminator<scf::ConditionOp>, ConvertTerminator<YieldOp>>(
             typeConverter, context, &state);
-    patterns.add<ConvertQTensorAllocOp, ConvertQTensorExtractOp,
-                 ConvertQTensorInsertOp, ConvertQTensorDeallocOp,
-                 ConvertQCOCallToJeff>(typeConverter, context);
+    patterns
+        .add<ConvertRegisterOp<qtensor::AllocOp, jeff::QuregAllocOp>,
+             ConvertRegisterOp<qtensor::ExtractOp, jeff::QuregExtractIndexOp>,
+             ConvertRegisterOp<qtensor::SplitOp, jeff::QuregSplitOp>,
+             ConvertRegisterOp<qtensor::JoinOp, jeff::QuregJoinOp>,
+             ConvertQTensorInsertOp,
+             ConvertRegisterOp<qtensor::DeallocOp, jeff::QuregFreeOp>,
+             ConvertQCOCallToJeff>(typeConverter, context);
     patterns.add<ConvertIfOpToJeff<IfOp>, ConvertIfOpToJeff<scf::IfOp>,
                  ConvertSCFForOpToJeff, ConvertSCFWhileOpToJeff>(
         typeConverter, context, &state);
