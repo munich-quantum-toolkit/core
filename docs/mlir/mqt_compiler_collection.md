@@ -87,10 +87,12 @@ syntax.
 To compile a CUDA-Q kernel without running it, pass its specialized Quake MLIR
 to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` and call `compile_program` on
 the result. Import requires one unmapped, straight-line entry point with static
-qubit allocations, no return values and no live arguments. Measure at least one
-qubit. Each qubit can be measured once, after its last gate or reset. The result
-register contains the measured qubits in allocation order. MQT Core's `sample`
-returns counts with bit zero on the right.
+qubit allocations, no return values and no live arguments. Specialized
+`quake.subveq` bounds must be constant and include both endpoints. A
+`quake.concat` can combine these views with other qubits in operand order.
+Measure at least one qubit. Each qubit can be measured once, after its last gate
+or reset. The result register contains the measured qubits in allocation order.
+MQT Core's `sample` returns counts with bit zero on the right.
 [CUDA-Q sampling](../qdmi/index.md#sample-a-cuda-q-kernel) puts it on the left.
 
 In CUDA-Q 0.17, get the specialized module with

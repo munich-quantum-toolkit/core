@@ -67,16 +67,15 @@ static std::optional<size_t> width(Type type) {
   return std::nullopt;
 }
 
-static std::optional<size_t> referenceIndex(Operation& op) {
-  auto rawIndex = op.getAttrOfType<IntegerAttr>("rawIndex");
+static std::optional<size_t> referenceIndex(Operation& op, StringRef name,
+                                            unsigned& next) {
+  auto rawIndex = op.getAttrOfType<IntegerAttr>(name);
   if (!rawIndex || !rawIndex.getType().isInteger(64)) {
     return std::nullopt;
   }
-  if (op.getNumOperands() == 2 && rawIndex.getValue().isAllOnes()) {
-    auto index = op.getOperand(1).getDefiningOp<arith::ConstantOp>();
+  if (rawIndex.getValue().isAllOnes() && next < op.getNumOperands()) {
+    auto index = op.getOperand(next++).getDefiningOp<arith::ConstantOp>();
     rawIndex = index ? dyn_cast<IntegerAttr>(index.getValue()) : IntegerAttr{};
-  } else if (op.getNumOperands() != 1) {
-    return std::nullopt;
   }
   if (!rawIndex || rawIndex.getValue().isNegative() ||
       rawIndex.getValue().getActiveBits() >
@@ -197,16 +196,25 @@ private:
         references_.try_emplace(op.getResult(0), refs);
         return success();
       }
-    } else if (name == "quake.extract_ref" && op.getNumOperands() >= 1 &&
-               op.getNumResults() == 1 &&
-               quakeType(op.getResult(0).getType()) == "ref") {
+    } else if ((name == "quake.extract_ref" || name == "quake.subveq") &&
+               op.getNumOperands() >= 1 && op.getNumResults() == 1) {
+      const bool single = name == "quake.extract_ref";
+      unsigned next = 1;
+      auto first = referenceIndex(op, single ? "rawIndex" : "rawLower", next);
+      auto last = single ? first : referenceIndex(op, "rawUpper", next);
       auto refs = references_.find(op.getOperand(0));
-      auto index = referenceIndex(op);
-      if (refs != references_.end() && index && *index < refs->second.size()) {
-        const auto site = refs->second[*index];
-        if (!sites_[site].released) {
-          references_.try_emplace(op.getResult(0),
-                                  refs->second.slice(*index, 1));
+      if (refs != references_.end() && first && last && *first <= *last &&
+          *last < refs->second.size() && next == op.getNumOperands()) {
+        auto slice = refs->second.slice(*first, *last - *first + 1);
+        auto type = op.getResult(0).getType();
+        if ((single ? quakeType(type) == "ref"
+                    : quakeType(type) == "veq<?>" ||
+                          (quakeType(type).starts_with("veq<") &&
+                           width(type) == slice.size())) &&
+            (!hasDeallocated_ || llvm::none_of(slice, [&](size_t i) {
+              return sites_[i].released;
+            }))) {
+          references_.try_emplace(op.getResult(0), slice);
           return success();
         }
       }
