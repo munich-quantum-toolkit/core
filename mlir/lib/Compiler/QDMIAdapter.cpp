@@ -186,54 +186,81 @@ struct OperationCalibration {
 
 struct OperationApplicability {
   CompilerTarget::OperationCapability::Arity arity;
-  OperationCalibration calibration;
-  std::vector<CompilerTarget::SiteTuple> sites;
+  bool everywhere;
+  std::vector<qdmi::Site> sites;
+};
+
+struct OperationProperties {
+  OperationCalibration defaults;
+  std::vector<CompilerTarget::SiteTuple> placements;
 };
 } // namespace
 
 [[nodiscard]] static Expected<OperationCalibration>
 snapshotOperationCalibration(const qdmi::Operation& operation,
-                             const std::vector<qdmi::Site>& sites = {}) {
-  auto duration = operation.getDuration(sites);
+                             const std::vector<qdmi::Site>& sites,
+                             const std::vector<double>& parameters) {
+  auto duration = operation.getDuration(sites, parameters);
   if (!duration) {
     return duration.takeError();
   }
-  auto fidelity = operation.getFidelity(sites);
+  auto fidelity = operation.getFidelity(sites, parameters);
   if (!fidelity) {
     return fidelity.takeError();
   }
   return OperationCalibration{*duration, *fidelity};
 }
 
-[[nodiscard]] static Expected<std::vector<CompilerTarget::SiteTuple>>
-snapshotOperationSites(const qdmi::Operation& operation, size_t arity,
-                       ArrayRef<qdmi::Site> flattenedSites,
-                       const OperationCalibration* defaults, bool everywhere,
-                       SiteIndices& indices) {
+[[nodiscard]] static Expected<OperationProperties>
+snapshotOperationProperties(const qdmi::Operation& operation,
+                            const OperationApplicability& applicability,
+                            ArrayRef<qdmi::Site> deviceSites,
+                            SiteIndices& indices, bool includeCalibration,
+                            const std::vector<double>& parameters) {
+  OperationProperties result;
+  if (includeCalibration) {
+    auto defaults = snapshotOperationCalibration(operation, {}, parameters);
+    if (!defaults) {
+      return defaults.takeError();
+    }
+    result.defaults = *defaults;
+  }
+  ArrayRef<qdmi::Site> flattenedSites = applicability.sites;
+  // A fixed rotation can have per-site calibration even if the driver
+  // omits the redundant list of all sites. Do not enumerate multi-site tuples.
+  if (flattenedSites.empty() && !parameters.empty() &&
+      applicability.arity ==
+          CompilerTarget::OperationCapability::Arity::fixed(1)) {
+    flattenedSites = deviceSites;
+  }
+  if (flattenedSites.empty()) {
+    return result;
+  }
+  const auto arity = applicability.arity.value();
   if (arity == 0 || flattenedSites.size() % arity != 0) {
     return createStringError(
         std::errc::invalid_argument,
         "QDMI operation site list does not match its arity");
   }
-  bool retainTuples = !everywhere;
-  std::vector<CompilerTarget::SiteTuple> result;
-  result.reserve(flattenedSites.size() / arity);
+  bool retainTuples = !applicability.everywhere;
+  result.placements.reserve(flattenedSites.size() / arity);
   std::vector<qdmi::Site> sites;
   SmallVector<CompilerTarget::SiteId, 2> siteIds;
   siteIds.reserve(arity);
   for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
     const auto locus = flattenedSites.slice(offset, arity);
     OperationCalibration overrides;
-    if (defaults != nullptr) {
+    if (includeCalibration) {
       sites.assign(locus.begin(), locus.end());
-      auto calibration = snapshotOperationCalibration(operation, sites);
+      auto calibration =
+          snapshotOperationCalibration(operation, sites, parameters);
       if (!calibration) {
         return calibration.takeError();
       }
-      if (calibration->duration != defaults->duration) {
+      if (calibration->duration != result.defaults.duration) {
         overrides.duration = calibration->duration;
       }
-      if (calibration->fidelity != defaults->fidelity) {
+      if (calibration->fidelity != result.defaults.fidelity) {
         overrides.fidelity = calibration->fidelity;
       }
       retainTuples |=
@@ -253,10 +280,12 @@ snapshotOperationSites(const qdmi::Operation& operation, size_t arity,
     if (!siteTuple) {
       return siteTuple.takeError();
     }
-    result.emplace_back(std::move(*siteTuple));
+    result.placements.emplace_back(std::move(*siteTuple));
   }
-  return retainTuples ? std::move(result)
-                      : std::vector<CompilerTarget::SiteTuple>{};
+  if (!retainTuples) {
+    return OperationProperties{result.defaults, {}};
+  }
+  return result;
 }
 
 /// An absent result omits the operation. An empty site list describes a
@@ -264,7 +293,7 @@ snapshotOperationSites(const qdmi::Operation& operation, size_t arity,
 [[nodiscard]] static Expected<std::optional<OperationApplicability>>
 snapshotOperationApplicability(const qdmi::Operation& operation,
                                StringRef deviceName, StringRef operationName,
-                               SiteIndices& indices, bool includeCalibration) {
+                               bool includeCalibration) {
   auto arityResult = operation.getQubitsNum();
   if (!arityResult) {
     return arityResult.takeError();
@@ -293,11 +322,7 @@ snapshotOperationApplicability(const qdmi::Operation& operation,
       arbitraryControls
           ? CompilerTarget::OperationCapability::Arity::variadic(*arity)
           : CompilerTarget::OperationCapability::Arity::fixed(*arity);
-  OperationApplicability result{
-      .arity = targetArity,
-      .calibration = {},
-      .sites = {},
-  };
+  OperationApplicability result{targetArity, everywhere, {}};
   if (everywhere && !includeCalibration) {
     return result;
   }
@@ -305,35 +330,19 @@ snapshotOperationApplicability(const qdmi::Operation& operation,
   if (!sites) {
     return sites.takeError();
   }
-  const ArrayRef<qdmi::Site> flattenedSites =
-      *sites ? ArrayRef<qdmi::Site>(**sites) : ArrayRef<qdmi::Site>();
-  if (*arity > 0 && !everywhere && flattenedSites.empty()) {
+  if (*sites) {
+    result.sites = std::move(**sites);
+  }
+  if (*arity > 0 && !everywhere && result.sites.empty()) {
     return std::nullopt;
-  }
-  if (includeCalibration) {
-    auto calibration = snapshotOperationCalibration(operation);
-    if (!calibration) {
-      return calibration.takeError();
-    }
-    result.calibration = *calibration;
-  }
-  if (!flattenedSites.empty()) {
-    auto tuples = snapshotOperationSites(
-        operation, *arity, flattenedSites,
-        includeCalibration ? &result.calibration : nullptr, everywhere,
-        indices);
-    if (!tuples) {
-      return tuples.takeError();
-    }
-    result.sites = std::move(*tuples);
   }
   return result;
 }
 
 [[nodiscard]] static Expected<CompilerTarget::NativeOperations>
 snapshotOperations(const std::vector<qdmi::Operation>& operations,
-                   StringRef deviceName, SiteIndices& indices,
-                   bool includeCalibration) {
+                   StringRef deviceName, ArrayRef<qdmi::Site> deviceSites,
+                   SiteIndices& indices, bool includeCalibration) {
   std::vector<CompilerTarget::OperationCapability> targetOperations;
   targetOperations.reserve(operations.size());
   for (const auto& operation : operations) {
@@ -367,14 +376,13 @@ snapshotOperations(const std::vector<qdmi::Operation>& operations,
       return error;
     }
     auto applicability = snapshotOperationApplicability(
-        operation, deviceName, operationName, indices, includeCalibration);
+        operation, deviceName, operationName, includeCalibration);
     if (!applicability) {
       return applicability.takeError();
     }
     if (!*applicability) {
       continue;
     }
-    auto& [targetArity, calibration, siteTuples] = **applicability;
     auto numParameters = operation.getParametersNum();
     if (!numParameters) {
       return numParameters.takeError();
@@ -387,7 +395,9 @@ snapshotOperations(const std::vector<qdmi::Operation>& operations,
         unrestricted{};
     const ArrayRef alternatives =
         domain->empty() ? ArrayRef(unrestricted) : ArrayRef(*domain);
+    std::optional<OperationProperties> common;
     for (const auto [index, alternative] : llvm::enumerate(alternatives)) {
+      std::vector<double> parameters;
       std::vector<std::optional<double>> fixed(alternative.size());
       std::vector<
           std::optional<CompilerTarget::OperationCapability::ParameterBounds>>
@@ -396,19 +406,38 @@ snapshotOperations(const std::vector<qdmi::Operation>& operations,
         const auto [lo, hi] = interval;
         if (lo == hi) {
           fixed.at(i) = lo;
+          if (includeCalibration) {
+            parameters.push_back(lo);
+          }
         } else if (lo != std::numeric_limits<double>::lowest() ||
                    hi != std::numeric_limits<double>::max()) {
           bounds.at(i) = interval;
         }
       }
-      // Each parameter alternative owns its placements.
-      auto placements = index + 1 == alternatives.size()
-                            ? std::exchange(siteTuples, {})
-                            : siteTuples;
+      // QDMI accepts either a full parameter tuple or no parameters. All
+      // alternatives with a free parameter share the same unbound queries.
+      if (parameters.size() != alternative.size()) {
+        parameters.clear();
+      }
+      std::optional<OperationProperties> specific;
+      auto& properties = parameters.empty() ? common : specific;
+      if (!properties) {
+        auto snapshot = snapshotOperationProperties(
+            operation, **applicability, deviceSites, indices,
+            includeCalibration, parameters);
+        if (!snapshot) {
+          return snapshot.takeError();
+        }
+        properties = std::move(*snapshot);
+      }
+      auto placements = specific || index + 1 == alternatives.size()
+                            ? std::move(properties->placements)
+                            : properties->placements;
       auto targetOperation = CompilerTarget::OperationCapability::create(
-          operationName, targetArity, *numParameters, std::move(placements),
-          calibration.duration, calibration.fidelity, std::move(fixed),
-          std::nullopt, std::move(bounds));
+          operationName, (*applicability)->arity, *numParameters,
+          std::move(placements), properties->defaults.duration,
+          properties->defaults.fidelity, std::move(fixed), std::nullopt,
+          std::move(bounds));
       if (!targetOperation) {
         return targetOperation.takeError();
       }
@@ -534,8 +563,8 @@ snapshotCompilerTarget(const qdmi::Device& device,
   if (!deviceOperations) {
     return deviceOperations.takeError();
   }
-  auto operations = snapshotOperations(*deviceOperations, deviceName, indices,
-                                       includeCalibration);
+  auto operations = snapshotOperations(
+      *deviceOperations, deviceName, deviceSites, indices, includeCalibration);
   if (!operations) {
     return operations.takeError();
   }

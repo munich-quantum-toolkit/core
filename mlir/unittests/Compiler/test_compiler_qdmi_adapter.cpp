@@ -20,6 +20,7 @@
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "qdmi/QDMI.hpp"
+#include "qdmi/common/Common.hpp"
 
 #include "Driver.hpp"
 #include "support/TestSupport.hpp"
@@ -2414,8 +2415,7 @@ TEST(CompilerQDMIAdapterTest, ExcludesUnsupportedIQMDynamicPrimitives) {
 }
 
 TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
-  const auto device =
-      llvm::cantFail(qdmi::Session::openDevice("mqt.sc.default"));
+  const auto device = openScDevice("directional-two-way-sc.json");
   const auto operations = llvm::cantFail(device.getOperations());
   const auto operation = *llvm::find_if(operations, [](const auto& candidate) {
     return llvm::cantFail(candidate.getName()) == "r";
@@ -2425,6 +2425,9 @@ TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
   static thread_local decltype(QDMI_device_session_query_operation_property)*
       query;
   static thread_local QDMI_Operation constrained;
+  static thread_local QDMI_Site firstSite;
+  const auto deviceSites = llvm::cantFail(device.getSites());
+  firstSite = deviceSites.front();
   static thread_local std::vector<double> endpoints;
   static thread_local int domainStatus;
   domainStatus = QDMI_ERROR_INVALIDARGUMENT; // 1.4.0 or earlier device
@@ -2437,25 +2440,31 @@ TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
          const QDMI_Site* sites, size_t numParams, const double* params,
          QDMI_Operation_Property property, size_t size, void* value,
          size_t* sizeRet) -> int {
-    if (handle != constrained ||
-        property != QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN) {
-      return query(session, handle, numSites, sites, numParams, params,
-                   property, size, value, sizeRet);
-    }
-    if (domainStatus != QDMI_SUCCESS) {
-      return domainStatus;
-    }
-    const auto bytes = endpoints.size() * sizeof(double);
-    if (value != nullptr) {
-      if (size < bytes) {
-        return static_cast<int>(QDMI_ERROR_INVALIDARGUMENT);
+    if (handle == constrained) {
+      if (property == QDMI_OPERATION_PROPERTY_PARAMETERDOMAIN) {
+        return domainStatus == QDMI_SUCCESS
+                   ? qdmi::writeList(endpoints, size, value, sizeRet)
+                   : domainStatus;
       }
-      std::memcpy(value, endpoints.data(), bytes);
+      // This operation is global but its first site has a different duration.
+      if (property == QDMI_OPERATION_PROPERTY_SITES) {
+        return QDMI_ERROR_NOTSUPPORTED;
+      }
+      if (numParams == 2 && property == QDMI_OPERATION_PROPERTY_DURATION) {
+        const auto angle = llvm::ArrayRef(params, numParams).back();
+        const uint64_t duration = angle == 0. ? 50 : 25;
+        return qdmi::writeValue(
+            numSites == 1 && *sites == firstSite ? duration - 2 : duration,
+            size, value, sizeRet);
+      }
+      if (numParams == 2 && property == QDMI_OPERATION_PROPERTY_FIDELITY) {
+        return qdmi::writeValue(numSites == 1 && *sites == firstSite ? 0.98
+                                                                     : 0.99,
+                                size, value, sizeRet);
+      }
     }
-    if (sizeRet != nullptr) {
-      *sizeRet = bytes;
-    }
-    return static_cast<int>(QDMI_SUCCESS);
+    return query(session, handle, numSites, sites, numParams, params, property,
+                 size, value, sizeRet);
   };
   EXPECT_TRUE(llvm::cantFail(operation.getParameterDomain()).empty());
   domainStatus = QDMI_ERROR_NOTSUPPORTED;
@@ -2463,11 +2472,23 @@ TEST(CompilerQDMIAdapterTest, SnapshotsOperationParameterDomains) {
   domainStatus = QDMI_ERROR_FATAL;
   EXPECT_TRUE(llvm::errorToBool(operation.getParameterDomain().takeError()));
   domainStatus = QDMI_SUCCESS;
-  endpoints = {1., 1., -3., 3., -1., -1., 0., 0.};
+  endpoints = {1., 1., -3., 3., -1., -1., 0., 0., -1., -1., 1., 1.};
   const auto standard = llvm::cantFail(mlir::compilerTargetFromDevice(device));
   EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {1., 2.}));
   EXPECT_TRUE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 0.}));
   EXPECT_FALSE(standard.supportsOperation("r", 1, 2, std::nullopt, {-1., 2.}));
+  ASSERT_GE(standard.operations().size(), 3U);
+  const auto variants = standard.operations().take_front(3);
+  EXPECT_TRUE(variants[0].siteTuples().empty());
+  ASSERT_EQ(variants[1].duration(), 50);
+  ASSERT_EQ(variants[2].duration(), 25);
+  for (const auto& variant : variants.drop_front()) {
+    ASSERT_EQ(variant.siteTuples().size(), deviceSites.size());
+    EXPECT_EQ(variant.fidelity(), 0.99);
+    EXPECT_EQ(variant.siteTuples().front().duration(), *variant.duration() - 2);
+    EXPECT_EQ(variant.siteTuples().front().fidelity(), 0.98);
+    EXPECT_FALSE(variant.siteTuples().back().duration());
+  }
   for (const auto& malformed : std::vector<std::vector<double>>{
            {},
            {0., 1.},

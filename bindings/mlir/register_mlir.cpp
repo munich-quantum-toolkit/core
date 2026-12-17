@@ -1817,6 +1817,21 @@ Returns:
             return unwrap(std::move(target));
           },
           "device"_a, "Snapshot a circuit-model QDMI device.")
+      .def("to_qiskit", &bindings::qiskit::exportTarget,
+           nb::sig("def to_qiskit(self) -> qiskit.transpiler.Target"),
+           R"pb(Export this device snapshot as a Qiskit transpiler target.
+
+Returns:
+    An independent target with the device's physical site IDs, native
+    instructions, placements, and available calibration data. Execution
+    directives and control flow depend on the program format and are omitted.
+
+Raises:
+    ValueError: If the target lacks device constraints or explicit operations,
+        a variadic operation has no Qiskit representation, or a global
+        instruction requires enumerating more than two qubits per placement
+        or more than one million implicit all-to-all pairs across the target.
+)pb")
       .def_static("from_qiskit", &bindings::qiskit::importTarget, "source"_a,
                   nb::kw_only(), "operation_names"_a = nb::none(),
                   "name"_a = nb::none(),

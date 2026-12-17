@@ -28,6 +28,9 @@ namespace nb = nanobind;
 /// Register QDMI result conversion in the private Qiskit module.
 void registerResultBindings(nb::module_& m);
 
+/// Export a device snapshot without assuming an execution format.
+[[nodiscard]] nb::object exportTarget(const mlir::CompilerTarget& target);
+
 /// Build the Qiskit transpiler target of a device environment, or None when no
 /// site supports single-qubit gates and measurement.
 ///
