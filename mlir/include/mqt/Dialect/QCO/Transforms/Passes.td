@@ -576,10 +576,9 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     gates alone do not separate runs. If the selected layout needs no SWAPs,
     only control flow that carries qubits needs a final routing traversal.
     When no complete embedding is available, the greedy layout places
-    frequently interacting qubits near each other if the weights are known.
-    With branches, `scf.while`, or zero or unknown trip counts, the mapper
-    can use a common embedding that needs no ranking. Otherwise it keeps
-    identity and random starts without guessing execution frequencies.
+    frequently interacting qubits near each other. Each branch and each
+    loop body without a positive static trip count contributes once to
+    the interaction weights.
 
     The `ntrials` option sets the number of starting layouts to generate.
     The pass tries the greedy layout when available, then identity if a slot
@@ -594,7 +593,10 @@ def MappingPass : Pass<"place-and-route", "mlir::ModuleOp"> {
     It refines each distinct starting layout once. Each trial performs up to
     `niterations` rounds of forward and backward routing, stopping when
     a forward traversal needs no SWAPs or a round returns to its starting
-    layout. A trial can also stop if an earlier trial reached the same end
+    layout. If the entry block has no two-qubit gates and its only control
+    flow is `scf.for`, a forward traversal suffices. Each loop restores its
+    incoming layout.
+    A trial can also stop if an earlier trial reached the same end
     layout in its first forward traversal. Both would refine the same
     layout, and the earlier trial wins ties. With zero rounds the starting
     layouts are compared directly.

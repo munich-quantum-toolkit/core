@@ -625,10 +625,11 @@ pairs reported for two-qubit operations when the target provides them. Each
 assignment narrows the possible sites for neighboring qubits. The mapper tries
 forced assignments first. A complete placement can avoid routing trials.
 
-When interaction frequencies are known, the mapper can also place the most
-frequent pairs and route the other gates. If it runs out of search budget, it
-can keep the largest partial placement and fill in the remaining sites greedily.
-It does not assume how often a branch runs.
+The mapper can also place the most frequent pairs and route the other gates. A
+loop with a positive static trip count weights each interaction by that count.
+Each branch and each other loop body contributes once. These weights guide
+placement without predicting execution frequencies. If the search runs out of
+budget, the mapper can complete a partial placement greedily.
 
 The mapper records the operations on each program wire once. Layout trials and
 final SWAP insertion use the same records, including the gates before, inside
@@ -661,6 +662,9 @@ SWAP sequence between their layouts and splits it at the midpoint. One arm
 applies the first half and the other applies the remaining SWAPs in reverse. The
 layouts determine the direction of the search, so exchanging the arms keeps the
 same meeting point. A loop restores its entry layout for the next iteration.
+When the entry block has no two-qubit gates and its only control flow is
+`scf.for`, the mapper skips the backward traversal. It would leave the starting
+layout unchanged.
 
 If several layouts compete and the winner still needs SWAPs, the mapper can
 refine it under the same round limit. It favors moves that bring ready pairs

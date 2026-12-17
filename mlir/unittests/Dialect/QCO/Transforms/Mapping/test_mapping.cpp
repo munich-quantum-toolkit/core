@@ -3557,7 +3557,8 @@ TEST_F(MappingPassFixture, PlaceCountedLoopInteractionsWithoutRouting) {
 }
 
 TEST_F(MappingPassFixture, EmbedNestedInteractionsWithoutKnownTripCounts) {
-  const auto target = getSquareGridTarget(2);
+  // An iSWAP basis requires native ranking even for adjacent interactions.
+  const auto target = withNativeBasis(getSquareGridTarget(2), "iswap");
   for (const StringRef mode :
        {"permuted", "unknown", "branch", "zero", "overflow"}) {
     SCOPED_TRACE(mode.str());

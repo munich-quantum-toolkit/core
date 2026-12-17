@@ -615,6 +615,8 @@ private:
     std::vector<Section> sections;
     SmallVector<std::pair<Operation*, QubitIndex>> readout;
 
+    bool canChangeLayout = false;
+
     [[nodiscard]] bool hasControlFlow() const { return sections.size() > 1; }
   };
 
@@ -1614,7 +1616,6 @@ private:
     const size_t maximumWeight;
     bool canSkipRanking;
     DenseSet<Operation*> routingMeasurements;
-    bool knownWeights = true;
     DenseMap<QubitIndexPair, size_t> weights;
 
     LogicalResult record(Block& block, BlockPlan& plan,
@@ -1664,10 +1665,10 @@ private:
           finish();
           size_t weight = repetitions;
           auto loop = dyn_cast<scf::ForOp>(op);
+          // A for loop restores the layout even if its body inserts SWAPs.
+          plan.canChangeLayout |= !loop;
           const auto count = loop ? loop.getStaticTripCount() : std::nullopt;
-          if (!count || count->isZero()) {
-            knownWeights = false;
-          } else {
+          if (count && !count->isZero()) {
             const size_t iterations = count->getLimitedValue(maximumWeight);
             weight = repetitions > maximumWeight / iterations
                          ? maximumWeight
@@ -1705,6 +1706,7 @@ private:
           append(a, {&op, b});
           append(b, {&op, a, 1});
           auto gate = cast<UnitaryOpInterface>(op);
+          plan.canChangeLayout = true;
           auto& weight = weights[std::minmax(a, b)];
           canSkipRanking = canSkipRanking &&
                            (gate.isControlled() ||
@@ -1873,12 +1875,6 @@ private:
     const auto& weights = recorder.weights;
     const bool rankAdjacent = env.canScoreNative() && !recorder.canSkipRanking;
 
-    // With unknown frequencies, only a complete embedding that needs no
-    // ranking may displace the identity and random starts.
-    if (!recorder.knownWeights && rankAdjacent) {
-      return {};
-    }
-
     // Physical links need not support any two-qubit operation. In that
     // case even an adjacent layout needs to be checked by the embedding.
     const bool allLinks = env.target.interactionCouplings().size() ==
@@ -1919,8 +1915,7 @@ private:
       }
     }
 
-    const bool tryRepeated =
-        recorder.knownWeights && ntrials >= 3 && lightWeight <= totalWeight / 5;
+    const bool tryRepeated = ntrials >= 3 && lightWeight <= totalWeight / 5;
     SmallVector<size_t> partial;
     auto alternative = embedInteractions(neighbours, env.target,
                                          tryRepeated ? minimum : 0, partial);
@@ -1929,9 +1924,6 @@ private:
       return {std::move(alternative), std::nullopt, rankAdjacent, {}};
     }
 
-    if (!recorder.knownWeights) {
-      return {};
-    }
     const DistanceMatrix distances(env.target);
     SmallVector<std::pair<size_t, size_t>> siteRank;
     siteRank.reserve(nhardware);
@@ -2153,7 +2145,7 @@ private:
           t.score = score;
           std::swap(t.route, path);
         }
-        if (i == niterations || arena.swaps == 0 ||
+        if (i == niterations || arena.swaps == 0 || !env.plan.canChangeLayout ||
             (focus == Focus::Window && !extended)) {
           break;
         }
