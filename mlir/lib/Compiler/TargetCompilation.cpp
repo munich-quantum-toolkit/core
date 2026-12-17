@@ -12,6 +12,7 @@
 
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
@@ -646,6 +647,10 @@ private:
       }
     }
 
+    if (!gateSet && !environment.supportsIndexedQubits() &&
+        failed(resolveQubitRegisters(moduleOp, target.numSites()))) {
+      return signalPassFailure();
+    }
     optimize(target, pipeline, compare);
   }
 

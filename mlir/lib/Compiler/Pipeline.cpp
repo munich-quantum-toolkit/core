@@ -93,8 +93,9 @@ static void populateQCToQIRPipeline(OpPassManager& pm, QIRProfile profile) {
 /// Convert QCO to QC and expand virtual resonator couplings.
 static void
 populateQCOToQCPipeline(OpPassManager& pm,
-                        const TargetEnvironment* environment = nullptr) {
-  pm.addPass(createQCOToQC());
+                        const TargetEnvironment* environment = nullptr,
+                        bool scalarizeViews = false) {
+  pm.addPass(createQCOToQC({.scalarizeViews = scalarizeViews}));
   if (environment == nullptr ||
       environment->target().supportsOperation("move", 2, 0)) {
     pm.addPass(createLowerResonatorCZPass());
@@ -587,7 +588,8 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       addExportCompilation(pm, options.mapping, cleanup ? &*cleanup : nullptr);
     } else {
       populateQCOOptimizationPipeline(pm, qcoPipeline,
-                                      /*inlineCalls=*/qirOutput);
+                                      /*inlineCalls=*/qirOutput ||
+                                          openQASMOutput);
     }
     if (output == ProgramFormat::QCOOptimized) {
       return;
@@ -604,7 +606,8 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       pm.addPass(createQCOToQC());
       return;
     }
-    populateQCOToQCPipeline(pm, environment);
+    populateQCOToQCPipeline(pm, environment,
+                            openQASMOutput && environment == nullptr);
     populateExportPipeline(pm, output, environment, *moduleOp.getContext());
     if (openQASMOutput) {
       populateQCStructuralCleanupPipeline(pm);

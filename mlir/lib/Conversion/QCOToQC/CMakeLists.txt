@@ -26,6 +26,7 @@ add_mlir_conversion_library(
   MLIRFunctionInterfaces
   MLIRMemRefDialect
   MLIRMQTDialect
+  MLIRMQTUtils
   MLIRTransforms
   MLIRSCFDialect
   MLIRValueBoundsOpInterface)
