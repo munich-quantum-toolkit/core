@@ -1827,9 +1827,10 @@ Returns:
     directives and control flow depend on the program format and are omitted.
 
 Raises:
-    ValueError: If the target has no device constraints or allows unrestricted
-        native operations, or a global variadic or higher-arity operation
-        would require enumerating placements for sparse site IDs or timing.
+    ValueError: If the target lacks device constraints or explicit operations,
+        a variadic operation has no Qiskit representation, or a global
+        instruction requires enumerating more than two qubits per placement
+        or more than one million implicit all-to-all pairs across the target.
 )pb")
       .def_static("from_qiskit", &bindings::qiskit::importTarget, "source"_a,
                   nb::kw_only(), "operation_names"_a = nb::none(),

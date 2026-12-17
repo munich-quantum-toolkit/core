@@ -142,16 +142,35 @@ def test_global_operations_respect_topology() -> None:
     assert snapshot.to_qiskit()["cx"][0, 2].error == pytest.approx(0.1)
 
 
+def test_variadic_controls_respect_couplings() -> None:
+    """Derived controls use their own calibration objects and physical placements."""
+    target = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("x", CompilerTarget.OperationArity.variadic(1), 0, fidelity=0.99)
+        ]),
+    ).to_qiskit()
+    assert target.instruction_supported("cx", (1, 0))
+    assert not target.instruction_supported("cx", (0, 2))
+    assert "mcx" not in target.operation_names
+    target["x"][None].error = 0.1
+    assert target["cx"][1, 0].error == pytest.approx(0.01)
+    assert target["ccx"][None].error == pytest.approx(0.01)
+
+
 def test_timed_all_to_all_operation() -> None:
     """Qiskit can schedule every ordered pair without a global duration key."""
     target = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
-            CompilerTarget.OperationCapability("cz", 2, 0, duration=20)
+            CompilerTarget.OperationCapability("cz", 2, 0, duration=20),
+            CompilerTarget.OperationCapability("gphase", 0, 1, duration=4),
         ]),
         duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
     ).to_qiskit()
+    assert target.durations().get("global_phase", [], unit="s") == pytest.approx(4e-9)
     assert len(target["cz"]) == 6
     assert target.durations().get("cz", [1, 0], unit="s") == pytest.approx(20e-9)
 
@@ -168,6 +187,19 @@ def test_export_requires_device_and_native_operations() -> None:
     )
     with pytest.raises(ValueError, match="explicit native operations"):
         unrestricted.to_qiskit()
+
+
+def test_unrepresentable_variadic_operation() -> None:
+    """An unknown variadic family cannot silently disappear from the target."""
+    snapshot = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            CompilerTarget.OperationCapability("native_family", CompilerTarget.OperationArity.variadic(1), 0)
+        ]),
+    )
+    with pytest.raises(ValueError, match="variadic operation 'native_family'"):
+        snapshot.to_qiskit()
 
 
 def test_qiskit_calibration_round_trip() -> None:
@@ -256,6 +288,15 @@ def test_snapshot_global_operations_stay_global(monkeypatch: pytest.MonkeyPatch)
     assert backend.num_qubits == 65535
     assert backend.target.qubit_properties is None
 
+    timed = CompilerTarget(
+        1024,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([capability("cz", 2, 0, duration=5)]),
+        duration_unit=CompilerTarget.DurationUnit("ns", 1.0),
+    )
+    with pytest.raises(ValueError, match="all-to-all placements"):
+        timed.to_qiskit()
+
 
 def test_snapshot_without_placeable_sites_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     """Measurement alone does not make a site computational."""
@@ -342,10 +383,11 @@ def test_device_snapshot_retains_opaque_native_gates(monkeypatch: pytest.MonkeyP
     target = CompilerTarget.from_device(device)
     backend = backend_for_snapshot(monkeypatch, target)
     circuit = QuantumCircuit(2)
-    for name, parameters, sites in signatures:
+    for name, _, sites in signatures:
         assert name in backend.target.operation_names
         assert set(backend.target[name]) == {tuple(sites)}
-        circuit.append(Gate(name, len(sites), [0.25] * parameters), sites)
+        circuit.append(backend.target.operation_from_name(name), sites)
+    circuit.assign_parameters([0.25] * circuit.num_parameters, inplace=True)
     program = serialize_program(
         circuit, target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
     )

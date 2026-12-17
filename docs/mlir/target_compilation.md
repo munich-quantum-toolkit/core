@@ -248,6 +248,17 @@ Each call creates a fresh Qiskit target with the reported physical site IDs,
 native gate placements and available calibration data. Use the QDMI backend when
 you need control flow or directives specific to an execution format.
 
+Qiskit requires explicit qubit tuples for timed instructions. A timed two-qubit
+gate on an all-to-all device with `n` sites needs `n * (n - 1)` ordered pairs.
+Export raises `ValueError` before expanding more than one million such pairs
+across the target. Global instructions on three or more qubits also require
+dense site IDs and no timing. Variadic operations need a recognized Qiskit gate.
+For example, a variadic X provides CX on the device couplings.
+
+A target describes supported angles. Check the mapped circuit against
+`target.instruction_supported()` when using a transpiler that can emit other
+angles for fixed or bounded rotations.
+
 QDMI target snapshots omit the unsupported IQM dynamic primitives `cc_prx` and
 `measure_ff`.
 
