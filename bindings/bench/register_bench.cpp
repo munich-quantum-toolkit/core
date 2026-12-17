@@ -9,19 +9,10 @@
  */
 
 #include "bench/Evaluation.hpp"
-#include "mqt/Compiler/Target.h"
-#include "mqt/bench/Generate.h"
-
-#include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/pair.h"     // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/vector.h"   // NOLINT(misc-include-cleaner)
-
-#include <cstdint>
-#include <utility>
 
 namespace mqt {
 
@@ -42,41 +33,14 @@ void registerQFT(const nb::module_& m);
 void registerQFTAdder(const nb::module_& m);
 void registerQPE(const nb::module_& m);
 void registerRepeatUntilSuccess(const nb::module_& m);
+void registerRouting(const nb::module_& m);
 void registerShor(nb::module_& m);
 void registerTeleportation(const nb::module_& m);
 void registerWState(const nb::module_& m);
 
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerBench(nb::module_& m) {
-  using namespace nb::literals;
   m.doc() = "Typed benchmark instances and references.";
-
-  m.def(
-      "generate_routing_benchmark",
-      [](const mlir::CompilerTarget& target, int64_t depth, uint64_t seed) {
-        auto result = unwrapBenchmark(
-            bench::generateRoutingBenchmark(target, depth, seed));
-        return std::pair{std::move(result.program),
-                         std::move(result.initialLayout)};
-      },
-      "target"_a, "depth"_a, nb::kw_only(), "seed"_a = 10,
-      nb::sig("def generate_routing_benchmark(target: "
-              "mqt.core.mlir.CompilerTarget, depth: int, *, seed: int = 10) -> "
-              "tuple[mqt.core.mlir.QCProgram, list[int]]"),
-      R"pb(Generate a circuit with a known optimal layout for routing.
-
-Args:
-    target: Device with a supported native two-qubit gate.
-    depth: Positive number of parallel layers.
-    seed: Seed for the placement and gate choices.
-
-Returns:
-    An unmeasured QC program and the target site ID for each program qubit.
-    This layout realizes the requested depth without inserting swaps.
-
-Raises:
-    ValueError: If the depth is invalid or the target lacks a usable pair.
-)pb");
 
   nb::class_<bench::Output>(m, "Output",
                             "One logical classical output register.")
@@ -155,6 +119,9 @@ Raises:
   const nb::module_ repeatUntilSuccess = m.def_submodule(
       "repeat_until_success", "Repeat-until-success benchmark instance.");
   registerRepeatUntilSuccess(repeatUntilSuccess);
+
+  registerRouting(
+      m.def_submodule("routing", "Routing benchmarks and reference routes."));
 
   nb::module_ shor =
       m.def_submodule("shor", "Shor benchmark instances and options.");
