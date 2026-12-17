@@ -899,6 +899,16 @@ def ReuseQubits : Pass<"reuse-qubits", "mlir::ModuleOp"> {
     pure gates and pass through scalar qubits without classical results.
     Registers carried through control flow do not participate in scheduling.
 
+    When all local qubits belong to static registers, a later register can
+    reuse any slot whose last operation precedes the new slot's first use.
+    The registers can have different widths and overlap in time. Each must
+    extract every slot once at a constant index and restore each wire to its
+    original slot. The pass resets each reused wire and keeps one extraction
+    and insertion per physical slot. It chooses the scalar schedule if this
+    representation would need more qubits. It leaves registers with missing
+    or mismatched returns intact during this analysis. Run the pass before
+    layout tracking begins.
+
     A call can participate in the schedule if the private helper and its
     callees use only the qubits passed to them and have no other effects.
     When a helper returns a qubit unchanged, the pass can bypass that

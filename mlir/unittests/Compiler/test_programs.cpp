@@ -26,6 +26,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Support/RandomSeed.h"
 
@@ -65,6 +66,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/FileSystem.h"
@@ -78,6 +80,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
@@ -1285,6 +1288,156 @@ TEST_F(CompilerPipelineTest, QCOProgramQubitReuseAPIs) {
   ASSERT_TRUE(mlir::succeeded(compositeQCO->runQubitReusePipeline()));
   EXPECT_EQ(countAllocations(*compositeQCO), 1U);
   EXPECT_NE(compositeQCO->str().find("qco.reset"), std::string::npos);
+}
+
+TEST_F(CompilerPipelineTest, ReusesWholeRegistersInOpenQASM) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] a;
+    qubit[2] b;
+    bit[2] first;
+    bit[2] second;
+    x a[1];
+    cx a[1], a[0];
+    first = measure a;
+    second = measure b;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  const auto sampleProgram = [&] {
+    return value(
+        qco::sample(mlir::mqt::getEntryPoint(program.module()), 16, 42));
+  };
+  const auto expected = sampleProgram();
+  ASSERT_EQ(program.inspect().numQubits, 4U);
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  EXPECT_EQ(program.inspect().numQubits, 2U);
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  EXPECT_EQ(llvm::range_size(entry.getOps<qtensor::AllocOp>()), 1U)
+      << program.str();
+  EXPECT_TRUE(entry.getOps<qco::AllocOp>().empty());
+  EXPECT_EQ(llvm::range_size(entry.getOps<qco::ResetOp>()), 2U);
+  ASSERT_TRUE(succeeded(program.runPassPipeline(
+      "canonicalize,qtensor-shrink-to-fit,qco-verify")));
+  EXPECT_EQ(sampleProgram(), expected);
+  EXPECT_TRUE(succeeded(program.copy().intoQC()));
+  EXPECT_TRUE(succeeded(program.copy().intoJeff()));
+  ASSERT_TRUE(succeeded(program.compileForTarget(TargetEnvironment(
+      makeCZTarget({{"u", 3}, {"reset", 0}}), makePayloadSpecification()))));
+  EXPECT_EQ(sampleProgram(), expected);
+}
+
+TEST_F(CompilerPipelineTest, ReusesOnlyReleasedRegisterSlots) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] a;
+    qubit[2] b;
+    bit[2] first;
+    bit[2] second;
+    x a[0];
+    cx a[0], a[1];
+    x b[1];
+    ccx a[1], b[1], a[0];
+    x a[0];
+    first[0] = measure a[0];
+    ccx a[1], b[1], b[0];
+    first[1] = measure a[1];
+    second = measure b;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_EQ(program.inspect().numQubits, 4U);
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  EXPECT_EQ(program.inspect().numQubits, 3U);
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  EXPECT_TRUE(entry.getOps<qco::AllocOp>().empty());
+  EXPECT_EQ(llvm::range_size(entry.getOps<qco::ResetOp>()), 1U);
+  SmallVector<int64_t> widths;
+  for (auto alloc : entry.getOps<qtensor::AllocOp>()) {
+    widths.push_back(alloc.getType().getDimSize(0));
+  }
+  // Only a[0] is free when b[0] starts. Both controls must stay live.
+  EXPECT_EQ(widths, (SmallVector<int64_t>{1, 2})) << program.str();
+  ASSERT_TRUE(succeeded(program.runPassPipeline(
+      "canonicalize,qtensor-shrink-to-fit,qco-verify")));
+  const auto checkOutputs = [&] {
+    auto samples =
+        value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 16, 42));
+    EXPECT_EQ(samples["1111"], 16U);
+  };
+  checkOutputs();
+  EXPECT_TRUE(succeeded(program.copy().intoQC()));
+  EXPECT_TRUE(succeeded(program.copy().intoJeff()));
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      3, CompilerTarget::Connectivity::allToAll(),
+      CompilerTarget::NativeOperations::fromOperations(
+          makeCZTarget({{"u", 3}, {"reset", 0}}).operations())));
+  ASSERT_TRUE(succeeded(program.compileForTarget(
+      TargetEnvironment(target, makePayloadSpecification()))));
+  checkOutputs();
+}
+
+TEST_F(CompilerPipelineTest, ReusesSmallerRegisterForWiderComputation) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] a;
+    qubit[3] b;
+    bit[2] first;
+    bit[3] second;
+    x a;
+    first = measure a;
+    x b[2];
+    x b[0];
+    ccx b[2], b[0], b[1];
+    second = measure b;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  ASSERT_TRUE(llvm::hasSingleElement(entry.getOps<qtensor::AllocOp>()));
+  EXPECT_EQ(program.inspect().numQubits, 3U);
+  EXPECT_EQ(llvm::range_size(entry.getOps<qco::ResetOp>()), 2U);
+  auto counts = value(qco::sample(entry, 16, 42));
+  EXPECT_EQ(counts["11111"], 16U);
+}
+
+TEST_F(CompilerPipelineTest, PrefersNarrowerScalarReuseAcrossRegisters) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] a;
+    qubit[2] b;
+    bit[2] first;
+    bit[2] second;
+    h a;
+    first = measure a;
+    cx b[0], b[1];
+    x b;
+    second = measure b;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  EXPECT_EQ(program.inspect().numQubits, 1U);
+}
+
+TEST_F(CompilerPipelineTest, KeepsOverlappingRegistersIndependent) {
+  auto qc = value(QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[2] a;
+    qubit[2] b;
+    bit[2] first;
+    bit[2] second;
+    x a;
+    x b[0];
+    ctrl(3) @ x a[0], a[1], b[0], b[1];
+    first = measure a;
+    second = measure b;
+  )qasm"));
+  auto program = value(std::move(qc).intoQCO());
+  ASSERT_TRUE(succeeded(program.reuseQubits()));
+  auto entry = mlir::mqt::getEntryPoint(program.module());
+  EXPECT_EQ(program.inspect().numQubits, 4U);
+  EXPECT_EQ(llvm::range_size(entry.getOps<qtensor::AllocOp>()), 2U);
+  EXPECT_TRUE(entry.getOps<qco::ResetOp>().empty());
+  auto counts = value(qco::sample(entry, 16, 42));
+  EXPECT_EQ(counts["1111"], 16U);
 }
 
 TEST_F(CompilerPipelineTest, ReusesRegisterAfterLiftingMeasuredControls) {

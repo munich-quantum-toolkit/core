@@ -138,6 +138,87 @@ TEST_F(QCOQubitReuseTest, tracksRepeatedRegisterAccesses) {
   EXPECT_EQ((*samples)["01"], 16U);
 }
 
+TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
+  context.loadDialect<qtensor::QTensorDialect>();
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    !reg = tensor<1x!q>
+    func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %n = arith.constant 1 : index
+      %i = arith.constant 0 : index
+      %b = qtensor.alloc(%n) : !reg
+      %a = qtensor.alloc(%n) : !reg
+      %bs, %b0 = qtensor.extract %b[%i] : !reg
+      %as, %a0 = qtensor.extract %a[%i] : !reg
+      %x = qco.x %a0 : !q
+      %a1, %first = qco.measure %x : !q
+      %b1, %second = qco.measure %b0 : !q
+      %ar = qtensor.insert %a1 into %as[%i] : !reg
+      %br = qtensor.insert %b1 into %bs[%i] : !reg
+      qtensor.dealloc %ar : !reg
+      qtensor.dealloc %br : !reg
+      return %first, %second : i1, i1
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  // A second run must keep the compacted register.
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  auto main = module->lookupSymbol<func::FuncOp>("main");
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::AllocOp>()));
+  EXPECT_TRUE(main.getOps<AllocOp>().empty());
+  auto samples = sample(main, 16, 42);
+  ASSERT_TRUE(succeeded(samples));
+  EXPECT_EQ((*samples)["01"], 16U);
+}
+
+TEST_F(QCOQubitReuseTest, KeepsDynamicIndicesAndUnrestoredSlots) {
+  context.loadDialect<qtensor::QTensorDialect>();
+  module = parseSourceString<ModuleOp>(R"mlir(
+    !q = !qco.qubit
+    !reg = tensor<2x!q>
+    module {
+      func.func @dynamic(%index: index) -> i1 {
+        %n = arith.constant 2 : index
+        %a = qtensor.alloc(%n) : !reg
+        %rest, %q = qtensor.extract %a[%index] : !reg
+        %out, %bit = qco.measure %q : !q
+        %back = qtensor.insert %out into %rest[%index] : !reg
+        qtensor.dealloc %back : !reg
+        return %bit : i1
+      }
+      func.func @incomplete() -> (i1, i1) {
+        %n = arith.constant 2 : index
+        %i = arith.constant 0 : index
+        %j = arith.constant 1 : index
+        %a = qtensor.alloc(%n) : !reg
+        %s, %a0 = qtensor.extract %a[%i] : !reg
+        %t, %a1 = qtensor.extract %s[%j] : !reg
+        %q, %first = qco.measure %a0 : !q
+        %r, %second = qco.measure %a1 : !q
+        %back = qtensor.insert %q into %t[%i] : !reg
+        qtensor.dealloc %back : !reg
+        qco.sink %r : !q
+        return %first, %second : i1, i1
+      }
+    }
+  )mlir",
+                                       &context);
+  ASSERT_TRUE(module);
+  PassManager pm(&context);
+  pm.addPass(createReuseQubits());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
+  for (auto func : module->getOps<func::FuncOp>()) {
+    EXPECT_TRUE(llvm::hasSingleElement(func.getOps<qtensor::AllocOp>()));
+    EXPECT_TRUE(func.getOps<ResetOp>().empty());
+  }
+}
+
 TEST_F(QCOQubitReuseTest, KeepsRegisterCarriedThroughConditionalGate) {
   module = parseSourceString<ModuleOp>(R"mlir(
     !q = !qco.qubit

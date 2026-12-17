@@ -482,9 +482,24 @@ mqt-core compile input.qasm --emit=qco-optimized \
 ```
 
 The {code}`mqt-qubit-reuse` pipeline can also remove gates whose results are
-unused, including operations on unmeasured qubits. Both flows can replace local
-registers with individual qubits when the register size and access indices are
-known at compile time.
+unused, including operations on unmeasured qubits.
+
+Both flows can reuse all or part of a register. Suppose registers `a` and `b`
+each contain two qubits. The circuit measures `a[0]` for the last time, then
+uses `a[1]` and `b[1]` to control an X gate on `b[0]`. If this is the first use
+of `b[0]`, the compiler can reset `a[0]` and use it for `b[0]`. The circuit then
+needs three physical qubits. If both qubits of `a` finish before `b` starts, two
+physical qubits suffice.
+
+The compiler can keep register storage when all local qubits belong to
+fixed-size registers, even if their widths differ. The QCO program must extract
+each slot once at a constant index and return each qubit to its original slot.
+The last register to use a qubit owns its storage. The compiler schedules qubits
+individually when that saves space or when the circuit accesses the same slot
+repeatedly. It leaves registers intact when indices are dynamic, a register
+crosses a control flow boundary, or the circuit releases a register before
+returning all its extracted qubits. Apply reuse before placement so that the
+compiler can assign a site to each remaining qubit.
 
 The {code}`qco_pipeline` argument replaces the default QCO optimization
 pipeline. It is applied when compilation proceeds beyond the raw
