@@ -3967,9 +3967,8 @@ TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
           analysis.decompose(matrix, *target.synthesisBasis()->entangler);
       ASSERT_TRUE(native);
       EXPECT_EQ(native->numBasisUses, count);
-      EXPECT_TRUE(
-          mlir::qco::decomposition::unitaryMatrix(*native, primitive)
-              .isApprox(matrix, mlir::qco::decomposition::WEYL_TOLERANCE));
+      EXPECT_TRUE(mlir::qco::decomposition::unitaryMatrix(*native, primitive)
+                      .isApprox(matrix, mlir::qco::MATRIX_TOLERANCE));
       EXPECT_EQ(analysis.matrixCost(matrix, target,
                                     std::array<Target::SiteId, 2>{0, 1}),
                 count);
