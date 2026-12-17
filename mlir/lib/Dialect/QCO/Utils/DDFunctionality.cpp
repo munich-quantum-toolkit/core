@@ -20,7 +20,9 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -2447,18 +2449,19 @@ prepare(func::FuncOp func, dd::Package* dd,
   return prepared;
 }
 
+// A selected helper cannot inherit the entry's layout or turn its scratch
+// allocations into program inputs.
+static bool ownsEntryMetadata(func::FuncOp func, ModuleOp moduleOp) {
+  return !moduleOp || mqt::isEntryPoint(func) || !mqt::getEntryPoint(moduleOp);
+}
+
 static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
                                            const DDArgumentBindings& bindings,
                                            const DDExecutionOptions& options,
                                            GateWalk* visit = nullptr) {
-  bool bindAllocations = true;
-  if (visit != nullptr) {
-    // Selecting a helper cannot turn its local scratch into circuit inputs.
-    if (auto moduleOp = func->getParentOfType<ModuleOp>()) {
-      auto entry = mqt::getEntryPoint(moduleOp);
-      bindAllocations = !entry || entry == func;
-    }
-  }
+  const bool bindAllocations =
+      visit == nullptr ||
+      ownsEntryMetadata(func, func->getParentOfType<ModuleOp>());
   auto prepared =
       prepare(func, dd, bindings, options.maxQubits, bindAllocations,
               visit != nullptr ? &visit->roots : nullptr);
@@ -2508,6 +2511,150 @@ visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
     return failure();
   }
   return std::move(visitor.roots);
+}
+
+FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
+                                            ArrayRef<DDWireRoot> roots) {
+  // Linearity and the concrete visit already checked positional returns,
+  // including the slots of dynamically sized tensor arguments.
+  size_t arguments = 0;
+  for (Type type : func.getArgumentTypes()) {
+    if (isa<QubitType>(type) || isQTensorType(type)) {
+      ++arguments;
+    } else if (!isSupportedClassicalType(type)) {
+      return func.emitError("unsupported DD wire interface argument");
+    }
+  }
+  if (func.getNumResults() != arguments) {
+    return func.emitError("expected only the quantum arguments as results");
+  }
+
+  auto moduleOp = func->getParentOfType<ModuleOp>();
+  std::optional<mqt::QubitLayout> layout;
+  IntegerAttr sourceCount;
+  if (moduleOp && ownsEntryMetadata(func, moduleOp)) {
+    sourceCount =
+        moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+    if (auto attr = moduleOp->getAttr(mqt::kLayoutAttr)) {
+      auto parsed =
+          mqt::QubitLayout::fromAttr(attr, [&] { return func.emitError(); });
+      if (failed(parsed)) {
+        return failure();
+      }
+      layout = std::move(*parsed);
+    }
+    if (!sourceCount && !layout && arguments == 0 &&
+        moduleOp->hasAttr(mqt::TargetEnvAttr::name) &&
+        (!mqt::preservesProgramQubits(moduleOp) ||
+         (!roots.empty() && roots.front().source.getDefiningOp<StaticOp>()))) {
+      return func.emitError("target program is missing its qubit layout");
+    }
+  }
+  if (arguments != 0 && (layout || sourceCount)) {
+    return func.emitError("circuit metadata cannot label quantum arguments");
+  }
+  const bool placed = layout && layout->sites;
+  if (placed && sourceCount) {
+    return func.emitError("placed layout cannot retain source qubit tags");
+  }
+  // A prepared circuit layout covers all original slots, even after shrinking.
+  const auto circuitWidth =
+      sourceCount ? static_cast<size_t>(sourceCount.getInt()) : roots.size();
+  if (layout && !placed && layout->initial.size() != circuitWidth) {
+    return func.emitError(
+        "circuit layout must cover the original source slots");
+  }
+  const auto width = placed ? layout->initial.size() : circuitWidth;
+  constexpr size_t limit = dd::Package::MAX_POSSIBLE_QUBITS;
+  if (width > limit) {
+    return func.emitError("wire layout exceeds the DD qubit range");
+  }
+
+  // Site IDs need not be dense or fit in a DD qubit index.
+  llvm::SmallDenseMap<uint64_t, size_t> sites;
+  if (placed) {
+    for (auto [position, id] : llvm::enumerate(*layout->sites)) {
+      sites.try_emplace(id, position);
+    }
+  }
+
+  TensorSlots wires(width);
+  size_t argumentWires = 0;
+  for (auto [wire, root] : llvm::enumerate(roots)) {
+    size_t position = wire;
+    auto* op = root.source.getDefiningOp();
+    if (op == nullptr) {
+      ++argumentWires;
+    } else if (auto site = dyn_cast<StaticOp>(op)) {
+      if (sourceCount) {
+        return site.emitError("source labels require allocation roots");
+      }
+      if (placed) {
+        auto found = sites.find(site.getIndex());
+        if (found == sites.end()) {
+          return site.emitError("unknown site in qubit layout");
+        }
+        position = found->second;
+      } else {
+        if (site.getIndex() >= limit) {
+          return site.emitError("unplaced index exceeds the DD qubit range");
+        }
+        position = static_cast<size_t>(site.getIndex());
+        if (!layout && position >= wires.size()) {
+          wires.resize(position + 1);
+        }
+      }
+    } else {
+      auto indices =
+          op->getAttrOfType<DenseI64ArrayAttr>(mqt::kSourceQubitIndicesAttr);
+      if (placed ||
+          static_cast<bool>(indices) != static_cast<bool>(sourceCount)) {
+        return op->emitError(
+            "allocation does not match the program's wire metadata");
+      }
+      if (indices) {
+        position = static_cast<size_t>(indices[root.elementIndex]);
+      }
+    }
+    if (position >= wires.size() || wires[position]) {
+      return func.emitError(
+          "wire origins must identify distinct layout positions");
+    }
+    wires[position] = static_cast<dd::Qubit>(wire);
+  }
+
+  DDWireLayout result;
+  result.numInputs = arguments != 0 ? argumentWires : wires.size();
+  if (layout) {
+    result.numInputs = static_cast<size_t>(layout->inputCount);
+  }
+  const auto capacity = std::max(result.numInputs, roots.size());
+  result.inputWires.reserve(capacity);
+  result.outputWires.reserve(capacity);
+  size_t next = roots.size();
+  const auto wireAt = [&](size_t position) {
+    auto& wire = wires[position];
+    if (!wire) {
+      wire = static_cast<dd::Qubit>(next++);
+    }
+    return *wire;
+  };
+  for (size_t slot = 0; slot < wires.size(); ++slot) {
+    const auto initial =
+        layout ? static_cast<size_t>(layout->initial[slot]) : slot;
+    const auto finalPosition =
+        layout && layout->routing
+            ? static_cast<size_t>((*layout->routing)[initial])
+            : initial;
+    // Only absent workspace fixed by routing is an unused identity factor.
+    if (slot >= result.numInputs && initial == finalPosition &&
+        !wires[initial]) {
+      continue;
+    }
+    result.inputWires.push_back(wireAt(initial));
+    result.outputWires.push_back(wireAt(finalPosition));
+  }
+  return result;
 }
 
 static FailureOr<dd::VectorDD>

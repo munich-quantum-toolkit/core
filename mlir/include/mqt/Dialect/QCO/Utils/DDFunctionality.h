@@ -108,6 +108,31 @@ visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
              const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
              const DDVisitOptions& options = {});
 
+/// Program qubits in a concrete DD gate visit.
+///
+/// Both maps are permutations from program positions to compact wire indices.
+/// The first `numInputs` positions are data. Remaining positions are workspace
+/// that a coherent comparison must initialize to zero and prove clean on exit.
+/// Indices at or above the root count denote identity wires with no gates.
+/// For program qubit `i`, use `inputWires[i]` before the gates and
+/// `outputWires[i]` afterward.
+struct DDWireLayout {
+  size_t numInputs = 0;
+  std::vector<dd::Qubit> inputWires;
+  std::vector<dd::Qubit> outputWires;
+};
+
+/// Resolve the input and output wires of one coherent QCO execution.
+///
+/// Pass all origins returned by a successful `visitDDGates` on the same
+/// unchanged function. Quantum arguments are returned positionally. In a
+/// circuit without quantum arguments the entry allocations define the data
+/// wires unless the compiler records source slots or a layout. Unplaced
+/// static indices retain their numeric positions. The layout must fit the DD
+/// qubit range. Classical results and missing placement provenance fail.
+[[nodiscard]] FailureOr<DDWireLayout>
+resolveDDWireLayout(func::FuncOp func, ArrayRef<DDWireRoot> roots);
+
 /// An uncollapsed sampling state and the package that owns its DD nodes.
 ///
 /// A null package means that sampling did not retain a state.

@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Package.hpp"
 #include "mqt/Compiler/CompilationOptions.h"
@@ -2315,6 +2316,84 @@ x q;
   EXPECT_NE(qco->str().find("qco.static"), std::string::npos);
 }
 
+static FailureOr<DDWireLayout> wireLayout(func::FuncOp func) {
+  auto roots = visitDDGates(func, [](DDGate) { return success(); });
+  if (failed(roots)) {
+    return failure();
+  }
+  return resolveDDWireLayout(func, *roots);
+}
+
+TEST_F(CompilerPipelineTest, DDWiresRetainMovedAndOccupiedWorkspace) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(
+    module attributes {mqt.layout = {
+      initial = array<i64: 0, 3, 2, 1, 4>, input_count = 1 : i64,
+      routing = array<i64: 1, 3, 2, 0, 4>,
+      sites = array<i64: 9007199254740993, 7, 42, 19, 20>}} {
+      func.func @main() attributes {mqt.entry_point} {
+        %a = qco.static 7 : !qco.qubit
+        %b = qco.static 9007199254740993 : !qco.qubit
+        %c = qco.static 42 : !qco.qubit
+        qco.sink %a : !qco.qubit
+        qco.sink %b : !qco.qubit
+        qco.sink %c : !qco.qubit
+        return
+      }
+      func.func private @identity(%q: !qco.qubit) -> !qco.qubit {
+        return %q : !qco.qubit
+      }
+    })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  auto moduleOp = program->module();
+  auto entry = mlir::mqt::getEntryPoint(moduleOp);
+  auto result = wireLayout(entry);
+  ASSERT_TRUE(succeeded(result));
+  // Site 19 routes to the data input site, 42 is occupied and 20 is idle.
+  EXPECT_EQ(result->numInputs, 1U);
+  EXPECT_EQ(result->inputWires, (std::vector<dd::Qubit>{1, 3, 2, 0}));
+  EXPECT_EQ(result->outputWires, (std::vector<dd::Qubit>{0, 1, 2, 3}));
+
+  auto helper = wireLayout(moduleOp.lookupSymbol<func::FuncOp>("identity"));
+  ASSERT_TRUE(succeeded(helper));
+  EXPECT_EQ(helper->numInputs, 1U);
+
+  auto first = *entry.getOps<StaticOp>().begin();
+  first.setIndex(8);
+  EXPECT_TRUE(failed(wireLayout(entry)));
+}
+
+TEST_F(CompilerPipelineTest, DDWiresComposeLayoutOverOriginalSourceSlots) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(
+    module attributes {mqt.source_qubit_count = 4 : i64, mqt.layout = {
+      initial = array<i64: 2, 0, 1, 3>, input_count = 3 : i64,
+      routing = array<i64: 1, 0, 2, 3>}} {
+      func.func @main() attributes {mqt.entry_point} {
+        %n = arith.constant 2 : index
+        %ab = qtensor.alloc(%n) {mqt.source_qubit_indices = array<i64: 2, 0>}
+            : tensor<2x!qco.qubit>
+        %c = qco.alloc {mqt.source_qubit_indices = array<i64: 3>} : !qco.qubit
+        qtensor.dealloc %ab : tensor<2x!qco.qubit>
+        qco.sink %c : !qco.qubit
+        return
+      }
+    })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  auto entry = mlir::mqt::getEntryPoint(program->module());
+  auto result = wireLayout(entry);
+  ASSERT_TRUE(succeeded(result));
+  // Source slot 1 is absent from the register but remains part of the map.
+  EXPECT_EQ(result->numInputs, 3U);
+  EXPECT_EQ(result->inputWires, (std::vector<dd::Qubit>{0, 1, 3, 2}));
+  EXPECT_EQ(result->outputWires, (std::vector<dd::Qubit>{0, 3, 1, 2}));
+
+  auto alloc = *entry.getOps<qco::AllocOp>().begin();
+  alloc->setAttr(mlir::mqt::kSourceQubitIndicesAttr,
+                 DenseI64ArrayAttr::get(entry.getContext(), {0}));
+  EXPECT_TRUE(failed(wireLayout(entry)));
+  alloc->removeAttr(mlir::mqt::kSourceQubitIndicesAttr);
+  EXPECT_TRUE(failed(wireLayout(entry)));
+}
+
 TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
   auto qc = QCProgram::fromOpenQASMString(
       "OPENQASM 3.1; include \"stdgates.inc\"; qubit[4] q; x q[1];");
@@ -2332,6 +2411,23 @@ TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
       moduleOp->getAttrOfType<IntegerAttr>(mlir::mqt::kSourceQubitCountAttr);
   ASSERT_TRUE(sourceCount);
   EXPECT_EQ(sourceCount.getInt(), 4);
+
+  const auto checkWires = [&] {
+    auto entry = mlir::mqt::getEntryPoint(moduleOp);
+    std::vector<dd::Qubit> targets;
+    auto roots = visitDDGates(entry, [&](DDGate gate) {
+      targets.insert(targets.end(), gate.targets.begin(), gate.targets.end());
+      return success();
+    });
+    ASSERT_TRUE(succeeded(roots));
+    const auto wires = resolveDDWireLayout(entry, *roots);
+    ASSERT_TRUE(succeeded(wires));
+    ASSERT_EQ(wires->numInputs, 4U);
+    ASSERT_EQ(wires->inputWires.size(), 4U);
+    EXPECT_EQ(targets, (std::vector<dd::Qubit>{wires->inputWires[1]}));
+    EXPECT_EQ(wires->inputWires, wires->outputWires);
+  };
+  checkWires();
 
   const auto prepared = program->str();
   EXPECT_TRUE(failed(
@@ -2351,6 +2447,9 @@ TEST_F(CompilerPipelineTest, StagedPreparationRetainsIdleSourceWireOrder) {
   ASSERT_TRUE(site);
   EXPECT_EQ(layout->initial[1], site.getIndex());
   EXPECT_EQ(program->str().find("source_qubit_"), std::string::npos);
+  checkWires();
+  moduleOp->removeAttr(mlir::mqt::kLayoutAttr);
+  EXPECT_TRUE(failed(wireLayout(mlir::mqt::getEntryPoint(moduleOp))));
 }
 
 TEST_F(CompilerPipelineTest, StagedCompilationRestoresExecutionTarget) {
