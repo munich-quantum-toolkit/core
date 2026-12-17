@@ -106,8 +106,8 @@ template <class Op> [[nodiscard]] size_t countOps(mlir::ModuleOp moduleOp) {
   return count;
 }
 
-[[nodiscard]] inline std::string alternatingBits() {
-  std::string bits(512, '0');
+[[nodiscard]] inline std::string alternatingBits(size_t width = 512) {
+  std::string bits(width, '0');
   for (size_t index = 0; index < bits.size(); index += 2) {
     bits[index] = '1';
   }

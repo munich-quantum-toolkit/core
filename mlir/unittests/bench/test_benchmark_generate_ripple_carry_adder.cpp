@@ -28,7 +28,6 @@
 
 #include <array>
 #include <cstddef>
-#include <string>
 
 namespace mqt::bench {
 
@@ -36,10 +35,7 @@ TEST(GenerateProgramTest, KeepsRippleCarryPropagationInStructuredLoops) {
   for (const auto method :
        {RippleCarryAdderMethod::CDKM, RippleCarryAdderMethod::VBE}) {
     const auto generateAdder = [method](size_t width) {
-      std::string mixed(width, '0');
-      for (size_t i = 1; i < width; i += 2) {
-        mixed[i] = '1';
-      }
+      const auto mixed = test::alternatingBits(width);
       return generate(llvm::cantFail(RippleCarryAdder::create({
           .addend = mixed,
           .accumulator = mixed,

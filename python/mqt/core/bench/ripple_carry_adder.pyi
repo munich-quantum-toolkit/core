@@ -72,17 +72,17 @@ class RippleCarryAdder:
 
     @property
     def output(self) -> mqt.core.bench.Output:
-        """The logical sum register."""
-
-    @property
-    def expected_result(self) -> str:
-        """The ideal sum bitstring."""
+        """The logical output register."""
 
     def probability(self, outcome: str) -> float:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> mqt.core.bench.Evaluation:
-        """Compare sampled counts with the expected sum."""
+        """Compare sampled counts with the ideal distribution."""
+
+    @property
+    def expected_result(self) -> str:
+        """The ideal sum bitstring."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""

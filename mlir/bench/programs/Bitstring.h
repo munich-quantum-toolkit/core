@@ -23,7 +23,8 @@ namespace mqt::bench::detail {
 /// Store a big-endian bitstring as a constant indexed by qubit number.
 class Bitstring {
 public:
-  Bitstring(mlir::qc::QCProgramBuilder& builder, std::string_view bits);
+  Bitstring(mlir::qc::QCProgramBuilder& builder, std::string_view bits,
+            bool zeroExtend = false);
 
   [[nodiscard]] mlir::Value operator[](mlir::Value index) const;
 
@@ -31,5 +32,9 @@ private:
   mlir::qc::QCProgramBuilder& builder_;
   mlir::Value bits_;
 };
+
+/// Prepare a big-endian register from '0', '1', and '+' input bits.
+void prepareRegister(mlir::qc::QCProgramBuilder& builder, mlir::Value reg,
+                     std::string_view bits);
 
 } // namespace mqt::bench::detail

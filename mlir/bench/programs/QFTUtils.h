@@ -15,7 +15,6 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 
 #include <cstdint>
-#include <string_view>
 
 namespace mlir {
 class Value;
@@ -26,15 +25,6 @@ class QCProgramBuilder;
 } // namespace mlir
 
 namespace mqt::bench::detail {
-
-/// Pack a big-endian binary input into an LSB-first tensor with an optional
-/// high zero bit.
-mlir::Value binaryInput(mlir::qc::QCProgramBuilder& builder,
-                        std::string_view input, bool extend = false);
-
-/// Prepare a big-endian register from '0', '1', and '+' input bits.
-void prepareRegister(mlir::qc::QCProgramBuilder& builder, mlir::Value reg,
-                     std::string_view bits);
 
 /// Emit a loop whose phase angle follows a geometric sequence.
 void phaseRotationLoop(

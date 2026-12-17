@@ -37,7 +37,6 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SHA256.h"
@@ -700,30 +699,29 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   return method == QPEMethod::Standard ? "standard" : "iterative";
 }
 
-[[nodiscard]] llvm::StringRef kindName(const RippleCarryAdderKind kind) {
-  switch (kind) {
-  case RippleCarryAdderKind::Full:
-    return "full";
-  case RippleCarryAdderKind::Half:
-    return "half";
-  case RippleCarryAdderKind::Fixed:
-    return "fixed";
-  }
-  llvm_unreachable("unknown ripple-carry adder kind");
-}
-
 [[nodiscard]] Json parametersJSON(const RippleCarryAdder& benchmark) {
   const auto& options = benchmark.options();
-  return llvm::json::Object{
+  llvm::json::Object parameters{
       {"addend", options.addend},
       {"accumulator", options.accumulator},
       {
           "method",
           options.method == RippleCarryAdderMethod::CDKM ? "cdkm" : "vbe",
       },
-      {"kind", kindName(options.kind)},
       {"carry_in", options.carryIn},
   };
+  switch (options.kind) {
+  case RippleCarryAdderKind::Full:
+    parameters["kind"] = "full";
+    break;
+  case RippleCarryAdderKind::Half:
+    parameters["kind"] = "half";
+    break;
+  case RippleCarryAdderKind::Fixed:
+    parameters["kind"] = "fixed";
+    break;
+  }
+  return parameters;
 }
 
 [[nodiscard]] Json parametersJSON(const Shor& benchmark) {

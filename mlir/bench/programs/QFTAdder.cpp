@@ -12,13 +12,12 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "Bitstring.h"
 #include "Programs.h"
 #include "QFTUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/Value.h"
-#include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
 
 #include <cstdint>
@@ -79,13 +78,9 @@ SmallVector<Value> qftAdder(qc::QCProgramBuilder& builder,
   if (addend) {
     addQuantumRegister(builder, addend, sum, qubits, carry);
   } else {
-    auto bits = detail::binaryInput(builder, options.addend, carry);
+    const detail::Bitstring bits(builder, options.addend, carry);
     detail::phaseAdditionLoop(
-        builder, sumQubits,
-        [&](Value target) {
-          return tensor::ExtractOp::create(builder, bits, ValueRange{target})
-              .getResult();
-        },
+        builder, sumQubits, [&](Value target) { return bits[target]; },
         [&](Value angle, Value target) {
           builder.p(angle, builder.loadQubit(sum, target));
         });

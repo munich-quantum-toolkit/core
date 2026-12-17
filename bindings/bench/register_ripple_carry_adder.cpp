@@ -14,9 +14,7 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h" // NOLINT(misc-include-cleaner)
 
 #include <string>
 
@@ -53,26 +51,12 @@ void registerRippleCarryAdder(const nb::module_& m) {
               "Full, half, or fixed-width addition.")
       .def_ro("carry_in", &bench::RippleCarryAdderOptions::carryIn,
               "Initial carry bit for full addition.");
-  auto adder =
-      nb::class_<bench::RippleCarryAdder>(
-          m, "RippleCarryAdder",
-          "Add two basis-state operands and measure their sum.")
-          .def("__init__", benchmarkInit(&bench::RippleCarryAdder::create),
-               "options"_a)
-          .def_prop_ro("options", &bench::RippleCarryAdder::options,
-                       nb::rv_policy::reference_internal,
-                       "The resolved benchmark parameters.")
-          .def_prop_ro("output", &bench::RippleCarryAdder::output,
-                       nb::rv_policy::reference_internal,
-                       "The logical sum register.")
-          .def_prop_ro("expected_result",
-                       &bench::RippleCarryAdder::expectedResult,
-                       "The ideal sum bitstring.")
-          .def("probability",
-               benchmarkOutcome(&bench::RippleCarryAdder::probability),
-               "outcome"_a, "Return the ideal probability of an outcome.")
-          .def("evaluate", benchmarkMethod(&bench::RippleCarryAdder::evaluate),
-               "counts"_a, "Compare sampled counts with the expected sum.");
+  auto adder = nb::class_<bench::RippleCarryAdder>(
+      m, "RippleCarryAdder",
+      "Add two basis-state operands and measure their sum.");
+  registerBenchmarkAPI(adder);
+  adder.def_prop_ro("expected_result", &bench::RippleCarryAdder::expectedResult,
+                    "The ideal sum bitstring.");
   registerBenchmarkIO(adder,
                       &bench::rippleCarryAdderFromInstanceSpecificationJSON,
                       &bench::rippleCarryAdderFromManifestJSON);

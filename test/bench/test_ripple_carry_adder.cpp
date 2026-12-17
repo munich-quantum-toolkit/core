@@ -43,6 +43,9 @@ TEST(RippleCarryAdder, EvaluatesCarryBeyondMachineWidth) {
       .kind = RippleCarryAdderKind::Fixed,
   }));
   EXPECT_EQ(fixed.expectedResult(), zeros);
+  const auto restored =
+      llvm::cantFail(rippleCarryAdderFromManifestJSON(toManifestJSON(fixed)));
+  EXPECT_EQ(restored.options().kind, RippleCarryAdderKind::Fixed);
 }
 
 TEST(RippleCarryAdder, ResolvesDefaultsAndExplicitParameters) {
@@ -104,6 +107,18 @@ TEST(RippleCarryAdder, RejectsInvalidParameters) {
         [&] { return rippleCarryAdderFromInstanceSpecificationJSON(instance); },
         "");
   }
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  constexpr auto invalidMethod = static_cast<RippleCarryAdderMethod>(2);
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+  constexpr auto invalidKind = static_cast<RippleCarryAdderKind>(3);
+  test::expectError(
+      RippleCarryAdder::create(
+          {.addend = "0", .accumulator = "0", .method = invalidMethod}),
+      std::errc::invalid_argument);
+  test::expectError(
+      RippleCarryAdder::create(
+          {.addend = "0", .accumulator = "0", .kind = invalidKind}),
+      std::errc::invalid_argument);
   const std::string tooWide(RippleCarryAdderOptions::MAX_BITS + 1U, '0');
   test::expectError(
       RippleCarryAdder::create({.addend = tooWide, .accumulator = tooWide}),

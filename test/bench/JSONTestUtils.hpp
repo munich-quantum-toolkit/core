@@ -56,6 +56,11 @@ inline void expectSchemaAndReference(std::string_view specification,
   EXPECT_EQ(required->front().getAsString(), key);
   EXPECT_NE(parameters->getObject("properties")->getObject(key), nullptr);
 
+  const auto missing = R"({"schema_version":1,"benchmark":")" +
+                       parsed.benchmarkId + R"(","parameters":{}})";
+  expectInvalidJSON([&] { return parseInstanceSpecificationJSON(missing); },
+                    "$/parameters." + key.str());
+
   const auto manifest = llvm::cantFail(llvm::json::parse(parsed.manifestJSON));
   const auto* reference = manifest.getAsObject()->getObject("reference");
   ASSERT_NE(reference, nullptr);
