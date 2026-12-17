@@ -65,8 +65,11 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, connected, regroup;
+  OwningOpRef<ModuleOp> pauli, connected, regroup, toffoli;
   bool direct = false;
+
+  /// Choose the best native circuit and keep the discarded modules for cleanup.
+  void select(ModuleOp moduleOp);
 };
 
 /// Plan rotations before simplification separates the CNOTs.
@@ -151,6 +154,12 @@ createFuseTwoQubitGates(const CompilerTarget& target);
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
+
+/// Keep the original pairing for routing and save a distinct alternative.
+/// The output must outlive the pass.
+[[nodiscard]] std::unique_ptr<Pass>
+createDecomposeMultiControlledForRouting(const CompilerTarget& target,
+                                         RoutingCandidates& circuits);
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///

@@ -1623,70 +1623,109 @@ namespace {
 
 /// Track basis values through diagonal gates and nested reversible updates.
 class ToffoliPairs {
+  enum class Kind : uint8_t { Standard, Drop, Correction, Relative, Cancel };
+
   struct Pair {
     CtrlOp first;
     size_t reversed;
-    std::optional<size_t> drop;
-  };
-  llvm::SmallMapVector<CtrlOp, Pair, 4> pairs_;
-  DenseMap<Value, Value> bits_;
+    Kind kind;
+    // Leading RCCX control or retained CX control at the first gate.
+    size_t control;
 
-  // Cache the path while all original SSA values are still live.
-  Value bit(Value v) {
+    [[nodiscard]] bool operator==(const Pair&) const = default;
+    [[nodiscard]] bool exactControls() const {
+      return kind == Kind::Standard || kind == Kind::Drop;
+    }
+  };
+
+  struct Bit {
+    Value root;
+    bool flipped = false;
+    [[nodiscard]] Bit operator!() const { return {root, !flipped}; }
+    [[nodiscard]] bool operator==(const Bit&) const = default;
+  };
+
+  llvm::SmallMapVector<CtrlOp, Pair, 4> pairs_;
+  DenseMap<Value, Bit> bits_;
+  bool products_;
+
+  // Cache a bit and its polarity while all original SSA values are live.
+  Bit bit(Value v) {
     SmallVector<Value> path;
-    while (auto op = v.getDefiningOp<UnitaryOpInterface>()) {
-      if (auto known = bits_.lookup(v)) {
-        v = known;
+    Bit result{v};
+    while (auto op = result.root.getDefiningOp<UnitaryOpInterface>()) {
+      if (auto known = bits_.lookup(result.root); known.root) {
+        result = known;
         break;
       }
-      const auto i = cast<OpResult>(v).getResultNumber();
+      const auto i = cast<OpResult>(result.root).getResultNumber();
       if (i >= op.getNumControls() && !(isa<RCCXOp>(op) && i < 2) &&
-          !isa<RZZOp>(op) && (op.getNumTargets() != 1 || !isDiagonalGate(op))) {
+          !isa<RZZOp>(op) && !(products_ && isa<XOp>(op)) &&
+          (op.getNumTargets() != 1 || !isDiagonalGate(op))) {
         break;
       }
-      path.push_back(v);
-      v = op.getInputForOutput(v);
+      path.push_back(result.root);
+      result.root = op.getInputForOutput(result.root);
     }
-    for (auto wire : path) {
-      bits_.try_emplace(wire, v);
+    for (auto wire : llvm::reverse(path)) {
+      result.flipped = result.flipped != isa<XOp>(wire.getDefiningOp());
+      bits_.try_emplace(wire, result);
     }
-    return v;
+    return result;
+  }
+
+  // On a = 1, a CX from a flips the bit and a gate controlled by !a is idle.
+  Bit onOne(Bit b, Bit a, CtrlOp first = {}) {
+    while (auto ctrl = b.root.getDefiningOp<CtrlOp>()) {
+      if (!products_ || ctrl.getNumTargets() != 1 || pairs_.contains(ctrl) ||
+          (first && (ctrl->getBlock() != first->getBlock() ||
+                     ctrl->isBeforeInBlock(first)))) {
+        break;
+      }
+      const bool flip = isCX(ctrl) && bit(ctrl.getInputControl(0)) == a;
+      if (!flip && llvm::none_of(ctrl.getControlsIn(),
+                                 [&](Value c) { return bit(c) == !a; })) {
+        break;
+      }
+      b.flipped = b.flipped != flip;
+      auto in = bit(ctrl.getInputTarget(0));
+      b = {in.root, in.flipped != b.flipped};
+    }
+    return b;
   }
 
   // On a = 0 the controlled operations disappear and opposite phases
   // cancel. The two CXs on b then cancel too. On a = 1 they implement
   // the original CCXs. Reject any other use of the target.
-  std::optional<size_t> redundantControl(CtrlOp first, CtrlOp last) {
-    Value common;
+  Pair exactPair(CtrlOp first, CtrlOp last, size_t reversed) {
+    const Pair standard{first, reversed, Kind::Standard, 0};
+    Bit common;
     std::optional<double> phase;
     for (WireIterator it(last.getInputTarget(0));
          it.qubit() != first.getOutputTarget(0); --it) {
       if (auto ctrl = dyn_cast<CtrlOp>(*it)) {
         if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
-            ctrl.getOutputTarget(0) != it.qubit()) {
-          return {};
+            ctrl.getOutputTarget(0) != it.qubit() ||
+            (common.root && bit(ctrl.getInputControl(0)) != common)) {
+          return standard;
         }
-        auto control = bit(ctrl.getInputControl(0));
-        if (common && control != common) {
-          return {};
-        }
-        common = control;
+        common = bit(ctrl.getInputControl(0));
       } else if (isa<POp, RZOp>(*it)) {
         const auto angle = mqt::valueToDouble((*it)->getOperand(1));
         if (!angle || (phase && *phase != -*angle)) {
-          return {};
+          return standard;
         }
         phase = phase ? std::nullopt : angle;
       } else {
-        return {};
+        return standard;
       }
     }
     for (auto [i, control] : llvm::enumerate(first.getControlsIn())) {
-      if (common && !phase && common == bit(control)) {
-        return i;
+      if (!phase && common == bit(control)) {
+        return Pair{first, reversed, Kind::Drop, 1 - i};
       }
     }
-    return {};
+    return standard;
   }
 
   // ab XOR d(a XOR b) = a XOR (a XOR d)(a XOR b). Keep d and the
@@ -1707,7 +1746,8 @@ class ToffoliPairs {
     }
     auto& pair = found->second;
     auto inner = pair.first;
-    if (!inner || inner.getInputTarget(0) != first.getOutputTarget(0) ||
+    if (!inner || !pair.exactControls() ||
+        inner.getInputTarget(0) != first.getOutputTarget(0) ||
         innerLast.getOutputTarget(0) != last.getInputTarget(0)) {
       return false;
     }
@@ -1749,36 +1789,86 @@ class ToffoliPairs {
     return true;
   }
 
+  // For a fixed leading control a, the RCCX phase depends on ab and at.
+  // Only compare b and t on a = 1. An idle target also permits a single
+  // complemented factor, leaving the other as a CX control.
+  std::optional<Pair> match(CtrlOp last, size_t j, bool flipA) {
+    auto t = bit(last.getInputTarget(0));
+    auto a = bit(last.getInputControl(j));
+    a.flipped = a.flipped != flipA;
+    auto target = !flipA && last.getNumControls() == 2 ? onOne(t, a) : t;
+    auto first = target.root.getDefiningOp<CtrlOp>();
+    if (target.flipped || !isControlledX(first) ||
+        first.getNumControls() != last.getNumControls() ||
+        first->getBlock() != last->getBlock() || pairs_.contains(first) ||
+        first.getOutputTarget(0) != target.root) {
+      return {};
+    }
+    auto controls = first.getControlsIn();
+    auto common = llvm::find_if(controls, [&](Value c) { return bit(c) == a; });
+    if (common == controls.end()) {
+      return {};
+    }
+    // A CX pair only restores a bit for an enclosing Toffoli.
+    if (last.getNumControls() == 1) {
+      restore(first, last);
+      return {};
+    }
+    const auto i = static_cast<size_t>(common - controls.begin());
+    auto b = bit(first.getInputControl(1 - i));
+    auto end = bit(last.getInputControl(1 - j));
+    auto after = onOne(end, a, first);
+    const bool idle =
+        products_ && first.getOutputTarget(0) == last.getInputTarget(0);
+    const auto flips = static_cast<unsigned>(flipA) +
+                       static_cast<unsigned>(b.flipped != after.flipped);
+    if (b.root != after.root || flips > (idle ? 1U : 0U)) {
+      return {};
+    }
+    // Only unconditional restoration can justify an enclosing pair.
+    if (flips == 0 && target == t) {
+      restore(first, last);
+    }
+    if (idle) {
+      const auto kind = flips == 0 ? Kind::Cancel : Kind::Correction;
+      return Pair{first, i ^ j, kind, flipA ? 1 - i : i};
+    }
+    if (b != end || target != t) {
+      return Pair{first, i ^ j, Kind::Relative, i};
+    }
+    return exactPair(first, last, i ^ j);
+  }
+
+  void restore(CtrlOp first, CtrlOp last) {
+    bits_.try_emplace(last.getOutputTarget(0), bit(first.getInputTarget(0)));
+  }
+
 public:
+  explicit ToffoliPairs(bool products) : products_(products) {}
+  [[nodiscard]] bool samePairs(const ToffoliPairs& other) const {
+    return llvm::equal(pairs_, other.pairs_);
+  }
+
   void visit(CtrlOp last, const CompilerTarget* target, StaticSites* sites) {
     if (!isControlledX(last) || mayBeGraphRegion(*last->getParentRegion())) {
       return;
     }
-    auto t = bit(last.getInputTarget(0));
-    auto first = t.getDefiningOp<CtrlOp>();
-    if (!isControlledX(first) ||
-        first.getNumControls() != last.getNumControls() ||
-        first->getBlock() != last->getBlock() ||
-        first.getOutputTarget(0) != t) {
-      return;
+    constexpr std::array orders{
+        std::pair{0U, false},
+        std::pair{1U, false},
+        std::pair{0U, true},
+        std::pair{1U, true},
+    };
+    const auto count =
+        products_ && last.getNumControls() == 2 ? orders.size() : 1;
+    std::optional<Pair> pair;
+    for (size_t k = 0; k < count && !pair; ++k) {
+      auto [j, flip] = orders[k];
+      pair = match(last, j, flip);
     }
-    auto a = bit(first.getInputControl(0));
-    const size_t reversed = a == bit(last.getInputControl(0)) ? 0 : 1;
-    if (reversed >= last.getNumControls() ||
-        a != bit(last.getInputControl(reversed)) ||
-        (last.getNumControls() == 2 &&
-         bit(first.getInputControl(1)) !=
-             bit(last.getInputControl(1 - reversed)))) {
-      return;
-    }
-    // A matched CX or CCX restores the previous value, so an enclosing
-    // pair may now match on either this target or a control.
-    bits_.try_emplace(last.getOutputTarget(0), bit(first.getInputTarget(0)));
-    if (last.getNumControls() == 2 &&
-        !isWithinTargetNativeUnitary(first, target, sites) &&
+    if (pair && !isWithinTargetNativeUnitary(pair->first, target, sites) &&
         !isWithinTargetNativeUnitary(last, target, sites)) {
-      pairs_.try_emplace(last,
-                         Pair{first, reversed, redundantControl(first, last)});
+      pairs_.try_emplace(last, *pair);
     }
   }
 
@@ -1788,7 +1878,8 @@ public:
       auto [last, pair] = pairs_.back();
       pairs_.pop_back();
       auto first = pair.first;
-      if (!first || factorParity(first, last, rewriter)) {
+      if (!first ||
+          (pair.exactControls() && factorParity(first, last, rewriter))) {
         continue;
       }
       // CCX · Z(target) · CCX = CZ(controls) · Z(target).
@@ -1812,14 +1903,15 @@ public:
       // RCCX differs from CCX by a diagonal phase. Use the same control
       // order at both ends so the phases cancel on every basis input.
       for (auto op : {first, last}) {
-        const auto i = op == last ? pair.reversed : 0;
+        const auto i = pair.control ^ (op == last ? pair.reversed : 0);
         rewriter.setInsertionPoint(op);
         SmallVector<Value, 3> wires(op.getInputQubits());
         GateEmitter emit(rewriter, op.getLoc(), wires);
-        if (pair.drop) {
-          emit.cx(1 - (*pair.drop ^ i), 2);
-        } else {
+        if (pair.kind == Kind::Standard || pair.kind == Kind::Relative) {
           emit.emitRCCX(i, 1 - i, 2);
+        } else if (pair.kind == Kind::Drop ||
+                   (pair.kind == Kind::Correction && op == last)) {
+          emit.cx(i, 2);
         }
         rewriter.replaceOp(op, wires);
       }
@@ -2026,6 +2118,10 @@ struct DecomposeMultiControlled final
     minQubits = minQubitsIn;
   }
 
+  DecomposeMultiControlled(const CompilerTarget& target,
+                           RoutingCandidates& circuits)
+      : target_(target), routes_(&circuits) {}
+
 protected:
   void runOnOperation() override {
     if (minQubits < 3) {
@@ -2091,11 +2187,15 @@ protected:
     // Borrowing on fixed sites could add edges that cannot be routed.
     if (planControls && fits && !(routed && hasStatic)) {
       SmallVector<CtrlOp> candidates;
-      ToffoliPairs pairs;
+      const bool compare = routes_ != nullptr && !routes_->regroup;
+      ToffoliPairs pairs(routes_ == nullptr), products(true);
       getOperation().walk([&](CtrlOp op) {
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
             pairs.visit(op, nativeTarget, sites);
+            if (compare) {
+              products.visit(op, nativeTarget, sites);
+            }
           }
           return;
         }
@@ -2115,6 +2215,11 @@ protected:
       });
       PatternRewriter rewriter(&getContext());
       rewriter.setListener(sites);
+      // Keep the ordinary routing search intact when products expose a
+      // different pairing.
+      if (compare && !products.samePairs(pairs)) {
+        routes_->toffoli = getOperation().clone();
+      }
       pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
       // them before greedy rewriting can erase or recycle the SSA values.
@@ -2160,6 +2265,7 @@ protected:
 
 private:
   std::optional<CompilerTarget> target_;
+  RoutingCandidates* routes_ = nullptr;
 };
 
 } // namespace
@@ -2168,6 +2274,12 @@ std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits) {
   return std::make_unique<DecomposeMultiControlled>(target, minQubits);
+}
+
+std::unique_ptr<Pass>
+createDecomposeMultiControlledForRouting(const CompilerTarget& target,
+                                         RoutingCandidates& circuits) {
+  return std::make_unique<DecomposeMultiControlled>(target, circuits);
 }
 
 } // namespace mlir::qco

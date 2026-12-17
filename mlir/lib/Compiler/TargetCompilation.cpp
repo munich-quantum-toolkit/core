@@ -932,7 +932,7 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
       .lookahead = lookahead,
       .searchMemoryLimit = searchMemoryLimit,
   };
-  auto& alternative = circuits.regroup;
+  auto& alternative = circuits.regroup ? circuits.regroup : circuits.toffoli;
   auto* context = moduleOp.getContext();
   // The searches share rotation plans but run independently until scoring.
   Search other{target, search.pipeline, search.features, {}};
@@ -946,7 +946,9 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
     }
   }
   const auto resume = [&](OpPassManager& nested) {
-    nested.addPass(qco::createCombineControlledGates(target));
+    if (circuits.regroup) {
+      nested.addPass(qco::createCombineControlledGates(target));
+    }
     auto pass = std::make_unique<CompileForTargetPass>(mapping, std::nullopt,
                                                        search.pipeline);
     pass->prepared_ = &other;
@@ -967,11 +969,8 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
   if (failed(secondary)) {
     alternative = {};
   }
+  circuits.select(moduleOp);
   auto& candidates = circuits.logical;
-  if (alternative) {
-    candidates.push_back(std::move(alternative));
-  }
-  qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {
@@ -1071,7 +1070,10 @@ void CompileForTargetPass::Search::populateOptimizations(
   // Borrow before placement while allocations still prove clean states.
   if ((!features.simple || features.multiControlledX) &&
       !needsSitesForDecomposition(target)) {
-    pm.addPass(qco::createDecomposeMultiControlled(target));
+    pm.addPass(
+        grouping && collectRoutes
+            ? qco::createDecomposeMultiControlledForRouting(target, circuits)
+            : qco::createDecomposeMultiControlled(target));
   }
   if (target.hasDeviceConstraints()) {
     // Drop unused slots before placement checks target capacity.
