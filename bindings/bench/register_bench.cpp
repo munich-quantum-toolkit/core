@@ -24,7 +24,9 @@ void registerFanOut(const nb::module_& m);
 void registerGHZ(const nb::module_& m);
 void registerGrover(const nb::module_& m);
 void registerGroverWeakMeasurement(const nb::module_& m);
+void registerHopping(const nb::module_& m);
 void registerMagicStateDistillation(const nb::module_& m);
+void registerMaxCut(const nb::module_& m);
 void registerModularMultiplier(const nb::module_& m);
 void registerMultiplexer(const nb::module_& m);
 void registerQAE(const nb::module_& m);
@@ -61,6 +63,25 @@ void registerBench(nb::module_& m) {
       .def_ro("success_probability", &bench::Evaluation::successProbability,
               "The observed success probability, when defined.");
 
+  nb::enum_<bench::CostMetric>(
+      m, "CostMetric", "The objective minimized by a compiler benchmark.")
+      .value("INSERTED_SWAPS", bench::CostMetric::InsertedSwaps)
+      .value("NATIVE_CX", bench::CostMetric::NativeCX);
+  nb::class_<bench::CostReference>(
+      m, "CostReference", "An exact minimum under the benchmark's cost model.")
+      .def_ro("metric", &bench::CostReference::metric,
+              "The cost being minimized.")
+      .def_ro("minimum", &bench::CostReference::minimum,
+              "The minimum achievable cost.");
+  nb::class_<bench::CostEvaluation>(
+      m, "CostEvaluation", "A comparison with an exact cost reference.")
+      .def_ro("excess", &bench::CostEvaluation::excess,
+              "The observed cost minus the minimum.")
+      .def_ro("fraction_closed", &bench::CostEvaluation::fractionClosed,
+              "Fraction of the baseline gap closed. Negative values denote "
+              "regressions. "
+              "None if the baseline is absent or optimal.");
+
   const nb::module_ bv = m.def_submodule(
       "bv", "Bernstein--Vazirani benchmark instances and options.");
   registerBV(bv);
@@ -82,10 +103,16 @@ void registerBench(nb::module_& m) {
       "Weak-measurement Grover benchmark instances and options.");
   registerGroverWeakMeasurement(groverWeakMeasurement);
 
+  registerHopping(
+      m.def_submodule("hopping", "Jordan-Wigner hopping benchmarks."));
+
   const nb::module_ magicStateDistillation = m.def_submodule(
       "magic_state_distillation",
       "Magic-state distillation benchmark instances and options.");
   registerMagicStateDistillation(magicStateDistillation);
+
+  registerMaxCut(m.def_submodule(
+      "maxcut", "Compilation benchmarks for MaxCut on a tree."));
 
   const nb::module_ modularMultiplier = m.def_submodule(
       "modular_multiplier",

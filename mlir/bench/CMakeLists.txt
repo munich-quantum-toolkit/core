@@ -9,7 +9,7 @@
 add_subdirectory(programs)
 
 # Generating a benchmark program as a QC program. Every backend starts from here.
-add_library(MQTBenchmarkGenerate STATIC Generate.cpp Routing.cpp)
+add_library(MQTBenchmarkGenerate STATIC Generate.cpp Routing.cpp Tree.cpp)
 add_library(MQT::CoreBenchGenerate ALIAS MQTBenchmarkGenerate)
 target_link_libraries(MQTBenchmarkGenerate PUBLIC MQTBenchmarkPrograms MQTCompilerPipeline)
 mqt_mlir_target_use_project_options(MQTBenchmarkGenerate)
