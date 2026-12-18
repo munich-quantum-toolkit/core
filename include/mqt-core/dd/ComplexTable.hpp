@@ -16,12 +16,13 @@
 #include "dd/Complex.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/FilteredBucket.hpp"
+#include "dd/LinkedListBase.hpp"
 #include "dd/MemoryManager.hpp"
 #include "dd/statistics/TableStatistics.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <unordered_set>
+#include <optional>
 #include <vector>
 
 namespace dd {
@@ -38,8 +39,9 @@ namespace dd {
 /// pair on a tie. A snapped part only matches exactly. The global tolerance
 /// must be positive and normal.
 class ComplexTable {
-  /// Initial power-of-two bucket count.
-  static constexpr std::size_t NBUCKET = 8192U;
+  // Start small for packages that only need exact weights at matrix roots.
+  static constexpr size_t ROOT_BUCKETS = 64U;
+  static constexpr size_t NBUCKET = 8192U;
   static constexpr std::size_t MAX_BUCKETS = 4194304U;
 
   /// Minimum number of new weights between collections.
@@ -90,25 +92,33 @@ public:
 
 private:
   using Bucket = FilteredBucket<ComplexEntry>;
-  using Table = std::vector<Bucket>;
+  // Keep the two sets of representatives separate, with stable addresses
+  // across growth and a linear sweep over each set.
+  struct Index {
+    explicit Index(bool isExact)
+        : exact(isExact), buckets(isExact ? ROOT_BUCKETS : NBUCKET),
+          memory(MemoryManager::create<ComplexEntry>(
+              isExact ? ROOT_BUCKETS
+                      : MemoryManager::INITIAL_ALLOCATION_SIZE)) {}
 
-  /// Only the collection mark changes while a root is in the set.
-  struct Root {
-    mutable ComplexEntry entry;
-    bool operator==(const Root& other) const noexcept {
-      return entry.re == other.entry.re && entry.im == other.entry.im;
+    bool exact;
+    std::vector<Bucket> buckets;
+    MemoryManager memory;
+
+    [[nodiscard]] Bucket& bucket(uint64_t hash) noexcept {
+      return buckets[hash & (buckets.size() - 1U)];
+    }
+    [[nodiscard]] ComplexEntry* first(uint64_t hash) noexcept {
+      const auto& chain = bucket(hash);
+      return chain.mayContain(Bucket::filterBit(hash)) ? chain.head() : nullptr;
+    }
+    void link(ComplexEntry& entry, uint64_t hash) noexcept {
+      entry.LLBase::setNext(bucket(hash).push(&entry, Bucket::filterBit(hash)));
     }
   };
-  struct RootHash {
-    size_t operator()(const Root& root) const noexcept {
-      return murmur64(ComplexEntry::keyOf(root.entry.re, root.entry.im));
-    }
-  };
 
-  MemoryManager memoryManager = MemoryManager::create<ComplexEntry>();
-  Table table;
-  /// Set elements keep their addresses across rehashes.
-  std::unordered_set<Root, RootHash> exactRoots;
+  std::optional<Index> cells;
+  std::optional<Index> roots;
 
   // Power-of-two scaling preserves cell boundaries exactly.
   fp inverseWidth = 0.;
@@ -129,17 +139,25 @@ private:
   [[nodiscard]] static size_t cellHash(fp re, fp im) noexcept {
     return murmur64(ComplexEntry::keyOf(re, im));
   }
-  [[nodiscard]] size_t cellHash(const ComplexEntry& entry) const noexcept {
-    return cellHash(cell(entry.re), cell(entry.im));
+  [[nodiscard]] size_t entryHash(const ComplexEntry& entry,
+                                 bool exact) const noexcept {
+    return exact ? cellHash(entry.re, entry.im)
+                 : cellHash(cell(entry.re), cell(entry.im));
   }
-  [[nodiscard]] Bucket& bucket(std::uint64_t hash) noexcept {
-    return table[hash & (table.size() - 1U)];
+  ComplexEntry* insert(Index& index, fp re, fp im, uint64_t key) {
+    const auto size = index.buckets.size();
+    if (index.memory.getStats().numUsed >= Bucket::MAX_LOAD * size &&
+        size < MAX_BUCKETS) {
+      rehash(index, 2 * size);
+    }
+    auto* entry = index.memory.get<ComplexEntry>();
+    *entry = ComplexEntry{re, im};
+    ++stats.numEntries;
+    index.link(*entry, key);
+    return entry;
   }
-  /// Link @p entry in front of the bucket of its cell hash and clear its mark.
-  void link(ComplexEntry& entry, std::uint64_t hash) noexcept {
-    entry.LLBase::setNext(bucket(hash).push(&entry, Bucket::filterBit(hash)));
-  }
-  void rehash(std::size_t size);
+
+  void rehash(Index& index, size_t size);
   void updateTolerance();
 
   /// Find or insert the nearest pair of non-negative magnitudes.
