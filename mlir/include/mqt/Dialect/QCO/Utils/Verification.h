@@ -16,6 +16,7 @@
 #include "mlir/Support/LogicalResult.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -35,6 +36,13 @@ enum class VerificationVerdict {
   Inconclusive,
 };
 
+/// Choose how to compare the two executions.
+///
+/// Construction builds each map separately and can check clean workspace.
+/// Alternating combines gates from both sides in a single DD. It retains
+/// the gate sequence and requires every wire to be a program qubit.
+enum class VerificationMethod : uint8_t { Construction, Alternating };
+
 /// Compare all quantum inputs with the listed program wires fixed to zero.
 ///
 /// The zero input positions must be distinct and in range. All program
@@ -46,6 +54,7 @@ struct VerificationOptions {
   double tolerance = 1e-10;
   std::vector<size_t> zeroInputs{};
   DDVisitOptions limits{.maxQubits = 256};
+  VerificationMethod method = VerificationMethod::Construction;
 };
 
 /// Evidence for the supplied bindings only.
@@ -60,14 +69,16 @@ struct VerificationResult {
   std::optional<double> distance = std::nullopt;
 };
 
-/// Compare two QCO functions by constructing their decision diagrams.
+/// Compare two QCO functions using decision diagrams.
 ///
 /// The checker verifies each enclosing module and its QCO linearity.
 /// Program wire order follows resolveDDWireLayout. Extra workspace must
 /// start and end at zero. Measurements, resets and unresolved control flow
 /// are unsupported. No external change to the DD tolerance may overlap a call.
 /// Invalid IR or options return failure. Distances within 1e-12 of the
-/// threshold are inconclusive. This guard is not a certified error bound.
+/// threshold are inconclusive. Alternating widens this guard to account for
+/// dense-matrix unitarity errors and DD compression. Excessive unitarity
+/// error is inconclusive. The guard is not a certified error bound.
 [[nodiscard]] FailureOr<VerificationResult>
 verify(func::FuncOp left, func::FuncOp right,
        const VerificationOptions& options = {},

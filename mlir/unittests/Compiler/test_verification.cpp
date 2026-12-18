@@ -36,8 +36,15 @@ namespace mqt::test::compiler {
 namespace {
 using namespace mlir;
 using Verdict = qco::VerificationVerdict;
+using Method = qco::VerificationMethod;
 
-TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
+class CoherentVerification : public testing::TestWithParam<Method> {};
+
+INSTANTIATE_TEST_SUITE_P(Methods, CoherentVerification,
+                         testing::Values(Method::Construction,
+                                         Method::Alternating));
+
+TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   auto qc = QCProgram::fromOpenQASMString(R"(
     OPENQASM 3.0; include "stdgates.inc";
     qubit[3] q;
@@ -50,7 +57,7 @@ TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
   ASSERT_TRUE(succeeded(compiled.compileForTarget(TargetEnvironment(
       makeSparseUCZTarget(false), makePayloadSpecification()))));
   const auto before = compiled.str();
-  auto result = verify(*original, compiled);
+  auto result = verify(*original, compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   // The target provides U and CZ, with no global-phase instruction.
   EXPECT_TRUE(result->verdict == Verdict::Equivalent ||
@@ -68,7 +75,7 @@ TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
   std::swap(layout->routing->front(), layout->routing->back());
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout->toAttr(moduleOp.getContext()));
-  result = verify(*original, compiled);
+  result = verify(*original, compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
@@ -76,7 +83,7 @@ TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
   EXPECT_NEAR(*result->distance, 1., 1e-12);
 }
 
-TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
+TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
       func.func @main() attributes {mqt.entry_point} { return }
@@ -92,7 +99,7 @@ TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   MQT_ASSERT_SUCCESS(program);
   auto identity = program->module().lookupSymbol<func::FuncOp>("identity");
   auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
-  auto missing = qco::verify(identity, rotate);
+  auto missing = qco::verify(identity, rotate, {.method = GetParam()});
   ASSERT_TRUE(succeeded(missing));
   EXPECT_EQ(missing->verdict, Verdict::Unsupported);
   Builder builder(program->context().get());
@@ -107,7 +114,7 @@ TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
           {rotate.getArgument(1), builder.getF64FloatAttr(angle)},
           {rotate.getArgument(2), builder.getF64FloatAttr(phase)},
       };
-      const auto result = qco::verify(identity, rotate, {},
+      const auto result = qco::verify(identity, rotate, {.method = GetParam()},
                                       qco::DDArgumentBindings{}, bindings);
       ASSERT_TRUE(succeeded(result));
       EXPECT_EQ(result->verdict, phase != 0. && expected == Verdict::Equivalent
@@ -154,6 +161,12 @@ TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 
+  // Even an identity miter cannot certify each side's workspace.
+  result = qco::verify(entry, entry, {.method = Method::Alternating}, bindings,
+                       bindings);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+
   bindings[entry.getArgument(0)] = builder.getIndexAttr(1);
   result = qco::verify(entry, entry, {}, bindings, bindings);
   ASSERT_TRUE(succeeded(result));
@@ -199,11 +212,47 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
-TEST(CompilerVerification, RejectsNonunitaryResolvedPower) {
+TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
+  auto left = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[2] q; x q[0];
+  )");
+  auto right = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[2] q;
+    ry(1.979e-10) q[1]; cx q[0], q[1]; ry(4e-13) q[1]; x q[0];
+  )");
+  MQT_ASSERT_SUCCESS(left);
+  MQT_ASSERT_SUCCESS(right);
+  auto a = std::move(*left).intoQCO();
+  auto b = std::move(*right).intoQCO();
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  // The control is off at the input, on at the output. The two rotations
+  // give distance 2 sin(1.983e-10 / 4), just inside the uncertainty band.
+  // Dropping the small one without charging it would report equivalence.
+  qco::VerificationOptions options{
+      .zeroInputs = {0},
+      .method = Method::Alternating,
+  };
+  auto result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, 9.915e-11, 3e-13);
+
+  options.zeroInputs.clear();
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, 1., 1e-12);
+}
+
+TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
   auto program = QCOProgram::fromMLIRString(R"(
-    module { func.func @main() attributes {mqt.entry_point} {
+    module { func.func @main(%n: f64) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
-      %n = arith.constant 32.0 : f64
       %r = qco.pow(%n) (%a = %q) {
         %b = qco.unitary dense<[[(1.00000000002, 0.0), (0.0, 0.0)],
                                 [(0.0, 0.0), (1.0, 0.0)]]>
@@ -214,9 +263,27 @@ TEST(CompilerVerification, RejectsNonunitaryResolvedPower) {
       return
     } })");
   MQT_ASSERT_SUCCESS(program);
-  const auto result = verify(*program, *program);
+  auto entry = mlir::mqt::getEntryPoint(program->module());
+  Builder builder(program->context().get());
+  const auto power = [&](double n) {
+    return qco::DDArgumentBindings{
+        {entry.getArgument(0), builder.getF64FloatAttr(n)},
+    };
+  };
+  auto result = qco::verify(entry, entry, {}, power(32.), power(32.));
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Unsupported);
+
+  // Both powers pass separately. Their RMS distance is 6e-11 / sqrt(2),
+  // but using the adjoint as the inverse would give 2e-11 / sqrt(2).
+  qco::VerificationOptions options{.tolerance = 3e-11};
+  result = qco::verify(entry, entry, options, power(1.), power(-2.));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  options.method = Method::Alternating;
+  result = qco::verify(entry, entry, options, power(1.), power(-2.));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 } // namespace
 } // namespace mqt::test::compiler
