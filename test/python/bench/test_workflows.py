@@ -15,7 +15,6 @@ from fractions import Fraction
 import pytest
 
 from mqt.core.bench import (
-    bell,
     bv,
     dj,
     fan_out,
@@ -31,15 +30,13 @@ from mqt.core.bench import (
     qpe,
     repeat_until_success,
     simon,
-    superdense_coding,
     teleportation,
     w_state,
 )
 from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
-    bell.Bell
-    | bv.BV
+    bv.BV
     | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
@@ -54,7 +51,6 @@ ReferenceBenchmark = (
     | qpe.QPE
     | repeat_until_success.RepeatUntilSuccess
     | simon.Simon
-    | superdense_coding.SuperdenseCoding
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -63,7 +59,6 @@ ReferenceBenchmark = (
 @pytest.mark.parametrize(
     "benchmark",
     [
-        pytest.param(bell.Bell(bell.Options(pairs=2)), id="bell"),
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
         pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
@@ -93,9 +88,6 @@ ReferenceBenchmark = (
         pytest.param(qpe.QPE(qpe.Options(precision=2, phase=Fraction(1, 8), method=qpe.Method.ITERATIVE)), id="qpe"),
         pytest.param(repeat_until_success.RepeatUntilSuccess(), id="repeat-until-success"),
         pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
-        pytest.param(
-            superdense_coding.SuperdenseCoding(superdense_coding.Options(message="1011")), id="superdense-coding"
-        ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

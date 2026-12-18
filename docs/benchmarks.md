@@ -436,21 +436,6 @@ comparisons across versions.
 
 ## Benchmark families
 
-### Bell pairs
-
-Set `pairs` to the number of independent Bell pairs (1–1074). The `bell`
-benchmark prepares $(|00\rangle+|11\rangle)/\sqrt{2}$ on each pair of
-neighboring qubits. With $m$ pairs, each $2m$-bit outcome has probability
-$2^{-m}$ if both bits in every pair agree, and zero otherwise.
-
-```{code-cell} ipython3
-from mqt.core.bench import bell
-
-pairs = bell.Bell(bell.Options(pairs=2))
-for outcome in ("0011", "0110"):
-    print(outcome, pairs.probability(outcome))
-```
-
 ### Deutsch–Jozsa
 
 The `dj` benchmark uses an affine Boolean oracle
@@ -945,9 +930,9 @@ Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
 The `simon` benchmark interleaves each input qubit with its corresponding output
 qubit. Its oracle maps $x$ and $x\oplus s$ to the same value. Measuring the
 input register gives each string $y$ with $y\cdot s=0\bmod 2$ probability
-$2^{1-n}$. All other outcomes have probability zero. The width limits for
-Simon's algorithm and Bell pairs keep nonzero probabilities representable in
-double precision.
+$2^{1-n}$. All other outcomes have probability zero. At $n=1075$, the nonzero
+probability is $2^{-1074}$, the smallest positive value representable in double
+precision.
 
 Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
 uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
@@ -961,23 +946,6 @@ for k in range(8):
     outcome = f"{k:03b}"
     if probability := period.probability(outcome):
         print(outcome, probability)
-```
-
-### Superdense coding
-
-The `superdense-coding` benchmark accepts a binary `message` of 2–1,000,000
-bits. Alice and Bob share a GHZ state with one qubit per bit. Alice encodes the
-message on all but Bob's qubit and sends her qubits to Bob. Bob reverses the GHZ
-preparation and measures the entire register. The ideal output is the original
-message, including any leading zeros. Two bits give the standard Bell-pair
-protocol.
-
-```{code-cell} ipython3
-from mqt.core.bench import superdense_coding
-from mqt.core.mlir import sample
-
-coding = superdense_coding.SuperdenseCoding(superdense_coding.Options(message="0010"))
-print(sample(coding.generate(), shots=64, seed=17))
 ```
 
 ### W-state preparation

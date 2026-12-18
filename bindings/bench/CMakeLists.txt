@@ -8,7 +8,6 @@
 
 set(BENCH_SOURCES
     register_bench.cpp
-    register_bell.cpp
     register_bv.cpp
     register_dj.cpp
     register_fan_out.cpp
@@ -27,7 +26,6 @@ set(BENCH_SOURCES
     register_routing.cpp
     register_shor.cpp
     register_simon.cpp
-    register_superdense_coding.cpp
     register_teleportation.cpp
     register_w_state.cpp)
 

@@ -23,6 +23,10 @@ namespace mqt::bench {
 
 /// Parameters for Simon's algorithm.
 struct SimonOptions {
+  /// Maximum width that keeps nonzero probabilities representable.
+  ///
+  /// At 1,075 bits, each valid outcome has probability \f$2^{-1074}\f$,
+  /// the smallest positive `double`.
   static constexpr size_t MAX_BITS = 1'075;
 
   /// Nonzero big-endian bitstring that gives the oracle's XOR period.

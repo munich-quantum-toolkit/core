@@ -30,7 +30,7 @@ SmallVector<Value> simon(qc::QCProgramBuilder& builder,
                          const Simon& benchmark) {
   const auto& hidden = benchmark.options().hiddenBitstring;
   const auto width = static_cast<int64_t>(hidden.size());
-  // Keep entangled input and output wires adjacent in the decision diagram.
+  // Each input qubit occupies an even index, followed by its output qubit.
   auto qubits = builder.allocQubitRegisterStorage(2 * width, "q");
   auto result =
       builder.allocClassicalBitRegister(width, benchmark.output().name);
@@ -54,7 +54,6 @@ SmallVector<Value> simon(qc::QCProgramBuilder& builder,
       builder.cx(control, builder.loadQubit(qubits, output));
     });
   });
-  // Apply the final Hadamards from the DD root down for dense periods.
   auto lastInput = builder.indexConstant(2 * (width - 1));
   builder.scfFor(0, 2 * width, 2, [&](Value offset) {
     auto input = arith::SubIOp::create(builder, lastInput, offset);

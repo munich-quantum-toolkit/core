@@ -40,6 +40,7 @@ SmallVector<Value> dj(qc::QCProgramBuilder& builder, const DJ& benchmark) {
   if (benchmark.options().offset) {
     builder.x(flag);
   }
+  // Index the mask in the loop so the IR operation count stays constant.
   builder.scfFor(0, width, 1, [&](Value index) {
     builder.scfIf(mask[index],
                   [&] { builder.cx(builder.loadQubit(query, index), flag); });
