@@ -24,6 +24,7 @@ add_mlir_conversion_library(
   MLIRCBitDialect
   MLIRMQTDialect
   MLIRQCODialect
+  MLIRQCOTransforms
   MLIRTransforms)
 
 mqt_mlir_target_use_project_options(MLIRJeffToQCO)
