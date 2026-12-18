@@ -49,6 +49,16 @@ bool mlir::mqt::preservesProgramQubits(Operation* operation) {
   return environment && environment.getCompilationTarget().getGateSet();
 }
 
+bool mlir::mqt::usesVirtualCZ(ModuleOp moduleOp) {
+  auto env = moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name);
+  return env && env.getRoutingTarget() &&
+         llvm::any_of(env.getCompilationTarget().getOperations(), [](auto op) {
+           auto name =
+               op.getCanonicalName() ? op.getCanonicalName() : op.getName();
+           return name.getValue().trim().equals_insensitive("move");
+         });
+}
+
 LogicalResult
 PayloadFormatAttr::verify(const function_ref<InFlightDiagnostic()> emitError,
                           const StringAttr id, const StringAttr version,

@@ -650,12 +650,12 @@ TEST_F(CompilerPipelineTest, CancelCommutingControlledPaulis) {
   check(environment, "cz a,b; cx a,c; rz(0.31) a; cz b,d; cz b,a;", 2);
   check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx a,b;", 2);
   check(environment, "cy a,b; cy a,c; ry(0.79) b; cy d,b; cy a,b;", 2);
-  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 4);
-  check(environment, "cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 4);
+  check(environment, "cx a,b; cx a,c; cx d,b; sx b; cx b,a;", 3);
+  check(environment, "cx a,b; cx a,c; cx d,b; rz(0.31) b; cx a,b;", 3);
   check(environment, "cz a,b; cz a,c; barrier b; cz b,d; cz b,a;", 4);
-  // RZ(pi) squares to -I, a relative phase under control.
+  // Cancel both controlled rotations and retain the relative phase.
   check(environment,
-        "crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 4);
+        "crz(pi) a,b; rz(0.319) a; cx a,c; cp(0.43) b,d; crz(pi) a,b;", 2);
 
   using Capability = CompilerTarget::OperationCapability;
   const auto native = [](std::initializer_list<Capability> gates) {

@@ -60,9 +60,13 @@ void printArray(AsmPrinter& printer, const llvm::ArrayRef<Element> elements) {
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h.inc" // IWYU pragma: export
 
 namespace mlir {
+class ModuleOp;
 class Operation;
 namespace mqt {
 /// Whether the enclosing target requires retaining the program qubit interface.
 [[nodiscard]] bool preservesProgramQubits(Operation* operation);
+
+/// Whether a routed CZ can require additional MOVEs on the physical target.
+[[nodiscard]] bool usesVirtualCZ(ModuleOp moduleOp);
 } // namespace mqt
 } // namespace mlir

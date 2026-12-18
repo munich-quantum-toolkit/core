@@ -9,7 +9,7 @@
  */
 
 #include "mqt/Compiler/Target.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -419,15 +419,7 @@ void cancelMultiControlledPairs(Block& block, IRRewriter& rewriter,
 
 bool cancelCommutingPairs(ModuleOp moduleOp,
                           const CompilerTarget::SynthesisBasis* basis) {
-  // Removing a virtual CZ can force extra MOVEs after QCO lowering.
-  auto env =
-      moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
-  if (env && env.getRoutingTarget() &&
-      llvm::any_of(env.getCompilationTarget().getOperations(), [](auto op) {
-        auto name =
-            op.getCanonicalName() ? op.getCanonicalName() : op.getName();
-        return name.getValue().trim().equals_insensitive("move");
-      })) {
+  if (mqt::usesVirtualCZ(moduleOp)) {
     return false;
   }
   bool changed = false;
