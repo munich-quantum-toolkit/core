@@ -306,13 +306,21 @@ result = measure q;
   }
 }
 
-TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
-  for (const auto& [body, conditional] : {
-           std::pair{"out[1] = measure q[0];", false},
-           std::pair{"for int i in [0:1] { out[i] = measure q[1-i]; }", false},
-           std::pair{"h q[1]; bit take = measure q[1]; "
-                     "if (take) { out[1] = measure q[0]; }",
-                     true},
+TEST_F(CompilerPipelineTest,
+       InitializesObservableBitsAcrossAdaptiveQIRPipelines) {
+  for (const auto& [body, expected, needsZero] : {
+           std::tuple{"out[1] = measure q[0];", std::set<std::string>{"010"},
+                      true},
+           std::tuple{"for int i in [0:1] { out[i] = measure q[1-i]; }",
+                      std::set<std::string>{"010"}, true},
+           std::tuple{"h q[1]; bit take = measure q[1]; "
+                      "if (take) { out[1] = measure q[0]; }",
+                      std::set<std::string>{"000", "010"}, true},
+           std::tuple{"for int i in [0:2] { out[i] = measure q[0]; }",
+                      std::set<std::string>{"111"}, false},
+           std::tuple{"for int i in [0:2] { if (out[i]) { x q[0]; } "
+                      "out[i] = measure q[0]; }",
+                      std::set<std::string>{"111"}, true},
        }) {
     SCOPED_TRACE(body);
     auto qc = QCProgram::fromOpenQASMString(
@@ -328,16 +336,13 @@ TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
     for (auto* qir : {&*direct, &std::get<QIRProgram>(*compiled)}) {
       auto ir = std::move(*qir).intoLLVMIR();
       ASSERT_TRUE(succeeded(ir));
-      EXPECT_NE(ir->find("call void @__quantum__rt__bool_record_output"),
-                std::string::npos);
+      EXPECT_EQ(StringRef(*ir).contains(
+                    "call void @__quantum__rt__bool_record_output"),
+                needsZero);
       auto session = value(::qir::JitSession::create(
           *ir, "unwritten-bits", ::qir::Execution::Sampling, 42));
       std::vector<std::string> samples;
       ASSERT_EQ(value(session->sample(32, samples)), 0);
-      std::set<std::string> expected{"010"};
-      if (conditional) {
-        expected.emplace("000");
-      }
       EXPECT_EQ(std::set<std::string>(samples.begin(), samples.end()),
                 expected);
     }
