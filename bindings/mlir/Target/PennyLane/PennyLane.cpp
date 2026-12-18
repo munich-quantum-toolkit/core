@@ -55,6 +55,7 @@ using Samples =
 static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
                           const nb::object& tape, const nb::object& wires) {
   const auto declared = wires.is_none() ? tape.attr("wires") : wires;
+  // Import pennylane2 directly once we drop Classic (#3618).
   const auto modules = nb::borrow<nb::dict>(PyImport_GetModuleDict());
   const auto sdk = nb::module_::import_(
       modules.contains("pennylane2") ? "pennylane2" : "pennylane");
