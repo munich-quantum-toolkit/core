@@ -55,7 +55,7 @@ static Attribute getLiteral(Operation* op) {
     return {};
   }
   if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
-    return literal.getValue();
+    return literal.getProperties().value;
   }
   Attribute attr;
   return matchPattern(op, m_Constant(&attr)) ? attr : Attribute{};
