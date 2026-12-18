@@ -89,6 +89,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2148,39 +2149,11 @@ static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
   }
 }
 
-namespace {
-
-struct PairEdits {
-  struct Replacement {
-    FusableTwoQubitRun run;
-    Selection selection;
-    decomposition::TwoQubitNativeDecomposition native;
-  };
-  SmallVector<UnitaryOpInterface> deletions;
-  SmallVector<Replacement, 0> replacements;
-
-  void apply(NativeEmission& emission,
-             CompilerTarget::SynthesisBasis basis) const {
-    for (auto gate : deletions) {
-      emission.rewriter.replaceOp(gate, gate.getInputQubits());
-    }
-    // Frame propagation may have erased cached angle literals.
-    emission.angles.clear();
-    for (const auto& [run, selection, native] : replacements) {
-      emission.needsOrientation = true;
-      basis.entangler = selection.entangler;
-      replaceRun(emission.rewriter, run, native, basis, selection.reverse,
-                 emission.constant(run.tailA.getLoc()));
-    }
-  }
-};
-
-} // namespace
-
-static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
-                                               const CompilerTarget& target,
-                                               NativeCostAnalysis& analysis,
-                                               const SiteMap& sites) {
+/// Returns whether pairing separated runs reduced the native two-qubit count.
+static bool pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
+                       NativeCostAnalysis& analysis, const SiteMap& sites,
+                       NativeEmission& emission,
+                       CompilerTarget::SynthesisBasis basis) {
   const auto placement = [&](const FusableTwoQubitRun& run) {
     auto head = run.ops.front();
     return getOperationSites(head.getInputQubits(), &sites);
@@ -2230,42 +2203,42 @@ static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
   }
 
   // Check the whole proposal before touching any wire.
-  PairEdits edits;
+  SmallVector<UnitaryOpInterface> deletions;
+  SmallVector<
+      std::tuple<size_t, Selection, decomposition::TwoQubitNativeDecomposition>>
+      replacements;
   int64_t savings = 0;
   for (const auto& [index, saved] : originals) {
     const auto& [original, count] = saved;
-    auto& run = runs[index];
+    const auto& run = runs[index];
     if (auto gate = removableGate(run, run.composed.adjoint() * original)) {
-      edits.deletions.push_back(gate);
+      deletions.push_back(gate);
       ++savings;
       continue;
     }
     auto choice =
         analysis.decompose(run.composed, target, knownSites(placement(run)));
     if (!choice) {
-      return std::nullopt;
+      return false;
     }
-    const auto& native = *choice->native;
-    const auto gate = choice->selection.entangler.gate;
-    const auto matrix =
-        gate == CompilerTarget::GateKind::SQRTISWAP
-            ? XXPlusYYOp::unitaryMatrix(-std::numbers::pi / 2., 0.)
-            : decomposition::cachedNativeBasisDecomposer(gate).basisMatrix();
-    if (!decomposition::unitaryMatrix(native, matrix)
-             .isApprox(choice->selection.reverse
-                           ? run.composed.reorderForQubits(1, 0)
-                           : run.composed,
-                       decomposition::WEYL_TOLERANCE)) {
-      return std::nullopt;
-    }
-    savings += static_cast<int64_t>(count);
-    savings -= native.numBasisUses;
-    edits.replacements.push_back({std::move(run), choice->selection, native});
+    savings += static_cast<int64_t>(count) - choice->native->numBasisUses;
+    replacements.emplace_back(index, choice->selection, *choice->native);
   }
   if (savings <= 0) {
-    return std::nullopt;
+    return false;
   }
-  return edits;
+  for (auto gate : deletions) {
+    emission.rewriter.replaceOp(gate, gate.getInputQubits());
+  }
+  // Frame propagation may have erased cached angle literals.
+  emission.angles.clear();
+  for (const auto& [index, selection, native] : replacements) {
+    emission.needsOrientation = true;
+    basis.entangler = selection.entangler;
+    replaceRun(emission.rewriter, runs[index], native, basis, selection.reverse,
+               emission.constant(runs[index].tailA.getLoc()));
+  }
+  return true;
 }
 
 namespace {
@@ -2611,11 +2584,10 @@ protected:
           return signalPassFailure();
         }
       }
-      auto edits = planBlockPairs(moduleOp, target, analysis, *sites);
-      if (!edits) {
+      if (!pairBlocks(moduleOp, target, analysis, *sites, emission,
+                      *emissionBasis)) {
         break;
       }
-      edits->apply(emission, *emissionBasis);
     }
     // Pairing only follows qubit wires, so normalize global phases once.
     phases.flush(rewriter);

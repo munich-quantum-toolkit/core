@@ -229,11 +229,6 @@ public:
   /// Coordinates must come from a successful Weyl decomposition.
   [[nodiscard]] uint8_t numBasisGates(std::array<double, 3> coordinates) const;
 
-  /// The basis gate used to reconstruct a native decomposition.
-  [[nodiscard]] Matrix4x4 basisMatrix() const {
-    return basisWeyl.unitaryMatrix();
-  }
-
   /// Decomposes @p targetUnitary using this cached basis decomposer.
   ///
   /// Only the target undergoes Weyl decomposition; basis precomputation from
