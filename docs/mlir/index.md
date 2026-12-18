@@ -21,6 +21,8 @@ classical data can each use a suitable representation:
   collections of qubits such as registers.
 - The {doc}`CBit dialect <CBit>` represents initialized classical-bit registers
   shared by QC and QCO.
+- The {doc}`ZX dialect <ZX>` represents linear maps as graphs with symbolic
+  phases and an explicit scalar.
 
 These dialects define various canonicalization patterns and transformation
 passes that enable the compilation of quantum programs to native quantum
@@ -171,6 +173,7 @@ QC
 QCO
 QTensor
 CBit
+ZX
 Transforms
 Conversions
 ```
