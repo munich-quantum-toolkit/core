@@ -16,6 +16,7 @@ from typing import Annotated, Any, Generic, Literal, Self, SupportsFloat, TypeAl
 
 import numpy as np
 import pennylane.tape
+import pennylane2.core.qscript
 import qiskit.circuit
 import qiskit.providers
 import qiskit.transpiler
@@ -1002,8 +1003,12 @@ class QCProgram(Program):
         """
 
     @staticmethod
-    def from_pennylane(tape: pennylane.tape.QuantumScript, *, wires: Sequence[Hashable] | None = None) -> QCProgram:
-        """Translate a preprocessed PennyLane {py:class}`~pennylane.tape.QuantumScript` to QC MLIR.
+    def from_pennylane(
+        tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript,
+        *,
+        wires: Sequence[Hashable] | None = None,
+    ) -> QCProgram:
+        """Translate a preprocessed PennyLane {py:class}`~pennylane2.core.qscript.QuantumScript` to QC MLIR.
 
         The tape must contain supported native gates after decomposition, measurement
         basis rotations, and mid-circuit measurement deferral. Touched wires are measured;

@@ -1331,7 +1331,7 @@ struct NativeEmission {
   bool hasSwaps;
   bool needsOrientation = false;
   Block* block = nullptr;
-  DenseMap<uint64_t, Value> angles;
+  DenseMap<uint64_t, Value> angles{0};
 
   auto constant(Location loc) {
     return [this, loc](double value) { return angle(loc, value); };

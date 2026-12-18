@@ -55,8 +55,11 @@ using Samples =
 static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
                           const nb::object& tape, const nb::object& wires) {
   const auto declared = wires.is_none() ? tape.attr("wires") : wires;
-  const auto dynamicWire =
-      nb::module_::import_("pennylane.wires").attr("DynamicWire");
+  // Import pennylane2 directly once we drop Classic (#3618).
+  const auto modules = nb::borrow<nb::dict>(PyImport_GetModuleDict());
+  const auto sdk = nb::module_::import_(
+      modules.contains("pennylane2") ? "pennylane2" : "pennylane");
+  const auto dynamicWire = sdk.attr("wires").attr("DynamicWire");
   nb::dict wireMap;
   size_t width = 0;
   for (const auto wire : nb::borrow<nb::iterable>(declared)) {
@@ -77,7 +80,7 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     }
     return result;
   };
-  const auto modifiers = nb::module_::import_("pennylane.ops.op_math");
+  const auto modifiers = sdk.attr("ops").attr("op_math");
   const auto adjoint = modifiers.attr("Adjoint");
   const auto controlled = modifiers.attr("Controlled");
   for (const auto handle : nb::borrow<nb::iterable>(tape.attr("operations"))) {
@@ -85,11 +88,10 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
     bool inverse = false;
     std::vector<QubitIdType> controls;
     std::vector<bool> controlValues;
-    while (nb::isinstance(operation, adjoint) ||
-           nb::isinstance(operation, controlled)) {
+    while (true) {
       if (nb::isinstance(operation, adjoint)) {
         inverse = !inverse;
-      } else {
+      } else if (nb::isinstance(operation, controlled)) {
         const auto outer = indices(operation.attr("control_wires"));
         controls.insert(controls.end(), outer.begin(), outer.end());
         for (const auto value :
@@ -100,6 +102,8 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
           }
           controlValues.push_back(truth != 0);
         }
+      } else {
+        break;
       }
       operation = operation.attr("base");
     }
@@ -151,10 +155,12 @@ static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
       continue;
     }
     if (name == "QubitUnitary") {
+      // JAX cannot cast to complex128 when 64-bit mode is disabled.
+      const auto values = nb::module_::import_("numpy").attr(
+          "ascontiguousarray")(operation.attr("parameters")[0], "complex128");
       const auto matrix =
           nb::cast<nb::ndarray<const std::complex<double>, nb::ndim<2>,
-                               nb::c_contig, nb::device::cpu>>(
-              operation.attr("parameters")[0]);
+                               nb::c_contig, nb::device::cpu>>(values);
       if (matrix.shape(0) != matrix.shape(1)) {
         throw nb::value_error("QubitUnitary matrix must be square");
       }
@@ -247,7 +253,8 @@ Args:
 Byte parameters are copied so later submissions do not borrow Python storage.
 )doc")
       .def("compile", &compileCircuit, "tape"_a, "wires"_a,
-           nb::sig("def compile(self, tape: pennylane.tape.QuantumScript, "
+           nb::sig("def compile(self, tape: pennylane.tape.QuantumScript | "
+                   "pennylane2.core.qscript.QuantumScript, "
                    "wires: collections.abc.Sequence[collections.abc.Hashable]"
                    ") -> mqt.core.mlir.CompiledProgram | None"),
            R"doc(Compile a preprocessed tape for this context's target.

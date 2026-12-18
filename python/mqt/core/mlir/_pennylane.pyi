@@ -13,6 +13,7 @@ from typing import Annotated
 
 import numpy as np
 import pennylane.tape
+import pennylane2.core.qscript
 from numpy.typing import NDArray
 
 import mqt.core.mlir
@@ -46,7 +47,7 @@ class Context(_ExecutionContext):
         """
 
     def compile(
-        self, tape: pennylane.tape.QuantumScript, wires: Sequence[Hashable]
+        self, tape: pennylane.tape.QuantumScript | pennylane2.core.qscript.QuantumScript, wires: Sequence[Hashable]
     ) -> mqt.core.mlir.CompiledProgram | None:
         """Compile a preprocessed tape for this context's target.
 

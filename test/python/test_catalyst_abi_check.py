@@ -26,6 +26,15 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.catalyst_abi
 
+RELEASES = json.dumps({
+    "releases": {
+        "0.15.0": [{"yanked": False}],
+        "0.16.0b4": [{"yanked": False}],
+        "0.16.0b5": [{"yanked": True}],
+        "0.17.0.dev1": [{"yanked": False}],
+    },
+}).encode()
+
 
 @pytest.fixture
 def canary() -> ModuleType:
@@ -55,13 +64,13 @@ def test_header_drift(
 ) -> None:
     """The canary accepts identical headers and names an altered ABI header."""
     root = Path(__file__).parents[2]
-    snapshot = root / "vendor/catalyst/0.15.0"
+    snapshot = root / "vendor/catalyst/0.16.0b3"
 
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
-        assert "/v0.16.0/" in url
+            return BytesIO(RELEASES)
+        assert "/v0.16.0b4/" in url
         name = f"include/{url.rsplit('/', 1)[1]}"
         if name == changed and missing:
             with HTTPError(url, 404, "Not Found", Message(), BytesIO()) as error:
@@ -86,7 +95,7 @@ def test_download_failure(
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if not metadata and url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
+            return BytesIO(RELEASES)
         raise error
 
     monkeypatch.setattr(canary.urllib.request, "urlopen", download)
@@ -106,7 +115,7 @@ def test_connection_reset_during_read(canary: ModuleType, monkeypatch: pytest.Mo
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
+            return BytesIO(RELEASES)
         return DisconnectedResponse()
 
     monkeypatch.setattr(canary.urllib.request, "urlopen", download)
@@ -121,7 +130,7 @@ def test_http_failure(canary: ModuleType, monkeypatch: pytest.MonkeyPatch, statu
     def download(url: str, *, timeout: int) -> BytesIO:
         assert timeout == 30
         if not metadata and url == "https://pypi.org/pypi/pennylane-catalyst/json":
-            return BytesIO(json.dumps({"info": {"version": "0.16.0"}}).encode())
+            return BytesIO(RELEASES)
         with HTTPError(url, status, "Unavailable", Message(), BytesIO()) as error:
             raise error
 

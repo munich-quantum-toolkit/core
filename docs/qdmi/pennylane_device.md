@@ -23,25 +23,36 @@ remote resources.
 
 ## Install
 
-Install MQT Core with the optional PennyLane dependency:
+The PennyLane 2 beta requires CPython 3.12–3.14 for this integration.
+Free-threaded builds are unsupported. On Python 3.11 or 3.15, the command below
+installs MQT Core without PennyLane 2.
 
 ```bash
-uv pip install "mqt-core[pennylane]"
+uv pip install "mqt-core[pennylane2]"
 ```
 
-For compilation with `qp.qjit`, also install Catalyst:
+| Platform                          | Ordinary QNodes | Catalyst (`@qp.qjit`) |
+| --------------------------------- | --------------- | --------------------- |
+| Linux (x86-64 or AArch64)         | Yes             | Yes                   |
+| macOS 15 or newer (Apple silicon) | Yes             | Yes                   |
+| Windows (x86-64)                  | Yes             | No                    |
+| Windows (ARM64)                   | No              | No                    |
+
+On Windows, use Windows Subsystem for Linux (WSL) to run compiled QNodes.
+PennyLane 2 installs Catalyst 0.16.0b3 or newer on supported Linux and macOS
+systems. MQT Core warns when loading a Catalyst minor version newer than 0.16.
+An incompatible native interface can crash the process.
+
+For PennyLane Classic on CPython 3.11.5–3.15, use `mqt-core[pennylane]` and
+`import pennylane as qp`. To compile Classic QNodes, use CPython 3.11.5–3.14 and
+install Catalyst 0.15 in a separate environment.
 
 ```bash
-uv pip install "mqt-core[pennylane,catalyst]"
+uv pip install "mqt-core[pennylane,catalyst]" "pennylane-catalyst==0.15.*"
 ```
 
-Catalyst is optional for ordinary QNodes. The extra installs a stable Catalyst
-release from 0.15 and below 1.0 on supported Python versions and platforms. MQT
-Core tests the 0.15.0 device interface and warns once when loading a newer minor
-version. Because Catalyst uses a native device interface, an incompatible ABI
-can crash the process. See the
-[Catalyst installation guide](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/installation.html)
-for platform requirements.
+If both SDKs are installed, import the one you want before loading the MQT Core
+plugin. Direct plugin imports default to Classic. Restart Python to switch SDKs.
 
 ## Configure a device
 
@@ -49,7 +60,7 @@ Select the local simulator by its stable device ID. The seed makes sampling
 reproducible.
 
 ```{code-cell} ipython3
-import pennylane as qp
+import pennylane2 as qp
 
 device = qp.device("mqt.ddsim.default", wires=2, seed=7)
 ```
@@ -90,7 +101,7 @@ to finite-shot fluctuations in their relative frequencies.
 
 Use `@qp.qjit` on the same device to compile a QNode with Catalyst:
 
-```python
+```{code-cell} ipython3
 @qp.qjit
 @qp.qnode(device, shots=1000)
 def compiled_expectation(angle):
@@ -103,10 +114,8 @@ value = compiled_expectation(0.4)
 print(f"Compiled expectation: {value}")
 ```
 
-The default `qp.qjit` mode applies PennyLane preprocessing and supports
-parameter-shift gradients. Catalyst also offers experimental program capture;
-its current preprocessing and differentiation limits are described under
-[Supported gate-level scope](#supported-gate-level-scope).
+The example measures Z in the computational basis. For other bases, apply
+[measurement transforms](#supported-gate-level-scope) before compilation.
 
 ## Program conversion
 
@@ -188,9 +197,11 @@ To inspect or transform a circuit without opening a device session, import a
 preprocessed tape with {py:meth}`~mqt.core.mlir.QCProgram.from_pennylane`:
 
 ```{code-cell} ipython3
+from pennylane2.core import QuantumScript
+
 from mqt.core.mlir import QCProgram
 
-tape = qp.tape.QuantumScript(
+tape = QuantumScript(
     [qp.Hadamard("a"), qp.CNOT(wires=["a", "b"])],
     [qp.sample(wires=["a", "b"])],
 )
@@ -214,7 +225,7 @@ stable ID of another QDMI device. Applications may also construct the generic
 class directly:
 
 ```python
-import pennylane as qp
+import pennylane2 as qp
 
 from mqt.core.plugins.pennylane import QDMIDevice
 from mqt.core.qdmi import CustomJobParameter
@@ -321,20 +332,24 @@ persistent wires and one temporary wire, use
 With Catalyst, `BasisState` accepts runtime bit arrays and reordered wire
 subsets. It must precede every other operation; repeated preparation and resets
 are unsupported. `QubitUnitary` accepts runtime matrices on at most two wires,
-including controls, and supports adjoints and negative controls. Both operations
-support `capture=True`. Larger matrices and general `StatePrep` require
-PennyLane decomposition.
+including controls, and supports adjoints and negative controls. Larger matrices
+and general `StatePrep` require decomposition.
 
-Both capture modes support computational-basis samples, counts, probabilities,
-and Z/product expectations and variances. Under `capture=True`, apply explicit
-basis changes and observable splitting for other measurements:
+Ordinary QNodes support ECR, SX, U1, U2, and U3 directly. With PennyLane 2,
+Catalyst captures the program and decomposes gates for the device by default.
+With Classic, use the default tape frontend. If you enable capture on Classic,
+apply `qp.transforms.decompose` to the QNode with the operations from
+`qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")`
+as the gate set.
 
-```python
-import catalyst
+Computational-basis samples, counts, probabilities, and expectations and
+variances of Z products work directly under capture. Catalyst can warn about
+missing measurement transforms even for these observables. To measure a sum in
+different bases, split the observable and diagonalize each term.
 
-
-@qp.qjit(capture=True, skip_preprocess=True)
-@catalyst.passes.diagonalize_measurements
+```{code-cell} ipython3
+@qp.qjit
+@qp.transform(pass_name="diagonalize-final-measurements")
 @qp.transform(pass_name="split-non-commuting")
 @qp.qnode(device, shots=1000)
 def captured_expectation(angle):
@@ -347,29 +362,23 @@ def captured_expectation(angle):
 value = captured_expectation(0.4)
 ```
 
-`skip_preprocess=True` selects the explicit transforms above instead of the tape
-preprocessing pipeline. The splitting pass supports expectations only; use
-diagonalization alone for a variance. For gate decomposition under capture, load
-Catalyst's capabilities with
-`qp.devices.DeviceCapabilities.from_toml_file(device.config_filepath, "qjit")`
-and pass `set(capabilities.operations)` as the `gate_set` of
-`qp.transforms.decompose` on the QNode.
+For a variance, apply diagonalization alone. The legacy tape frontend
+(`@qp.qjit(capture=False)`) applies measurement-basis changes automatically.
 
-ECR, SX, U1, U2, and U3 use native MQT Core gates in ordinary QNodes. Catalyst
-lowers them through decomposition; program capture currently requires the
-explicit transform. The default `qp.qjit` mode applies decomposition
-automatically.
+Both modes support parameter-shift gradients of expectations and probabilities.
+Do not differentiate `qp.var` under capture. Catalyst 0.16.0b3 can return an
+[incorrect gradient](https://github.com/PennyLaneAI/catalyst/issues/3598).
+For a Pauli observable, compute the variance as one minus the squared
+expectation and differentiate that expression instead.
 
-Catalyst counts return arrays rather than dictionaries. Non-capture shot vectors
-support samples only; capture does not support shot vectors or QNode
-differentiation. Native device gradients and variance gradients are unsupported.
-Parameter broadcasting requires an explicit supported transform. Compiled counts
-and probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples
-for large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random
-stream and leaves the device's seed sequence available for other executions.
-Without a Catalyst seed, compiled QNodes draw from the device's seed sequence.
-See
-[Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/stable/dev/sharp_bits.html).
+Catalyst returns counts as arrays. For shot vectors, use `capture=False` and
+return samples. The device does not provide native gradients. Parameter
+broadcasting requires an explicit supported transform. Compiled counts and
+probabilities allocate $2^{n}$ entries for $n$ measured wires; use samples for
+large registers. A `qp.qjit(seed=...)` invocation uses Catalyst's random stream
+and leaves the device's seed sequence available for other executions. Without a
+Catalyst seed, compiled QNodes draw from the device's seed sequence. See
+[Catalyst's limitations](https://docs.pennylane.ai/projects/catalyst/en/latest/dev/sharp_bits.html).
 
 ## Recovering results after a failure
 
@@ -386,7 +395,7 @@ prepared. QNode preprocessing happens before `execute()` and does not update it.
 To recover a QNode's measurement values, save its executable tapes and
 postprocessor **before execution**. For the Bell-state QNode above, use
 PennyLane's
-[`construct_batch`](https://docs.pennylane.ai/en/stable/code/api/pennylane.workflow.construct_batch.html):
+[`construct_batch`](https://docs.pennylane.ai/en/latest/code/api/pennylane2.workflow.construct_batch.html):
 
 ```{code-cell} ipython3
 tapes, postprocess = qp.workflow.construct_batch(bell_state, level="device")()
