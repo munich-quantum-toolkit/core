@@ -66,8 +66,11 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/Sequence.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -722,9 +725,11 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
     }
   }
   if (coordinates_.empty()) {
-    coordinates_.resize(CACHE_SIZE);
+    // Pair scoring tries up to nine axis combinations per pair. Routing
+    // already has a shared table and only needs a small collision buffer.
+    coordinates_.resize(shared_ != nullptr ? CACHE_SIZE : 512);
   }
-  auto& entry = coordinates_[hash % CACHE_SIZE];
+  auto& entry = coordinates_[hash % coordinates_.size()];
   if (!entry || !sameMatrix(entry->matrix, matrix)) {
     entry.emplace(matrix, compute());
   }
@@ -1574,6 +1579,18 @@ static bool reducesNativeCost(const FusableTwoQubitRun& run, size_t fusedCost,
   return false;
 }
 
+static void replaceRun(IRRewriter& rewriter, const FusableTwoQubitRun& run,
+                       const decomposition::TwoQubitNativeDecomposition& native,
+                       const CompilerTarget::SynthesisBasis& basis,
+                       bool reverseEntangler = false,
+                       function_ref<Value(double)> constant = nullptr) {
+  auto [a, b] = emitFactors(rewriter, run.ops.front(), native, basis,
+                            reverseEntangler, nullptr, constant);
+  rewriter.replaceAllUsesWith(run.tailA, a);
+  rewriter.replaceAllUsesWith(run.tailB, b);
+  eraseFusableRun(rewriter, run);
+}
+
 /// Fuses a constant run only when resynthesis reduces its two-qubit cost.
 ///
 /// Without a target, the original operation count is a conservative bound.
@@ -1623,10 +1640,7 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
     return false;
   }
 
-  auto [a, b] = emitFactors(rewriter, head, *native, basis, reverseEntangler);
-  rewriter.replaceAllUsesWith(run.tailA, a);
-  rewriter.replaceAllUsesWith(run.tailB, b);
-  eraseFusableRun(rewriter, run);
+  replaceRun(rewriter, run, *native, basis, reverseEntangler);
   return true;
 }
 
@@ -1935,6 +1949,285 @@ static bool cleanupWires(ModuleOp moduleOp, bool* needsComposition = nullptr) {
   return succeeded(applyOpPatternsGreedily(worklist, std::move(patterns)));
 }
 
+// --- Pairing separated native runs --------------------------------------- //
+
+// A controlled reflection is I - (I-P) tensor (I-Q) / 2.
+static Matrix4x4 reflection(Matrix2x2 p, Matrix2x2 q) {
+  for (size_t i : {0U, 1U}) {
+    p(i, i) -= 1.;
+    q(i, i) -= 1.;
+  }
+  auto result = Matrix4x4::kron(p * -0.5, q);
+  for (size_t i = 0; i < 4; ++i) {
+    result(i, i) += 1.;
+  }
+  return result;
+}
+
+// If U carries P to a local axis Q on the same wire, every block
+// between spectator states satisfies A P = Q A. For any two such
+// blocks, P must therefore commute with A† B.
+static auto axisFilter(const Matrix4x4& u, size_t wire) {
+  const size_t step = 2 - wire;
+  const auto block = [&](size_t i) {
+    return Matrix2x2::fromElements(u(i, i), u(i, i + step), u(i + step, i),
+                                   u(i + step, i + step));
+  };
+  // The traceless part of A† B must be parallel to P in the Pauli basis.
+  const auto h = block(0).adjoint() * block(1 + wire);
+  const auto weight = std::norm(h(0, 0) - h(1, 1)) +
+                      2. * (std::norm(h(0, 1)) + std::norm(h(1, 0)));
+  return [h, weight](const Matrix2x2& p) {
+    return weight - std::norm((h * p).trace()) <= decomposition::WEYL_TOLERANCE;
+  };
+}
+
+// Keep an axis only if conjugation leaves it on the same wire. The
+// spectator-zero submatrix gives the candidate. Check all four columns.
+static bool carry(Matrix2x2& axis, const Matrix4x4& u, size_t wire) {
+  auto image = u.adjoint();
+  image.premultiplyByEmbedded1Q(axis, wire);
+  image.premultiplyBy(u);
+  const size_t i = 2 - wire;
+  axis = Matrix2x2::fromElements(image(0, 0), image(0, i), image(i, 0),
+                                 image(i, i));
+  return llvm::equal(image.data, axis.embedInTwoQubit(wire).data,
+                     [](const auto& a, const auto& b) {
+                       constexpr auto eps = decomposition::WEYL_TOLERANCE;
+                       return std::norm(a - b) <= eps * eps;
+                     });
+}
+
+// Deleting G after prefix P changes the run by P† G P on the right.
+// Move the difference into each gate's frame to keep the local factors.
+static UnitaryOpInterface removableGate(const FusableTwoQubitRun& run,
+                                        Matrix4x4 delta) {
+  auto head = run.ops.front();
+  auto a = head.getInputQubit(0);
+  for (auto gate : run.ops) {
+    const unsigned i = gate.getInputQubit(0) == a ? 0 : 1;
+    const bool pair = gate.isTwoQubit();
+    const auto u =
+        pair ? gate.getUnitaryMatrix<Matrix4x4>()->reorderForQubits(i, 1 - i)
+             : gate.getUnitaryMatrix<Matrix2x2>()->embedInTwoQubit(i);
+    if (pair && u.isApprox(delta, decomposition::WEYL_TOLERANCE)) {
+      return gate;
+    }
+    if (pair || i == 0) {
+      a = gate.getOutputQubit(i);
+    }
+    delta = u * delta * u.adjoint();
+  }
+  return {};
+}
+
+// Overlapping pairs share a run. Save its original matrix and count once.
+using OriginalRuns = llvm::MapVector<size_t, std::pair<Matrix4x4, size_t>>;
+
+static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
+                     const DenseMap<Value, size_t>& tails,
+                     OriginalRuns& originals, auto cost) {
+  auto& last = runs.back();
+  auto head = last.ops.front();
+  std::array wires{head.getInputQubit(0), head.getInputQubit(1)};
+  std::array prev{tails.lookup(wires[0]), tails.lookup(wires[1])};
+  // Follow the later predecessor until both wires reach the same run.
+  constexpr size_t maxGap = 16;
+  std::array<SmallVector<std::pair<size_t, unsigned>, maxGap>, 2> gaps;
+  while (prev[0] != prev[1]) {
+    const size_t j = prev[0] > prev[1] ? 0 : 1;
+    if (prev[1 - j] == 0 || gaps[j].size() == maxGap) {
+      return;
+    }
+    const auto& run = runs[prev[j]];
+    const unsigned slot = run.tailA == wires[j] ? 0 : 1;
+    gaps[j].emplace_back(prev[j], slot);
+    auto prior = run.ops.front();
+    wires[j] = prior.getInputQubit(slot);
+    prev[j] = tails.lookup(wires[j]);
+  }
+  if (prev[0] == 0) {
+    return;
+  }
+  auto& first = runs[prev[0]];
+  // Insert the same controlled reflection twice. Transport the second
+  // copy through the gap only while both of its axes stay local.
+  std::array<SmallVector<std::pair<Matrix2x2, Matrix2x2>, 3>, 2> axes;
+  static const std::array PAULIS{
+      XOp::getUnitaryMatrix(),
+      YOp::getUnitaryMatrix(),
+      ZOp::getUnitaryMatrix(),
+  };
+  for (size_t j : {0U, 1U}) {
+    const auto [k, slot] =
+        gaps[j].empty() ? std::pair<size_t, unsigned>{} : gaps[j].back();
+    const auto accepts = axisFilter(runs[k].composed, slot);
+    for (const auto& p : PAULIS) {
+      auto q = p;
+      if (accepts(p) && llvm::all_of(llvm::reverse(gaps[j]), [&](auto link) {
+            return carry(q, runs[link.first].composed, link.second);
+          })) {
+        axes[j].emplace_back(p, q);
+      }
+    }
+    if (axes[j].empty()) {
+      return;
+    }
+  }
+  const auto* saved = originals.find(prev[0]);
+  const auto [original, count] = saved == originals.end()
+                                     ? std::pair{first.composed, first.numTwoQ}
+                                     : saved->second;
+  const bool bare = first.ops.size() == count;
+  auto best = std::pair{first.numTwoQ + last.numTwoQ, false};
+  const auto a = first.composed;
+  const auto b = last.composed;
+  // If either endpoint becomes local, its reflection axes must pass
+  // through that endpoint too. Check them before building either product.
+  const unsigned i = wires[0] == first.tailA ? 0 : 1;
+  const auto inverse = a.adjoint();
+  const auto leftA = axisFilter(inverse, i);
+  const auto leftB = axisFilter(inverse, 1 - i);
+  const auto rightA = axisFilter(b, 0);
+  const auto rightB = axisFilter(b, 1);
+  for (const auto& [p, x] : axes[0]) {
+    for (const auto& [q, y] : axes[1]) {
+      // A tie can still win by avoiding resynthesis.
+      const auto limit = best.first + static_cast<size_t>(best.second);
+      const size_t rightMin = !rightA(x) || !rightB(y);
+      const size_t leftMin = !leftA(p) || !leftB(q);
+      if (leftMin + rightMin >= limit) {
+        continue;
+      }
+      const auto left = (i == 0 ? reflection(p, q) : reflection(q, p)) * a;
+      const auto l = cost(left, first).value_or(limit);
+      if (l + rightMin >= limit) {
+        continue;
+      }
+      const auto right = b * reflection(x, y);
+      const auto r = cost(right, last).value_or(limit);
+      // On ties keep a bare entangler sequence free of local rotations.
+      const bool resynthesize =
+          bare && l + r < limit &&
+          !removableGate(first, left.adjoint() * original);
+      const auto score = std::pair{l + r, resynthesize};
+      if (score < best) {
+        best = score;
+        originals.try_emplace(prev[0], a, first.numTwoQ);
+        originals.try_emplace(runs.size() - 1, b, last.numTwoQ);
+        first.composed = left;
+        last.composed = right;
+        first.numTwoQ = l;
+        last.numTwoQ = r;
+      }
+    }
+  }
+}
+
+namespace {
+
+struct PairEdits {
+  struct Replacement {
+    FusableTwoQubitRun run;
+    Selection selection;
+    decomposition::TwoQubitNativeDecomposition native;
+  };
+  SmallVector<UnitaryOpInterface> deletions;
+  SmallVector<Replacement, 0> replacements;
+
+  void apply(NativeEmission& emission,
+             CompilerTarget::SynthesisBasis basis) const {
+    for (auto gate : deletions) {
+      emission.rewriter.replaceOp(gate, gate.getInputQubits());
+    }
+    // Frame propagation may have erased cached angle literals.
+    emission.angles.clear();
+    for (const auto& [run, selection, native] : replacements) {
+      emission.needsOrientation = true;
+      basis.entangler = selection.entangler;
+      replaceRun(emission.rewriter, run, native, basis, selection.reverse,
+                 emission.constant(run.tailA.getLoc()));
+    }
+  }
+};
+
+} // namespace
+
+static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
+                                               const CompilerTarget& target,
+                                               NativeCostAnalysis& analysis,
+                                               const SiteMap& sites) {
+  const auto placement = [&](const FusableTwoQubitRun& run) {
+    auto head = run.ops.front();
+    return getOperationSites(head.getInputQubits(), &sites);
+  };
+  const auto cost = [&](const Matrix4x4& matrix,
+                        const FusableTwoQubitRun& run) {
+    return analysis.matrixCost(matrix, target, knownSites(placement(run)));
+  };
+  DenseMap<Value, size_t> tails;
+  // Index zero ends a wire and supplies the identity for an empty gap.
+  SmallVector<FusableTwoQubitRun, 0> runs(1);
+  OriginalRuns originals;
+  llvm::SmallPtrSet<Operation*, 8> covered;
+  visitNativeGates(moduleOp, [&](UnitaryOpInterface gate) {
+    if (covered.erase(gate.getOperation())) {
+      return;
+    }
+    if (auto matrix = twoQubitRunMemberMatrix(gate)) {
+      const auto& run =
+          runs.emplace_back(scanFusableTwoQubitRun(gate, *matrix));
+      covered.insert_range(llvm::drop_begin(run.ops));
+      pairRuns(runs, tails, originals, cost);
+      tails[run.tailA] = tails[run.tailB] = runs.size() - 1;
+    }
+  });
+  // Revisit only the runs changed in the first sweep. Pairing can append
+  // to originals, so fix the extent but reread each index.
+  for (const auto j : llvm::seq(originals.size())) {
+    const auto i = originals.getArrayRef()[j].first;
+    pairRuns(MutableArrayRef(runs).take_front(i + 1), tails, originals, cost);
+  }
+
+  // Check the whole proposal before touching any wire.
+  PairEdits edits;
+  int64_t savings = 0;
+  for (const auto& [index, saved] : originals) {
+    const auto& [original, count] = saved;
+    auto& run = runs[index];
+    if (auto gate = removableGate(run, run.composed.adjoint() * original)) {
+      edits.deletions.push_back(gate);
+      ++savings;
+      continue;
+    }
+    auto choice =
+        analysis.decompose(run.composed, target, knownSites(placement(run)));
+    if (!choice) {
+      return std::nullopt;
+    }
+    const auto& native = *choice->native;
+    const auto gate = choice->selection.entangler.gate;
+    const auto matrix =
+        gate == CompilerTarget::GateKind::SQRTISWAP
+            ? XXPlusYYOp::unitaryMatrix(-std::numbers::pi / 2., 0.)
+            : decomposition::cachedNativeBasisDecomposer(gate).basisMatrix();
+    if (!decomposition::unitaryMatrix(native, matrix)
+             .isApprox(choice->selection.reverse
+                           ? run.composed.reorderForQubits(1, 0)
+                           : run.composed,
+                       decomposition::WEYL_TOLERANCE)) {
+      return std::nullopt;
+    }
+    savings += static_cast<int64_t>(count);
+    savings -= native.numBasisUses;
+    edits.replacements.push_back({std::move(run), choice->selection, native});
+  }
+  if (savings <= 0) {
+    return std::nullopt;
+  }
+  return edits;
+}
+
 namespace {
 
 struct FuseTwoQubitGatesPass final
@@ -2236,6 +2529,55 @@ protected:
       signalPassFailure();
       return;
     }
+    // Pair once on the final native gates. Only a successful rewrite
+    // needs another round of local cleanup.
+    for (const bool paired : {false, true}) {
+      if (cleanup_) {
+        cancelCommutingPairs(moduleOp,
+                             emissionBasis ? &*emissionBasis : nullptr);
+      }
+      if (targetBasis && !equatorial) {
+        if (numeric) {
+          composeNumericRuns(moduleOp, *targetBasis, emission);
+        } else {
+          RewritePatternSet patterns(&getContext());
+          decomposition::populateRotationCompositionPatterns(patterns, &target);
+          decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
+              patterns, *targetBasis, &target, &phases);
+          auto config = compositionConfig;
+          if (failed(composeNativeSingleQubitRuns(
+                  moduleOp, std::move(patterns),
+                  config.setListener(emissionListener)))) {
+            signalPassFailure();
+            return;
+          }
+        }
+      }
+
+      phases.flush(rewriter);
+      // Fuse local gates before moving frames to avoid extra pulses.
+      if (targetBasis && (failed(decomposition::propagateZFrames(
+                              rewriter, moduleOp, target)) ||
+                          failed(prepareGlobalPhases(moduleOp, dropGlobalPhases,
+                                                     &rewriter)))) {
+        return signalPassFailure();
+      }
+      if (!cleanup_ || paired || target.entanglerCandidates().empty() ||
+          mqt::usesVirtualCZ(moduleOp)) {
+        break;
+      }
+      if (!uniform) {
+        sites = collectStaticSites(moduleOp, indexed, topology);
+        if (failed(sites)) {
+          return signalPassFailure();
+        }
+      }
+      auto edits = planBlockPairs(moduleOp, target, analysis, *sites);
+      if (!edits) {
+        break;
+      }
+      edits->apply(emission, *emissionBasis);
+    }
     // Uniform capabilities cover both directions of every legal coupling.
     if (emission.needsOrientation && !uniform &&
         llvm::any_of(target.operations(), [](const auto& operation) {
@@ -2269,45 +2611,11 @@ protected:
         return;
       }
     }
-    // Let local fusion and frame propagation absorb the pair corrections.
-    if (cleanup_) {
-      cancelCommutingPairs(moduleOp, emissionBasis ? &*emissionBasis : nullptr);
-    }
-    // Local composition and frame propagation use the selected basis directly.
-    if (targetBasis && !equatorial) {
-      if (numeric) {
-        composeNumericRuns(moduleOp, *targetBasis, emission);
-      } else {
-        RewritePatternSet patterns(&getContext());
-        decomposition::populateRotationCompositionPatterns(patterns, &target);
-        decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
-            patterns, *targetBasis, &target, &phases);
-        auto config = compositionConfig;
-        if (failed(composeNativeSingleQubitRuns(
-                moduleOp, std::move(patterns),
-                config.setListener(emissionListener)))) {
-          signalPassFailure();
-          return;
-        }
-      }
-    }
-
-    phases.flush(rewriter);
-    // Propagate frames after local fusion: resynthesizing the shifted runs
-    // can trade virtual Z gates for additional physical rotations.
-    if (targetBasis) {
-      if (failed(decomposition::propagateZFrames(rewriter, moduleOp, target))) {
-        signalPassFailure();
-        return;
-      }
-      if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
-        signalPassFailure();
-        return;
-      }
-    }
     if (!cleanup_) {
       listener.foldLiterals(moduleOp);
-    } else if (!cleanupWires(moduleOp)) {
+      return;
+    }
+    if (!cleanupWires(moduleOp)) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }

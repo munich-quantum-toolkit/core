@@ -726,6 +726,13 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     A rotation to a perpendicular axis next to either gate can reduce
     the pair to one entangler. Local corrections preserve relative phase.
 
+    During target compilation, cleanup can also combine two runs on the
+    same wires across up to 16 intervening runs per wire. A controlled
+    reflection can pass through the gap if each axis stays on its wire.
+    Cleanup revisits changed runs once and applies the replacements only
+    if they reduce the native two-qubit count. Local gate count and depth
+    can increase. This step skips virtual CZs that can require extra MOVEs.
+
     With a parameterized Pauli entangler, fold matching controlled Paulis
     around runtime rotations on either wire into a single Pauli product
     when QCO can express it directly. For example, CX gates around a run

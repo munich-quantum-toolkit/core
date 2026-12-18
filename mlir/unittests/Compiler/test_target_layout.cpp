@@ -1057,21 +1057,15 @@ TEST_F(CompilerPipelineTest, CompareRoutesAcrossFeedback) {
 }
 
 TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      4, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("u", 1, 3)),
-          llvm::cantFail(Capability::create("cz", 2, 0)),
-          llvm::cantFail(Capability::create("gphase", 0, 1)),
-      })));
-  const TargetEnvironment environment(target, makePayloadSpecification());
+  constexpr auto separated =
+      "cx q[0], q[2]; cp(0.31) q[1], q[0]; cx q[1], q[3]; cz q[2], q[1];";
   struct Example {
     const char* gates;
     size_t budget;
     size_t trials = 1;
+    const char* entangler = "cz";
   };
-  for (const auto& [gates, budget, trials] : {
+  for (const auto& [gates, budget, trials, entangler] : {
            // The second sweep must follow the first sweep's output order to
            // stay on the same path. Each pair needs at most two CZs per sweep.
            Example{
@@ -1082,6 +1076,32 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
              rzz(0.12) q[0],q[1]; rzz(0.13) q[0],q[2]; rzz(0.14) q[0],q[3];
              rzz(0.15) q[1],q[2]; rzz(0.16) q[1],q[3]; rzz(0.17) q[2],q[3];)qasm",
                24U,
+           },
+           // Preserve the local gates by deleting two CXs directly.
+           Example{separated, 6U, 1U, "cx"},
+           // A changed run unlocks a second saving on its predecessor.
+           Example{
+               "rzz(0.41) q[0], q[2]; cz q[2], q[3]; cx q[0], q[3]; "
+               "cx q[3], q[1]; cx q[3], q[2];",
+               6U,
+               1U,
+               "cx",
+           },
+           // Keep the symbolic rotation and prefer fewer CXs even if the
+           // native circuit needs more local gates.
+           Example{
+               "input float[64] theta; rz(theta) q[2]; cz q[3], q[1]; "
+               "cz q[0], q[3]; cx q[2], q[3];",
+               5U,
+               1U,
+               "cx",
+           },
+           // Resynthesize the same circuit in a different Weyl class.
+           Example{separated, 7U, 1U, "iswap"},
+           // Resynthesizing the two separated runs together saves two CZs.
+           Example{
+               "cz q[0], q[1]; cz q[3], q[0]; cx q[2], q[0]; cx q[0], q[1];",
+               4U,
            },
            // Four logical CXs need a SWAP. The original five already fit.
            Example{
@@ -1141,24 +1161,24 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
                4U,
            },
        }) {
+    SCOPED_TRACE(entangler);
+    using Capability = CompilerTarget::OperationCapability;
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        4,
+        CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}, {2, 3}}),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("u", 1, 3)),
+            llvm::cantFail(Capability::create(entangler, 2, 0)),
+            llvm::cantFail(Capability::create("gphase", 0, 1)),
+        })));
+    const TargetEnvironment environment(target, makePayloadSpecification());
     SCOPED_TRACE(gates);
     const CompilationOptions options{.seed = 11, .mapping = {.trials = trials}};
-    auto qc = QCProgram::fromOpenQASMString(
+    checkNativeCircuit(
         std::string(
             R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[4] q;)qasm") +
-        gates);
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    MQT_ASSERT_SUCCESS(program);
-    auto expected = program->copy();
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
-    EXPECT_LE(program->numTwoQubitGates(), budget);
-    auto layout = mlir::mqt::QubitLayout::fromAttr(
-        program->module()->getAttr("mqt.layout"),
-        [&] { return program->module().emitError(); });
-    ASSERT_TRUE(succeeded(layout));
-    ASSERT_EQ(layout->initial.size(), 4U);
-    checkPlacedUnitary(expected.module(), program->module(), *layout);
+            gates,
+        environment, options, budget, budget);
   }
 }
 
@@ -1340,10 +1360,10 @@ TEST_F(CompilerPipelineTest, MapDenseCliffordOnCalibratedGraph) {
     checkNativeCircuit(source, environment, options, maxGates, maxDepth,
                        /*twoQubitOnly=*/false);
   };
-  // On the line, the connected rewrite saves a CZ and shortens the circuit.
-  check(4, {{0, 1}, {1, 2}, {2, 3}}, 13, 25);
+  // Reducing the entanglers leaves more local rotations on the line.
+  check(4, {{0, 1}, {1, 2}, {2, 3}}, 11, 33);
   // Neither block alone covers the full circuit.
-  check(4, {{0, 1}, {1, 2}, {2, 3}}, 26, 47, /*split=*/true);
+  check(4, {{0, 1}, {1, 2}, {2, 3}}, 22, 65, /*split=*/true);
   // On a grid the rewrite saves a CZ at equal two-qubit depth, but its
   // extra single-qubit gates increase the full depth from 61 to 64.
   check(6, {{0, 1}, {1, 2}, {3, 4}, {4, 5}, {0, 3}, {1, 4}, {2, 5}}, 29, 64);

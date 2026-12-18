@@ -165,6 +165,20 @@ const std::vector<Scenario> SCENARIOS{
         4,
         {{"QB1", "QB2"}, {"QB3", "QB4"}, {"QB1", "QB3"}, {"QB2", "QB4"}},
     },
+    // Eliminating a virtual CZ between QB1 and QB2 costs two extra MOVEs.
+    {
+        "VirtualCZ",
+        PATCH_BRIDGE.qubits,
+        PATCH_BRIDGE.moves,
+        PATCH_BRIDGE.czs,
+        "OPENQASM 3; bit[4] c; cz $5,$17; cz $23,$17; cz $5,$19; "
+        "r(1,0) $5; cz $17,$5; r(1,0) $17; cz $17,$5; "
+        "c[0]=measure $5; c[1]=measure $17; c[2]=measure $19; "
+        "c[3]=measure $23;",
+        6,
+        true,
+        5,
+    },
     // QB1 can only MOVE. Using three sites with both operations lets
     // the two CZs share a single load and return.
     {
