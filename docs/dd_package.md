@@ -107,6 +107,9 @@ See {py:class}`~mqt.core.dd.DDPackage` for the full API.
 
 ## Verify a compiled program
 
+To make a successful check a condition of compilation, enable
+[compilation verification](mlir/mqt_compiler_collection.md#verify-compilation).
+
 Use {py:func}`~mqt.core.mlir.verify` to compare source text, paths, Qiskit
 circuits, or typed compiler inputs in any combination. A `QCProgram`,
 `QCOProgram`, `JeffProgram`, or `OpenQASMProgram` can also call `verify`

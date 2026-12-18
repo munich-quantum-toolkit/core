@@ -277,6 +277,46 @@ without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
 optimizes nested blocks and can increase depth. Target compilation compares
 [native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
 
+## Verify compilation
+
+Pass `--verify` to `mqt-core compile` or enable verification in
+{py:class}`~mqt.core.mlir.CompilationOptions`. Compilation then fails if the
+verifier finds a mismatch, cannot support the program, or cannot decide the
+comparison. Verification is off by default.
+
+```{code-cell} ipython3
+from mqt.core.mlir import CompilationOptions
+
+checked = compile_program(
+    bell_qasm, output=OutputFormat.OPENQASM3, options=CompilationOptions(verify=True)
+)
+print(checked.source)
+```
+
+The check starts at the marked QCO entry before optimization. Bind classical
+parameters first. It compares all quantum inputs, allowing a global phase. For
+terminal readout it compares the joint probabilities of all returned bits.
+Resets and measurement-dependent control are unsupported. To allow numerical
+synthesis error, set `verification_tolerance` or `--verification-tolerance` with
+`--verify`. The default normalized distance tolerance is `1e-10`. See
+[verification semantics](../dd_package.md#verify-a-compiled-program) for limits
+and the standalone API.
+
+The compiler checks one endpoint per program.
+
+- Default untargeted QC and OpenQASM compilation re-imports the output when
+  optimization preserves every input slot in order.
+- Python re-imports a returned Qiskit circuit or explicit QPY bytes unless the
+  caller strips the target layout. A missing input or lost output label at
+  re-import can make verification fail.
+- Other paths check optimized or routed QCO while the compiler still knows the
+  source wire identities. This includes compacted native inputs, jeff, QIR, IQM
+  JSON, CLI QPY and device payloads. The check then excludes final lowering and
+  serialization.
+
+Raw `QC_IMPORT` and `QCO` outputs stop before optimization and cannot request
+verification.
+
 ## Emit OpenQASM
 
 Request {py:attr}`~mqt.core.mlir.OutputFormat.OPENQASM3` to emit the program

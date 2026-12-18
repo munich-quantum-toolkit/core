@@ -843,7 +843,21 @@ class CompilationOptions:
         enable_statistics: bool = False,
         mapping: MappingOptions = ...,
         trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        verify: bool = False,
+        verification_tolerance: float | None = None,
     ) -> None: ...
+    @property
+    def verify(self) -> bool:
+        """Require equivalence after optimization or target compilation."""
+
+    @verify.setter
+    def verify(self, arg: bool, /) -> None: ...
+    @property
+    def verification_tolerance(self) -> float | None:
+        """Accepted normalized distance when checking, or None for the verifier default."""
+
+    @verification_tolerance.setter
+    def verification_tolerance(self, arg: float | None, /) -> None: ...
     @property
     def seed(self) -> int | None: ...
     @seed.setter
@@ -2175,7 +2189,10 @@ def compile_program(
         copy: Preserve typed inputs by compiling copies. Defaults to False.
         qco_pipeline: The QCO pipeline, defaulting to "mqt-qco-default".
             Custom pipelines require no target.
-        options: Shared compilation controls.
+        options: Shared compilation controls. Set ``verify=True`` on
+            :class:`CompilationOptions` to require equivalence after optimization
+            or target compilation. A mismatch or an inconclusive or unsupported
+            comparison raises a RuntimeError.
         ignore_input_layout: Treat the current wires of a Qiskit input as fresh
             program qubits. Defaults to False. True requires a Qiskit circuit input.
         include_output_layout: Attach layout metadata to Qiskit and explicit QPY
