@@ -2669,11 +2669,9 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
           "Qiskit circuit requires unique parameter and register names");
     }
   }
-  const auto looseQubits =
+  const auto quantumLayout =
       validateRegisterLayout(quantumRegisters, view->numQubits(), "quantum");
-  const bool quantumViews =
-      looseQubits == view->numQubits() && !quantumRegisters.empty();
-  const auto looseClbits = validateRegisterLayout(
+  const auto classicalLayout = validateRegisterLayout(
       classicalRegisters, view->numClbits(), "classical");
 
   // Loading dialects can dominate small imports. Borrow an idle context
@@ -2755,15 +2753,15 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
     // Translation creates each referenced static qubit on first use.
     qubits.resize(view->numQubits());
   } else {
-    if (looseQubits != 0U) {
+    if (quantumLayout.loose != 0U) {
       const auto loose =
-          builder.allocQubitRegister(static_cast<int64_t>(looseQubits));
+          builder.allocQubitRegister(static_cast<int64_t>(quantumLayout.loose));
       llvm::append_range(qubits, loose.qubits);
-      if (quantumViews) {
+      if (quantumLayout.views) {
         attachViews(loose.value, quantumRegisters);
       }
     }
-    if (!quantumViews) {
+    if (!quantumLayout.views) {
       for (const auto& reg : quantumRegisters) {
         const auto allocated = builder.allocQubitRegister(
             static_cast<int64_t>(reg.bits.size()), reg.name);
@@ -2785,12 +2783,15 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
           {.storage = storage, .index = static_cast<int64_t>(index)});
     }
   };
-  if (looseClbits != 0U) {
-    allocateClassical(view->numClbits(), "");
-    if (!classicalRegisters.empty()) {
+  // Registers that partition the bits after a loose prefix keep their own
+  // storage. This preserves their names and whole-register operations.
+  if (classicalLayout.loose != 0U) {
+    allocateClassical(classicalLayout.loose, "");
+    if (classicalLayout.views) {
       attachViews(classicalStorage.back(), classicalRegisters);
     }
-  } else {
+  }
+  if (!classicalLayout.views) {
     for (const auto& reg : classicalRegisters) {
       allocateClassical(static_cast<uint32_t>(reg.bits.size()), reg.name);
     }

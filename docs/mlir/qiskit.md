@@ -330,10 +330,17 @@ significant. An assignment such as `circuit.store(b, a)` reads all source bits
 before updating the destination. Indexed assignments use the same rule for the
 index. Export can express one assignment as several bit stores.
 
+Registers that partition the classical bits in order keep their own allocations,
+including when loose bits precede them. Their names, conditions and
+whole-register assignments then also reach OpenQASM and QIR output. Views are
+only used for registers that share, skip or reorder bits.
+
 An unnamed CBit allocation with views exports only those views. Uncovered bits
 remain loose. Without views, an unnamed allocation receives a collision-free
-`_mqt_cN` register name. Whole-register and dynamically indexed operations on
-the backing allocation require a register that covers it in order.
+`_mqt_cN` register name. Loose bits therefore return as one generated register
+if the circuit has no registers or if ordered registers follow them.
+Whole-register and dynamically indexed operations on the backing allocation
+require a register that covers it in order.
 
 OpenQASM export declares the backing bits in circuit order. It preserves
 measurement destinations and the values of expressions, but drops view names and

@@ -83,9 +83,9 @@ void validateRegisterName(const llvm::StringRef name, llvm::StringSet<>& names,
   }
 }
 
-uint32_t validateRegisterLayout(const std::vector<Register>& registers,
-                                const uint32_t total,
-                                const std::string_view kind) {
+RegisterLayout validateRegisterLayout(const std::vector<Register>& registers,
+                                      const uint32_t total,
+                                      const std::string_view kind) {
   llvm::StringSet<> names;
   for (const auto& reg : registers) {
     validateRegisterName(reg.name, names, kind);
@@ -108,7 +108,10 @@ uint32_t validateRegisterLayout(const std::vector<Register>& registers,
   }
   // Operations address circuit positions. Use views when allocating each
   // register separately would duplicate or reorder bits.
-  return canonical && expected == total ? loose : total;
+  if (canonical && expected == total) {
+    return {.loose = loose, .views = false};
+  }
+  return {.loose = total, .views = true};
 }
 
 } // namespace mqt::bindings::qiskit
