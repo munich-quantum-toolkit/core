@@ -511,6 +511,24 @@ def test_openqasm_program_direct_and_pipeline_output(tmp_path: Path) -> None:
     assert compiled.operation_counts()["llvm.func"] >= 1
 
 
+@requires_qiskit_translation
+@pytest.mark.parametrize("cz", [library.CZGate(), Gate("cz", 2, [])])
+def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
+    """The bundled Garnet model lists CZ on QB1, QB2 in one order and has no QB1, QB3 link."""
+    assert not garnet_target.supports_operation("cz", 2, 0, sites=[1, 0])
+    circuit = QuantumCircuit(2)
+    circuit.append(cz, [1, 0])
+    circuit.measure_all()
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    instructions = json.loads(serialize_program(circuit, target=iqm).payload)["instructions"]
+    assert instructions[0] == {"name": "cz", "locus": ["QB1", "QB2"], "args": {}}
+
+    unsupported = QuantumCircuit(3)
+    unsupported.append(cz, [0, 2])
+    with pytest.raises(ValueError, match=r"not native for the target|target does not support"):
+        serialize_program(unsupported, target=iqm)
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""

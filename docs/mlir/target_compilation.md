@@ -108,9 +108,10 @@ designations when every eligible value is an output. See {doc}`OpenQASM` and
 
 Use {py:func}`~mqt.core.mlir.serialize_program` for an already-native Qiskit
 circuit or `QCProgram`. It serializes without synthesis, routing, or quantum
-optimization. Physical site IDs must exist on the target. The payload exporter
-rejects operations, parameter values, and ordered placements that the device
-does not advertise, with the same checks for a Qiskit circuit and a `QCProgram`.
+optimization. Physical site IDs must exist on the target. The device must
+support each emitted operation, its parameter values and its ordered placement.
+For CZ, QIR and IQM JSON keep the requested order if the device supports it.
+Otherwise they try the same two sites in reverse order.
 
 For programs whose qubits already name physical sites, serialization arranges
 final measurements in ascending site order in one register. The program can

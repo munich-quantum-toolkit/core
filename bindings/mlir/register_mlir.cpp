@@ -3082,10 +3082,12 @@ does not retain hardware placement.)pb");
       R"pb(Serialize an already native circuit without compiling or routing it.
 
 Use this for a circuit that already uses the device's native gates and physical
-sites. Serialization rejects unknown physical sites and operations, parameter
-values, or ordered placements that the device does not advertise. For programs
-with fixed physical sites, serialization arranges final measurements in site
-order and records how to restore the requested output order. Dynamically
+sites. The device must support the emitted operations, parameter values and
+ordered placements. QIR and IQM JSON can reverse CZ operands to match the
+device's order.
+
+For programs with fixed physical sites, serialization arranges final measurements
+in site order and records how to restore the requested output order. Dynamically
 allocated programs retain their classical outputs. The input remains available
 after serialization.
 
