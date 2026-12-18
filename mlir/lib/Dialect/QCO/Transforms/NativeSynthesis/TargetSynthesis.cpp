@@ -2574,7 +2574,9 @@ protected:
     // Pair once on the final native gates. Only a successful rewrite
     // needs another round of local cleanup.
     for (const bool paired : {false, true}) {
-      if (cleanup_) {
+      // Another cancellation sweep after pairing saves few gates for its
+      // cost. Local fusion and frame propagation still follow the edits.
+      if (cleanup_ && !paired) {
         cancelCommutingPairs(moduleOp,
                              emissionBasis ? &*emissionBasis : nullptr);
       }
