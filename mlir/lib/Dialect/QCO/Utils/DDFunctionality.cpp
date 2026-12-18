@@ -32,6 +32,8 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "DDGateWalk.h"
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -176,23 +178,6 @@ struct TensorMap {
       copy.bind(value, target);
     }
     return copy;
-  }
-};
-
-struct GateWalk {
-  function_ref<LogicalResult(DDGate)> visit;
-  const DDVisitOptions& options;
-  std::vector<DDWireRoot> roots;
-  size_t steps = 0;
-
-  LogicalResult step(Operation* op) {
-    if (options.stop.stop_requested()) {
-      return op->emitError("gate visit cancelled");
-    }
-    if (++steps > options.maxSteps) {
-      return op->emitError("gate visit exceeded its step limit");
-    }
-    return success();
   }
 };
 
@@ -667,6 +652,10 @@ applyArgumentBindings(func::FuncOp func,
     }
     ++boundArguments;
     const Attribute attr = binding->second;
+    if (!attr || attr.getContext() != func.getContext()) {
+      return func.emitError(
+          "expected a binding attribute from the function context");
+    }
     const Type type = argument.getType();
     if (isQTensorType(type)) {
       const auto extent = dyn_cast<IntegerAttr>(attr);
@@ -2222,6 +2211,7 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
         Operation* calleeOp = callee.getOperation();
         if (walk.visitor != nullptr &&
             walk.activeCalls.size() >= walk.visitor->options.maxCallDepth) {
+          walk.visitor->interrupted = true;
           return call.emitError("gate visit exceeded its call-depth limit");
         }
         if (!walk.activeCalls.insert(calleeOp).second) {
@@ -2331,8 +2321,7 @@ struct PreparedState {
 static FailureOr<PreparedState>
 prepare(func::FuncOp func, dd::Package* dd,
         const DDArgumentBindings& argumentBindings, size_t maxQubits,
-        bool bindEntryAllocations = false,
-        std::vector<DDWireRoot>* roots = nullptr) {
+        bool bindEntryAllocations = false, GateWalk* visit = nullptr) {
   if (func.isDeclaration() || !func.getBody().hasOneBlock()) {
     return func.emitError()
            << "QCO DD execution requires a one-block function body";
@@ -2344,17 +2333,26 @@ prepare(func::FuncOp func, dd::Package* dd,
           applyArgumentBindings(func, argumentBindings, prepared.classical))) {
     return failure();
   }
-  const auto recordOrigin = [roots](Value source, size_t element = 0) {
-    if (roots != nullptr) {
-      roots->push_back({source, element});
+  const auto recordOrigin = [visit](Value source, size_t element = 0) {
+    if (visit != nullptr) {
+      visit->roots.push_back({source, element});
     }
+  };
+  const auto widthError = [&] {
+    if (visit != nullptr) {
+      visit->interrupted = true;
+    }
+    return func.emitError("QCO function exceeds the supported qubit range");
   };
   QubitMap& qubits = prepared.qubits;
   for (StaticOp staticOp : func.getBody().front().getOps<StaticOp>()) {
-    const auto index = roots != nullptr
-                           ? roots->size()
+    const auto index = visit != nullptr
+                           ? visit->roots.size()
                            : static_cast<size_t>(staticOp.getIndex());
     if (index >= maxQubits) {
+      if (visit != nullptr) {
+        return widthError();
+      }
       return staticOp.emitError()
              << "static qubit index exceeds the supported qubit range";
     }
@@ -2368,8 +2366,7 @@ prepare(func::FuncOp func, dd::Package* dd,
     for (Value arg : func.getArguments()) {
       if (isa<QubitType>(arg.getType())) {
         if (next >= maxQubits) {
-          return func.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         recordOrigin(arg);
         qubits.bind(arg, static_cast<dd::Qubit>(next++));
@@ -2390,8 +2387,7 @@ prepare(func::FuncOp func, dd::Package* dd,
         }
         const auto count = static_cast<size_t>(size);
         if (count > maxQubits - next) {
-          return func.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         TensorSlots slots;
         slots.reserve(count);
@@ -2404,7 +2400,7 @@ prepare(func::FuncOp func, dd::Package* dd,
       }
     }
     qubits.numQubits = next;
-  } else if (roots != nullptr &&
+  } else if (visit != nullptr &&
              llvm::any_of(func.getArgumentTypes(), [](Type type) {
                return isa<QubitType>(type) || isQTensorType(type);
              })) {
@@ -2414,8 +2410,7 @@ prepare(func::FuncOp func, dd::Package* dd,
     for (Operation& operation : func.getBody().front()) {
       if (auto alloc = dyn_cast<AllocOp>(operation)) {
         if (qubits.numQubits >= maxQubits) {
-          return alloc.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         recordOrigin(alloc.getResult());
         qubits.bind(alloc.getResult(),
@@ -2427,8 +2422,7 @@ prepare(func::FuncOp func, dd::Package* dd,
         }
         const auto count = static_cast<size_t>(type.getDimSize(0));
         if (count > maxQubits - qubits.numQubits) {
-          return tensorAlloc.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         TensorSlots slots;
         slots.reserve(count);
@@ -2463,9 +2457,12 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
       visit == nullptr ||
       ownsEntryMetadata(func, func->getParentOfType<ModuleOp>());
   auto prepared =
-      prepare(func, dd, bindings, options.maxQubits, bindAllocations,
-              visit != nullptr ? &visit->roots : nullptr);
+      prepare(func, dd, bindings, options.maxQubits, bindAllocations, visit);
   if (failed(prepared)) {
+    return failure();
+  }
+  if (visit != nullptr && visit->initialize &&
+      failed(visit->initialize(visit->roots))) {
     return failure();
   }
   SymbolTableCollection symbols;
@@ -2498,16 +2495,35 @@ buildFunctionality(func::FuncOp func, dd::Package& dd,
   return walkUnitary(func, &dd, argumentBindings, options);
 }
 
+LogicalResult GateWalk::step(Operation* op) {
+  if (options.stop.stop_requested() || steps == options.maxSteps) {
+    interrupted = true;
+    return op->emitError(options.stop.stop_requested()
+                             ? "gate visit cancelled"
+                             : "gate visit exceeded its step limit");
+  }
+  ++steps;
+  return success();
+}
+
+LogicalResult GateWalk::run(func::FuncOp func,
+                            const DDArgumentBindings& bindings) {
+  if (options.maxCallDepth == 0) {
+    interrupted = true;
+    return func.emitError("gate visit requires a positive call depth");
+  }
+  return walkUnitary(
+      func, nullptr, bindings,
+      {.maxWhileIterations = options.maxSteps, .maxQubits = options.maxQubits},
+      this);
+}
+
 FailureOr<std::vector<DDWireRoot>>
 visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
              const DDArgumentBindings& bindings,
              const DDVisitOptions& options) {
-  if (options.maxCallDepth == 0) {
-    return func.emitError("gate visit requires a positive call depth");
-  }
-  GateWalk visitor{visit, options, {}};
-  if (failed(walkUnitary(func, nullptr, bindings,
-                         {.maxQubits = options.maxQubits}, &visitor))) {
+  GateWalk visitor{visit, options, nullptr, {}};
+  if (failed(visitor.run(func, bindings))) {
     return failure();
   }
   return std::move(visitor.roots);
