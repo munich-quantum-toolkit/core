@@ -25,15 +25,6 @@ if TYPE_CHECKING:
 if find_spec("catalyst") is None:
     pytest.skip("Install Catalyst to run compiled device tests.", allow_module_level=True)
 
-# Capture warns about missing measurement transforms even in the Z basis.
-# Catalyst normally silences rule exclusions, but pytest resets its warning filters.
-pytestmark = [
-    pytest.mark.filterwarnings(
-        "ignore:The following device-preprocessing transforms are currently not supported:UserWarning:catalyst"
-    ),
-    pytest.mark.filterwarnings("ignore:Excluded the .* decomposition rule .* multiple registers yet:Warning:catalyst"),
-]
-
 
 def test_captured_workspace_reuses_one_spare_qubit() -> None:
     """Capture allocates two persistent wires and one temporary wire at a time."""

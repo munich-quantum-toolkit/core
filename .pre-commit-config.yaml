@@ -223,12 +223,5 @@ repos:
     rev: v1.4.0
     hooks:
       - id: ty
-        args:
-          [
-            --isolated,
-            --python=3.14,
-            --no-install-project,
-            --extra=pennylane,
-            --fix,
-          ]
+        args: [--isolated, --python=3.14, --only-group=typing, --fix]
         priority: 9

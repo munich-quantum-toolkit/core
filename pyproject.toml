@@ -167,7 +167,7 @@ test = [
 docs = [
   "furo>=2025.12.19",
   "mlir-pygments>=1",
-  "mqt-core[pennylane2]",
+  { include-group = "pennylane2" },
   "myst-nb>=1.4",
   "ninja>=1.13",
   "openqasm-pygments>=0.2",
@@ -190,15 +190,19 @@ cpp-lint = [
   "cpp-linter==1.16.1",
   "nanobind~=3.1.0",
 ]
+pennylane2 = [
+  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
+  "typing-extensions>=4.13; python_version>='3.12' and python_version<'3.15'",
+]
 test-base = [
+  { include-group = "pennylane2" },
   { include-group = "test-runner" },
   "networkx>=2.6.2",
   "numpy>=2.1; python_version>='3.13'",
   "numpy>=2.3.2; python_version>='3.14'",
   "numpy>=2.5.2; python_version>='3.15'",
   "packaging>=23.2",
-  "pennylane>=0.45.1,<1; python_version<'3.12' or python_version>='3.15'",
-  "pennylane2>=2.0.0b1,<3; python_version>='3.12' and python_version<'3.15'",
+  "pennylane==0.45.1; python_version<'3.12' or python_version>='3.15'",
   "pygraphviz>=2.0.2",
   "pytest-console-scripts>=1.4.1",
   "qiskit>=2.5,<3",
@@ -209,6 +213,8 @@ test-runner = [
   "pytest-cov>=7.1",
   "pytest-xdist>=3.8",
 ]
+# Only type checking needs both SDKs for the generated tape signatures.
+typing = [ { include-group = "dev" }, "pennylane==0.45.1" ]
 
 
 [tool.scikit-build]
@@ -500,6 +506,10 @@ addopts = [
 filterwarnings = [
   "error",
   "default:.* is newer than the .*tested:UserWarning",
+  # Catalyst skips measurement transforms under capture (PennyLaneAI/catalyst#3550).
+  "ignore:The following device-preprocessing transforms are currently not supported:UserWarning:catalyst",
+  # Pytest resets Catalyst's filter for unsupported decomposition rules.
+  "ignore:Excluded the .* decomposition rule .* multiple registers yet:Warning:catalyst",
   # Autograd 1.8 uses control flow that Python 3.14 reports while compiling the module.
   "ignore:'return' in a 'finally' block:SyntaxWarning",
 ]
