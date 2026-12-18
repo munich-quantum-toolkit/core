@@ -46,7 +46,16 @@ target_sources(
 add_library(MLIRVerificationTest STATIC VerificationTest.cpp)
 target_link_libraries(
   MLIRVerificationTest
-  PRIVATE GTest::gtest MLIRFuncDialect MLIRIR MLIRMQTDialect MLIRQCOVerification)
+  PRIVATE
+    GTest::gtest
+    MLIRFuncDialect
+    MLIRIR
+    MLIRMQTDialect
+    MLIRQCODialect
+    MLIRQCOUtils
+    MLIRQCOVerification
+    MLIRQTensorDialect
+    MQT::CoreDD)
 target_sources(
   MLIRVerificationTest
   PUBLIC

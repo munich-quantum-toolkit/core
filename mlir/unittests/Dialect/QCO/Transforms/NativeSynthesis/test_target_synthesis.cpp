@@ -25,7 +25,6 @@
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/NativeCost.h"
 #include "mqt/Dialect/QCO/Transforms/NativeSynthesis/SingleQubitFusion.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/FunctionUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
@@ -47,7 +46,6 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/PatternMatch.h"
@@ -130,12 +128,13 @@ template <class T> [[nodiscard]] static T valid(llvm::Expected<T> value) {
 }
 
 static void expectEquivalent(const OwningOpRef<ModuleOp>& expected,
-                             const OwningOpRef<ModuleOp>& actual) {
+                             const OwningOpRef<ModuleOp>& actual,
+                             AngleSets angles = {{}}) {
   const auto numQubits = countStaticQubits(mainFunction(*expected));
   ASSERT_EQ(numQubits, countStaticQubits(mainFunction(*actual)));
   ASSERT_GT(numQubits, 0U);
   ::mqt::test::expectStaticUnitaryEqual(*expected, *actual, numQubits,
-                                        mlir::qco::MATRIX_TOLERANCE);
+                                        mlir::qco::MATRIX_TOLERANCE, angles);
 }
 
 template <class Op> [[nodiscard]] static size_t countOps(ModuleOp module) {
@@ -486,15 +485,8 @@ TEST_F(TargetSynthesisTest, GPIPulsesPreserveFullUnitary) {
   EXPECT_LE(countOps<mlir::qco::ROp>(*synthesized), 6U);
   // Normalize the input angle once, without reducing the carried pulse axis.
   EXPECT_LE(countOps<mlir::math::AtanOp>(*synthesized), 1U);
-  for (const double theta : {-7.1, 0., .37, std::numbers::pi / 2., 1e20}) {
-    SCOPED_TRACE(theta);
-    OwningOpRef<ModuleOp> expected = original->clone();
-    OwningOpRef<ModuleOp> actual = synthesized->clone();
-    for (auto moduleOp : {*expected, *actual}) {
-      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, theta)));
-    }
-    expectEquivalent(expected, actual);
-  }
+  expectEquivalent(original, synthesized,
+                   {{-7.1}, {0.}, {.37}, {std::numbers::pi / 2.}, {1e20}});
 }
 
 TEST_F(TargetSynthesisTest, ZSXXSynthesisPreservesFullUnitary) {
@@ -886,49 +878,6 @@ TEST_F(TargetSynthesisTest, NativeFusionDistinguishesControlledPaulis) {
   expectEquivalent(expected, compiled);
 }
 
-// These two-qubit synthesis checks need the entrywise bound itself.
-// Several small errors can exceed that bound in aggregate.
-static std::optional<mlir::qco::DynamicMatrix>
-twoQubitMatrix(ModuleOp module, llvm::ArrayRef<double> angles = {}) {
-  auto function = mainFunction(module);
-  if (function.getNumArguments() != angles.size() ||
-      countStaticQubits(function) != 2) {
-    return std::nullopt;
-  }
-  auto loc = function.getLoc();
-  mlir::Block body;
-  auto qubit = mlir::qco::QubitType::get(module.getContext());
-  body.addArguments({qubit, qubit}, {loc, loc});
-  mlir::OpBuilder builder(module.getContext());
-  builder.setInsertionPointToEnd(&body);
-  mlir::IRMapping mapping;
-  for (auto [argument, angle] :
-       llvm::zip_equal(function.getArguments(), angles)) {
-    mapping.map(argument, mlir::mqt::constantFromScalar(builder, loc, angle));
-  }
-  std::array<Value, 2> outputs{};
-  for (auto& op : function.front().without_terminator()) {
-    if (auto site = mlir::dyn_cast<mlir::qco::StaticOp>(op)) {
-      mapping.map(site.getQubit(), body.getArgument(site.getIndex()));
-    } else if (auto sink = mlir::dyn_cast<mlir::qco::SinkOp>(op)) {
-      // Sinks need not occur in site order.
-      auto wire = mapping.lookup(sink.getQubit());
-      auto index = mlir::qco::traceQubitArgument(body, wire);
-      if (mlir::failed(index)) {
-        return std::nullopt;
-      }
-      outputs[*index] = wire;
-    } else {
-      builder.clone(op, mapping);
-    }
-  }
-  if (!outputs[0] || !outputs[1]) {
-    return std::nullopt;
-  }
-  mlir::qco::YieldOp::create(builder, loc, outputs);
-  return mlir::qco::composeBodyMatrix(body, 2);
-}
-
 TEST_F(TargetSynthesisTest, NativeFusionPreservesControlledGateParameters) {
   auto expected = build([](QCOProgramBuilder& builder) {
     auto [a, b] =
@@ -941,10 +890,7 @@ TEST_F(TargetSynthesisTest, NativeFusionPreservesControlledGateParameters) {
   ASSERT_TRUE(mlir::succeeded(
       runPass(*compiled, mlir::qco::createFuseTwoQubitGates())));
   EXPECT_LT(countOps<CtrlOp>(*compiled), 3U);
-  const auto before = twoQubitMatrix(*expected);
-  const auto after = twoQubitMatrix(*compiled);
-  ASSERT_TRUE(before && after);
-  EXPECT_TRUE(before->isApprox(*after));
+  expectEquivalent(expected, compiled);
 }
 
 TEST_F(TargetSynthesisTest, NativeFusionPreservesPulsesAcrossCz) {
@@ -1757,14 +1703,7 @@ TEST_F(TargetSynthesisTest, IndexedSynthesisKeepsKnownNativeSitesAndCosts) {
     EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*program)));
     EXPECT_TRUE(mlir::succeeded(
         runPass(*program, mlir::qco::createVerifyTargetConformance())));
-    for (auto circuit : {original.get(), program.get()}) {
-      auto func = mainFunction(circuit);
-      auto builder = mlir::OpBuilder::atBlockBegin(&func.front());
-      func.getArgument(1).replaceAllUsesWith(
-          mlir::mqt::constantFromScalar(builder, func.getLoc(), -.21));
-      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(circuit, .58)));
-    }
-    expectEquivalent(original, program);
+    expectEquivalent(original, program, {{.58, -.21}});
   }
 }
 
@@ -2318,10 +2257,7 @@ TEST_F(TargetSynthesisTest, LocalizeRuntimePauliThroughFixedGates) {
   EXPECT_EQ(countOps<CtrlOp>(*actual), 1U);
   ASSERT_TRUE(mlir::succeeded(
       runPass(*actual, mlir::qco::createVerifyTargetConformance())));
-  for (auto moduleOp : {*original, *actual}) {
-    ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, -.71)));
-  }
-  expectEquivalent(original, actual);
+  expectEquivalent(original, actual, {{-.71}});
 }
 
 TEST_F(TargetSynthesisTest, ConjugateRuntimeRotationsOnPlacedWires) {
@@ -2361,15 +2297,7 @@ TEST_F(TargetSynthesisTest, ConjugateRuntimeRotationsOnPlacedWires) {
   EXPECT_EQ(countOps<mlir::qco::RZZOp>(*fused), 5U);
   ASSERT_TRUE(mlir::succeeded(runTargetPass(
       *fused, target, mlir::qco::createVerifyTargetConformance())));
-  for (double value : {-.71, .2, 1e20}) {
-    SCOPED_TRACE(value);
-    OwningOpRef<ModuleOp> expected = original->clone();
-    OwningOpRef<ModuleOp> actual = fused->clone();
-    for (auto moduleOp : {*expected, *actual}) {
-      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, value)));
-    }
-    expectEquivalent(expected, actual);
-  }
+  expectEquivalent(original, fused, {{-.71}, {.2}, {1e20}});
 }
 
 TEST_F(TargetSynthesisTest, SqrtISwapSynthesisIsMinimalAndConforms) {
@@ -3367,15 +3295,9 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
       EXPECT_EQ(countOps<mlir::math::AtanOp>(*actual), 0U);
       EXPECT_TRUE(mlir::succeeded(mlir::verify(*actual)));
       EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
-      for (double angle : {-9.2, 0., .37, 2. * std::numbers::pi, 1e20, 1e308}) {
-        SCOPED_TRACE(angle);
-        OwningOpRef<ModuleOp> expected = original->clone();
-        OwningOpRef<ModuleOp> boundActual = actual->clone();
-        for (auto moduleOp : {expected.get(), boundActual.get()}) {
-          ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
-        }
-        expectEquivalent(expected, boundActual);
-      }
+      expectEquivalent(
+          original, actual,
+          {{-9.2}, {0.}, {.37}, {2. * std::numbers::pi}, {1e20}, {1e308}});
     }
   }
 }
@@ -3892,15 +3814,7 @@ TEST_F(TargetSynthesisTest, EquatorialFrameAbsorptionPreservesScalarDominance) {
         *synthesized, target, mlir::qco::createVerifyTargetConformance())));
     EXPECT_EQ(countOps<mlir::qco::ROp>(*synthesized),
               timing == "late" ? 3U : 2U);
-    for (const double angle : {0.371, -1.23, 1e300}) {
-      SCOPED_TRACE(angle);
-      auto expected = OwningOpRef<ModuleOp>(original->clone());
-      auto actual = OwningOpRef<ModuleOp>(synthesized->clone());
-      for (auto moduleOp : {*expected, *actual}) {
-        ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
-      }
-      expectEquivalent(expected, actual);
-    }
+    expectEquivalent(original, synthesized, {{0.371}, {-1.23}, {1e300}});
   }
 }
 
@@ -3958,15 +3872,8 @@ TEST_F(TargetSynthesisTest, MixedZFramesPreservePhaseAndBalancedExpressions) {
   });
   EXPECT_LE(maxDepth, 6U);
   // The constants sum to 2*pi and contribute phase at theta=0.
-  for (const double angle : {0., 0.371, -std::numbers::pi / 4., 1e300}) {
-    SCOPED_TRACE(angle);
-    auto expected = OwningOpRef<ModuleOp>(original->clone());
-    auto actual = OwningOpRef<ModuleOp>(propagated->clone());
-    for (auto moduleOp : {*expected, *actual}) {
-      ASSERT_TRUE(mlir::succeeded(bindAngleAndFold(moduleOp, angle)));
-    }
-    expectEquivalent(expected, actual);
-  }
+  expectEquivalent(original, propagated,
+                   {{0.}, {0.371}, {-std::numbers::pi / 4.}, {1e300}});
 }
 
 TEST_F(TargetSynthesisTest, ParameterizedEntanglersUseCartanAngles) {
@@ -4324,20 +4231,15 @@ TEST_F(TargetSynthesisTest, CommutingPauliRunsPreservePhaseAndNativeBounds) {
       });
       EXPECT_LE(entanglers, entangler == "sqrt_iswap" ? sqrtEntanglers
                                                       : expectedEntanglers);
-      for (const auto& angles : {
-               std::array{0., 0.},
-               std::array{std::numbers::pi / 2., std::numbers::pi / 2.},
-               std::array{.6, .4},
-               std::array{.4, .6},
-               std::array{-.6, .4},
-               std::array{7.1, -2.3},
-           }) {
-        SCOPED_TRACE(testing::Message() << angles[0] << ", " << angles[1]);
-        const auto expected = twoQubitMatrix(*original, angles);
-        const auto actual = twoQubitMatrix(*synthesized, angles);
-        ASSERT_TRUE(expected && actual);
-        EXPECT_TRUE(expected->isApprox(*actual));
-      }
+      expectEquivalent(original, synthesized,
+                       {
+                           {0., 0.},
+                           {std::numbers::pi / 2., std::numbers::pi / 2.},
+                           {.6, .4},
+                           {.4, .6},
+                           {-.6, .4},
+                           {7.1, -2.3},
+                       });
     }
   }
 }
@@ -4404,22 +4306,7 @@ TEST_F(TargetSynthesisTest, MergesDiagonalPairsWithoutCrossingBarriers) {
     ASSERT_TRUE(mlir::succeeded(mlir::verify(*fused)));
     ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*fused)));
     EXPECT_EQ(countOps<mlir::qco::RZZOp>(*fused), expectedRotations);
-    for (const auto& angles : {std::array{.31, -.43}, std::array{-7.1, 2.4}}) {
-      auto expected = OwningOpRef<ModuleOp>(original->clone());
-      auto actual = OwningOpRef<ModuleOp>(fused->clone());
-      for (auto moduleOp : {*expected, *actual}) {
-        auto function = mainFunction(moduleOp);
-        mlir::OpBuilder builder(context.get());
-        builder.setInsertionPointToStart(&function.front());
-        for (size_t index = 0; index < angles.size(); ++index) {
-          auto value = mlir::arith::ConstantOp::create(
-              builder, function.getLoc(),
-              builder.getF64FloatAttr(angles[index]));
-          function.getArgument(index).replaceAllUsesWith(value);
-        }
-      }
-      expectEquivalent(expected, actual);
-    }
+    expectEquivalent(original, fused, {{.31, -.43}, {-7.1, 2.4}});
   }
 }
 
