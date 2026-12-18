@@ -74,9 +74,9 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     - Record nonempty static array snapshots of i1, i64 or f64 as nested
       arrays with one typed record per element in row-major order. Support
       one through seven dimensions and at most 100000 elements per output.
-    - A returned register uses static Results when all accesses use constant
+    - A returned register uses static results when all accesses use constant
       indices and measurements can write directly to their destinations.
-      Reads use the same Result IDs. Other measurement registers use Result
+      Reads use the same result IDs. Other measurement registers use result
       arrays when fusion preserves returned measurement snapshots.
       Targets that support QIR 2.1 arrays and
       writable results can initialize and update result slots with classical values.
@@ -99,8 +99,10 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       Static-only targets use a local pointer array for runtime indices.
     - Local qubit-reference buffers support loads, stores, and shape casts without
       allocating qubits.
-    - Measurements use static result IDs, including fixed-width returned Result
-      arrays. Non-output measurements share one reusable scratch ID.
+    - When all measurements write directly to result arrays and the target
+      permits dynamic result management, the runtime allocates the arrays
+      and releases them after output recording. Otherwise measurements use
+      static result IDs. Non-output measurements share one reusable scratch ID.
     - Measurement results may be used as classical values to drive conditional branches.
     - Constant classical tensors and element reads are lowered to constant LLVM
       arrays and loads, including reads with runtime indices. Other classical
