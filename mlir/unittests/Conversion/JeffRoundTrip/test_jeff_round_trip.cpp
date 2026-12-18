@@ -1621,12 +1621,13 @@ TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   context.loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect,
                       mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1) attributes {mqt.entry_point} {
+    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1, i32) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %result = arith.cmpi slt, %lhs, %rhs : index
       %greater = arith.cmpi sgt, %n, %m : i32
+      %flag = arith.extui %greater : i1 to i32
       qco.sink %q : !qco.qubit
-      return %result, %greater : i1, i1
+      return %result, %greater, %flag : i1, i1, i32
     }
   })mlir",
                                              &context);
@@ -1640,6 +1641,9 @@ TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   EXPECT_EQ(cmp.getOp(), mlir::jeff::IntComparisonOperation::_ltS);
   EXPECT_EQ(cmp.getA(), main.getArgument(3));
   EXPECT_EQ(cmp.getB(), main.getArgument(2));
+  auto flag = ret.getOperand(2).getDefiningOp<mlir::jeff::IntSelectOp>();
+  ASSERT_TRUE(flag);
+  EXPECT_EQ(flag.getCondition(), ret.getOperand(1));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedOrdering) {

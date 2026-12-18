@@ -1269,16 +1269,17 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       }
       state.returnedOutputs.push_back(definition);
     } else if (allowComputedOutputs &&
-               (operand.getType().isInteger(1) ||
-                operand.getType().isSignlessInteger(64))) {
+               (operand.getType().isF64() ||
+                (operand.getType().isSignlessInteger() &&
+                 operand.getType().getIntOrFloatBitWidth() <= 64))) {
       scalarOutputs.push_back(operand);
       state.returnedOutputs.emplace_back(
           static_cast<int64_t>(scalarOutputs.size()));
     } else {
       return returnOp.emitError(
           "QIR entry return supports only direct measurements and CBit "
-          "allocations, plus i1 and i64 scalars in Adaptive Profile; other "
-          "scalar program outputs are not supported");
+          "allocations, plus f64 and integer scalars up to 64 bits in Adaptive "
+          "Profile");
     }
   }
 
@@ -1438,6 +1439,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   }
   OpBuilder builder(returnOp);
   auto zero = arith::ConstantIntOp::create(builder, returnOp.getLoc(), 0, 64);
+  for (auto& value : scalarOutputs) {
+    auto type = dyn_cast<IntegerType>(value.getType());
+    if (type && type.getWidth() > 1 && type.getWidth() < 64) {
+      value = arith::ExtSIOp::create(builder, returnOp.getLoc(),
+                                     builder.getI64Type(), value);
+    }
+  }
   scalarOutputs.insert(scalarOutputs.begin(), zero);
   returnOp.getOperandsMutable().assign(scalarOutputs);
   for (auto copy : snapshots) {

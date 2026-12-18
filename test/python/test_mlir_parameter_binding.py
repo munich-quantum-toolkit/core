@@ -24,6 +24,28 @@ from qiskit_support import supports_qiskit_translation
 from mqt.core.mlir import QCProgram, build_functionality, sample
 
 
+def test_positional_integer_binding() -> None:
+    """Preserve Python integer precision and reject values outside the input width."""
+    program = QCProgram.from_mlir_str("""
+        module {
+          func.func @main(%b: i1, %n: i64 {test.keep}) -> (i1, i64) attributes {mqt.entry_point} {
+            return %b, %n : i1, i64
+          }
+        }
+    """)
+    assert program.parameters == ["arg0", "arg1"]
+    for values in ({"arg0": 2}, {"arg0": True, "arg1": 2**63}, {"arg1": 1.5}):
+        with pytest.raises(ValueError, match="integer in range"):
+            program.bind_parameters(values)
+    program.bind_parameters({"arg0": True})
+    assert program.parameters == ["arg0"]
+    assert "test.keep" in program.ir
+    assert "mqt.input_name" not in program.ir
+    assert program.to_qco(copy=True).to_qc().parameters == ["arg0"]
+    program.bind_parameters({"arg0": 2**63 - 1})
+    assert "9223372036854775807" in program.ir
+
+
 @pytest.mark.skipif(not supports_qiskit_translation(), reason=f"No registered Qiskit adapter for {qiskit.__version__}")
 @pytest.mark.parametrize("qco", [False, True])
 def test_partial_binding_preserves_identity_and_expression(*, qco: bool) -> None:

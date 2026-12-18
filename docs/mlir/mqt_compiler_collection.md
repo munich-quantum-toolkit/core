@@ -179,9 +179,9 @@ For gate dependencies, MLIR provides `getForwardSlice` and `getBackwardSlice` in
 
 ## Bind program parameters
 
-QC and QCO programs expose named f64 scalar and fixed-length, one-dimensional
-array inputs through `parameters`. Use `bind_parameters` to bind all or some
-inputs in place, or use `copy=True` to return an independent bound program:
+QC and QCO programs expose Boolean, integer, and double inputs and fixed-length
+arrays of doubles through `parameters`. Use `bind_parameters` to bind all or
+some inputs in place, or use `copy=True` to return an independent bound program:
 
 ```{code-cell} ipython3
 from qiskit import QuantumCircuit
@@ -202,6 +202,12 @@ QCO transformations. Partial binding preserves unbound inputs and their source
 identities. For an array input, pass a sequence or NumPy array, for example
 `program.bind_parameters({"angles": [0.1, 0.2]})`. Each array must have the
 expected length and contain only finite values.
+
+If any input has an `mqt.input_name`, only named inputs are bindable. Otherwise
+`parameters` uses current argument positions such as `arg0` and `arg1`, even
+when inputs have other attributes. Read `parameters` again after partial
+binding. Pass 0 or 1 for `i1` and a signed integer in range for wider integers
+up to 64 bits.
 
 Input validation leaves the program unchanged on failure. Binding folds
 expressions using the supplied values and preserves remaining inputs, including
