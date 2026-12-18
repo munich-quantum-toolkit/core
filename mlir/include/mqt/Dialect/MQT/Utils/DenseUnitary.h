@@ -15,6 +15,9 @@
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
+
+#include <complex>
 #include <cstddef>
 
 namespace mlir::mqt {
@@ -28,6 +31,11 @@ inline constexpr double DENSE_UNITARY_TOLERANCE = 1e-10;
 
 /// Maximum matrix arity accepted by the deterministic unitarity verifier.
 inline constexpr size_t MAX_DENSE_UNITARY_QUBITS = 8;
+
+/// Check the entries of U^dagger U against the identity for a resolved
+/// row-major square matrix of the given dimension.
+[[nodiscard]] bool isDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
+                                  size_t dimension);
 
 /// Verify the common dense-matrix contract of QC and QCO unitary operations.
 [[nodiscard]] LogicalResult verifyDenseUnitaryMatrix(Operation* operation,

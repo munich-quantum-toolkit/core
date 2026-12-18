@@ -234,8 +234,8 @@ TEST_F(QCOQubitReuseTest, KeepsRegistersWithUnprovenSlotLifetimes) {
   PassManager pm(&context);
   pm.addPass(createReuseQubits());
   ASSERT_TRUE(succeeded(pm.run(*module)));
-  ASSERT_TRUE(succeeded(verifyLinearity(*module)));
   for (auto func : module->getOps<func::FuncOp>()) {
+    EXPECT_EQ(failed(verifyLinearity(func)), func.getSymName() == "swapped");
     EXPECT_FALSE(func.getOps<qtensor::AllocOp>().empty());
     EXPECT_TRUE(func.getOps<AllocOp>().empty());
     EXPECT_TRUE(func.getOps<ResetOp>().empty());

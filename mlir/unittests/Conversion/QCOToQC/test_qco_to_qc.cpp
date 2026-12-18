@@ -1177,12 +1177,15 @@ module attributes {{mqt.target_env = #mqt.target_env<
   auto scoped = parseProgram(R"mlir(
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
-      scf.for %i = %zero to %one step %one {
-        %scratch = qtensor.alloc(%one) : tensor<1x!qco.qubit>
-        %rest, %q = qtensor.extract %scratch[%zero] : tensor<1x!qco.qubit>
+      %two = arith.constant 2 : index
+      scf.for %i = %zero to %two step %one {
+        %scratch = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+        %rest, %q = qtensor.extract %scratch[%i] : tensor<2x!qco.qubit>
         %out = qco.x %q : !qco.qubit
-        %full = qtensor.insert %out into %rest[%zero] : tensor<1x!qco.qubit>
-        qtensor.dealloc %full : tensor<1x!qco.qubit>
+        %next = arith.addi %i, %one : index
+        %same = arith.subi %next, %one : index
+        %full = qtensor.insert %out into %rest[%same] : tensor<2x!qco.qubit>
+        qtensor.dealloc %full : tensor<2x!qco.qubit>
       }
     )mlir");
   ASSERT_TRUE(scoped);

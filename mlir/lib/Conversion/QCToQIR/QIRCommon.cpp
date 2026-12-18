@@ -665,8 +665,9 @@ LogicalResult addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
 LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
                                  LoweringState& state) {
   OpBuilder builder(ctx);
-  auto returnOp = cast<LLVM::ReturnOp>(&main.getBlocks().back().back());
-  builder.setInsertionPoint(returnOp);
+  auto returnOp = cast<LLVM::ReturnOp>(state.outputBlock->getTerminator());
+  // Record all outputs before releasing any result arrays.
+  builder.setInsertionPointToStart(state.outputBlock);
   auto returned = returnOp.getOperand(0);
   SmallVector<qir::OutputRecord> outputs;
   outputs.reserve(state.returnedOutputs.size());

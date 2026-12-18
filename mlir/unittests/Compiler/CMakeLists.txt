@@ -23,7 +23,8 @@ add_executable(
   test_quake_import.cpp
   test_resonator_routing.cpp
   test_target_gate_compilation.cpp
-  test_target_layout.cpp)
+  test_target_layout.cpp
+  test_verification.cpp)
 set_target_properties(
   mqt-core-mlir-unittests-compiler
   PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
@@ -41,6 +42,7 @@ target_link_libraries(
     MQTCompilerQDMIAdapter
     MQTCompilerTarget
     MQTCompilerPipeline
+    MQTCompilerVerification
     MLIRCBitDialect
     MLIRQCOpenQASMTranslation
     MLIRQASMPrograms
