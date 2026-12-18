@@ -105,6 +105,61 @@ SVG(filename="bell_state.svg")
 
 See {py:class}`~mqt.core.dd.DDPackage` for the full API.
 
+## Verify a compiled program
+
+Use {py:func}`~mqt.core.mlir.verify` to compare source text, paths, Qiskit
+circuits, or typed compiler inputs in any combination. A `QCProgram`,
+`QCOProgram`, `JeffProgram`, or `OpenQASMProgram` can also call `verify`
+directly. Verification preserves both operands. Pass `copy=True` to
+`compile_program` to keep the original available for comparison.
+
+```{code-cell} ipython3
+from mqt.core.mlir import OutputFormat, VerificationVerdict, compile_program
+
+before = QCProgram.from_openqasm_str(bell)
+after = compile_program(before, output=OutputFormat.QCO_OPTIMIZED, copy=True)
+result = before.verify(after)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+The default compares coherent operations on all quantum inputs. Use
+`zero_inputs` to fix selected program qubits to zero. Bind classical parameters
+with `bind_parameters` first. The verdict applies only to those values. A
+standalone program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require
+`EQUIVALENT` if the program may later run under quantum control.
+
+For terminal measurements, compare the joint probabilities of returned bits. A
+phase change just before measurement in the computational basis leaves these
+probabilities unchanged.
+
+```{code-cell} ipython3
+from mqt.core.mlir import VerificationRelation, verify
+
+readout = "bit[2] result; result = measure q;"
+result = verify(
+    bell + readout,
+    bell + "z q[0];" + readout,
+    relation=VerificationRelation.TERMINAL_PROBABILITIES,
+)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result. Readout
+equivalence says nothing about the remaining quantum state. Resets and
+measurement-dependent control give `UNSUPPORTED`.
+
+Inspect `result.verdict` explicitly. The tolerance applies to normalized
+Frobenius distance, which can hide a large error on one input. A sampled
+refutation supplies `result.counterexample` in place of a full distance.
+Matching samples alone cannot prove equivalence. Numerical uncertainty and
+execution limits can give `INCONCLUSIVE`.
+
+For repeated checks, convert to QCO once. Verification borrows QCO programs and
+lowers other inputs without optimization. Use separate program objects for
+concurrent calls. Set `workers=1` to disable parallel checking within a call.
+The step and qubit limits do not bound the time or memory of a single DD
+operation.
+
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed

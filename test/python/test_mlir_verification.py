@@ -1,0 +1,74 @@
+# Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+# Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+# All rights reserved.
+#
+# SPDX-License-Identifier: MIT
+#
+# Licensed under the MIT License
+
+"""Public verification inputs, ownership and result evidence."""
+
+from __future__ import annotations
+
+from math import pi
+
+import pytest
+
+from mqt.core.dd import BasisStates
+from mqt.core.mlir import QCProgram, VerificationMethod, VerificationRelation, VerificationVerdict, verify
+
+QUBIT = 'OPENQASM 3; include "stdgates.inc"; qubit q;'
+
+
+def test_verify_compiler_inputs() -> None:
+    """Compare mixed formats and reuse both operands without consuming them."""
+    qc = QCProgram.from_openqasm_str(QUBIT + "h q;")
+    qco = qc.to_qco(copy=True)
+    jeff = qco.to_jeff(copy=True)
+    source = qc.to_openqasm3(copy=True)
+    assert qc.verify(qco).verdict == VerificationVerdict.EQUIVALENT
+    assert qco.verify(jeff).verdict == VerificationVerdict.EQUIVALENT
+    assert jeff.verify(source).verdict == VerificationVerdict.EQUIVALENT
+    assert source.verify(qc).verdict == VerificationVerdict.EQUIVALENT
+    assert qc.is_valid
+    assert qco.is_valid
+    assert jeff.is_valid
+
+    result = verify(qc, QUBIT + "h q; gphase(pi);")
+    assert result.verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
+    assert result.distance == pytest.approx(0)
+    with pytest.raises(TypeError, match="verdict"):
+        bool(result)
+    qco.to_qc()
+    with pytest.raises(RuntimeError, match="consumed"):
+        qc.verify(qco)
+
+
+def test_verify_bound_inputs() -> None:
+    """Only supplied parameter values and initialized wires restrict the comparison."""
+    qc = QCProgram.from_openqasm_str('OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q; p(theta) q;')
+    assert qc.verify(QUBIT).verdict == VerificationVerdict.UNSUPPORTED
+    bound = qc.bind_parameters({"theta": pi}, copy=True)
+    result = bound.verify(QUBIT, method=VerificationMethod.SIMULATION)
+    assert result.verdict == VerificationVerdict.NOT_EQUIVALENT
+    assert result.distance is None
+    witness = result.counterexample
+    assert witness is not None
+    assert witness.input == [BasisStates.plus]
+    assert witness.lower_bound == pytest.approx(1)
+    assert bound.verify(QUBIT, zero_inputs=[0]).verdict == VerificationVerdict.EQUIVALENT
+    assert bound.verify(QUBIT, max_steps=0).verdict == VerificationVerdict.INCONCLUSIVE
+
+
+def test_verify_selected_readout() -> None:
+    """Select a returned bit by result position and bit index."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit[2] out;'
+    readout = "out = measure q;"
+    before = QCProgram.from_openqasm_str(source + readout)
+    after = source + "x q[1];" + readout
+    relation = VerificationRelation.TERMINAL_PROBABILITIES
+    assert before.verify(after, relation=relation).verdict == VerificationVerdict.NOT_EQUIVALENT
+    assert before.verify(after, relation=relation, observed_outputs=[(0, 0)]).verdict == VerificationVerdict.EQUIVALENT
+    partial = "OPENQASM 3; qubit[2] q; bit out; out = measure q[0];"
+    with pytest.raises(ValueError, match="readout destinations"):
+        before.verify(partial, relation=relation, observed_outputs=[(0, 1)])

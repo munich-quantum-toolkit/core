@@ -63,20 +63,19 @@ TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
     x q[0]; h q[2]; cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[0];
   )");
   MQT_ASSERT_SUCCESS(qc);
-  auto original = std::move(*qc).intoQCO();
-  ASSERT_TRUE(succeeded(original));
-  auto compiled = original->copy();
-  ASSERT_TRUE(succeeded(compiled.compileForTarget(TargetEnvironment(
+  auto compiled = qc->copy().intoQCO();
+  ASSERT_TRUE(succeeded(compiled));
+  ASSERT_TRUE(succeeded(compiled->compileForTarget(TargetEnvironment(
       makeSparseUCZTarget(false), makePayloadSpecification()))));
-  const auto before = compiled.str();
-  auto result = verify(*original, compiled, {.method = GetParam()});
+  const auto before = compiled->str();
+  auto result = verify(*qc, *compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   // The target provides U and CZ, with no global-phase instruction.
   EXPECT_TRUE(result->verdict == Verdict::Equivalent ||
               result->verdict == Verdict::EquivalentUpToGlobalPhase);
-  EXPECT_EQ(compiled.str(), before);
+  EXPECT_EQ(compiled->str(), before);
 
-  auto moduleOp = compiled.module();
+  auto moduleOp = compiled->module();
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       moduleOp->getAttr(mlir::mqt::kLayoutAttr),
       [&] { return moduleOp.emitError(); });
@@ -87,7 +86,7 @@ TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   std::swap(layout->routing->front(), layout->routing->back());
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout->toAttr(moduleOp.getContext()));
-  result = verify(*original, compiled, {.method = GetParam()});
+  result = verify(*compiled, *qc, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
@@ -337,10 +336,6 @@ TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
   )");
   MQT_ASSERT_SUCCESS(left);
   MQT_ASSERT_SUCCESS(right);
-  auto a = std::move(*left).intoQCO();
-  auto b = std::move(*right).intoQCO();
-  ASSERT_TRUE(succeeded(a));
-  ASSERT_TRUE(succeeded(b));
   // The control is off at the input, on at the output. The two rotations
   // give distance 2 sin(1.983e-10 / 4), just inside the uncertainty band.
   // Dropping the small one without charging it would report equivalence.
@@ -348,14 +343,14 @@ TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
       .zeroInputs = {0},
       .method = Method::Alternating,
   };
-  auto result = verify(*a, *b, options);
+  auto result = verify(*left, *right, options);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
   ASSERT_TRUE(result->distance);
   EXPECT_NEAR(*result->distance, 9.915e-11, 3e-13);
 
   options.zeroInputs.clear();
-  result = verify(*a, *b, options);
+  result = verify(*left, *right, options);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);

@@ -26,4 +26,41 @@ verify(const QCOProgram& left, const QCOProgram& right,
   return qco::verify(mqt::getEntryPoint(left.module()),
                      mqt::getEntryPoint(right.module()), options);
 }
+
+static FailureOr<QCOProgram> lower(const QCProgram& program) {
+  if (!program.isValid()) {
+    return failure();
+  }
+  return program.copy().intoQCO();
+}
+
+FailureOr<qco::VerificationResult>
+verify(const QCProgram& left, const QCOProgram& right,
+       const qco::VerificationOptions& options) {
+  auto converted = lower(left);
+  if (failed(converted)) {
+    return failure();
+  }
+  return verify(*converted, right, options);
+}
+
+FailureOr<qco::VerificationResult>
+verify(const QCOProgram& left, const QCProgram& right,
+       const qco::VerificationOptions& options) {
+  auto converted = lower(right);
+  if (failed(converted)) {
+    return failure();
+  }
+  return verify(left, *converted, options);
+}
+
+FailureOr<qco::VerificationResult>
+verify(const QCProgram& left, const QCProgram& right,
+       const qco::VerificationOptions& options) {
+  auto converted = lower(left);
+  if (failed(converted)) {
+    return failure();
+  }
+  return verify(*converted, right, options);
+}
 } // namespace mlir

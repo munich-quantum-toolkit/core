@@ -180,7 +180,7 @@ napoleon_numpy_docstring = False
 nitpick_ignore_regex = [
     ("py:(class|obj)", r"_(?:Owner|Result)"),
     # Compiler signature aliases are private stub types, not runtime classes.
-    ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
+    ("py:class", r"_(CompilerInputT?|CompilerTarget|CompilerOutput|CompileOptions|VerifyOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
     ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
     ("py:class", r"cudaq\._experimental\.CustomTarget"),

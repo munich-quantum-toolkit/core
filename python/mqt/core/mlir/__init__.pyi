@@ -66,6 +66,18 @@ class _CompileOptions(TypedDict, total=False, closed=True):
     ignore_input_layout: bool
     include_output_layout: bool
 
+class _VerifyOptions(TypedDict, total=False, closed=True):
+    method: VerificationMethod
+    relation: VerificationRelation
+    tolerance: float
+    zero_inputs: Sequence[int]
+    observed_outputs: Sequence[tuple[int, int]]
+    max_simulation_samples: int
+    workers: int
+    max_steps: int
+    max_call_depth: int
+    max_qubits: int
+
 class QIRProfile(enum.Enum):
     """QIR target profiles."""
 
@@ -1166,6 +1178,9 @@ class QCProgram(Program):
         leave the program modified. Use ``copy=True`` to preserve the input.
         """
 
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
+
 class QCOProgram(Program):
     """A compiler program in the QCO dialect.
 
@@ -1438,6 +1453,9 @@ class QCOProgram(Program):
             ValueError: When the program is unsupported for sampling.
         """
 
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
+
 class JeffProgram(Program):
     """A serializable compiler program in the ``jeff`` dialect.
 
@@ -1490,6 +1508,9 @@ class JeffProgram(Program):
         The source is consumed even on failure. Set ``copy=True`` to preserve it.
         """
 
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
+
 class IQMJSONProgram:
     """An immutable output-only IQM circuit object."""
 
@@ -1509,6 +1530,9 @@ class OpenQASMProgram:
 
     def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write the emitted source to a file."""
+
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        """Compare this program with another compiler input using :func:`verify`."""
 
 class QIRProgram(Program):
     """A compiler program lowered to QIR.
@@ -1568,6 +1592,96 @@ class QIRProgram(Program):
             path: Destination file.
             copy: Preserve the source program by exporting a copy.
         """
+
+class VerificationVerdict(enum.Enum):
+    """Outcome for the supplied inputs and parameter bindings."""
+
+    EQUIVALENT = 0
+
+    EQUIVALENT_UP_TO_GLOBAL_PHASE = 1
+
+    NOT_EQUIVALENT = 2
+
+    INCONCLUSIVE = 4
+
+    UNSUPPORTED = 3
+
+class VerificationMethod(enum.Enum):
+    """Decision diagram verification method."""
+
+    AUTO = 3
+
+    CONSTRUCTION = 0
+
+    ALTERNATING = 1
+
+    SIMULATION = 2
+
+class VerificationRelation(enum.Enum):
+    """Observations to compare."""
+
+    COHERENT = 0
+
+    TERMINAL_PROBABILITIES = 1
+
+class SimulationCounterexample:
+    """A product input that refutes equivalence."""
+
+    @property
+    def input(self) -> list[mqt.core.dd.BasisStates]:
+        """Basis states in program qubit order."""
+
+    @property
+    def lower_bound(self) -> float:
+        """Lower bound on the phase-minimized distance."""
+
+class VerificationResult:
+    """Numerical evidence for one comparison."""
+
+    @property
+    def verdict(self) -> VerificationVerdict:
+        """The outcome of verification."""
+
+    @property
+    def distance(self) -> float | None:
+        """Normalized distance, when computed."""
+
+    @property
+    def counterexample(self) -> SimulationCounterexample | None:
+        """The refuting input, if found by simulation."""
+
+    def __bool__(self) -> bool: ...
+
+def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+    """Compare two compiler inputs without consuming them.
+
+    QCO programs are borrowed. Other inputs are lowered to QCO without
+    optimization. Bind classical parameters before calling. Use separate
+    programs for concurrent calls.
+
+    Args:
+        before: The original compiler input.
+        after: The candidate compiler input.
+        method: Select a checker or let AUTO choose.
+        relation: Compare coherent maps or joint terminal probabilities.
+        tolerance: Maximum accepted normalized Frobenius distance.
+        zero_inputs: Program qubits initialized to zero. All others are free.
+        observed_outputs: Terminal (result, bit) pairs. Empty selects all bits.
+        max_simulation_samples: Product inputs to try. Zero disables sampling.
+        workers: Maximum concurrent checkers including the caller.
+        max_steps: Execution steps per program.
+        max_call_depth: Call depth per program.
+        max_qubits: Qubits per program including workspace.
+
+    Returns:
+        A result that distinguishes global phase for coherent comparisons.
+        Inspect its verdict explicitly. Passing simulation samples, uncertain
+        distances and exhausted limits cannot establish equivalence.
+
+    Raises:
+        ValueError: If the options or verification inputs are invalid.
+        RuntimeError: If a program was consumed or cannot be imported.
+    """
 
 def build_functionality(
     program: str

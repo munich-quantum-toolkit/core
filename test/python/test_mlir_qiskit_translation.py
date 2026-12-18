@@ -61,11 +61,13 @@ from mqt.core.mlir import (
     ProgramCapability,
     QCProgram,
     TargetEnvironment,
+    VerificationVerdict,
     compile_program,
     sample,
     serialize_program,
     simulate,
     submit_program,
+    verify,
 )
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
@@ -5016,12 +5018,12 @@ def test_transform_clears_layout() -> None:
 
 def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     """Keep actual transpiler output, including added workspace and routing."""
-    circuit = QuantumCircuit(3)
-    circuit.h(0)
-    circuit.cx(0, 2)
-    circuit.cx(0, 1)
+    original = QuantumCircuit(3)
+    original.h(0)
+    original.cx(0, 2)
+    original.cx(0, 1)
     circuit = transpile(
-        circuit,
+        original,
         coupling_map=[[0, 1], [1, 0], [1, 2], [2, 1], [2, 3], [3, 2]],
         initial_layout=[0, 1, 3],
         optimization_level=0,
@@ -5030,6 +5032,7 @@ def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     assert circuit.layout is not None
     assert circuit.layout.final_layout is not None
     assert circuit.num_qubits > 3
+    assert verify(original, circuit).verdict == VerificationVerdict.EQUIVALENT
     program = QCProgram.from_qiskit(circuit).to_qco().to_qc()
     restored = QCProgram.from_mlir_str(program.ir).to_qiskit()
     assert restored.layout is not None
@@ -5038,6 +5041,8 @@ def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     assert restored.layout.routing_permutation() == circuit.layout.routing_permutation()
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data)
     np.testing.assert_allclose(Operator.from_circuit(restored).data, Operator.from_circuit(circuit).data)
+    restored.x(restored.layout.final_index_layout()[0])
+    assert verify(original, restored).verdict == VerificationVerdict.NOT_EQUIVALENT
 
 
 @pytest.mark.parametrize("native", [False, True])
