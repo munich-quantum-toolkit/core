@@ -1446,8 +1446,16 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
     auto index =
         arith::IndexCastUIOp::create(builder, builder.getIndexType(), first);
     builder.storeClassicalBit(corrected, bits, index.getResult());
-    auto input =
-        QCProgram::fromModule(context, builder.finalize({bits, first}));
+    auto measured = builder.allocClassicalBitRegister(2);
+    auto local = builder.allocClassicalBitRegister(2);
+    builder.scfFor(0, 2, 1,
+                   [&](Value i) { builder.measure(qubit, measured, i); });
+    SmallVector<Value> outputs{bits, first, measured};
+    for (auto choice : {first, last}) {
+      auto selected = arith::SelectOp::create(builder, choice, measured, local);
+      outputs.push_back(builder.loadClassicalBit(selected, 0));
+    }
+    auto input = QCProgram::fromModule(context, builder.finalize(outputs));
     MQT_ASSERT_SUCCESS(input);
     const auto supported = llvm::cantFail(
         PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
@@ -1501,7 +1509,8 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
         *ir, "computed-output", ::qir::Execution::Sampling, 17, &sink));
     std::vector<std::string> shots;
     ASSERT_EQ(value(session->sample(8, shots)), 0);
-    EXPECT_EQ(shots, std::vector<std::string>(8, "1100"));
+    // The loop writes 11. The two choices read local (0) then measured (1).
+    EXPECT_EQ(shots, std::vector<std::string>(8, "11001101"));
     if (support == "confirmed") {
       EXPECT_NE(sinkText.find("OUTPUT\tRESULT_ARRAY\t110"), std::string::npos);
     }

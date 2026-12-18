@@ -1237,11 +1237,11 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
 
   std::optional<llvm::EquivalenceClasses<Value>> aliases;
   const auto useBooleanStorage = [&](Value reg) {
-    auto& output = state.lookupRegister(reg.getDefiningOp());
-    if (output.booleanStorage) {
+    auto& info = state.lookupRegister(reg.getDefiningOp());
+    if (info.booleanStorage) {
       return;
     }
-    output.booleanStorage = true;
+    info.booleanStorage = true;
     if (llvm::all_of(reg.getUsers(), [](Operation* user) {
           return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
         })) {
@@ -1257,15 +1257,20 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
     }
     for (Value alias : aliases->members(reg)) {
       if (auto* const it = state.cregs.find(alias.getDefiningOp());
-          it != state.cregs.end() && it->second.record) {
+          it != state.cregs.end()) {
         it->second.booleanStorage = true;
       }
     }
   };
 
-  if (allowComputedOutputs && !state.useWritableResults) {
+  if (allowComputedOutputs) {
     for (const auto& [alloc, reg] : state.cregs) {
-      if (!reg.record || reg.booleanStorage) {
+      // A handle that can refer to a local register must address i1 elements.
+      if (!reg.record) {
+        useBooleanStorage(alloc->getResult(0));
+        continue;
+      }
+      if (state.useWritableResults || reg.booleanStorage) {
         continue;
       }
       const bool hasComputedStore =
@@ -1411,7 +1416,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   if (state.useWritableResults) {
     for (const auto& [operation, reg] : state.cregs) {
       auto alloc = cast<cbit::AllocOp>(operation);
-      if (reg.record &&
+      if (reg.record && !reg.booleanStorage &&
           alloc.getInitialization() == cbit::Initialization::Zero) {
         initializeWritableRegister(alloc, builder);
       }
