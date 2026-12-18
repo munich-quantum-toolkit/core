@@ -529,9 +529,9 @@ qubit after its last use in a call, even when its release appears later. The
 helper and its callees must use only the qubits passed to them.
 
 To inline helpers that retain local scratch, use
-{code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering require
-allocations in the entry block. Scratch inside a loop must reach that block, for
-example through loop unrolling, before those stages.
+{code}`quantum-ipo,inline,symbol-dce`. Mapping and Base QIR require allocations
+in the entry block. Adaptive QIR can keep local scratch when the target supports
+dynamic qubit management.
 
 For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
 specializes helpers for exact constant angles and, at forward calls, known qubit

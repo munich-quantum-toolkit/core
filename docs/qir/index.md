@@ -501,10 +501,12 @@ These restrictions also apply inside helpers.
 
 When lowering QC to Adaptive QIR, the compiler assigns static IDs in allocation
 order. It numbers the used elements of a constant-index register in increasing
-index order and omits unused elements. Registers with runtime sizes require
-dynamic allocation. When the target permits it, the compiler also uses dynamic
-allocation for runtime indexing and for allocations that follow a release. This
-lets sampling reuse a wire without adding a reset to the program.
+index order and omits unused elements. Registers with runtime sizes and qubits
+allocated outside the entry block require dynamic allocation. Release each local
+allocation in its own block so each iteration can start with fresh qubits. When
+the target permits it, the compiler also uses dynamic allocation for runtime
+indexing and for allocations that follow a release. This lets sampling reuse a
+wire without adding a reset to the program.
 
 During Adaptive extraction, each executed allocation adds a zero-initialized
 wire. Release calls mark lifetimes without resetting or recycling simulator

@@ -1150,6 +1150,59 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ReclaimsLoopLocalRegisterStorage) {
+  auto qc = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %end = arith.constant 3 : index
+      %init = arith.constant false
+      %res = scf.for %i = %one to %end step %one iter_args(%acc = %init) -> i1 {
+        %array = memref.alloc(%i) : memref<?x!qc.qubit>
+        %slot = memref.load %array[%zero] : memref<?x!qc.qubit>
+        qc.x %slot : !qc.qubit
+        %q = qc.alloc : !qc.qubit
+        qc.swap %slot, %q : !qc.qubit, !qc.qubit
+        %v = qc.measure %q : !qc.qubit -> i1
+        qc.dealloc %q : !qc.qubit
+        memref.dealloc %array : memref<?x!qc.qubit>
+        %r = arith.xori %acc, %v : i1
+        scf.yield %r : i1
+      }
+      %data = scf.if %res -> memref<1xi1> {
+        %a = memref.alloca() : memref<1xi1>
+        memref.store %res, %a[%zero] : memref<1xi1>
+        scf.yield %a : memref<1xi1>
+      } else {
+        %local = memref.alloc() : memref<1x!qc.qubit>
+        %q = memref.load %local[%zero] : memref<1x!qc.qubit>
+        %bit = qc.measure %q : !qc.qubit -> i1
+        %b = memref.alloca() : memref<1xi1>
+        memref.store %bit, %b[%zero] : memref<1xi1>
+        memref.dealloc %local : memref<1x!qc.qubit>
+        scf.yield %b : memref<1xi1>
+      }
+      %result = memref.load %data[%zero] : memref<1xi1>
+      return %result : i1
+    }
+  })mlir"));
+  auto qir = value(std::move(qc).intoQIR(QIRProfile::Adaptive));
+  LLVM::StackRestoreOp restore;
+  // Only the loop can reclaim its stack. The branch yields a live buffer.
+  qir.module().walk([&](LLVM::StackRestoreOp op) {
+    EXPECT_FALSE(restore);
+    restore = op;
+  });
+  ASSERT_TRUE(restore);
+  EXPECT_TRUE(restore.getPtr().getDefiningOp<LLVM::StackSaveOp>());
+  auto ir = value(std::move(qir).intoLLVMIR());
+  auto session = value(
+      ::qir::JitSession::create(ir, "loop", ::qir::Execution::Sampling, 42));
+  std::vector<std::string> samples;
+  ASSERT_EQ(value(session->sample(1, samples)), 0);
+  EXPECT_EQ(samples, (std::vector<std::string>{"0"}));
+}
+
 TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     include "stdgates.inc";
