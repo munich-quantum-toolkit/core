@@ -1224,26 +1224,41 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   }
 
   std::optional<llvm::EquivalenceClasses<Value>> aliases;
-  const auto useBooleanStorage = [&](Value reg) {
-    auto& output = state.lookupRegister(reg.getDefiningOp());
-    if (output.booleanStorage) {
-      return;
-    }
-    output.booleanStorage = true;
-    if (llvm::all_of(reg.getUsers(), [](Operation* user) {
-          return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
-        })) {
-      return;
-    }
+  DenseSet<Value> localGroups;
+  const auto aliasGroup = [&](Value reg) -> Value {
     if (!aliases) {
+      if (llvm::all_of(reg.getUsers(), [](Operation* user) {
+            return isa<cbit::StoreOp, cbit::LoadOp, func::ReturnOp>(user);
+          })) {
+        return {};
+      }
       aliases.emplace();
       funcOp.walk([&](Operation* op) {
         visitForwardedCBitRegisters(op, [&](Value source, Value dest) {
           aliases->unionSets(source, dest);
         });
       });
+      // Index each group once, even when it contains many outputs.
+      for (const auto& [alloc, info] : state.cregs) {
+        auto value = alloc->getResult(0);
+        if (!info.record && aliases->contains(value)) {
+          localGroups.insert(aliases->getLeaderValue(value));
+        }
+      }
     }
-    for (Value alias : aliases->members(reg)) {
+    return aliases->contains(reg) ? aliases->getLeaderValue(reg) : Value{};
+  };
+  const auto useBooleanStorage = [&](Value reg) {
+    auto& output = state.lookupRegister(reg.getDefiningOp());
+    if (output.booleanStorage) {
+      return;
+    }
+    output.booleanStorage = true;
+    auto group = aliasGroup(reg);
+    if (!group) {
+      return;
+    }
+    for (Value alias : aliases->members(group)) {
       if (auto* const it = state.cregs.find(alias.getDefiningOp());
           it != state.cregs.end() && it->second.record) {
         it->second.booleanStorage = true;
@@ -1261,9 +1276,13 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
             auto store = dyn_cast<cbit::StoreOp>(user);
             return store && !store.getValue().getDefiningOp<MeasureOp>();
           });
-      if (hasComputedStore ||
-          cbit::mayObserveInitialZero(cast<cbit::AllocOp>(alloc))) {
-        useBooleanStorage(alloc->getResult(0));
+      auto allocation = cast<cbit::AllocOp>(alloc);
+      // A full overwrite can eliminate the initial zero. A handle shared
+      // with a local register still has to address Boolean elements.
+      if (hasComputedStore || cbit::mayObserveInitialZero(allocation) ||
+          (allocation.getInitialization() == cbit::Initialization::Zero &&
+           localGroups.contains(aliasGroup(allocation)))) {
+        useBooleanStorage(allocation);
       }
     }
   }
