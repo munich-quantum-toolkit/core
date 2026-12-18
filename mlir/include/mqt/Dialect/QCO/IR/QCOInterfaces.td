@@ -159,6 +159,7 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
                       unitaryMatrixMethodBody>,
       InterfaceMethod<"Populates the given 4x4 unitary matrix if possible.",
                       "bool", "getUnitaryMatrix4x4", (ins "Matrix4x4&":$out),
+                      /*methodBody=*/[{}], /*defaultImplementation=*/
                       unitaryMatrixMethodBody>,
       InterfaceMethod<"Populates the given 8x8 unitary matrix if possible.",
                       "bool", "getUnitaryMatrix8x8", (ins "Matrix8x8&":$out),
@@ -201,7 +202,9 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
     }];
 
   let verify = [{
-    return ::mlir::qco::verifyUnitaryOpInterface($_op);
+    return ::mlir::cast<ConcreteOp>($_op).getNumParams() == 0
+               ? ::mlir::success()
+               : ::mlir::qco::verifyUnitaryOpInterface($_op);
   }];
 }
 

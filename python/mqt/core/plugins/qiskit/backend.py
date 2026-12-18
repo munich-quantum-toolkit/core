@@ -117,13 +117,13 @@ class QDMIBackend(BackendV2):
         try:
             self._context = Context(device)
             self._environment = self._context.environment
+            self._target = self._build_target()
         except ValueError as exc:
             raise UnsupportedDeviceError(str(exc)) from exc
         if device.supports_seed():
             self._options.update_options(seed_simulator=None)
         self._supported_options = frozenset(self._options.keys())
         self.last_job: QDMIJob | None = None
-        self._target = self._build_target()
 
     @classmethod
     def from_device_id(

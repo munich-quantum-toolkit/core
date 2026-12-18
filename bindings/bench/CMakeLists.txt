@@ -25,6 +25,7 @@ set(BENCH_SOURCES
     register_qpe.cpp
     register_repeat_until_success.cpp
     register_ripple_carry_adder.cpp
+    register_routing.cpp
     register_shor.cpp
     register_simon.cpp
     register_superdense_coding.cpp

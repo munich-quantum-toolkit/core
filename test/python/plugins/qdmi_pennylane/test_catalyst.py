@@ -45,6 +45,25 @@ def decomposition_options() -> dict[str, bool]:
     )
 
 
+def test_captured_workspace_reuses_one_spare_qubit(decomposition_options: dict[str, bool]) -> None:
+    """Capture allocates two persistent wires and one temporary wire at a time."""
+    import pennylane as qp
+
+    @qp.set_shots(3)
+    @qp.qnode(qp.device("mqt.ddsim.default", wires=2, num_qubits=3))
+    def circuit() -> SampleMP:
+        qp.X(0)
+        with qp.allocate(1) as first:
+            qp.CNOT([0, first[0]])
+            qp.CNOT([first[0], 1])
+        with qp.allocate(1) as second:
+            qp.CNOT([second[0], 0])
+        return qp.sample(wires=[0, 1])
+
+    compiled = qp.qjit(circuit, capture=True, skip_preprocess=True, **decomposition_options)
+    np.testing.assert_array_equal(compiled(), np.ones((3, 2)))
+
+
 @pytest.mark.parametrize("capture", [False, True])
 def test_correlated_readout_and_wire_order(decomposition_options: dict[str, bool], *, capture: bool) -> None:
     """Terminal measurements share a readout, including reordered subsets."""

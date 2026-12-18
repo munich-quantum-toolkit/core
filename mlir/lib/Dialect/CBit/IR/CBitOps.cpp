@@ -15,6 +15,7 @@
 #include "mqt/Support/IntegerExpressions.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -25,6 +26,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
+#include "mlir/Transforms/InliningUtils.h"
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -69,7 +71,23 @@ static void attachMemorySlotInterfaces(MLIRContext* context);
 // shortcut: cap per-bit IR growth; raise with compile-time evidence.
 static constexpr int64_t MAX_PROMOTED_REGISTER_WIDTH = 256;
 
+namespace {
+
+struct CBitInlinerInterface final : DialectInlinerInterface {
+  using DialectInlinerInterface::DialectInlinerInterface;
+
+  bool isLegalToInline(Operation* operation, Region* /*destination*/,
+                       bool /*wouldBeCloned*/,
+                       IRMapping& /*valueMapping*/) const final {
+    // Program register names must stay unique in the function entry block.
+    return !operation->hasAttr("mqt.register_name");
+  }
+};
+
+} // namespace
+
 void CBitDialect::initialize() {
+  addInterfaces<CBitInlinerInterface>();
   // NOLINTNEXTLINE(clang-analyzer-core.StackAddressEscape)
   addAttributes<
 #define GET_ATTRDEF_LIST
@@ -150,6 +168,22 @@ bool mlir::cbit::mayObserveInitialZero(
   for (auto* user : users) {
     if (isa<WriteOp>(user)) {
       return false;
+    }
+    if (auto loop = dyn_cast<scf::ForOp>(user)) {
+      // Each register use contributes one ancestor. A single unconditional
+      // store in a full sweep overwrites every bit before any read.
+      if (loop.getInductionVar().getType().isIndex() &&
+          getConstantIntValue(loop.getLowerBound()) == 0 &&
+          getConstantIntValue(loop.getUpperBound()) == width &&
+          getConstantIntValue(loop.getStep()) == 1 &&
+          llvm::count(users, user) == 1 &&
+          llvm::any_of(loop.getBody()->getOps<StoreOp>(), [&](StoreOp store) {
+            return store.getReg() == alloc.getResult() &&
+                   store.getIndex() == loop.getInductionVar();
+          })) {
+        return false;
+      }
+      break;
     }
     if (auto load = dyn_cast<LoadOp>(user)) {
       if (auto index = getConstantIntValue(load.getIndex());

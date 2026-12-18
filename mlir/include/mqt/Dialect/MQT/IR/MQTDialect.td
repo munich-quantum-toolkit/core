@@ -68,7 +68,12 @@ def MQTDialect : Dialect {
     `mqt.register_name` records the source-level name of a quantum or classical
     register declaration, including local reference buffers created during
     conversion. Exporters use it for register names and QIR result labels.
-    Input and register names share one function-wide namespace.
+    `mqt.register_views` describes named selections of qubits without allocating
+    storage. Each fixed-size register can contribute once per view.
+    The first occurrence of each name determines the view declaration order.
+    Compaction discards contributions on resized registers. Exporters omit
+    views with missing positions.
+    Inputs, registers and views share one function-wide namespace.
 
     Cosmetic names for scalar qubits and scoped classical storage use MLIR
     `NameLoc` locations. Exporters may reuse these hints when they do not
@@ -80,8 +85,7 @@ def MQTDialect : Dialect {
     `mqt.entry_point` marks the single public, defined `func.func` program entry
     in a module. Every other function in the module is private. QC/QCO entries
     return classical program data or no values. QIR conversion records
-    supported bit outputs and generates
-    an `i64` zero execution status. It rejects other scalar program outputs.
+    supported outputs and returns an `i64` zero execution status.
     A dynamic quantum allocation (`qc.alloc`, `qco.alloc`,
     qubit `memref.alloc`, or `qtensor.alloc`) directly in its entry block may
     live until the program ends. Any other dynamic quantum allocation must be
@@ -117,8 +121,8 @@ def MQTDialect : Dialect {
       "::mlir::StringAttr":$source_name,
       "::mlir::DenseI64ArrayAttr":$source_qubit_indices,
       "::mlir::DictionaryAttr":$parameter_group,
-      "::mlir::StringAttr":$register_name, "::mlir::UnitAttr":$entry_point,
-      "::mlir::UnitAttr":$unitary);
+      "::mlir::StringAttr":$register_name, "::mlir::ArrayAttr":$register_views,
+      "::mlir::UnitAttr":$entry_point, "::mlir::UnitAttr":$unitary);
 
   let hasOperationAttrVerify = 1;
   let hasRegionArgAttrVerify = 1;
@@ -139,6 +143,23 @@ class MQTArrayRefParameter<string element, string desc = "">
 class MQTOptionalUInt64Parameter
     : OptionalParameter<"std::optional<uint64_t>"> {
   let parser = "::mlir::FieldParser<uint64_t>::parse($_parser)";
+}
+
+def RegisterViewAttr : MQTAttr<"RegisterView", "register_view"> {
+  let summary = "A named selection of qubits in register order";
+  let description = [{
+    `#mqt.register_view<"pair", [2, 0]>` names the third and first qubits of
+    the backing register, in that order. For a view spanning allocations,
+    `#mqt.register_view<"pair", [2] at [1] of 2>` fills position one of the
+    pair from slot two. Another allocation supplies position zero. Each slot
+    and position occurs at most once per view.
+  }];
+  let parameters = (ins "StringAttr":$name,
+      MQTArrayRefParameter<"int64_t">:$slots,
+      OptionalArrayRefParameter<"int64_t">:$positions,
+      MQTOptionalUInt64Parameter<>:$width);
+  let assemblyFormat =
+      "`<` $name `,` $slots (`at` ` ` `[` $positions `]` `of` $width^)? `>`";
 }
 
 def ConnectivityKind

@@ -83,7 +83,9 @@ def StaticOp : QCOOp<"static", [Pure]> {
   let description = [{
         The `qco.static` operation produces an SSA value representing a qubit
         identified by a static index. This is useful for referring to fixed
-        qubits in a quantum program or to hardware-mapped qubits.
+        qubits in a quantum program or to hardware-mapped qubits. Give each
+        index one definition in the entry block of the `mqt.entry_point`
+        function. Pass its resulting qubit to any helper that needs it.
 
         Example:
         ```mlir
@@ -827,9 +829,6 @@ def RXXOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -858,9 +857,6 @@ def RYYOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -889,9 +885,6 @@ def RZXOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -920,9 +913,6 @@ def RZZOp
       "`,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
@@ -951,9 +941,6 @@ def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
@@ -983,9 +970,6 @@ def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
   let extraClassDeclaration = [{
-    /// Populate explicit quantum simplification patterns.
-    static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
-
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
@@ -1327,6 +1311,7 @@ def CtrlOp
         Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
+        [[nodiscard]] bool getUnitaryMatrix4x4(Matrix4x4& out);
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
     }];
 

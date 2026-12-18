@@ -36,6 +36,7 @@ void registerQFTAdder(const nb::module_& m);
 void registerQPE(const nb::module_& m);
 void registerRepeatUntilSuccess(const nb::module_& m);
 void registerRippleCarryAdder(const nb::module_& m);
+void registerRouting(const nb::module_& m);
 void registerShor(nb::module_& m);
 void registerSimon(const nb::module_& m);
 void registerSuperdenseCoding(const nb::module_& m);
@@ -134,6 +135,9 @@ void registerBench(nb::module_& m) {
       m.def_submodule("ripple_carry_adder",
                       "Ripple-carry adder benchmark instances and options.");
   registerRippleCarryAdder(rippleCarryAdder);
+
+  registerRouting(
+      m.def_submodule("routing", "Routing benchmarks and reference routes."));
 
   nb::module_ shor =
       m.def_submodule("shor", "Shor benchmark instances and options.");

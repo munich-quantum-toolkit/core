@@ -94,3 +94,30 @@ TEST(RemoveUnusedQubits, PreservesProgramInterfaceAndUsedAllocations) {
     EXPECT_EQ(allocations, gateSet ? 5U : 2U);
   }
 }
+
+TEST(RemoveUnusedQubits, ExposesIdleTensorThroughAccesses) {
+  MLIRContext context;
+  context.loadDialect<mlir::mqt::MQTDialect, qco::QCODialect,
+                      qtensor::QTensorDialect, arith::ArithDialect,
+                      func::FuncDialect>();
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @idle() {
+        %size = arith.constant 2 : index
+        %index = arith.constant 0 : index
+        %t = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+        %rest, %q = qtensor.extract %t[%index] : tensor<2x!qco.qubit>
+        %back = qtensor.insert %q into %rest[%index] : tensor<2x!qco.qubit>
+        qtensor.dealloc %back : tensor<2x!qco.qubit>
+        return
+      }
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  PassManager manager(&context);
+  manager.addPass(mlir::mqt::createRemoveUnusedQubits());
+  ASSERT_TRUE(succeeded(manager.run(*moduleOp)));
+  moduleOp->walk(
+      [](qtensor::AllocOp) { ADD_FAILURE() << "Idle tensor survived"; });
+}

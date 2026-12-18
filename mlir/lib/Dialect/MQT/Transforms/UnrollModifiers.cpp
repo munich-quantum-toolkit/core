@@ -23,6 +23,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/Transforms/InlinerInterfaceImpl.h"
 #include "mlir/IR/Block.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
@@ -35,6 +36,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -102,10 +104,10 @@ static LogicalResult unrollModifier(qc::CtrlOp op, RewriterBase& rewriter) {
   return success();
 }
 
-/// Unroll a `qc.inv` modifier with more than one body unitary,
-/// or fail if it cannot be unrolled.
-static LogicalResult unrollModifier(qc::InvOp op, RewriterBase& rewriter) {
-  auto* body = op.getBody();
+/// Reverse a composite QC inverse or a power of -1.
+template <typename Op>
+static LogicalResult unrollInverse(Op op, RewriterBase& rewriter) {
+  Block* body = op.getBody();
   if (!llvm::hasNItemsOrMore(body->getOps<qc::UnitaryOpInterface>(), 2)) {
     return success();
   }
@@ -123,6 +125,35 @@ static LogicalResult unrollModifier(qc::InvOp op, RewriterBase& rewriter) {
   }
   rewriter.eraseOp(op);
   return success();
+}
+
+static LogicalResult unrollModifier(qc::InvOp op, RewriterBase& rewriter) {
+  return unrollInverse(op, rewriter);
+}
+
+void unrollModifiersForExport(ModuleOp moduleOp,
+                              function_ref<bool(qc::CtrlOp)> keepControl) {
+  IRRewriter rewriter(moduleOp.getContext());
+  // Splitting an inner modifier can make its parent composite.
+  moduleOp.walk([&](Operation* modifier) {
+    if (auto control = dyn_cast<qc::CtrlOp>(modifier)) {
+      if (!keepControl(control)) {
+        static_cast<void>(unrollModifier(control, rewriter));
+      }
+    } else if (auto inverse = dyn_cast<qc::InvOp>(modifier)) {
+      static_cast<void>(unrollInverse(inverse, rewriter));
+    } else if (auto power = dyn_cast<qc::PowOp>(modifier)) {
+      const auto exponent = power.getExponentValue();
+      if (exponent == -1.) {
+        static_cast<void>(unrollInverse(power, rewriter));
+      } else if (exponent == 1. &&
+                 llvm::hasNItemsOrMore(
+                     power.getBody()->getOps<qc::UnitaryOpInterface>(), 2)) {
+        inlineModifierBody(power, *power.getBody(), power.getQubits(),
+                           rewriter);
+      }
+    }
+  });
 }
 
 /// Check that the unitary operations in @p body act on disjoint qubits.
@@ -358,18 +389,8 @@ protected:
       }
     }
 
-    SmallVector<Operation*> modifiers;
-    getOperation()->walk([&](Operation* op) {
-      if (isa<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
-              qco::PowOp>(op)) {
-        modifiers.push_back(op);
-      }
-    });
-
-    // The walk visits nested modifiers before their parents, so unrolling the
-    // collected modifiers in order reaches a fixpoint in a single sweep.
     IRRewriter rewriter(&getContext());
-    for (auto* modifier : modifiers) {
+    getOperation()->walk([&](Operation* modifier) {
       llvm::TypeSwitch<Operation*>(modifier)
           .Case<qc::CtrlOp, qc::InvOp, qc::PowOp, qco::CtrlOp, qco::InvOp,
                 qco::PowOp>([&](auto op) {
@@ -378,7 +399,7 @@ protected:
                                       << " at " << op.getLoc() << "\n");
             }
           });
-    }
+    });
   }
 };
 

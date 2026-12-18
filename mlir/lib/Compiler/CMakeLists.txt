@@ -123,6 +123,7 @@ add_mlir_library(
   EXCLUDE_FROM_LIBMLIR
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
+  QIRExport.cpp
   ResonatorRouting.cpp
   ResonatorScheduler.cpp
   TerminalReadout.cpp
@@ -140,7 +141,8 @@ add_mlir_library(
   MLIRQCOToQC
   MLIRQCOToJeff
   MLIRQCToQIR
-  MLIRQIRTranslation
+  LLVMBitWriter
+  MLIRTargetLLVMIRExport
   MLIRQCOTransforms
   MLIRQCOpenQASMTranslation
   MLIRJeffTranslation
@@ -157,3 +159,21 @@ target_sources(
   FILE_SET HEADERS
     BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/TargetCompilation.h)
+
+# Keep verification's DD linkage separate from the general program model.
+add_mlir_library(
+  MQTCompilerVerification
+  EXCLUDE_FROM_LIBMLIR
+  PARTIAL_SOURCES_INTENDED
+  Verification.cpp
+  LINK_LIBS
+  PUBLIC
+  MQTCompilerPrograms
+  MLIRQCOVerification)
+mqt_mlir_target_use_project_options(MQTCompilerVerification)
+target_sources(
+  MQTCompilerVerification
+  PUBLIC
+  FILE_SET HEADERS
+    BASE_DIRS ${MQT_MLIR_SOURCE_INCLUDE_DIR}
+    FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/Verification.h)

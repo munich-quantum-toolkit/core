@@ -27,6 +27,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
@@ -37,6 +38,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -170,10 +173,15 @@ static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
   scf::IfOp::getCanonicalizationPatterns(patterns, moduleOp.getContext());
   scf::IndexSwitchOp::getCanonicalizationPatterns(patterns,
                                                   moduleOp.getContext());
+  // Structured IR has no unreachable blocks or block arguments to prune, and
+  // the driver already erases dead operations; region DCE would only add a
+  // module walk per iteration.
   return applyPatternsGreedily(
       moduleOp, std::move(patterns),
-      GreedyRewriteConfig{}.setUseTopDownTraversal().setMaxIterations(
-          GreedyRewriteConfig::kNoLimit));
+      GreedyRewriteConfig{}
+          .setUseTopDownTraversal()
+          .setMaxIterations(GreedyRewriteConfig::kNoLimit)
+          .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled));
 }
 
 [[nodiscard]] static bool isLegal(IfOp operation,
@@ -195,6 +203,148 @@ static void inlineDefaultRegion(Operation* operation, Block& block,
   SmallVector<Value> replacements(terminator->getOperands());
   rewriter.eraseOp(terminator);
   rewriter.replaceOp(operation, replacements);
+}
+
+/// Recover the mapping from integer labels to quantum bodies. OpenQASM
+/// represents shared labels by a constant-valued SCF switch before the QCO
+/// switch. Only fold a table with no other effects or users.
+using RegisterCases = llvm::SmallMapVector<int64_t, Region*, 4>;
+
+static LogicalResult resolveCaseTable(scf::IndexSwitchOp table,
+                                      RegisterCases& cases, Region*& fallback) {
+  RegisterCases resolved;
+  Region* other = nullptr;
+  for (auto [index, region] : llvm::enumerate(table->getRegions())) {
+    Block& block = region.front();
+    if (!llvm::all_of(block.without_terminator(), [](Operation& nested) {
+          return isa<arith::ConstantOp>(nested);
+        })) {
+      return failure();
+    }
+    const auto key = getConstantAPIntValue(
+        getAsOpFoldResult(block.getTerminator()->getOperand(0)));
+    if (!key || !key->first.isIntN(32)) {
+      return failure();
+    }
+    auto* body = cases.lookup(static_cast<int64_t>(key->first.getZExtValue()));
+    if (body == nullptr) {
+      body = fallback;
+    }
+    if (index == 0) {
+      other = body;
+    } else {
+      resolved.try_emplace(table.getCases()[index - 1], body);
+    }
+  }
+  fallback = other;
+  cases = std::move(resolved);
+  return success();
+}
+
+/// Equality tests of distinct labels are mutually exclusive. Thread the
+/// qubits through sibling branches instead of nesting one per label.
+static void lowerRegisterSwitch(IndexSwitchOp op,
+                                const PayloadControlSupport& support,
+                                uint64_t& remaining) {
+  auto cast = op.getArg().getDefiningOp<arith::IndexCastUIOp>();
+  if (!cast || isLegal(op, support) || !op.getClassicalResults().empty() ||
+      !support.coversDepth(PayloadControlFeature::ForwardBranching, op)) {
+    return;
+  }
+  RegisterCases cases;
+  for (auto [key, region] :
+       llvm::zip_equal(op.getCases(), op.getCaseRegions())) {
+    cases.try_emplace(key, &region);
+  }
+  Region* fallback = &op.getDefaultRegion();
+  auto table = cast.getIn().getDefiningOp<scf::IndexSwitchOp>();
+  Value selector = cast.getIn();
+  if (table) {
+    auto input = table.getArg().getDefiningOp<arith::IndexCastUIOp>();
+    if (!input || table.getNumResults() != 1 || !table->hasOneUse() ||
+        !cast->hasOneUse() || table->getBlock() != op->getBlock() ||
+        failed(resolveCaseTable(table, cases, fallback))) {
+      return;
+    }
+    selector = input.getIn();
+  }
+
+  while (auto extension = selector.getDefiningOp<arith::ExtUIOp>()) {
+    selector = extension.getIn();
+  }
+  // The cast to index must preserve the tested value even on 32-bit hosts.
+  auto type = dyn_cast<IntegerType>(selector.getType());
+  if (!type || type.getWidth() > 32 ||
+      llvm::any_of(cases.keys(), [&](int64_t key) {
+        return !llvm::isUIntN(type.getWidth(), static_cast<uint64_t>(key));
+      })) {
+    return;
+  }
+  // An empty default needs no test. Never enumerate a large complement.
+  const uint64_t domain = uint64_t{1} << type.getWidth();
+  Block& block = fallback->front();
+  if (cases.size() < domain &&
+      (!llvm::hasSingleElement(block) ||
+       !llvm::equal(block.getArguments(),
+                    block.getTerminator()->getOperands()))) {
+    if (cases.size() + 1 != domain) {
+      return;
+    }
+    int64_t key = 0;
+    while (cases.contains(key)) {
+      ++key;
+    }
+    cases.try_emplace(key, fallback);
+  }
+
+  // Move each body once. Charge only additional uses of a shared arm.
+  DenseMap<Region*, uint64_t> uses;
+  for (auto* body : cases.values()) {
+    ++uses[body];
+  }
+  auto budget = remaining;
+  for (auto [body, count] : uses) {
+    if (count > 1) {
+      uint64_t size = 0;
+      body->walk([&](Operation*) { ++size; });
+      if (size > budget / (count - 1)) {
+        return;
+      }
+      budget -= size * (count - 1);
+    }
+  }
+
+  remaining = budget;
+  IRRewriter rewriter(op);
+  ValueRange targets = op.getTargets();
+  const auto loc = op.getLoc();
+  for (auto [key, body] : cases) {
+    rewriter.setInsertionPoint(op);
+    auto constant = arith::ConstantIntOp::create(rewriter, loc, type, key);
+    auto eq = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::eq,
+                                    selector, constant);
+    auto branch = IfOp::create(rewriter, loc, TypeRange{},
+                               op.getLinearResults().getTypes(), eq, targets);
+    if (--uses[body] != 0) {
+      IRMapping mapping;
+      body->cloneInto(&branch.getThenRegion(), mapping);
+    } else {
+      rewriter.inlineRegionBefore(*body, branch.getThenRegion(),
+                                  branch.getThenRegion().end());
+    }
+    auto& pass = branch.getElseRegion().emplaceBlock();
+    pass.addArguments(targets.getTypes(), SmallVector(targets.size(), loc));
+    rewriter.setInsertionPointToEnd(&pass);
+    YieldOp::create(rewriter, loc, pass.getArguments());
+    targets = branch.getLinearResults();
+  }
+  rewriter.replaceOp(op, targets);
+  if (cast->use_empty()) {
+    rewriter.eraseOp(cast);
+  }
+  if (table) {
+    rewriter.eraseOp(table);
+  }
 }
 
 namespace {
@@ -411,8 +561,10 @@ protected:
       if (whileLoop.wasInterrupted()) {
         RewritePatternSet patterns(&getContext());
         patterns.add<UpliftStaticWhile>(&getContext(), *support);
-        if (failed(
-                applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+        if (failed(applyPatternsGreedily(
+                getOperation(), std::move(patterns),
+                GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                    GreedySimplifyRegionLevel::Disabled)))) {
           signalPassFailure();
           return;
         }
@@ -540,6 +692,12 @@ protected:
       return;
     }
 
+    if (support->requiresRegisterEquality()) {
+      uint64_t remaining = maxOperations;
+      getOperation().walk([&](IndexSwitchOp op) {
+        lowerRegisterSwitch(op, *support, remaining);
+      });
+    }
     ConversionTarget target(getContext());
     target.addDynamicallyLegalOp<IfOp>(
         [&](IfOp operation) { return isLegal(operation, *support); });

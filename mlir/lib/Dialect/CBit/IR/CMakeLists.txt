@@ -19,8 +19,10 @@ add_mlir_dialect_library(
   MLIRArithDialect
   MLIRDialectUtils
   MLIRIR
+  MLIRSCFDialect
   MLIRSideEffectInterfaces
-  MLIRMemorySlotInterfaces)
+  MLIRMemorySlotInterfaces
+  MLIRTransformUtils)
 
 mqt_mlir_target_use_project_options(MLIRCBitDialect)
 

@@ -188,6 +188,10 @@ possible extension. The conversion currently supports:
   are nonnegative signed 64-bit values. Untargeted optimization can invalidate
   an input layout.
 
+`qureg.split` and `qureg.join` map to `qtensor.split` and `qtensor.join`. The
+split position can be a runtime integer. Joining independent registers or
+reversing the two slices preserves the requested wire order.
+
 The following limits affect interchange:
 
 - Import rejects live old array values across mutating control flow and shared

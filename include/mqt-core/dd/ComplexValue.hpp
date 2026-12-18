@@ -46,10 +46,9 @@ struct ComplexValue {
   ///
   /// @param other The other complex number to compare to.
   /// @returns True if the complex numbers are exactly equal, false otherwise.
-  [[nodiscard]] bool operator==(const ComplexValue& other) const noexcept;
-
-  /// @see operator==
-  [[nodiscard]] bool operator!=(const ComplexValue& other) const noexcept;
+  // NOLINTNEXTLINE(clang-diagnostic-float-equal)
+  [[nodiscard]] bool
+  operator==(const ComplexValue& other) const noexcept = default;
 
   /// Check whether the complex number is exactly equal to zero.
   ///
@@ -69,27 +68,15 @@ struct ComplexValue {
   /// @param c The complex number to compare to.
   /// @returns True if the complex number is approximately equal to the given
   /// complex number, false otherwise.
-  /// @see RealNumber::approximatelyEquals
+  /// @see ComplexNumbers::approximatelyEquals
   [[nodiscard]] bool approximatelyEquals(const ComplexValue& c) const noexcept;
 
   /// Check whether the complex number is approximately equal to zero.
   ///
   /// @returns True if the complex number is approximately equal to zero, false
   /// otherwise.
-  /// @see RealNumber::approximatelyZero
+  /// @see ComplexNumbers::approximatelyZero
   [[nodiscard]] bool approximatelyZero() const noexcept;
-
-  /// Write a binary representation of the complex number to the given output
-  /// stream.
-  ///
-  /// @param os The output stream to write to.
-  void writeBinary(llvm::raw_ostream& os) const;
-
-  /// Parse the real and imaginary components of a serialized DD weight.
-  ///
-  /// The caller validates the complex-number syntax.
-  [[nodiscard]] llvm::Error fromString(llvm::StringRef realStr,
-                                       llvm::StringRef imagStr);
 
   /// Get the closest fraction to the given number.
   ///
@@ -133,16 +120,37 @@ struct ComplexValue {
   [[nodiscard]] fp mag() const noexcept { return std::hypot(r, i); }
 
   /// In-place addition of two complex numbers
-  ComplexValue& operator+=(const ComplexValue& rhs) noexcept;
+  ComplexValue& operator+=(const ComplexValue& rhs) noexcept {
+    r += rhs.r;
+    i += rhs.i;
+    return *this;
+  }
 
-  ComplexValue& operator*=(const fp& real) noexcept;
+  ComplexValue& operator*=(const fp& real) noexcept {
+    r *= real;
+    i *= real;
+    return *this;
+  }
 };
 
-ComplexValue operator+(const ComplexValue& c1, const ComplexValue& c2);
-ComplexValue operator*(const ComplexValue& c1, fp r);
-ComplexValue operator*(fp r, const ComplexValue& c1);
-ComplexValue operator*(const ComplexValue& c1, const ComplexValue& c2);
-ComplexValue operator/(const ComplexValue& c1, fp r);
+inline ComplexValue operator+(const ComplexValue& c1, const ComplexValue& c2) {
+  return {c1.r + c2.r, c1.i + c2.i};
+}
+inline ComplexValue operator*(const ComplexValue& c1, const fp r) {
+  return {c1.r * r, c1.i * r};
+}
+inline ComplexValue operator*(const fp r, const ComplexValue& c1) {
+  return {c1.r * r, c1.i * r};
+}
+inline ComplexValue operator*(const ComplexValue& c1, const ComplexValue& c2) {
+  // Trade cancellation accuracy for throughput in this hot path.
+  const auto r = std::fma(-c1.i, c2.i, c1.r * c2.r);
+  const auto i = std::fma(c1.i, c2.r, c1.r * c2.i);
+  return {r, i};
+}
+inline ComplexValue operator/(const ComplexValue& c1, const fp r) {
+  return {c1.r / r, c1.i / r};
+}
 ComplexValue operator/(const ComplexValue& c1, const ComplexValue& c2);
 
 /// Print a complex value to the given output stream.

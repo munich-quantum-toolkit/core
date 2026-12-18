@@ -64,7 +64,7 @@ repos:
 
   ## Check pyproject.toml file
   - repo: https://github.com/henryiii/validate-pyproject-schema-store
-    rev: 2026.12.02
+    rev: 2026.12.06
     hooks:
       - id: validate-pyproject
         priority: 0
@@ -132,7 +132,7 @@ repos:
 
   ## Format BibTeX files with bibtex-tidy
   - repo: https://github.com/FlamingTempura/bibtex-tidy
-    rev: v1.15.1
+    rev: v1.16.1
     hooks:
       - id: bibtex-tidy
         args:

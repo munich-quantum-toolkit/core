@@ -57,7 +57,7 @@ if(BUILD_MQT_CORE_TESTS)
 endif()
 
 set(QDMI_MINIMUM_VERSION 1.4.1)
-set(QDMI_REV "96e51ac1cbb2683658fd80c47e983545b2f3ae1b"
+set(QDMI_REV "fbcea616c50a2037aa22165fdb526d9d74863821"
     CACHE STRING "QDMI identifier (tag, branch or commit hash)")
 set(QDMI_REPO_OWNER "Munich-Quantum-Software-Stack"
     CACHE STRING "QDMI repository owner (change when using a fork)")

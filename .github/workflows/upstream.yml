@@ -8,8 +8,12 @@ on:
       - ".github/workflows/upstream.yml"
       - "noxfile.py"
       - "scripts/catalyst_abi_check.py"
+      - "scripts/qiskit_c_api_adopt.py"
       - "test/python/test_catalyst_abi_check.py"
+      - "test/python/qiskit_support.py"
+      - "test/python/test_qiskit_c_api_adopt.py"
       - "vendor/catalyst/**"
+      - "vendor/qiskit-c-api/**"
   workflow_dispatch: # Allow manual triggering
 
 concurrency:
@@ -31,6 +35,18 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --no-project --with 'pytest>=9.0.1' pytest -o addopts= -q -m catalyst_abi test/python/test_catalyst_abi_check.py
       - run: uv run scripts/catalyst_abi_check.py
+
+  qiskit-c-api-check:
+    name: Qiskit C API snapshots
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project --python 3.14 --with 'pytest>=9.0.1' --with 'packaging>=24' pytest -o addopts= -q -m qiskit_c_api test/python/test_qiskit_c_api_adopt.py
 
   cudaq-upstream-tests:
     if: github.event_name != 'pull_request'

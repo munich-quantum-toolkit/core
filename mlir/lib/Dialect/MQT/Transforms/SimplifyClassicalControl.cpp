@@ -12,87 +12,75 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Visitors.h"
 
-#include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/ScopedHashTable.h"
-
-#include <cstdint>
+#include "llvm/ADT/DenseMap.h"
 
 namespace mlir::mqt {
 
 #define GEN_PASS_DEF_SIMPLIFYCLASSICALCONTROL
 #include "mqt/Dialect/MQT/Transforms/Passes.h.inc"
 
-namespace {
-
-struct Condition {
-  bool truth;
-  Block* block;
-  Value constant;
-};
-
-/// Propagate each QCO condition within the region where its value is known.
-class ClassicalControlSimplifier {
-  IRRewriter rewriter_;
-  llvm::ScopedHashTable<Value, Condition*> conditions_;
-
-public:
-  explicit ClassicalControlSimplifier(MLIRContext* context)
-      : rewriter_(context) {}
-
-  void run(Region& region) {
-    for (Block& block : region) {
-      for (Operation& operation : llvm::make_early_inc_range(block)) {
-        for (OpOperand& operand : operation.getOpOperands()) {
-          if (auto* condition = conditions_.lookup(operand.get())) {
-            if (!condition->constant) {
-              rewriter_.setInsertionPointToStart(condition->block);
-              condition->constant = arith::ConstantIntOp::create(
-                  rewriter_, operation.getLoc(),
-                  static_cast<int64_t>(condition->truth), 1);
-            }
-            rewriter_.modifyOpInPlace(
-                &operation, [&] { operand.set(condition->constant); });
-          }
+static bool propagateConditions(Operation* root) {
+  struct Condition {
+    Region* region;
+    Value constant;
+  };
+  OpBuilder builder(root->getContext());
+  DenseMap<Value, Condition> conditions;
+  bool changed = false;
+  root->walk([&](Operation* op, const WalkStage& stage) {
+    if (stage.isBeforeAllRegions() && !conditions.empty()) {
+      for (OpOperand& operand : op->getOpOperands()) {
+        auto it = conditions.find(operand.get());
+        if (it == conditions.end()) {
+          continue;
         }
-        for (auto [index, nested] : llvm::enumerate(operation.getRegions())) {
-          llvm::ScopedHashTableScope<Value, Condition*> scope(conditions_);
-          Condition condition{
-              .truth = index == 0,
-              .block = nested.empty() ? nullptr : &nested.front(),
-              .constant = {},
-          };
-          if (auto branch = dyn_cast<qco::IfOp>(operation);
-              branch && !nested.empty()) {
-            conditions_.insert(branch.getCondition(), &condition);
-          }
-          run(nested);
+        auto& [region, constant] = it->second;
+        if (!constant) {
+          builder.setInsertionPointToStart(&region->front());
+          constant = arith::ConstantIntOp::create(
+              builder, op->getLoc(), region->getRegionNumber() == 0, 1);
+          changed = true;
         }
+        operand.set(constant);
       }
     }
-  }
-};
+    // A nested branch using an outer condition now uses its constant.
+    // Each active branch therefore has a distinct key.
+    if (auto branch = dyn_cast<qco::IfOp>(op)) {
+      Value condition = branch.getCondition();
+      if (stage.isAfterAllRegions()) {
+        conditions.erase(condition);
+      } else if (!condition.hasOneUse()) {
+        conditions[condition] = {&op->getRegion(stage.getNextRegion()), {}};
+      }
+    }
+  });
+  return changed;
+}
 
+namespace {
 struct SimplifyClassicalControl final
     : impl::SimplifyClassicalControlBase<SimplifyClassicalControl> {
   using SimplifyClassicalControlBase::SimplifyClassicalControlBase;
 
 protected:
-  void runOnOperation() override { simplifyClassicalControl(getOperation()); }
+  void runOnOperation() override {
+    if (!propagateConditions(getOperation())) {
+      markAllAnalysesPreserved();
+    }
+  }
 };
 
 } // namespace
 
 void simplifyClassicalControl(Operation* operation) {
-  ClassicalControlSimplifier simplifier(operation->getContext());
-  for (Region& region : operation->getRegions()) {
-    simplifier.run(region);
-  }
+  propagateConditions(operation);
 }
 
 } // namespace mlir::mqt

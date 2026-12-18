@@ -6,11 +6,21 @@
 #
 # Licensed under the MIT License
 
+# Keep intentional aborts in a test executable from starting the system crash handler.
+function(mqt_skip_crash_handler target)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(
+      ${target}
+      PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../test/support/SkipCrashHandler.cpp")
+  endif()
+endfunction()
+
 # Keep individual GoogleTest results while amortizing process startup across a suite.
 function(mqt_add_gtest target shards)
   if(NOT shards)
     set(shards 1)
   endif()
+  mqt_skip_crash_handler(${target})
   math(EXPR last_shard "${shards} - 1")
   foreach(shard RANGE ${last_shard})
     set(name ${target})
@@ -50,6 +60,7 @@ function(package_add_test testname linklibs)
       MQT::ProjectWarnings)
   target_compile_features(${testname} PRIVATE cxx_std_20)
   if(arg_ISOLATED)
+    mqt_skip_crash_handler(${testname})
     gtest_discover_tests(
       ${testname}
       DISCOVERY_MODE PRE_TEST

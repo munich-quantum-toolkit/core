@@ -11,6 +11,7 @@
 #include "PennyLane.h"
 
 #include "mqt/Compiler/CompilationOptions.h"
+#include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/ResultLayout.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
@@ -19,6 +20,7 @@
 #include "QDMIContext.h"
 #include "QDMIDevice.h"
 #include "QDMIReadout.h"
+#include "Result.hpp"
 
 #include "nanobind/nanobind.h"
 #include "nanobind/ndarray.h"
@@ -30,6 +32,7 @@
 #include "nanobind/stl/vector.h"
 #include "qdmi/client.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <complex>
@@ -48,27 +51,35 @@ using namespace nb::literals;
 using Samples =
     nb::ndarray<nb::numpy, int8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
-mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
-  const auto labels = wires.is_none() ? tape.attr("wires") : wires;
+/// Record the tape's gates on freshly allocated recorder wires.
+static void recordCircuit(mqt::pennylane::CircuitRecorder& recorder,
+                          const nb::object& tape, const nb::object& wires) {
+  const auto declared = wires.is_none() ? tape.attr("wires") : wires;
+  const auto dynamicWire =
+      nb::module_::import_("pennylane.wires").attr("DynamicWire");
   nb::dict wireMap;
   size_t width = 0;
-  for (const auto wire : nb::borrow<nb::iterable>(labels)) {
+  for (const auto wire : nb::borrow<nb::iterable>(declared)) {
+    if (nb::isinstance(wire, dynamicWire)) {
+      continue;
+    }
     if (wireMap.contains(wire)) {
       throw nb::value_error("PennyLane wire labels must be unique");
     }
     wireMap[wire] = nb::int_(width++);
   }
-  const auto indices = [&wireMap](const nb::object& wireLabels) {
+  // Recorder IDs continue across allocations; labels map to offsets.
+  const auto first = recorder.allocate(width).front();
+  const auto indices = [&wireMap, first](const nb::object& wireLabels) {
     std::vector<QubitIdType> result;
     for (const auto wire : nb::borrow<nb::iterable>(wireLabels)) {
-      result.push_back(nb::cast<QubitIdType>(wireMap[wire]));
+      result.push_back(first + nb::cast<QubitIdType>(wireMap[wire]));
     }
     return result;
   };
   const auto modifiers = nb::module_::import_("pennylane.ops.op_math");
   const auto adjoint = modifiers.attr("Adjoint");
   const auto controlled = modifiers.attr("Controlled");
-  mqt::pennylane::CircuitRecorder recorder(width);
   for (const auto handle : nb::borrow<nb::iterable>(tape.attr("operations"))) {
     auto operation = nb::borrow<nb::object>(handle);
     bool inverse = false;
@@ -93,6 +104,32 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
       operation = operation.attr("base");
     }
     const auto name = nb::cast<std::string>(operation.attr("name"));
+    if (name == "Allocate" || name == "Deallocate") {
+      const nb::object labels = operation.attr("wires");
+      const bool allocate = name == "Allocate";
+      if (inverse || !controls.empty()) {
+        throw nb::value_error("Cannot control or invert a wire lifetime");
+      }
+      for (auto wire : nb::borrow<nb::iterable>(labels)) {
+        if (!nb::isinstance(wire, dynamicWire) ||
+            wireMap.contains(wire) == allocate) {
+          throw nb::value_error("Invalid dynamic wire lifetime");
+        }
+      }
+      if (allocate) {
+        const auto ids = recorder.allocate(nb::len(labels));
+        size_t index = 0;
+        for (auto wire : nb::borrow<nb::iterable>(labels)) {
+          wireMap[wire] = nb::int_(ids[index++] - first);
+        }
+      } else {
+        recorder.release(indices(labels));
+        for (auto wire : nb::borrow<nb::iterable>(labels)) {
+          nb::del(wireMap[wire]);
+        }
+      }
+      continue;
+    }
     auto operands = indices(operation.attr("wires"));
     if (name == "BasisState") {
       if (inverse || !controls.empty()) {
@@ -137,8 +174,40 @@ mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
     recorder.namedOperation(name, parameters, operands, inverse, controls,
                             controlValues);
   }
+  if (recorder.wires().size() != width) {
+    throw nb::value_error("Dynamic wires must be released before readout");
+  }
+}
+
+mlir::QCProgram importCircuit(const nb::object& tape, const nb::object& wires) {
+  mqt::pennylane::CircuitRecorder recorder;
+  recordCircuit(recorder, tape, wires);
   const nb::gil_scoped_release release;
   return recorder.takeProgram();
+}
+
+/// Compile a tape for the context's target, or return nothing if no wire is
+/// touched and the readout is known.
+static std::optional<mlir::CompiledProgram>
+compileCircuit(const catalyst::Context& context, const nb::object& tape,
+               const nb::object& wires) {
+  // A fresh dialect context costs more than recording a small tape. The IR
+  // never leaves this thread, so its recorder can reuse one. The recorder is
+  // not re-entrant; operator attributes must not compile another tape.
+  thread_local mqt::pennylane::CircuitRecorder recorder;
+  // Release the wires after every tape, including a rejected one.
+  const auto release = llvm::scope_exit([] {
+    if (!recorder.wires().empty()) {
+      recorder.release(recorder.wires());
+    }
+  });
+  recordCircuit(recorder, tape, wires);
+  if (!recorder.hasTouchedWires()) {
+    return std::nullopt;
+  }
+  const nb::gil_scoped_release unlocked;
+  return unwrap(mlir::CompiledProgram::compile(
+      recorder.takeProgram(), context.environment(), context.options()));
 }
 
 void registerBindings(nb::module_& m) {
@@ -172,6 +241,19 @@ Args:
     seed: Optional base seed for the device stream.
 
 Byte parameters are copied so later submissions do not borrow Python storage.
+)doc")
+      .def("compile", &compileCircuit, "tape"_a, "wires"_a,
+           nb::sig("def compile(self, tape: pennylane.tape.QuantumScript, "
+                   "wires: collections.abc.Sequence[collections.abc.Hashable]"
+                   ") -> mqt.core.mlir.CompiledProgram | None"),
+           R"doc(Compile a preprocessed tape for this context's target.
+
+Args:
+    tape: Tape with supported native gates and terminal measurements.
+    wires: Program wires in output order; touched wires are measured.
+
+Returns:
+    The compiled program, or None if no operation touches a wire.
 )doc")
       .def("reserve_seeds", &catalyst::Context::reserveSeeds, "count"_a,
            "Reserve seeds for a batch of prepared programs.")

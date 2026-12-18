@@ -22,7 +22,6 @@
 #include "QDMIReadout.h"
 #include "QuantumDevice.hpp"
 
-#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
 
@@ -78,6 +77,8 @@ class QDMIDevice final : public Catalyst::Runtime::QuantumDevice {
 public:
   explicit QDMIDevice(std::shared_ptr<Context> context);
   ~QDMIDevice() override;
+  QubitIdType AllocateQubit() override { return AllocateQubits(1).front(); }
+  void ReleaseQubit(QubitIdType wire) override { ReleaseQubits({wire}); }
   std::vector<QubitIdType> AllocateQubits(size_t count) override;
   void ReleaseQubits(const std::vector<QubitIdType>& wires) override;
   [[nodiscard]] size_t GetNumQubits() const override;
@@ -119,8 +120,6 @@ public:
 
 private:
   using ObservableWires = llvm::SmallVector<size_t>;
-  [[nodiscard]] llvm::SmallVector<size_t>
-  wireIndices(llvm::ArrayRef<QubitIdType> wires) const;
   [[nodiscard]] const ObservableWires& getObservable(ObsIdType id) const;
   ObsIdType addObservable(ObservableWires value);
   const runtime::Readout& read(bool samples = false);

@@ -13,13 +13,12 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 
-#include <algorithm>
-#include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <optional>
 #include <utility>
 
@@ -31,76 +30,42 @@ void Graph::addEdge(size_t u, size_t v) {
 
 ArrayRef<size_t> Graph::getNeighbours(size_t id) const { return adj_.at(id); }
 
-SmallVector<size_t> Graph::getNodes() const { return to_vector(adj_.keys()); }
-
 void Graph::clearEdges() {
   for_each(adj_, [](auto& kv) { kv.second.clear(); });
 }
 
 std::optional<SmallVector<size_t>> Graph::findCycle() const {
-  enum struct State : uint8_t { Unseen, Seen, Finished };
-
   struct Frame {
-    size_t id;
-    size_t neighbourIdx;
+    size_t node;
+    ArrayRef<size_t> edges;
   };
 
   SmallVector<Frame> stack;
-  llvm::DenseMap<size_t, State> states;
-
-  for (const auto initId : adj_.keys()) {
-    // Only start from unseen nodes.
-    if (states[initId] != State::Unseen) {
+  // A visited node has a position only while it is on the current DFS path.
+  llvm::SmallDenseMap<size_t, std::optional<size_t>, 8> positions;
+  for (const auto& [start, edges] : adj_) {
+    if (edges.empty() || !positions.try_emplace(start, 0).second) {
       continue;
     }
-
-    stack.emplace_back(initId, 0);
-
+    stack.emplace_back(start, edges);
     while (!stack.empty()) {
-      Frame& top = stack.back();
-
-      // If we haven't seen this node before, mark it as seen.
-      if (states[top.id] == State::Unseen) {
-        states[top.id] = State::Seen;
-      }
-
-      auto it = adj_.find(top.id);
-      assert(it != adj_.end() && "expected node id in adjacency map");
-      const auto& nbrs = it->getSecond();
-
-      // Once all neighbours have been visited (indicated by the index
-      // exceeding the number of neighbours - 1), set the frame on node to
-      // finished and pop it from the stack.
-      if (top.neighbourIdx >= nbrs.size()) {
-        states[top.id] = State::Finished;
+      auto& [node, remaining] = stack.back();
+      if (remaining.empty()) {
+        positions[node].reset();
         stack.pop_back();
         continue;
       }
-
-      // Collect the neighbour and advance the index on the
-      // frame for the next iteration.
-      const auto nbrId = nbrs[top.neighbourIdx];
-      ++top.neighbourIdx;
-
-      if (states[nbrId] == State::Unseen) {
-        stack.emplace_back(nbrId, 0);
-      } else if (states[nbrId] == State::Seen) {
-        SmallVector<size_t> path;
-        for (const auto& frame : llvm::reverse(stack)) {
-          path.emplace_back(frame.id);
-          if (frame.id == nbrId) {
-            break;
-          }
-        }
-        std::ranges::reverse(path);
-        return path;
+      const auto next = remaining.front();
+      remaining = remaining.drop_front();
+      auto [it, fresh] = positions.try_emplace(next, stack.size());
+      if (fresh) {
+        stack.emplace_back(next, getNeighbours(next));
+      } else if (it->second) {
+        return llvm::map_to_vector(ArrayRef(stack).drop_front(*it->second),
+                                   [](const Frame& f) { return f.node; });
       }
     }
-
-    // Preparse stack for next iteration.
-    stack.clear();
   }
-
   return std::nullopt;
 }
 

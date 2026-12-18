@@ -29,7 +29,18 @@ def QCOToJeff : Pass<"qco-to-jeff", "mlir::ModuleOp"> {
     Fixed-size contiguous classical stack arrays become flat jeff arrays in
     row-major order. Views and copies are normalized before conversion;
     residual runtime safety assertions are rejected. Array lengths must fit
-    signed i32. Mutable array arguments in helpers remain unsupported.
+    signed i32. Output snapshots must preserve their rank and element width.
+    Only rank-one arrays of 8-, 16-, 32-, or 64-bit integers and 64-bit
+    floats round-trip as OpenQASM array results. Helpers that borrow ranked
+    arrays are inlined before view normalization to preserve aliases and
+    writes. Borrowed helper signatures that remain after inlining are rejected
+    because jeff has no reference-array ABI.
+
+    Fully accessed local registers can become individual wires when every
+    index is constant and the register stays in one block. A measurement
+    consumes its qubit when only a sink follows it. Other releases use
+    `free` unless the qubit is known to be zero. Completed bit registers can
+    be assembled in result order or encoded as literals.
 
     Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as
     decimal text in `mqt.static_site` metadata. Module `mqt.layout` metadata preserves placement and routing.

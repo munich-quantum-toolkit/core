@@ -76,25 +76,13 @@ auto guardDeviceCall(Callable&& callable) noexcept -> int {
   }
 }
 
-/// Result reconstruction never performs DD arithmetic.
+/// Result reconstruction never builds matrix DDs.
 ///
-/// Keep unused matrix storage and compute caches minimal while retaining normal
-/// vector storage.
+/// Keep unused matrix storage minimal while retaining normal vector storage.
+/// Compute tables need no setting because they allocate on first use.
 constexpr dd::DDPackageConfig RESULT_PACKAGE_CONFIG{
     .utMatNumBucket = 1,
     .utMatInitialAllocationSize = 1,
-    .ctVecAddNumBucket = 1,
-    .ctMatAddNumBucket = 1,
-    .ctVecAddMagNumBucket = 1,
-    .ctMatAddMagNumBucket = 1,
-    .ctVecConjNumBucket = 1,
-    .ctMatConjTransNumBucket = 1,
-    .ctMatVecMultNumBucket = 1,
-    .ctMatMatMultNumBucket = 1,
-    .ctVecKronNumBucket = 1,
-    .ctMatKronNumBucket = 1,
-    .ctMatTraceNumBucket = 1,
-    .ctVecInnerProdNumBucket = 1,
 };
 
 constexpr uintptr_t OFFSET = 0x10000U;
@@ -882,7 +870,7 @@ auto qdmi::dd::ProgramResult::materializeState() -> QDMI_STATUS {
       serializedState_.reset();
       return;
     }
-    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_, true);
+    auto state = (*package)->deserialize<::dd::vNode>(*serializedState_);
     if (!state) {
       qdmi::diagnostics::error("DDSIM state result failed: {0}",
                                llvm::toString(state.takeError()));

@@ -804,7 +804,7 @@ expectedDirectSynthesisCounts(StringRef gate, SingleQubitBasis basis) {
     return {.rz = 3, .sx = 2, .gphase = true};
   case GPI:
     if (gate == "rz" || gate == "p" || gate == "u2") {
-      return {.r = 2, .gphase = true};
+      return {.r = 2, .gphase = gate != "rz"};
     }
     return {.r = 3, .gphase = gate == "u"};
   case XZX:
@@ -1711,6 +1711,7 @@ TEST(EulerSynthesisTest, PauliRotationsPreserveRuntimeAnglesAndFullPhase) {
           for (auto parameter : gate.getParameters()) {
             preservesAngle |=
                 (basis.singleQubit == GPI ||
+                 (basis.singleQubit == R && axis == PauliAxis::Z) ||
                  (basis.xRotationViaHadamard && basis.phaseRotation &&
                   axis != PauliAxis::Z))
                     ? valueDependsOn(parameter, entry->getArgument(0))

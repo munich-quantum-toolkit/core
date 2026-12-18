@@ -12,6 +12,8 @@
 
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SMLoc.h"
 
@@ -33,11 +35,17 @@ enum class TokenKind : uint8_t {
   Include,
   Const,
   Array,
+  Readonly,
+  Mutable,
+  Dim,
+  Let,
   Qubit,
   Qreg,
   Bit,
   CReg,
   Gate,
+  Def,
+  Return,
   Opaque,
   Input,
   Output,
@@ -141,6 +149,15 @@ struct Token {
   /// Return the exact integer value of a numeric literal when it fits.
   [[nodiscard]] std::optional<uint64_t> exactUnsignedValue() const;
 };
+
+/// Copy the spelling of a numeric literal without its `_` digit separators.
+[[nodiscard]] inline llvm::SmallString<64>
+withoutDigitSeparators(StringRef spelling) {
+  llvm::SmallString<64> digits;
+  llvm::copy_if(spelling, std::back_inserter(digits),
+                [](char c) { return c != '_'; });
+  return digits;
+}
 
 /// A zero-copy lexer over an OpenQASM source buffer.
 ///

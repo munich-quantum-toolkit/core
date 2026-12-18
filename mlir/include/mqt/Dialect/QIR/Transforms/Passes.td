@@ -48,8 +48,11 @@ def QIRSetAttributesAndMetadata
 
 def QIRCleanupPass : Pass<"qir-cleanup", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
-  let summary =
-      "Remove unreachable blocks and unused external function declarations.";
+  let summary = "Remove dead code and legalize integer narrowing for QIR";
+  let description = [{
+    Erase unreachable blocks and unused declarations. Preserve the low bits
+    of narrowing integer casts using only value-preserving truncations.
+  }];
 }
 
 #endif // MLIR_DIALECT_QIR_TRANSFORMS_PASSES_TD

@@ -9,10 +9,12 @@ mystnb:
 # Quantum benchmarks
 
 Use MQT Core's benchmarks to generate quantum programs and evaluate their
-results against a known reference. Each benchmark family describes an algorithm
-or circuit, such as quantum phase estimation or a QFT adder. Choosing its
-parameters creates an instance that you can compile, execute, and compare across
-backends.
+results against a known reference. To evaluate a router, use a
+[circuit with a known minimum SWAP count](#benchmark-qubit-routing).
+
+Each benchmark family in the catalog describes an algorithm or circuit, such as
+quantum phase estimation or a QFT adder. Choosing its parameters creates an
+instance that you can compile, execute, and compare across backends.
 
 An instance provides both the program and a benchmark manifest: a JSON record of
 the parameters, expected output, and reference used to evaluate results. Its
@@ -316,6 +318,121 @@ does not depend on a path or output format. Parsing a manifest checks its
 resolved parameters, logical output, reference, definition version, and case ID.
 JSON APIs use the C numeric locale (`LC_NUMERIC=C`). Normalize backend results
 to the manifest's big-endian `result` order before evaluation.
+
+## Benchmark qubit routing
+
+Use {py:class}`~mqt.core.bench.routing.Routing` to test placement and routing on
+a hardware-efficient ansatz. Each layer of single-qubit rotations alternates
+with disjoint native entanglers. A random permutation hides the initial layout.
+The instance has a reference route instead of a sampled output, so it lives
+outside the measured benchmark catalog.
+
+Choose a device with a common single-qubit synthesis basis and an entangler on
+every edge of its placement graph. MQT Core uses the same site selection as
+target compilation, including readout and calibration restrictions. Keep the
+reference separate and give the compiler only the program and target.
+
+```{code-cell} ipython3
+import numpy as np
+from qiskit.quantum_info import Operator
+
+from mqt.core.bench.routing import Routing
+from mqt.core.mlir import (
+    CompilationOptions, CompilerTarget, MappingOptions, PayloadFormat,
+    PayloadSpecification, TargetEnvironment,
+)
+
+graph = CompilerTarget.Connectivity(
+    [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 5), (1, 4)]
+)
+target = CompilerTarget(
+    6,
+    connectivity=graph,
+    native_operations=CompilerTarget.NativeOperations([
+        CompilerTarget.OperationCapability("u", 1, 3),
+        CompilerTarget.OperationCapability("cx", 2, 0),
+        CompilerTarget.OperationCapability("gphase", 0, 1),
+    ]),
+)
+case = Routing(target, depth=16, seed=6, swaps=2)
+print(case.initial_layout, case.swaps)
+```
+
+The reference minimizes **inserted adjacent SWAPs** with free initial and final
+layouts. It preserves all gates and their order on each wire. Entry
+`initial_layout[i]` gives the site ID of program qubit `i`. For each triple
+`(n, a, b)` in `swaps`, exchange the contents of sites `a` and `b` after `n`
+source gates. Other routes can attain the same minimum.
+
+- With `swaps=0` (the default), a dependency chain spans all layers, as in
+  [QUEKO](https://arxiv.org/abs/2002.09783). The reference also attains the
+  minimum depth when every gate takes one time step.
+- For a positive cost, the placement graph must have at least three sites and no
+  triangles. Following the idea of ordered sections in
+  [QUBIKOS](https://arxiv.org/abs/2502.08839), each six-layer section contains
+  interactions AB, BC, AC in that order. No fixed layout fits all three on the
+  graph. Placing A, B, C along a path and exchanging A and B before AC suffices.
+  Consecutive sections share a wire between the last and first interactions, so
+  one exchange cannot serve two sections. Only the SWAP count is certified.
+
+### Check the compiled circuit
+
+Compare mapping settings on identical inputs. Before native lowering, count
+insertions and the extra layers over the source depth. Use the same graph with
+unrestricted gates only to export the intermediate SWAPs. Independently compile
+a fresh copy for the device and measure the native two-qubit count, two-qubit
+depth and total depth. Here CX is the only native two-qubit gate.
+
+```{code-cell} ipython3
+payload = PayloadSpecification(PayloadFormat("openqasm", "3.1"))
+env = TargetEnvironment(target, payload)
+intermediate = CompilerTarget(
+    6, connectivity=graph,
+    native_operations=CompilerTarget.NativeOperations.unrestricted(),
+)
+reference = Operator(case.generate().to_qiskit()).data
+print("Minimum SWAP count", len(case.swaps))
+rows = ["Trials  SWAPs  Extra layers  CX  Two-qubit depth  Total depth"]
+for trials, iterations in [(1, 1), (8, 2)]:
+    mapping = MappingOptions(trials=trials, iterations=iterations)
+    options = CompilationOptions(seed=7, mapping=mapping)
+    routed = case.generate().to_qco()
+    routed.run_pass_pipeline(
+        "mqt-target-prepare", target_environment=env, options=options
+    )
+    routed.run_pass_pipeline(
+        f"place-and-route{{ntrials={trials} niterations={iterations}}}",
+        options=options, preserve_layout=True,
+    )
+    mapped = routed.to_qiskit(target=intermediate)
+    inserted = mapped.count_ops().get("swap", 0)
+    extra = mapped.depth() - case.depth
+
+    full = case.generate().to_qco()
+    full.compile_for_target(env, options=options)
+    circuit = full.to_qiskit(target=target)
+    for result in (mapped, circuit):
+        actual = Operator.from_circuit(result).data
+        np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-10)
+    depth_2q = circuit.depth(filter_function=lambda gate: len(gate.qubits) == 2)
+    rows.append(
+        f"{trials:6} {inserted:6} {extra:13} {circuit.count_ops()['cx']:3}"
+        f" {depth_2q:16} {circuit.depth():12}"
+    )
+print(*rows, sep="\n")
+```
+
+Synthesis can absorb exchanges and change the interactions. Fewer inserted SWAPs
+can therefore coincide with more CX gates. Check the same settings on your
+application before choosing one. For a small case with a separate native bound,
+set `depth=2` and `swaps=0` on this target. Each disjoint CX can entangle its
+pair on a suitable product input. Any equivalent unitary must touch those qubits
+with at least one two-qubit gate per pair, even with a free output permutation.
+The source attains that count.
+
+For replay, save the target, depth, seed and requested SWAP count with the MQT
+Core version. Save the source program and reference route separately for
+comparisons across versions.
 
 ## Benchmark families
 

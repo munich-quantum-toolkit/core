@@ -54,7 +54,8 @@ TEST(QCTransformsTest, ShrinkQubitRegistersPreservesWiresAndMetadata) {
       func.func @main() {
         %c0 = arith.constant 0 : index
         %c99 = arith.constant 99 : index
-        %reg = memref.alloc() {mqt.register_name = "q"}
+        %reg = memref.alloc() {mqt.register_name = "q",
+            mqt.register_views = [#mqt.register_view<"old", [1, 0]>]}
             : memref<100x!qc.qubit>
         %high = memref.load %reg[%c99] : memref<100x!qc.qubit>
         qc.x %high : !qc.qubit
@@ -81,6 +82,7 @@ TEST(QCTransformsTest, ShrinkQubitRegistersPreservesWiresAndMetadata) {
   memref::AllocOp allocation;
   moduleOp->walk([&](memref::AllocOp op) { allocation = op; });
   ASSERT_TRUE(allocation);
+  EXPECT_FALSE(allocation->hasAttr("mqt.register_views"));
   EXPECT_EQ(allocation.getType().getShape(), ArrayRef<int64_t>{2});
   EXPECT_EQ(allocation->getAttrOfType<StringAttr>(
                 mqt::MQTDialect::RegisterNameAttrHelper::getNameStr()),

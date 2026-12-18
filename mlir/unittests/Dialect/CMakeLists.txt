@@ -36,6 +36,10 @@ add_executable(
   QCO/Transforms/Mapping/test_placement.cpp
   QCO/Transforms/NativeSynthesis/test_target_synthesis.cpp
   QCO/Transforms/Optimizations/test_qco_combine_controlled.cpp
+  QCO/Transforms/Optimizations/test_qco_context_sensitive_specialization.cpp
+  QCO/Transforms/Optimizations/test_qco_quantum_argument_promotion.cpp
+  QCO/Transforms/Optimizations/test_qco_auxiliary_qubit_hoisting.cpp
+  QCO/Transforms/Optimizations/test_qco_function_boundary_commutation.cpp
   QCO/Transforms/Optimizations/test_qco_elide_permutations.cpp
   QCO/Transforms/Optimizations/test_qco_hadamard_lifting.cpp
   QCO/Transforms/Optimizations/test_qco_measurement_lifting.cpp
@@ -43,6 +47,8 @@ add_executable(
   QCO/Transforms/Optimizations/test_qco_pauli_twirling.cpp
   QCO/Transforms/Optimizations/test_qco_remove_dead_gates.cpp
   QCO/Transforms/Optimizations/test_qco_replace_classical_controls.cpp
+  QCO/Transforms/Optimizations/test_qco_resynthesize_clifford.cpp
+  QCO/Transforms/Optimizations/test_qco_resynthesize_cnot_phase.cpp
   QCO/Transforms/Optimizations/test_qco_reuse_qubits.cpp
   QCO/Transforms/Optimizations/test_quantum_loop_unroll.cpp
   QCO/Utils/test_dd_functionality.cpp
@@ -92,8 +98,8 @@ target_link_libraries(
     MLIRQCPrograms
     MLIRQCToQCO
     MLIRQCTransforms
-    MLIRQIRProgramBuilder
-    MLIRQIRPrograms
+    MLIRQIRTransforms
+    MLIRQIRUtils
     MLIRQTensorDialect
     MLIRQTensorTransforms
     MLIRQTensorUtils

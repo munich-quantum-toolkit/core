@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from mqt.core.dd import DDPackage, MatrixDD, VectorDD
+from mqt.core.dd import DDPackage, MatrixDD
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -96,31 +96,14 @@ def test_svg_native_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize("matrix", [False, True])
-@pytest.mark.parametrize("binary", [False, True])
-def test_serialized_bytes_and_errors(*, matrix: bool, binary: bool) -> None:
+def test_serialized_bytes_and_errors(*, matrix: bool) -> None:
     """Preserve serialized values and translate malformed-input exceptions."""
     package = DDPackage(2)
     values = np.array([[1, 2j], [-3, -4j]]) if matrix else np.array([1, 2j, -3, -4j])
     dd = package.from_matrix(values) if matrix else package.from_vector(values)
-    payload = dd.to_bytes(binary=binary)
-    restored = type(dd).from_bytes(DDPackage(2), payload, binary=binary)
+    payload = dd.to_bytes()
+    restored = type(dd).from_bytes(DDPackage(2), payload)
     actual = restored.get_matrix(1) if isinstance(restored, MatrixDD) else restored.get_vector()
     np.testing.assert_allclose(actual, values, rtol=1e-14, atol=0)
-    malformed = payload + b"\0" if binary else b"1\ninvalid\n"
     with pytest.raises(RuntimeError):
-        type(dd).from_bytes(package, malformed, binary=binary)
-
-
-@pytest.mark.parametrize(
-    ("payload", "error"),
-    [
-        (b"\n1\n", ValueError),
-        (b"2\n1\n", RuntimeError),
-        (b"2147483648\n1\n", IndexError),
-    ],
-)
-def test_serialized_text_error_categories(payload: bytes, error: type[Exception]) -> None:
-    """Retain numeric syntax, numeric range, and serialized-format error classes."""
-    package = DDPackage(1)
-    with pytest.raises(error):
-        VectorDD.from_bytes(package, payload, binary=False)
+        type(dd).from_bytes(package, payload + b"\0")

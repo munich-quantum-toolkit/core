@@ -282,6 +282,10 @@ class CompilerTarget:
         def scale_factor(self) -> float:
             """The multiplier applied to raw timing values."""
 
+        @property
+        def seconds(self) -> float | None:
+            """The length of one tick in seconds, or None for unknown units or unrepresentable scales."""
+
     class Site:
         """A hardware site and its optional metadata."""
 
@@ -441,6 +445,8 @@ class CompilerTarget:
 
         SQRTISWAP = 15
 
+        CP = 16
+
     class SingleQubitBasis(enum.Enum):
         """Recognized target-wide single-qubit synthesis basis."""
 
@@ -567,6 +573,23 @@ class CompilerTarget:
     @staticmethod
     def from_device(device: Device) -> CompilerTarget:
         """Snapshot a circuit-model QDMI device."""
+
+    def to_qiskit(self) -> qiskit.transpiler.Target:
+        """Export this device snapshot as a Qiskit transpiler target.
+
+        Returns:
+            An independent target with the device's physical site IDs, native
+            instructions, placements, and available calibration data. Execution
+            directives and control flow depend on the program format and are omitted.
+
+        Raises:
+            ValueError: If the target lacks device constraints or explicit operations,
+                a standard gate has an incompatible signature, a variadic operation
+                has no Qiskit representation, or a zero-qubit operation has timing.
+                Export also rejects widths outside Qiskit's qubit count range and
+                global instructions that require enumerating placements of more
+                than two qubits.
+        """
 
     @staticmethod
     def from_qiskit(
@@ -1056,8 +1079,8 @@ class QCProgram(Program):
         """Lower this program to QIR for the requested profile.
 
         Entry results may be direct measurements or CBit registers. Adaptive Profile
-        also supports computed Boolean (``i1``) results. Other scalar outputs are
-        unsupported. The generated QIR returns a zero execution status.
+        also records Boolean (``i1``) and integer (``i64``) scalars.
+        The generated QIR returns a zero execution status.
         Both profiles lower supported controls, inverses, and powers on individual operations.
         Base requires straight-line quantum operations. Adaptive retains loops and promotes
         eligible classical memory to SSA values. Use ``compile_program`` to inline calls
@@ -1191,7 +1214,7 @@ class QCOProgram(Program):
         """
 
     def merge_single_qubit_rotation_gates(self) -> None:
-        """Merge compatible consecutive single-qubit rotation gates."""
+        """Merge adjacent single-qubit gates and commuting rotations across controlled gates."""
 
     def fuse_single_qubit_unitary_runs(self, *, basis: str = "zyz") -> None:
         """Fuse single-qubit unitary runs into the chosen decomposition basis."""
@@ -1363,7 +1386,6 @@ class QCOProgram(Program):
             initial_state: State covering the program's qubit arguments and static sites.
                 Allocations append new zero qubits above the input wires. Use
                 ``dd_package.zero_state(0)`` when the program allocates all its qubits.
-                Simulation consumes one live input reference from ``dd_package``.
             dd_package: DD package that grows as needed.
             seed: Optional unsigned 32-bit seed. An explicit value produces reproducible results.
 
@@ -1371,7 +1393,7 @@ class QCOProgram(Program):
             Output state DD.
 
         Raises:
-            ValueError: When ``initial_state`` has no live reference in ``dd_package``,
+            ValueError: When ``initial_state`` belongs to a different DD package,
                 has too few qubits, or the program is unsupported for simulation.
         """
 

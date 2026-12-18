@@ -10,47 +10,17 @@
 
 #include "QDMIReadout.h"
 
-#include "llvm/ADT/Twine.h"
+#include "Checks.h"
+
 #include "llvm/Support/Error.h"
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
 namespace mqt::runtime {
-
-static void require(bool valid, const llvm::Twine& message) {
-  if (!valid) {
-    throw std::runtime_error(message.str());
-  }
-}
-
-template <class T> static T unwrap(llvm::Expected<T> value) {
-  if (!value) {
-    throw std::runtime_error(llvm::toString(value.takeError()));
-  }
-  return std::move(*value);
-}
-
-static void validateShots(size_t shots) {
-  require(shots > 0 && shots <= static_cast<size_t>(INT64_MAX),
-          "QDMI requires a positive shot count that fits int64_t.");
-}
-
-static size_t product(size_t lhs, size_t rhs) {
-  require(rhs == 0 || lhs <= SIZE_MAX / rhs,
-          "Result dimensions overflow size_t.");
-  return lhs * rhs;
-}
-
-static size_t dimension(size_t width) {
-  require(width < std::numeric_limits<size_t>::digits,
-          "Dense result dimension does not fit size_t.");
-  return size_t{1} << width;
-}
 
 Readout readout(const qdmi::Job& job, size_t width, size_t shots,
                 size_t programIndex,
@@ -120,22 +90,11 @@ decodeSamples(const qdmi::Job& job, size_t width, size_t shots,
   const auto result = readout(job, width, shots, programIndex, layout, true);
   std::vector<int8_t> values(product(shots, width));
   auto output = values.begin();
-  const auto append = [&](const std::string& bits) {
+  forEachShot(result, [&](const std::string& bits) {
     output = std::ranges::transform(bits, output, [](char bit) {
                return static_cast<int8_t>(bit - '0');
              }).out;
-  };
-  if (!result.order.empty()) {
-    for (const auto index : result.order) {
-      append(result.outcomes[index].first);
-    }
-  } else {
-    for (const auto& [bits, count] : result.outcomes) {
-      for (size_t i = 0; i < count; ++i) {
-        append(bits);
-      }
-    }
-  }
+  });
   return values;
 }
 

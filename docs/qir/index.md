@@ -193,13 +193,12 @@ assert '"qir_profiles"="adaptive_profile"' in adaptive_llvm
 assert '"backwards_branching"' in adaptive_llvm
 ```
 
-For this program, `backwards_branching` records the conditional loop, `arrays`
-records the result array, and `dynamic_qubit_management` and
-`dynamic_result_management` describe resource allocation. LLVM prints the
-conditional-loop bit pattern as `i2 -2` (binary `10`). Other programs can also
-carry `int_computations`, `float_computations`, `ir_functions`,
-`multiple_target_branching`, `multiple_return_points`, and `writable_results`
-flags when their lowered instructions require those capabilities.
+This loop reads and overwrites one measurement result. The compiler gives the
+qubit and the result fixed IDs, so the program needs only QIR 2.0 and no runtime
+arrays. LLVM prints the `backwards_branching` flag as `i2 -2` (binary `10`) for
+the conditional loop. Other programs can also require `arrays`,
+`int_computations`, `float_computations`, `ir_functions`,
+`multiple_target_branching`, `multiple_return_points`, or `writable_results`.
 
 A profile name alone does not describe every device's capabilities. When
 compiling for a device, use the
@@ -265,13 +264,16 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records computed Boolean results directly. For classical
-registers, it preserves both result order and the values at the time they were
-read. Registers containing only measurements can use QIR result arrays when
-stores can be combined safely; computed values and runtime-indexed stores use
-Boolean storage by default. If the target supports QIR 2.1 arrays and writable
-Results, the compiler can also use a Result array for a register that contains
-computed bits.
+Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
+prints each integer as a signed decimal value, including array elements. For
+example, an OpenQASM `uint[64]` with all bits set prints as `-1`.
+
+For classical registers, the compiler preserves result order and the values at
+the time they were read. When measurements can write directly to the returned
+bits and all accesses use constant indices, QIR records an array header followed
+by one Result per bit. This works with QIR 2.0. Runtime indices can require a
+QIR 2.1 Result array. Computed bits use Boolean storage unless the target
+supports QIR 2.1 arrays and writable Results.
 
 Enable capture with `capture_qir_output=True` and retrieve the stream with
 `ddsim.QIR_OUTPUT`.
@@ -332,13 +334,28 @@ declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records computed Boolean (`i1`) results
-directly, without output-register storage. Other entry results are unsupported,
-including a constant-zero `i64`: explicit QC and QCO returns are program data,
-never exit codes. Programs without results use a void QC or QCO entry function.
-These requirements apply with and without a target. Keep other classical
-temporaries local, or use OpenQASM or jeff interchange for wider scalar program
-outputs.
+execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
+scalars. Integer output requires integer computation support. MQT Core declares
+the widths used for computation. For example, extending an `i32` to `i64` only
+to record it requires just `i32` arithmetic. If there are no integer
+computations, MQT Core declares `i64` for the recorder.
+
+Explicit QC and QCO returns are program data. Programs without results use a
+void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
+output types.
+
+Adaptive Profile can record owned array snapshots with one to seven static
+dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
+dimension produces an array record, with Boolean, integer, or double values in
+row-major order. Angles are doubles in radians. An empty array record cannot
+convey its element type or trailing dimensions, so conversion rejects empty
+arrays. Base Profile rejects all array snapshots.
+
+[Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
+to read the shape and numeric values. Binary counts include only measurement and
+Boolean results. The `mqt-core simulate` and `mqt-core run` commands print
+counts and require at least one output bit. For QIR with only numeric outputs,
+use the captured stream instead.
 
 Base Profile requires every recorded bit to come from a measurement. Static QIR
 Results have no specified initial value. When a read or output can observe an
@@ -353,22 +370,16 @@ Measurements and CBit allocations must be in the entry function. A returned
 scalar measurement can share Result storage with a register only when constant
 store indices exclude overwriting its slot.
 
-When using the C++ QIR builder directly, allocate dynamic qubits before control
-flow. Finalization requires an `i64` exit code and rejects Base operations that
-need runtime storage, such as a gate that packs its controls into an array.
-Choose Adaptive for those gates.
-
 Authored QIR can return explicit exit codes and use scalar output-recording
 APIs. These runtime features do not extend the supported QC-to-QIR entry
 results.
 
 MQT Core implements the QIR Base and Adaptive Profile runtime APIs. The JIT
 accepts one exact LLVM type for each runtime declaration, so unsupported or
-outdated overloads fail before execution. Present version flags must be
-nonnegative integers with major version 2. Future minor versions are accepted
-assuming existing constructs and runtime ABIs remain compatible; unsupported
-runtime calls still fail. Authored programs without version flags are accepted;
-their runtime declarations still undergo the same type checks.
+outdated overloads fail before execution. Authored QIR may omit the version
+flags. When present, `qir_major_version` must be 1 or 2 and `qir_minor_version`
+must be a nonnegative integer. The same runtime type checks apply to all
+versions, including future minor versions.
 
 Classical array copies require ranked memrefs. Fixed contiguous copies use
 [LLVM array loads and stores](https://github.com/qir-alliance/qir-spec/blob/2.1/specification/Memory_Management.md#user-content-supported-llvm-array-operations);
@@ -485,6 +496,13 @@ boolean output records. Indirect calls and unknown external functions are
 rejected before execution. Calls cannot re-enter the entry point.
 Initialization, when present, must be the first instruction of the entry point.
 These restrictions also apply inside helpers.
+
+When lowering QC to Adaptive QIR, the compiler assigns static IDs in allocation
+order. It numbers the used elements of a constant-index register in increasing
+index order and omits unused elements. Registers with runtime sizes require
+dynamic allocation. When the target permits it, the compiler also uses dynamic
+allocation for runtime indexing and for allocations that follow a release. This
+lets sampling reuse a wire without adding a reset to the program.
 
 During Adaptive extraction, each executed allocation adds a zero-initialized
 wire. Release calls mark lifetimes without resetting or recycling simulator

@@ -23,6 +23,7 @@ add_mlir_library(
   MLIRAsmParser
   MLIRBufferizationDialect
   MLIRCallInterfaces
+  MLIRCBitDialect
   MLIRMathDialect
   MLIRMemRefDialect
   MLIRMQTDialect

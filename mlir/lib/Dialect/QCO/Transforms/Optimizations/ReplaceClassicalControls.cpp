@@ -399,8 +399,12 @@ protected:
     RewritePatternSet patterns(ctx);
     patterns.add<ReplaceBasisStateControlsWithIfPattern>(patterns.getContext());
 
-    // Apply patterns in an iterative and greedy manner.
-    if (failed(applyPatternsGreedily(op, std::move(patterns)))) {
+    // Apply patterns in an iterative and greedy manner. Structured regions
+    // keep one block; region DCE would only walk the IR.
+    if (failed(applyPatternsGreedily(
+            op, std::move(patterns),
+            GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                GreedySimplifyRegionLevel::Disabled)))) {
       signalPassFailure();
     }
   }

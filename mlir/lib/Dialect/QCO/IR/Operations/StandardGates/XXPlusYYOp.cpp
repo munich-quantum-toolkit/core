@@ -10,14 +10,10 @@
 
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/IR/PatternMatch.h"
-#include "mlir/Support/LLVM.h"
 
 #include <cmath>
 #include <complex>
@@ -34,12 +30,6 @@ void XXPlusYYOp::build(OpBuilder& odsBuilder, OperationState& odsState,
   auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
   auto betaOperand = variantToValue(odsBuilder, odsState.location, beta);
   build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand, betaOperand);
-}
-
-void XXPlusYYOp::getOptimizationPatterns(RewritePatternSet& results,
-                                         MLIRContext* /*context*/) {
-  results.add(removeZeroRotation<XXPlusYYOp>);
-  results.add(&mergeXXPlusMinusYY<XXPlusYYOp>);
 }
 
 Matrix4x4 XXPlusYYOp::unitaryMatrix(const double theta, const double beta) {

@@ -8,21 +8,26 @@
  * Licensed under the MIT License
  */
 
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 
+#include "DDPackageInternals.hpp"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
+
+#include "llvm/ADT/ScopeExit.h"
 
 #include <complex>
 #include <cstddef>
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <system_error>
 #include <vector>
 
@@ -65,7 +70,7 @@ TEST(StateGenerationTest, MakeZero) {
   dd->decRef(zero);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeBasis) {
@@ -90,7 +95,7 @@ TEST(StateGenerationTest, MakeBasis) {
   dd->decRef(basis);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeBasisDifficult) {
@@ -122,7 +127,7 @@ TEST(StateGenerationTest, MakeBasisDifficult) {
   dd->decRef(basis);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeGHZ) {
@@ -146,7 +151,7 @@ TEST(StateGenerationTest, MakeGHZ) {
   dd->decRef(ghz);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeGHZZeroQubits) {
@@ -189,7 +194,7 @@ TEST(StateGenerationTest, MakeW) {
   dd->decRef(w);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
 TEST(StateGenerationTest, MakeWZeroQubits) {
@@ -214,11 +219,11 @@ TEST(StateGenerationTest, FromVectorScalar) {
   auto const psi = value(makeStateFromVector({alpha}, *dd));
 
   EXPECT_TRUE(psi.isTerminal());
-  ASSERT_TRUE(dd->getRootSet<vNode>().contains(psi));
+  ASSERT_TRUE(dd->holdsReference(psi));
   dd->garbageCollect(true);
   EXPECT_TRUE(psi.w.approximatelyEquals(dd->cn.lookup(alpha)));
   EXPECT_NO_THROW(dd->decRef(psi));
-  EXPECT_TRUE(dd->getRootSet<vNode>().empty());
+  EXPECT_TRUE(dd->numReferencedDDs<vNode>() == 0U);
 }
 
 TEST(StateGenerationTest, FromVector) {
@@ -238,7 +243,20 @@ TEST(StateGenerationTest, FromVector) {
   dd->decRef(psi);
   dd->garbageCollect(true);
 
-  EXPECT_EQ(dd->vUniqueTable.getNumEntries(), 0);
+  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
+}
+
+TEST(StateGenerationTest, SmallVectorPreservesRelativePhase) {
+  const auto tolerance = ComplexNumbers::tolerance();
+  const llvm::scope_exit restore(
+      [&] { value(ComplexNumbers::setTolerance(tolerance)); });
+  value(ComplexNumbers::setTolerance(1e-300));
+  auto dd = value(Package::create(1));
+  // The norm is representable, but products in the complex quotient underflow.
+  const CVec input{{1e-100, 1e-100}, {1e-230, -1e-230}};
+  const auto output = value(getVector(value(makeStateFromVector(input, *dd))));
+  EXPECT_NEAR(output[1].real() / input[1].real(), 1., 1e-14);
+  EXPECT_NEAR(output[1].imag() / input[1].imag(), 1., 1e-14);
 }
 
 TEST(StateGenerationTest, MakeZeroInvalidArguments) {
@@ -280,13 +298,14 @@ TEST(StateGenerationTest, MakeGHZInvalidArguments) {
 }
 
 TEST(StateGenerationTest, MakeWInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  EXPECT_EQ(errorCode([&] { return makeWState(nq + 1, *dd); }),
+  auto dd = value(Package::create(4));
+  EXPECT_EQ(errorCode([&] { return makeWState(5, *dd); }),
+            std::errc::invalid_argument);
+  const auto tolerance = ComplexNumbers::tolerance();
+  const llvm::scope_exit restore(
+      [&] { value(ComplexNumbers::setTolerance(tolerance)); });
+  value(ComplexNumbers::setTolerance(0.5));
+  EXPECT_EQ(errorCode([&] { return makeWState(4, *dd); }),
             std::errc::invalid_argument);
 }
 
@@ -352,12 +371,13 @@ TEST(StateGenerationTest, StateIntervalsRejectOverflow) {
               return makeBasisState(2, std::vector<BasisStates>(2), package, 1);
             }),
             std::errc::invalid_argument);
-  const auto state =
-      value(makeBasisState(1, std::vector<bool>{true}, package, 1));
-  ASSERT_FALSE(state.isTerminal());
-  EXPECT_EQ(state.p->v, 1);
-  EXPECT_TRUE(state.p->e[0].isZeroTerminal());
-  EXPECT_TRUE(state.p->e[1].isOneTerminal());
+  auto state = value(makeBasisState(1, std::vector<bool>{true}, package, 1));
+  EXPECT_EQ(value(getVector(state)), (CVec{0., 0., 1., 0.}));
+  std::mt19937_64 gen(77);
+  EXPECT_EQ(value(package.measureAll(state, false, gen)), "10");
+  const auto one = value(makeBasisState(1, std::vector<bool>{true}, package));
+  EXPECT_EQ(value(package.kronecker(state, one, 1, false)),
+            value(package.kronecker(one, one, 1)));
   EXPECT_NO_THROW(package.decRef(state));
 }
 
