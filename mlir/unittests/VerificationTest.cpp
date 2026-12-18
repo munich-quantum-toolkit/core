@@ -47,8 +47,13 @@ static mlir::func::FuncOp entry(mlir::ModuleOp moduleOp) {
 
 void expectFullUnitaryEqual(mlir::ModuleOp expected, mlir::ModuleOp actual,
                             size_t numQubits) {
-  const auto result = mlir::qco::verify(entry(expected), entry(actual),
-                                        {.limits = {.maxQubits = numQubits}});
+  // The tighter entrywise check below needs the uncompressed full distance.
+  const auto result = mlir::qco::verify(
+      entry(expected), entry(actual),
+      {
+          .limits = {.maxQubits = numQubits},
+          .method = mlir::qco::VerificationMethod::Construction,
+      });
   ASSERT_TRUE(mlir::succeeded(result));
   ASSERT_EQ(result->verdict, mlir::qco::VerificationVerdict::Equivalent);
   ASSERT_TRUE(result->distance);

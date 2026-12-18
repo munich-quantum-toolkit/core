@@ -26,7 +26,14 @@
 #include <optional>
 #include <vector>
 
+namespace dd {
+class WorkerBudget;
+} // namespace dd
+
 namespace mlir::qco {
+
+/// Shared worker slots for DD sampling and verification.
+dd::WorkerBudget& workerBudget();
 
 /// A returned Boolean or register element with a concrete terminal source.
 struct DDReadoutBit {

@@ -97,7 +97,7 @@
 #include <vector>
 
 namespace mlir::qco {
-static dd::WorkerBudget& workerBudget() {
+dd::WorkerBudget& workerBudget() {
   static dd::WorkerBudget budget;
   return budget;
 }
