@@ -18,6 +18,8 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import ClassicalRegister, Clbit, Parameter
 from qiskit.primitives import BackendSamplerV2
 
+from mqt.core.plugins.qiskit import QDMIQiskitError
+
 if TYPE_CHECKING:
     from mqt.core.plugins.qiskit import QDMIBackend
 
@@ -101,6 +103,13 @@ def test_sampler_register_views_and_broadcasts(sampler: BackendSamplerV2) -> Non
     assert a.get_bitstrings(1) == ["11"]
     assert b.get_bitstrings(0) == ["010"]
     assert b.get_bitstrings(1) == ["110"]
+
+
+def test_sampler_requires_qiskit_result_hook(ddsim_backend: QDMIBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Qiskit sampler that bypasses the projection must not be constructed."""
+    monkeypatch.delattr(BackendSamplerV2, "_run_pubs")
+    with pytest.raises(QDMIQiskitError, match="_run_pubs"):
+        ddsim_backend.sampler()
 
 
 def test_ddsim_sampler_joint_samples(sampler: BackendSamplerV2) -> None:

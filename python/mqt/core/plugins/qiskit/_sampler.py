@@ -10,21 +10,44 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"itertools", "numpy"}
+__lazy_modules__ = {"itertools", "mqt.core.plugins.qiskit.exceptions", "numpy"}
 
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from qiskit.primitives import BackendSamplerV2, BitArray, DataBin, SamplerPubResult
 from typing_extensions import override
 
+from mqt.core.plugins.qiskit.exceptions import QDMIQiskitError
+
 if TYPE_CHECKING:
     from qiskit.primitives.containers import SamplerPub
+    from qiskit.providers import BackendV2
 
 
 class QDMISampler(BackendSamplerV2):
     """Project joint QDMI samples onto each register's ordered circuit bits."""
+
+    def __init__(self, *, backend: BackendV2, options: dict[str, Any] | None = None) -> None:
+        """Reject a Qiskit version that would bypass the register projection.
+
+        Args:
+            backend: The backend that executes the circuits.
+            options: Qiskit's sampler options.
+
+        Raises:
+            QDMIQiskitError: If Qiskit's sampler no longer collects results through ``_run_pubs``.
+        """
+        # The projection replaces a private Qiskit method. Without that method, Qiskit would
+        # return contiguous slices for registers that share, skip or reorder bits.
+        if not callable(getattr(BackendSamplerV2, "_run_pubs", None)):
+            msg = (
+                "The installed Qiskit version does not collect sampler results through "
+                "BackendSamplerV2._run_pubs, which this MQT Core version requires."
+            )
+            raise QDMIQiskitError(msg)
+        super().__init__(backend=backend, options=options)
 
     @override
     def _run_pubs(self, pubs: list[SamplerPub], shots: int) -> list[SamplerPubResult]:
