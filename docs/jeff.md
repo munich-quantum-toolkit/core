@@ -191,9 +191,17 @@ possible extension. The conversion currently supports:
   are nonnegative signed 64-bit values. Untargeted optimization can invalidate
   an input layout.
 
+`qureg.create` groups existing qubits in operand order. `qureg.length` reads the
+extent without consuming the register, including inside borrowing helpers.
 `qureg.split` and `qureg.join` map to `qtensor.split` and `qtensor.join`. The
 split position can be a runtime integer. Joining independent registers or
 reversing the two slices preserves the requested wire order.
+
+Slice extraction leaves a hole at the original position. A matching insertion
+can fill that hole with a different slice of the same length. One open slice can
+use a runtime start and length. Reuse its start value for reinsertion. Multiple
+open slices require disjoint constant bounds. Fill the holes before other
+operations on the original register, or release its remaining qubits.
 
 Helpers can borrow qubits, registers and views of static or dynamic width. When
 a helper returns fresh storage, the caller allocates it. The size must be

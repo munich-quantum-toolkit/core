@@ -53,6 +53,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -841,6 +842,126 @@ struct ConvertJeffArrayGet final : OpConversionPattern<GetOp> {
   }
 };
 
+/// Represent the occupied runs on either side of a slice by linear registers.
+/// A hole retains its original coordinates until it is filled again.
+struct RegisterSlices {
+  struct Hole {
+    Value start;
+    Value length;
+    Value prefix;
+  };
+  DenseMap<Value, SmallVector<Hole>> pending;
+
+  static std::optional<int64_t> sliceConstant(Value value) {
+    if (auto literal = value.getDefiningOp<jeff::IntConst32Op>()) {
+      return literal.getValAttr().getInt();
+    }
+    return getConstantIntValue(value);
+  }
+
+  LogicalResult lower(Operation* op, IRRewriter& rewriter) {
+    auto dynamic =
+        jeff::QuregType::get(rewriter.getContext(), ShapedType::kDynamic);
+    auto loc = op->getLoc();
+    rewriter.setInsertionPoint(op);
+    auto tail = op->getOperand(0);
+    SmallVector<Hole> holes;
+    if (auto it = pending.find(tail); it != pending.end()) {
+      holes = std::move(it->second);
+      pending.erase(it);
+    }
+    auto start = op->getOperand(1);
+    const auto offset = sliceConstant(start);
+    if (auto extract = dyn_cast<jeff::QuregExtractSliceOp>(op)) {
+      const auto length = sliceConstant(extract.getLength());
+      const auto end = extract.getOutQreg().getType().getLength();
+      if ((offset && *offset < 0) || (length && *length < 0) ||
+          (end >= 0 && offset && length && *offset + *length > end)) {
+        return op->emitOpError("slice out of range");
+      }
+      int64_t base = 0;
+      auto* pos = holes.begin();
+      for (; pos != holes.end(); ++pos) {
+        const auto prev = sliceConstant(pos->start);
+        const auto width = sliceConstant(pos->length);
+        if (!offset || !length || !prev || !width) {
+          return op->emitOpError("simultaneous slices require constant bounds");
+        }
+        if (*offset + *length <= *prev) {
+          break;
+        }
+        base = *prev + *width;
+        if (*offset < base) {
+          return op->emitOpError("overlapping register slices");
+        }
+      }
+      Value& run = pos == holes.end() ? tail : pos->prefix;
+      auto cut = start;
+      if (base != 0) {
+        cut = arith::ConstantIntOp::create(rewriter, loc, *offset - base, 32);
+      }
+      auto left =
+          jeff::QuregSplitOp::create(rewriter, loc, dynamic, dynamic, run, cut);
+      auto right = jeff::QuregSplitOp::create(
+          rewriter, loc, extract.getNewQreg().getType(), dynamic,
+          left.getOutQregTwo(), extract.getLength());
+      run = right.getOutQregTwo();
+      holes.insert(pos, {start, extract.getLength(), left.getOutQregOne()});
+      rewriter.replaceAllUsesWith(extract.getNewQreg(), right.getOutQregOne());
+    } else {
+      auto insert = cast<jeff::QuregInsertSliceOp>(op);
+      auto* pos = llvm::find_if(holes, [&](const Hole& hole) {
+        return start == hole.start ||
+               (offset && offset == sliceConstant(hole.start));
+      });
+      if (pos == holes.end()) {
+        return op->emitOpError(
+            "expected an empty slice at the insertion position");
+      }
+      auto slice = insert.getNewQreg();
+      const auto length = sliceConstant(pos->length);
+      auto width = slice.getType().getLength();
+      if (auto split = slice.getDefiningOp<jeff::QuregSplitOp>();
+          split && split.getOutQregOne() == slice) {
+        width = sliceConstant(split.getIndex()).value_or(width);
+      }
+      if (length && width >= 0 && *length != width) {
+        return op->emitOpError("inserted slice has the wrong length");
+      }
+      auto prefix =
+          jeff::QuregJoinOp::create(rewriter, loc, dynamic, pos->prefix, slice);
+      auto* next = holes.erase(pos);
+      Value& run = next == holes.end() ? tail : next->prefix;
+      run = jeff::QuregJoinOp::create(
+          rewriter, loc, holes.empty() ? insert.getType() : dynamic, prefix,
+          run);
+    }
+    auto result = op->getResult(0);
+    if (!holes.empty()) {
+      if (!result.hasOneUse() || result.use_begin()->getOperandNumber() != 0) {
+        return op->emitOpError(
+            "expected a single continuation for the partial register");
+      }
+      auto* next = *result.user_begin();
+      if (isa<jeff::QuregFreeOp, jeff::QuregFreeZeroOp>(next)) {
+        rewriter.setInsertionPoint(next);
+        for (auto hole : holes) {
+          rewriter.clone(*next)->setOperand(0, hole.prefix);
+        }
+      } else if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp>(
+                     next)) {
+        pending[tail] = std::move(holes);
+      } else {
+        return next->emitOpError(
+            "restore empty slices before using the register");
+      }
+    }
+    rewriter.replaceAllUsesWith(result, tail);
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 /// Converts jeff.qureg_alloc to qtensor.alloc
 struct ConvertJeffQuregAllocOpToQCO final
     : OpConversionPattern<jeff::QuregAllocOp> {
@@ -861,6 +982,22 @@ struct ConvertJeffQuregAllocOpToQCO final
       size = toIndex(op.getLoc(), adaptor.getNumQubits(), rewriter);
     }
     rewriter.replaceOpWithNewOp<qtensor::AllocOp>(op, tensorType, size);
+    return success();
+  }
+};
+
+/// Register length is a read. Resolve the temporary dimension before checking
+/// linearity.
+struct ConvertJeffLength final : OpConversionPattern<jeff::QuregLengthOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(jeff::QuregLengthOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter& rewriter) const override {
+    auto reg = adaptor.getInQreg();
+    auto size = rewriter.createOrFold<tensor::DimOp>(op.getLoc(), reg, 0);
+    auto length = rewriter.createOrFold<arith::IndexCastOp>(
+        op.getLoc(), rewriter.getI32Type(), size);
+    rewriter.replaceOp(op, {reg, length});
     return success();
   }
 };
@@ -1183,12 +1320,13 @@ protected:
     DenseSet<Operation*> sharedArrayUpdates;
     DenseSet<int64_t> claimedSites;
     size_t quantumAllocations = 0;
+    bool hasRegisterLength = false;
+    RegisterSlices slices;
     IRRewriter rewriter(context);
     auto sourceQubit = jeff::QubitType::get(context);
     auto qubit = QubitType::get(context);
     // Lower scalar wires in SSA order while checking array ownership.
-    const auto conversion = moduleOp->walk<
-        WalkOrder::PreOrder>([&](Operation* operation) -> WalkResult {
+    const auto convert = [&](Operation* operation) -> WalkResult {
       if (isa<jeff::QubitOperation>(operation)) {
         rewriter.setInsertionPoint(operation);
         if (auto alloc = dyn_cast<jeff::QubitAllocOp>(operation)) {
@@ -1203,6 +1341,12 @@ protected:
         }
         return WalkResult::skip();
       }
+      if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp>(operation)) {
+        return failed(slices.lower(operation, rewriter))
+                   ? WalkResult::interrupt()
+                   : WalkResult::skip();
+      }
+      hasRegisterLength |= isa<jeff::QuregLengthOp>(operation);
       if (isa<jeff::QuregAllocOp>(operation)) {
         ++quantumAllocations;
       }
@@ -1213,8 +1357,8 @@ protected:
           normalizeResults(call, rewriter);
           return WalkResult::skip();
         }
-      } else if (!isa<jeff::QuregInsertIndexOp, jeff::YieldOp, func::ReturnOp>(
-                     operation) &&
+      } else if (!isa<jeff::QuregInsertIndexOp, jeff::QuregCreateOp,
+                      jeff::YieldOp, func::ReturnOp>(operation) &&
                  (llvm::is_contained(operation->getOperandTypes(), qubit) ||
                   llvm::any_of(operation->getResultTypes(),
                                llvm::IsaPred<jeff::QubitType>))) {
@@ -1263,8 +1407,8 @@ protected:
         }
         sharedArrayUpdates.insert(operation);
       }
-      // shortcut: computed arrays cannot remain live across mutating regions
-      // until region arguments track distinct array values.
+      // shortcut: computed arrays cannot remain live across mutating
+      // regions until region arguments track distinct array values.
       if (isa<jeff::SwitchOp, jeff::ForOp, jeff::WhileOp>(operation) &&
           llvm::any_of(operation->getOperands(), [&](Value value) {
             return getClassicalStorageType(value.getType(), &typeConverter) &&
@@ -1296,10 +1440,9 @@ protected:
         }
       }
       return WalkResult::advance();
-    });
-    if (conversion.wasInterrupted()) {
-      signalPassFailure();
-      return;
+    };
+    if (moduleOp->walk<WalkOrder::PreOrder>(convert).wasInterrupted()) {
+      return signalPassFailure();
     }
     if (!claimedSites.empty() && claimedSites.size() != quantumAllocations) {
       moduleOp.emitError("cannot mix static and dynamic qubit allocations");
@@ -1376,15 +1519,16 @@ protected:
                  ConvertJeffArrayLength<jeff::IntArrayLengthOp>,
                  ConvertJeffArrayLength<jeff::FloatArrayLengthOp>>(
         typeConverter, context, PatternBenefit(2));
-    patterns
-        .add<ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
-             ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffSplit,
-             ConvertRegisterOp<jeff::QuregJoinOp, qtensor::JoinOp>,
-             ConvertRegisterOp<jeff::QuregFreeZeroOp, qtensor::DeallocOp>,
-             ConvertRegisterOp<jeff::QuregFreeOp, qtensor::DeallocOp>,
-             ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
-             ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
-                                                               context);
+    patterns.add<
+        ConvertJeffQuregAllocOpToQCO, ConvertJeffQuregExtractIndexOpToQCO,
+        ConvertJeffQuregInsertIndexOpToQCO, ConvertJeffSplit, ConvertJeffLength,
+        ConvertRegisterOp<jeff::QuregCreateOp, qtensor::FromElementsOp>,
+        ConvertRegisterOp<jeff::QuregJoinOp, qtensor::JoinOp>,
+        ConvertRegisterOp<jeff::QuregFreeZeroOp, qtensor::DeallocOp>,
+        ConvertRegisterOp<jeff::QuregFreeOp, qtensor::DeallocOp>,
+        ConvertJeffSwitchOpToQCO, ConvertJeffForOpToQCO,
+        ConvertJeffWhileOpToQCO, ConvertJeffYieldOpToQCO>(typeConverter,
+                                                          context);
 
     // Apply the conversion
     if (applyPartialConversion(moduleOp, target, std::move(patterns))
@@ -1394,7 +1538,8 @@ protected:
     }
 
     if (failed(deserializeLayout(moduleOp, discardLayout)) ||
-        (!llvm::hasSingleElement(moduleOp.getOps<func::FuncOp>()) &&
+        ((hasRegisterLength ||
+          !llvm::hasSingleElement(moduleOp.getOps<func::FuncOp>())) &&
          failed(qco::normalizeQuantumReturns(moduleOp)))) {
       return signalPassFailure();
     }

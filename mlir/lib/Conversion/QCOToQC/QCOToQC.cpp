@@ -209,14 +209,11 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
   }
 
   qco::TensorLifetimeAnalysis lifetimes;
-  SmallVector<qtensor::FromElementsOp> buffers;
-  const auto checkRegister = [&](Value tensor) -> LogicalResult {
-    if (!lifetimes.isComplete(tensor)) {
-      return tensor.getDefiningOp()->emitOpError(
-          "QCO-to-QC requires all dynamic tensor slots to be restored before "
-          "region exit or deallocation");
-    }
-    return success();
+  SmallVector<Value> registers;
+  DenseMap<Value, SmallVector<std::pair<qco::SinkOp, Value>>> discarded;
+  const auto origin = [&](Value v) {
+    auto root = origins.lookup(v);
+    return root ? root : v;
   };
   auto result = moduleOp.walk([&](Operation* op) -> WalkResult {
     if (isa<qco::StaticOp, qco::AllocOp, qtensor::AllocOp>(op)) {
@@ -228,6 +225,14 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
             "in QCO program");
       }
       mode = requested;
+    }
+    if (auto sink = dyn_cast<qco::SinkOp>(op)) {
+      if (auto extract =
+              origin(op->getOperand(0)).getDefiningOp<qtensor::ExtractOp>()) {
+        discarded[origin(extract.getTensor())].emplace_back(sink,
+                                                            extract.getIndex());
+      }
+      return WalkResult::advance();
     }
     if (isa_and_nonnull<qco::QCODialect>(op->getDialect())) {
       if (auto call = dyn_cast<qco::CallOp>(op)) {
@@ -264,13 +269,27 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
     if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       return verifyTensorSlot(insert, origins);
     }
-    if (auto buffer = dyn_cast<qtensor::FromElementsOp>(op)) {
-      buffers.push_back(buffer);
-    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
-      return checkRegister(alloc.getResult());
-    } else if (!isa<qtensor::ExtractOp, qtensor::DeallocOp, func::ReturnOp,
-                    scf::ForOp, scf::WhileOp, scf::ConditionOp, scf::YieldOp>(
-                   op)) {
+    if (isa<qtensor::FromElementsOp, qtensor::AllocOp>(op)) {
+      registers.push_back(op->getResult(0));
+    } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
+      // QC releases an owned register as a unit. Restore discarded wires
+      // only if they ended in this block before their register.
+      auto tensor = release.getTensor();
+      auto it = discarded.find(origin(tensor));
+      if (it != discarded.end() && mode != AllocationMode::Static) {
+        OpBuilder builder(op);
+        for (auto [sink, index] : it->second) {
+          if (sink->getBlock() == op->getBlock()) {
+            tensor = qtensor::InsertOp::create(
+                builder, sink.getLoc(), sink->getOperand(0), tensor, index);
+            sink.erase();
+          }
+        }
+        release.getTensorMutable().set(tensor);
+        discarded.erase(it);
+      }
+    } else if (!isa<qtensor::ExtractOp, func::ReturnOp, scf::ForOp,
+                    scf::WhileOp, scf::ConditionOp, scf::YieldOp>(op)) {
       return checkUnconvertedOp(op);
     }
     return WalkResult::advance();
@@ -284,13 +303,11 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
   if (mqt::preservesProgramQubits(moduleOp)) {
     mode = AllocationMode::Program;
   }
-  for (auto buffer : buffers) {
-    if (mode != AllocationMode::Program) {
-      return buffer.emitOpError("QCO-to-QC requires placed qubits or owned "
-                                "program qubits in tensors of existing qubits");
-    }
-    if (failed(checkRegister(buffer.getResult()))) {
-      return failure();
+  for (auto reg : registers) {
+    if (!lifetimes.isComplete(reg)) {
+      return reg.getDefiningOp()->emitOpError(
+          "QCO-to-QC requires all dynamic tensor slots to be restored before "
+          "region exit or deallocation");
     }
   }
   return success();
@@ -424,12 +441,13 @@ static LogicalResult lowerTensorRelease(qtensor::DeallocOp op, Value storage,
                                         IRRewriter& rewriter) {
   rewriter.setInsertionPoint(op);
 
-  if (mode == AllocationMode::Dynamic ||
-      storage.getDefiningOp<memref::AllocOp>()) {
+  if (storage.getDefiningOp<memref::AllocOp>()) {
     memref::DeallocOp::create(rewriter, op.getLoc(), storage);
     return success();
   }
-  if (mode == AllocationMode::Program) {
+  // Stack buffers group individually owned qubits. Placed sites have no
+  // release.
+  if (mode != AllocationMode::Static) {
     auto type = cast<MemRefType>(storage.getType());
     if (!type.hasStaticShape()) {
       return op.emitError("program qubit storage requires a fixed extent");

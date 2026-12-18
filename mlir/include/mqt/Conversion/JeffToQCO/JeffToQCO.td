@@ -31,6 +31,9 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     Work on either side of a view can remain in separate shared functions.
     Allocation sizes must be computable by the caller without side effects.
 
+    Restore extracted slices at their original offsets or release the remainder.
+    Multiple open slices require disjoint constant bounds.
+
     Positive-width Boolean arrays become CBit registers. Other static arrays
     use stack memrefs, except that programs with other array arguments or
     results retain tensors. Copies preserve older live values; loop-carried

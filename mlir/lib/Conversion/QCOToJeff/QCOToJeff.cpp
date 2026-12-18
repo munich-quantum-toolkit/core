@@ -1847,6 +1847,7 @@ protected:
             typeConverter, context, &state);
     patterns
         .add<ConvertRegisterOp<qtensor::AllocOp, jeff::QuregAllocOp>,
+             ConvertRegisterOp<qtensor::FromElementsOp, jeff::QuregCreateOp>,
              ConvertRegisterOp<qtensor::ExtractOp, jeff::QuregExtractIndexOp>,
              ConvertRegisterOp<qtensor::SplitOp, jeff::QuregSplitOp>,
              ConvertRegisterOp<qtensor::JoinOp, jeff::QuregJoinOp>,

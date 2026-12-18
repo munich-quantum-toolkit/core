@@ -16,6 +16,7 @@
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -1547,6 +1548,79 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   auto histogram = qco::sample(main, 16, 17);
   ASSERT_TRUE(succeeded(histogram));
   EXPECT_EQ(histogram->at("1"), 16);
+}
+
+TEST_F(JeffRoundTripTest, ReordersRegisterSlicesAndReleasesLastMeasurement) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %i = jeff.int_const32(0) : i32
+        %j = jeff.int_const32(1) : i32
+        %a = jeff.qubit_alloc : !jeff.qubit
+        %b = jeff.qubit_alloc : !jeff.qubit
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
+        %reg = jeff.qureg_create %x, %b : !jeff.qureg<2>
+        %r, %tail = jeff.qureg_extract_slice(%j, %j) %reg : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %s, %head = jeff.qureg_extract_slice(%i, %j) %r : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %t = jeff.qureg_insert_slice(%j) %s %head : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %u = jeff.qureg_insert_slice(%i) %t %tail : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %v, %q = jeff.qureg_extract_index(%j) %u : (!jeff.qureg<2>, i32) -> (!jeff.qureg<2>, !jeff.qubit)
+        %bit = jeff.qubit_measure %q : i1
+        jeff.qureg_free %v : !jeff.qureg<2>
+        return %bit : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  auto overlap = OwningOpRef<ModuleOp>(program->clone());
+  auto cuts = overlap->lookupSymbol<func::FuncOp>("main")
+                  .getOps<mlir::jeff::QuregExtractSliceOp>();
+  auto first = *cuts.begin();
+  auto second = *std::next(cuts.begin());
+  second.getStartMutable().set(first.getStart());
+  EXPECT_TRUE(failed(convertJeffToQCO(*overlap)));
+
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto copy = OwningOpRef<ModuleOp>(program->clone());
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*copy)));
+  ASSERT_TRUE(deserialize(context.get(), serialize(*copy)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<qc::DeallocOp>()), 2U);
+}
+
+TEST_F(JeffRoundTripTest, ResolvesBorrowedSliceLength) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%n: i32, %start: i32, %width: i32) -> i32 {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %part = jeff.qureg_extract_slice(%start, %width) %reg : (!jeff.qureg<?>, i32, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %s, %len = func.call @length(%part) : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        %out = jeff.qureg_insert_slice(%start) %r %s : (!jeff.qureg<?>, i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %len : i32
+      }
+      func.func @length(%r: !jeff.qureg<?>) -> (!jeff.qureg<?>, i32) {
+        %s, %n = jeff.qureg_length %r : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        return %s, %n : !jeff.qureg<?>, i32
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getOps<func::CallOp>().begin();
+  ASSERT_EQ(call.getNumOperands(), 2U);
+  auto width = call.getOperand(1).getDefiningOp<arith::IndexCastOp>();
+  ASSERT_TRUE(width);
+  EXPECT_EQ(width.getIn(), main.getArgument(2));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
 }
 
 TEST_F(JeffRoundTripTest, BorrowsRegisterAllocatedByHelper) {
