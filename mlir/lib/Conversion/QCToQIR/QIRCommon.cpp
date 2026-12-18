@@ -436,7 +436,7 @@ static LogicalResult convertUnitaryToCallOp(
     ValueRange controls, StringRef fnName, const size_t numTargets,
     const size_t numParams, LoweringState& state, StringRef genericName = {}) {
   auto convertedOperands = adaptor.getOperands();
-  auto targets = convertedOperands.take_front(numTargets);
+  ValueRange targets = convertedOperands.take_front(numTargets);
   auto parameters = convertedOperands.drop_front(numTargets);
   assert(parameters.size() == numParams && "unexpected gate parameter count");
 
@@ -448,8 +448,13 @@ static LogicalResult convertUnitaryToCallOp(
     SmallVector<Value> qubits(controls);
     llvm::append_range(qubits, targets);
     const auto symbol = unitary.getBaseSymbol();
-    const auto [capability, genericControls] =
+    auto match =
         state.nativeOperation(symbol, qubits, parameters, controls.size());
+    if (match.capability == nullptr && fnName == QIR_CZ) {
+      match = state.nativeOperation(symbol, {qubits[1], qubits[0]}, {}, 1);
+      std::swap(controls, targets);
+    }
+    const auto [capability, genericControls] = match;
     if (capability == nullptr) {
       return op.emitError("target does not support emitted QIR operation");
     }
@@ -878,6 +883,13 @@ nameOpaqueQIRGates(ModuleOp moduleOp,
     }
     const auto* capability =
         target->findNativeCall(name, sites.size(), values, sites);
+    if (capability == nullptr && name == "cz") {
+      std::swap(sites[0], sites[1]);
+      capability = target->findNativeCall(name, sites.size(), values, sites);
+      if (capability != nullptr) {
+        call->setOperands({call.getOperand(1), call.getOperand(0)});
+      }
+    }
     if (capability == nullptr) {
       return call.emitError("external gate is not native for the target: ")
              << name;
