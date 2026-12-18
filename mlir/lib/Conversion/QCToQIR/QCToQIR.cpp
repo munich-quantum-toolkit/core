@@ -171,7 +171,7 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
   }
 }
 
-/// Constant-index loads and fused measurements can refer to Results directly.
+/// Constant-index loads and fused measurements can refer to results directly.
 static bool hasOnlyStaticResults(cbit::AllocOp alloc) {
   return llvm::all_of(alloc->getUsers(), [](Operation* user) {
     if (auto load = dyn_cast<cbit::LoadOp>(user)) {
@@ -283,10 +283,10 @@ static Value allocateArray(Operation* op, Value size, StringRef allocator,
   return array.getResult();
 }
 
-/// Select static Result pointers for each register and reserve the result IDs
+/// Select static result pointers for each register and reserve the result IDs
 /// of static and array-backed registers.
 ///
-/// Base registers always use static Results; unsupported accesses are rejected
+/// Base registers always use static results; unsupported accesses are rejected
 /// where they occur.
 static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
                                             LoweringState& state) {
@@ -307,7 +307,7 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
     state.staticRegisterResults += reg.size;
   }
   // An unfused measurement needs a scalar or scratch ID. Static and dynamic
-  // Results cannot coexist in the same QIR module.
+  // results cannot coexist in the same QIR module.
   if (state.dynamicResults && state.staticRegisterResults != 0 &&
       moduleOp
           .walk([](MeasureOp measure) {
@@ -322,10 +322,10 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
 
 namespace {
 
-/// Converts `cbit.alloc` to static Result pointers or register storage.
+/// Converts `cbit.alloc` to static result pointers or register storage.
 ///
 /// Direct constant-index measurements and reads need no storage. Other
-/// Adaptive registers use Result arrays or Boolean storage for computed bits.
+/// Adaptive registers use result arrays or Boolean storage for computed bits.
 struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
   using StatefulOpConversionPattern::StatefulOpConversionPattern;
 
@@ -562,7 +562,7 @@ struct ConvertQCDeallocOp final : StatefulOpConversionPattern<DeallocOp> {
   }
 };
 
-/// Lowers measurements to static or register-backed Result pointers.
+/// Lowers measurements to static or register-backed result pointers.
 ///
 /// Returned measurements use scalar IDs or register results. Adaptive
 /// non-output measurements share a scratch result, and remaining SSA users

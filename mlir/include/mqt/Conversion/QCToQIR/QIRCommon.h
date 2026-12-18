@@ -59,7 +59,7 @@ struct LoweringState {
   /// The runtime cannot mix static and dynamic qubit management.
   bool dynamicQubits = false;
 
-  /// Use runtime allocation only when all Results can use arrays.
+  /// Use runtime allocation only when all results can use arrays.
   bool dynamicResults = false;
 
   std::optional<CompilerTarget> nativeTarget;
@@ -210,7 +210,7 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 /// Record entry-function outputs in return order, independently of ownership.
 ///
 /// Static and computed registers record an array header and one element per
-/// bit. Array-backed Results use a single record. Repeated outputs retain
+/// bit. Array-backed results use a single record. Repeated outputs retain
 /// their positions in the output stream.
 [[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
                                                MLIRContext* ctx,
@@ -240,7 +240,7 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
-/// With writable results enabled in \p state, these stores retain Result
+/// With writable results enabled in \p state, these stores retain result
 /// arrays and write Boolean values into their slots instead.
 /// Scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.
