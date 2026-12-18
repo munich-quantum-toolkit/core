@@ -34,9 +34,10 @@ interfaces and the program features they support.
 
 The serialized jeff format uses
 [Cap'n Proto](https://github.com/unitaryfoundation/jeff/blob/main/impl/capnp/jeff.capnp).
-MQT Core's `JeffProgram` holds the corresponding MLIR program in memory. Its
-`ir` property prints that MLIR representation; `to_bytes()` and `write()`
-produce the binary exchange format.
+MQT Core accepts jeff 0.3.x files and rejects other major or minor versions.
+`JeffProgram` holds the corresponding MLIR program in memory. Use `ir` to print
+the MLIR representation and `to_bytes()` or `write()` to produce the binary
+exchange format.
 
 ## Compile and serialize
 
