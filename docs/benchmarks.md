@@ -472,6 +472,29 @@ assert benchmark.probability("0011") == 0.0625
 assert benchmark.generate().is_valid
 ```
 
+### GHZ state preparation
+
+The `ghz` family prepares an equal superposition of the all-zero and all-one
+states. Choose `linear` for a chain of CNOTs or `star` to connect the first
+qubit directly to all remaining qubits.
+
+The `measurement_based` option uses only nearest-neighbor gates on a line. Each
+interior odd qubit records whether its two even neighbors differ. The circuit
+measures these parities and uses their running XOR to align each even qubit with
+qubit zero. It then entangles each odd qubit with its left neighbor. Only the
+final measurements contribute to the score.
+
+In the Z basis, the all-zero and all-one strings each have probability one half.
+In the X basis, the outcomes are uniform over strings with even parity.
+
+```{code-cell} ipython3
+from mqt.core.bench import ghz
+from mqt.core.mlir import sample
+
+state = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED))
+print(sample(state.generate(), shots=1024, seed=17))
+```
+
 ### Grover search with weak measurement
 
 The `grover-weak-measurement` family implements the weakly measured Grover

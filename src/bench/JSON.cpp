@@ -286,7 +286,11 @@ parseFanOutParameters(const Json& parameters, std::string_view source) {
       !sizeValue(parameters, "qubits", options.qubits, path) ||
       !enumValue<GHZTopology>(
           parameters, "topology", options.topology,
-          {{"linear", GHZTopology::Linear}, {"star", GHZTopology::Star}},
+          {
+              {"linear", GHZTopology::Linear},
+              {"star", GHZTopology::Star},
+              {"measurement_based", GHZTopology::MeasurementBased},
+          },
           path) ||
       !enumValue<GHZBasis>(parameters, "basis", options.basis,
                            {{"z", GHZBasis::Z}, {"x", GHZBasis::X}}, path)) {
@@ -582,6 +586,9 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 }
 
 [[nodiscard]] llvm::StringRef topologyName(const GHZTopology topology) {
+  if (topology == GHZTopology::MeasurementBased) {
+    return "measurement_based";
+  }
   return topology == GHZTopology::Linear ? "linear" : "star";
 }
 
@@ -1022,7 +1029,14 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
                   "topology",
                   llvm::json::Object{
                       {"default", "linear"},
-                      {"enum", llvm::json::Array{"linear", "star"}},
+                      {
+                          "enum",
+                          llvm::json::Array{
+                              "linear",
+                              "star",
+                              "measurement_based",
+                          },
+                      },
                   },
               },
           },

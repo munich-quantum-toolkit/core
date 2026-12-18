@@ -261,6 +261,21 @@ TEST(GenerateProgramTest, ExecutesRuntimePhasesThroughJeffAndAdaptiveQIR) {
   expectPortableExecution(llvm::cantFail(Shor::create({.number = 15})), 64);
 }
 
+TEST(GenerateProgramTest, RunsMeasurementBasedGHZThroughJeffAndAdaptiveQIR) {
+  // Width one needs no feedback. Four has an unpaired end qubit, and five
+  // needs the XOR of two parity measurements for its last correction.
+  for (const auto [width, basis] :
+       {std::pair{1U, GHZBasis::X}, {4U, GHZBasis::X}, {5U, GHZBasis::Z}}) {
+    SCOPED_TRACE(width);
+    expectPortableExecution(llvm::cantFail(GHZ::create({
+                                .qubits = width,
+                                .topology = GHZTopology::MeasurementBased,
+                                .basis = basis,
+                            })),
+                            2048);
+  }
+}
+
 template <class Benchmark>
 static void expectOpenQASMRoundTrip(const Benchmark& benchmark, size_t shots) {
   SCOPED_TRACE(toManifestJSON(benchmark));

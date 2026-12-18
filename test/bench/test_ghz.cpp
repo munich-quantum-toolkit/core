@@ -49,7 +49,7 @@ TEST(GHZ, RejectsUnsupportedQubitCounts) {
 
 TEST(GHZ, RejectsUnknownEnumValues) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  constexpr auto invalidTopology = static_cast<GHZTopology>(2);
+  constexpr auto invalidTopology = static_cast<GHZTopology>(3);
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidBasis = static_cast<GHZBasis>(2);
   test::expectError(GHZ::create({.qubits = 2, .topology = invalidTopology}),
@@ -124,12 +124,16 @@ TEST(GHZ, RoundTripsJSON) {
       toInstanceSpecificationJSON(defaults),
       R"({"benchmark":"ghz","parameters":{"basis":"z","qubits":3,"topology":"linear"},"schema_version":1})");
 
-  const auto configured = llvm::cantFail(GHZ::create(
-      {.qubits = 4, .topology = GHZTopology::Star, .basis = GHZBasis::X}));
-  const auto manifest = toManifestJSON(configured);
-  EXPECT_EQ(toManifestJSON(llvm::cantFail(ghzFromManifestJSON(manifest))),
-            manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "ghz");
+  for (const auto topology :
+       {GHZTopology::Star, GHZTopology::MeasurementBased}) {
+    const auto configured = llvm::cantFail(
+        GHZ::create({.qubits = 4, .topology = topology, .basis = GHZBasis::X}));
+    const auto manifest = toManifestJSON(configured);
+    const auto restored = llvm::cantFail(ghzFromManifestJSON(manifest));
+    EXPECT_EQ(restored.options().topology, topology);
+    EXPECT_EQ(toManifestJSON(restored), manifest);
+    EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "ghz");
+  }
 }
 
 TEST(GHZ, UsesSemanticCaseIds) {
@@ -147,6 +151,7 @@ TEST(GHZ, UsesSemanticCaseIds) {
 
 TEST(GHZ, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("ghz"));
+  EXPECT_NE(schema.find(R"("measurement_based")"), std::string::npos);
   EXPECT_NE(schema.find("\"maximum\":1000000"), std::string::npos);
   EXPECT_NE(schema.find("\"maximum\":1075"), std::string::npos);
 }
