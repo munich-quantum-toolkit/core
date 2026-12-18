@@ -87,11 +87,10 @@ static void expectRegisterReadout(mlir::QCOProgram qco) {
 
 TEST(QIRExecution, ExecutesRuntimeRegisterPermutation) {
   auto qco = value(mlir::QCOProgram::fromMLIRString(R"mlir(module {
-    func.func private @last(%reg: tensor<3x!qco.qubit>) -> (i1, tensor<3x!qco.qubit>) {
-      %two = arith.constant 2 : index
-      %tail, %q = qtensor.extract %reg[%two] : tensor<3x!qco.qubit>
+    func.func private @read(%reg: tensor<3x!qco.qubit>, %slot: index) -> (i1, tensor<3x!qco.qubit>) {
+      %tail, %q = qtensor.extract %reg[%slot] : tensor<3x!qco.qubit>
       %out, %result = qco.measure %q : !qco.qubit
-      %all = qtensor.insert %out into %tail[%two] : tensor<3x!qco.qubit>
+      %all = qtensor.insert %out into %tail[%slot] : tensor<3x!qco.qubit>
       return %result, %all : i1, tensor<3x!qco.qubit>
     }
     func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
@@ -101,13 +100,31 @@ TEST(QIRExecution, ExecutesRuntimeRegisterPermutation) {
       %rest, %q = qtensor.extract %reg[%zero] : tensor<3x!qco.qubit>
       %one = qco.x %q : !qco.qubit
       %w, %bit = qco.measure %one : !qco.qubit
-      %cut = arith.index_castui %bit : i1 to index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      %cut = scf.if %bit -> index {
+        scf.yield %c1 : index
+      } else {
+        scf.yield %zero : index
+      }
       %marked = qtensor.insert %w into %rest[%zero] : tensor<3x!qco.qubit>
       %a, %b = qtensor.split %marked[%cut] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
       %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<3x!qco.qubit>
-      %result, %all = func.call @last(%rotated) : (tensor<3x!qco.qubit>) -> (i1, tensor<3x!qco.qubit>)
-      qtensor.dealloc %all : tensor<3x!qco.qubit>
-      return %bit, %result : i1, i1
+      %result, %all = func.call @read(%rotated, %c2) : (tensor<3x!qco.qubit>, index) -> (i1, tensor<3x!qco.qubit>)
+      %tail, %last = qtensor.extract %all[%c2] : tensor<3x!qco.qubit>
+      %after, %again = qco.measure %last : !qco.qubit
+      %done = qtensor.insert %after into %tail[%c2] : tensor<3x!qco.qubit>
+      qtensor.dealloc %done : tensor<3x!qco.qubit>
+      %reg2 = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %rest2, %q2 = qtensor.extract %reg2[%c1] : tensor<3x!qco.qubit>
+      %x2 = qco.x %q2 : !qco.qubit
+      %marked2 = qtensor.insert %x2 into %rest2[%c1] : tensor<3x!qco.qubit>
+      %a2, %b2 = qtensor.split %marked2[%c2] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<1x!qco.qubit>
+      %rot2 = qtensor.join %b2, %a2 : (tensor<1x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<3x!qco.qubit>
+      %bit2, %all2 = func.call @read(%rot2, %c2) : (tensor<3x!qco.qubit>, index) -> (i1, tensor<3x!qco.qubit>)
+      qtensor.dealloc %all2 : tensor<3x!qco.qubit>
+      %both = arith.andi %result, %again : i1
+      return %both, %bit2 : i1, i1
     }
   })mlir"));
   expectRegisterReadout(std::move(qco));

@@ -232,6 +232,48 @@ TEST(QCOToQCRegressionTest, RejectsIncompleteOrReorderedBorrowedRegisters) {
   }
 }
 
+TEST(QCOToQCRegressionTest, RejectsUnrepresentableDynamicViewCalls) {
+  MLIRContext context;
+  context.loadDialect<qco::QCODialect, qtensor::QTensorDialect,
+                      arith::ArithDialect, func::FuncDialect>();
+  const auto rejects = [&](const std::string& helper, const char* message) {
+    auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main(%i: index) {
+      %n = arith.constant 3 : index
+      %r = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %a, %b = qtensor.split %r[%i] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %out = func.call @borrow(%b) : (tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      qtensor.dealloc %a : tensor<?x!qco.qubit>
+      qtensor.dealloc %out : tensor<?x!qco.qubit>
+      return
+    }
+  )mlir" + helper + "}",
+                                                &context);
+    ASSERT_TRUE(moduleOp);
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
+    EXPECT_NE(diagnostics.find(message), std::string::npos) << diagnostics;
+  };
+  rejects(R"mlir(
+    func.func private @borrow(%r: tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit> {
+      %out = func.call @borrow(%r) : (tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      return %out : tensor<?x!qco.qubit>
+    }
+  )mlir",
+          "nonrecursive helper");
+  rejects(R"mlir(
+    func.func private @borrow(%r: tensor<?x!qco.qubit> {test.view}) -> tensor<?x!qco.qubit> {
+      return %r : tensor<?x!qco.qubit>
+    }
+  )mlir",
+          "cannot distribute argument attributes");
+}
+
 TEST(QCOToQCRegressionTest, FindsAllocationModeBeforeConvertingCaller) {
   DialectRegistry registry;
   registry.insert<qc::QCDialect, qco::QCODialect, func::FuncDialect>();

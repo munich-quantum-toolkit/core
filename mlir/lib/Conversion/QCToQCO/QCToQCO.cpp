@@ -39,7 +39,6 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
@@ -207,42 +206,6 @@ static bool isOwnedBufferElement(Value qubit) {
     return attr.getInt();
   }
   return std::nullopt;
-}
-
-/// Returns whether two index values compute the same value, as CSE would find.
-[[nodiscard]] static bool sameIndexComputation(Value lhs, Value rhs) {
-  if (lhs == rhs) {
-    return true;
-  }
-  if (isa<BlockArgument>(lhs) || isa<BlockArgument>(rhs)) {
-    return false;
-  }
-  // Compare each pair of SSA producers once, even when both operands of an
-  // expression reuse the same subexpression.
-  llvm::SmallSetVector<std::pair<Value, Value>, 8> pending;
-  pending.insert({lhs, rhs});
-  for (size_t i = 0; i < pending.size(); ++i) {
-    auto [a, b] = pending[i];
-    if (a == b) {
-      continue;
-    }
-    auto* aOp = a.getDefiningOp();
-    auto* bOp = b.getDefiningOp();
-    if (aOp == nullptr || bOp == nullptr ||
-        cast<OpResult>(a).getResultNumber() !=
-            cast<OpResult>(b).getResultNumber() ||
-        !isMemoryEffectFree(aOp) || !isMemoryEffectFree(bOp) ||
-        !OperationEquivalence::isEquivalentTo(
-            aOp, bOp,
-            [&](Value x, Value y) {
-              pending.insert({x, y});
-              return success();
-            },
-            nullptr, OperationEquivalence::IgnoreLocations)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /// Return the extent when it is known, including constant dynamic sizes.
@@ -453,7 +416,7 @@ checkDistinctOperands(Operation* operation, const LoweringState& state) {
       continue;
     }
     if (llvm::any_of(seen.dynamicValues, [&](Value index) {
-          return sameIndexComputation(index, access.index);
+          return mqt::sameIndexComputation(index, access.index);
         })) {
       return operation->emitOpError(
           "requires distinct qubit operands; register-backed operands use "
@@ -507,10 +470,10 @@ static LogicalResult checkFunction(func::FuncOp function) {
     }
     auto memref = dyn_cast<MemRefType>(type);
     if (!function.isPrivate() || !memref || memref.getRank() != 1 ||
-        memref.getDimSize(0) <= 0 || !memref.getLayout().isIdentity() ||
+        memref.getDimSize(0) == 0 || !memref.getLayout().isIdentity() ||
         memref.getMemorySpace()) {
       return function.emitOpError(
-          "borrowed registers require private functions and fixed-size "
+          "borrowed registers require private functions and "
           "rank-one memrefs with identity layout and default memory space");
     }
   }
@@ -1363,7 +1326,8 @@ struct Scope {
                        ? alloc.getDynamicSizes()[0]
                        : arith::ConstantIndexOp::create(rewriter, loc, extent)
                              .getResult();
-      auto tensor = qtensor::AllocOp::create(rewriter, loc, size);
+      auto tensor = qtensor::AllocOp::create(
+          rewriter, loc, convertQCType(storage.getType()), size);
       tensor->setDiscardableAttrs(op->getDiscardableAttrDictionary());
       registers[storage].tensor = tensor;
       if (isa<func::FuncOp>(op->getParentOp()) && !qc::hasLocalRelease(op)) {
