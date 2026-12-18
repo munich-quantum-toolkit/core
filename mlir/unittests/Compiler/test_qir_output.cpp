@@ -349,34 +349,6 @@ TEST_F(CompilerPipelineTest,
   }
 }
 
-TEST_F(CompilerPipelineTest, SelectsBetweenFullyMeasuredAndLocalRegisters) {
-  QCProgramBuilder builder(context.get());
-  builder.initialize();
-  auto output = builder.allocClassicalBitRegister(2);
-  auto local = builder.allocClassicalBitRegister(2);
-  auto qubit = builder.allocQubit();
-  builder.x(qubit);
-  builder.scfFor(0, 2, 1,
-                 [&](Value index) { builder.measure(qubit, output, index); });
-  builder.h(qubit);
-  auto choice = builder.measure(qubit);
-  auto selected = arith::SelectOp::create(builder, choice, output, local);
-  auto bit = builder.loadClassicalBit(selected, 0);
-  auto input =
-      QCProgram::fromModule(context, builder.finalize({output, choice, bit}));
-  MQT_ASSERT_SUCCESS(input);
-  auto qir = std::move(*input).intoQIR(QIRProfile::Adaptive);
-  MQT_ASSERT_SUCCESS(qir);
-  auto ir = std::move(*qir).intoLLVMIR();
-  MQT_ASSERT_SUCCESS(ir);
-  auto session = value(::qir::JitSession::create(
-      *ir, "selected-register", ::qir::Execution::Sampling, 42, nullptr));
-  std::vector<std::string> samples;
-  ASSERT_EQ(value(session->sample(32, samples)), 0);
-  EXPECT_EQ(std::set<std::string>(samples.begin(), samples.end()),
-            (std::set<std::string>{"1100", "1111"}));
-}
-
 TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
   const auto supported = llvm::cantFail(
       PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
@@ -1474,8 +1446,23 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
     auto index =
         arith::IndexCastUIOp::create(builder, builder.getIndexType(), first);
     builder.storeClassicalBit(corrected, bits, index.getResult());
-    auto input =
-        QCProgram::fromModule(context, builder.finalize({bits, first}));
+    SmallVector<Value> outputs{bits, first};
+    std::string expected = "1100";
+    if (support == "unknown") {
+      auto measured = builder.allocClassicalBitRegister(2);
+      auto local = builder.allocClassicalBitRegister(2);
+      builder.scfFor(0, 2, 1,
+                     [&](Value i) { builder.measure(qubit, measured, i); });
+      outputs.push_back(measured);
+      for (auto choice : {first, last}) {
+        auto selected =
+            arith::SelectOp::create(builder, choice, measured, local);
+        outputs.push_back(builder.loadClassicalBit(selected, 0));
+      }
+      // The loop writes 11. The two choices read local (0) then measured (1).
+      expected += "1101";
+    }
+    auto input = QCProgram::fromModule(context, builder.finalize(outputs));
     MQT_ASSERT_SUCCESS(input);
     const auto supported = llvm::cantFail(
         PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
@@ -1529,7 +1516,7 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
         *ir, "computed-output", ::qir::Execution::Sampling, 17, &sink));
     std::vector<std::string> shots;
     ASSERT_EQ(value(session->sample(8, shots)), 0);
-    EXPECT_EQ(shots, std::vector<std::string>(8, "1100"));
+    EXPECT_EQ(shots, std::vector<std::string>(8, expected));
     if (support == "confirmed") {
       EXPECT_NE(sinkText.find("OUTPUT\tRESULT_ARRAY\t110"), std::string::npos);
     }

@@ -1278,7 +1278,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
           });
       auto allocation = cast<cbit::AllocOp>(alloc);
       // A full overwrite can eliminate the initial zero. A handle shared
-      // with a local register still has to address Boolean elements.
+      // with a local register still has to address boolean elements.
       if (hasComputedStore || cbit::mayObserveInitialZero(allocation) ||
           (allocation.getInitialization() == cbit::Initialization::Zero &&
            localGroups.contains(aliasGroup(allocation)))) {
