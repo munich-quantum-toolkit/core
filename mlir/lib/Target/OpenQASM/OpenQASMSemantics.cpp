@@ -31,6 +31,7 @@
 #include "llvm/ADT/DynamicAPInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -475,9 +476,12 @@ private:
 
   // One bit per initialized bit-register or classical-array element.
   using BitInitialization = llvm::BitVector;
+  // A write to c[i] initializes that bit for the current iteration of i.
+  using IndexedWrites = llvm::DenseSet<std::pair<RegisterId, ScalarId>>;
   // The path-sensitive analysis state that control flow saves and joins.
   struct FlowState {
     std::vector<std::shared_ptr<BitInitialization>> bits;
+    IndexedWrites indexedWrites;
     std::vector<bool> scalars;
     std::vector<uint64_t> scalarGenerations;
     std::vector<std::optional<ExpressionId>> affineScalarValues;
@@ -490,6 +494,7 @@ private:
   [[nodiscard]] FlowState snapshot() const {
     return {
         .bits = initializedBits,
+        .indexedWrites = indexedWrites_,
         .scalars = initializedScalars,
         .scalarGenerations = scalarGenerations,
         .affineScalarValues = affineScalarValues,
@@ -503,6 +508,7 @@ private:
            state.scalars.size() == initializedScalars.size() &&
            "flow state restored across a scope boundary");
     initializedBits = state.bits;
+    indexedWrites_ = state.indexedWrites;
     initializedScalars = state.scalars;
     scalarGenerations = state.scalarGenerations;
     affineScalarValues = state.affineScalarValues;
@@ -542,6 +548,7 @@ private:
   }
 
   void intersectInitialization(const FlowState& state) {
+    llvm::set_intersect(indexedWrites_, state.indexedWrites);
     for (size_t reg = 0; reg < initializedBits.size(); ++reg) {
       if (initializedBits[reg] != state.bits[reg]) {
         mutableBitInitialization(reg) &= *state.bits[reg];
@@ -580,6 +587,7 @@ private:
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
   std::vector<std::shared_ptr<BitInitialization>> initializedBits;
+  IndexedWrites indexedWrites_;
   std::vector<bool> initializedScalars;
   std::vector<uint64_t> scalarGenerations;
   std::vector<std::optional<ExpressionId>> affineScalarValues;
@@ -590,7 +598,8 @@ private:
   std::vector<size_t> arrayStateSlots_;
   // A completed initializer establishes initialization on every later path.
   llvm::BitVector arraysWithInitializers_;
-  llvm::DenseMap<ScalarId, unsigned> activeInductions;
+  // Only proven positive ranges have a dimension in the affine domain.
+  llvm::DenseMap<ScalarId, std::optional<unsigned>> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
   presburger::IntegerPolyhedron affineDomain{
       presburger::PresburgerSpace::getSetSpace()};
@@ -854,10 +863,9 @@ private:
       if (loopVariantScalars.contains(value.variable)) {
         break;
       }
-      const auto induction = activeInductions.find(value.variable);
-      if (induction != activeInductions.end()) {
+      if (const auto dimension = activeInductions.lookup(value.variable)) {
         result = constantAffineForm(llvm::DynamicAPInt(0));
-        result->coefficients[induction->second] = llvm::DynamicAPInt(1);
+        result->coefficients[*dimension] = llvm::DynamicAPInt(1);
         break;
       }
       if (const auto known = affineScalarValue(value.variable)) {
@@ -917,7 +925,7 @@ private:
     case ExpressionKind::Constant:
       return expression;
     case ExpressionKind::Variable:
-      if (activeInductions.contains(value.variable)) {
+      if (activeInductions.lookup(value.variable)) {
         return expression;
       }
       return affineScalarValue(value.variable);
@@ -4391,36 +4399,32 @@ private:
     });
   }
 
+  [[nodiscard]] std::optional<ScalarId>
+  bitInduction(const frontend::BitReference& bit) const {
+    const auto* index = &program.expressions[*bit.dynamicIndex];
+    // normalizeProvenIndex adds the register width to a known negative index.
+    if (bit.provenInBounds && index->kind == ExpressionKind::Add) {
+      const auto& offset = program.expressions[index->rhs];
+      if (offset.kind == ExpressionKind::Constant &&
+          offset.type == ScalarType::Int &&
+          std::cmp_equal(std::get<int64_t>(offset.constant),
+                         program.registers[bit.reg].width)) {
+        index = &program.expressions[index->lhs];
+      }
+    }
+    if (index->kind != ExpressionKind::Variable ||
+        !activeInductions.contains(index->variable) ||
+        loopVariantScalars.contains(index->variable)) {
+      return std::nullopt;
+    }
+    return index->variable;
+  }
+
   void markBitInitialized(const frontend::BitReference& target) {
     if (!target.dynamicIndex) {
       markElementInitialized(registerStateSlots_[target.reg], target.index);
-    }
-  }
-
-  void markSweptRegistersInitialized(const ForStatement& loop,
-                                     uint64_t lastIndex) {
-    const auto mark = [&](const frontend::BitReference& target) {
-      if (!target.dynamicIndex ||
-          program.registers[target.reg].width - 1 != lastIndex) {
-        return;
-      }
-      const auto& index = program.expressions[*target.dynamicIndex];
-      if (index.kind == ExpressionKind::Variable &&
-          index.variable == loop.inductionVariable) {
-        mutableBitInitialization(registerStateSlots_[target.reg]).set();
-      }
-    };
-    // Only consider writes directly in the body. A nested statement may
-    // skip the write on some iterations.
-    for (const auto id : loop.body) {
-      const auto& data = program.statements[id].data;
-      if (const auto* assignment = std::get_if<BitAssignmentStatement>(&data)) {
-        mark(assignment->target);
-      } else if (const auto* measurement =
-                     std::get_if<MeasurementStatement>(&data);
-                 measurement != nullptr && measurement->targets.size() == 1) {
-        mark(measurement->targets.front());
-      }
+    } else if (const auto index = bitInduction(target)) {
+      indexedWrites_.insert({target.reg, *index});
     }
   }
 
@@ -5445,7 +5449,9 @@ private:
           affineConstraint(addAffineForms(induction, negateAffineForm(lower))));
       affineDomain.addInequality(
           affineConstraint(addAffineForms(upper, negateAffineForm(induction))));
-      activeInductions.insert({scalar, affineDomain.getNumDimVars() - 1});
+      activeInductions.try_emplace(scalar, affineDomain.getNumDimVars() - 1);
+    } else {
+      activeInductions.try_emplace(scalar);
     }
     const bool entryReachable = reachable;
     loopExits.emplace_back();
@@ -5454,11 +5460,6 @@ private:
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
-    // A sweep establishes initialization only after the last iteration.
-    if (succeeded(bodyResult) && sweepEnd && exits.empty() &&
-        !loopVariantScalars.contains(scalar)) {
-      markSweptRegistersInitialized(result, *sweepEnd);
-    }
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;
@@ -5469,15 +5470,23 @@ private:
     mergeExitGenerations(exits);
     const auto afterBody = snapshot();
     restore(before);
-    bool rangeMayExecute = true;
-    if (nonempty) {
-      rangeMayExecute = *nonempty;
-      if (*nonempty) {
-        initializedBits = afterBody.bits;
-        initializedScalars = afterBody.scalars;
+    if (nonempty.value_or(false)) {
+      initializedBits = afterBody.bits;
+      initializedScalars = afterBody.scalars;
+      for (const auto& [reg, index] : afterBody.indexedWrites) {
+        const auto slot = registerStateSlots_[reg];
+        if (slot >= initializedBits.size()) {
+          continue; // The register was local to the loop.
+        }
+        if (index != scalar) {
+          indexedWrites_.insert({reg, index});
+        } else if (exits.empty() && sweepEnd &&
+                   program.registers[reg].width - 1 == *sweepEnd) {
+          mutableBitInitialization(slot).set();
+        }
       }
     }
-    if (rangeMayExecute) {
+    if (nonempty.value_or(true)) {
       forgetLoopAssignments(afterBody.scalarGenerations);
       for (const auto& state : exits) {
         intersectInitialization(state);
@@ -5519,6 +5528,7 @@ private:
       const auto& first = exits.front();
       std::copy_n(first.bits.begin(), initializedBits.size(),
                   initializedBits.begin());
+      indexedWrites_ = first.indexedWrites;
       std::copy_n(first.scalars.begin(), initializedScalars.size(),
                   initializedScalars.begin());
       for (const auto& state : exits) {
@@ -6453,7 +6463,9 @@ private:
   [[nodiscard]] LogicalResult
   ensureBitInitialized(const frontend::BitReference& bit, SMLoc location) {
     if (bit.dynamicIndex) {
-      if (ensureBitsInitialized(bit.reg)) {
+      const auto index = bitInduction(bit);
+      if ((index && indexedWrites_.contains({bit.reg, *index})) ||
+          ensureBitsInitialized(bit.reg)) {
         return success();
       }
       return fail(location,

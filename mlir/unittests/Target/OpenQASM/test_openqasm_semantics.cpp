@@ -1401,8 +1401,22 @@ if (c >= 1) { x q; }
             std::string::npos);
 
   const std::string output = "OPENQASM 3.1; output bit[3] c; ";
-  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
-      output + "for int i in [0:2] { c[i] = true; }", strict));
+  const auto feedback =
+      output + "qubit q; for int i in [0:2] { "
+               "if (i == 0) { c[i] = true; } else { c[i] = measure q; } "
+               "if (c[i]) { reset q; } }";
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(feedback, strict));
+  auto compatible = openqasm::frontend::analyzeOpenQASM(feedback);
+  ASSERT_TRUE(compatible);
+  EXPECT_FALSE(compatible.program->registers.front().zeroInitialize);
+
+  for (const auto* range : {"[1:-1:0]", "[-2:-1]"}) {
+    EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+        std::string("OPENQASM 3.1; for int i in ") + range +
+            " { bit[2] t; t[i] = true; bool b = t[i]; }",
+        strict))
+        << range;
+  }
   for (const auto* loop : {
            "for int i in [1:2] { c[i] = true; }",
            "for int i in [0:2:2] { c[i] = true; }",
@@ -1410,6 +1424,9 @@ if (c >= 1) { x q; }
            "for int i in [0:2] { c[i] = true; break; }",
            "for int i in [0:2] { int j = i % 2; c[j] = true; }",
            "for int i in [0:2] { i = 1; c[i] = true; }",
+           "for int i in [0:2] { bool b = c[i]; c[i] = true; }",
+           "for int i in [0:2] { c[i] = true; i = 2; bool b = c[i]; } c = 0;",
+           "for int i in [0:2] { c[i] = true; bool b = c[2-i]; }",
            "for int i in [0:2] { c[i] = true; bool b = c[2]; }",
        }) {
     SCOPED_TRACE(loop);
