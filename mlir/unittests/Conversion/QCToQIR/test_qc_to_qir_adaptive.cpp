@@ -320,7 +320,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       %condition = arith.constant false
       scf.if %condition {
         %q = qc.alloc : !qc.qubit
-        qc.dealloc %q : !qc.qubit
+        qc.x %q : !qc.qubit
       }
       return
     }
@@ -329,7 +329,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_TRUE(module);
   ASSERT_TRUE(succeeded(verify(*module)));
   ASSERT_EQ(context.getLoadedDialect<mlir::mqt::MQTDialect>(), nullptr);
-  expectConversionFailure(*module, "dynamic quantum allocations must be",
+  expectConversionFailure(*module, "must be released in the block",
                           runQCToQIRAdaptiveConversionSimple);
   EXPECT_TRUE(module->lookupSymbol<func::FuncOp>("main"));
 }

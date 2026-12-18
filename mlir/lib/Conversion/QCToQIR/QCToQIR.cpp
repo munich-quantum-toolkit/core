@@ -109,7 +109,7 @@ static bool collectStaticElements(memref::AllocOp alloc,
 /// while state extraction retains them. It also avoids emitting a store per
 /// element of a runtime-indexed register.
 static void
-prepareAdaptiveResources(Block& entry, LoweringState& state,
+prepareAdaptiveResources(ModuleOp moduleOp, Block& entry, LoweringState& state,
                          const std::optional<PayloadSpecification>& payload) {
   const auto permits = [&](StringRef id) {
     return !payload ||
@@ -128,13 +128,13 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
   bool released = false;
   bool preferDynamic = false;
   bool hasRegisters = false;
-  entry.walk([&](Operation* op) {
+  moduleOp.walk([&](Operation* op) {
     if (auto alloc = dyn_cast<memref::AllocOp>(op);
         alloc && isa<qc::QubitType>(alloc.getType().getElementType()) &&
         alloc.getType().getRank() == 1) {
       hasRegisters = true;
       preferDynamic |= released;
-      if (!alloc.getType().hasStaticShape()) {
+      if (op->getBlock() != &entry || !alloc.getType().hasStaticShape()) {
         state.dynamicQubits = true;
         return WalkResult::interrupt();
       }
@@ -146,6 +146,10 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
         preferDynamic = true;
       }
     } else if (isa<qc::AllocOp>(op)) {
+      if (op->getBlock() != &entry) {
+        state.dynamicQubits = true;
+        return WalkResult::interrupt();
+      }
       preferDynamic |= released;
     } else if (auto free = dyn_cast<memref::DeallocOp>(op)) {
       released |=
@@ -156,7 +160,7 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
     return WalkResult::advance();
   });
   if (state.dynamicQubits) {
-    // A runtime-sized allocation retains the full register layout.
+    // Scoped allocations need fresh qubits on every execution.
     state.registerQubits.clear();
   } else if (preferDynamic && supports21 &&
              permits("qir.dynamic-qubit-management") &&
@@ -902,6 +906,37 @@ static LogicalResult lowerStructuredControlFlow(ModuleOp moduleOp,
     }
   });
   PatternRewriter rewriter(moduleOp.getContext());
+  // Scoped registers are released in their allocating block. Reclaim their
+  // pointer arrays together before SCF lowering splits that block.
+  moduleOp.walk([&](Block* block) {
+    if (block->isEntryBlock() && isa<func::FuncOp>(block->getParentOp())) {
+      return;
+    }
+    for (auto alloc : block->getOps<memref::AllocOp>()) {
+      if (!isa<qc::QubitType>(alloc.getType().getElementType())) {
+        continue;
+      }
+      // Outside an automatic allocation scope, other stack allocations can
+      // outlive this block. Leave their lifetime to the enclosing scope.
+      if (!isa<scf::ForOp>(block->getParentOp()) &&
+          block
+              ->walk([](Operation* op) {
+                return isa<memref::AllocaOp, cbit::AllocOp, LLVM::AllocaOp>(op)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted()) {
+        return;
+      }
+      rewriter.setInsertionPoint(alloc);
+      auto saved = LLVM::StackSaveOp::create(
+          rewriter, alloc.getLoc(),
+          LLVM::LLVMPointerType::get(alloc.getContext()));
+      rewriter.setInsertionPoint(block->getTerminator());
+      LLVM::StackRestoreOp::create(rewriter, alloc.getLoc(), saved);
+      break;
+    }
+  });
   for (auto* op : ops) {
     rewriter.setInsertionPoint(op);
     if (failed(applicator.matchAndRewrite(op, rewriter))) {
@@ -961,7 +996,8 @@ private:
     MLIRContext* ctx = &getContext();
     auto moduleOp = getOperation();
     const bool adaptive = profile == QIRProfile::Adaptive;
-    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
+    if (failed(adaptive ? mqt::verifyQuantumAllocations(moduleOp)
+                        : mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
         failed(qc::verifyQuantumReleaseOrder(moduleOp))) {
       return failure();
     }
@@ -1009,7 +1045,7 @@ private:
     target.addLegalDialect<LLVM::LLVMDialect>();
 
     if (adaptive) {
-      prepareAdaptiveResources(entryPoint.front(), state, *payload);
+      prepareAdaptiveResources(moduleOp, entryPoint.front(), state, *payload);
       RewritePatternSet patterns(ctx);
       cbit::populateCBitDecompositionPatterns(patterns);
       walkAndApplyPatterns(moduleOp,

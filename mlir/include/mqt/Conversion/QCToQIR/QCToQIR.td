@@ -93,7 +93,8 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       epilogue blocks keep the control flow of the entry function.
     - Static qubits follow allocation order. Constant-index registers omit
       unused elements and preserve the index order of the remaining elements.
-      Runtime-sized registers require dynamic qubit management. When the target
+      Runtime-sized registers and allocations outside the entry block require
+      dynamic qubit management. When the target
       permits it, runtime indexing and allocation after release also use
       dynamic qubits. Dynamic releases retain their control-flow positions.
       Static-only targets use a local pointer array for runtime indices.
