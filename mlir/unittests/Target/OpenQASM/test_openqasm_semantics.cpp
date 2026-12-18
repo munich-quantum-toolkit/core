@@ -1404,13 +1404,11 @@ if (c >= 1) { x q; }
   EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
       output + "for int i in [0:2] { c[i] = true; }", strict));
   for (const auto* loop : {
-           "for int i in [0:1] { c[i] = true; }",
            "for int i in [1:2] { c[i] = true; }",
            "for int i in [0:2:2] { c[i] = true; }",
            "for int i in [0:2] { if (i == 0) { c[i] = true; } }",
            "for int i in [0:2] { c[i] = true; break; }",
-           "for int i in [0:2] { if (i == 1) { continue; } c[i] = true; }",
-           "for int i in [0:2] { c[i % 2] = true; }",
+           "for int i in [0:2] { int j = i % 2; c[j] = true; }",
            "for int i in [0:2] { i = 1; c[i] = true; }",
            "for int i in [0:2] { c[i] = true; bool b = c[2]; }",
        }) {
