@@ -2149,8 +2149,8 @@ static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
   }
 }
 
-/// Returns whether pairing separated runs reduced the native two-qubit count.
-static bool pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
+/// Rewrites separated runs on the same wires if that saves entanglers.
+static void pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
                        NativeCostAnalysis& analysis, const SiteMap& sites,
                        NativeEmission& emission,
                        CompilerTarget::SynthesisBasis basis) {
@@ -2219,18 +2219,18 @@ static bool pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
     auto choice =
         analysis.decompose(run.composed, target, knownSites(placement(run)));
     if (!choice) {
-      return false;
+      return;
     }
     savings += static_cast<int64_t>(count) - choice->native->numBasisUses;
     replacements.emplace_back(index, choice->selection, *choice->native);
   }
   if (savings <= 0) {
-    return false;
+    return;
   }
   for (auto gate : deletions) {
     emission.rewriter.replaceOp(gate, gate.getInputQubits());
   }
-  // Frame propagation may have erased cached angle literals.
+  // Cancellation may have erased cached angle literals.
   emission.angles.clear();
   for (const auto& [index, selection, native] : replacements) {
     emission.needsOrientation = true;
@@ -2238,7 +2238,6 @@ static bool pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
     replaceRun(emission.rewriter, runs[index], native, basis, selection.reverse,
                emission.constant(runs[index].tailA.getLoc()));
   }
-  return true;
 }
 
 namespace {
@@ -2542,58 +2541,20 @@ protected:
       signalPassFailure();
       return;
     }
-    // Pair once on the final native gates. Only a successful rewrite
-    // needs another round of local cleanup.
-    for (const bool paired : {false, true}) {
-      // Another cancellation sweep after pairing saves few gates for its
-      // cost. Local fusion and frame propagation still follow the edits.
-      if (cleanup_ && !paired) {
-        cancelCommutingPairs(moduleOp,
-                             emissionBasis ? &*emissionBasis : nullptr);
-      }
-      if (targetBasis && !equatorial) {
-        if (numeric) {
-          composeNumericRuns(moduleOp, *targetBasis, emission);
-        } else {
-          RewritePatternSet patterns(&getContext());
-          decomposition::populateRotationCompositionPatterns(patterns, &target);
-          decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
-              patterns, *targetBasis, &target, &phases);
-          auto config = compositionConfig;
-          if (failed(composeNativeSingleQubitRuns(
-                  moduleOp, std::move(patterns),
-                  config.setListener(emissionListener)))) {
-            signalPassFailure();
-            return;
+    if (cleanup_) {
+      cancelCommutingPairs(moduleOp, emissionBasis ? &*emissionBasis : nullptr);
+      // Pair the remaining runs before local fusion absorbs the corrections.
+      if (!target.entanglerCandidates().empty() &&
+          !mqt::usesVirtualCZ(moduleOp)) {
+        if (!uniform) {
+          sites = collectStaticSites(moduleOp, indexed, topology);
+          if (failed(sites)) {
+            return signalPassFailure();
           }
         }
+        pairBlocks(moduleOp, target, analysis, *sites, emission,
+                   *emissionBasis);
       }
-
-      // Fuse local gates before moving frames to avoid extra pulses.
-      if (targetBasis &&
-          failed(decomposition::propagateZFrames(rewriter, moduleOp, target))) {
-        return signalPassFailure();
-      }
-      if (!cleanup_ || paired || target.entanglerCandidates().empty() ||
-          mqt::usesVirtualCZ(moduleOp)) {
-        break;
-      }
-      if (!uniform) {
-        sites = collectStaticSites(moduleOp, indexed, topology);
-        if (failed(sites)) {
-          return signalPassFailure();
-        }
-      }
-      if (!pairBlocks(moduleOp, target, analysis, *sites, emission,
-                      *emissionBasis)) {
-        break;
-      }
-    }
-    // Pairing only follows qubit wires, so normalize global phases once.
-    phases.flush(rewriter);
-    if (targetBasis &&
-        failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
-      return signalPassFailure();
     }
     // Uniform capabilities cover both directions of every legal coupling.
     if (emission.needsOrientation && !uniform &&
@@ -2628,11 +2589,41 @@ protected:
         return;
       }
     }
+    // Local composition and frame propagation use the selected basis directly.
+    if (targetBasis && !equatorial) {
+      if (numeric) {
+        composeNumericRuns(moduleOp, *targetBasis, emission);
+      } else {
+        RewritePatternSet patterns(&getContext());
+        decomposition::populateRotationCompositionPatterns(patterns, &target);
+        decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
+            patterns, *targetBasis, &target, &phases);
+        auto config = compositionConfig;
+        if (failed(composeNativeSingleQubitRuns(
+                moduleOp, std::move(patterns),
+                config.setListener(emissionListener)))) {
+          signalPassFailure();
+          return;
+        }
+      }
+    }
+
+    phases.flush(rewriter);
+    // Propagate frames after local fusion: resynthesizing the shifted runs
+    // can trade virtual Z gates for additional physical rotations.
+    if (targetBasis) {
+      if (failed(decomposition::propagateZFrames(rewriter, moduleOp, target))) {
+        signalPassFailure();
+        return;
+      }
+      if (failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
+        signalPassFailure();
+        return;
+      }
+    }
     if (!cleanup_) {
       listener.foldLiterals(moduleOp);
-      return;
-    }
-    if (!cleanupWires(moduleOp)) {
+    } else if (!cleanupWires(moduleOp)) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }
