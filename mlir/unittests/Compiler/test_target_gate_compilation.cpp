@@ -32,8 +32,8 @@
 #include "qdmi/QDMI.hpp"
 
 #include "CompilerPipelineTest.h"
-#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
+#include "VerificationTest.h"
 #include "qco_programs.h"
 #include "support/TestSupport.hpp"
 
@@ -59,6 +59,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -409,6 +410,15 @@ ctrl @ ry(phi) q[0], q[1];
           succeeded(bound->bindParameters({{"theta", 0.73}, {"phi", -0.3}})));
       ASSERT_TRUE(succeeded(bound->cleanup()));
     }
+    // Reimport also returns the exporter's scratch bits. Only the quantum
+    // operator is part of this round-trip check.
+    auto entry = mlir::mqt::getEntryPoint(restored->module());
+    ASSERT_TRUE(entry && entry.getBody().hasOneBlock());
+    ASSERT_TRUE(llvm::all_of(entry.getResultTypes(),
+                             [](Type type) { return type.isInteger(1); }));
+    cast<func::ReturnOp>(entry.front().getTerminator())->setOperands({});
+    ASSERT_TRUE(succeeded(
+        entry.eraseResults(llvm::BitVector(entry.getNumResults(), true))));
     expectFullUnitaryEqual(reference.module(), restored->module(), 2);
   }
 }
@@ -523,7 +533,7 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
                                     : compiled.compileForTarget(environment)));
     EXPECT_TRUE(verify(compiled.module()).succeeded());
     EXPECT_TRUE(qco::verifyLinearity(compiled.module()).succeeded());
-    expectFullUnitaryEqual(*reference, compiled.module(), 2);
+    expectStaticUnitaryEqual(*reference, compiled.module(), 2);
     size_t numTwoQubitGates = 0;
     compiled.module().walk([&](qco::UnitaryOpInterface unitary) {
       numTwoQubitGates += unitary.isTwoQubit();
@@ -599,7 +609,7 @@ TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
     ASSERT_TRUE(succeeded(program));
     auto reference = program->copy();
     ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    expectFullUnitaryEqual(reference.module(), program->module(), 4);
+    expectStaticUnitaryEqual(reference.module(), program->module(), 4);
     if (scenario == Case::Share) {
       // Starting at the root shares all three CNOT pairs.
       EXPECT_LE(program->numTwoQubitGates(), 6U);
@@ -771,7 +781,7 @@ rzz(0.25) $1, $2;
   auto expected = program->copy();
   ASSERT_TRUE(succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
-  expectFullUnitaryEqual(expected.module(), program->module(), 3);
+  expectStaticUnitaryEqual(expected.module(), program->module(), 3);
 }
 
 TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
@@ -808,7 +818,7 @@ TEST_F(CompilerPipelineTest, ChecksEachNativeRotationAtItsOwnAxis) {
   ASSERT_TRUE(succeeded(program->compileForTarget(
       TargetEnvironment(target, makePayloadSpecification()))));
   EXPECT_EQ(program->numTwoQubitGates(), 2U);
-  expectFullUnitaryEqual(expected.module(), program->module(), 2);
+  expectStaticUnitaryEqual(expected.module(), program->module(), 2);
 }
 
 TEST_F(CompilerPipelineTest, NativeRotationsWithRuntimeAxisSurviveCXBasis) {
@@ -938,7 +948,7 @@ TEST_F(CompilerPipelineTest, TargetCompilationFusesOnlyWithUsableNativeBasis) {
     PassManager outputVerifier(ownedContext.get());
     outputVerifier.addPass(qco::createVerifyTargetConformance());
     ASSERT_TRUE(outputVerifier.run(program->module()).succeeded());
-    expectFullUnitaryEqual(*reference, program->module(), 2);
+    expectStaticUnitaryEqual(*reference, program->module(), 2);
     if (testCase.expectFusion) {
       size_t numTwoQubitGates = 0;
       program->module().walk([&](qco::UnitaryOpInterface unitary) {
@@ -993,7 +1003,7 @@ TEST_F(CompilerPipelineTest,
     ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
     ASSERT_TRUE(succeeded(verify(program->module())));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(program->module())));
-    expectFullUnitaryEqual(reference.module(), program->module(), 5);
+    expectStaticUnitaryEqual(reference.module(), program->module(), 5);
     EXPECT_LE(program->numTwoQubitGates(), maxEntanglers);
   };
 

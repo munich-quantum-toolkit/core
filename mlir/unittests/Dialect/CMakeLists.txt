@@ -73,7 +73,6 @@ target_link_libraries(
     MLIRBuiltinToLLVMIRTranslation
     MLIRCBitDialect
     MLIRControlFlowDialect
-    MLIRExactUnitaryTest
     MLIRFuncDialect
     MLIRIndexDialect
     MLIRIR
@@ -108,6 +107,7 @@ target_link_libraries(
     MLIRSupportMQT
     MLIRTargetLLVMIRExport
     MLIRTransforms
+    MLIRVerificationTest
     MQT::CoreDD
     MQTCompilerPipeline
     MQTCompilerTarget)

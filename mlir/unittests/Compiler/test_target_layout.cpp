@@ -34,8 +34,8 @@
 #include "mqt/Support/RandomSeed.h"
 
 #include "CompilerPipelineTest.h"
-#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
+#include "VerificationTest.h"
 #include "qasm_programs.h"
 #include "qco_programs.h"
 #include "support/TestSupport.hpp"

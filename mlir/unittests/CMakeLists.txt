@@ -43,16 +43,17 @@ target_sources(
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
     FILES TestCaseUtils.h)
 
-add_library(MLIRExactUnitaryTest INTERFACE)
+add_library(MLIRVerificationTest STATIC VerificationTest.cpp)
 target_link_libraries(
-  MLIRExactUnitaryTest
-  INTERFACE GTest::gtest MLIRFuncDialect MLIRIR MLIRQCODDFunctionality MQT::CoreDD)
+  MLIRVerificationTest
+  PRIVATE GTest::gtest MLIRFuncDialect MLIRIR MLIRMQTDialect MLIRQCOVerification)
 target_sources(
-  MLIRExactUnitaryTest
-  INTERFACE
+  MLIRVerificationTest
+  PUBLIC
   FILE_SET HEADERS
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}
-    FILES ExactUnitaryTest.h)
+    FILES VerificationTest.h)
+mqt_mlir_target_use_project_options(MLIRVerificationTest)
 
 add_library(MLIRQIRExecutionTest INTERFACE)
 target_link_libraries(
