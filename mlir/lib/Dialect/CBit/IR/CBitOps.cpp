@@ -146,7 +146,7 @@ void mlir::cbit::validateStaticRegisterIndex(
 }
 
 bool mlir::cbit::mayObserveInitialZero(
-    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten) {
+    AllocOp alloc, llvm::SmallDenseSet<int64_t>* overwritten, bool staticOnly) {
   if (alloc.getInitialization() != Initialization::Zero) {
     return false;
   }
@@ -172,7 +172,7 @@ bool mlir::cbit::mayObserveInitialZero(
     if (auto loop = dyn_cast<scf::ForOp>(user)) {
       // Each register use contributes one ancestor. A single unconditional
       // store in a full sweep overwrites every bit before any read.
-      if (loop.getInductionVar().getType().isIndex() &&
+      if (!staticOnly && loop.getInductionVar().getType().isIndex() &&
           getConstantIntValue(loop.getLowerBound()) == 0 &&
           getConstantIntValue(loop.getUpperBound()) == width &&
           getConstantIntValue(loop.getStep()) == 1 &&

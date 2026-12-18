@@ -1370,9 +1370,11 @@ private:
             isOutput ? outputName(requested) : classicalRegisterName(requested),
         .width = width,
         .output = isOutput,
-        .initialization = cbit::mayObserveInitialZero(alloc)
-                              ? cbit::Initialization::Zero
-                              : cbit::Initialization::Undefined,
+        // Strict OpenQASM import cannot prove which bits a loop writes.
+        .initialization =
+            cbit::mayObserveInitialZero(alloc, nullptr, /*staticOnly=*/true)
+                ? cbit::Initialization::Zero
+                : cbit::Initialization::Undefined,
     };
     resources.try_emplace(alloc.getResult(), std::move(resource));
     return success();
