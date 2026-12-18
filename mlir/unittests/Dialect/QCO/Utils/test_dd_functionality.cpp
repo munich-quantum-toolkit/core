@@ -620,7 +620,7 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
     return SmallVector<Value>{};
   });
   auto zeroQubit = buildModule([](QCOProgramBuilder& b) {
-    b.gphase(0.5);
+    b.gphase(2e-14);
     return SmallVector<Value>{};
   });
   ASSERT_TRUE(without);
@@ -643,10 +643,12 @@ TEST_F(QCODDFunctionalityTest, Gphase) {
   dd->decRef(*u0);
   dd->decRef(*u1);
 
-  auto dd0 = llvm::cantFail(dd::Package::create(0));
+  auto dd0 =
+      llvm::cantFail(dd::Package::create(0, {.exactMatrixWeights = true}));
   const auto uZ = buildFunctionality(mainFunc(*zeroQubit), *dd0);
   ASSERT_TRUE(succeeded(uZ));
   EXPECT_TRUE(uZ->isTerminal());
+  EXPECT_DOUBLE_EQ(uZ->w.imag(), 2e-14);
   dd0->decRef(*uZ);
 }
 
