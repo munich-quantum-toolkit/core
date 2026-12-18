@@ -1399,6 +1399,26 @@ if (c >= 1) { x q; }
   EXPECT_NE(uninitializedRegister.diagnostics.front().message.find(
                 "has not been initialized"),
             std::string::npos);
+
+  const std::string output = "OPENQASM 3.1; output bit[3] c; ";
+  EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(
+      output + "for int i in [0:2] { c[i] = true; }", strict));
+  for (const auto* loop : {
+           "for int i in [0:1] { c[i] = true; }",
+           "for int i in [1:2] { c[i] = true; }",
+           "for int i in [0:2:2] { c[i] = true; }",
+           "for int i in [0:2] { if (i == 0) { c[i] = true; } }",
+           "for int i in [0:2] { c[i] = true; break; }",
+           "for int i in [0:2] { if (i == 1) { continue; } c[i] = true; }",
+           "for int i in [0:2] { c[i % 2] = true; }",
+           "for int i in [0:2] { i = 1; c[i] = true; }",
+           "for int i in [0:2] { c[i] = true; bool b = c[2]; }",
+       }) {
+    SCOPED_TRACE(loop);
+    const auto source = output + loop;
+    EXPECT_TRUE(openqasm::frontend::analyzeOpenQASM(source));
+    EXPECT_FALSE(openqasm::frontend::analyzeOpenQASM(source, strict));
+  }
 }
 
 TEST(OpenQASMFrontendTest, RejectsUninitializedScalarOutputs) {

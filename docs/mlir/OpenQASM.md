@@ -383,8 +383,15 @@ In the default MQT compatibility mode, unwritten OpenQASM 3 bits read as zero,
 including in output registers. Strict mode requires each bit to be initialized
 before it is read or returned. Both modes require array elements to be
 initialized before use. For these checks, a nonconstant index can read any
-element. A write through such an index does not establish which element was
-initialized.
+element. A single write through such an index does not establish which element
+was initialized.
+
+For a three-bit register `c`, strict mode accepts a read of `c` after
+`for int i in [0:2] { c[i] = measure q; }`. The importer recognizes loops with
+constant bounds that visit every index from zero to the last bit in steps of
+one. The loop body must assign a value or a measurement result to `c[i]`
+unconditionally. The importer skips this check if the loop reassigns `i` or
+contains a reachable `break` or `continue`.
 
 For convenience, import also accepts three-part slices with an omitted final
 bound and measurement between a scalar and a one-element register. Export

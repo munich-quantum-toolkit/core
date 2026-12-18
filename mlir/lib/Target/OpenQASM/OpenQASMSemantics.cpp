@@ -4397,6 +4397,33 @@ private:
     }
   }
 
+  void markSweptRegistersInitialized(const ForStatement& loop,
+                                     uint64_t lastIndex) {
+    const auto mark = [&](const frontend::BitReference& target) {
+      if (!target.dynamicIndex ||
+          program.registers[target.reg].width - 1 != lastIndex) {
+        return;
+      }
+      const auto& index = program.expressions[*target.dynamicIndex];
+      if (index.kind == ExpressionKind::Variable &&
+          index.variable == loop.inductionVariable) {
+        mutableBitInitialization(registerStateSlots_[target.reg]).set();
+      }
+    };
+    // Only consider writes directly in the body. A nested statement may
+    // skip the write on some iterations.
+    for (const auto id : loop.body) {
+      const auto& data = program.statements[id].data;
+      if (const auto* assignment = std::get_if<BitAssignmentStatement>(&data)) {
+        mark(assignment->target);
+      } else if (const auto* measurement =
+                     std::get_if<MeasurementStatement>(&data);
+                 measurement != nullptr && measurement->targets.size() == 1) {
+        mark(measurement->targets.front());
+      }
+    }
+  }
+
   [[nodiscard]] LogicalResult
   analyzeAssignment(SMLoc location, const SyntaxAssignment& assignment,
                     std::vector<StatementId>& destination) {
@@ -5277,6 +5304,7 @@ private:
     ForStatement result;
     std::optional<AffineForm> startForm, stopForm;
     std::optional<bool> nonempty;
+    std::optional<uint64_t> sweepEnd;
     if (loop.iterable) {
       if (!activeGate_.empty()) {
         return fail(location, "gate definitions cannot capture arrays");
@@ -5346,11 +5374,16 @@ private:
           stride.kind == ExpressionKind::Constant) {
         const auto type =
             unsignedEndpoints ? ScalarType::Uint : ScalarType::Int;
-        const auto order =
-            compareConstants(type, scalarConstant(first), scalarConstant(last));
+        const auto startValue = scalarConstant(first);
+        const auto stopValue = scalarConstant(last);
+        const auto order = compareConstants(type, startValue, stopValue);
         const bool positive = stride.type == ScalarType::Uint ||
                               std::get<int64_t>(stride.constant) > 0;
         nonempty = positive ? order <= 0 : order >= 0;
+        if (*nonempty && unsignedBits(startValue) == 0 &&
+            unsignedBits(scalarConstant(stride)) == 1) {
+          sweepEnd = unsignedBits(stopValue);
+        }
       }
       startForm = buildAffineForm(result.start);
       const auto stepForm = buildAffineForm(result.step);
@@ -5421,6 +5454,11 @@ private:
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
+    // A sweep establishes initialization only after the last iteration.
+    if (succeeded(bodyResult) && sweepEnd && exits.empty() &&
+        !loopVariantScalars.contains(scalar)) {
+      markSweptRegistersInitialized(result, *sweepEnd);
+    }
     activeInductions.erase(scalar);
     affineDomain = outerDomain;
     loopVariantScalars = outerLoopVariantScalars;

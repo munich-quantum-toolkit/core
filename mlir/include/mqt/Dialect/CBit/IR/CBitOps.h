@@ -35,14 +35,11 @@ void validateStaticRegisterIndex(Value reg,
 
 /// Checks whether an access may observe the allocation's initial zero.
 ///
-/// With `staticOnly`, only whole-register writes and stores to constant
-/// indices establish initialization. If the initial zero may be observed,
-/// `overwritten` receives the static indices already written before the
-/// first potentially observing access.
+/// If so, `overwritten` receives the static indices already written before
+/// the first potentially observing access.
 [[nodiscard]] bool
 mayObserveInitialZero(AllocOp alloc,
-                      llvm::SmallDenseSet<int64_t>* overwritten = nullptr,
-                      bool staticOnly = false);
+                      llvm::SmallDenseSet<int64_t>* overwritten = nullptr);
 
 /// Populates patterns that decompose whole-register operations into static
 /// bit loads, stores, and ordinary integer arithmetic.
