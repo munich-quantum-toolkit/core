@@ -87,10 +87,12 @@ syntax.
 To compile a CUDA-Q kernel without running it, pass its specialized Quake MLIR
 to {py:meth}`~mqt.core.mlir.QCProgram.from_quake` and call `compile_program` on
 the result. Import requires one unmapped, straight-line entry point with static
-qubit allocations, no return values and no live arguments. Measure at least one
-qubit. Each qubit can be measured once, after its last gate or reset. The result
-register contains the measured qubits in allocation order. MQT Core's `sample`
-returns counts with bit zero on the right.
+qubit allocations, no return values and no live arguments. Specialized
+`quake.subveq` bounds must be constant and include both endpoints. A
+`quake.concat` can combine these views with other qubits in operand order.
+Measure at least one qubit. Each qubit can be measured once, after its last gate
+or reset. The result register contains the measured qubits in allocation order.
+MQT Core's `sample` returns counts with bit zero on the right.
 [CUDA-Q sampling](../qdmi/index.md#sample-a-cuda-q-kernel) puts it on the left.
 
 In CUDA-Q 0.17, get the specialized module with
@@ -254,6 +256,27 @@ optimized = compile_program(bell_qasm, output=OutputFormat.QCO_OPTIMIZED)
 print(optimized.ir)
 ```
 
+### Clifford resynthesis
+
+The default QCO pipeline runs `resynthesize-clifford` on blocks of at least
+three interacting program qubits. It works on scalar QCO wires inside loops,
+branches and modifier bodies. It keeps wire order and global phase, which
+matters when a control makes that phase observable. A replacement must use fewer
+two-qubit gates without increasing two-qubit depth.
+
+The pass can move a small number of constant X, Y and Z rotations through the
+Clifford gates and synthesize the resulting Pauli rotations in order.
+Unsupported gates on participating wires, measurements and control flow end a
+block. [Target compilation](target_compilation.md#clifford-resynthesis) can also
+use the coupling graph to avoid routing a dense block.
+
+### CNOT-phase resynthesis
+
+The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
+without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
+optimizes nested blocks and can increase depth. Target compilation compares
+[native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
+
 ## Emit OpenQASM
 
 Request {py:attr}`~mqt.core.mlir.OutputFormat.OPENQASM3` to emit the program
@@ -378,6 +401,24 @@ assert custom.is_valid
 print(custom.ir)
 ```
 
+The default pipeline uses `merge-single-qubit-rotation-gates` to combine
+adjacent single-qubit gates first. It also merges isolated rotations about the
+same axis across controlled gates on the same wire. On any control qubit, you
+can mix `rz`, `p`, `z`, `s`, `sdg`, `t`, and `tdg`. The pass preserves the phase
+difference between `rz` and `p`, even inside a controlled operation.
+
+On a target qubit, the controlled operation must apply just one gate about the
+same axis. RX rotations can cross controlled X, SX, SXdg, or RX gates. RY
+rotations can cross controlled Y or RY gates. The Z-axis gates listed above can
+cross controlled versions of any gate in that list.
+
+For example, `rx(a)`, a CX targeting the same qubit, and `rx(b)` become the CX
+followed by `rx(a + b)`. Both angles can be runtime inputs.
+
+Inside `pow` and in gate definitions it calls directly or indirectly, the pass
+only merges adjacent gates. Moving a rotation across a control can introduce
+rounding errors that change the square root of an eigenvalue near −1.
+
 After rotation merging, the default pipeline groups controlled gates with the
 same ordered controls and targets. Canonicalization cancels named inverses and
 combines constant rotations inside each group, retaining controlled phase.
@@ -413,38 +454,23 @@ share a physical qubit if it is reset between uses. Use `reuse_qubits()` to
 apply this transformation directly, or `run_qubit_reuse_pipeline()` to prepare
 the program first.
 
-The example below uses individual QCO qubit values. Register operations and
-intervening classical stores can prevent `reuse_qubits()` from establishing that
-reuse is safe:
+The Bell circuit above needs two qubits for the controlled X. The combined
+pipeline moves the control measurement before the gate and uses its result to
+decide whether to apply X. It can then reset the first qubit and reuse it for
+the target. This preserves the measured correlations. Use this transformation
+only when you need the measurement results and can discard the quantum state.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import QCOProgram
-
-independent_qubits = """module {
-  func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
-    %q0 = qco.alloc : !qco.qubit
-    %q1 = qco.alloc : !qco.qubit
-    %h0 = qco.h %q0 : !qco.qubit
-    %h1 = qco.h %q1 : !qco.qubit
-    %m0, %c0 = qco.measure %h0 : !qco.qubit
-    %m1, %c1 = qco.measure %h1 : !qco.qubit
-    qco.sink %m0 : !qco.qubit
-    qco.sink %m1 : !qco.qubit
-    return %c0, %c1 : i1, i1
-  }
-}
-"""
-raw_reuse = QCOProgram.from_mlir_str(independent_qubits)
-before = raw_reuse.ir.count("qco.alloc")
+raw_reuse = QCProgram.from_openqasm_str(bell_qasm).to_qco()
+composite_reuse = raw_reuse.copy()
 raw_reuse.reuse_qubits()
-
-composite_reuse = QCOProgram.from_mlir_str(independent_qubits)
 composite_reuse.run_qubit_reuse_pipeline()
-assert raw_reuse.is_valid and composite_reuse.is_valid
-after = raw_reuse.ir.count("qco.alloc")
-assert before == 2 and after == 1
-print(f"Qubit allocations: {before} → {after}")
-print(raw_reuse.ir)
+
+assert raw_reuse.inspect().num_qubits == 2
+assert composite_reuse.inspect().num_qubits == 1
+counts = composite_reuse.sample(shots=128, seed=7)
+assert set(counts) == {"00", "11"}
+print(counts)
 ```
 
 The same flows can be composed with the default optimization pipeline in the
@@ -457,15 +483,64 @@ mqt-core compile input.qasm --emit=qco-optimized \
   --pass-pipeline='builtin.module(mqt-qubit-reuse,mqt-qco-default)'
 ```
 
-The {code}`mqt-qubit-reuse` pipeline moves measurements and replaces classical
-controls with quantum controls before applying {code}`reuse-qubits`. It also
-runs {code}`remove-dead-gates`, which can remove gates whose results are unused,
-including operations on unmeasured qubits. Use these passes only when those
-results may be discarded.
+The {code}`mqt-qubit-reuse` pipeline can also remove gates whose results are
+unused, including operations on unmeasured qubits.
+
+Both flows can reuse all or part of a register. Suppose registers `a` and `b`
+each contain two qubits. The circuit measures `a[0]` for the last time, then
+uses `a[1]` and `b[1]` to control an X gate on `b[0]`. If this is the first use
+of `b[0]`, the compiler can reset `a[0]` and use it for `b[0]`. The circuit then
+needs three physical qubits. If both qubits of `a` finish before `b` starts, two
+physical qubits suffice.
+
+The compiler schedules individual qubits and slots of fixed-size registers
+together. It can reuse a slot within the same register or across registers of
+different sizes. Repeated accesses at the same constant index continue the same
+qubit until its last use. Each insertion must return the qubit to the slot it
+came from. When a circuit accesses every slot in a register, the compiler groups
+the remaining qubits by their last use. When it accesses only part of a
+register, the compiler keeps just the individual qubits it needs.
+
+Dynamic indices and registers carried through control flow prevent register
+reuse. Apply reuse before placement so the compiler can assign a site to each
+remaining qubit.
 
 The {code}`qco_pipeline` argument replaces the default QCO optimization
 pipeline. It is applied when compilation proceeds beyond the raw
 {code}`OutputFormat.QCO` checkpoint.
+
+To optimize a QCO program while retaining helper calls, use
+`qco_program.run_pass_pipeline("quantum-ipo")` or run the registered pipeline on
+QCO input:
+
+```console
+mqt-core compile helpers.mlir --run-pipeline --pass-pipeline='builtin.module(quantum-ipo)'
+```
+
+MLIR propagates shared classical constants and removes unused private helpers.
+At ordinary calls ({code}`func.call`), the pipeline can pass individual register
+slots as qubits. It reuses scratch in private helpers before moving eligible
+allocations into the caller. For example, two successive calls can share a
+temporary qubit with a reset between uses.
+
+Use {code}`quantum-ipo,reuse-qubits` to share qubits across calls in the entry
+point. The scheduler treats each eligible call as one operation. It can reuse a
+qubit after its last use in a call, even when its release appears later. The
+helper and its callees must use only the qubits passed to them.
+
+To inline helpers that retain local scratch, use
+{code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering require
+allocations in the entry block. Scratch inside a loop must reach that block, for
+example through loop unrolling, before those stages.
+
+For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
+specializes helpers for exact constant angles and, at forward calls, known qubit
+states. It revisits specialization after hoisting because callers now supply
+fresh scratch qubits. Finally, it cancels inverse gates at either end of a
+private helper. If only some callers cancel a fixed single-qubit gate, the
+others can keep that gate at their call sites. At helper inputs, the pipeline
+allows up to one extra stored gate per call site in total to reduce the number
+of gates executed.
 
 ## Serialize programs and generate QIR
 

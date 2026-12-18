@@ -42,13 +42,8 @@ template <typename Node> struct CachedEdge {
   CachedEdge(Node* n, const Complex& c)
       : p(n), w(static_cast<ComplexValue>(c)) {}
 
-  /// Compares node pointers and approximately compares the weights.
-  ///
-  /// Weight comparison uses a tolerance to account for floating-point error.
-  bool operator==(const CachedEdge& other) const {
-    return p == other.p && w.approximatelyEquals(other.w);
-  }
-  bool operator!=(const CachedEdge& other) const { return !operator==(other); }
+  /// Compares the node pointer and the numeric weight exactly.
+  bool operator==(const CachedEdge&) const = default;
 
   /// Create a terminal edge with the given weight.
   ///

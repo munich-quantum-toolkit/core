@@ -35,11 +35,22 @@ class Job;
 
 namespace mlir {
 
-/// Optional QPY exporter installed by the Python bindings.
+/// QPY exporter supplied by the Python bindings.
 /// The callback reads the attached target environment, owns its output and
 /// must acquire the Python GIL itself.
 using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
+
+/// Install a QPY exporter or pass nullptr to remove it.
 void setQPYExporter(QPYExporter exporter);
+
+/// Install an exporter with a lazy availability check.
+///
+/// The check runs only when QPY is a candidate for output. Both callbacks
+/// must acquire the Python GIL themselves if they use Python.
+void setConditionalQPYExporter(QPYExporter exporter, bool (*available)());
+
+/// Return the installed exporter, or nullptr if QPY is unavailable.
+[[nodiscard]] QPYExporter getQPYExporter();
 
 /// Snapshot a circuit-model QDMI device as an MQT compiler target.
 ///

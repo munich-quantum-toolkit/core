@@ -23,7 +23,6 @@ target_link_libraries(
     MLIRJeffTranslation
     MLIRJeffToQCO
     MLIRBytecodeWriter
-    MLIRQIRTranslation
     MQTCompilerPrograms)
 
 add_executable(mqt-core NativeMain.cpp run/Run.cpp ../bench/MQTCoreBench.cpp
@@ -46,7 +45,6 @@ target_link_libraries(
     MLIRJeffTranslation
     MLIRJeffToQCO
     MLIRBytecodeWriter
-    MLIRQIRTranslation
     MQT::CoreDD
     MQT::CoreQDMICommon
     MQT::CoreQIRJIT

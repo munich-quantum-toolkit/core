@@ -49,13 +49,19 @@ std::optional<double> attributeToDouble(Attribute attr) {
   return std::nullopt;
 }
 
-static Attribute getLiteral(Value value) {
-  if (auto literal = value.getDefiningOp<arith::ConstantOp>()) {
-    return literal.getValue();
+static Attribute getLiteral(Operation* op) {
+  // ConstantLike operations have no operands.
+  if (op == nullptr || op->getNumOperands() != 0) {
+    return {};
+  }
+  if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
+    return literal.getProperties().value;
   }
   Attribute attr;
-  return matchPattern(value, m_Constant(&attr)) ? attr : Attribute{};
+  return matchPattern(op, m_Constant(&attr)) ? attr : Attribute{};
 }
+
+Attribute getLiteral(Value value) { return getLiteral(value.getDefiningOp()); }
 
 std::optional<double> valueToDouble(Value value) {
   return attributeToDouble(getLiteral(value));
@@ -111,6 +117,10 @@ static Attribute foldWithAttributes(Operation* op,
 /// unchanged.
 static Attribute
 foldConstantOperation(Operation* op, const DenseMap<Value, Attribute>& cache) {
+  // Query effects only once every operand is known to be constant.
+  if (!isMemoryEffectFree(op)) {
+    return {};
+  }
   Block scratch;
   OpBuilder builder(op->getContext());
   builder.setInsertionPointToEnd(&scratch);
@@ -138,15 +148,14 @@ Attribute valueToConstantAttr(Value value, DenseMap<Value, Attribute>& cache) {
     auto [current, nextOperand] = stack.back();
     Operation* operation = current.getDefiningOp();
     if (nextOperand == 0) {
-      if (auto attr = getLiteral(current)) {
+      if (auto attr = getLiteral(operation)) {
         cache[current] = attr;
         stack.pop_back();
         continue;
       }
       if (operation == nullptr || operation->getNumRegions() != 0 ||
           operation->getNumResults() != 1 ||
-          operation->getNumSuccessors() != 0 ||
-          !isMemoryEffectFree(operation)) {
+          operation->getNumSuccessors() != 0) {
         return {};
       }
     }

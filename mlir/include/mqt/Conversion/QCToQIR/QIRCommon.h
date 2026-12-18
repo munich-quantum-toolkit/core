@@ -53,6 +53,15 @@ void visitForwardedCBitRegisters(Operation* op,
 
 /// State object for tracking lowering information during QIR conversion
 struct LoweringState {
+  /// Selected QIR profile.
+  QIRProfile profile = QIRProfile::Base;
+
+  /// The runtime cannot mix static and dynamic qubit management.
+  bool dynamicQubits = false;
+
+  /// Use runtime allocation only when all results can use arrays.
+  bool dynamicResults = false;
+
   std::optional<CompilerTarget> nativeTarget;
 
   /// Whether the target confirms support for classical result writes.
@@ -72,11 +81,14 @@ struct LoweringState {
   /// CBit accesses whose register is backed by a result array.
   DenseSet<Operation*> returnedCBitAccesses;
 
-  /// Cache static qubit pointers for reuse
+  /// Pointers for explicit qc.static IDs, which cannot mix with allocations.
   DenseMap<int64_t, Value> staticQubits;
 
-  /// Canonical Base-profile pointers for constant qubit-register elements.
-  DenseMap<std::pair<Value, int64_t>, Value> staticRegisterQubits;
+  /// Next ID for a scalar allocation or a register element.
+  int64_t nextQubit = 0;
+
+  /// One pointer per used element of each constant-index register.
+  DenseMap<Value, DenseMap<int64_t, Value>> registerQubits;
 
   /// Cache qubit register sizes for reuse
   DenseMap<Value, Value> qregSizes;
@@ -91,11 +103,12 @@ struct LoweringState {
     return it->second;
   }
 
-  /// Resource definitions or scalar return indices in output order.
-  SmallVector<std::variant<Operation*, int64_t>> returnedOutputs;
+  /// Resources, scalar return indices and array snapshots in output order.
+  SmallVector<std::variant<Operation*, int64_t, qir::ArrayOutput>>
+      returnedOutputs;
 
   /// Result pointers for returned measurements, resolved during conversion.
-  DenseMap<Operation*, qir::OutputRecord> measuredResults;
+  DenseMap<Operation*, Value> measuredResults;
 
   /// Number of static results assigned after the reserved register IDs.
   size_t numScalarResults = 0;
@@ -160,6 +173,18 @@ private:
   LoweringState* state_;
 };
 
+/// Erase an operation that has no QIR counterpart.
+template <typename OpType> struct EraseOp final : OpConversionPattern<OpType> {
+  using OpConversionPattern<OpType>::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(OpType op, typename OpType::Adaptor /*adaptor*/,
+                  ConversionPatternRewriter& rewriter) const override {
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
 //===----------------------------------------------------------------------===//
 // Pattern population
 //===----------------------------------------------------------------------===//
@@ -171,8 +196,8 @@ private:
 /// @param main The main LLVM function
 /// @param ctx The MLIR context
 /// @param state The lowering state
-void addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                   LoweringState& state);
+[[nodiscard]] LogicalResult
+addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx, LoweringState& state);
 
 /// Populates common conversion patterns for QC-to-QIR lowering.
 ///
@@ -184,11 +209,12 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 
 /// Record entry-function outputs in return order, independently of ownership.
 ///
-/// Measurement registers use result-array recording; computed registers use
-/// an array record followed by Boolean records. Scalar results and repeated
-/// references retain their positions in the output stream.
-void addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
-                        LoweringState& state);
+/// Static and computed registers record an array header and one element per
+/// bit. Array-backed results use a single record. Repeated outputs retain
+/// their positions in the output stream.
+[[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
+                                               MLIRContext* ctx,
+                                               LoweringState& state);
 
 /// Marks a `cbit.store` that the measurement of its value writes directly.
 ///
@@ -214,9 +240,9 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
-/// With writable results enabled in \p state, these stores retain Result
+/// With writable results enabled in \p state, these stores retain result
 /// arrays and write Boolean values into their slots instead.
-/// Boolean scalar outputs remain function results until output recording.
+/// Scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.
 ///
 /// Call while `func::ReturnOp`, `qc::MeasureOp`, and `cbit::StoreOp` remain in

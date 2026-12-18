@@ -23,18 +23,17 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 
 #include "CompilerPipelineTest.h"
+#include "QIRExecutionTest.h"
 #include "Support/IRVerification.h"
 #include "TestCaseUtils.h"
 #include "qasm_programs.h"
 #include "qc_programs.h"
-#include "qir_programs.h"
 #include "support/TestSupport.hpp"
 
 #include "gtest/gtest.h"
@@ -103,7 +102,6 @@ using namespace mlir::qir;
 namespace jeff = mlir::jeff;
 
 using QCProgramBuilderFn = NamedMLIRBuilder<QCProgramBuilder>;
-using QIRProgramBuilderFn = NamedMLIRBuilder<QIRProgramBuilder>;
 
 namespace {
 
@@ -111,9 +109,10 @@ struct CompilerPipelineTestCase {
   std::string name;
   QCProgramBuilderFn qcProgramBuilder;
   QCProgramBuilderFn qcReferenceBuilder;
-  QIRProgramBuilderFn qirReferenceBuilder;
   bool convertToQIR = true;
   std::string qcoPipeline = "mqt-qco-default";
+  /// The number of qubits that the compiled QIR uses.
+  size_t qirQubits = 0;
 };
 
 class NativeQCProgramPipelineTest
@@ -128,39 +127,8 @@ protected:
   }
 
   [[nodiscard]] OwningOpRef<ModuleOp>
-  buildQIRReference(const QIRProgramBuilderFn builder) const {
-    auto moduleOp = ::mqt::test::buildMLIRProgram(
-        context.get(), builder, QIRProgramBuilder::Profile::Adaptive, true);
-    EXPECT_TRUE(runQIRCleanupPipeline(moduleOp.get(), QIRProfile::Adaptive)
-                    .succeeded());
-    return moduleOp;
-  }
-
-  [[nodiscard]] OwningOpRef<ModuleOp>
   parseRecordedModule(const std::string& ir) const {
     return parseSourceString<ModuleOp>(ir, context.get());
-  }
-
-  static void ignoreSingleQIRResultLabel(ModuleOp moduleOp) {
-    constexpr llvm::StringLiteral prefix = "qir.result_label_";
-    size_t numLabels = 0;
-    moduleOp.walk([&](LLVM::GlobalOp op) {
-      numLabels += op.getSymName().starts_with(prefix);
-    });
-    if (numLabels != 1) {
-      return;
-    }
-    moduleOp.walk([&](Operation* op) {
-      if (const auto name = op->getAttrOfType<StringAttr>("sym_name");
-          name && name.getValue().starts_with(prefix)) {
-        op->removeAttr("sym_name");
-        op->removeAttr("value");
-      }
-      if (const auto name = op->getAttrOfType<FlatSymbolRefAttr>("global_name");
-          name && name.getValue().starts_with(prefix)) {
-        op->removeAttr("global_name");
-      }
-    });
   }
 
   void expectEquivalent(const std::string& stage, const std::string& ir,
@@ -169,19 +137,14 @@ protected:
     ASSERT_TRUE(actual) << stage << " failed to parse";
     EXPECT_TRUE(verify(*actual).succeeded());
     EXPECT_TRUE(verify(expected).succeeded());
-    // Compare the same parser representation: LLVM builders can omit optional
-    // default properties that the textual parser materializes (unnamed_addr).
+    // Compare the same parser representation: builders can omit optional
+    // default properties that the textual parser materializes.
     std::string referenceIR;
     llvm::raw_string_ostream referenceStream(referenceIR);
     expected.print(referenceStream);
     auto parsedExpected = parseRecordedModule(referenceIR);
     ASSERT_TRUE(parsedExpected);
     expected = parsedExpected.get();
-    // Dedicated translation and QIR-lowering tests cover exact source labels.
-    // The shared program fixtures use synthesized cN labels, so exclude labels
-    // from their structural program comparison.
-    ignoreSingleQIRResultLabel(actual.get());
-    ignoreSingleQIRResultLabel(expected);
     EXPECT_TRUE(areModulesEquivalentWithPermutations(actual.get(), expected));
   }
 };
@@ -391,15 +354,8 @@ roundTripThroughOptimizedJeff(const qasm::OpenQASMProgram& source,
   return matchesEntry(*restored, "restored QC");
 }
 
-namespace {
-
-enum class OutputRecordingShape : std::uint8_t { AdaptiveArrays, BaseArrays };
-
-} // namespace
-
 static void expectQIRArtifacts(QIRProgram program, const llvm::StringRef name,
-                               const ArrayRef<std::string> sourceResultTypes,
-                               const OutputRecordingShape outputShape) {
+                               const ArrayRef<std::string> sourceResultTypes) {
   const auto entry = inspectEntry(program.str());
   ASSERT_TRUE(entry) << name.str() << ": QIR entry inspection";
   ASSERT_EQ(entry->resultTypes.size(), 1) << name.str() << ": QIR main result";
@@ -410,15 +366,10 @@ static void expectQIRArtifacts(QIRProgram program, const llvm::StringRef name,
         << name.str() << ": QIR output recording";
   }
   if (name == "broadcast-custom-gate") {
-    std::vector<std::string> expected;
-    if (outputShape == OutputRecordingShape::AdaptiveArrays) {
-      expected.assign(2, QIR_RESULT_ARRAY_RECORD_OUTPUT);
-    } else {
-      expected = {
-          QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,       QIR_RECORD_OUTPUT,
-          QIR_RECORD_OUTPUT,       QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,
-      };
-    }
+    const std::vector<std::string> expected{
+        QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,       QIR_RECORD_OUTPUT,
+        QIR_RECORD_OUTPUT,       QIR_ARRAY_RECORD_OUTPUT, QIR_RECORD_OUTPUT,
+    };
     EXPECT_EQ(entry->outputRecordings, expected)
         << name.str() << ": QIR multi-output recording order";
   }
@@ -445,6 +396,22 @@ class OpenQASMJeffPipelineTest
 
 } // namespace
 
+/// Count static qubits and straight-line dynamic qubit allocations.
+[[nodiscard]] static size_t countQubits(ModuleOp moduleOp) {
+  size_t qubits = 0;
+  for (auto entry : getMainFunction(moduleOp).getPassthroughAttr()) {
+    auto pair = dyn_cast<ArrayAttr>(entry);
+    if (pair && pair.size() == 2 &&
+        cast<StringAttr>(pair[0]).getValue() == "required_num_qubits") {
+      qubits += std::stoul(cast<StringAttr>(pair[1]).getValue().str());
+    }
+  }
+  moduleOp.walk([&](LLVM::CallOp call) {
+    qubits += call.getCallee() == QIR_QUBIT_ALLOC;
+  });
+  return qubits;
+}
+
 TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
   auto moduleOp =
       ::mqt::test::buildMLIRProgram(context.get(), GetParam().qcProgramBuilder);
@@ -455,8 +422,10 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
   ASSERT_TRUE(succeeded(qco));
   PassManager manager(context.get());
   populateQCOCleanupPipeline(manager);
+  bool checked = false;
   for (auto& pass : manager.getPasses()) {
-    if (pass.getArgument() == "canonicalize") {
+    if (pass.getArgument() == "remove-unused-qubits") {
+      checked = true;
       ASSERT_TRUE(succeeded(pass.initializeOptions(
           "test-convergence=true", [](const llvm::Twine& message) {
             ADD_FAILURE() << message.str();
@@ -464,6 +433,7 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
           })));
     }
   }
+  ASSERT_TRUE(checked);
   ASSERT_TRUE(succeeded(manager.run(qco->module())));
   EXPECT_TRUE(succeeded(qco::verifyLinearity(qco->module())));
 }
@@ -471,11 +441,10 @@ TEST_P(NativeQCProgramPipelineTest, CanonicalizationConverges) {
 TEST_P(NativeQCProgramPipelineTest, EndToEndPipeline) {
   SCOPED_TRACE(
       llvm::formatv("CompilerPipeline: {0}, original={1}, qcReference={2}, "
-                    "qirReference={3}, qcoPipeline={4}",
+                    "qcoPipeline={3}",
                     GetParam().name,
                     displayName(GetParam().qcProgramBuilder.name),
                     displayName(GetParam().qcReferenceBuilder.name),
-                    displayName(GetParam().qirReferenceBuilder.name),
                     GetParam().qcoPipeline)
           .str());
   const auto& testCase = GetParam();
@@ -491,30 +460,33 @@ TEST_P(NativeQCProgramPipelineTest, EndToEndPipeline) {
 
   auto input = QCProgram::fromModule(context, std::move(moduleOp));
   ASSERT_TRUE(mlir::succeeded(input));
+  auto oracle = input->copy().intoQCO();
+  ASSERT_TRUE(mlir::succeeded(oracle));
   auto compiled = runDefaultPipeline(
       CompilerInput{std::move(*input)},
       testCase.convertToQIR ? ProgramFormat::QIRAdaptive : ProgramFormat::QC,
       testCase.qcoPipeline);
   MQT_ASSERT_SUCCESS(compiled);
 
-  if (auto* qc = std::get_if<QCProgram>(&*compiled)) {
-    ASSERT_TRUE(succeeded(verify(qc->module())));
-    // Compare canonical QC on both sides; compilation retains layout metadata.
-    ASSERT_TRUE(succeeded(qc->cleanup()));
+  if (testCase.convertToQIR) {
+    auto& qir = std::get<QIRProgram>(*compiled);
+    ASSERT_TRUE(succeeded(verify(qir.module())));
+    EXPECT_EQ(countQubits(qir.module()), testCase.qirQubits) << qir.str();
+    const auto llvmIR = std::move(qir).intoLLVMIR();
+    ASSERT_TRUE(mlir::succeeded(llvmIR));
+    ::mqt::test::expectQIRCountsMatchQCO(
+        *llvmIR, mlir::mqt::getEntryPoint(oracle->module()));
+    return;
   }
 
-  OwningOpRef<ModuleOp> expected;
-  if (testCase.convertToQIR) {
-    ASSERT_TRUE(testCase.qirReferenceBuilder);
-    expected = buildQIRReference(testCase.qirReferenceBuilder);
-  } else {
-    ASSERT_TRUE(testCase.qcReferenceBuilder);
-    expected = buildQCReference(testCase.qcReferenceBuilder);
-  }
+  auto& qc = std::get<QCProgram>(*compiled);
+  ASSERT_TRUE(succeeded(verify(qc.module())));
+  // Compare canonical QC on both sides; compilation retains layout metadata.
+  ASSERT_TRUE(succeeded(qc.cleanup()));
+  ASSERT_TRUE(testCase.qcReferenceBuilder);
+  auto expected = buildQCReference(testCase.qcReferenceBuilder);
   ASSERT_TRUE(expected);
-  const auto actualIR =
-      std::visit([](const auto& value) { return value.str(); }, *compiled);
-  expectEquivalent("Final output", actualIR, expected.get());
+  expectEquivalent("Final output", qc.str(), expected.get());
 }
 
 TEST(OpenQASMCompilerOutputTest, PreservesClassicalSliceInterchange) {
@@ -548,21 +520,30 @@ ok = measure q;
 
 TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
   // Without stdgates.inc, x can be a custom gate. Here x² = RY(π).
-  auto emitted = runDefaultPipeline(
-      OpenQASMProgram("OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "
-                      "qubit q; pow(2) @ x q; output bit c; c = measure q;"),
-      ProgramFormat::OpenQASM3);
-  MQT_ASSERT_SUCCESS(emitted);
-  auto restored = QCProgram::fromOpenQASMString(
-      std::get<OpenQASMProgram>(*emitted).source());
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(succeeded(qco));
-  ASSERT_TRUE(succeeded(qco->runPassPipeline("unroll-modifiers")));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-  ASSERT_TRUE(succeeded(counts));
-  ASSERT_EQ(counts->size(), 1);
-  EXPECT_EQ(counts->begin()->first, "1");
+  constexpr auto square = "OPENQASM 3; gate x q { U(pi/2, 0, 0) q; } "
+                          "qubit q; pow(2) @ x q; output bit c; c = measure q;";
+  // inner implements Z. Its principal square root is S, so H S S H = X.
+  // Fusing the two S† gates into P(-π) can switch the root to S†.
+  constexpr auto root = R"(
+    OPENQASM 3; include "stdgates.inc";
+    gate inner a,b { sdg a; cx a,b; sdg a; cx a,b; }
+    gate outer a,b { inner a,b; }
+    h $0; pow(0.5) @ outer $0,$1; s $0; h $0;
+    output bit c; c = measure $0;
+  )";
+  for (const auto* source : {square, root}) {
+    SCOPED_TRACE(source);
+    auto emitted = value(
+        runDefaultPipeline(OpenQASMProgram(source), ProgramFormat::OpenQASM3));
+    auto restored = value(QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(emitted).source()));
+    auto program = value(std::move(restored).intoQCO());
+    ASSERT_TRUE(succeeded(program.runPassPipeline("unroll-modifiers")));
+    auto counts =
+        value(qco::sample(mlir::mqt::getEntryPoint(program.module()), 1, 42));
+    ASSERT_EQ(counts.size(), 1);
+    EXPECT_EQ(counts.begin()->first, "1");
+  }
 }
 
 TEST(OpenQASMCompilerOutputTest, PreservesDefinedValuesOnUnreachableLoopEdges) {
@@ -700,8 +681,7 @@ TEST_P(OpenQASMCompilerPipelineTest, TraversesTheExplicitStandardPipeline) {
   auto qir = std::move(*restoredQC).intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(mlir::succeeded(qir))
       << source.name.str() << ": QC to Adaptive QIR";
-  expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
 TEST_P(OpenQASMCompilerPipelineTest, TraversesTheDefaultAdaptivePipeline) {
@@ -717,8 +697,7 @@ TEST_P(OpenQASMCompilerPipelineTest, TraversesTheDefaultAdaptivePipeline) {
       << source.name.str() << ": default Adaptive pipeline";
   auto* qir = std::get_if<QIRProgram>(&*output);
   ASSERT_NE(qir, nullptr) << source.name.str() << ": default output format";
-  expectQIRArtifacts(std::move(*qir), source.name, inputEntry->resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, inputEntry->resultTypes);
 }
 
 TEST_P(OpenQASMJeffPipelineTest, TraversesTheExplicitJeffRoundTrip) {
@@ -729,8 +708,7 @@ TEST_P(OpenQASMJeffPipelineTest, TraversesTheExplicitJeffRoundTrip) {
   auto qir = std::move(*restoredQC).intoQIR(QIRProfile::Adaptive);
   ASSERT_TRUE(mlir::succeeded(qir))
       << source.name.str() << ": QC to Adaptive QIR";
-  expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                     OutputRecordingShape::AdaptiveArrays);
+  expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
 }
 
 TEST_P(OpenQASMBasePipelineTest, ReachesBaseAndAdaptiveQIR) {
@@ -742,10 +720,7 @@ TEST_P(OpenQASMBasePipelineTest, ReachesBaseAndAdaptiveQIR) {
     auto input = restoredQC->copy();
     auto qir = std::move(input).intoQIR(profile);
     ASSERT_TRUE(mlir::succeeded(qir)) << source.name.str() << ": QC to QIR";
-    expectQIRArtifacts(std::move(*qir), source.name, resultTypes,
-                       profile == QIRProfile::Base
-                           ? OutputRecordingShape::BaseArrays
-                           : OutputRecordingShape::AdaptiveArrays);
+    expectQIRArtifacts(std::move(*qir), source.name, resultTypes);
   }
 }
 
@@ -760,6 +735,63 @@ INSTANTIATE_TEST_SUITE_P(OpenQASMPrograms, OpenQASMBasePipelineTest,
 INSTANTIATE_TEST_SUITE_P(OpenQASMPrograms, OpenQASMJeffPipelineTest,
                          testing::ValuesIn(qasm::jeffCompatiblePrograms()),
                          openQASMProgramName);
+
+TEST_F(CompilerPipelineTest, ConstantSubroutineConditionsSurviveDefaultExport) {
+  for (const auto& [value, expected] :
+       std::array{std::pair{"true", "1"}, std::pair{"false", "0"}}) {
+    SCOPED_TRACE(value);
+    auto input = QCProgram::fromOpenQASMString(
+        std::string(R"qasm(OPENQASM 3.0;
+          def enabled(bool value) -> bool { return value; }
+          qubit q;
+          output bit result;
+          if (enabled()qasm") +
+        value + ")) { U(pi, 0, 0) q; } result = measure q;");
+    MQT_ASSERT_SUCCESS(input);
+    auto exported = runDefaultPipeline(CompilerInput{std::move(*input)},
+                                       ProgramFormat::OpenQASM3);
+    MQT_ASSERT_SUCCESS(exported);
+    auto reimported = QCProgram::fromOpenQASMString(
+        std::get<OpenQASMProgram>(*exported).source());
+    MQT_ASSERT_SUCCESS(reimported);
+    auto program = std::move(*reimported).intoQCO();
+    ASSERT_TRUE(mlir::succeeded(program));
+    auto outcomes =
+        qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+    ASSERT_TRUE(succeeded(outcomes));
+    EXPECT_EQ(*outcomes, (std::map<std::string, size_t>{{expected, 1}}));
+  }
+}
+
+TEST_F(CompilerPipelineTest, SingleCleanupFoldsPromotedSubroutineConditions) {
+  auto program = QCOProgram::fromMLIRString(R"mlir(module {
+    func.func private @enabled(%value: i1) -> i1 { return %value : i1 }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %false = arith.constant false
+      %storage = memref.alloca() : memref<1xi1>
+      memref.store %false, %storage[%zero] : memref<1xi1>
+      %value = memref.load %storage[%zero] : memref<1xi1>
+      %condition = func.call @enabled(%value) : (i1) -> i1
+      %q0 = qco.alloc : !qco.qubit
+      %q1 = qco.if %condition args(%arg0 = %q0) -> (!qco.qubit) {
+        %q2 = qco.x %arg0 : !qco.qubit
+        qco.yield %q2 : !qco.qubit
+      } else args(%arg0 = %q0) {
+        qco.yield %arg0 : !qco.qubit
+      }
+      %q2, %result = qco.measure %q1 : !qco.qubit
+      qco.sink %q2 : !qco.qubit
+      return %result : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->cleanup()));
+  const auto outcomes =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 1, 42);
+  ASSERT_TRUE(succeeded(outcomes));
+  EXPECT_EQ(*outcomes, (std::map<std::string, size_t>{{"0", 1}}));
+}
 
 TEST_F(CompilerPipelineTest, CallerOwnedContextSupportsTextualInlining) {
   constexpr StringLiteral source = R"mlir(module {
@@ -978,78 +1010,63 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         CompilerPipelineTestCase{"StaticQubits",
                                  MQT_NAMED_BUILDER(mlir::qc::staticQubits),
-                                 MQT_NAMED_BUILDER(mlir::qc::staticQubits),
-                                 MQT_NAMED_BUILDER(mlir::qir::staticQubits)},
+                                 nullptr, true, "mqt-qco-default", 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps),
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps),
-            MQT_NAMED_BUILDER(mlir::qir::staticQubitsWithOps)},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithOps), nullptr, true,
+            "mqt-qco-default", 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithParametricOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps),
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps),
-            MQT_NAMED_BUILDER(mlir::qir::staticQubitsWithParametricOps)},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithParametricOps), nullptr,
+            true, "mqt-qco-default", 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithTwoTargetOps",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps),
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps),
-            MQT_NAMED_BUILDER(mlir::qir::staticQubitsWithTwoTargetOps)},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithTwoTargetOps), nullptr,
+            true, "mqt-qco-default", 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithCtrl",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl),
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl),
-            MQT_NAMED_BUILDER(mlir::qir::staticQubitsWithCtrl)},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithCtrl), nullptr, true,
+            "mqt-qco-default", 2},
         CompilerPipelineTestCase{
             "StaticQubitsWithInv",
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv),
-            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv),
-            MQT_NAMED_BUILDER(mlir::qir::staticQubitsWithInv)},
+            MQT_NAMED_BUILDER(mlir::qc::staticQubitsWithInv), nullptr, true,
+            "mqt-qco-default", 1},
         CompilerPipelineTestCase{
             "PartialMeasurementToRegister",
             MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister),
-            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister), nullptr,
-            false},
+            MQT_NAMED_BUILDER(mlir::qc::partialMeasurementToRegister), false},
         CompilerPipelineTestCase{
             "DynamicallyIndexedMeasurement",
             MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement),
-            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement), nullptr,
-            false},
+            MQT_NAMED_BUILDER(mlir::qc::dynamicallyIndexedMeasurement), false},
         CompilerPipelineTestCase{
             "MeasurementWithoutRegisters",
-            MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters),
-            MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters),
-            MQT_NAMED_BUILDER(mlir::qir::measurementWithoutRegisters)},
-        CompilerPipelineTestCase{
-            "HWithoutRegister", MQT_NAMED_BUILDER(mlir::qc::hWithoutRegister),
-            MQT_NAMED_BUILDER(mlir::qc::hWithoutRegister),
-            MQT_NAMED_BUILDER(mlir::qir::hWithoutRegister)},
+            MQT_NAMED_BUILDER(mlir::qc::measurementWithoutRegisters), nullptr,
+            true, "mqt-qco-default", 1},
+        CompilerPipelineTestCase{"HWithoutRegister",
+                                 MQT_NAMED_BUILDER(mlir::qc::hWithoutRegister),
+                                 nullptr, true, "mqt-qco-default", 1},
         CompilerPipelineTestCase{
             "ReusableUnitaryFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction),
-            MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction), nullptr,
-            false},
+            MQT_NAMED_BUILDER(mlir::qc::reusableUnitaryFunction), false},
         CompilerPipelineTestCase{
             "ReusableResetFunction",
             MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction),
-            MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction), nullptr, false},
+            MQT_NAMED_BUILDER(mlir::qc::reusableResetFunction), false},
         CompilerPipelineTestCase{
             "InverseIswap", MQT_NAMED_BUILDER(mlir::qc::inverseIswap),
-            MQT_NAMED_BUILDER(mlir::qc::inverseIswap), nullptr, false},
+            MQT_NAMED_BUILDER(mlir::qc::inverseIswap), false},
         CompilerPipelineTestCase{
             "QubitReuse", MQT_NAMED_BUILDER(mlir::qc::hGateOnMultipleQubits),
-            nullptr, MQT_NAMED_BUILDER(mlir::qir::hGatesAndResetsOnOneQubit),
-            true, "reuse-qubits,mqt-qco-default"},
-        CompilerPipelineTestCase{
-            "QubitReuseWithLifting",
-            MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits),
-            nullptr, MQT_NAMED_BUILDER(mlir::qir::reusedCX), true,
-            "mqt-qubit-reuse,mqt-qco-default"},
-        CompilerPipelineTestCase{
-            "QubitReuseWithoutLifting",
-            MQT_NAMED_BUILDER(mlir::qc::singleControlledXOnIndividualQubits),
-            nullptr,
-            MQT_NAMED_BUILDER(mlir::qir::singleControlledXOnIndividualQubits),
-            true, "reuse-qubits,mqt-qco-default"}));
+            nullptr, true, "reuse-qubits,mqt-qco-default", 1},
+        CompilerPipelineTestCase{"QubitReuseWithLifting",
+                                 MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
+                                 nullptr, true,
+                                 "mqt-qubit-reuse,mqt-qco-default", 1},
+        CompilerPipelineTestCase{"QubitReuseWithoutLifting",
+                                 MQT_NAMED_BUILDER(mlir::qc::measuredBellPair),
+                                 nullptr, true, "reuse-qubits,mqt-qco-default",
+                                 2}));
 
 } // namespace mqt::test::compiler::default_pipeline

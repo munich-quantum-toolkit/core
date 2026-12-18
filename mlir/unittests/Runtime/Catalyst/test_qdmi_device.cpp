@@ -370,6 +370,27 @@ TEST(CatalystQDMI, InvalidBasisStateLeavesRecordingUsable) {
   EXPECT_EQ(probabilities, (std::vector<double>{0, 1, 0, 0, 0, 0, 0, 0}));
 }
 
+TEST(CatalystQDMI, ReusesReleasedSlotsWithFreshIds) {
+  QDMIDevice runtime(Context::create(openThreeQubitDdsimDevice()));
+  const auto pair = runtime.AllocateQubits(2);
+  const auto last = runtime.AllocateQubit();
+  EXPECT_THROW(runtime.AllocateQubit(), std::runtime_error);
+  runtime.SetDeviceShots(4);
+  runtime.NamedOperation("PauliX", {}, {pair[0]});
+  runtime.NamedOperation("CNOT", {}, {pair[0], last});
+  runtime.ReleaseQubit(pair[0]);
+  EXPECT_EQ(runtime.GetNumQubits(), 2U);
+  const auto fresh = runtime.AllocateQubit();
+  EXPECT_NE(fresh, pair[0]);
+  EXPECT_THROW(runtime.NamedOperation("PauliX", {}, {pair[0]}),
+               std::runtime_error);
+  std::vector<double> probabilities(8);
+  DataView<double, 1> view(probabilities);
+  runtime.Probs(view);
+  EXPECT_EQ(probabilities, (std::vector<double>{0, 0, 1, 0, 0, 0, 0, 0}));
+  runtime.ReleaseQubits({last, fresh, pair[1]});
+}
+
 TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   auto context = Context::create(openThreeQubitDdsimDevice());
   const auto kwargs = "{'context': " + std::to_string(context->id()) + '}';
@@ -382,6 +403,9 @@ TEST(CatalystQDMI, FactoryRetainsContextAndRejectsInvalidLifetimes) {
   EXPECT_THROW(runtime->NamedOperation(
                    "RY", {std::numeric_limits<double>::quiet_NaN()}, wires),
                std::runtime_error);
+  EXPECT_THROW(
+      runtime->NamedOperation("PauliX", {}, wires, false, wires, {true}),
+      std::runtime_error);
   runtime->ReleaseQubits(wires);
   const auto replacement = runtime->AllocateQubits(1);
   EXPECT_THROW(runtime->NamedOperation("PauliX", {}, wires),

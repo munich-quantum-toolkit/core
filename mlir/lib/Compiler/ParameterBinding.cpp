@@ -10,21 +10,32 @@
 
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/WalkResult.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Casting.h"
@@ -61,6 +72,51 @@ static std::vector<std::string> parameterNames(ModuleOp moduleOp) {
     }
   }
   return names;
+}
+
+// A fully bound, straight-line circuit only needs residual arithmetic
+// folded. Keep the canonicalizer for control flow and reducible modifiers.
+static bool foldScalarOps(func::FuncOp entry) {
+  if (entry.getNumArguments() != 0 || !entry.getBody().hasOneBlock()) {
+    return false;
+  }
+  SmallVector<Operation*> arithmetic;
+  const auto scan = entry.getBody().walk([&](Operation* op) {
+    if (isa<arith::ConstantOp, func::ReturnOp, qco::CtrlOp, qco::StaticOp,
+            qco::SinkOp>(op) ||
+        isa_and_present<qtensor::QTensorDialect>(op->getDialect()) ||
+        (op->getNumRegions() == 0 && isa<qco::UnitaryOpInterface>(op))) {
+      return WalkResult::advance();
+    }
+    if (auto yield = dyn_cast<qco::YieldOp>(op);
+        yield && yield->getNumOperands() != 0 &&
+        llvm::none_of(yield->getOperands(),
+                      [](Value v) { return isa<BlockArgument>(v); })) {
+      return WalkResult::advance();
+    }
+    if (op->getNumResults() == 1 && op->getResult(0).getType().isF64() &&
+        isa_and_present<arith::ArithDialect, math::MathDialect>(
+            op->getDialect())) {
+      arithmetic.push_back(op);
+      return WalkResult::advance();
+    }
+    return WalkResult::interrupt();
+  });
+  if (scan.wasInterrupted()) {
+    return false;
+  }
+  if (!arithmetic.empty()) {
+    OperationFolder folder(entry.getContext());
+    for (auto* op : arithmetic) {
+      (void)folder.tryToFold(op);
+    }
+    entry.walk([](arith::ConstantOp op) {
+      if (op->use_empty()) {
+        op.erase();
+      }
+    });
+  }
+  return true;
 }
 
 static LogicalResult bind(ModuleOp moduleOp,
@@ -124,9 +180,9 @@ static LogicalResult bind(ModuleOp moduleOp,
     }
     replacements.emplace_back(argument->second, attribute);
   }
-  builder.setInsertionPointToStart(&entry.getBody().front());
   llvm::BitVector erased(entry.getNumArguments());
   for (auto [argument, attribute] : replacements) {
+    builder.setInsertionPointToStart(&entry.getBody().front());
     auto constant =
         arith::ConstantOp::create(builder, entry.getLoc(), attribute);
     argument.replaceAllUsesWith(constant);
@@ -135,9 +191,14 @@ static LogicalResult bind(ModuleOp moduleOp,
   if (failed(entry.eraseArguments(erased))) {
     return failure();
   }
+  if (foldScalarOps(entry)) {
+    return verify(entry);
+  }
   auto pm = PassManager::on<func::FuncOp>(moduleOp.getContext());
   // Eliminate dead branches before verifying folded gate parameters.
-  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
+      .regionSimplifyLevel = GreedySimplifyRegionLevel::Disabled,
+  }));
   return pm.run(entry);
 }
 std::vector<std::string> QCProgram::parameters() const {

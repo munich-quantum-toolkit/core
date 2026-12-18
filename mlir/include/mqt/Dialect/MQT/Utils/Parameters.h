@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace mlir::mqt {
@@ -40,6 +41,10 @@ inline constexpr double PARAMETER_COMPARISON_TOLERANCE = 1e-15;
 /// by the program. It describes the builder's input representation, not a
 /// separate numeric type in the generated program.
 using FloatParameter = std::variant<double, Value>;
+
+/// Bounds implied by the defining operation for a finite f64 result.
+[[nodiscard]] std::optional<std::pair<double, double>>
+knownFloatBounds(Value value);
 
 /// Evaluate a host double or a constant SSA expression with the shared folder.
 [[nodiscard]] std::optional<double>

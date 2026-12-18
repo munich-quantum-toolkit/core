@@ -24,6 +24,7 @@ set(BENCH_SOURCES
     register_qft_adder.cpp
     register_qpe.cpp
     register_repeat_until_success.cpp
+    register_routing.cpp
     register_shor.cpp
     register_simon.cpp
     register_superdense_coding.cpp

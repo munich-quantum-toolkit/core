@@ -9,6 +9,7 @@
  */
 
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
+#include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
@@ -69,11 +70,12 @@ TEST(QCOToQCRegressionTest, PreservesClassicalOperations) {
   EXPECT_TRUE(succeeded(verify(*moduleOp)));
 }
 
-TEST(QCOToQCRegressionTest, ReportsUnsupportedQubitConsumer) {
+TEST(QCOToQCRegressionTest, ReportsUnsupportedQuantumUses) {
   MLIRContext context;
   context.loadDialect<qc::QCDialect, qco::QCODialect, arith::ArithDialect,
                       func::FuncDialect>();
-  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+  for (const auto* source : {
+           R"mlir(module {
     func.func @main(%condition: i1) attributes {mqt.entry_point} {
       %left = qco.alloc : !qco.qubit
       %right = qco.alloc : !qco.qubit
@@ -82,17 +84,31 @@ TEST(QCOToQCRegressionTest, ReportsUnsupportedQubitConsumer) {
       return
     }
   })mlir",
-                                              &context);
-  ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  bool sawError = false;
-  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-    sawError |= diagnostic.getSeverity() == DiagnosticSeverity::Error;
-    return success();
-  });
-  EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
-  EXPECT_TRUE(sawError);
+           R"mlir(module {
+    %a = qco.x %b : !qco.qubit
+    %b = qco.x %a : !qco.qubit
+  })mlir",
+           R"mlir(module {
+    func.func private @gate(!qco.qubit) -> !qco.qubit
+    func.func @address() -> ((!qco.qubit) -> !qco.qubit) {
+      %f = func.constant @gate : (!qco.qubit) -> !qco.qubit
+      return %f : (!qco.qubit) -> !qco.qubit
+    }
+  })mlir",
+       }) {
+    SCOPED_TRACE(source);
+    auto moduleOp = parseSourceString<ModuleOp>(source, &context);
+    ASSERT_TRUE(moduleOp);
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+    bool sawError = false;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+      sawError |= diagnostic.getSeverity() == DiagnosticSeverity::Error;
+      return success();
+    });
+    EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
+    EXPECT_TRUE(sawError);
+  }
 }
 
 TEST(QCOToQCRegressionTest, RejectsUnsupportedDynamicTensorOwnership) {
@@ -496,17 +512,20 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   MLIRContext context;
   context.loadDialect<qc::QCDialect, qco::QCODialect, func::FuncDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main() attributes {mqt.entry_point} {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
       %left = qco.static 0 : !qco.qubit
       %right = qco.static 1 : !qco.qubit
       %control, %target = qco.ctrl(%left) targets(%arg = %right) {
         %flipped = qco.z %arg : !qco.qubit
         qco.yield %flipped : !qco.qubit
       } : ({!qco.qubit}, {!qco.qubit})
-      %flipped = qco.x %control : !qco.qubit
+      %a, %b = qco.barrier %target, %control {label = "readout"} : !qco.qubit, !qco.qubit
+      %reset = qco.reset %b : !qco.qubit
+      %flipped = qco.x %reset : !qco.qubit
+      %measured, %bit = qco.measure %a : !qco.qubit
       qco.sink %flipped : !qco.qubit
-      qco.sink %target : !qco.qubit
-      return
+      qco.sink %measured : !qco.qubit
+      return %bit : i1
     }
   })mlir",
                                               &context);
@@ -522,9 +541,27 @@ TEST(QCOToQCRegressionTest, PreservesFlatControlledGateWires) {
   auto controlled = *function.getOps<qc::CtrlOp>().begin();
   EXPECT_EQ(controlled.getControls().front(), qubits[0].getResult());
   EXPECT_EQ(controlled.getTargets().front(), qubits[1].getResult());
+  auto* body = controlled.getBody();
+  ASSERT_EQ(body->getNumArguments(), 1U);
+  auto z = dyn_cast<qc::ZOp>(body->front());
+  ASSERT_TRUE(z);
+  EXPECT_EQ(z->getOperand(0), body->getArgument(0));
+  ASSERT_FALSE(function.getOps<qc::BarrierOp>().empty());
+  auto barrier = *function.getOps<qc::BarrierOp>().begin();
+  EXPECT_EQ(barrier.getLabel(), StringRef("readout"));
+  ASSERT_EQ(barrier.getQubits().size(), 2U);
+  EXPECT_EQ(barrier.getQubits().front(), qubits[1].getResult());
+  EXPECT_EQ(barrier.getQubits().back(), qubits[0].getResult());
+  ASSERT_FALSE(function.getOps<qc::ResetOp>().empty());
+  auto reset = *function.getOps<qc::ResetOp>().begin();
+  EXPECT_EQ(reset->getOperand(0), qubits[0].getResult());
   ASSERT_FALSE(function.getOps<qc::XOp>().empty());
   auto flipped = *function.getOps<qc::XOp>().begin();
   EXPECT_EQ(flipped->getOperand(0), qubits[0].getResult());
+  auto returned = cast<func::ReturnOp>(function.getBody().front().back());
+  auto measure = returned.getOperand(0).getDefiningOp<qc::MeasureOp>();
+  ASSERT_TRUE(measure);
+  EXPECT_EQ(measure->getOperand(0), qubits[1].getResult());
 }
 
 TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
@@ -571,9 +608,8 @@ TEST(QCOToQCRegressionTest, RejectsInvalidTensorSlotsBeforeRewriting) {
           R"mlir(
       %c0 = arith.constant 0 : index
       %c1 = arith.constant 1 : index
-      %left = qco.static 0 : !qco.qubit
-      %right = qco.static 1 : !qco.qubit
-      %tensor = qtensor.from_elements %left, %right : tensor<2x!qco.qubit>
+      %c2 = arith.constant 2 : index
+      %tensor = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
     )mlir" +
           body + (graphRegion ? "" : "return\n}\n") + "}";
       auto moduleOp = parseSourceString<ModuleOp>(source, &context);
@@ -710,6 +746,45 @@ module {
   EXPECT_TRUE(OperationEquivalence::isEquivalentTo(
       moduleOp->getOperation(), original->getOperation(),
       OperationEquivalence::Flags::None));
+}
+
+TEST(QCOToQCRegressionTest, RoundTripsBorrowedPermutation) {
+  DialectRegistry registry;
+  registry.insert<mlir::mqt::MQTDialect, qc::QCDialect, qco::QCODialect,
+                  qtensor::QTensorDialect, arith::ArithDialect,
+                  func::FuncDialect, memref::MemRefDialect, scf::SCFDialect>();
+  MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  qco::QCOProgramBuilder builder(&context);
+  builder.initialize();
+  auto type = RankedTensorType::get({3}, qco::QubitType::get(&context));
+  auto helper =
+      builder.createFunction("mark", TypeRange{type}, [&](ValueRange args) {
+        auto [rest, q] = builder.qtensorExtract(args.front(), 0);
+        return SmallVector<Value>{builder.qtensorInsert(builder.x(q), rest, 0)};
+      });
+  auto [left, right] = builder.qtensorSplit(builder.qtensorAlloc(3), 2);
+  auto updated = builder.call(helper, {builder.qtensorJoin(right, left)});
+  builder.qtensorDealloc(updated.front());
+  auto moduleOp = builder.finalize();
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
+  auto& entry = mlir::mqt::getEntryPoint(*moduleOp).getBody().front();
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<memref::AllocOp>()));
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<memref::DeallocOp>()));
+  auto stores = entry.getOps<memref::StoreOp>();
+  ASSERT_EQ(std::distance(stores.begin(), stores.end()), 3);
+  auto source = (*stores.begin()).getValue().getDefiningOp<memref::LoadOp>();
+  ASSERT_TRUE(source);
+  EXPECT_EQ(source.getIndices()
+                .front()
+                .getDefiningOp<arith::ConstantIndexOp>()
+                .value(),
+            2);
+  PassManager pm(&context);
+  pm.addPass(createQCToQCO());
+  ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
+  EXPECT_TRUE(llvm::hasSingleElement(entry.getOps<func::CallOp>()));
 }
 
 TEST(QCOToQCRegressionTest, RetainsQubitRegisterName) {
@@ -890,7 +965,7 @@ module {
   EXPECT_FALSE(containsQCOOperations);
 }
 
-TEST(QCOToQCRegressionTest, PreservesClassicalForLoopState) {
+TEST(QCOToQCRegressionTest, PreservesClassicalAndReferenceLoopState) {
   DialectRegistry registry;
   registry.insert<qc::QCDialect, qco::QCODialect, qtensor::QTensorDialect,
                   arith::ArithDialect, func::FuncDialect, memref::MemRefDialect,
@@ -900,21 +975,22 @@ TEST(QCOToQCRegressionTest, PreservesClassicalForLoopState) {
 
   constexpr llvm::StringLiteral source = R"mlir(
 module {
-  func.func @main() -> i64 attributes {mqt.entry_point} {
+  func.func @run(%a: !qc.qubit, %b: !qc.qubit) -> (i64, !qc.qubit) {
     %q0 = qco.alloc : !qco.qubit
     %lb = arith.constant 127 : i8
     %ub = arith.constant -128 : i8
     %step = arith.constant 1 : i8
     %initial = arith.constant 0 : i64
     %one = arith.constant 1 : i64
-    %result, %q1 = scf.for unsigned %iv = %lb to %ub step %step
-        iter_args(%value = %initial, %q = %q0) -> (i64, !qco.qubit) : i8 {
+    %result, %q1, %ref = scf.for unsigned %iv = %lb to %ub step %step
+        iter_args(%value = %initial, %q = %q0, %current = %a)
+        -> (i64, !qco.qubit, !qc.qubit) : i8 {
       %next = arith.addi %value, %one : i64
       %q2 = qco.reset %q : !qco.qubit
-      scf.yield %next, %q2 : i64, !qco.qubit
+      scf.yield %next, %q2, %b : i64, !qco.qubit, !qc.qubit
     }
     qco.sink %q1 : !qco.qubit
-    return %result : i64
+    return %result, %ref : i64, !qc.qubit
   }
 }
 )mlir";
@@ -930,12 +1006,17 @@ module {
   ASSERT_TRUE(loop);
   EXPECT_TRUE(loop.getUnsignedCmp());
   EXPECT_EQ(llvm::range_size(loop.getBody()->getOps<qc::ResetOp>()), 1);
-  ASSERT_EQ(loop.getInitArgs().size(), 1);
+  auto function = moduleOp->lookupSymbol<func::FuncOp>("run");
+  ASSERT_EQ(loop.getInitArgs().size(), 2);
+  EXPECT_EQ(loop.getInitArgs().back(), function.getArgument(0));
   EXPECT_TRUE(loop.getInitArgs().front().getType().isInteger(64));
-  ASSERT_EQ(loop.getNumResults(), 1);
+  ASSERT_EQ(loop.getNumResults(), 2);
+  auto returned = cast<func::ReturnOp>(function.getBody().front().back());
+  EXPECT_EQ(returned.getOperand(1), loop.getResult(1));
   EXPECT_TRUE(loop.getResult(0).getType().isInteger(64));
   auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
-  ASSERT_EQ(yield.getNumOperands(), 1);
+  ASSERT_EQ(yield.getNumOperands(), 2);
+  EXPECT_EQ(yield.getOperand(1), function.getArgument(1));
   EXPECT_TRUE(yield.getOperand(0).getType().isInteger(64));
 }
 
@@ -952,14 +1033,14 @@ module {
   func.func @main() -> i64 attributes {mqt.entry_point} {
     %q0 = qco.alloc : !qco.qubit
     %initial = arith.constant 1.0 : f32
-    %result, %q1 = scf.while (%input = %initial, %q = %q0)
-        : (f32, !qco.qubit) -> (i64, !qco.qubit) {
+    %q1, %result = scf.while (%input = %initial, %q = %q0)
+        : (f32, !qco.qubit) -> (!qco.qubit, i64) {
       %q2 = qco.h %q : !qco.qubit
       %condition = arith.constant false
       %next = arith.constant 7 : i64
-      scf.condition(%condition) %next, %q2 : i64, !qco.qubit
+      scf.condition(%condition) %q2, %next : !qco.qubit, i64
     } do {
-    ^bb0(%input: i64, %q: !qco.qubit):
+    ^bb0(%q: !qco.qubit, %input: i64):
       %q2 = qco.x %q : !qco.qubit
       %next = arith.sitofp %input : i64 to f32
       scf.yield %next, %q2 : f32, !qco.qubit
@@ -1075,13 +1156,15 @@ module attributes {{mqt.target_env = #mqt.target_env<
   for (const auto* shape : {"4", "?"}) {
     auto moduleOp = parseProgram(llvm::formatv(R"mlir(
       %size = arith.constant 4 : index
-      %reg = qtensor.alloc(%size) : tensor<{0}x!qco.qubit>
+      %reg = qtensor.alloc(%size) {{mqt.source_qubit_indices = array<i64: 0, 1, 2, 3>}
+          : tensor<{0}x!qco.qubit>
       qtensor.dealloc %reg : tensor<{0}x!qco.qubit>
     )mlir",
                                                shape)
                                      .str());
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
+    ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(runQCCleanupPipeline(*moduleOp)));
     size_t qubits = 0;
     size_t releases = 0;
@@ -1094,12 +1177,15 @@ module attributes {{mqt.target_env = #mqt.target_env<
   auto scoped = parseProgram(R"mlir(
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
-      scf.for %i = %zero to %one step %one {
-        %scratch = qtensor.alloc(%one) : tensor<1x!qco.qubit>
-        %rest, %q = qtensor.extract %scratch[%zero] : tensor<1x!qco.qubit>
+      %two = arith.constant 2 : index
+      scf.for %i = %zero to %two step %one {
+        %scratch = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+        %rest, %q = qtensor.extract %scratch[%i] : tensor<2x!qco.qubit>
         %out = qco.x %q : !qco.qubit
-        %full = qtensor.insert %out into %rest[%zero] : tensor<1x!qco.qubit>
-        qtensor.dealloc %full : tensor<1x!qco.qubit>
+        %next = arith.addi %i, %one : index
+        %same = arith.subi %next, %one : index
+        %full = qtensor.insert %out into %rest[%same] : tensor<2x!qco.qubit>
+        qtensor.dealloc %full : tensor<2x!qco.qubit>
       }
     )mlir");
   ASSERT_TRUE(scoped);

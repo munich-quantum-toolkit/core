@@ -578,6 +578,29 @@ Value QCOProgramBuilder::qtensorAlloc(
   return result;
 }
 
+std::pair<Value, Value>
+QCOProgramBuilder::qtensorSplit(Value tensor,
+                                const std::variant<int64_t, Value>& index) {
+  checkFinalized();
+  tensor = prepareInitArgs(tensor).front();
+  auto split = qtensor::SplitOp::create(*this, tensor,
+                                        variantToValue(*this, getLoc(), index));
+  validTensors.erase(tensor);
+  validTensors.insert(Tensor{split.getLeft(), tensorCounter++});
+  validTensors.insert(Tensor{split.getRight(), tensorCounter++});
+  return {split.getLeft(), split.getRight()};
+}
+
+Value QCOProgramBuilder::qtensorJoin(Value left, Value right) {
+  checkFinalized();
+  auto inputs = prepareInitArgs({left, right});
+  auto join = qtensor::JoinOp::create(*this, inputs[0], inputs[1]);
+  validTensors.erase(inputs[0]);
+  validTensors.erase(inputs[1]);
+  validTensors.insert(Tensor{join.getResult(), tensorCounter++});
+  return join.getResult();
+}
+
 Value QCOProgramBuilder::qtensorFromElements(ValueRange elements) {
   checkFinalized();
 

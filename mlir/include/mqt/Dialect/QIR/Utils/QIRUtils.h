@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
@@ -98,8 +97,12 @@ inline constexpr auto QIR_WRITE_RESULT = "__quantum__rt__write_result";
 inline constexpr auto QIR_RECORD_OUTPUT = "__quantum__rt__result_record_output";
 inline constexpr auto QIR_BOOL_RECORD_OUTPUT =
     "__quantum__rt__bool_record_output";
+inline constexpr auto QIR_INT_RECORD_OUTPUT =
+    "__quantum__rt__int_record_output";
 inline constexpr auto QIR_ARRAY_RECORD_OUTPUT =
     "__quantum__rt__array_record_output";
+inline constexpr auto QIR_DOUBLE_RECORD_OUTPUT =
+    "__quantum__rt__double_record_output";
 inline constexpr auto QIR_RESET = "__quantum__qis__reset__body";
 
 inline constexpr auto QIR_GPHASE = "__quantum__qis__gphase__body";
@@ -155,6 +158,7 @@ inline StringRef selectQISFunctionName(const StringRef body,
 /// the first argument is an array of controls and the second is either the
 /// single target or a tuple containing parameters followed by targets.
 /// Qubit stores carry a role attribute for resource counting after lowering.
+/// Returns null after diagnosing a symbol conflict.
 LLVM::CallOp emitQISCall(OpBuilder& builder, Operation* anchor, Location loc,
                          ValueRange parameters, ValueRange controls,
                          ValueRange targets, StringRef fnName);
@@ -181,7 +185,7 @@ LLVM::LLVMFuncOp getMainFunction(Operation* op);
 /// @param op The operation requesting the function (for context)
 /// @param fnName The name of the QIR function
 /// @param fnType The LLVM function type signature
-/// @return The LLVM function declaration
+/// @return The declaration, or null after diagnosing a symbol conflict.
 LLVM::LLVMFuncOp getOrCreateFunctionDeclaration(OpBuilder& builder,
                                                 Operation* op, StringRef fnName,
                                                 Type fnType);
@@ -221,55 +225,40 @@ struct ClassicalRegister {
   bool record = true;
   /// Adaptive Profile: a fixed-size computed register uses i1 storage.
   bool booleanStorage = false;
+  /// Each bit uses a static Result pointer in `results` without storage.
+  bool staticResults = false;
   /// Number of bits in the register.
-  std::variant<int64_t, Value> size = int64_t{0};
-  /// Adaptive Profile: first static result ID for a returned register.
+  int64_t size = 0;
+  /// First static result ID of a register with static or array-backed Results.
   int64_t resultOffset = 0;
-  /// Base Profile: Pre-allocated result pointer for each bit.
+  /// Static Result pointer of each bit if `staticResults` is set.
   SmallVector<Value> results;
   /// Adaptive Profile: The backing array of Result pointers or i1 values.
   Value array;
 };
 
-/// An indexed scalar result for output recording; its pointer may be dynamic.
-struct StaticResult {
-  /// The result pointer.
-  Value pointer;
-  /// Whether the result should be recorded in the output.
-  bool record = false;
+/// Elements captured in row-major order before QIR output recording.
+struct ArrayOutput {
+  ArrayRef<int64_t> shape;
+  SmallVector<Value, 0> elements;
 };
 
 /// One output occurrence, independent of resource ownership.
 ///
-/// Register descriptors must outlive emission. Scalars are Result pointers
-/// or Boolean values.
+/// Register and array descriptors must outlive emission. Scalars are Result
+/// pointers, Boolean values, or i64 integers.
 struct OutputRecord {
   std::string label;
-  std::variant<const ClassicalRegister*, Value> value;
+  std::variant<const ClassicalRegister*, Value, const ArrayOutput*> value;
 };
 
 /// Emit outputs in order, preserving repetitions and assigning unique labels.
 ///
-/// Call once with all outputs when finalizing the entry function.
-void emitOutputRecording(OpBuilder& builder, Operation* anchor,
-                         ArrayRef<OutputRecord> outputs);
-
-/// Helper to resolve a variant of either `int64_t` type or `Value` type
-/// to a `Value`
-///
-/// Helper function to resolve a given variant to a `Value`. Creates an
-/// `LLVM::ConstantOp` from the `int64_t` value. If the variant holds a `Value`,
-/// return it directly.
-[[nodiscard]] inline Value
-resolveIntVariant(OpBuilder& builder, Location loc,
-                  const std::variant<int64_t, Value>& variant) {
-  if (const auto* value = std::get_if<Value>(&variant)) {
-    return *value;
-  }
-  return LLVM::ConstantOp::create(
-             builder, loc, builder.getI64Type(),
-             builder.getIndexAttr(std::get<int64_t>(variant)))
-      .getResult();
-}
+/// Call once with all outputs when finalizing the entry function \p main.
+/// Discard the module on failure, including when a symbol conflicts with a
+/// runtime recorder.
+[[nodiscard]] LogicalResult emitOutputRecording(OpBuilder& builder,
+                                                LLVM::LLVMFuncOp main,
+                                                ArrayRef<OutputRecord> outputs);
 
 } // namespace mlir::qir

@@ -240,6 +240,49 @@ def test_simulate_cli(script_runner: ScriptRunner, tmp_path: Path, input_format:
         assert script_runner.run(arguments).stdout == result.stdout
 
 
+@pytest.mark.usefixtures("small_ddsim")
+def test_simulate_register_rotation(script_runner: ScriptRunner, tmp_path: Path) -> None:
+    """Rotate a two-qubit register by a measured bit without allocating another site."""
+    source = tmp_path / "rotate.mlir"
+    source.write_text("""func.func @main() -> i1 attributes {mqt.entry_point} {
+      %n = arith.constant 2 : index
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %reg = qtensor.alloc(%n) : tensor<?x!qco.qubit>
+      %rest, %q = qtensor.extract %reg[%zero] : tensor<?x!qco.qubit>
+      %x = qco.x %q : !qco.qubit
+      %w, %bit = qco.measure %x : !qco.qubit
+      %cut = arith.index_castui %bit : i1 to index
+      %marked = qtensor.insert %w into %rest[%zero] : tensor<?x!qco.qubit>
+      %a, %b = qtensor.split %marked[%cut] : tensor<?x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %rotated = qtensor.join %b, %a : (tensor<?x!qco.qubit>, tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      %tail, %last = qtensor.extract %rotated[%one] : tensor<?x!qco.qubit>
+      %empty, %first = qtensor.extract %tail[%zero] : tensor<?x!qco.qubit>
+      %left, %right = qco.swap %first, %last : !qco.qubit, !qco.qubit
+      %out, %result = qco.measure %left : !qco.qubit
+      %partial = qtensor.insert %out into %empty[%zero] : tensor<?x!qco.qubit>
+      %all = qtensor.insert %right into %partial[%one] : tensor<?x!qco.qubit>
+      qtensor.dealloc %all : tensor<?x!qco.qubit>
+      return %result : i1
+    }""")
+    qc = tmp_path / "rotate.qc.mlir"
+    assert script_runner.run(["mqt-core", "compile", str(source), "--emit=qc", "-o", str(qc)]).success
+    output = tmp_path / "rotate.qasm"
+    for program, args in ((source, []), (qc, []), (source, ["--qdmi-device=mqt.ddsim.default"])):
+        assert script_runner.run(["mqt-core", "compile", str(program), *args, "-o", str(output)]).success
+        result = script_runner.run(["mqt-core", "simulate", str(output), "--shots=4"])
+        assert result.success
+        assert json.loads(result.stdout)["counts"] == {"1": 4}
+    result = script_runner.run(["mqt-core", "simulate", str(source), "--shots=4"])
+    assert result.success
+    assert json.loads(result.stdout)["counts"] == {"1": 4}
+
+    # The same two possible operand pairs must stay compact on a wide register.
+    source.write_text(source.read_text().replace("constant 2 :", "constant 1000000 :"))
+    assert script_runner.run(["mqt-core", "compile", str(source), "-o", str(output)]).success
+    assert output.read_text().count("swap ") <= 5
+
+
 def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Discover a provider from wheel metadata and compile/run through its device ID."""
     from qiskit import qpy

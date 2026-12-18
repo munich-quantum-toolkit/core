@@ -10,11 +10,9 @@
 
 #pragma once
 
-#include "mqt/Target/OpenQASM/Frontend.h"
+#include "mqt/Target/OpenQASM/Detail/Frontend.h"
 
 #include "mlir/IR/OwningOpRef.h"
-
-#include <cstddef>
 
 namespace mlir {
 class MLIRContext;
@@ -29,7 +27,7 @@ getOpenQASMLocation(const openqasm::frontend::SourceLocation& source,
 
 [[nodiscard]] OwningOpRef<ModuleOp>
 emitOpenQASMToQC(const openqasm::frontend::TypedProgram& program,
-                 MLIRContext& context, size_t operationLimit);
+                 MLIRContext& context);
 
 } // namespace qc::detail
 } // namespace mlir

@@ -28,15 +28,6 @@ class QTensorOp<string mnemonic, list<Trait> traits = []>
     : Op<QTensorDialect, mnemonic, traits>;
 
 //===----------------------------------------------------------------------===//
-// Type Constraints
-//===----------------------------------------------------------------------===//
-
-def Static1DQubitTensor
-    : Type<And<[1DTensorOf<[QubitType]>.predicate, HasStaticShapePred]>,
-           "Tensor must be statically shaped and elements must be of qubit "
-           "type">;
-
-//===----------------------------------------------------------------------===//
 // Operations
 //===----------------------------------------------------------------------===//
 
@@ -84,19 +75,14 @@ def DeallocOp : QTensorOp<"dealloc", [MemoryEffects<[MemFree]>]> {
 
 def FromElementsOp
     : QTensorOp<
-          "from_elements",
-          [Pure,
-           DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmResultNames"]>,
-           TypesMatchWith<
-               "operand types match result element type", "result", "elements",
-               "SmallVector<Type>("
-               "cast<RankedTensorType>($_self).getNumElements(), "
-               "cast<RankedTensorType>($_self).getElementType())">]> {
+          "from_elements", [MemoryEffects<[MemAlloc]>,
+                            DeclareOpInterfaceMethods<
+                                OpAsmOpInterface, ["getAsmResultNames"]>]> {
   let summary = "Create a tensor from a range of values";
   let description = [{
-        The `qtensor.from_elements` operation is a wrapper operation of the `tensor.from_elements` operation.
-        This operation creates a one-dimensional qubit tensor using the operands as its input.
-        This also causes the input qubits to be consumed.
+        This operation consumes the input qubits and groups them into a new
+        one-dimensional tensor. Each tensor has its own lifetime, even when
+        empty. The operation allocates no new qubits.
 
         Example:
         ```mlir
@@ -105,12 +91,54 @@ def FromElementsOp
     }];
 
   let arguments = (ins Variadic<QubitType>:$elements);
-  let results = (outs Static1DQubitTensor:$result);
+  let results = (outs 1DTensorOf<[QubitType]>:$result);
+  let hasVerifier = 1;
   let assemblyFormat = "$elements attr-dict `:` type($result)";
 
   let builders = [
       // Special case builder for when `elements` has size >=1.
       OpBuilder<(ins "ValueRange":$elements)>];
+}
+
+def SplitOp : QTensorOp<"split", [Pure]> {
+  let summary = "Partition a qubit tensor at an index";
+  let description = [{
+    Consume a complete tensor and return its prefix and suffix in order.
+    The index is the prefix length and must lie between zero and the tensor
+    length, inclusive. Either output can be empty. No qubits are allocated.
+    Each result has its own linear lifetime.
+  }];
+  let arguments = (ins 1DTensorOf<[QubitType]>:$tensor, Index:$index);
+  let results = (outs 1DTensorOf<[QubitType]>:$left,
+      1DTensorOf<[QubitType]>:$right);
+  let assemblyFormat = [{
+    $tensor `[` $index `]` attr-dict `:` type($tensor) `->` type(results)
+  }];
+  let builders = [OpBuilder<(ins "Value":$tensor, "Value":$index)>];
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+}
+
+def JoinOp : QTensorOp<"join", [Pure]> {
+  let summary = "Concatenate two qubit tensors in operand order";
+  let description = [{
+    Consume two complete tensors and return the wires of the left operand
+    followed by the wires of the right operand. The result owns all slots.
+    Joining does not allocate qubits or apply gates.
+  }];
+  let arguments = (ins 1DTensorOf<[QubitType]>:$left,
+      1DTensorOf<[QubitType]>:$right);
+  let results = (outs 1DTensorOf<[QubitType]>:$result);
+  let assemblyFormat = [{
+    $left `,` $right attr-dict `:` functional-type(operands, results)
+  }];
+  let builders = [OpBuilder<(ins "Value":$left, "Value":$right)>];
+  let extraClassDeclaration = [{
+    /// Return the original tensor for an ordered split and rejoin.
+    Value getRejoinedTensor();
+  }];
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
 }
 
 def ExtractOp
@@ -175,6 +203,10 @@ def InsertOp
         $scalar `into` $dest `[` $index `]` attr-dict `:` type($dest)
     }];
 
+  let extraClassDeclaration = [{
+    /// Return whether this insert may fold or commute with an extract.
+    [[nodiscard]] bool maySimplifyAccess();
+  }];
   let hasCanonicalizer = 1;
   let hasVerifier = 1;
 }

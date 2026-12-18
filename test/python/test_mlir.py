@@ -243,6 +243,28 @@ def test_compile_program_qasm_input(form: str, tmp_path: Path) -> None:
     assert set(sample(result, shots=32, seed=1)) == {"00", "11"}
 
 
+def test_symbolic_rotations_for_openqasm_output() -> None:
+    """Keep mixed rotations bindable when OpenQASM is the requested or inferred format."""
+    source = 'OPENQASM 3; include "stdgates.inc"; input float theta; qubit q; rx(theta) q; ry(0.2) q;'
+    implicit = compile_program(source)
+    assert isinstance(implicit, OpenQASMProgram)
+    program = QCProgram.from_openqasm_str(source)
+    explicit = compile_program(program, output=OutputFormat.OPENQASM3, copy=True)
+
+    qco = program.to_qco()
+    target = CompilerTarget.for_gate_set(CompilerTarget.NativeOperations.unrestricted())
+    environment = TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    qco.run_pass_pipeline("mqt-qco-default", target_environment=environment)
+
+    expected = QuantumCircuit(1)
+    expected.rx(0.37, 0)
+    expected.ry(0.2, 0)
+    for result in (implicit, explicit, qco.to_qc().to_openqasm3()):
+        restored = QCProgram.from_openqasm_str(result.source)
+        restored.bind_parameters({"theta": 0.37})
+        np.testing.assert_allclose(build_functionality(restored), Operator(expected).data, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("bind_in_qco", [False, True])
 def test_classical_array_input_parameters(*, bind_in_qco: bool) -> None:
     """Bind array initializers in QC or QCO before execution."""
@@ -641,6 +663,7 @@ def test_compile_program_output_format_convert_to_qir() -> None:
 
     assert isinstance(result, QIRProgram)
     assert result.profile == QIRProfile.ADAPTIVE
+    result.cleanup()
     assert "@__quantum__qis__h__body" in result.to_llvm_ir()
     assert not result.is_valid
 
@@ -1335,7 +1358,7 @@ def test_runtime_pauli_rotations_compile_and_export(gate: str, native_entangler:
         ("inverse", "cz", 0),
         ("sum", "rzz", 1),
         ("diagonal", "cz", 2),
-        ("diagonal_reversed", "bounded_rzz", 2),
+        ("diagonal_reversed", "bounded_rzz", 1),
         ("cartan", "cz", 2),
         ("cartan", "ecr", 2),
         ("cartan", "iswap", 2),
@@ -1409,8 +1432,6 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
     assert result.count_ops().get(native, 0) <= expected_entanglers
     if shape == "cartan" and entangler == "rzz":
         assert sum(result.count_ops().get(gate, 0) for gate in ["rx", "rz"]) <= 12
-    if entangler == "bounded_rzz":
-        assert all(0 <= item.operation.params[0] <= np.pi / 2 for item in result.data if item.operation.name == native)
     for values in [
         (0.0, 0.0, 0.0),
         (0.0, np.pi / 2, 0.0),
@@ -1421,8 +1442,13 @@ def test_symbolic_pauli_composition_preserves_phase_and_native_cost(
         (1e300, -1e300, 1e20),
     ]:
         bindings = dict(zip([a, b, c], values, strict=True))
+        bound = result.assign_parameters(bindings, strict=False)
+        if entangler == "bounded_rzz":
+            assert all(
+                0 <= item.operation.params[0] <= np.pi / 2 for item in bound.data if item.operation.name == native
+            )
         assert np.allclose(
-            Operator.from_circuit(result.assign_parameters(bindings, strict=False)).data,
+            Operator.from_circuit(bound).data,
             Operator(source.assign_parameters(bindings, strict=False)).data,
             atol=1e-10,
             rtol=0,
@@ -1901,6 +1927,18 @@ if (c) { x q; }
         valid.compile_for_target(TargetEnvironment(target, payload))
 
 
+def test_duration_unit_seconds() -> None:
+    """Convert scaled QDMI ticks without guessing the length of custom units."""
+    unit = CompilerTarget.DurationUnit
+    assert unit("cs", 2.5).seconds == pytest.approx(0.025)
+    assert unit("ms", 1.0).seconds == pytest.approx(1e-3, abs=0)
+    assert unit("Ms", 1.0).seconds == pytest.approx(1e6, abs=0)
+    assert unit("qs", 1.0).seconds == pytest.approx(1e-30, abs=0)
+    assert unit("Qs", 1.0).seconds == pytest.approx(1e30, abs=0)
+    assert unit("Qs", 1e300).seconds is None
+    assert unit("cycle", 1.0).seconds is None
+
+
 def test_compiler_target_constructors_preserve_python_api() -> None:
     """Construct every target metadata type and target overload."""
     duration_unit = CompilerTarget.DurationUnit("ns", 1.0)
@@ -2228,9 +2266,10 @@ def test_qco_program_textual_passes_preserve_routed_layout() -> None:
     source.h(0)
     source.rx(0.3, 1)
     source.rz(0.7, 2)
+    # A directed cycle keeps all three interactions after CNOT resynthesis.
     source.cx(0, 1)
     source.cx(1, 2)
-    source.cx(0, 2)
+    source.cx(2, 0)
     target = CompilerTarget(
         3,
         connectivity=CompilerTarget.Connectivity([(0, 1), (1, 2)]),
@@ -2307,13 +2346,23 @@ def test_qco_program_invalid_target_pipeline_preserves_input() -> None:
 
 
 def test_qco_program_reuses_qubits() -> None:
-    """Both Python reuse APIs reduce independent single-qubit allocations."""
-    source = 'OPENQASM 3; include "stdgates.inc"; qubit a; qubit b; h a; h b; measure a; measure b;'
+    """Both APIs reuse a single qubit and preserve both measurements."""
+    source = """
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit a; qubit b;
+    h a; h b;
+    bit[2] c;
+    c[0] = measure a;
+    c[1] = measure b;
+    """
     program = QCProgram.from_openqasm_str(source).to_qco()
     for method in ("reuse_qubits", "run_qubit_reuse_pipeline"):
         reused = program.copy()
         getattr(reused, method)()
-        assert reused.inspect().num_qubits == 1
+        info = reused.inspect()
+        assert info.num_qubits == 1
+        assert info.gate_counts["measure"] == 2
 
 
 def test_typed_passes_preserve_full_unitary() -> None:

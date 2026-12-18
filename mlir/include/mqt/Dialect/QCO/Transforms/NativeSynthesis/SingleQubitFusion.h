@@ -13,6 +13,7 @@
 #include "mqt/Compiler/Target.h"
 
 #include "mlir/Rewrite/FrozenRewritePatternSet.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
@@ -23,6 +24,7 @@ class ModuleOp;
 class Operation;
 class RewritePatternSet;
 class RewriterBase;
+class Value;
 } // namespace mlir
 
 namespace mlir::qco {
@@ -59,6 +61,12 @@ private:
   std::optional<FrozenRewritePatternSet> runtimePatterns_;
 };
 
+/// Fuse a run of native numeric gates starting at a known head.
+LogicalResult fuseNativeRun(RewriterBase& rewriter, UnitaryOpInterface head,
+                            const CompilerTarget::SynthesisBasis& basis,
+                            SynthesisPhases* phases,
+                            function_ref<Value(double)> constant);
+
 /// Populates @p patterns with the single-qubit run fusion rewrite for
 /// @p basis (the reusable core of `fuse-single-qubit-unitary-runs`).
 ///
@@ -73,8 +81,8 @@ void populateFuseSingleQubitUnitaryRunsPatterns(
 /// The patterns emit @p basis directly. @p target supplies native gate support.
 /// Native fusion uses direct Euler identities and forwards phase-only U factors
 /// when no angle addition is needed. Other supported parameterized runs are
-/// preserved. General quaternion composition is reserved for controlled U
-/// bodies and standalone fusion without a target.
+/// preserved. Standalone fusion can use quaternion composition for
+/// positional runtime inputs.
 void populateParameterizedSingleQubitRunCompositionPatterns(
     RewritePatternSet& patterns, const CompilerTarget::SynthesisBasis& basis,
     const CompilerTarget* target = nullptr);

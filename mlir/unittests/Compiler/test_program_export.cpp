@@ -19,7 +19,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
-#include "mqt/Dialect/QIR/Builder/QIRProgramBuilder.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Support/Passes.h"
@@ -140,6 +139,16 @@ bit[2] c = measure q;
   EXPECT_TRUE(mlir::succeeded(adaptiveQIR));
 }
 
+static void expectOneAfterReimport(const OpenQASMProgram& output) {
+  auto restored = QCProgram::fromOpenQASMString(output.source());
+  MQT_ASSERT_SUCCESS(restored);
+  auto qco = std::move(*restored).intoQCO();
+  MQT_ASSERT_SUCCESS(qco);
+  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
+  MQT_ASSERT_SUCCESS(counts);
+  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 1}}));
+}
+
 TEST_F(CompilerPipelineTest, OpenQASMExportPreservesConditionalArrayAngles) {
   auto program = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     array[angle[8], 2] angles = {0.0, pi/2};
@@ -154,13 +163,7 @@ TEST_F(CompilerPipelineTest, OpenQASMExportPreservesConditionalArrayAngles) {
   MQT_ASSERT_SUCCESS(program);
   auto exported = std::move(*program).intoOpenQASM3();
   ASSERT_TRUE(succeeded(exported));
-  auto restored = QCProgram::fromOpenQASMString(exported->source());
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  ASSERT_TRUE(succeeded(qco));
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-  ASSERT_TRUE(succeeded(counts));
-  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 1}}));
+  expectOneAfterReimport(*exported);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASM2UnrollsLoopsWithBoundCallArguments) {
@@ -193,13 +196,7 @@ TEST_F(CompilerPipelineTest, OpenQASM2UnrollsLoopsWithBoundCallArguments) {
   MQT_ASSERT_SUCCESS(compiled);
 
   for (const auto* output : {&*direct, &std::get<OpenQASMProgram>(*compiled)}) {
-    auto restored = QCProgram::fromOpenQASMString(output->source());
-    MQT_ASSERT_SUCCESS(restored);
-    auto qco = std::move(*restored).intoQCO();
-    MQT_ASSERT_SUCCESS(qco);
-    auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-    MQT_ASSERT_SUCCESS(counts);
-    EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 1}}));
+    expectOneAfterReimport(*output);
   }
 }
 
@@ -226,13 +223,60 @@ TEST_F(CompilerPipelineTest, OpenQASM3ExportsMemoryWrittenByHelper) {
   MQT_ASSERT_SUCCESS(program);
   auto output = std::move(*program).intoOpenQASM3();
   MQT_ASSERT_SUCCESS(output);
-  auto restored = QCProgram::fromOpenQASMString(output->source());
-  MQT_ASSERT_SUCCESS(restored);
-  auto qco = std::move(*restored).intoQCO();
-  MQT_ASSERT_SUCCESS(qco);
-  auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
-  MQT_ASSERT_SUCCESS(counts);
-  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 1}}));
+  expectOneAfterReimport(*output);
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3FoldsAnglesWithReturnedStorage) {
+  auto program = QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+      %one = arith.constant 1.0 : f64
+      %two = math.exp2 %one : f64
+      %halfPi = arith.constant 1.5707963267948966 : f64
+      %angle = arith.mulf %two, %halfPi : f64
+      %q = qc.alloc : !qc.qubit
+      cf.br ^measure
+    ^measure:
+      %zero = arith.constant 0 : index
+      qc.ry(%angle) %q : !qc.qubit
+      %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %bit = qc.measure %q : !qc.qubit -> i1
+      cbit.store %bit, %bits[%zero] : !cbit.reg<1>
+      return %bits : !cbit.reg<1>
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  auto output = std::move(*program).intoOpenQASM3();
+  MQT_ASSERT_SUCCESS(output);
+  expectOneAfterReimport(*output);
+}
+
+TEST_F(CompilerPipelineTest, FoldsDeadOperationsWithReturnedStorage) {
+  for (const auto* body : {
+           R"mlir(%true = arith.constant true
+                  cf.assert %true, "always true")mlir",
+           R"mlir(qc.inv(%inner = %q) { qc.yield } : !qc.qubit)mlir",
+           R"mlir(%slot = memref.alloc() : memref<2xi64>
+                  memref.dealloc %slot : memref<2xi64>)mlir",
+       }) {
+    SCOPED_TRACE(body);
+    auto program = QCProgram::fromMLIRString(std::string(R"mlir(module {
+          func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+            %q = qc.alloc : !qc.qubit
+        )mlir") + body + R"mlir(
+            qc.x %q : !qc.qubit
+            %bits = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+            %zero = arith.constant 0 : index
+            %bit = qc.measure %q : !qc.qubit -> i1
+            cbit.store %bit, %bits[%zero] : !cbit.reg<1>
+            return %bits : !cbit.reg<1>
+          }
+        })mlir");
+    MQT_ASSERT_SUCCESS(program);
+    MQT_ASSERT_SUCCESS(program->copy().intoQIR(QIRProfile::Adaptive));
+    auto output = std::move(*program).intoOpenQASM3();
+    MQT_ASSERT_SUCCESS(output);
+    expectOneAfterReimport(*output);
+  }
 }
 
 TEST_F(CompilerPipelineTest, TypedOpenQASMExportReportsUnsupportedQC) {

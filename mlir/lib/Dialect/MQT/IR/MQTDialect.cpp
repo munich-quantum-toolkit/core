@@ -57,6 +57,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 
 using namespace mlir;
 using namespace mlir::mqt;
@@ -432,8 +433,11 @@ verifyInputGroup(FunctionOpInterface function, Operation* operation,
 }
 
 [[nodiscard]] static LogicalResult
-verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
-  if (failed(verifyName(operation, attribute))) {
+verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
+  const auto registerName = MQTDialect::RegisterNameAttrHelper::getNameStr();
+  const auto views = MQTDialect::RegisterViewsAttrHelper::getNameStr();
+  if (attribute.getName() == registerName &&
+      failed(verifyName(operation, attribute))) {
     return failure();
   }
   if (!isRegisterAllocation(operation)) {
@@ -451,10 +455,9 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
   }
 
   // Only the first named register checks uniqueness across the entry block.
-  const auto registerName = attribute.getName();
   for (auto* prev = operation->getPrevNode(); prev != nullptr;
        prev = prev->getPrevNode()) {
-    if (prev->hasAttr(registerName)) {
+    if (prev->hasAttr(registerName) || prev->hasAttr(views)) {
       return success();
     }
   }
@@ -465,12 +468,69 @@ verifyRegisterName(Operation* operation, const NamedAttribute attribute) {
       names.insert(input);
     }
   }
+  struct Parts {
+    uint64_t width;
+    DenseSet<int64_t> positions;
+  };
+  DenseMap<StringAttr, Parts> parts;
   for (auto* candidate = operation; candidate != nullptr;
        candidate = candidate->getNextNode()) {
     if (auto name = candidate->getAttrOfType<StringAttr>(registerName);
         name && !names.insert(name).second) {
       return candidate->emitError()
              << "duplicate program name '" << name.getValue() << "'";
+    }
+    auto raw = candidate->getAttr(views);
+    if (!raw) {
+      continue;
+    }
+    auto list = dyn_cast<ArrayAttr>(raw);
+    auto type = candidate->getNumResults() == 1
+                    ? dyn_cast<ShapedType>(candidate->getResult(0).getType())
+                    : ShapedType{};
+    if (!list || list.empty() || !type || !type.hasStaticShape() ||
+        type.getRank() != 1 ||
+        !isa<qc::QubitType, qco::QubitType>(type.getElementType())) {
+      return candidate->emitError("expected views of a fixed qubit register");
+    }
+    llvm::SmallDenseSet<StringAttr> localNames;
+    for (auto entry : list) {
+      auto view = dyn_cast<RegisterViewAttr>(entry);
+      if (!view || view.getSlots().empty() ||
+          view.getName().getValue().empty() ||
+          view.getName().getValue().contains('\0')) {
+        return candidate->emitError("expected a non-empty named register view");
+      }
+      auto name = view.getName();
+      const auto width = view.getWidth();
+      const bool continuation = width && parts.contains(name);
+      if (!localNames.insert(name).second ||
+          (!continuation && !names.insert(name).second)) {
+        return candidate->emitError()
+               << "duplicate program name '" << name.getValue() << "'";
+      }
+      if (width) {
+        auto& part = parts.try_emplace(name, *width).first->second;
+        if (part.width != *width ||
+            view.getSlots().size() != view.getPositions().size()) {
+          return candidate->emitError("inconsistent register view dimensions");
+        }
+        for (auto pos : view.getPositions()) {
+          if (pos < 0 || std::cmp_greater_equal(pos, *width) ||
+              !part.positions.insert(pos).second) {
+            return candidate->emitError(
+                "register view positions must be distinct and in bounds");
+          }
+        }
+      }
+      llvm::SmallDenseSet<int64_t> seen;
+      for (auto slot : view.getSlots()) {
+        if (slot < 0 || slot >= type.getDimSize(0) ||
+            !seen.insert(slot).second) {
+          return candidate->emitError(
+              "register view slots must be distinct and in bounds");
+        }
+      }
     }
   }
   return success();
@@ -551,8 +611,9 @@ MQTDialect::verifyOperationAttribute(Operation* operation,
   if (attribute.getName() == UnitaryAttrHelper::getNameStr()) {
     return verifyUnitaryFunction(operation, attribute);
   }
-  if (attribute.getName() == RegisterNameAttrHelper::getNameStr()) {
-    return verifyRegisterName(operation, attribute);
+  if (attribute.getName() == RegisterNameAttrHelper::getNameStr() ||
+      attribute.getName() == RegisterViewsAttrHelper::getNameStr()) {
+    return verifyRegisterNames(operation, attribute);
   }
   if (attribute.getName() == SourceNameAttrHelper::getNameStr()) {
     if (!isa<FunctionOpInterface>(operation)) {

@@ -920,6 +920,15 @@ TEST(CompilerTargetTest, PreservesCalibrationAndResolvesHomogeneousBasis) {
   EXPECT_EQ(target.operations()[1].fidelity(), 0.98);
   EXPECT_TRUE(target.supports(GateKind::CZ, {1, 2}));
   EXPECT_FALSE(target.supports(GateKind::CZ, {2, 1}));
+  EXPECT_FALSE(target.hasUniformOperationSupport());
+  EXPECT_TRUE(target.hasUniformRoutingCosts());
+  const auto localRZZ = valid(OperationCapability::create(
+      "rzz", 2, 1, {valid(SiteTuple::create({1, 2}))}));
+  const auto partial = valid(
+      Target::create(3, Connectivity::fromCouplings(chain),
+                     NativeOperations::fromOperations({globalU, cz, localRZZ}),
+                     valid(DurationUnit::create("ns", 1.))));
+  EXPECT_FALSE(partial.hasUniformRoutingCosts());
   ASSERT_TRUE(target.synthesisBasis());
   EXPECT_EQ(target.synthesisBasis()->singleQubit, Target::SingleQubitBasis::U);
   EXPECT_EQ(target.synthesisBasis()->entangler->gate, GateKind::CZ);
@@ -1201,6 +1210,11 @@ TEST(CompilerTargetTest, MatchesFixedParametersAndPreservesPlacements) {
   EXPECT_FALSE(target.supportsOperation("r", 1, 2));
   EXPECT_FALSE(target.synthesisBasis());
   const std::array<SiteId, 1> site{0};
+  const auto parameter = [](size_t index) {
+    EXPECT_EQ(index, 0U) << "The second parameter is unrestricted";
+    return std::numbers::pi / 2.;
+  };
+  EXPECT_TRUE(target.findOperation("r", 1, 2, parameter, site, 0).capability);
   EXPECT_TRUE(target.supportsOperation("r", 1, 2, site,
                                        {std::numbers::pi / 2., std::nullopt}));
   EXPECT_FALSE(target.supportsOperation("r", 1, 2, std::array<SiteId, 1>{1},
@@ -1463,6 +1477,7 @@ TEST(CompilerTargetTest, ClassifiesEveryEntangler) {
   using Entangler = std::tuple<GateKind, std::string_view, size_t>;
   const std::array entanglers{
       Entangler{GateKind::CZ, "cz", 0},
+      Entangler{GateKind::CP, "cp", 1},
       Entangler{GateKind::RXX, "rxx", 1},
       Entangler{GateKind::RYY, "ryy", 1},
       Entangler{GateKind::RZZ, "rzz", 1},

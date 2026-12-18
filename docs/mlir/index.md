@@ -79,6 +79,10 @@ When writing IR or a transformation, observe these requirements:
   use counts, positional correspondence, and complete registers at function and
   region boundaries.
 
+Define each physical site once with `qco.static` in the entry block of the
+`mqt.entry_point` function. Pass that qubit as an argument when a helper needs
+it. This also applies to MLIR modules supplied to `--run-pipeline`.
+
 A QC reference buffer can group qubits that already exist. Its QCO counterpart
 is `qtensor.from_elements`. After placement, the buffer holds references to
 physical sites. You can discard this buffer with slots still extracted. The
@@ -102,6 +106,24 @@ renumber those indices; it does not change the qubits they denote. Overlapping
 views may be used sequentially, but their overlapping resources cannot be
 separate quantum operands of one operation. Each conversion documents which view
 representations it accepts.
+
+`qtensor.split` partitions a complete register into a prefix and suffix. Its
+index is the prefix length and can be computed at runtime. Zero and the register
+length are valid cuts. `qtensor.join` concatenates complete registers in operand
+order. Joining the suffix before the prefix rotates the indexing without moving
+the qubits. QC releases the original allocation once both slices have reached
+the end of their lifetime in the same block. QC import reconstructs disjoint
+slices borrowed by helper calls from their ordered references.
+
+Placement needs a constant allocation size even when the register type has a
+dynamic dimension. For OpenQASM 3 and targets without indexed access, the
+compiler brings each selected qubit to a fixed wire with conditional swaps and
+reverses those swaps after use. This emits one copy of the operation. When a
+single bit determines the position, only its two possible values participate.
+More general indices can require one comparison per candidate wire. When
+submitting a runtime view to an all-to-all device with uniform gate support,
+select `ProgramFormat.QIR_ADAPTIVE_MODULE` for indexed placement. The DDSIM CLI
+uses adaptive QIR for QCO and JEFF inputs to `simulate`.
 
 For example, this helper borrows one qubit. The caller restores it before
 passing the complete register to the next loop iteration:

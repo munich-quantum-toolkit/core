@@ -230,6 +230,13 @@ LogicalResult InsertOp::verify() {
   return success();
 }
 
+bool InsertOp::maySimplifyAccess() {
+  auto source = getScalar().getDefiningOp<ExtractOp>();
+  return (source && source.getOutTensor() == getDest()) ||
+         llvm::any_of(getResult().getUsers(),
+                      [](Operation* user) { return isa<ExtractOp>(user); });
+}
+
 void InsertOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                            MLIRContext* context) {
   results.add<FoldInsertAfterExtract, CommuteInsertExtractChains>(context);

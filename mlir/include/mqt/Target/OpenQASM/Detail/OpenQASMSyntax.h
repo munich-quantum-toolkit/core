@@ -40,8 +40,7 @@ enum class ScalarKind : uint8_t { Bool, Int, Uint, Float, Angle };
 /// @defgroup ParseVocabulary Parser vocabulary
 /// The vocabulary the parser hands to a sink.
 ///
-/// Expressions use IDs in the persistent syntax arena. Gate-call arrays borrow
-/// parser-local storage until the builder records the statement.
+/// Expressions use IDs in the persistent syntax arena.
 
 /// @ingroup ParseVocabulary
 /// A (sub-)expression.
@@ -55,6 +54,7 @@ struct Expr {
     FloatCast,
     Bool,
     Identifier,
+    Call,
     IntCast,
     BoolCast,
     BitCast,
@@ -163,38 +163,35 @@ struct BitReference {
   StringRef identifier;
   std::optional<SyntaxExpressionId> index = std::nullopt;
   std::optional<Slice> slice;
-  std::vector<SyntaxExpressionId> additionalIndices{};
-};
-
-/// @ingroup ParseVocabulary
-/// A parsed gate call.
-///
-/// Array members are borrowed for the duration of the sink call.
-struct GateCall {
-  SMLoc loc;
-  StringRef identifier;
-  ArrayRef<Modifier> modifiers;
-  ArrayRef<SyntaxExpressionId> parameters;
-  ArrayRef<Operand> operands;
+  std::vector<SyntaxExpressionId> additionalIndices;
 };
 
 using SyntaxStatementId = uint32_t;
 using SyntaxIncludeContextId = uint32_t;
 
 struct SyntaxExpression {
-  Expr::Kind kind = Expr::Kind::Int;
   SMLoc location;
+  /// The value of an `Int` literal, or 0 or 1 for a `Bool` literal.
   uint64_t integer = 0;
   double floatingPoint = 0.0;
-  bool boolean = false;
+  /// The name or literal text of the expression.
+  ///
+  /// An `Int` literal that does not fit into 64 bits keeps its spelling here;
+  /// read it through `wideInteger`.
   StringRef identifier;
-  StringRef wideInteger;
-  std::optional<uint64_t> hardwareQubit;
   std::optional<SyntaxExpressionId> lhs;
   std::optional<SyntaxExpressionId> rhs;
   std::optional<Slice> slice;
   std::optional<SyntaxExpressionId> step;
-  std::vector<SyntaxExpressionId> additionalIndices{};
+  // Declared after the 4-byte-aligned members to fill their tail padding.
+  Expr::Kind kind = Expr::Kind::Int;
+  /// Call arguments or the indices following the first subscript.
+  std::vector<SyntaxExpressionId> operands;
+
+  /// The spelling of an `Int` literal that does not fit into 64 bits, or empty.
+  [[nodiscard]] StringRef wideInteger() const {
+    return kind == Expr::Kind::Int ? identifier : StringRef();
+  }
 };
 
 struct SyntaxGateCall {
@@ -219,6 +216,7 @@ struct SyntaxScalarDeclaration {
 struct SyntaxAssignment {
   BitReference target;
   SyntaxExpressionId value = 0;
+  std::optional<SyntaxExpressionId> compoundLhs;
 };
 
 struct SyntaxArrayInitializer {
@@ -227,11 +225,17 @@ struct SyntaxArrayInitializer {
 };
 
 struct SyntaxArrayDeclaration {
+  bool output = false;
   ScalarKind kind = ScalarKind::Int;
   StringRef identifier;
   std::optional<SyntaxExpressionId> elementWidth;
   std::vector<SyntaxExpressionId> dimensions;
   std::optional<SyntaxArrayInitializer> initializer;
+};
+
+struct SyntaxAlias {
+  StringRef identifier;
+  std::vector<Operand> operands;
 };
 
 struct SyntaxQubitDeclaration {
@@ -255,10 +259,27 @@ struct SyntaxReset {
   Operand operand;
 };
 
+struct DurationLiteral {
+  std::variant<uint64_t, double> value;
+  StringRef unit;
+};
+
+struct DurationReference {
+  SMLoc location;
+  StringRef identifier;
+};
+
+using SyntaxDuration = std::variant<DurationLiteral, DurationReference>;
+
+struct SyntaxDurationDeclaration {
+  StringRef identifier;
+  SyntaxDuration initializer;
+  bool isConst = false;
+};
+
 struct SyntaxDelay {
   Operand operand;
-  std::variant<uint64_t, double> duration;
-  StringRef unit;
+  SyntaxDuration duration;
 };
 
 struct SyntaxBarrier {
@@ -271,6 +292,35 @@ struct SyntaxGateDefinition {
   std::vector<StringRef> parameters;
   std::vector<StringRef> qubits;
   std::vector<SyntaxStatementId> body;
+};
+
+struct SyntaxSubroutineType {
+  bool bitVector = false;
+  ScalarKind scalar = ScalarKind::Int;
+  std::optional<SyntaxExpressionId> width;
+  std::optional<bool> readonly;
+  std::vector<SyntaxExpressionId> dimensions;
+  std::optional<SyntaxExpressionId> rank;
+};
+
+struct SyntaxSubroutineParameter {
+  SyntaxSubroutineType type;
+  StringRef identifier;
+};
+
+struct SyntaxSubroutineDefinition {
+  StringRef identifier;
+  std::vector<SyntaxSubroutineParameter> parameters;
+  std::optional<SyntaxSubroutineType> result;
+  std::vector<SyntaxStatementId> body;
+};
+
+struct SyntaxReturn {
+  std::optional<SyntaxExpressionId> value;
+};
+
+struct SyntaxSubroutineCallStatement {
+  SyntaxExpressionId call = 0;
 };
 
 struct SyntaxIf {
@@ -318,13 +368,14 @@ struct SyntaxStandardLibraryInclude {
   StandardLibraryKind kind = StandardLibraryKind::StdGates;
 };
 
-using SyntaxStatementData =
-    std::variant<SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
-                 SyntaxArrayDeclaration, SyntaxAssignment,
-                 SyntaxQubitDeclaration, SyntaxBitDeclaration,
-                 SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier,
-                 SyntaxGateCall, SyntaxGateDefinition, SyntaxIf, SyntaxFor,
-                 SyntaxWhile, SyntaxSwitch, SyntaxBreak, SyntaxContinue>;
+using SyntaxStatementData = std::variant<
+    SyntaxStandardLibraryInclude, SyntaxScalarDeclaration,
+    SyntaxDurationDeclaration, SyntaxArrayDeclaration, SyntaxAssignment,
+    SyntaxAlias, SyntaxQubitDeclaration, SyntaxBitDeclaration,
+    SyntaxMeasurement, SyntaxReset, SyntaxDelay, SyntaxBarrier, SyntaxGateCall,
+    SyntaxGateDefinition, SyntaxIf, SyntaxFor, SyntaxWhile, SyntaxSwitch,
+    SyntaxBreak, SyntaxContinue, SyntaxSubroutineDefinition, SyntaxReturn,
+    SyntaxSubroutineCallStatement>;
 
 struct SyntaxStatement {
   SMLoc location;
@@ -363,33 +414,14 @@ struct SyntaxDiagnostic {
 class SyntaxBuilder {
 public:
   [[nodiscard]] SyntaxExpressionId addExpression(SyntaxExpression expression);
+  /// Append a statement to the body that is currently being parsed.
+  void addStatement(SMLoc location, SyntaxStatementData data);
   [[nodiscard]] LogicalResult error(SMLoc location, const Twine& message);
   [[nodiscard]] LogicalResult version(SMLoc location, Version value);
   [[nodiscard]] LogicalResult include(SMLoc location, StringRef filename);
   [[nodiscard]] LogicalResult
-  scalarDecl(SMLoc location, ScalarKind kind, StringRef identifier,
-             std::optional<SyntaxExpressionId> size,
-             std::optional<SyntaxExpressionId> initializer, bool isConst,
-             IOQualifier io);
-  [[nodiscard]] LogicalResult assignment(SMLoc location,
-                                         const BitReference& target,
-                                         SyntaxExpressionId value);
-  [[nodiscard]] LogicalResult arrayDecl(SMLoc location,
-                                        SyntaxArrayDeclaration declaration);
-  [[nodiscard]] LogicalResult
-  qubitRegister(SMLoc location, StringRef identifier,
-                std::optional<SyntaxExpressionId> size);
-  [[nodiscard]] LogicalResult
-  classicalRegister(SMLoc location, StringRef identifier,
-                    std::optional<SyntaxExpressionId> size,
-                    std::optional<SyntaxExpressionId> initializer, bool output);
-  [[nodiscard]] LogicalResult
-  measure(SMLoc location, const BitReference* target, const Operand& source);
-  [[nodiscard]] LogicalResult reset(SMLoc location, const Operand& operand);
-  [[nodiscard]] LogicalResult delay(SMLoc location, SyntaxDelay delay);
-  [[nodiscard]] LogicalResult barrier(SMLoc location,
-                                      ArrayRef<Operand> operands);
-  [[nodiscard]] LogicalResult gateCall(const GateCall& call);
+  subroutineDefinition(SMLoc location, SyntaxSubroutineDefinition definition,
+                       function_ref<LogicalResult()> continuation);
   [[nodiscard]] LogicalResult
   gateDefinition(SMLoc location, StringRef identifier,
                  ArrayRef<StringRef> parameters, ArrayRef<StringRef> qubits,
@@ -402,8 +434,6 @@ public:
   [[nodiscard]] LogicalResult
   forStmt(SMLoc location, SyntaxFor loop,
           function_ref<LogicalResult()> continuation);
-  [[nodiscard]] LogicalResult breakStmt(SMLoc location);
-  [[nodiscard]] LogicalResult continueStmt(SMLoc location);
   [[nodiscard]] LogicalResult
   whileStmt(SMLoc location, SyntaxExpressionId condition,
             function_ref<LogicalResult()> continuation);
@@ -438,9 +468,6 @@ public:
       std::vector<SyntaxIncludeContext> contexts);
 
 private:
-  [[nodiscard]] SyntaxGateCall copyGateCall(const GateCall& call);
-  [[nodiscard]] SyntaxStatementId addStatement(SMLoc location,
-                                               SyntaxStatementData data);
   [[nodiscard]] FailureOr<std::vector<SyntaxStatementId>>
   parseNestedBody(function_ref<LogicalResult()> continuation);
 

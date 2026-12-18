@@ -16,6 +16,7 @@
 #include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
 #include "dd/ComplexNumbers.hpp"
+#include "dd/ComplexTable.hpp"
 #include "dd/ComplexValue.hpp"
 #include "dd/ComputeTable.hpp"
 #include "dd/DDDefinitions.hpp"
@@ -25,11 +26,9 @@
 #include "dd/Node.hpp"
 #include "dd/Package_fwd.hpp" // IWYU pragma: export
 #include "dd/Pauli.hpp"
-#include "dd/RealNumber.hpp"
-#include "dd/RealNumberUniqueTable.hpp"
-#include "dd/UnaryComputeTable.hpp"
 #include "dd/UniqueTable.hpp"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -41,22 +40,28 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <random>
-#include <ranges>
 #include <span>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
 namespace dd {
+
+/// Draw a uniform sample from [0, 1) from the upper 53 bits of one draw.
+///
+/// libstdc++ computes `std::uniform_real_distribution` in `long double`, which
+/// AArch64 Linux emulates in software.
+[[nodiscard]] inline fp sampleUniform(std::mt19937_64& mt) {
+  return static_cast<fp>(mt() >> 11U) * 0x1.0p-53;
+}
 
 /// A qubit to sample, or a fixed classical bit in the output.
 using SamplingOutput = std::variant<Qubit, bool>;
@@ -76,6 +81,8 @@ using SamplingOutput = std::variant<Qubit, bool>;
 /// tables, compute tables, and memory managers, which are used to manage the
 /// nodes of the decision diagrams.
 class Package {
+  /// Gives tests access to tables and storage.
+  friend struct PackageInternals;
 
   ///
   /// Construction, destruction, information, and reset
@@ -116,7 +123,6 @@ private:
   std::size_t nqubits;
   DDPackageConfig config_;
 
-public:
   /// The memory manager for vector nodes
   MemoryManager vMemoryManager{
       MemoryManager::create<vNode>(config_.utVecInitialAllocationSize),
@@ -125,26 +131,6 @@ public:
   MemoryManager mMemoryManager{
       MemoryManager::create<mNode>(config_.utMatInitialAllocationSize),
   };
-  /// The memory manager for complex numbers
-  ///
-  /// @note The real and imaginary part of complex numbers are treated
-  /// separately. Hence, it suffices for the manager to only manage real
-  /// numbers.
-  MemoryManager cMemoryManager{MemoryManager::create<RealNumber>()};
-
-  /// Get the memory manager for a given type
-  ///
-  /// @tparam T The type to get the manager for
-  /// @return A reference to the manager
-  template <class T> [[nodiscard]] auto& getMemoryManager() {
-    if constexpr (std::is_same_v<T, vNode>) {
-      return vMemoryManager;
-    } else if constexpr (std::is_same_v<T, mNode>) {
-      return mMemoryManager;
-    } else if constexpr (std::is_same_v<T, RealNumber>) {
-      return cMemoryManager;
-    }
-  }
 
   /// The unique table used for vector nodes
   UniqueTable vUniqueTable{
@@ -164,152 +150,110 @@ public:
           .maxBuckets = config_.utMaxNumBucket,
       },
   };
-  /// The unique table used for complex numbers
-  ///
-  /// @note The table actually only stores real numbers in the interval [0, 1],
-  /// but is used to manages all complex numbers throughout the package.
-  /// @see RealNumberUniqueTable
-  RealNumberUniqueTable cUniqueTable{cMemoryManager};
-  ComplexNumbers cn{cUniqueTable};
+  ComplexTable cUniqueTable;
 
-  /// Get the unique table for a given type
-  ///
-  /// @tparam T The type to get the unique table for
-  /// @return A reference to the unique table
-  template <class T> [[nodiscard]] auto& getUniqueTable() {
-    if constexpr (std::is_same_v<T, vNode>) {
-      return vUniqueTable;
-    } else if constexpr (std::is_same_v<T, mNode>) {
-      return mUniqueTable;
-    } else if constexpr (std::is_same_v<T, RealNumber>) {
-      return cUniqueTable;
-    }
-  }
+public:
+  /// Interns the complex weights of this package's DDs.
+  ComplexNumbers cn{cUniqueTable, config_.exactMatrixWeights};
 
-  /// Add the DD to a tracking hashset and update its reference count.
+  /// Acquire a reference that keeps a DD alive during garbage collection.
   ///
   /// @tparam Node The node type of the edge.
   /// @param e The edge to increase the reference count of.
   template <class Node> void incRef(const Edge<Node>& e) {
     if (Edge<Node>::trackingRequired(e)) {
-      roots.addToRoots(e);
+      ++roots<Node>()[e];
     }
   }
 
-  /// Decrease the DD's reference count and remove it from the tracking hashset
-  /// if the count hits zero.
+  /// Release a reference acquired with @ref incRef.
   ///
   /// @tparam Node The node type of the edge.
   /// @param e The edge to decrease the reference count of.
   /// @pre Every tracked edge has a reference in this package.
   template <class Node> void decRef(const Edge<Node>& e) {
     if (Edge<Node>::trackingRequired(e)) {
-      roots.removeFromRoots(e);
-    }
-  }
-
-  template <class Node> [[nodiscard]] auto& getRootSet() noexcept {
-    return roots.getRoots<Node>();
-  }
-
-private:
-  struct RootSetManager {
-    template <class Node> struct RootEqual {
-      bool operator()(const Edge<Node>& a, const Edge<Node>& b) const noexcept {
-        return a.p == b.p && a.w.r == b.w.r && a.w.i == b.w.i;
-      }
-    };
-    template <class Node>
-    using RootSet = std::unordered_map<Edge<Node>, std::size_t,
-                                       std::hash<Edge<Node>>, RootEqual<Node>>;
-
-    /// Add to respective root set.
-    template <class Node> void addToRoots(const Edge<Node>& e) {
-      ++getRoots<Node>()[e];
-    }
-
-    /// Remove from respective root set.
-    template <class Node> void removeFromRoots(const Edge<Node>& e) {
-      auto& set = getRoots<Node>();
+      auto& set = roots<Node>();
       const auto it = set.find(e);
       assert(it != set.end() && "Edge is not part of the root set.");
       if (--it->second == 0U) {
         set.erase(it);
       }
     }
+  }
 
-    /// Execute mark() → op() → unmark().
-    template <class Result, typename Fn> Result execute(Fn& op) noexcept {
-      mark();
-      Result res = op();
-      unmark();
-      return res;
+  /// Check whether a DD is safe from garbage collection.
+  ///
+  /// @return True if the package holds a reference to @p e, or if @p e needs
+  /// none because it is a terminal with a static weight.
+  template <class Node>
+  [[nodiscard]] bool holdsReference(const Edge<Node>& e) const {
+    return referenceCount(e) != 0U || !Edge<Node>::trackingRequired(e);
+  }
+
+  /// Get the number of references that the package holds to @p e.
+  template <class Node>
+  [[nodiscard]] size_t referenceCount(const Edge<Node>& e) const {
+    return roots<Node>().lookup(e);
+  }
+
+  /// Get the number of distinct vector (`vNode`) or matrix (`mNode`) DDs that
+  /// hold references.
+  template <class Node> [[nodiscard]] size_t numReferencedDDs() const {
+    return roots<Node>().size();
+  }
+
+private:
+  /// Identify a referenced DD by its node and its canonical weight.
+  template <class Node> struct RootInfo {
+    static Edge<Node> getEmptyKey() {
+      return {.p = llvm::DenseMapInfo<Node*>::getEmptyKey(),
+              .w = Complex::zero()};
     }
-
-    /// Clear all root sets.
-    void reset() {
-      vRoots.clear();
-      mRoots.clear();
+    static Edge<Node> getTombstoneKey() {
+      return {.p = llvm::DenseMapInfo<Node*>::getTombstoneKey(),
+              .w = Complex::zero()};
     }
-
-  private:
-    /// Mark edges contained in @p roots.
-    template <class Node> static void mark(const RootSet<Node>& roots) {
-      for (auto& edge : roots | std::views::keys) {
-        edge.mark();
-      }
+    static unsigned getHashValue(const Edge<Node>& e) {
+      // A membership query must not dereference an unretained weight.
+      using Key = std::pair<Node*, ComplexEntry*>;
+      return llvm::DenseMapInfo<Key>::getHashValue({e.p, e.w.tagged_});
     }
-
-    /// Unmark edges contained in @p roots.
-    template <class Node> static void unmark(const RootSet<Node>& roots) {
-      for (auto& edge : roots | std::views::keys) {
-        edge.unmark();
-      }
+    static bool isEqual(const Edge<Node>& a, const Edge<Node>& b) {
+      return a.p == b.p && a.w == b.w;
     }
-
-    /// Mark edges contained in all root sets.
-    void mark() noexcept {
-      RootSetManager::mark(vRoots);
-      RootSetManager::mark(mRoots);
-    }
-
-    /// Unmark edges contained in all root sets.
-    void unmark() noexcept {
-      RootSetManager::unmark(vRoots);
-      RootSetManager::unmark(mRoots);
-    }
-
-    /// Return vector roots.
-    template <class Node>
-    auto& getRoots() noexcept
-      requires(IsVector<Node>)
-    {
-      return vRoots;
-    }
-
-    /// Return matrix roots.
-    template <class Node>
-    auto& getRoots() noexcept
-      requires(IsMatrix<Node>)
-    {
-      return mRoots;
-    }
-
-    RootSet<vNode> vRoots;
-    RootSet<mNode> mRoots;
-
-    template <class Node> friend auto& Package::getRootSet() noexcept;
   };
+  template <class Node>
+  using RootSet = llvm::DenseMap<Edge<Node>, size_t, RootInfo<Node>>;
 
-  RootSetManager roots;
+  template <class Node> [[nodiscard]] RootSet<Node>& roots() noexcept {
+    if constexpr (IsVector<Node>) {
+      return vRoots_;
+    } else {
+      return mRoots_;
+    }
+  }
+  template <class Node>
+  [[nodiscard]] const RootSet<Node>& roots() const noexcept {
+    if constexpr (IsVector<Node>) {
+      return vRoots_;
+    } else {
+      return mRoots_;
+    }
+  }
+
+  /// Mark every referenced DD for garbage collection.
+  void markRoots() noexcept;
+
+  RootSet<vNode> vRoots_;
+  RootSet<mNode> mRoots_;
 
 public:
   /// Trigger garbage collection on all unique tables.
   ///
   /// Mark-and-sweep algorithm: First, mark all nodes and complex
-  /// numbers tracked in @p roots. Second, remove any unmarked nodes and numbers
-  /// from the respective unique tables. Lastly, unmark all nodes and complex
-  /// numbers again.
+  /// numbers that hold references. Second, sweep every unique table. A sweep
+  /// removes the unmarked entries and clears the marks of the entries it keeps.
   /// @note By default, garbage collection is only triggered if the unique
   /// tables report that a collection might be necessary.
   ///
@@ -319,143 +263,9 @@ public:
   /// reclaimed.
   bool garbageCollect(bool force = false);
 
-  struct ActiveCounts {
-    std::size_t vector = 0U;
-    std::size_t matrix = 0U;
-    std::size_t reals = 0U;
-  };
-  /// Compute the active number of nodes and numbers
-  ///
-  /// @note This traverses every currently tracked DD twice.
-  [[nodiscard]] ActiveCounts computeActiveCounts();
-
   //
   // Matrix nodes, edges and quantum gates
   //
-
-  /// Construct the DD for a single-qubit gate
-  ///
-  /// @param mat The matrix representation of the gate
-  /// @param target The target qubit
-  /// @return A decision diagram for the gate
-  [[nodiscard]] llvm::Expected<mEdge> makeGateDD(const GateMatrix& mat,
-                                                 Qubit target);
-
-  /// Construct the DD for a single-qubit controlled gate
-  ///
-  /// @param mat The matrix representation of the gate
-  /// @param control The control qubit
-  /// @param target The target qubit
-  /// @return A decision diagram for the gate
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeGateDD(const GateMatrix& mat, const Control& control, Qubit target);
-
-  /// Construct the DD for a multi-controlled single-qubit gate
-  ///
-  /// @param mat The matrix representation of the gate
-  /// @param controls The control qubits
-  /// @param target The target qubit
-  /// @return A decision diagram for the gate
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeGateDD(const GateMatrix& mat, const Controls& controls, Qubit target);
-
-  /// Construct a single-qubit gate DD from a row-major matrix view.
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeGateDD(std::span<const std::complex<fp>, NEDGE> mat,
-             const Controls& controls, Qubit target);
-
-  /// Creates the DD for a two-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeTwoQubitGateDD(const TwoQubitGateMatrix& mat, Qubit target0,
-                     Qubit target1);
-
-  /// Creates the DD for a two-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param control Control qubit of the two-qubit gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeTwoQubitGateDD(const TwoQubitGateMatrix& mat, const Control& control,
-                     Qubit target0, Qubit target1);
-
-  /// Creates the DD for a two-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param controls Control qubits of the two-qubit gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeTwoQubitGateDD(const TwoQubitGateMatrix& mat, const Controls& controls,
-                     Qubit target0, Qubit target1);
-
-  /// Construct a two-qubit gate DD from a row-major matrix view.
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeTwoQubitGateDD(std::span<const std::complex<fp>,
-                               static_cast<std::size_t>(NEDGE) * NEDGE> mat,
-                     const Controls& controls, Qubit target0, Qubit target1);
-
-  /// Creates the DD for a three-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @param target2 Third target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeThreeQubitGateDD(const ThreeQubitGateMatrix& mat, Qubit target0,
-                       Qubit target1, Qubit target2);
-
-  /// Creates the DD for a three-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param control Control qubit of the three-qubit gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @param target2 Third target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeThreeQubitGateDD(const ThreeQubitGateMatrix& mat, const Control& control,
-                       Qubit target0, Qubit target1, Qubit target2);
-
-  /// Creates the DD for a three-qubit gate
-  ///
-  /// @param mat Matrix representation of the gate
-  /// @param controls Control qubits of the three-qubit gate
-  /// @param target0 First target qubit
-  /// @param target1 Second target qubit
-  /// @param target2 Third target qubit
-  /// @return DD representing the gate
-  /// Returns an error if the number of qubits is larger than the
-  /// package configuration
-  [[nodiscard]] llvm::Expected<mEdge>
-  makeThreeQubitGateDD(const ThreeQubitGateMatrix& mat,
-                       const Controls& controls, Qubit target0, Qubit target1,
-                       Qubit target2);
-
-  /// Construct a three-qubit gate DD from a row-major matrix view.
-  [[nodiscard]] llvm::Expected<mEdge> makeThreeQubitGateDD(
-      std::span<const std::complex<fp>,
-                static_cast<std::size_t>(THREE_QUBIT_GATE_DIM) *
-                    THREE_QUBIT_GATE_DIM> mat,
-      const Controls& controls, Qubit target0, Qubit target1, Qubit target2);
 
   /// Converts a given matrix to a decision diagram
   ///
@@ -493,11 +303,7 @@ public:
     if (levels == 0) {
       return cn.lookup(mCachedEdge::terminal(entry(0, 0)));
     }
-    const auto operand = [](const size_t level) {
-      return std::pair{static_cast<Qubit>(level), size_t{1} << level};
-    };
-    const auto root = buildMatrixDD(entry, operand, levels - 1, 0, 0);
-    return cn.lookup(root);
+    return cn.lookup(buildMatrixDD(entry, levels - 1, 0, 0));
   }
 
   /// Embed a row-major local matrix on targets in most-significant-bit order.
@@ -515,36 +321,31 @@ public:
              std::span<const Qubit> targets, const Controls& controls = {});
 
 private:
-  /// Read matrix bits in DD level order, which may differ from operand order.
-  template <class MatrixEntry, class Operand>
-  mCachedEdge buildMatrixDD(const MatrixEntry& entry, const Operand& operand,
-                            const size_t level, const size_t row,
-                            const size_t col) {
-    const auto [wire, mask] = operand(level);
-    if (level == 0) {
-      return makeDDNode<mNode, CachedEdge>(
-          wire, {
-                    mCachedEdge::terminal(entry(row, col)),
-                    mCachedEdge::terminal(entry(row, col | mask)),
-                    mCachedEdge::terminal(entry(row | mask, col)),
-                    mCachedEdge::terminal(entry(row | mask, col | mask)),
-                });
-    }
-    return makeDDNode<mNode, CachedEdge>(
-        wire,
-        {
-            buildMatrixDD(entry, operand, level - 1, row, col),
-            buildMatrixDD(entry, operand, level - 1, row, col | mask),
-            buildMatrixDD(entry, operand, level - 1, row | mask, col),
-            buildMatrixDD(entry, operand, level - 1, row | mask, col | mask),
-        });
+  /// Build the node at @p level from the entries below the given row and
+  /// column prefix.
+  template <class MatrixEntry>
+  mCachedEdge buildMatrixDD(const MatrixEntry& entry, const size_t level,
+                            const size_t row, const size_t col) {
+    const auto mask = size_t{1} << level;
+    const auto child = [&](const size_t r, const size_t c) {
+      return level == 0 ? mCachedEdge::terminal(entry(r, c))
+                        : buildMatrixDD(entry, level - 1, r, c);
+    };
+    return makeDDNode<mNode, CachedEdge>(static_cast<Qubit>(level),
+                                         {
+                                             child(row, col),
+                                             child(row, col | mask),
+                                             child(row | mask, col),
+                                             child(row | mask, col | mask),
+                                         });
   }
 
 public:
   /// Create a normalized DD node and return an edge pointing to it.
   ///
   /// Reuses the unique-table entry for an existing normalized node and omits
-  /// matrix nodes that represent an identity level.
+  /// matrix nodes that represent an identity level. Interned matrix roots
+  /// retain their incoming scale, even below the absolute tolerance.
   ///
   /// @tparam Node The type of the node.
   /// @tparam EdgeType The type of the edge.
@@ -557,90 +358,26 @@ public:
   makeDDNode(const Qubit var,
              const std::array<EdgeType<Node>,
                               std::tuple_size_v<decltype(Node::e)>>& edges) {
-    auto& memoryManager = getMemoryManager<Node>();
-    auto* p = memoryManager.template get<Node>();
-
+    auto& table = IsVector<Node> ? vUniqueTable : mUniqueTable;
+    auto& manager = *table.memoryManager;
+    auto* p = manager.template get<Node>();
     p->v = var;
+    auto edge = dd::normalize(p, edges, manager, cn);
     if constexpr (IsMatrix<Node>) {
-      p->flags = 0;
-    }
-
-    auto e = dd::normalize(p, edges, memoryManager, cn);
-    if constexpr (IsMatrix<Node>) {
-      if (!e.isTerminal()) {
-        const auto& es = e.p->e;
-        // Check if node resembles the identity. If so, skip it.
-        if ((es[0].p == es[3].p) &&
-            (es[0].w.exactlyOne() && es[1].w.exactlyZero() &&
-             es[2].w.exactlyZero() && es[3].w.exactlyOne())) {
-          auto* ptr = es[0].p;
-          memoryManager.returnEntry(*e.p);
-          return EdgeType<Node>{ptr, e.w};
+      if (!edge.isTerminal()) {
+        const auto& es = p->e;
+        // An identity level forwards its diagonal child unchanged.
+        if (es[0].p == es[3].p && es[0].w.exactlyOne() &&
+            es[3].w.exactlyOne() && es[1].w.exactlyZero() &&
+            es[2].w.exactlyZero()) {
+          edge.p = es[0].p;
+          manager.returnEntry(*p);
+          return edge;
         }
       }
     }
-
-    // look it up in the unique tables
-    auto& uniqueTable = getUniqueTable<Node>();
-    auto* l = uniqueTable.lookup(e.p);
-
-    return EdgeType<Node>{l, e.w};
-  }
-
-  /// Delete an edge from the decision diagram.
-  ///
-  /// @tparam Node The type of the node.
-  /// @param e The edge to delete.
-  /// @param v The variable associated with the edge.
-  /// @param edgeIdx The index of the edge to delete.
-  /// @return The modified edge after deletion.
-  template <class Node>
-  Edge<Node> deleteEdge(const Edge<Node>& e, const Qubit v,
-                        const std::size_t edgeIdx) {
-    std::unordered_map<Node*, Edge<Node>> nodes{};
-    return deleteEdge(e, v, edgeIdx, nodes);
-  }
-
-  /// Helper function to delete an edge from the decision diagram.
-  ///
-  /// @tparam Node The type of the node.
-  /// @param e The edge to delete.
-  /// @param v The variable associated with the edge.
-  /// @param edgeIdx The index of the edge to delete.
-  /// @param nodes A map to keep track of processed nodes.
-  /// @return The modified edge after deletion.
-  template <class Node>
-  Edge<Node> deleteEdge(const Edge<Node>& e, const Qubit v,
-                        const std::size_t edgeIdx,
-                        std::unordered_map<Node*, Edge<Node>>& nodes) {
-    if (e.isTerminal()) {
-      return e;
-    }
-
-    const auto& nodeIt = nodes.find(e.p);
-    Edge<Node> r{};
-    if (nodeIt != nodes.end()) {
-      r = nodeIt->second;
-    } else {
-      constexpr std::size_t n = std::tuple_size_v<decltype(e.p->e)>;
-      std::array<Edge<Node>, n> edges{};
-      if (e.p->v == v) {
-        for (std::size_t i = 0; i < n; i++) {
-          edges[i] = i == edgeIdx
-                         ? Edge<Node>::zero()
-                         : e.p->e[i]; // optimization → node cannot occur below
-                                      // again, since dd is assumed to be free
-        }
-      } else {
-        for (std::size_t i = 0; i < n; i++) {
-          edges[i] = deleteEdge(e.p->e[i], v, edgeIdx, nodes);
-        }
-      }
-
-      r = makeDDNode(e.p->v, edges);
-      nodes[e.p] = r;
-    }
-    return cn.lookup(CachedEdge<Node>{r.p, r.w * e.w});
+    edge.p = table.lookup(edge.p);
+    return edge;
   }
 
   //
@@ -696,64 +433,64 @@ public:
                size_t shots, std::mt19937_64& mt, fp epsilon = 0.001);
 
 private:
-  /// Project a state, caching the result without its incoming weight.
-  vCachedEdge project(const vEdge& state, mNode* projector, bool measureZero);
+  /// Apply the projector |to><from| on one qubit, caching the result without
+  /// its incoming weight.
+  vCachedEdge project(const vEdge& state, mNode* projector, size_t from,
+                      size_t to);
 
 public:
-  /// Determine the measurement probabilities for a given qubit index.
+  /// Compute the probabilities of measuring 0 and 1 on a qubit.
   ///
-  /// @param rootEdge The root edge of the decision diagram.
-  /// @param index The qubit index to determine the measurement probabilities
-  /// for.
-  /// @return A pair of floating-point values representing the probabilities of
-  /// measuring 0 and 1, respectively.
-  ///
-  /// @pre The measured qubit is present in the state.
-  [[nodiscard]] static std::pair<fp, fp>
-  determineMeasurementProbabilities(const vEdge& rootEdge, Qubit index);
+  /// The probabilities are not renormalized, so that @ref collapse can
+  /// normalize the post-measurement state with them.
+  /// @return The probabilities of measuring 0 and 1, in this order.
+  /// Returns an error if the qubit is outside the state or if the two
+  /// probabilities do not sum to one within @p epsilon.
+  [[nodiscard]] static llvm::Expected<std::pair<fp, fp>>
+  measurementProbabilities(const vEdge& state, Qubit qubit, fp epsilon = 0.001);
 
-  /// Measures the qubit with the given index in the given state vector decision
-  /// diagram.
+  /// Measure a qubit and collapse the state onto the outcome.
   ///
-  /// Collapses the state according to the measurement result.
-  ///
-  /// @param rootEdge the root edge of the state vector decision diagram
-  /// @param index the index of the qubit to be measured
-  /// @param mt the random number generator
-  /// @param epsilon the numerical precision used for checking the normalization
-  /// of the state vector decision diagram
-  /// @return the measurement result ('0' or '1')
-  /// Returns an error if the qubit is outside the state or a numerical
-  /// instability is detected during measurement.
+  /// Draws one uniform number from @p mt.
+  /// @return The measurement result ('0' or '1').
+  /// Returns the errors of @ref measurementProbabilities.
   [[nodiscard]] llvm::Expected<char> measureOneCollapsing(vEdge& rootEdge,
                                                           Qubit index,
                                                           std::mt19937_64& mt,
                                                           fp epsilon = 0.001);
 
-  /// Performs a specific measurement on the given state vector decision
-  /// diagram.
+  /// Measure a qubit and leave it in |0>.
   ///
-  /// Collapses the state according to the measurement result.
-  ///
-  /// @param rootEdge the root edge of the state vector decision diagram
-  /// @param index the index of the qubit to be measured
-  /// @param probability the probability of the measurement result (required for
-  /// normalization)
-  /// @param measureZero whether or not to measure '0' (otherwise '1' is
-  /// measured)
-  /// @pre The measured qubit is present in the state.
-  /// @pre The state belongs to this package and holds a reference.
-  /// The supplied probability is positive and matches the chosen outcome.
-  void performCollapsingMeasurement(vEdge& rootEdge, Qubit index,
-                                    fp probability, bool measureZero);
+  /// Draws one uniform number from @p mt, like @ref measureOneCollapsing.
+  /// Returns the errors of @ref measurementProbabilities.
+  [[nodiscard]] llvm::Error resetQubit(vEdge& state, Qubit qubit,
+                                       std::mt19937_64& mt, fp epsilon = 0.001);
 
+  /// Project a state onto one outcome of a qubit and renormalize it.
+  ///
+  /// With @p resetToZero, the amplitudes of outcome 1 move to outcome 0, so
+  /// the qubit ends in |0> without applying an X gate.
+  /// @param state The state, which holds a reference in this package. The
+  /// reference moves to the result.
+  /// @param qubit The measured qubit, which must be present in the state.
+  /// @param one The outcome to keep.
+  /// @param probability The positive probability of that outcome, as returned
+  /// by @ref measurementProbabilities.
+  /// @param resetToZero Whether to move the kept amplitudes to |0>.
+  void collapse(vEdge& state, Qubit qubit, bool one, fp probability,
+                bool resetToZero = false);
+
+  /// Initial bucket counts of the compute tables.
+  static constexpr size_t ADD_BUCKETS = 16384U;
+  static constexpr size_t MULTIPLY_BUCKETS = 16384U;
+  static constexpr size_t SMALL_BUCKETS = 4096U;
+
+private:
   ///
   /// Addition
   ///
-  ComputeTable<vCachedEdge, vCachedEdge, vCachedEdge> vectorAdd{
-      config_.ctVecAddNumBucket};
-  ComputeTable<mCachedEdge, mCachedEdge, mCachedEdge> matrixAdd{
-      config_.ctMatAddNumBucket};
+  ComputeTable<vCachedEdge(vCachedEdge, vCachedEdge)> vectorAdd{ADD_BUCKETS};
+  ComputeTable<mCachedEdge(mCachedEdge, mCachedEdge)> matrixAdd{ADD_BUCKETS};
 
   /// Get the compute table for addition operations.
   ///
@@ -768,24 +505,7 @@ public:
     }
   }
 
-  ComputeTable<vCachedEdge, vCachedEdge, vCachedEdge> vectorAddMagnitudes{
-      config_.ctVecAddMagNumBucket};
-  ComputeTable<mCachedEdge, mCachedEdge, mCachedEdge> matrixAddMagnitudes{
-      config_.ctMatAddMagNumBucket};
-
-  /// Get the compute table for addition operations with magnitudes.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  template <class Node> [[nodiscard]] auto& getAddMagnitudesComputeTable() {
-    if constexpr (IsVector<Node>) {
-      return vectorAddMagnitudes;
-    } else if constexpr (IsMatrix<Node>) {
-      return matrixAddMagnitudes;
-    }
-  }
-
+public:
   /// Add two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -795,15 +515,7 @@ public:
   ///
   template <class Node>
   Edge<Node> add(const Edge<Node>& x, const Edge<Node>& y) {
-    Qubit var{};
-    if (!x.isTerminal()) {
-      var = x.p->v;
-    }
-    if (!y.isTerminal() && y.p->v > var) {
-      var = y.p->v;
-    }
-
-    const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w}, var);
+    const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w});
     return cn.lookup(result);
   }
 
@@ -826,17 +538,14 @@ private:
     return result;
   }
 
-public:
   /// Internal function to add two decision diagrams.
   ///
   /// @tparam Node The type of the node.
   /// @param x The first DD.
   /// @param y The second DD.
-  /// @param var The variable associated with the current level of recursion.
   /// @return The resulting DD after addition.
   template <class Node>
-  CachedEdge<Node> add2(const CachedEdge<Node>& x, const CachedEdge<Node>& y,
-                        const Qubit var) {
+  CachedEdge<Node> add2(const CachedEdge<Node>& x, const CachedEdge<Node>& y) {
     if (x.w.exactlyZero()) {
       if (y.w.exactlyZero()) {
         return CachedEdge<Node>::zero();
@@ -859,88 +568,91 @@ public:
     const CachedEdge<Node> left{x.p, x.w / scale};
     const CachedEdge<Node> right{y.p, y.w / scale};
 
+    // A cached sum must depend only on its operands. Skip identity levels
+    // above both roots even when the caller traversed a wider matrix.
+    const auto var = std::max(x.isTerminal() ? Qubit{} : x.p->v,
+                              y.isTerminal() ? Qubit{} : y.p->v);
     auto& computeTable = getAddComputeTable<Node>();
-    const auto key = computeTable.hash(left, right);
-    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
-      return {r->p, r->w * scale};
+    auto& policy = IsVector<Node> ? vectorAddPolicy_ : matrixAddPolicy_;
+    const bool cached = policy.caches(var);
+    const auto key = cached ? computeTable.hash(left, right) : 0U;
+    if (cached) {
+      const auto* r = computeTable.lookupAt(key, left, right);
+      policy.record(r != nullptr);
+      if (r != nullptr) {
+        return {r->p, r->w * scale};
+      }
     }
 
     constexpr std::size_t n = std::tuple_size_v<decltype(x.p->e)>;
     std::array<CachedEdge<Node>, n> edge{};
     for (std::size_t i = 0U; i < n; i++) {
       edge[i] = add2(weightedSuccessor(left, var, i),
-                     weightedSuccessor(right, var, i), var - 1);
+                     weightedSuccessor(right, var, i));
     }
     auto r = makeDDNode(var, edge);
-    computeTable.insertAt(key, left, right, r);
+    if (cached) {
+      computeTable.insertAt(key, left, right, r);
+    }
     r.w = r.w * scale;
     return r;
   }
 
-  /// Compute the element-wise magnitude sum of two vectors or matrices.
+  /// Chooses the DD levels at which an addition consults its compute table.
   ///
-  /// For two vectors (or matrices) \p x and \p y, this function returns a
-  /// result
-  /// \p r such that for each index \p i:
-  /// \f$ r[i] = \sqrt{|x[i]|^2 + |y[i]|^2} \f$
-  ///
-  /// @param x DD representation of the first operand.
-  /// @param y DD representation of the second operand.
-  /// @param var Number of qubits in the DD.
-  /// @return DD representing the result.
-  template <class Node>
-  CachedEdge<Node> addMagnitudes(const CachedEdge<Node>& x,
-                                 const CachedEdge<Node>& y, const Qubit var) {
-    if (x.w.exactlyZero()) {
-      if (y.w.exactlyZero()) {
-        return CachedEdge<Node>::zero();
+  /// An addition repeats only when its operands share structure. Without
+  /// repeats, a lookup and an insertion cost more than recomputing a node
+  /// next to the terminals. The policy watches the hit rate over a window of
+  /// lookups and, while it stays low, leaves the lowest levels uncached. The
+  /// levels above stay cached, which limits the work that a missed repeat can
+  /// cause to the few nodes below them.
+  class AdditionCachePolicy {
+  public:
+    /// Whether an addition at @p level uses the compute table.
+    [[nodiscard]] bool caches(const Qubit level) const noexcept {
+      return level >= firstCachedLevel_;
+    }
+
+    /// Record the outcome of one lookup.
+    void record(const bool hit) noexcept {
+      hits_ += hit ? 1U : 0U;
+      if (++lookups_ == WINDOW) {
+        firstCachedLevel_ =
+            hits_ * MIN_LOOKUPS_PER_HIT < lookups_ ? UNCACHED_LEVELS : 0;
+        lookups_ = 0;
+        hits_ = 0;
       }
-      const auto rWeight = y.w.mag();
-      return {y.p, rWeight};
-    }
-    if (y.w.exactlyZero()) {
-      const auto rWeight = x.w.mag();
-      return {x.p, rWeight};
-    }
-    if (x.p == y.p) {
-      const auto rWeight = std::hypot(x.w.mag(), y.w.mag());
-      return {x.p, rWeight};
     }
 
-    const auto scale = std::max(
-        {std::abs(x.w.r), std::abs(x.w.i), std::abs(y.w.r), std::abs(y.w.i)});
-    const CachedEdge<Node> left{x.p, x.w / scale};
-    const CachedEdge<Node> right{y.p, y.w / scale};
+  private:
+    /// Number of lookups after which the policy decides again.
+    static constexpr uint32_t WINDOW = 4096;
+    /// The lowest levels stay cached while one lookup in this many hits.
+    static constexpr uint32_t MIN_LOOKUPS_PER_HIT = 32;
+    /// Number of levels above the terminals that a low hit rate leaves
+    /// uncached.
+    static constexpr Qubit UNCACHED_LEVELS = 2;
 
-    auto& computeTable = getAddMagnitudesComputeTable<Node>();
-    const auto key = computeTable.hash(left, right);
-    if (const auto* r = computeTable.lookupAt(key, left, right); r != nullptr) {
-      return {r->p, r->w * scale};
-    }
-
-    constexpr std::size_t n = std::tuple_size_v<decltype(x.p->e)>;
-    std::array<CachedEdge<Node>, n> edge{};
-    for (std::size_t i = 0U; i < n; i++) {
-      edge[i] = addMagnitudes(weightedSuccessor(left, var, i),
-                              weightedSuccessor(right, var, i), var - 1);
-    }
-    auto r = makeDDNode(var, edge);
-    computeTable.insertAt(key, left, right, r);
-    r.w = r.w * scale;
-    return r;
-  }
+    uint32_t lookups_ = 0;
+    uint32_t hits_ = 0;
+    Qubit firstCachedLevel_ = 0;
+  };
+  AdditionCachePolicy vectorAddPolicy_;
+  AdditionCachePolicy matrixAddPolicy_;
 
   ///
   /// Vector conjugation
   ///
-  UnaryComputeTable<vNode*, vCachedEdge> conjugateVector{
-      config_.ctVecConjNumBucket};
+  ComputeTable<vCachedEdge(vNode*)> conjugateVector{SMALL_BUCKETS};
 
+public:
   /// Conjugates a given decision diagram edge.
   ///
   /// @param a The decision diagram edge to conjugate.
   /// @return The conjugated decision diagram edge.
   vEdge conjugate(const vEdge& a);
+
+private:
   /// Recursively conjugates a given decision diagram edge.
   ///
   /// @param a The decision diagram edge to conjugate.
@@ -950,14 +662,16 @@ public:
   ///
   /// Matrix (conjugate) transpose
   ///
-  UnaryComputeTable<mNode*, mCachedEdge> conjugateMatrixTranspose{
-      config_.ctMatConjTransNumBucket};
+  ComputeTable<mCachedEdge(mNode*)> conjugateMatrixTranspose{SMALL_BUCKETS};
 
+public:
   /// Computes the conjugate transpose of a given matrix edge.
   ///
   /// @param a The matrix edge to conjugate transpose.
   /// @return The conjugated transposed matrix edge.
   mEdge conjugateTranspose(const mEdge& a);
+
+private:
   /// Recursively computes the conjugate transpose of a given matrix edge.
   ///
   /// @param a The matrix edge to conjugate transpose.
@@ -967,10 +681,10 @@ public:
   ///
   /// Multiplication
   ///
-  ComputeTable<mNode*, vNode*, vCachedEdge> matrixVectorMultiplication{
-      config_.ctMatVecMultNumBucket};
-  ComputeTable<mNode*, mNode*, mCachedEdge> matrixMatrixMultiplication{
-      config_.ctMatMatMultNumBucket};
+  ComputeTable<vCachedEdge(mNode*, vNode*)> matrixVectorMultiplication{
+      MULTIPLY_BUCKETS};
+  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixMatrixMultiplication{
+      MULTIPLY_BUCKETS};
 
   /// Get the compute table for multiplication operations.
   ///
@@ -986,6 +700,7 @@ public:
     }
   }
 
+public:
   /// Applies a matrix operation to a vector.
   ///
   /// The reference count of the input vector is decreased,
@@ -998,7 +713,7 @@ public:
   /// @return The appropriately reference-counted result.
   VectorDD applyOperation(const MatrixDD& operation, const VectorDD& e);
 
-  /// Applies a matrix operation to a matrix.
+  /// Applies a matrix operation to a matrix from the left.
   ///
   /// The reference count of the input matrix is decreased,
   /// while the reference count of the result is increased. After the operation,
@@ -1007,11 +722,8 @@ public:
   /// @param operation Matrix operation to apply
   /// @pre The input owns a reference in this package.
   /// @param e Matrix to apply the operation to
-  /// @param applyFromLeft Flag to indicate if the operation should be applied
-  /// from the left (default) or right.
   /// @return The appropriately reference-counted result.
-  MatrixDD applyOperation(const MatrixDD& operation, const MatrixDD& e,
-                          bool applyFromLeft = true);
+  MatrixDD applyOperation(const MatrixDD& operation, const MatrixDD& e);
 
   /// Multiplies two decision diagrams.
   ///
@@ -1045,10 +757,9 @@ private:
   ///
   /// Inner product, fidelity, expectation value
   ///
-public:
-  ComputeTable<vNode*, vNode*, vCachedEdge> vectorInnerProduct{
-      config_.ctVecInnerProdNumBucket};
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorInnerProduct{SMALL_BUCKETS};
 
+public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
   /// @param x A vector DD representing a quantum state.
@@ -1063,17 +774,6 @@ public:
   /// @return The fidelity between the two quantum states.
   fp fidelity(const vEdge& x, const vEdge& y);
 
-  /// Calculates the fidelity between a vector decision diagram and a
-  /// sparse probability vector.
-  ///
-  /// @param e The root edge of the decision diagram.
-  /// @param probs A map of probabilities for each measurement outcome.
-  /// @param permutation Optional permutation matching the measurement order.
-  /// @return The fidelity of the measurement outcomes.
-  [[nodiscard]] static llvm::Expected<fp>
-  fidelityOfMeasurementOutcomes(const vEdge& e, const SparsePVec& probs,
-                                const Permutation& permutation = {});
-
 private:
   /// Recursively calculates the inner product of two vector decision
   /// diagrams.
@@ -1083,18 +783,6 @@ private:
   /// @param var The number of levels contained in each vector DD.
   /// @return A complex number representing the scalar product of the DDs.
   ComplexValue innerProduct(const vEdge& x, const vEdge& y, size_t var);
-
-  /// Recursively calculates the fidelity of measurement outcomes.
-  ///
-  /// @param e The root edge of the decision diagram.
-  /// @param probs A map of probabilities for each measurement outcome.
-  /// @param i The current index in the decision diagram traversal.
-  /// @param permutation Optional permutation matching the measurement order.
-  /// @param nQubits The number of qubits in the decision diagram.
-  /// @return The fidelity of the measurement outcomes.
-  static fp fidelityOfMeasurementOutcomesRecursive(
-      const vEdge& e, const SparsePVec& probs, std::size_t i,
-      const Permutation& permutation, std::size_t nQubits);
 
 public:
   /// Compute the real expectation value <y|x|y>.
@@ -1132,10 +820,9 @@ public:
   /// Kronecker/tensor product
   ///
 
-  ComputeTable<vNode*, vNode*, vCachedEdge> vectorKronecker{
-      config_.ctVecKronNumBucket};
-  ComputeTable<mNode*, mNode*, mCachedEdge> matrixKronecker{
-      config_.ctMatKronNumBucket};
+private:
+  ComputeTable<vCachedEdge(vNode*, vNode*)> vectorKronecker{SMALL_BUCKETS};
+  ComputeTable<mCachedEdge(mNode*, mNode*)> matrixKronecker{SMALL_BUCKETS};
 
   /// Get the compute table for Kronecker product operations.
   ///
@@ -1150,6 +837,7 @@ public:
     }
   }
 
+public:
   /// Computes the Kronecker product of two decision diagrams.
   ///
   /// @tparam Node The type of the node.
@@ -1157,6 +845,8 @@ public:
   /// @param y The second decision diagram.
   /// @param yNumQubits The number of qubits in the second decision diagram.
   /// @param incIdx Whether to shift the first DD above the second DD.
+  /// If false, a vector must already start above the second DD. Its lower
+  /// zero qubits are replaced by the second vector.
   ///
   /// Matrix widths include leading identity levels omitted from the DD.
   /// Returns an error if the bottom matrix width is too small or the shifted
@@ -1225,7 +915,7 @@ private:
         return {y.p, rWeight};
       }
     } else {
-      if (x.isTerminal()) {
+      if (x.isTerminal() || (shift == 0 && x.minWidth() <= y.minWidth())) {
         return {y.p, rWeight};
       }
       if (y.isTerminal()) {
@@ -1254,17 +944,9 @@ private:
   ///
   /// (Partial) trace
   ///
+  ComputeTable<mCachedEdge(mNode*)> matrixTrace{SMALL_BUCKETS};
+
 public:
-  UnaryComputeTable<mNode*, mCachedEdge> matrixTrace{
-      config_.ctMatTraceNumBucket};
-
-  /// Get the compute table for trace operations.
-  ///
-  /// @tparam Node The type of the node.
-  /// @return A reference to the appropriate compute table for the given node
-  /// type.
-  [[nodiscard]] auto& getTraceComputeTable() { return matrixTrace; }
-
   /// Computes the partial trace of a matrix decision diagram.
   ///
   /// @param a The matrix decision diagram.
@@ -1284,27 +966,6 @@ public:
   [[nodiscard]] llvm::Expected<ComplexValue> trace(const mEdge& a,
                                                    std::size_t numQubits);
 
-  /// Checks if a given matrix is close to the identity matrix.
-  ///
-  /// This function checks if a given matrix is close to the identity
-  /// matrix, while ignoring any potential garbage qubits and ignoring the
-  /// diagonal weights if `checkCloseToOne` is set to false.
-  /// @param m An mEdge that represents the DD of the matrix.
-  /// @param tol The accepted complex distance of normalized edge weights from
-  /// zero or one. The lower diagonal weight may be close to either value to
-  /// allow ancillary qubits. This is a local DD tolerance, not a bound on a
-  /// matrix norm. Use dd::compareToIdentity for complete matrix comparisons
-  /// without ancillary input projection.
-  /// @param garbage A vector of boolean values that defines which qubits are
-  /// considered garbage qubits. If it's empty, then no qubit is considered to
-  /// be a garbage qubit.
-  /// @param checkCloseToOne If false, the function only checks if the matrix is
-  /// close to a diagonal matrix.
-  [[nodiscard]] static bool
-  isCloseToIdentity(const mEdge& m, fp tol = 1e-10,
-                    const std::vector<bool>& garbage = {},
-                    bool checkCloseToOne = true);
-
 private:
   /// An empty prefix requests a full trace. Otherwise entry i is the
   /// number of eliminated levels below i.
@@ -1319,79 +980,19 @@ public:
   /// Create identity DD represented by the one-terminal.
   static mEdge makeIdent();
 
-  mEdge createInitialMatrix(const std::vector<bool>& ancillary);
-
-  //
-  // Ancillary and garbage reduction
-  //
-
-  /// Reduces the decision diagram by handling ancillary qubits.
-  ///
-  /// @pre The package covers every selected qubit.
-  /// @param e The matrix decision diagram edge to be reduced.
-  /// @param ancillary A boolean vector indicating which qubits are ancillary
-  /// (true) or not (false). Omitted qubits are retained.
-  /// @param regular Flag indicating whether to perform regular (true) or
-  /// inverse (false) reduction.
-  /// @return The reduced matrix decision diagram edge.
-  ///
-  /// Transfers the input edge's reference to the result when reduction changes
-  /// a non-terminal DD. The input reference is unchanged for a no-op.
-  /// Identity inputs retain their reference and yield an incremented result.
-  mEdge reduceAncillae(mEdge e, const std::vector<bool>& ancillary,
-                       bool regular = true);
-
-  /// Combine vector amplitudes that differ only on garbage qubits.
-  ///
-  /// The resulting amplitude at bit zero has magnitude
-  /// `sqrt(|a|^2 + |b|^2)`. Bit one has zero amplitude. Missing mask entries
-  /// retain their qubits. With @p normalizeWeights, all weights become real
-  /// and nonnegative, even when the mask is empty.
-  ///
-  /// The result takes over the input reference.
-  vEdge reduceGarbage(vEdge& e, const std::vector<bool>& garbage,
-                      bool normalizeWeights = false);
-
-  /// Combine matrix rows or columns that differ only on garbage qubits.
-  ///
-  /// Regular reduction combines rows. Inverse reduction combines columns.
-  /// The entry at bit zero has magnitude `sqrt(|a|^2 + |b|^2)`. Bit one has
-  /// zero amplitude. Missing mask entries retain their qubits. With @p
-  /// normalizeWeights, all weights become real and nonnegative.
-  ///
-  /// @pre The package covers every selected qubit.
-  ///
-  /// The result takes over the input reference. As in @ref reduceAncillae,
-  /// reducing a scaled identity keeps its input reference and acquires one
-  /// for the result. A no-op leaves the input reference unchanged.
-  mEdge reduceGarbage(const mEdge& e, const std::vector<bool>& garbage,
-                      bool regular = true, bool normalizeWeights = false);
-
-  //
-  // Vector and matrix extraction from DDs
-  //
-  /// Copy a DD from another package without retaining any source pointers.
-  ///
-  /// The destination must cover all levels of the source DD. The caller
-  /// must acquire a reference to keep the result across garbage collection.
-  template <class Node> Edge<Node> transfer(Edge<Node>& original);
-
   ///
   /// Deserialization
-  /// Note: do not rely on the binary format being portable across different
-  /// architectures/platforms
   ///
 
   /// Deserialize a vector (`vNode`) or matrix (`mNode`) DD from borrowed bytes.
+  ///
+  /// The bytes must come from @ref dd::serialize on the same platform; the
+  /// format is not portable between architectures.
+  /// Returns an error for a malformed, truncated, or inconsistent input and
+  /// for a DD that exceeds the package capacity.
   template <class Node, class Edge = Edge<Node>,
             size_t N = std::tuple_size_v<decltype(Node::e)>>
-  [[nodiscard]] llvm::Expected<Edge> deserialize(llvm::StringRef data,
-                                                 bool readBinary = false);
-
-  /// Deserialize a vector (`vNode`) or matrix (`mNode`) DD from a file.
-  template <class Node, class Edge = Edge<Node>>
-  [[nodiscard]] llvm::Expected<Edge>
-  deserializeFile(llvm::StringRef inputFilename, bool readBinary);
+  [[nodiscard]] llvm::Expected<Edge> deserialize(llvm::StringRef data);
 };
 
 } // namespace dd

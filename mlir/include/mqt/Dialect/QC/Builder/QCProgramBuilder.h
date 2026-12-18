@@ -1364,6 +1364,8 @@ private:
     DenseMap<Value, size_t> liveQubits{};
     SmallVector<Value> registers;
     DenseMap<uint64_t, Value> staticQubits{};
+    /// Entry block of the function under construction.
+    Block* entryBlock = nullptr;
   } allocations;
 
   void releaseFunctionAllocations();

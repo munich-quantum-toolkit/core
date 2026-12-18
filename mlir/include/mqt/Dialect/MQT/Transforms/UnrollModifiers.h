@@ -10,10 +10,17 @@
 
 #pragma once
 
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/STLFunctionalExtras.h"
+
 namespace mlir {
+class ModuleOp;
 class RewriterBase;
+namespace qc {
+class CtrlOp;
+} // namespace qc
 namespace qco {
 class CtrlOp;
 class InvOp;
@@ -22,6 +29,13 @@ class PowOp;
 } // namespace mlir
 
 namespace mlir::mqt {
+
+/// Split composite QC modifiers for export without inlining calls.
+///
+/// Keep controls accepted by @p keepControl. Expand powers of 1 and -1
+/// as the body and its inverse. Leave other powers to the exporter.
+void unrollModifiersForExport(ModuleOp moduleOp,
+                              function_ref<bool(qc::CtrlOp)> keepControl);
 
 /// Distribute a composite control in verified linear QCO IR; fail without
 /// changing IR if the body has fewer than two unitaries.

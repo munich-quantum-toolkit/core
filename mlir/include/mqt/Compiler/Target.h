@@ -12,6 +12,7 @@
 
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
@@ -339,6 +340,7 @@ public:
     CX,
     ECR,
     SQRTISWAP,
+    CP, ///< Controlled phase at π for CZ synthesis.
   };
 
   /// Recognized globally usable single-qubit synthesis basis.
@@ -390,6 +392,14 @@ public:
     bool phaseRotation = false;
     /// Realize the X rotation in ZXZ as H RZ H.
     bool xRotationViaHadamard = false;
+    /// Use the inverse square root of X for the ZSXX quarter turns.
+    bool useSXdg = false;
+
+    /// Whether native pulses can rotate about any equatorial axis.
+    [[nodiscard]] bool isEquatorial() const {
+      return singleQubit == SingleQubitBasis::R ||
+             singleQubit == SingleQubitBasis::GPI;
+    }
 
     friend bool operator==(const SynthesisBasis&,
                            const SynthesisBasis&) = default;
@@ -479,6 +489,12 @@ public:
   /// Return sorted canonical undirected couplings in target site IDs.
   [[nodiscard]] llvm::ArrayRef<Coupling> couplings() const noexcept;
 
+  /// Return the physical couplings that allow a two-qubit operation.
+  ///
+  /// Include both orientations as one canonical pair. Fall back to the
+  /// physical graph when the target supplies no two-qubit placement data.
+  [[nodiscard]] llvm::ArrayRef<Coupling> interactionCouplings() const noexcept;
+
   /// Return whether two valid dense compiler vertices are adjacent.
   [[nodiscard]] bool areAdjacent(size_t source, size_t target) const;
 
@@ -564,10 +580,14 @@ public:
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
 
-  /// Resolve parameter values on demand when a capability constrains them.
+  /// Resolve constants or SSA values only for constrained parameters.
+  using ParameterLookup =
+      llvm::function_ref<std::optional<mqt::FloatParameter>(size_t)>;
+
+  /// Accept a symbolic parameter if its entire known range is supported.
   [[nodiscard]] OperationMatch
   findOperation(llvm::StringRef name, size_t arity, size_t numParameters,
-                llvm::function_ref<std::optional<double>(size_t)> parameterAt,
+                ParameterLookup parameterAt,
                 std::optional<llvm::ArrayRef<SiteId>> sites, size_t numControls,
                 llvm::function_ref<bool(const OperationCapability&)> filter =
                     nullptr) const;
@@ -618,6 +638,9 @@ public:
   /// Whether each native capability covers every legal ordered placement.
   [[nodiscard]] bool hasUniformOperationSupport() const noexcept;
 
+  /// Whether native gate counts are independent of the chosen routing edge.
+  [[nodiscard]] bool hasUniformRoutingCosts() const noexcept;
+
   /// Return whether native operations or a synthesis basis cover unknown sites.
   [[nodiscard]] bool supportsIndexedSynthesis() const noexcept;
 
@@ -627,6 +650,11 @@ public:
   /// The first entry is the default entangler in synthesisBasis(). The list is
   /// empty if no single-qubit synthesis basis is usable across the target.
   [[nodiscard]] llvm::ArrayRef<Entangler> synthesisEntanglers() const noexcept;
+
+  /// Return global entanglers followed by those available on selected links.
+  ///
+  /// Check the placement and operand order before use.
+  [[nodiscard]] llvm::ArrayRef<Entangler> entanglerCandidates() const noexcept;
 
   /// Materialize the source target facts as a typed MLIR attribute.
   [[nodiscard]] mqt::CompilationTargetAttr

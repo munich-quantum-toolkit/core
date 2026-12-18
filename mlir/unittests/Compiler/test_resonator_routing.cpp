@@ -20,6 +20,7 @@
 
 #include "mlir/IR/Verifier.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/JSON.h"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <set>
 #include <string>
@@ -137,6 +139,17 @@ const std::vector<Scenario> SCENARIOS{
         BELL_SOURCE,
     },
     PATCH_BRIDGE,
+    {
+        "Clifford",
+        {5, 17, 19},
+        {{5, 2}, {17, 2}, {19, 2}},
+        {{5, 2}, {17, 2}, {19, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "for int i in [0:8] { h q[0]; s q[1]; cx q[0], q[1]; "
+        "cx q[1], q[2]; h q[2]; cx q[2], q[0]; }"
+        "cz q[0], q[2]; c = measure q;",
+    },
+
     // Both the first pair and the last pair of CZs have disjoint endpoints.
     // Emitting them in input order takes at least three load/unload pairs.
     {
@@ -151,6 +164,19 @@ const std::vector<Scenario> SCENARIOS{
         false,
         4,
         {{"QB1", "QB2"}, {"QB3", "QB4"}, {"QB1", "QB3"}, {"QB2", "QB4"}},
+    },
+    // QB1 can only MOVE. Using three sites with both operations lets
+    // the two CZs share a single load and return.
+    {
+        "PartialCZ",
+        {5, 17, 19, 23},
+        {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
+        {{17, 2}, {19, 2}, {23, 2}},
+        "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
+        "h q; cz q[0],q[1]; cz q[0],q[2]; c=measure q;",
+        2,
+        false,
+        2,
     },
 };
 
@@ -518,39 +544,47 @@ TEST(ResonatorPlacement, RejectsDisjointGateAndReadoutSites) {
 TEST(ResonatorPlacement, KeepsLargestConnectedComponentAndDropsOversizedGates) {
   using Capability = CompilerTarget::OperationCapability;
   using Tuple = CompilerTarget::SiteTuple;
-  const auto sitesExcept = [](int64_t missing) {
+  const auto sitesExcept = [](std::initializer_list<int64_t> missing) {
     std::vector<Tuple> tuples;
     for (int64_t site = 0; site < 6; ++site) {
-      if (site != missing) {
+      if (!llvm::is_contained(missing, site)) {
         tuples.push_back(llvm::cantFail(Tuple::create({site})));
       }
     }
     return tuples;
   };
-  // Readout excludes 3. Removing site 1 (missing SX) splits the larger
-  // component, leaving 4 and 5 as the only connected calibrated pair.
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      6,
-      CompilerTarget::Connectivity::fromCouplings(
-          {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
-      CompilerTarget::NativeOperations::fromOperations({
-          llvm::cantFail(Capability::create("rz", 1, 1)),
-          llvm::cantFail(Capability::create("sx", 1, 0, sitesExcept(1))),
-          llvm::cantFail(Capability::create("cx", 2, 0)),
-          llvm::cantFail(Capability::create("ccx", 3, 0)),
-          llvm::cantFail(Capability::create("measure", 1, 0, sitesExcept(3))),
-      })));
-  TargetEnvironment environment(
-      target,
-      llvm::cantFail(PayloadSpecification::create({.id = "qasm3"}, {}, true)));
-  auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(
-          "OPENQASM 3; include \"stdgates.inc\"; "
-          "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;")),
-      ProgramFormat::QC, environment);
-  ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
-  EXPECT_EQ(std::get<QCProgram>(*output).inspect().staticQubits,
-            (std::vector<uint64_t>{4, 5}));
+  // Without readout on 3, the first projection selects 0–2. With global
+  // readout, all six sites qualify. Only 4 and 5 form a calibrated pair.
+  for (const bool globalReadout : {false, true}) {
+    SCOPED_TRACE(globalReadout);
+    const auto target = llvm::cantFail(CompilerTarget::create(
+        6,
+        CompilerTarget::Connectivity::fromCouplings(
+            {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+        CompilerTarget::NativeOperations::fromOperations({
+            llvm::cantFail(Capability::create("rz", 1, 1)),
+            llvm::cantFail(Capability::create(
+                "sx", 1, 0,
+                globalReadout ? sitesExcept({1, 3}) : sitesExcept({1}))),
+            llvm::cantFail(Capability::create("cx", 2, 0)),
+            llvm::cantFail(Capability::create("ccx", 3, 0)),
+            llvm::cantFail(Capability::create(
+                "measure", 1, 0,
+                globalReadout ? std::vector<Tuple>{} : sitesExcept({3}))),
+        })));
+    TargetEnvironment environment(
+        target, llvm::cantFail(
+                    PayloadSpecification::create({.id = "qasm3"}, {}, true)));
+    auto output = runDefaultPipeline(
+        CompilerInput(OpenQASMProgram(
+            "OPENQASM 3; include \"stdgates.inc\"; "
+            "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;")),
+        ProgramFormat::QC, environment);
+    ASSERT_TRUE(static_cast<bool>(output))
+        << llvm::toString(output.takeError());
+    EXPECT_EQ(std::get<QCProgram>(*output).inspect().staticQubits,
+              (std::vector<uint64_t>{4, 5}));
+  }
 }
 
 TEST(ResonatorPlacement, RequiresCompilerTargetableUnarySignature) {

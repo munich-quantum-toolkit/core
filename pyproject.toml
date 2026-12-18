@@ -308,7 +308,10 @@ skip = [ "*-musllinux_*", "cp314t-*" ]
 archs = "auto64"
 build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-core" ] }
 config-settings = { "cmake.define.ENABLE_IPO" = "ON" }
-environment = { DEPLOY = "ON" }
+# CMake before 4.6 re-clones FetchContent dependencies when its executable
+# moves between the CPython 3.11 and free-threaded wheel builds.
+environment = { DEPLOY = "ON", CMAKE_EXECUTABLE = "$(uv tool dir --bin)/cmake" }
+before-all = 'uv tool install "cmake>=4.4.1"'
 before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest test/python --maxprocesses=4"
 test-groups = [ "test" ]
@@ -338,6 +341,7 @@ before-test = "uvx sccache --show-stats"
 # QIR-Runner's Linux wheels require a newer glibc than the manylinux_2_28
 # containers used to build and test MQT Core's broadly compatible wheels.
 test-groups = [ "test-base" ]
+inherit.before-all = "append"
 inherit.config-settings = "append"
 inherit.environment = "append"
 
@@ -356,6 +360,7 @@ test-sources = []
 # Native executables are shared by all interpreters using the same ABI3 wheel.
 select = [ "cp311-*", "cp3??t-*" ]
 test-command = "python scripts/check_wheel_runtime.py"
+test-requires = [ "cmake>=3.28" ]
 test-sources = [ "docs/cpp_api.md", "scripts/check_wheel_runtime.py" ]
 inherit.test-command = "prepend"
 inherit.test-sources = "append"
@@ -446,6 +451,7 @@ extend-ignore-re = [
 MemCpyOptPass = "MemCpyOptPass"
 
 [tool.typos.default.extend-words]
+countr = "countr"  # C++20 std::countr_zero
 wille = "wille"
 braket = "braket"
 mch = "mch"

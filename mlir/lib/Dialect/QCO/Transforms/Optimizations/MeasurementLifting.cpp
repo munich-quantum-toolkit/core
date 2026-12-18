@@ -8,9 +8,9 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -34,21 +34,6 @@ namespace mlir::qco {
 /// @param op The operation to check.
 /// @return True if the operation is an inverting gate, false otherwise.
 static bool isInverting(Operation* op) { return isa<XOp, YOp>(op); }
-
-/// Checks if the given operation is a diagonal gate.
-///
-/// @param op The operation to check.
-/// @return True if the operation is a diagonal gate, false otherwise.
-static bool isDiagonal(Operation* op) {
-  if (op == nullptr) {
-    return false;
-  }
-  if (isa<CtrlOp, InvOp>(op)) {
-    return isDiagonal(mqt::getSoleBodyUnitary<UnitaryOpInterface>(
-        *op->getRegion(0).getBlocks().begin()));
-  }
-  return isa<ZOp, SOp, TOp, POp, RZOp, SdgOp, TdgOp, IdOp>(op);
-}
 
 /// This method swaps a gate with a measurement.
 ///
@@ -98,11 +83,7 @@ struct LiftMeasurementsAbovePhaseGatesPattern final
 
     auto predecessorUnitary = qubitVariable.getDefiningOp<UnitaryOpInterface>();
 
-    if (!predecessorUnitary) {
-      return mlir::failure();
-    }
-
-    if (!isDiagonal(predecessor)) {
+    if (!predecessorUnitary || !isDiagonalGate(predecessor)) {
       return mlir::failure();
     }
 
@@ -203,8 +184,12 @@ protected:
                  LiftMeasurementsAboveInvertingGatesPattern,
                  LiftMeasurementsAbovePhaseGatesPattern>(patterns.getContext());
 
-    // Apply patterns in an iterative and greedy manner.
-    if (failed(applyPatternsGreedily(op, std::move(patterns)))) {
+    // Apply patterns in an iterative and greedy manner. Structured regions
+    // keep one block; region DCE would only walk the IR.
+    if (failed(applyPatternsGreedily(
+            op, std::move(patterns),
+            GreedyRewriteConfig{}.setRegionSimplificationLevel(
+                GreedySimplifyRegionLevel::Disabled)))) {
       signalPassFailure();
     }
   }

@@ -20,6 +20,9 @@
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -28,6 +31,8 @@
 #include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+
+#include "DDGateWalk.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -38,7 +43,9 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
@@ -53,12 +60,14 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/APSInt.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/MathExtras.h"
@@ -68,6 +77,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -142,6 +152,10 @@ using TensorSlots = SmallVector<std::optional<dd::Qubit>>;
 using TensorState = std::shared_ptr<TensorSlots>;
 
 struct TensorMap {
+  static bool matchesLength(RankedTensorType type, size_t length) {
+    return type.isDynamicDim(0) || std::cmp_equal(type.getDimSize(0), length);
+  }
+
   DenseMap<Value, TensorState> tensors;
 
   void bind(Value value, TensorState slots) {
@@ -204,6 +218,8 @@ struct ClassicalEnv {
   };
 
   DenseMap<Value, Attribute> values;
+  // Consecutive single-use tensor inserts can share one construction buffer.
+  DenseMap<Value, SmallVector<Attribute>> pendingInserts;
   DenseMap<Value, dd::Qubit> deferredMeasurements;
   Operation** deferredMeasurementUse = nullptr;
   /// Shared storage preserves CBit register identity across `func.call`.
@@ -300,6 +316,7 @@ struct WalkState {
   TensorMap* tensors;
   ClassicalEnv* classical;
   dd::Package* dd;
+  GateWalk* visitor = nullptr;
   GateCache* gates = nullptr;
   std::mt19937_64* rng = nullptr;
   const DenseSet<Operation*>* deferredMeasurements = nullptr;
@@ -358,12 +375,9 @@ resolveDouble(Value value, const ClassicalEnv& classical, Operation* op) {
          << "floating-point SSA value has no concrete QCO DD binding";
 }
 
-using StandardGateFactory = llvm::Expected<dd::MatrixDD> (*)(
-    dd::Package&, ArrayRef<double>, ArrayRef<dd::Qubit>, const dd::Controls&);
-
 namespace {
 struct DecodedStandardGate {
-  StandardGateFactory build;
+  DDGate::Builder build;
   SmallVector<double, 3> parameters;
 };
 } // namespace
@@ -373,7 +387,9 @@ static auto
 buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
                     ArrayRef<dd::Qubit> targets, const dd::Controls& controls)
     -> llvm::Expected<dd::MatrixDD> {
-  assert(parameters.size() == NumParams);
+  if (parameters.size() != NumParams) {
+    return llvm::createStringError("wrong number of gate parameters");
+  }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
   return makeGateDD(package, getStandardGateMatrix<GateOp>(values), targets,
@@ -385,7 +401,7 @@ buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
 static FailureOr<std::optional<DecodedStandardGate>>
 decodeStandardGate(UnitaryOpInterface unitary, const ClassicalEnv& classical) {
   Operation* op = unitary.getOperation();
-  TypeSwitch<Operation*, StandardGateFactory> typeSwitch(op);
+  TypeSwitch<Operation*, DDGate::Builder> typeSwitch(op);
 #define MQT_GATE(KEY, NAME, GETTER, TARGETS, PARAMS, SUFFIX, CTL_SUFFIX)       \
   typeSwitch.Case<KEY##Op>(                                                    \
       [](auto) { return &buildStandardGateDD<KEY##Op, PARAMS>; });
@@ -424,6 +440,9 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
              << "global phase must be finite for QCO DD simulation";
     }
     const auto phase = GPhaseOp::unitaryMatrix(*theta).value;
+    if (walk.visitor != nullptr) {
+      return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
+    }
     auto id = dd::Package::makeIdent();
     id.w = walk.dd->cn.lookup(phase.real(), phase.imag());
     state = walk.dd->applyOperation(id, state);
@@ -461,31 +480,67 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
            << "unitary matrix dimension does not match its target count";
   }
 
-  auto matrix = makeGateDD(*walk.dd, local, wires);
-  if (!matrix) {
-    return op->emitError(llvm::toString(matrix.takeError()));
+  if (walk.visitor != nullptr) {
+    if (llvm::any_of(local.entries(), [](auto z) {
+          return !std::isfinite(z.real()) || !std::isfinite(z.imag());
+        })) {
+      return op->emitError("resolved matrix must be finite");
+    }
+    if (failed(
+            walk.visitor->visit({nullptr, {}, local.entries(), wires, {}}))) {
+      return failure();
+    }
+  } else {
+    auto matrix = makeGateDD(*walk.dd, local, wires);
+    if (!matrix) {
+      return op->emitError(llvm::toString(matrix.takeError()));
+    }
+    state = walk.dd->applyOperation(*matrix, state);
   }
-  state = walk.dd->applyOperation(*matrix, state);
   return walk.qubits->remapWires(unitary);
+}
+
+llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
+  dd::Controls sparse(controls.begin(), controls.end());
+  if (sparse.size() != controls.size()) {
+    return llvm::createStringError("gate controls overlap");
+  }
+  return build != nullptr ? build(package, parameters, targets, sparse)
+                          : makeGateDD(package, matrix, targets, sparse);
 }
 
 template <typename StateDD>
 static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
                                           const DecodedStandardGate& gate,
-                                          const dd::Controls& controls,
-                                          WalkState& walk, StateDD& state) {
+                                          ArrayRef<dd::Qubit> controlWires,
+                                          WalkState& walk, StateDD& state,
+                                          UnitaryOpInterface inner = {}) {
   SmallVector<Value> targetVals;
-  for (size_t i = 0; i < unitary.getNumTargets(); ++i) {
-    targetVals.push_back(unitary.getInputTarget(i));
+  if (inner) {
+    // A modifier can have idle targets or use them in a different order.
+    for (Value input : inner.getInputTargets()) {
+      targetVals.push_back(
+          mqt::getValueFromBlockArgument(input, unitary.getInputTargets()));
+    }
   }
-  auto targets = walk.qubits->lookupRange(targetVals, unitary.getOperation());
+  auto targets = walk.qubits->lookupRange(
+      inner ? ValueRange(targetVals) : ValueRange(unitary.getInputTargets()),
+      unitary.getOperation());
   if (failed(targets)) {
     return failure();
   }
-  dd::MatrixDD matrix;
+  DDGate resolved{gate.build, gate.parameters, {}, *targets, controlWires};
+  if (walk.visitor != nullptr) {
+    if (failed(walk.visitor->visit(resolved))) {
+      return failure();
+    }
+    return walk.qubits->remapWires(unitary);
+  }
   if constexpr (std::is_same_v<StateDD, dd::VectorDD>) {
     if (walk.gates != nullptr &&
         unitary->getBlock() != walk.gates->uncachedBlock) {
+      dd::MatrixDD matrix;
+      dd::Controls controls(controlWires.begin(), controlWires.end());
       auto& variants = walk.gates->entries[unitary.getOperation()];
       auto found = llvm::find_if(variants, [&](const GateCache::Entry& entry) {
         return entry.numQubits == walk.qubits->numQubits &&
@@ -515,21 +570,15 @@ static LogicalResult applyDecodedStandard(UnitaryOpInterface unitary,
           });
         }
       }
-    } else {
-      auto result = gate.build(*walk.dd, gate.parameters, *targets, controls);
-      if (!result) {
-        return unitary.emitError(llvm::toString(result.takeError()));
-      }
-      matrix = *result;
+      state = walk.dd->applyOperation(matrix, state);
+      return walk.qubits->remapWires(unitary);
     }
-  } else {
-    auto result = gate.build(*walk.dd, gate.parameters, *targets, controls);
-    if (!result) {
-      return unitary.emitError(llvm::toString(result.takeError()));
-    }
-    matrix = *result;
   }
-  state = walk.dd->applyOperation(matrix, state);
+  auto result = resolved.getDD(*walk.dd);
+  if (!result) {
+    return unitary.emitError(llvm::toString(result.takeError()));
+  }
+  state = walk.dd->applyOperation(*result, state);
   return walk.qubits->remapWires(unitary);
 }
 
@@ -603,6 +652,10 @@ applyArgumentBindings(func::FuncOp func,
     }
     ++boundArguments;
     const Attribute attr = binding->second;
+    if (!attr || attr.getContext() != func.getContext()) {
+      return func.emitError(
+          "expected a binding attribute from the function context");
+    }
     const Type type = argument.getType();
     if (isQTensorType(type)) {
       const auto extent = dyn_cast<IntegerAttr>(attr);
@@ -897,6 +950,69 @@ applyArrayInitializer(bufferization::MaterializeInDestinationOp init,
     storage = std::make_shared<SmallVector<Attribute>>();
   }
   storage->assign(values.begin(), values.end());
+  return success();
+}
+
+static LogicalResult snapshotArray(bufferization::ToTensorOp op,
+                                   ClassicalEnv& classical) {
+  auto type = dyn_cast<RankedTensorType>(op.getResult().getType());
+  auto storage = classical.memrefs.lookup(op.getBuffer());
+  if (!type || !storage ||
+      type.getShape() != ArrayRef<int64_t>(storage->shape) ||
+      !op.getBuffer().getDefiningOp<memref::AllocaOp>() ||
+      storage->size != storage->storage->values->size()) {
+    return op.emitError("array snapshots require whole static local storage");
+  }
+  auto& elements = *storage->storage->values;
+  if (llvm::any_of(elements, [](Attribute element) { return !element; })) {
+    return op.emitError("cannot return uninitialized array elements");
+  }
+  classical.values[op.getResult()] = DenseElementsAttr::get(type, elements);
+  return success();
+}
+
+/// jeff imports a returned array as a rank-one tensor updated by value.
+static LogicalResult applyTensorInsert(tensor::InsertOp insert,
+                                       ClassicalEnv& classical) {
+  auto type = insert.getResult().getType();
+  if (type.getRank() != 1 || !type.hasStaticShape() ||
+      !isSupportedClassicalType(type.getElementType())) {
+    return insert.emitError(
+        "QCO DD simulation requires a static rank-one scalar tensor");
+  }
+  auto index = lookupIndex(insert.getIndices().front(), classical, insert);
+  auto element = lookupAttribute(insert.getScalar(), classical, insert);
+  if (failed(index) || failed(element)) {
+    return failure();
+  }
+  if (*index < 0 || *index >= type.getDimSize(0)) {
+    return insert.emitError("tensor index out of range");
+  }
+  SmallVector<Attribute> elements;
+  auto source = insert.getDest();
+  if (auto it = classical.pendingInserts.find(source);
+      it != classical.pendingInserts.end()) {
+    elements = std::move(it->second);
+    classical.pendingInserts.erase(it);
+  } else {
+    auto data =
+        dyn_cast_if_present<DenseElementsAttr>(classical.lookup(source));
+    if (!data) {
+      return insert.emitError("tensor update requires a dense array");
+    }
+    auto values = data.getValues<Attribute>();
+    elements.assign(values.begin(), values.end());
+  }
+  elements[static_cast<size_t>(*index)] = *element;
+  if (insert->hasOneUse()) {
+    auto next = dyn_cast<tensor::InsertOp>(*insert->getUsers().begin());
+    if (next && next->getBlock() == insert->getBlock() &&
+        next.getDest() == insert.getResult()) {
+      classical.pendingInserts[insert.getResult()] = std::move(elements);
+      return success();
+    }
+  }
+  classical.values[insert.getResult()] = DenseElementsAttr::get(type, elements);
   return success();
 }
 
@@ -1569,7 +1685,14 @@ walkFunctionBody(func::FuncOp func, WalkState& walk, StateDD& state);
 
 template <typename StateDD>
 static LogicalResult walkBlock(Block& block, WalkState& walk, StateDD& state) {
+  if (walk.visitor != nullptr &&
+      failed(walk.visitor->step(block.getParentOp()))) {
+    return failure();
+  }
   for (Operation& op : block.without_terminator()) {
+    if (walk.visitor != nullptr && failed(walk.visitor->step(&op))) {
+      return failure();
+    }
     if (failed(applyOp(op, walk, state))) {
       return failure();
     }
@@ -1639,27 +1762,13 @@ static FailureOr<TensorSlots> allocateZeroQubits(size_t count, WalkState& walk,
   }
 
   const size_t first = walk.qubits->numQubits;
-  dd::VectorDD extended;
-  if (count == 1 && !state.w.approximatelyZero()) {
-    // Append a normalized zero wire and preserve the existing root weight.
-    const auto node = walk.dd->makeDDNode(
-        static_cast<dd::Qubit>(first),
-        std::array{
-            dd::vCachedEdge{state.p, dd::ComplexValue{1., 0.}},
-            dd::vCachedEdge::zero(),
-        });
-    extended = {.p = node.p, .w = state.w};
-    walk.dd->incRef(extended);
-  } else {
-    auto zeros = dd::makeZeroState(count, *walk.dd, first);
-    if (!zeros) {
-      return op->emitError(llvm::toString(zeros.takeError()));
-    }
-    extended = llvm::cantFail(
-        walk.dd->kronecker(*zeros, state, first, /*incIdx=*/false));
-    walk.dd->incRef(extended);
-    walk.dd->decRef(*zeros);
+  // Each new zero wire becomes the root and takes over the incoming weight.
+  auto extended = state;
+  for (size_t q = first; q < first + count; ++q) {
+    extended = walk.dd->makeDDNode(static_cast<dd::Qubit>(q),
+                                   std::array{extended, dd::vEdge::zero()});
   }
+  walk.dd->incRef(extended);
   walk.dd->decRef(state);
   state = extended;
 
@@ -1700,6 +1809,9 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           [](auto) { return success(); })
       .Case(
           [](arith::ConstantOp constant) { return validateConstant(constant); })
+      .Case([&](tensor::InsertOp insert) {
+        return applyTensorInsert(insert, *walk.classical);
+      })
       .Case([&](tensor::ExtractOp extract) -> LogicalResult {
         auto value =
             lookupAttribute(extract.getTensor(), *walk.classical, extract);
@@ -1782,6 +1894,39 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
                            std::make_shared<TensorSlots>(std::move(slots)));
         return success();
       })
+      .Case([&](qtensor::SplitOp split) -> LogicalResult {
+        const auto input = walk.tensors->lookup(split.getTensor());
+        auto index = lookupIndex(split.getIndex(), *walk.classical, split);
+        if (!input || failed(index) || *index < 0 ||
+            std::cmp_greater(*index, input->size())) {
+          return split.emitError("invalid tensor or split position");
+        }
+        const auto cut = static_cast<size_t>(*index);
+        if (!TensorMap::matchesLength(split.getLeft().getType(), cut) ||
+            !TensorMap::matchesLength(split.getRight().getType(),
+                                      input->size() - cut)) {
+          return split.emitError("split result length mismatch");
+        }
+        auto* middle = input->begin() + *index;
+        walk.tensors->bind(split.getLeft(), std::make_shared<TensorSlots>(
+                                                input->begin(), middle));
+        walk.tensors->bind(split.getRight(),
+                           std::make_shared<TensorSlots>(middle, input->end()));
+        return success();
+      })
+      .Case([&](qtensor::JoinOp join) -> LogicalResult {
+        const auto left = walk.tensors->lookup(join.getLeft());
+        const auto right = walk.tensors->lookup(join.getRight());
+        if (!left || !right ||
+            !TensorMap::matchesLength(join.getType(),
+                                      left->size() + right->size())) {
+          return join.emitError("invalid tensor operands or join length");
+        }
+        auto slots = std::make_shared<TensorSlots>(*left);
+        llvm::append_range(*slots, *right);
+        walk.tensors->bind(join.getResult(), std::move(slots));
+        return success();
+      })
       .Case([&](qtensor::ExtractOp extract) -> LogicalResult {
         const auto input = walk.tensors->lookup(extract.getTensor());
         auto index = lookupIndex(extract.getIndex(), *walk.classical, extract);
@@ -1825,6 +1970,17 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .template Case<memref::AllocOp, memref::AllocaOp>(
           [&](auto alloc) { return applyMemRefAlloc(alloc, *walk.classical); })
+      .Case([&](bufferization::ToTensorOp view) {
+        return snapshotArray(view, *walk.classical);
+      })
+      .Case([&](bufferization::AllocTensorOp copy) -> LogicalResult {
+        if (!copy.getCopy()) {
+          return copy.emitError(
+              "QCO DD simulation requires an initialized tensor");
+        }
+        // Tensor attributes already own an immutable copy of the elements.
+        return walk.classical->bindFrom(copy.getCopy(), copy.getResult(), copy);
+      })
       .Case([&](bufferization::MaterializeInDestinationOp init) {
         return applyArrayInitializer(init, *walk.classical);
       })
@@ -1839,6 +1995,39 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
       })
       .Case([&](memref::SubViewOp subview) {
         return applyMemRefSubview(subview, *walk.classical);
+      })
+      .Case([&](memref::ReinterpretCastOp castOp) -> LogicalResult {
+        const auto type = castOp.getType();
+        if (!type.hasStaticShape() ||
+            !llvm::is_contained(type.getShape(), int64_t{0}) ||
+            !castOp.getOffsets().empty() || !castOp.getSizes().empty() ||
+            !castOp.getStrides().empty()) {
+          return castOp.emitError()
+                 << "QCO DD simulation requires statically empty memref "
+                    "reinterpret casts";
+        }
+        const auto source = walk.classical->memrefs.find(castOp.getSource());
+        if (source == walk.classical->memrefs.end()) {
+          return castOp.emitError()
+                 << "classical memref is not mapped for QCO DD simulation";
+        }
+        auto view = std::make_shared<ClassicalEnv::MemRefState>();
+        view->storage = source->second->storage;
+        view->shape.assign(type.getShape().begin(), type.getShape().end());
+        view->strides.assign(castOp.getStaticStrides().begin(),
+                             castOp.getStaticStrides().end());
+        view->offset = castOp.getStaticOffsets().front();
+        walk.classical->memrefs[castOp.getResult()] = std::move(view);
+        return success();
+      })
+      .Case([&](memref::CastOp castOp) -> LogicalResult {
+        if (!memref::CastOp::canFoldIntoConsumerOp(castOp)) {
+          return castOp.emitError()
+                 << "QCO DD simulation requires memref casts that only erase "
+                    "shape and layout information";
+        }
+        return bindValuePairs(castOp.getSource(), castOp.getDest(), walk,
+                              castOp);
       })
       .Case([&](memref::DimOp dim) -> LogicalResult {
         const auto storage = walk.classical->memrefs.find(dim.getSource());
@@ -1920,14 +2109,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
             return resetOp.emitError()
                    << "qubit SSA value is not mapped for QCO DD construction";
           }
-          auto bit = walk.dd->measureOneCollapsing(state, *q, *walk.rng);
-          if (!bit) {
-            return op.emitError(llvm::toString(bit.takeError()));
-          }
-          if (*bit == '1') {
-            const auto matrix = llvm::cantFail(
-                makeGateDD(*walk.dd, XOp::getUnitaryMatrix(), {*q}));
-            state = walk.dd->applyOperation(matrix, state);
+          if (auto error = walk.dd->resetQubit(state, *q, *walk.rng)) {
+            return op.emitError(llvm::toString(std::move(error)));
           }
           walk.qubits->bind(resetOp.getQubitOut(), *q);
           return success();
@@ -1964,10 +2147,12 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           if (failed(bindValuePairs(carried, iterArgs, walk, forOp))) {
             return failure();
           }
-          bindInteger(
-              body.getArgument(0),
-              range->induction.trunc(range->induction.getBitWidth() - 1),
-              *walk.classical);
+          if (!forOp.getInductionVar().use_empty()) {
+            bindInteger(
+                forOp.getInductionVar(),
+                range->induction.trunc(range->induction.getBitWidth() - 1),
+                *walk.classical);
+          }
           if (failed(walkBlock(body, walk, state))) {
             return failure();
           }
@@ -2024,6 +2209,11 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
           return call.emitError() << "call callee must have a body";
         }
         Operation* calleeOp = callee.getOperation();
+        if (walk.visitor != nullptr &&
+            walk.activeCalls.size() >= walk.visitor->options.maxCallDepth) {
+          walk.visitor->interrupted = true;
+          return call.emitError("gate visit exceeded its call-depth limit");
+        }
         if (!walk.activeCalls.insert(calleeOp).second) {
           return call.emitError()
                  << "recursive call is not supported for QCO DD "
@@ -2062,12 +2252,8 @@ static LogicalResult applyOp(Operation& op, WalkState& walk, StateDD& state) {
             if (failed(controlQubits)) {
               return failure();
             }
-            dd::Controls controls;
-            for (dd::Qubit q : *controlQubits) {
-              controls.emplace(q);
-            }
-            return applyDecodedStandard(ctrlOp, **decoded, controls, walk,
-                                        state);
+            return applyDecodedStandard(ctrlOp, **decoded, *controlQubits, walk,
+                                        state, inner);
           }
         }
         return applyUnitaryMatrix(ctrlOp, walk, state);
@@ -2133,9 +2319,9 @@ struct PreparedState {
 } // namespace
 
 static FailureOr<PreparedState>
-prepare(func::FuncOp func, dd::Package& dd,
+prepare(func::FuncOp func, dd::Package* dd,
         const DDArgumentBindings& argumentBindings, size_t maxQubits,
-        bool bindEntryAllocations = false) {
+        bool bindEntryAllocations = false, GateWalk* visit = nullptr) {
   if (func.isDeclaration() || !func.getBody().hasOneBlock()) {
     return func.emitError()
            << "QCO DD execution requires a one-block function body";
@@ -2147,14 +2333,31 @@ prepare(func::FuncOp func, dd::Package& dd,
           applyArgumentBindings(func, argumentBindings, prepared.classical))) {
     return failure();
   }
+  const auto recordOrigin = [visit](Value source, size_t element = 0) {
+    if (visit != nullptr) {
+      visit->roots.push_back({source, element});
+    }
+  };
+  const auto widthError = [&] {
+    if (visit != nullptr) {
+      visit->interrupted = true;
+    }
+    return func.emitError("QCO function exceeds the supported qubit range");
+  };
   QubitMap& qubits = prepared.qubits;
   for (StaticOp staticOp : func.getBody().front().getOps<StaticOp>()) {
-    const auto index = static_cast<size_t>(staticOp.getIndex());
+    const auto index = visit != nullptr
+                           ? visit->roots.size()
+                           : static_cast<size_t>(staticOp.getIndex());
     if (index >= maxQubits) {
+      if (visit != nullptr) {
+        return widthError();
+      }
       return staticOp.emitError()
              << "static qubit index exceeds the supported qubit range";
     }
     const auto q = static_cast<dd::Qubit>(index);
+    recordOrigin(staticOp.getQubit());
     qubits.bind(staticOp.getQubit(), q);
     qubits.numQubits = std::max(qubits.numQubits, static_cast<size_t>(q) + 1);
   }
@@ -2163,9 +2366,9 @@ prepare(func::FuncOp func, dd::Package& dd,
     for (Value arg : func.getArguments()) {
       if (isa<QubitType>(arg.getType())) {
         if (next >= maxQubits) {
-          return func.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
+        recordOrigin(arg);
         qubits.bind(arg, static_cast<dd::Qubit>(next++));
       } else if (isQTensorType(arg.getType())) {
         const auto type = cast<RankedTensorType>(arg.getType());
@@ -2184,12 +2387,12 @@ prepare(func::FuncOp func, dd::Package& dd,
         }
         const auto count = static_cast<size_t>(size);
         if (count > maxQubits - next) {
-          return func.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         TensorSlots slots;
         slots.reserve(count);
         for (size_t i = 0; i < count; ++i) {
+          recordOrigin(arg, i);
           slots.emplace_back(static_cast<dd::Qubit>(next++));
         }
         prepared.tensors.bind(arg,
@@ -2197,14 +2400,19 @@ prepare(func::FuncOp func, dd::Package& dd,
       }
     }
     qubits.numQubits = next;
+  } else if (visit != nullptr &&
+             llvm::any_of(func.getArgumentTypes(), [](Type type) {
+               return isa<QubitType>(type) || isQTensorType(type);
+             })) {
+    return func.emitError("cannot mix static roots and quantum arguments");
   }
   if (bindEntryAllocations) {
     for (Operation& operation : func.getBody().front()) {
       if (auto alloc = dyn_cast<AllocOp>(operation)) {
         if (qubits.numQubits >= maxQubits) {
-          return alloc.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
+        recordOrigin(alloc.getResult());
         qubits.bind(alloc.getResult(),
                     static_cast<dd::Qubit>(qubits.numQubits++));
       } else if (auto tensorAlloc = dyn_cast<qtensor::AllocOp>(operation)) {
@@ -2214,12 +2422,12 @@ prepare(func::FuncOp func, dd::Package& dd,
         }
         const auto count = static_cast<size_t>(type.getDimSize(0));
         if (count > maxQubits - qubits.numQubits) {
-          return tensorAlloc.emitError()
-                 << "QCO function exceeds the supported qubit range";
+          return widthError();
         }
         TensorSlots slots;
         slots.reserve(count);
         for (size_t i = 0; i < count; ++i) {
+          recordOrigin(tensorAlloc.getResult(), i);
           slots.emplace_back(static_cast<dd::Qubit>(qubits.numQubits++));
         }
         prepared.tensors.bind(tensorAlloc.getResult(),
@@ -2227,46 +2435,242 @@ prepare(func::FuncOp func, dd::Package& dd,
       }
     }
   }
-  if (dd.qubits() < qubits.numQubits) {
-    if (auto error = dd.resize(qubits.numQubits)) {
+  if (dd != nullptr && dd->qubits() < qubits.numQubits) {
+    if (auto error = dd->resize(qubits.numQubits)) {
       return func.emitError(llvm::toString(std::move(error)));
     }
   }
   return prepared;
 }
 
-FailureOr<dd::MatrixDD>
-buildFunctionality(func::FuncOp func, dd::Package& dd,
-                   const DDArgumentBindings& argumentBindings,
-                   const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits,
-                          /*bindEntryAllocations=*/true);
+// A selected helper cannot inherit the entry's layout or turn its scratch
+// allocations into program inputs.
+static bool ownsEntryMetadata(func::FuncOp func, ModuleOp moduleOp) {
+  return !moduleOp || mqt::isEntryPoint(func) || !mqt::getEntryPoint(moduleOp);
+}
+
+static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
+                                           const DDArgumentBindings& bindings,
+                                           const DDExecutionOptions& options,
+                                           GateWalk* visit = nullptr) {
+  const bool bindAllocations =
+      visit == nullptr ||
+      ownsEntryMetadata(func, func->getParentOfType<ModuleOp>());
+  auto prepared =
+      prepare(func, dd, bindings, options.maxQubits, bindAllocations, visit);
   if (failed(prepared)) {
     return failure();
   }
-  QubitMap qubits = std::move(prepared->qubits);
-  TensorMap tensors = std::move(prepared->tensors);
-  ClassicalEnv classical = std::move(prepared->classical);
+  if (visit != nullptr && visit->initialize &&
+      failed(visit->initialize(visit->roots))) {
+    return failure();
+  }
   SymbolTableCollection symbols;
   WalkState walkState{
-      .qubits = &qubits,
-      .tensors = &tensors,
-      .classical = &classical,
-      .dd = &dd,
-      .rng = nullptr,
+      .qubits = &prepared->qubits,
+      .tensors = &prepared->tensors,
+      .classical = &prepared->classical,
+      .dd = dd,
+      .visitor = visit,
       .remainingWhileIterations = options.maxWhileIterations,
       .maxQubits =
           std::min(options.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS),
       .symbols = symbols,
   };
   walkState.activeCalls.insert(func.getOperation());
-
   dd::MatrixDD state = dd::MatrixDD::one();
   if (failed(walkFunction(func, walkState, state))) {
-    dd.decRef(state);
+    if (dd != nullptr) {
+      dd->decRef(state);
+    }
     return failure();
   }
   return state;
+}
+
+FailureOr<dd::MatrixDD>
+buildFunctionality(func::FuncOp func, dd::Package& dd,
+                   const DDArgumentBindings& argumentBindings,
+                   const DDExecutionOptions& options) {
+  return walkUnitary(func, &dd, argumentBindings, options);
+}
+
+LogicalResult GateWalk::step(Operation* op) {
+  if (options.stop.stop_requested() || steps == options.maxSteps) {
+    interrupted = true;
+    return op->emitError(options.stop.stop_requested()
+                             ? "gate visit cancelled"
+                             : "gate visit exceeded its step limit");
+  }
+  ++steps;
+  return success();
+}
+
+LogicalResult GateWalk::run(func::FuncOp func,
+                            const DDArgumentBindings& bindings) {
+  if (options.maxCallDepth == 0) {
+    interrupted = true;
+    return func.emitError("gate visit requires a positive call depth");
+  }
+  return walkUnitary(
+      func, nullptr, bindings,
+      {.maxWhileIterations = options.maxSteps, .maxQubits = options.maxQubits},
+      this);
+}
+
+FailureOr<std::vector<DDWireRoot>>
+visitDDGates(func::FuncOp func, function_ref<LogicalResult(DDGate)> visit,
+             const DDArgumentBindings& bindings,
+             const DDVisitOptions& options) {
+  GateWalk visitor{visit, options, nullptr, {}};
+  if (failed(visitor.run(func, bindings))) {
+    return failure();
+  }
+  return std::move(visitor.roots);
+}
+
+FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
+                                            ArrayRef<DDWireRoot> roots) {
+  // Linearity and the concrete visit already checked positional returns,
+  // including the slots of dynamically sized tensor arguments.
+  size_t arguments = 0;
+  for (Type type : func.getArgumentTypes()) {
+    if (isa<QubitType>(type) || isQTensorType(type)) {
+      ++arguments;
+    } else if (!isSupportedClassicalType(type)) {
+      return func.emitError("unsupported DD wire interface argument");
+    }
+  }
+  if (func.getNumResults() != arguments) {
+    return func.emitError("expected only the quantum arguments as results");
+  }
+
+  auto moduleOp = func->getParentOfType<ModuleOp>();
+  std::optional<mqt::QubitLayout> layout;
+  IntegerAttr sourceCount;
+  if (moduleOp && ownsEntryMetadata(func, moduleOp)) {
+    sourceCount =
+        moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+    if (auto attr = moduleOp->getAttr(mqt::kLayoutAttr)) {
+      auto parsed =
+          mqt::QubitLayout::fromAttr(attr, [&] { return func.emitError(); });
+      if (failed(parsed)) {
+        return failure();
+      }
+      layout = std::move(*parsed);
+    }
+    if (!sourceCount && !layout && arguments == 0 &&
+        moduleOp->hasAttr(mqt::TargetEnvAttr::name) &&
+        (!mqt::preservesProgramQubits(moduleOp) ||
+         (!roots.empty() && roots.front().source.getDefiningOp<StaticOp>()))) {
+      return func.emitError("target program is missing its qubit layout");
+    }
+  }
+  if (arguments != 0 && (layout || sourceCount)) {
+    return func.emitError("circuit metadata cannot label quantum arguments");
+  }
+  const bool placed = layout && layout->sites;
+  if (placed && sourceCount) {
+    return func.emitError("placed layout cannot retain source qubit tags");
+  }
+  // A prepared circuit layout covers all original slots, even after shrinking.
+  const auto circuitWidth =
+      sourceCount ? static_cast<size_t>(sourceCount.getInt()) : roots.size();
+  if (layout && !placed && layout->initial.size() != circuitWidth) {
+    return func.emitError(
+        "circuit layout must cover the original source slots");
+  }
+  const auto width = placed ? layout->initial.size() : circuitWidth;
+  constexpr size_t limit = dd::Package::MAX_POSSIBLE_QUBITS;
+  if (width > limit) {
+    return func.emitError("wire layout exceeds the DD qubit range");
+  }
+
+  // Site IDs need not be dense or fit in a DD qubit index.
+  llvm::SmallDenseMap<uint64_t, size_t> sites;
+  if (placed) {
+    for (auto [position, id] : llvm::enumerate(*layout->sites)) {
+      sites.try_emplace(id, position);
+    }
+  }
+
+  TensorSlots wires(width);
+  size_t argumentWires = 0;
+  for (auto [wire, root] : llvm::enumerate(roots)) {
+    size_t position = wire;
+    auto* op = root.source.getDefiningOp();
+    if (op == nullptr) {
+      ++argumentWires;
+    } else if (auto site = dyn_cast<StaticOp>(op)) {
+      if (sourceCount) {
+        return site.emitError("source labels require allocation roots");
+      }
+      if (placed) {
+        auto found = sites.find(site.getIndex());
+        if (found == sites.end()) {
+          return site.emitError("unknown site in qubit layout");
+        }
+        position = found->second;
+      } else {
+        if (site.getIndex() >= limit) {
+          return site.emitError("unplaced index exceeds the DD qubit range");
+        }
+        position = static_cast<size_t>(site.getIndex());
+        if (!layout && position >= wires.size()) {
+          wires.resize(position + 1);
+        }
+      }
+    } else {
+      auto indices =
+          op->getAttrOfType<DenseI64ArrayAttr>(mqt::kSourceQubitIndicesAttr);
+      if (placed ||
+          static_cast<bool>(indices) != static_cast<bool>(sourceCount)) {
+        return op->emitError(
+            "allocation does not match the program's wire metadata");
+      }
+      if (indices) {
+        position = static_cast<size_t>(indices[root.elementIndex]);
+      }
+    }
+    if (position >= wires.size() || wires[position]) {
+      return func.emitError(
+          "wire origins must identify distinct layout positions");
+    }
+    wires[position] = static_cast<dd::Qubit>(wire);
+  }
+
+  DDWireLayout result;
+  result.numInputs = arguments != 0 ? argumentWires : wires.size();
+  if (layout) {
+    result.numInputs = static_cast<size_t>(layout->inputCount);
+  }
+  const auto capacity = std::max(result.numInputs, roots.size());
+  result.inputWires.reserve(capacity);
+  result.outputWires.reserve(capacity);
+  size_t next = roots.size();
+  const auto wireAt = [&](size_t position) {
+    auto& wire = wires[position];
+    if (!wire) {
+      wire = static_cast<dd::Qubit>(next++);
+    }
+    return *wire;
+  };
+  for (size_t slot = 0; slot < wires.size(); ++slot) {
+    const auto initial =
+        layout ? static_cast<size_t>(layout->initial[slot]) : slot;
+    const auto finalPosition =
+        layout && layout->routing
+            ? static_cast<size_t>((*layout->routing)[initial])
+            : initial;
+    // Only absent workspace fixed by routing is an unused identity factor.
+    if (slot >= result.numInputs && initial == finalPosition &&
+        !wires[initial]) {
+      continue;
+    }
+    result.inputWires.push_back(wireAt(initial));
+    result.outputWires.push_back(wireAt(finalPosition));
+  }
+  return result;
 }
 
 static FailureOr<dd::VectorDD>
@@ -2330,13 +2734,64 @@ FailureOr<dd::VectorDD> simulate(func::FuncOp func, const dd::VectorDD& in,
                                  dd::Package& dd, std::mt19937_64& rng,
                                  const DDArgumentBindings& argumentBindings,
                                  const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, &dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     dd.decRef(in);
     return failure();
   }
   SymbolTableCollection symbols;
   return simulateImpl(func, in, dd, *prepared, &rng, options, symbols);
+}
+
+FailureOr<std::vector<Attribute>>
+simulateOutputs(func::FuncOp func, std::mt19937_64& rng,
+                const DDArgumentBindings& argumentBindings,
+                const DDExecutionOptions& options) {
+  auto owner = dd::Package::create(0);
+  if (!owner) {
+    return func.emitError(llvm::toString(owner.takeError()));
+  }
+  auto& package = **owner;
+  auto prepared = prepare(func, &package, argumentBindings, options.maxQubits);
+  if (failed(prepared)) {
+    return failure();
+  }
+  auto initial = dd::makeZeroState(prepared->qubits.numQubits, package);
+  if (!initial) {
+    return func.emitError(llvm::toString(initial.takeError()));
+  }
+  SymbolTableCollection symbols;
+  ClassicalEnv classical;
+  auto state = simulateImpl(func, *initial, package, *prepared, &rng, options,
+                            symbols, nullptr, &classical);
+  if (failed(state)) {
+    return failure();
+  }
+  package.decRef(*state);
+  auto* terminator = func.getBody().front().getTerminator();
+  std::vector<Attribute> results;
+  results.reserve(terminator->getNumOperands());
+  for (Value output : terminator->getOperands()) {
+    if (auto reg = classical.registers.lookup(output)) {
+      SmallVector<bool> bits;
+      bits.reserve(reg->size());
+      for (const auto& cell : *reg) {
+        if (!cell.value) {
+          return terminator->emitError(
+              "returned bit register contains an undefined element");
+        }
+        bits.push_back(*cell.value);
+      }
+      results.push_back(DenseBoolArrayAttr::get(func.getContext(), bits));
+      continue;
+    }
+    auto value = lookupAttribute(output, classical, terminator);
+    if (failed(value)) {
+      return failure();
+    }
+    results.push_back(*value);
+  }
+  return results;
 }
 
 static bool mayMeasureOrReset(func::FuncOp func, DenseSet<Operation*>& active,
@@ -2428,7 +2883,7 @@ FailureOr<dd::VectorDD>
 simulateStatevector(func::FuncOp func, dd::Package& dd,
                     const DDArgumentBindings& argumentBindings,
                     const DDExecutionOptions& options) {
-  auto prepared = prepare(func, dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, &dd, argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
   }
@@ -2845,19 +3300,18 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
         return op.emitError()
                << "qubit SSA value is not mapped for QCO DD construction";
       }
-      const auto [pzero, pone] =
-          dd::Package::determineMeasurementProbabilities(group.state, *q);
-      const auto sum = pzero + pone;
-      if (std::abs(sum - 1) > 0.001) {
-        return op.emitError() << "numerical instability during measurement";
+      auto probabilities =
+          dd::Package::measurementProbabilities(group.state, *q);
+      if (!probabilities) {
+        return op.emitError(llvm::toString(probabilities.takeError()));
       }
-      const auto probabilityZero = pzero / sum;
+      const auto [pzero, pone] = *probabilities;
+      const auto probabilityZero = pzero / (pzero + pone);
       size_t zeroCount = 0;
       // Small groups retain the individual RNG path through the DD.
       if (group.count < 256) {
-        std::uniform_real_distribution<dd::fp> dist(0., 1.);
         for (size_t i = 0; i < group.count; ++i) {
-          zeroCount += dist(rng) < probabilityZero;
+          zeroCount += dd::sampleUniform(rng) < probabilityZero;
         }
       } else {
         zeroCount = std::binomial_distribution<size_t>(group.count,
@@ -2866,18 +3320,13 @@ sampleBranches(func::FuncOp func, dd::Package& dd, size_t shots,
       const auto oneCount = group.count - zeroCount;
       auto advance = std::next(current);
       const auto collapse = [&](Group& branch, bool measuredZero) {
-        dd.performCollapsingMeasurement(
-            branch.state, *q, measuredZero ? pzero : pone, measuredZero);
+        dd.collapse(branch.state, *q, !measuredZero,
+                    measuredZero ? pzero : pone, /*resetToZero=*/!measure);
         if (measure) {
           branch.classical.values[measure.getResult()] =
               BoolAttr::get(measure.getContext(), !measuredZero);
           branch.qubits.bind(measure.getQubitOut(), *q);
         } else {
-          if (!measuredZero) {
-            const auto matrix =
-                llvm::cantFail(makeGateDD(dd, XOp::getUnitaryMatrix(), {*q}));
-            branch.state = dd.applyOperation(matrix, branch.state);
-          }
           branch.qubits.bind(reset.getQubitOut(), *q);
         }
       };
@@ -3091,7 +3540,7 @@ sampleProgram(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
   auto dd = std::move(*packageResult);
   const auto baseSeed = seed ? *seed : std::random_device{}();
   std::mt19937_64 rng(baseSeed);
-  auto prepared = prepare(func, *dd, argumentBindings, options.maxQubits);
+  auto prepared = prepare(func, dd.get(), argumentBindings, options.maxQubits);
   if (failed(prepared)) {
     return failure();
   }
