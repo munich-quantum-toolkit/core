@@ -100,9 +100,11 @@ retain hardware placement.
 OpenQASM includes its standard gate library. Targeted output retains native
 calls; nonstandard names require receiver definitions, and standard names must
 keep their standard semantics. Provider packages adapt service syntax. The
-exporter uses the lowest required language version and omits explicit `output`
-designations when every eligible value is an output. See {doc}`OpenQASM` and
-{doc}`../qir/index` for supported formats and their requirements.
+exporter uses the lowest required language version within the
+[device's selected version bounds](#qdmi-program-capabilities) and omits
+explicit `output` designations when every eligible value is an output. See
+{doc}`OpenQASM` and {doc}`../qir/index` for supported formats and their
+requirements.
 
 ### Terminal readout and results
 
@@ -1059,17 +1061,37 @@ removed half turns. This takes one entangling gate and needs no runtime branch.
 If a device does not report a parameter domain, MQT Core treats the operation's
 numeric parameters as unrestricted.
 
-### Temporary QDMI execution capabilities
+### QDMI program capabilities
 
-`QDMI_DEVICE_PROPERTY_CUSTOM3` can supply NUL-terminated UTF-8 JSON with schema
+MQT Core reads `QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES` to match
+[program versions and features](../qdmi/driver.md#program-versions-and-features)
+to the selected format. If the device lists exact versions, MQT Core selects the
+newest one the exporter can emit. Automatic selection skips formats with no
+common version. Requesting such a format explicitly fails before submission.
+Without a version list, the exporter uses its usual version selection.
+
+Each format has one set of features across all its accepted versions. For
+example, a device can allow four iterations of a counted loop in OpenQASM 3 and
+sixteen in Adaptive QIR. The compiler can retain an eight-iteration loop in
+Adaptive QIR. For OpenQASM 3, it must lower the loop within the configured
+budget or reject the program. All reported limits on a feature apply together.
+An unknown constraint disables that feature.
+
+MQT Core uses the standard report alone, even if it is empty or omits the
+selected format. Without feature records, optional support is unknown.
+`QDMI_PROGRAM_CAPABILITY_NOFEATURES` explicitly restricts the format to its
+mandatory features. A malformed report stops compilation.
+
+#### Legacy device metadata
+
+When the standard property is unavailable, MQT Core checks
+`QDMI_DEVICE_PROPERTY_CUSTOM3` for NUL-terminated UTF-8 JSON with schema
 `mqt.payload-capabilities.v1` and a `capabilities` array. Each entry contains an
 `id`, optional unsigned `value` (default zero), and an optional `constraints`
-object mapping constraint IDs to unsigned limits. This temporary metadata format
-is not part of the QDMI standard. The reported list restricts the selected
-format's capabilities; absent capabilities are unavailable. Without recognized
-metadata, control flow and classical assignment are disabled. Unknown schemas
-are ignored, and malformed recognized metadata is rejected. See the
-[QDMI program versions and features](../qdmi/driver.md#program-versions-and-features).
+object mapping constraint IDs to unsigned limits. The list applies to every
+format on the device. Without recognized metadata, control flow and classical
+assignment are disabled. Unknown schemas are ignored, and malformed recognized
+metadata is rejected.
 
 For example, a device supporting only unnested register comparisons can report:
 

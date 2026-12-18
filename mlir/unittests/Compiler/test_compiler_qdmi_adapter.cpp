@@ -46,6 +46,7 @@
 
 #include <cassert>
 #include <complex>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -582,18 +583,25 @@ TEST(CompilerQDMIAdapterTest,
   {
     const auto resetExporter =
         llvm::scope_exit([] { mlir::setQPYExporter(nullptr); });
-    mlir::setQPYExporter(
-        +[](mlir::QCProgram program) -> llvm::Expected<std::string> {
-          const auto expectedLayout =
-              mlir::mqt::QubitLayout{
-                  .initial = {0},
-                  .inputCount = 1,
-              }
-                  .toAttr(program.module().getContext());
-          EXPECT_EQ(program.module()->getAttr("mqt.layout"), expectedLayout);
-          return std::string("fake QPY payload");
-        });
+    const auto exportQPY =
+        [](mlir::QCProgram program) -> llvm::Expected<std::string> {
+      const auto expectedLayout =
+          mlir::mqt::QubitLayout{
+              .initial = {0},
+              .inputCount = 1,
+          }
+              .toAttr(program.module().getContext());
+      EXPECT_EQ(program.module()->getAttr("mqt.layout"), expectedLayout);
+      return std::string("fake QPY payload");
+    };
     formats = {QDMI_PROGRAM_FORMAT_QASM3, QDMI_PROGRAM_FORMAT_QPY};
+    mlir::setConditionalQPYExporter(exportQPY, [] { return false; });
+    const auto unavailable =
+        llvm::cantFail(mlir::targetEnvironmentFromDevice(device));
+    EXPECT_EQ(unavailable.payloadSpecification().format(),
+              fallback.payloadSpecification().format());
+
+    mlir::setQPYExporter(exportQPY);
     auto program = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
         "OPENQASM 3; include \"stdgates.inc\"; x $0;"));
     program.module()->setAttr("mqt.layout",
@@ -2652,6 +2660,171 @@ TEST(CompilerQDMIAdapterTest, SubmitsCompatibleProgramsTogether) {
     EXPECT_EQ(llvm::cantFail(job->getShots(1)),
               (std::vector<std::string>{"10", "10", "10"}));
   }
+}
+
+namespace {
+class DeviceProgramCapabilitiesTest : public testing::Test {
+protected:
+  qdmi::Device device = openTwoQubitDdsimDevice();
+  qdmi::DeviceAPI& api =
+      const_cast<qdmi::DeviceAPI&>(static_cast<QDMI_Device>(device)->api());
+  static inline thread_local decltype(QDMI_device_session_query_device_property)*
+      query = nullptr;
+  static inline thread_local std::vector<QDMI_Program_Capability> report;
+
+  void SetUp() override {
+    report.clear();
+    query = api.device_session_query_device_property;
+    api.device_session_query_device_property =
+        [](QDMI_Device_Session session, QDMI_Device_Property property,
+           size_t size, void* value, size_t* sizeRet) -> int {
+      if (property == QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES) {
+        return qdmi::writeList(report, size, value, sizeRet);
+      }
+      if (property == QDMI_DEVICE_PROPERTY_CUSTOM3) {
+        // A successful standard query takes precedence, even for an empty list.
+        return QDMI_ERROR_FATAL;
+      }
+      return query(session, property, size, value, sizeRet);
+    };
+  }
+
+  void TearDown() override { api.device_session_query_device_property = query; }
+
+  static constexpr auto QASM = QDMI_PROGRAM_FORMAT_QASM3;
+  static constexpr auto ADAPTIVE = QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
+  static constexpr auto LOOP = QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION;
+  static constexpr auto LIMIT = QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT;
+  static constexpr auto VERSION = QDMI_PROGRAM_CAPABILITY_VERSION;
+  static constexpr auto NONE = QDMI_PROGRAM_CONSTRAINT_NONE;
+
+  static QDMI_Program_Capability record(QDMI_Program_Format format,
+                                        uint32_t kind,
+                                        uint32_t constraint = NONE,
+                                        uint32_t value = 0) {
+    return {
+        .format = format,
+        .kind = kind,
+        .constraint = constraint,
+        .value = value,
+    };
+  }
+};
+} // namespace
+
+TEST_F(DeviceProgramCapabilitiesTest, KeepsLoopLimitsSeparateAcrossFormats) {
+  report = {
+      record(QASM, LOOP, LIMIT, 4),
+      record(ADAPTIVE, LOOP, LIMIT, 16),
+      record(QASM, LOOP, QDMI_PROGRAM_CONSTRAINT_MAXNESTINGDEPTH, 2),
+  };
+  for (const auto format : {QASM, ADAPTIVE, ADAPTIVE, QASM}) {
+    const auto env =
+        llvm::cantFail(mlir::targetEnvironmentFromDevice(device, format));
+    const auto& spec = env.payloadSpecification();
+    EXPECT_TRUE(spec.optionalCapabilitiesKnown());
+    ASSERT_EQ(spec.capabilities().size(), 1U);
+    const auto& feature = spec.capabilities().front();
+    EXPECT_EQ(feature.id, "counted-iteration");
+    const auto maximum = format == QASM ? 4U : 16U;
+    ASSERT_EQ(feature.constraints.size(), format == QASM ? 2U : 1U);
+    EXPECT_EQ(feature.constraints.front().id, "max-iteration-count");
+    EXPECT_EQ(feature.constraints.front().value, maximum);
+    if (format == QASM) {
+      EXPECT_EQ(feature.constraints.back().id,
+                "max-control-flow-nesting-depth");
+      EXPECT_EQ(feature.constraints.back().value, 2U);
+    }
+    for (const auto last : {maximum - 1, maximum}) {
+      auto source =
+          llvm::formatv("OPENQASM 3.1; include \"stdgates.inc\"; qubit q; "
+                        "for int i in [0:{0}] {{ x q; }",
+                        last)
+              .str();
+      auto qc = mlir::QCProgram::fromOpenQASMString(source);
+      MQT_ASSERT_SUCCESS(qc);
+      auto program = std::move(*qc).intoQCO();
+      ASSERT_TRUE(mlir::succeeded(program));
+      ASSERT_TRUE(mlir::succeeded(program->compileForTarget(env)));
+      EXPECT_EQ(llvm::StringRef(program->str()).contains("scf.for"),
+                last < maximum);
+    }
+  }
+}
+
+TEST_F(DeviceProgramCapabilitiesTest, DistinguishesUnknownAndEmptyFeatures) {
+  const auto inspect = [this] {
+    return llvm::cantFail(mlir::inspectTargetEnvironment(device, QASM))
+        .payloadSpecification();
+  };
+  EXPECT_FALSE(inspect().optionalCapabilitiesKnown());
+  report = {
+      record(ADAPTIVE, LOOP, LIMIT, 16),
+      record(QASM, VERSION, NONE, QDMI_MAKE_VERSION(3, 0, 0)),
+  };
+  EXPECT_FALSE(inspect().optionalCapabilitiesKnown());
+  EXPECT_TRUE(inspect().capabilities().empty());
+  report.push_back(record(QASM, QDMI_PROGRAM_CAPABILITY_NOFEATURES));
+  EXPECT_TRUE(inspect().optionalCapabilitiesKnown());
+  EXPECT_TRUE(inspect().capabilities().empty());
+  report.push_back(record(QASM, LOOP));
+  EXPECT_TRUE(llvm::errorToBool(
+      mlir::inspectTargetEnvironment(device, QASM).takeError()));
+
+  report = {
+      record(QASM, LOOP),
+  };
+  const auto unrestricted = inspect();
+  ASSERT_EQ(unrestricted.capabilities().size(), 1U);
+  EXPECT_TRUE(unrestricted.capabilities().front().constraints.empty());
+  report = {
+      record(QASM, LOOP, 99, 2),
+      record(QASM, LOOP, LIMIT, 4),
+      record(QASM, QDMI_PROGRAM_CAPABILITY_FORWARDBRANCHING),
+  };
+  const auto restricted = inspect();
+  ASSERT_EQ(restricted.capabilities().size(), 1U);
+  EXPECT_EQ(restricted.capabilities().front().id, "forward-branching");
+}
+
+TEST_F(DeviceProgramCapabilitiesTest, SelectsOnlyMutuallySupportedVersions) {
+  report = {
+      record(QASM, VERSION, NONE, QDMI_MAKE_VERSION(3, 1, 0)),
+      record(QASM, VERSION, NONE, QDMI_MAKE_VERSION(3, 0, 0)),
+      record(QASM, QDMI_PROGRAM_CAPABILITY_MULTIWAYBRANCHING),
+  };
+  const auto program = llvm::cantFail(mlir::compileProgram(
+      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; x $0;"),
+      device));
+  EXPECT_EQ(program.programFormat(), QASM);
+  EXPECT_TRUE(program.payload().starts_with("OPENQASM 3.1;"));
+  report.erase(report.begin());
+  const auto older =
+      llvm::cantFail(mlir::inspectTargetEnvironment(device, QASM));
+  EXPECT_TRUE(older.payloadSpecification().capabilities().empty());
+  EXPECT_TRUE(llvm::errorToBool(
+      mlir::prepareProgramSubmission(device, {&program}).takeError()));
+
+  const auto original = llvm::cantFail(mlir::compileProgram(
+      mlir::OpenQASMProgram("OPENQASM 3; include \"stdgates.inc\"; x $0;"),
+      device));
+  report.push_back(record(QASM, VERSION, NONE, QDMI_MAKE_VERSION(3, 1, 0)));
+  auto prepared = mlir::prepareProgramSubmission(device, {&original});
+  MQT_ASSERT_SUCCESS(prepared);
+
+  report = {
+      record(QASM, VERSION, NONE, QDMI_MAKE_VERSION(3, 0, 1)),
+      record(ADAPTIVE, VERSION, NONE, QDMI_MAKE_VERSION(1, 0, 0)),
+  };
+  for (const auto format : {QASM, ADAPTIVE}) {
+    EXPECT_TRUE(llvm::errorToBool(
+        mlir::targetEnvironmentFromDevice(device, format).takeError()));
+  }
+  const auto fallback =
+      llvm::cantFail(mlir::targetEnvironmentFromDevice(device));
+  const auto& payload = fallback.payloadSpecification();
+  EXPECT_EQ(payload.format().profile, "adaptive");
+  EXPECT_EQ(payload.format().encoding, mlir::PayloadEncoding::Text);
 }
 
 TEST(CompilerQDMIAdapterTest, RejectsInvalidDevicePayloadMetadata) {
