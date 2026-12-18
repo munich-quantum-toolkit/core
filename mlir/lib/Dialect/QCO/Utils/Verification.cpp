@@ -33,6 +33,8 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
@@ -44,6 +46,7 @@
 #include <complex>
 #include <cstddef>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <stop_token>
 #include <utility>
@@ -51,6 +54,7 @@
 namespace mlir::qco {
 constexpr double NUMERICAL_GUARD = 1e-12;
 using Verdict = VerificationVerdict;
+using Relation = VerificationRelation;
 using Weight = std::complex<long double>;
 
 static Weight weight(dd::MatrixDD edge) {
@@ -71,6 +75,7 @@ struct Circuit {
   dd::mNode* data = nullptr;
   Weight scale = 1.L;
 
+  SmallVector<DDReadoutBit> outputs;
   SmallVector<Gate> gates;
   SmallVector<SmallVector<size_t, 4>> pending;
   size_t remaining = 0;
@@ -87,6 +92,12 @@ struct Circuit {
   Circuit(const Circuit&) = delete;
   Circuit& operator=(const Circuit&) = delete;
 
+  void replace(dd::MatrixDD next) {
+    package.incRef(next);
+    package.decRef(root);
+    root = next;
+  }
+
   LogicalResult apply(DDGate op, func::FuncOp func) {
     auto gate = op.getDD(package);
     if (!gate) {
@@ -100,18 +111,43 @@ struct Circuit {
       auto& stored =
           gates.emplace_back(*gate, SmallVector<dd::Qubit, 2>(op.targets));
       stored.wires.append(op.controls.begin(), op.controls.end());
-      for (auto wire : stored.wires) {
-        pending[wire].push_back(gates.size() - 1);
-      }
       package.incRef(*gate);
-      ++remaining;
     }
     return success();
   }
 
-  // Fuse backwards on one or two wires. Gates can only pass disjoint
+  LogicalResult swapWires(ArrayRef<dd::Qubit> pair, func::FuncOp func) {
+    return apply(
+        {
+            .matrix = SWAPOp::getUnitaryMatrix().data,
+            .targets = pair,
+        },
+        func);
+  }
+
+  [[nodiscard]] llvm::SmallBitVector measuredWires() const {
+    llvm::SmallBitVector measured(pending.size());
+    for (const auto& bit : outputs) {
+      if (bit.wire) {
+        measured.set(*bit.wire);
+      }
+    }
+    return measured;
+  }
+
+  void schedule() {
+    remaining = gates.size();
+    for (auto [i, gate] : llvm::enumerate(gates)) {
+      for (auto wire : gate.wires) {
+        pending[wire].push_back(i);
+      }
+    }
+  }
+
+  // Fuse on one or two wires. Gates can only pass disjoint
   // operations because each must lead all its wire stacks.
-  dd::MatrixDD take(ArrayRef<dd::Qubit> zone, const std::stop_token& stop) {
+  dd::MatrixDD take(ArrayRef<dd::Qubit> zone, const std::stop_token& stop,
+                    bool forward) {
     auto block = dd::MatrixDD::one();
     while (!stop.stop_requested()) {
       const auto* ready = llvm::find_if(zone, [&](auto wire) {
@@ -128,8 +164,12 @@ struct Circuit {
         break;
       }
       auto& gate = gates[pending[*ready].back()];
-      block = block.isOneTerminal() ? gate.matrix
-                                    : package.multiply(block, gate.matrix);
+      if (block.isOneTerminal()) {
+        block = gate.matrix;
+      } else {
+        block = forward ? package.multiply(gate.matrix, block)
+                        : package.multiply(block, gate.matrix);
+      }
       for (auto wire : gate.wires) {
         pending[wire].pop_back();
       }
@@ -165,6 +205,7 @@ struct Comparison {
     SmallVector<dd::Qubit> logical;
     SmallVector<dd::Qubit> destination;
     auto& package = circuit.package;
+    const bool readout = options.relation == Relation::TerminalProbabilities;
     const bool alternating = options.method == VerificationMethod::Alternating;
     const auto permute = [&]() -> LogicalResult {
       // Fix one destination per swap, including any workspace moved by routing.
@@ -173,12 +214,7 @@ struct Comparison {
           const auto j = destination[i];
           const std::array pair{static_cast<dd::Qubit>(i), j};
           if (options.limits.stop.stop_requested() ||
-              failed(circuit.apply(
-                  {
-                      .matrix = SWAPOp::getUnitaryMatrix().data,
-                      .targets = pair,
-                  },
-                  func))) {
+              failed(circuit.swapWires(pair, func))) {
             return interrupt();
           }
           std::swap(destination[i], destination[j]);
@@ -187,7 +223,7 @@ struct Comparison {
       return success();
     };
     const auto initialize = [&](ArrayRef<DDWireRoot> origins) -> LogicalResult {
-      auto layout = resolveDDWireLayout(func, origins);
+      auto layout = resolveDDWireLayout(func, origins, readout);
       if (failed(layout)) {
         return failure();
       }
@@ -209,8 +245,8 @@ struct Comparison {
           zero.set(wire);
         }
       }
-      if (alternating) {
-        if (width != *inputs) {
+      if (alternating || readout) {
+        if (alternating && width != *inputs) {
           return func.emitError(
               "alternating verification cannot check clean workspace");
         }
@@ -223,7 +259,7 @@ struct Comparison {
         }
       }
       logical.resize(width);
-      destination.resize(width);
+
       const auto empty = dd::MatrixDD::zero();
       for (auto [i, wire] : llvm::enumerate(layout->inputWires)) {
         const auto slot = static_cast<dd::Qubit>(i);
@@ -234,6 +270,12 @@ struct Comparison {
         }
       }
       package.incRef(circuit.root);
+      // Measurements already name physical wires. Applying the routing
+      // permutation again would move the gates away from their readout.
+      if (readout) {
+        return success();
+      }
+      destination.resize(width);
       for (auto [i, wire] : llvm::enumerate(layout->outputWires)) {
         const auto output = static_cast<dd::Qubit>(i);
         destination[logical[wire]] = output;
@@ -256,8 +298,8 @@ struct Comparison {
         }
         // For total Gram row-sum error e << 1, ||B†B-I|| <= exp(e)-1.
         // Multiplication by B† also distorts ||A-zB|| by O(e). Reserve
-        // 3e for both effects before treating the adjoint as the inverse.
-        if (alternating && !gate.targets.empty()) {
+        // 3e before using unitarity for an inverse or discarding outputs.
+        if (readout || (alternating && !gate.targets.empty())) {
           uncertainty += 3. * static_cast<double>(dimension) * *defect;
           if (uncertainty > NUMERICAL_GUARD / 2.) {
             return interrupt();
@@ -275,10 +317,33 @@ struct Comparison {
       return success();
     };
     GateWalk walk{visit, options.limits, initialize, {}};
+    if (readout) {
+      walk.readout = &circuit.outputs;
+    }
     if (failed(walk.run(func, bindings))) {
       return walk.interrupted ? interrupt() : failure();
     }
 
+    if (readout) {
+      if (!options.observedOutputs.empty()) {
+        llvm::SmallDenseSet<std::pair<size_t, size_t>> selected(
+            options.observedOutputs.begin(), options.observedOutputs.end());
+        llvm::erase_if(circuit.outputs, [&](const auto& bit) {
+          return !selected.contains({bit.resultIndex, bit.bitIndex});
+        });
+        if (circuit.outputs.size() != options.observedOutputs.size()) {
+          unfinished = failure();
+          return func.emitError(
+              "expected distinct readout destinations in range");
+        }
+      }
+      for (auto& bit : circuit.outputs) {
+        if (bit.wire) {
+          bit.wire = logical[*bit.wire];
+        }
+      }
+      return success();
+    }
     if (alternating) {
       return success();
     }
@@ -373,11 +438,15 @@ static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
   return root;
 }
 
-// Build B† A from the output backwards, so we can restrict the
-// input columns P and compare B† A P with P even for fixed inputs.
+// Work backwards for coherent checks to compare B† A P with P on the
+// input columns P. Terminal readout needs A B† at the output instead.
 static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
   auto& package = a.package;
   const auto& stop = comparison.options.limits.stop;
+  const bool forward =
+      comparison.options.relation == Relation::TerminalProbabilities;
+  a.schedule();
+  b.schedule();
   const auto left = a.remaining;
   const auto right = b.remaining;
   // Restricting to 2^-k of the columns can amplify RMS error by 2^(k/2).
@@ -392,22 +461,22 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
         b.gates.empty() || (!a.gates.empty() && preferLeft) ? a : b;
     const auto zone = anchor.gates.back().wires;
     // Neither block needs a root until the next collection below.
-    const auto lhs = a.take(zone, stop);
-    const auto rhs = b.take(zone, stop);
+    const auto lhs = a.take(zone, stop, forward);
+    const auto rhs = b.take(zone, stop, forward);
     if (stop.stop_requested()) {
       return failure();
     }
     // Identical blocks cancel around a scalar, preserving its phase.
     if (!dd::isIdentity(miter) || lhs.p != rhs.p || lhs.w != rhs.w) {
-      auto next = package.multiply(package.conjugateTranspose(rhs),
-                                   package.multiply(miter, lhs));
+      const auto adjoint = package.conjugateTranspose(rhs);
+      auto next = forward
+                      ? package.multiply(package.multiply(lhs, miter), adjoint)
+                      : package.multiply(adjoint, package.multiply(miter, lhs));
       if ((a.remaining != 0 || b.remaining != 0) && !next.isTerminal() &&
           std::isfinite(amplification)) {
         next = compress(package, next, comparison, amplification);
       }
-      package.incRef(next);
-      package.decRef(miter);
-      miter = next;
+      relative.replace(next);
     }
     package.garbageCollect();
   }
@@ -487,7 +556,8 @@ public:
     }
     // A fixed input has only one allowed column. Skipped identity levels
     // are free and already normalized.
-    if (!comparison_.zero[level]) {
+    if (comparison_.options.relation == Relation::TerminalProbabilities ||
+        !comparison_.zero[level]) {
       result.norm /= 2.L;
       result.residual /= 2.L;
     }
@@ -510,43 +580,375 @@ private:
 
 } // namespace
 
-static VerificationResult compare(const Circuit& left, const Circuit& right,
-                                  const Comparison& comparison) {
+static VerificationResult classify(const Comparison& comparison,
+                                   long double squared,
+                                   Verdict accepted = Verdict::Equivalent) {
   if (comparison.options.limits.stop.stop_requested()) {
     return {Verdict::Inconclusive};
   }
   const auto tolerance = comparison.options.tolerance;
   const double guard = NUMERICAL_GUARD + comparison.uncertainty;
-  const auto classify = [&](long double squared,
-                            Verdict accepted) -> VerificationResult {
-    const auto distance = static_cast<double>(std::sqrt(squared));
-    if (!std::isfinite(distance)) {
+  const auto distance = static_cast<double>(std::sqrt(squared));
+  if (!std::isfinite(distance)) {
+    return {Verdict::Inconclusive};
+  }
+  if (distance < tolerance - guard) {
+    return {accepted, distance};
+  }
+  return {
+      distance > tolerance + guard ? Verdict::NotEquivalent
+                                   : Verdict::Inconclusive,
+      distance,
+  };
+}
+
+// Unitary gates on discarded wires disappear under the partial trace.
+static void prune(Circuit& circuit) {
+  auto live = circuit.measuredWires();
+  for (auto& gate : llvm::reverse(circuit.gates)) {
+    if (llvm::none_of(gate.wires, [&](auto q) { return live[q]; })) {
+      circuit.package.decRef(gate.matrix);
+      gate.wires.clear();
+      continue;
+    }
+    for (auto q : gate.wires) {
+      live.set(q);
+    }
+  }
+  llvm::erase_if(circuit.gates,
+                 [](const Gate& gate) { return gate.wires.empty(); });
+}
+
+// Move the right output wires and their projectors together. Each swap
+// fixes one source pair without disturbing any previously fixed pair.
+static bool alignReadout(const Circuit& a, Circuit& b,
+                         SmallVectorImpl<std::array<dd::Qubit, 2>>& swaps) {
+  const size_t width = b.pending.size();
+  SmallVector<dd::Qubit> position(width);
+  std::iota(position.begin(), position.end(), dd::Qubit{0});
+  auto source = position;
+  llvm::SmallBitVector fixed(width);
+  for (const auto& [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
+    if (!x.wire || !y.wire) {
+      continue;
+    }
+    const auto to = *x.wire;
+    const auto from = position[*y.wire];
+    if (fixed[to] || fixed[from]) {
+      continue;
+    }
+    fixed.set(to);
+    if (from != to) {
+      swaps.push_back({from, to});
+      std::swap(position[source[from]], position[source[to]]);
+      std::swap(source[from], source[to]);
+    }
+  }
+  bool aligned = true;
+  for (auto [x, y] : llvm::zip_equal(a.outputs, b.outputs)) {
+    if (y.wire) {
+      y.wire = position[*y.wire];
+    }
+    aligned &= x.wire == y.wire && x.constant == y.constant;
+  }
+  return aligned;
+}
+
+// With unrestricted inputs and aligned projectors the squared distance
+// is the normalized mass of A B† outside equal-outcome blocks.
+static VerificationResult offBlock(dd::MatrixDD matrix, const Circuit& a,
+                                   const Comparison& comparison) {
+  const auto measured = a.measuredWires();
+  struct Mass {
+    long double total;
+    long double outside;
+  };
+  DenseMap<dd::mNode*, Mass> cache;
+  const auto visit = [&](const auto& self, dd::mNode* node) -> Mass {
+    if (dd::mNode::isTerminal(node) ||
+        comparison.options.limits.stop.stop_requested()) {
+      return {.total = 1.L, .outside = 0.L};
+    }
+    if (auto it = cache.find(node); it != cache.end()) {
+      return it->second;
+    }
+    Mass result{};
+    for (auto [i, edge] : llvm::enumerate(node->e)) {
+      if (edge.w.exactlyZero()) {
+        continue;
+      }
+      const auto child = self(self, edge.p);
+      const auto factor = std::norm(weight(edge)) / 2.L;
+      const bool differs = measured[node->v] && (i == 1 || i == 2);
+      result.total += factor * child.total;
+      result.outside += factor * (differs ? child.total : child.outside);
+    }
+    cache.try_emplace(node, result);
+    return result;
+  };
+  const auto mass = visit(visit, matrix.p);
+  if (!std::isnormal(std::norm(weight(matrix)) * mass.total)) {
+    return {Verdict::Inconclusive};
+  }
+  return classify(comparison, std::norm(weight(matrix)) * mass.outside);
+}
+
+// Encode a joint outcome by diagonal label wires. Keep a spanning forest
+// of the equalities between the two programs' sources. Each omitted label
+// is determined on both sides and cannot distinguish two more outcomes.
+static auto outcomeLabels(const Circuit& a, const Circuit& b) {
+  const auto n = static_cast<unsigned>(a.pending.size());
+  const auto stride = n + 2;
+  const auto source = [n](const DDReadoutBit& bit) -> unsigned {
+    return bit.wire ? *bit.wire : n + static_cast<unsigned>(*bit.constant);
+  };
+  llvm::IntEqClasses groups(2 * stride);
+  SmallVector<unsigned> degree(size_t{2} * stride);
+  SmallVector<std::pair<unsigned, size_t>> labels;
+  for (auto [i, x, y] : llvm::enumerate(a.outputs, b.outputs)) {
+    if (x.constant && x.constant == y.constant) {
+      continue;
+    }
+    const auto lhs = source(x);
+    const auto rhs = stride + source(y);
+    if (groups.findLeader(lhs) != groups.findLeader(rhs)) {
+      groups.join(lhs, rhs);
+      ++degree[lhs];
+      ++degree[rhs];
+      labels.emplace_back(0, i);
+    }
+  }
+  // Place a copied bit near the less shared source to limit live wires.
+  for (auto& [anchor, i] : labels) {
+    const auto lhs = source(a.outputs[i]);
+    const auto rhs = source(b.outputs[i]);
+    anchor = lhs >= n || rhs >= n
+                 ? std::min({n, lhs, rhs})
+                 : std::min(std::pair{degree[lhs], lhs},
+                            std::pair{degree[stride + rhs], rhs})
+                       .second;
+  }
+  llvm::sort(labels);
+  return labels;
+}
+
+// Insert identity levels for the labels, then select the rows of A P
+// matching each joint outcome y. The Gram matrix stores all effects
+// P A† Π_y A P as diagonal blocks without enumerating outcomes.
+static LogicalResult stackEffects(Circuit& circuit, ArrayRef<dd::Qubit> data,
+                                  ArrayRef<std::pair<unsigned, size_t>> labels,
+                                  const std::stop_token& stop) {
+  auto& package = circuit.package;
+  DenseMap<dd::mNode*, dd::mCachedEdge> cache;
+  const auto lift = [&](const auto& self,
+                        dd::MatrixDD edge) -> dd::mCachedEdge {
+    const auto w = static_cast<dd::ComplexValue>(edge.w);
+    if (edge.isTerminal() || stop.stop_requested()) {
+      return dd::mCachedEdge::terminal(w);
+    }
+    if (auto it = cache.find(edge.p); it != cache.end()) {
+      return {it->second.p, it->second.w * w};
+    }
+    std::array<dd::mCachedEdge, dd::NEDGE> children;
+    llvm::transform(edge.p->e, children.begin(),
+                    [&](auto child) { return self(self, child); });
+    const auto block = package.makeDDNode(data[edge.p->v], children);
+    cache.try_emplace(edge.p, block);
+    return {block.p, block.w * w};
+  };
+  auto lifted = package.cn.lookup(lift(lift, circuit.root));
+  const auto zero = dd::MatrixDD::zero();
+  auto guard = dd::MatrixDD::one();
+  for (const auto& [level, index] : labels) {
+    if (stop.stop_requested()) {
+      return failure();
+    }
+    const auto label = static_cast<dd::Qubit>(level);
+    const auto& bit = circuit.outputs[index];
+    const auto wire = bit.wire ? data[*bit.wire] : label;
+    const auto [low, high] = std::minmax(label, wire);
+    const bool append = guard.minWidth() <= low;
+    const auto base = append ? guard : dd::MatrixDD::one();
+    const auto first =
+        bit.wire ? package.makeDDNode(low, std::array{base, zero, zero, zero})
+        : *bit.constant ? zero
+                        : base;
+    const auto last =
+        bit.wire ? package.makeDDNode(low, std::array{zero, zero, zero, base})
+        : *bit.constant ? base
+                        : zero;
+    const auto tag =
+        package.makeDDNode(high, std::array{first, zero, zero, last});
+    guard = append ? tag : package.multiply(tag, guard);
+  }
+  const auto tagged = package.multiply(guard, lifted);
+  if (stop.stop_requested()) {
+    return failure();
+  }
+  circuit.replace(package.multiply(package.conjugateTranspose(tagged), tagged));
+  package.garbageCollect();
+  return success(std::isnormal(std::abs(weight(circuit.root))));
+}
+
+static VerificationResult compareEffects(Circuit& a, Circuit& b,
+                                         Comparison& comparison) {
+  const size_t width = a.pending.size();
+  auto labels = outcomeLabels(a, b);
+  const auto size = width + labels.size();
+  const auto free = *comparison.inputs - comparison.zero.count();
+  // Leave enough exponent range for squared errors down to the guard.
+  if (!std::isnormal(std::ldexp(static_cast<long double>(NUMERICAL_GUARD) *
+                                    NUMERICAL_GUARD,
+                                -static_cast<int>(size - free)))) {
+    return {Verdict::Inconclusive};
+  }
+  if (auto error = a.package.resize(size)) {
+    llvm::consumeError(std::move(error));
+    return {Verdict::Inconclusive};
+  }
+  SmallVector<dd::Qubit> data;
+  unsigned next = 0;
+  auto* it = labels.begin();
+  for (size_t i = 0; i <= width; ++i) {
+    if (i < width) {
+      data.push_back(static_cast<dd::Qubit>(next++));
+    }
+    while (it != labels.end() && it->first == i) {
+      it->first = next++;
+      ++it;
+    }
+  }
+  for (auto* circuit : {&a, &b}) {
+    if (failed(stackEffects(*circuit, data, labels,
+                            comparison.options.limits.stop))) {
       return {Verdict::Inconclusive};
     }
-    if (distance < tolerance - guard) {
-      return {accepted, distance};
+  }
+  // Distance divides by the full tagged dimension, even for skipped
+  // identity levels. Restore the normalization by 2 times the input rank.
+  auto projection = Distance(comparison).project(a.root.p, b.root.p);
+  if (failed(projection)) {
+    return {Verdict::Inconclusive};
+  }
+  const auto squared = projection->squared(weight(a.root) * std::norm(a.scale),
+                                           weight(b.root) * std::norm(b.scale));
+  return classify(comparison,
+                  std::ldexp(squared, static_cast<int>(size - free) - 1));
+}
+
+static VerificationResult compareReadout(Circuit& a, Circuit& b,
+                                         Comparison& comparison,
+                                         func::FuncOp func) {
+  if (!std::ranges::equal(a.outputs, b.outputs,
+                          [](const auto& x, const auto& y) {
+                            return x.resultIndex == y.resultIndex &&
+                                   x.bitIndex == y.bitIndex && x.name == y.name;
+                          })) {
+    return {Verdict::NotEquivalent};
+  }
+  const auto& options = comparison.options;
+  const bool alternating = options.method == VerificationMethod::Alternating;
+  const auto width = a.package.qubits();
+  const bool unrestricted =
+      comparison.zero.none() && *comparison.inputs == width;
+  if (alternating && !unrestricted) {
+    return {Verdict::Unsupported};
+  }
+  for (auto* circuit : {&a, &b}) {
+    const auto zero = dd::MatrixDD::zero();
+    for (size_t i = circuit->pending.size(); i < width; ++i) {
+      circuit->replace(
+          a.package.makeDDNode(static_cast<dd::Qubit>(i),
+                               std::array{circuit->root, zero, zero, zero}));
     }
-    return {
-        distance > tolerance + guard ? Verdict::NotEquivalent
-                                     : Verdict::Inconclusive,
-        distance,
-    };
-  };
+    circuit->pending.resize(width);
+    prune(*circuit);
+  }
+  // A common unitary input prefix conjugates every effect by the same
+  // matrix. This preserves Frobenius distance only on the full domain.
+  if (unrestricted) {
+    size_t common = 0;
+    for (const auto& [x, y] : llvm::zip(a.gates, b.gates)) {
+      if (x.matrix.p != y.matrix.p || x.matrix.w != y.matrix.w) {
+        break;
+      }
+      a.package.decRef(x.matrix);
+      b.package.decRef(y.matrix);
+      ++common;
+    }
+    if (common != 0) {
+      a.gates.erase(a.gates.begin(), a.gates.begin() + common);
+      b.gates.erase(b.gates.begin(), b.gates.begin() + common);
+    }
+  }
+  SmallVector<std::array<dd::Qubit, 2>> swaps;
+  const bool aligned = alignReadout(a, b, swaps);
+  if (alternating && !aligned) {
+    return {Verdict::Unsupported};
+  }
+  if (unrestricted && aligned && a.gates.empty() && b.gates.empty()) {
+    // Each swap joins two independent bits in the identity comparison.
+    const auto independent = static_cast<long double>(swaps.size());
+    return classify(comparison, 1.L - std::exp2(-independent));
+  }
+  for (const auto& pair : swaps) {
+    if (options.limits.stop.stop_requested() ||
+        failed(b.swapWires(pair, func))) {
+      return {Verdict::Inconclusive};
+    }
+  }
+  std::ranges::reverse(a.gates);
+  std::ranges::reverse(b.gates);
+  if (unrestricted && aligned) {
+    if (failed(alternate(a, b, comparison))) {
+      return {Verdict::Inconclusive};
+    }
+    return offBlock(a.root, a, comparison);
+  }
+  // Bound the change of the stacked Gram matrix by
+  // (2 ||A||_op + ||E||_op) ||E||_F for perturbation E. Charge the full
+  // Frobenius error, undoing the DD normalization by sqrt(2^width).
+  const auto amplification = 3. * std::exp2(.5 * static_cast<double>(width));
+  for (auto* circuit : {&a, &b}) {
+    circuit->schedule();
+    while (circuit->remaining != 0) {
+      const auto zone = circuit->gates.back().wires;
+      const auto block = circuit->take(zone, options.limits.stop, true);
+      if (options.limits.stop.stop_requested()) {
+        return {Verdict::Inconclusive};
+      }
+      auto next = a.package.multiply(block, circuit->root);
+      // Single-wire layers rarely repay a traversal of the whole DD.
+      if (zone.size() > 1 && circuit->remaining != 0 && !next.isTerminal() &&
+          std::isfinite(amplification)) {
+        next = compress(a.package, next, comparison, amplification);
+      }
+      circuit->replace(next);
+      a.package.garbageCollect();
+    }
+  }
+  return compareEffects(a, b, comparison);
+}
+
+static VerificationResult compare(const Circuit& left, const Circuit& right,
+                                  const Comparison& comparison) {
   if (left.data == right.data && left.scale == right.scale) {
-    return classify(0.L, Verdict::Equivalent);
+    return classify(comparison, 0.L, Verdict::Equivalent);
   }
   auto projection = Distance(comparison).project(left.data, right.data);
   if (failed(projection)) {
     return {Verdict::Inconclusive};
   }
-  const auto fixed = classify(projection->squared(left.scale, right.scale),
-                              Verdict::Equivalent);
+  const auto fixed =
+      classify(comparison, projection->squared(left.scale, right.scale),
+               Verdict::Equivalent);
   if (fixed.verdict != Verdict::NotEquivalent) {
     return fixed;
   }
   const auto delta =
       std::abs(left.scale * projection->coefficient) - std::abs(right.scale);
-  return classify(delta * delta * projection->norm +
+  return classify(comparison,
+                  delta * delta * projection->norm +
                       std::norm(left.scale) * projection->residual,
                   Verdict::EquivalentUpToGlobalPhase);
 }
@@ -555,7 +957,9 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
                                      const VerificationOptions& options,
                                      const DDArgumentBindings& leftBindings,
                                      const DDArgumentBindings& rightBindings) {
-  if (!left || !right || !std::isfinite(options.tolerance) ||
+  if ((options.relation == Relation::Coherent &&
+       !options.observedOutputs.empty()) ||
+      !left || !right || !std::isfinite(options.tolerance) ||
       options.tolerance < 0.) {
     return failure();
   }
@@ -582,6 +986,9 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (failed(comparison.prepare(a, left, leftBindings)) ||
       failed(comparison.prepare(b, right, rightBindings))) {
     return comparison.unfinished;
+  }
+  if (options.relation == Relation::TerminalProbabilities) {
+    return compareReadout(a, b, comparison, right);
   }
   if (options.method == VerificationMethod::Alternating &&
       failed(alternate(a, b, comparison))) {
