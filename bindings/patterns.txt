@@ -587,6 +587,8 @@ mqt\.core\.mlir\.CompilationOptions\.__init__$:
         enable_statistics: bool = False,
         mapping: MappingOptions = ...,
         trace_file: str | bytes | os.PathLike[str | bytes] | None = None,
+        verify: bool = False,
+        verification_tolerance: float | None = None,
     ) -> None: ...
 
 mqt\.core\.mlir\.CompilationOptions\.trace_file$:

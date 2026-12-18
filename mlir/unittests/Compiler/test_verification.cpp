@@ -65,8 +65,9 @@ TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   MQT_ASSERT_SUCCESS(qc);
   auto compiled = qc->copy().intoQCO();
   ASSERT_TRUE(succeeded(compiled));
-  ASSERT_TRUE(succeeded(compiled->compileForTarget(TargetEnvironment(
-      makeSparseUCZTarget(false), makePayloadSpecification()))));
+  ASSERT_TRUE(succeeded(compiled->compileForTarget(
+      TargetEnvironment(makeSparseUCZTarget(false), makePayloadSpecification()),
+      {.verify = true})));
   const auto before = compiled->str();
   auto result = verify(*qc, *compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
@@ -401,8 +402,9 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
                            "q[1], q[2]; c = measure q;");
   ASSERT_TRUE(succeeded(original));
   auto compiled = original->copy();
-  ASSERT_TRUE(succeeded(compiled.compileForTarget(TargetEnvironment(
-      makeSparseUCZTarget(true), makePayloadSpecification()))));
+  ASSERT_TRUE(succeeded(compiled.compileForTarget(
+      TargetEnvironment(makeSparseUCZTarget(true), makePayloadSpecification()),
+      {.verify = true})));
   qco::VerificationOptions options{
       .method = Method::Alternating,
       .relation = READOUT,

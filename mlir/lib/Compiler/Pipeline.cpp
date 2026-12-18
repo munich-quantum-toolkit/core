@@ -11,16 +11,20 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Compiler/Verification.h"
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
 #include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Conversion/QCToQIR/QCToQIR.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/GlobalPhaseNormalization.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateQCToOpenQASM.h"
@@ -35,9 +39,11 @@
 #include "jeff/Translation/Serialize.hpp"
 #include "kj/array.h"
 
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/Passes.h"
@@ -73,11 +79,14 @@ namespace mlir {
     ModuleOp mod, llvm::function_ref<void(OpPassManager&)> populatePasses,
     StringRef failureMessage, const CompilationOptions& options = {},
     bool preservesLayout = false) {
+  OwningOpRef<ModuleOp> reference(options.verify ? mod.clone() : ModuleOp{});
   if (failed(runWithPassManager(mod, populatePasses, failureMessage, options,
                                 preservesLayout))) {
     return failure();
   }
-  return qco::verifyLinearity(mod);
+  return reference
+             ? verifyCompilation(*reference, mod, options.verificationTolerance)
+             : qco::verifyLinearity(mod);
 }
 
 /// Lower quantum modifiers and convert QC to QIR.
@@ -182,6 +191,10 @@ LogicalResult QCOProgram::runPassPipeline(std::string_view pipeline,
                                           const CompilationOptions& options,
                                           const TargetEnvironment* environment,
                                           bool preservesLayout) {
+  if (options.verify) {
+    return mod().emitError(
+        "compilation verification requires a compilation pipeline");
+  }
   registerTargetCompilationPasses();
   if (failed(::runPassPipeline(mod(), pipeline, options, environment,
                                preservesLayout))) {
@@ -252,10 +265,10 @@ LogicalResult QCOProgram::decomposeMultiControlled(uint64_t minQubits) {
 
 LogicalResult QCOProgram::compileForTarget(const TargetEnvironment& environment,
                                            const CompilationOptions& options) {
-  attachTargetEnvironment(mod(), environment);
   return runQCOTransformPasses(
       mod(),
       [&](OpPassManager& pm) {
+        attachTargetEnvironment(mod(), environment);
         pm.addPass(createCompileForTargetPass(options.mapping));
       },
       "failed to compile the QCO program for the target", options,
@@ -433,6 +446,8 @@ finishExport(ProgramAccess::Storage storage, ProgramFormat output,
              const TargetEnvironment* environment,
              size_t* extraBits = nullptr) {
   switch (output) {
+  case ProgramFormat::Jeff:
+    return CompilerProgram(JeffProgram(std::move(storage)));
   case ProgramFormat::QC:
     // Keep verified independent gates ahead of readout before native frontends
     // replace them with opaque calls. Preserve resources and routing metadata.
@@ -524,7 +539,43 @@ static void populateQCOOptimizationPipeline(OpPassManager& pm,
   populateQCOCleanupPipeline(pm);
 }
 
-/// Compile a program in one pass manager run.
+// A positional export can replace the QCO checkpoint only if no source
+// wire was dropped or reordered during optimization.
+static bool preservesSourceOrder(ModuleOp moduleOp) {
+  auto count = moduleOp->getAttrOfType<IntegerAttr>(mqt::kSourceQubitCountAttr);
+  auto entry = mqt::getEntryPoint(moduleOp);
+  if (!count || !entry || !entry.getBody().hasOneBlock()) {
+    return false;
+  }
+  int64_t next = 0;
+  for (auto& op : entry.front()) {
+    if (auto slots =
+            op.getAttrOfType<DenseI64ArrayAttr>(mqt::kSourceQubitIndicesAttr)) {
+      for (const auto slot : slots.asArrayRef()) {
+        if (slot != next++) {
+          return false;
+        }
+      }
+    }
+  }
+  return next == count.getInt();
+}
+
+static FailureOr<QCOProgram> reimport(ModuleOp source,
+                                      const CompilerProgram& output) {
+  if (const auto* qc = std::get_if<QCProgram>(&output)) {
+    return qc->copy().intoQCO();
+  }
+  auto parsed =
+      QCProgram::fromOpenQASMString(std::get<OpenQASMProgram>(output).source());
+  if (!parsed) {
+    return emitError(source.getLoc(), "failed to re-import compiled OpenQASM: ")
+           << llvm::toString(parsed.takeError());
+  }
+  return std::move(*parsed).intoQCO();
+}
+
+/// Compile in one pass manager unless verification needs the QCO boundaries.
 ///
 /// The pass manager verifies the result, and after each pass when assertions
 /// are enabled. QCO results are also checked for linearity.
@@ -553,24 +604,75 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       },
       std::move(program));
   auto moduleOp = *storage.mod;
-  // Every pass reads the target from the module, so pipelines can be printed
-  // and replayed, for example from crash reproducers.
-  if (environment != nullptr) {
-    attachTargetEnvironment(moduleOp, *environment);
-  }
-
   std::optional<llvm::ThreadPoolTaskGroup> cleanup;
   // Target compilation composes input layouts. Untargeted optimization
   // invalidates them.
   const bool preservesLayout =
       environment != nullptr || output == ProgramFormat::QCO;
-  const auto populate = [&](OpPassManager& pm) {
+  const bool flatDeviceExport =
+      output == ProgramFormat::OpenQASM3 && environment != nullptr &&
+      isFlatDeviceCircuit(moduleOp, environment->target());
+  const auto populateImport = [&](OpPassManager& pm) {
     if (fromQC) {
       pm.addPass(createQCToQCO());
     } else if (fromJeff) {
       // External `jeff` input need not be linear.
-      pm.addPass(createJeffToQCO({.discardLayout = !preservesLayout}));
+      pm.addPass(createJeffToQCO(
+          {.discardLayout = !preservesLayout && !options.verify}));
       pm.addPass(qco::createVerifyQCOProgram());
+    }
+  };
+  OwningOpRef<ModuleOp> reference;
+  bool tagged = false;
+  if (options.verify) {
+    if ((fromQC || fromJeff) &&
+        failed(runWithPassManager(moduleOp, populateImport,
+                                  "failed to prepare verification input",
+                                  options,
+                                  /*preservesLayout=*/true))) {
+      return failure();
+    }
+    reference = moduleOp.clone();
+    // Placement records its own layout. Untargeted cleanup can also remove
+    // an idle wire between active wires, so label the slots before cleanup.
+    if (environment == nullptr && qcoPipeline == "mqt-qco-default" &&
+        !moduleOp->hasAttr(mqt::kLayoutAttr) &&
+        !moduleOp->hasAttr(mqt::kSourceQubitCountAttr)) {
+      if (failed(recordSourceQubitLayout(
+              moduleOp, qco::VerificationOptions{}.limits.maxQubits))) {
+        return failure();
+      }
+      tagged = moduleOp->hasAttr(mqt::kSourceQubitCountAttr);
+    }
+  }
+  if (environment != nullptr) {
+    attachTargetEnvironment(moduleOp, *environment);
+  }
+  const auto populateExport = [&](OpPassManager& pm) {
+    if (output == ProgramFormat::QCOOptimized) {
+      return;
+    }
+    if (output == ProgramFormat::Jeff) {
+      populateQCOToJeffPipeline(pm);
+      populateJeffCleanupPipeline(pm);
+      return;
+    }
+    // Native synthesis already applied the phase policy. These circuits
+    // have no functions to inline, classical storage or resonators to lower.
+    if (flatDeviceExport) {
+      pm.addPass(createQCOToQC());
+      return;
+    }
+    populateQCOToQCPipeline(pm, environment,
+                            openQASMOutput && environment == nullptr);
+    populateExportPipeline(pm, output, environment, *moduleOp.getContext());
+    if (openQASMOutput) {
+      populateQCStructuralCleanupPipeline(pm);
+    }
+  };
+  const auto populate = [&](OpPassManager& pm) {
+    if (!options.verify) {
+      populateImport(pm);
     }
     if (output == ProgramFormat::QCO) {
       return;
@@ -588,26 +690,8 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       }
       populateQCOOptimizationPipeline(pm, qcoPipeline);
     }
-    if (output == ProgramFormat::QCOOptimized) {
-      return;
-    }
-    if (output == ProgramFormat::Jeff) {
-      populateQCOToJeffPipeline(pm);
-      populateJeffCleanupPipeline(pm);
-      return;
-    }
-    // Native synthesis already applied the phase policy. These circuits
-    // have no functions to inline, classical storage or resonators to lower.
-    if (output == ProgramFormat::OpenQASM3 && environment != nullptr &&
-        isFlatDeviceCircuit(moduleOp, environment->target())) {
-      pm.addPass(createQCOToQC());
-      return;
-    }
-    populateQCOToQCPipeline(pm, environment,
-                            openQASMOutput && environment == nullptr);
-    populateExportPipeline(pm, output, environment, *moduleOp.getContext());
-    if (openQASMOutput) {
-      populateQCStructuralCleanupPipeline(pm);
+    if (!options.verify) {
+      populateExport(pm);
     }
   };
   if (failed(runWithPassManager(moduleOp, populate,
@@ -616,18 +700,46 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
     return failure();
   }
   cleanup.reset();
-  switch (output) {
-  case ProgramFormat::QCO:
-  case ProgramFormat::QCOOptimized:
-    if (failed(qco::verifyLinearity(moduleOp))) {
+  if (reference) {
+    const bool checkExport = tagged &&
+                             (output == ProgramFormat::QC || openQASMOutput) &&
+                             preservesSourceOrder(moduleOp);
+    if (!checkExport) {
+      if (failed(verifyCompilation(*reference, moduleOp,
+                                   options.verificationTolerance))) {
+        return failure();
+      }
+      reference = {};
+    }
+    if (tagged) {
+      moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
+      moduleOp.walk(
+          [](Operation* op) { op->removeAttr(mqt::kSourceQubitIndicesAttr); });
+    }
+    if (output != ProgramFormat::QCOOptimized &&
+        failed(runWithPassManager(moduleOp, populateExport,
+                                  "failed to export the verified program",
+                                  options,
+                                  /*preservesLayout=*/true))) {
+      return failure();
+    }
+  }
+  if (output == ProgramFormat::QCO || output == ProgramFormat::QCOOptimized) {
+    if (!options.verify && failed(qco::verifyLinearity(moduleOp))) {
       return failure();
     }
     return CompilerProgram(ProgramAccess::makeQCO(std::move(storage)));
-  case ProgramFormat::Jeff:
-    return CompilerProgram(JeffProgram(std::move(storage)));
-  default:
-    return finishExport(std::move(storage), output, environment);
   }
+  auto exported = finishExport(std::move(storage), output, environment);
+  if (reference && succeeded(exported)) {
+    auto imported = reimport(*reference, *exported);
+    if (failed(imported) ||
+        failed(verifyCompilation(*reference, imported->module(),
+                                 options.verificationTolerance))) {
+      return failure();
+    }
+  }
+  return exported;
 }
 
 static llvm::Error importOpenQASM(CompilerInput& program) {
@@ -687,12 +799,18 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
         std::errc::invalid_argument,
         "QCImport output is only available for QC or OpenQASM input");
   }
-  if ((output == ProgramFormat::QCImport || output == ProgramFormat::QCO) &&
-      qcoPipeline != "mqt-qco-default") {
-    return createStringError(
-        std::errc::invalid_argument,
-        "a custom QCO pass pipeline cannot be used with an output that stops "
-        "before QCO optimization");
+  if (output == ProgramFormat::QCImport || output == ProgramFormat::QCO) {
+    if (options.verify) {
+      return createStringError(
+          std::errc::invalid_argument,
+          "compilation verification requires an output after QCO optimization");
+    }
+    if (qcoPipeline != "mqt-qco-default") {
+      return createStringError(
+          std::errc::invalid_argument,
+          "a custom QCO pass pipeline cannot be used with an output that stops "
+          "before QCO optimization");
+    }
   }
   if (qcoPipeline != "mqt-qco-default") {
     registerTargetCompilationPasses();

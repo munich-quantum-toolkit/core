@@ -694,6 +694,23 @@ def test_compile_program_qc_import_output() -> None:
     assert "qc.h" in result.ir
 
 
+def test_verify_compaction_preserves_source_slots() -> None:
+    """Dropping idle qubit 1 must not relabel qubit 2 during verification."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; h q[0]; cx q[0], q[2];'
+    baseline = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
+    checked = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, options=CompilationOptions(verify=True))
+    assert checked.ir == baseline.ir
+
+
+def test_compilation_requires_a_decisive_verdict() -> None:
+    """Neither unsupported operations nor numerical uncertainty certify a result."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q;'
+    with pytest.raises(RuntimeError, match="compilation verification failed: unsupported"):
+        compile_program(source + " reset q;", options=CompilationOptions(verify=True))
+    with pytest.raises(RuntimeError, match="compilation verification failed: inconclusive"):
+        compile_program(source, options=CompilationOptions(verify=True, verification_tolerance=0))
+
+
 def test_compile_program_exposes_raw_and_optimized_qco() -> None:
     """Expose QCO before and after the configured optimization pipeline."""
     qasm = QASM_STRING.replace("h q[0];", "rz(1.0) q[0];\nrx(1.0) q[0];")

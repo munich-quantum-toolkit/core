@@ -4971,6 +4971,27 @@ def test_list_range_normalization_preserves_exact_parameter_limits(values: list[
     assert QCProgram.from_qiskit(program.to_qiskit()).is_valid
 
 
+@pytest.mark.parametrize("routed", [False, True])
+def test_verify_serialized_circuit(monkeypatch: pytest.MonkeyPatch, *, routed: bool) -> None:
+    """Check the emitted bytes, including errors introduced after lowering."""
+    source = QuantumCircuit(2)
+    source.x(0)
+    source.cx(0, 1)
+    target = Target.from_configuration(basis_gates=["rz", "sx", "x", "cx"], num_qubits=2) if routed else None
+    dump = qpy.dump
+
+    def corrupt(circuit: QuantumCircuit, buffer: BytesIO, *, version: int) -> None:
+        changed = circuit.copy()
+        changed.rz(2e-6, 0)
+        dump(changed, buffer, version=version)
+
+    monkeypatch.setattr(qpy, "dump", corrupt)
+    with pytest.raises(RuntimeError, match="compilation verification failed: not equivalent"):
+        compile_program(source, target=target, output=OutputFormat.QPY, options=CompilationOptions(verify=True))
+    approximate = CompilationOptions(verify=True, verification_tolerance=1e-5)
+    assert isinstance(compile_program(source, target=target, output=OutputFormat.QPY, options=approximate), bytes)
+
+
 def test_layout_output_order_round_trip() -> None:
     """A nonidentity Qiskit output order contributes to the final map."""
     virtual = QuantumRegister(3, "source")
@@ -5120,7 +5141,7 @@ def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, 
     payload = compile_program(
         circuit,
         target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY)),
-        options=None,
+        options=CompilationOptions(verify=True),
     )
     assert isinstance(payload, CompiledProgram)
     assert isinstance(payload.payload, bytes)

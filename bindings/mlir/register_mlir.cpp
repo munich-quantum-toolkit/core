@@ -704,13 +704,19 @@ payloadForOutput(OutputFormat output) {
   return result;
 }
 
+[[nodiscard]] static mlir::QCOProgram lowerToQCO(mlir::CompilerInput input) {
+  const nb::gil_scoped_release release;
+  return std::get<mlir::QCOProgram>(unwrap(
+      mlir::runDefaultPipeline(std::move(input), mlir::ProgramFormat::QCO)));
+}
+
 /// Compile one program with an already resolved target and output default.
 [[nodiscard]] static nb::object compileSingleProgram(
     PythonInputTypes& types, const nb::handle program, const nb::handle target,
     const std::optional<mlir::TargetEnvironment>& targetEnvironment,
     std::optional<mlir::TargetEnvironment>& outputEnvironment,
     std::optional<OutputFormat> output, bool copy,
-    const std::string& qcoPipeline, const mlir::CompilationOptions& options,
+    const std::string& qcoPipeline, mlir::CompilationOptions options,
     const bool ignoreInputLayout, const bool includeOutputLayout) {
   const bool compiledOutput =
       !output && targetEnvironment &&
@@ -786,6 +792,15 @@ payloadForOutput(OutputFormat output) {
   const auto nativeOutput = qiskitOutput
                                 ? mlir::ProgramFormat::QC
                                 : static_cast<mlir::ProgramFormat>(selected);
+  // Check the emitted circuit once, after serialization for QPY. If the
+  // caller strips the target layout, check before losing wire identity.
+  std::optional<mlir::QCOProgram> reference;
+  if (options.verify && qiskitOutput &&
+      (!outputEnvironment || includeOutputLayout)) {
+    reference = lowerToQCO(std::move(input.program));
+    input.program = reference->copy();
+    options.verify = false;
+  }
   auto compiled = [&] {
     const nb::gil_scoped_release release;
     auto result =
@@ -813,10 +828,33 @@ payloadForOutput(OutputFormat output) {
       result.attr("metadata") = nb::module_::import_("copy").attr("deepcopy")(
           program.attr("metadata"));
     }
-    if (selected == OutputFormat::QPY) {
-      return writeQPY(result);
+    const bool qpy = selected == OutputFormat::QPY;
+    auto artifact = qpy ? writeQPY(result) : std::move(result);
+    if (reference) {
+      auto circuit = artifact;
+      if (qpy) {
+        auto circuits = nb::module_::import_("qiskit.qpy")
+                            .attr("load")(nb::module_::import_("io").attr(
+                                "BytesIO")(artifact));
+        if (nb::len(circuits) != 1) {
+          throw std::runtime_error(
+              "compilation verification requires one QPY circuit");
+        }
+        circuit = circuits[0];
+      }
+      const auto imported =
+          lowerToQCO(bindings::qiskit::importCircuit(circuit));
+      const nb::gil_scoped_release release;
+      withDiagnostics<nb::exception_type::runtime_error>(
+          reference->module().getContext(), "cannot verify compiled circuit",
+          [&] {
+            return mlir::verifyCompilation(reference->module(),
+                                           imported.module(),
+                                           options.verificationTolerance);
+          },
+          imported.module().getContext());
     }
-    return result;
+    return artifact;
   }
   return nb::cast(std::move(compiled));
 }
@@ -979,13 +1017,8 @@ template <class Function>
     return std::forward<Function>(function)(
         nb::cast<const mlir::QCOProgram&>(program));
   }
-  auto compiled = [&] {
-    auto input = programFromInput(types, program, true).program;
-    const nb::gil_scoped_release release;
-    return unwrap(
-        mlir::runDefaultPipeline(std::move(input), mlir::ProgramFormat::QCO));
-  }();
-  return std::forward<Function>(function)(std::get<mlir::QCOProgram>(compiled));
+  return std::forward<Function>(function)(
+      lowerToQCO(programFromInput(types, program, true).program));
 }
 
 [[nodiscard]] static mlir::qco::VerificationResult
@@ -2122,10 +2155,18 @@ Zero disables node expansion. Container overhead, caches, and IR are extra.)pb")
 
 An explicit seed overrides all compiler randomness; None preserves pass defaults and custom pipeline seeds.)pb")
       .def(nb::init<std::optional<uint64_t>, bool, bool, mlir::MappingOptions,
-                    std::optional<std::filesystem::path>>(),
+                    std::optional<std::filesystem::path>, bool,
+                    std::optional<double>>(),
            nb::kw_only(), "seed"_a = nb::none(), "enable_timing"_a = false,
            "enable_statistics"_a = false, "mapping"_a = mlir::MappingOptions{},
-           "trace_file"_a = nb::none())
+           "trace_file"_a = nb::none(), "verify"_a = false,
+           "verification_tolerance"_a = nb::none())
+      .def_rw("verify", &mlir::CompilationOptions::verify,
+              "Require equivalence after optimization or target compilation.")
+      .def_rw("verification_tolerance",
+              &mlir::CompilationOptions::verificationTolerance,
+              "Accepted normalized distance when checking, or None for the "
+              "verifier default.")
       .def_rw("seed", &mlir::CompilationOptions::seed)
       .def_rw("enable_timing", &mlir::CompilationOptions::enableTiming)
       .def_rw("enable_statistics", &mlir::CompilationOptions::enableStatistics)
@@ -3207,7 +3248,10 @@ Args:
     copy: Preserve typed inputs by compiling copies. Defaults to False.
     qco_pipeline: The QCO pipeline, defaulting to "mqt-qco-default".
         Custom pipelines require no target.
-    options: Shared compilation controls.
+    options: Shared compilation controls. Set ``verify=True`` on
+        :class:`CompilationOptions` to require equivalence after optimization
+        or target compilation. A mismatch or an inconclusive or unsupported
+        comparison raises a RuntimeError.
     ignore_input_layout: Treat the current wires of a Qiskit input as fresh
         program qubits. Defaults to False. True requires a Qiskit circuit input.
     include_output_layout: Attach layout metadata to Qiskit and explicit QPY

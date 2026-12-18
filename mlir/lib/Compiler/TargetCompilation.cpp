@@ -336,8 +336,7 @@ attachRoutingTarget(ModuleOp moduleOp,
 }
 
 /// Retain source order before cleanup removes idle inputs or shrinks tensors.
-static LogicalResult prepareLayout(ModuleOp moduleOp,
-                                   const CompilerTarget& target,
+static LogicalResult prepareLayout(ModuleOp moduleOp, size_t maxQubits,
                                    func::FuncOp entry,
                                    ArrayRef<Operation*> roots) {
   const auto skip = [&] {
@@ -360,8 +359,7 @@ static LogicalResult prepareLayout(ModuleOp moduleOp,
     }
     auto tensor = dyn_cast<qtensor::AllocOp>(op);
     const auto size = tensor ? getConstantIntValue(tensor.getSize()) : 1;
-    if (!size || *size <= 0 ||
-        std::cmp_greater(*size, target.numSites() - count)) {
+    if (!size || *size <= 0 || std::cmp_greater(*size, maxQubits - count)) {
       return skip();
     }
     sizes.push_back(static_cast<size_t>(*size));
@@ -382,6 +380,18 @@ static LogicalResult prepareLayout(ModuleOp moduleOp,
   moduleOp->setAttr(mqt::kSourceQubitCountAttr,
                     builder.getI64IntegerAttr(static_cast<int64_t>(count)));
   return success();
+}
+
+LogicalResult recordSourceQubitLayout(ModuleOp moduleOp, size_t maxQubits) {
+  SmallVector<Operation*> roots;
+  moduleOp.walk([&](Operation* op) {
+    if (isa<qco::AllocOp, qtensor::AllocOp>(op) ||
+        op->hasAttr(mqt::kSourceQubitIndicesAttr)) {
+      roots.push_back(op);
+    }
+  });
+  return prepareLayout(moduleOp, maxQubits, mqt::getEntryPoint(moduleOp),
+                       roots);
 }
 
 /// Accept only a circuit-wire layout that placement can compose.
@@ -624,7 +634,8 @@ private:
     if (!gateSet) {
       if (hasStatic) {
         moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
-      } else if (failed(prepareLayout(moduleOp, target, entry, roots))) {
+      } else if (failed(prepareLayout(moduleOp, target.numSites(), entry,
+                                      roots))) {
         return signalPassFailure();
       }
     }
