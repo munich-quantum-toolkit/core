@@ -599,6 +599,11 @@ programs. Individual rewrites such as diagonal sweeps require straight-line
 code. Site-dependent multi-qubit decomposition and targets with MOVE operations
 keep the ordinary path.
 
+Comparing two Toffoli pairings requires routing and synthesizing the entire
+circuit twice. If the original plan already has at least 100 pairs, MQT Core
+skips an alternative that only adds one pair. It still compares plans that
+change an existing pair, even when both plans contain the same number of pairs.
+
 ### Cancellation of controlled gates
 
 During native synthesis, MQT Core cancels pairs of CX, CY and CZ gates when the

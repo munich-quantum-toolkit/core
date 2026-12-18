@@ -152,7 +152,8 @@ createFuseTwoQubitGates(const CompilerTarget& target);
 createDecomposeMultiControlled(const CompilerTarget& target,
                                uint64_t minQubits = 3);
 
-/// Keep the original pairing for routing and save a distinct alternative.
+/// Keep the original Toffoli pairing and optionally save a routing alternative.
+///
 /// The output must outlive the pass.
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlledForRouting(const CompilerTarget& target,
