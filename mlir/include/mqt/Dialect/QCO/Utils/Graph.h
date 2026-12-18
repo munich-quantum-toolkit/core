@@ -41,8 +41,8 @@ public:
   /// Return the neighbours of a node.
   [[nodiscard]] ArrayRef<size_t> getNeighbours(size_t id) const;
 
-  /// Return the nodes.
-  [[nodiscard]] SmallVector<size_t> getNodes() const;
+  /// Iterate over node identifiers until the graph is modified.
+  [[nodiscard]] auto getNodes() const { return adj_.keys(); }
 
   /// Return the degree of a node.
   [[nodiscard]] size_t getDegree(const size_t id) const {
