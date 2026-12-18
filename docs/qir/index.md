@@ -88,10 +88,12 @@ consume the program unless `copy=True` is set. Both profiles lower supported
 controls, inverses, and powers on individual operations, simplify the emitted
 LLVM IR, and attach its QIR metadata. Base conversion requires straight-line
 quantum operations. Adaptive conversion retains loops and promotes eligible
-classical memory to SSA values. Use `compile_program` to inline calls with
-quantum-register arguments, unroll eligible multi-operation modifiers and
-bounded Base loops, and apply circuit optimizations. It also consumes typed MLIR
-programs unless `copy=True` is set.
+classical memory to SSA values. Private helpers in Adaptive QIR can borrow a
+contiguous one-dimensional qubit register of static or dynamic length through a
+direct call. The caller retains ownership. Helpers can measure qubits and return
+the measured bits. Use `compile_program` to inline eligible helpers, unroll
+multi-operation modifiers and bounded Base loops, and apply circuit
+optimizations. It also consumes typed MLIR programs unless `copy=True` is set.
 
 ## Execute LLVM text or bitcode
 

@@ -160,6 +160,43 @@ TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
   }
 }
 
+TEST_F(CompilerPipelineTest, AdaptiveQIRBorrowsQuantumRegisters) {
+  auto qc = QCProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip(%r: memref<?x!qc.qubit>, %i: index) -> i1 {
+      %wire = memref.load %r[%i] : memref<?x!qc.qubit>
+      qc.x %wire : !qc.qubit
+      %b = qc.measure %wire : !qc.qubit -> i1
+      return %b : i1
+    }
+    func.func private @twice(%r: memref<?x!qc.qubit>, %i: index) {
+      %first = func.call @flip(%r, %i) : (memref<?x!qc.qubit>, index) -> i1
+      %second = func.call @flip(%r, %i) : (memref<?x!qc.qubit>, index) -> i1
+      return
+    }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %two = arith.constant 2 : index
+      %one = arith.constant 1 : index
+      %r = memref.alloc(%two) : memref<?x!qc.qubit>
+      func.call @twice(%r, %one) : (memref<?x!qc.qubit>, index) -> ()
+      func.call @twice(%r, %one) : (memref<?x!qc.qubit>, index) -> ()
+      %first = func.call @flip(%r, %one) : (memref<?x!qc.qubit>, index) -> i1
+      %second = func.call @flip(%r, %one) : (memref<?x!qc.qubit>, index) -> i1
+      %bit = arith.xori %first, %second : i1
+      memref.dealloc %r : memref<?x!qc.qubit>
+      return %bit : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(qc);
+  auto direct = value(std::move(*qc).intoQIR(QIRProfile::Adaptive));
+  ASSERT_TRUE(direct.module().lookupSymbol<LLVM::LLVMFuncOp>("flip"));
+  const auto ir = value(std::move(direct).intoLLVMIR());
+  auto session = value(::qir::JitSession::create(
+      ir, "borrowed-register", ::qir::Execution::Sampling, 42));
+  std::vector<std::string> samples;
+  ASSERT_EQ(value(session->sample(1, samples)), 0);
+  EXPECT_EQ(samples, (std::vector<std::string>{"1"}));
+}
+
 TEST_F(CompilerPipelineTest, BorrowedArrayViewsPreserveAliasesInQIRAndJeff) {
   auto program = QCOProgram::fromMLIRString(R"mlir(module {
     func.func private @twice(%value: i8) -> i8 {

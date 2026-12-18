@@ -97,6 +97,8 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       permits it, runtime indexing and allocation after release also use
       dynamic qubits. Dynamic releases retain their control-flow positions.
       Static-only targets use a local pointer array for runtime indices.
+    - Direct calls to private helpers can borrow contiguous one-dimensional
+      qubit registers of static or dynamic length. Ownership stays with the caller.
     - Local qubit-reference buffers support loads, stores, and shape casts without
       allocating qubits.
     - When all measurements write directly to result arrays and the target

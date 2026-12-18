@@ -1338,14 +1338,17 @@ TEST_F(CompilerPipelineTest, TargetCompilationInlinesBorrowedRegisters) {
   })mlir";
   auto qcProgram = QCProgram::fromMLIRString(source.str());
   MQT_ASSERT_SUCCESS(qcProgram);
-  for (const auto profile : {QIRProfile::Base, QIRProfile::Adaptive}) {
+  auto adaptive = qcProgram->copy().intoQIR(QIRProfile::Adaptive);
+  ASSERT_TRUE(succeeded(adaptive));
+  EXPECT_TRUE(succeeded(verify(adaptive->module())));
+  {
     std::string diagnostic;
     ScopedDiagnosticHandler handler(qcProgram->module().getContext(),
                                     [&](Diagnostic& error) {
                                       diagnostic += error.str();
                                       return success();
                                     });
-    EXPECT_TRUE(failed(qcProgram->copy().intoQIR(profile)));
+    EXPECT_TRUE(failed(qcProgram->copy().intoQIR(QIRProfile::Base)));
     EXPECT_NE(diagnostic.find("quantum-register calls"), std::string::npos);
   }
   auto program = std::move(*qcProgram).intoQCO();

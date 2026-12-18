@@ -1037,35 +1037,25 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   }
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalResources) {
-  for (const auto* body : {
-           R"mlir(%zero = arith.constant 0 : index
-             %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-             %bit = cbit.load %reg[%zero] : !cbit.reg<1>)mlir",
-           R"mlir(%bit = qc.measure %q : !qc.qubit -> i1)mlir",
-       }) {
-    SCOPED_TRACE(body);
-    const std::string source = R"mlir(module {
-      func.func private @helper(%q: !qc.qubit) -> i1 attributes {no_inline} {
-    )mlir" + std::string(body) +
-                               R"mlir(
-        return %bit : i1
-      }
-      func.func @main() attributes {mqt.entry_point} {
-        %q = qc.static 0 : !qc.qubit
-        %bit = func.call @helper(%q) : (!qc.qubit) -> i1
-        return
-      }
-    })mlir";
-    auto module = parseSourceString<ModuleOp>(source, &context);
-    ASSERT_TRUE(module);
-    expectConversionFailure(*module,
-                            "QIR conversion requires measurements and "
-                            "CBit allocations in the "
-                            "entry function",
-                            runQCToQIRAdaptiveConversionSimple);
-    EXPECT_TRUE(succeeded(verify(*module)));
-  }
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalRegisters) {
+  auto module = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func private @helper() -> i1 attributes {no_inline} {
+      %zero = arith.constant 0 : index
+      %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %bit = cbit.load %reg[%zero] : !cbit.reg<1>
+      return %bit : i1
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %bit = func.call @helper() : () -> i1
+      return
+    }
+  })mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  expectConversionFailure(
+      *module, "QIR conversion requires CBit allocations in the entry function",
+      runQCToQIRAdaptiveConversionSimple);
+  EXPECT_TRUE(succeeded(verify(*module)));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {

@@ -40,6 +40,7 @@
 #include "mlir/Dialect/Bufferization/Transforms/Bufferize.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Func/Transforms/FuncConversions.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -234,11 +235,7 @@ static LogicalResult prepareQIRClassicalMemory(ModuleOp moduleOp) {
             // The profile converter owns quantum-register storage.
             if (llvm::any_of(llvm::concat<Type>(op->getOperandTypes(),
                                                 op->getResultTypes()),
-                             [](Type type) {
-                               auto memref = dyn_cast<MemRefType>(type);
-                               return memref &&
-                                      isa<QubitType>(memref.getElementType());
-                             })) {
+                             isQubitRegister)) {
               return WalkResult::advance();
             }
             if (isa<memref::AllocOp, memref::DeallocOp, memref::ReallocOp>(
@@ -310,13 +307,11 @@ LogicalResult finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
                            memref::MemRefDialect, scf::SCFDialect,
                            linalg::LinalgDialect, tensor::TensorDialect,
                            bufferization::BufferizationDialect>();
-  LLVMTypeConverter memoryTypeConverter(ctx);
   populateSCFToControlFlowConversionPatterns(patterns);
   memref::populateExpandStridedMetadataPatterns(patterns);
   populateAffineToStdConversionPatterns(patterns);
-  patterns.add<ContiguousCopyOpLowering>(memoryTypeConverter,
-                                         PatternBenefit(2));
-  populateFinalizeMemRefToLLVMConversionPatterns(memoryTypeConverter, patterns);
+  patterns.add<ContiguousCopyOpLowering>(typeConverter, PatternBenefit(2));
+  populateFinalizeMemRefToLLVMConversionPatterns(typeConverter, patterns);
   cf::populateControlFlowToLLVMConversionPatterns(typeConverter, patterns);
   arith::populateArithToLLVMConversionPatterns(typeConverter, patterns);
   populateMathToLLVMConversionPatterns(typeConverter, patterns);
@@ -335,16 +330,28 @@ LogicalResult finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
   return success();
 }
 
+static std::optional<Type> convertRegister(MemRefType type) {
+  if (isa<QubitType>(type.getElementType())) {
+    return LLVM::LLVMPointerType::get(type.getContext());
+  }
+  return std::nullopt;
+}
+
 QCToQIRTypeConverter::QCToQIRTypeConverter(MLIRContext* ctx)
     : LLVMTypeConverter(ctx) {
   addConversion([ctx](QubitType) { return LLVM::LLVMPointerType::get(ctx); });
   addConversion(
       [ctx](cbit::RegisterType) { return LLVM::LLVMPointerType::get(ctx); });
-  addConversion([ctx](MemRefType type) -> Type {
-    if (isa<QubitType>(type.getElementType())) {
-      return LLVM::LLVMPointerType::get(ctx);
+  addConversion(convertRegister);
+  // A borrowed register is already a pointer array. LLVM's default
+  // materialization would reconstruct a static memref descriptor.
+  addSourceMaterialization([](OpBuilder& builder, MemRefType type,
+                              ValueRange inputs, Location loc) -> Value {
+    if (!isa<QubitType>(type.getElementType())) {
+      return {};
     }
-    return type;
+    return UnrealizedConversionCastOp::create(builder, loc, type, inputs)
+        .getResult(0);
   });
 };
 
@@ -721,11 +728,21 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 
 Value getResultPtr(LoweringState& state, Operation* op,
                    ConversionPatternRewriter& rewriter) {
+  const auto nextID = [&] {
+    return state.staticRegisterResults +
+           static_cast<int64_t>(state.numScalarResults++);
+  };
+  // A non-output measurement is read into SSA before the next measurement.
+  if (state.profile != QIRProfile::Base &&
+      !state.measuredResults.contains(op)) {
+    if (!state.scratchResult) {
+      state.scratchResult = nextID();
+    }
+    return createPointerFromIndex(rewriter, op->getLoc(), *state.scratchResult);
+  }
   OpBuilder::InsertionGuard guard(rewriter);
   rewriter.setInsertionPoint(state.entryBlock->getTerminator());
-  const auto index = state.staticRegisterResults +
-                     static_cast<int64_t>(state.numScalarResults++);
-  return createPointerFromIndex(rewriter, op->getLoc(), index);
+  return createPointerFromIndex(rewriter, op->getLoc(), nextID());
 }
 
 /// Summarize the interference before each store in one block traversal.
@@ -1056,10 +1073,8 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
   bool hasInvalidMemory = false;
-  const auto isQubitRegister = [](Type type) {
-    auto memref = dyn_cast<MemRefType>(type);
-    return memref && isa<QubitType>(memref.getElementType());
-  };
+  bool registerCalls = false;
+  const bool adaptive = state.profile == QIRProfile::Adaptive;
   moduleOp->walk([&](Operation* operation) {
     if (operation->getDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR)) {
       operation->removeDiscardableAttr(qir::QIR_NATIVE_NAME_ATTR);
@@ -1073,10 +1088,14 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
           "QIR Base Profile does not support classical-register accesses");
       hasInvalidMemory = true;
     }
-    if (isa<cbit::AllocOp, MeasureOp>(operation) &&
+    if ((isa<cbit::AllocOp>(operation) ||
+         (!adaptive && isa<MeasureOp>(operation))) &&
         operation->getParentOfType<func::FuncOp>() != funcOp) {
-      operation->emitError("QIR conversion requires measurements and CBit "
-                           "allocations in the entry function");
+      operation->emitError(
+          adaptive
+              ? "QIR conversion requires CBit allocations in the entry function"
+              : "QIR conversion requires measurements and CBit allocations in "
+                "the entry function");
       hasInvalidMemory = true;
     }
     if (isa<func::FuncOp, func::CallOp, func::CallIndirectOp>(operation)) {
@@ -1084,6 +1103,21 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       TypeRange results = operation->getResultTypes();
       if (auto function = dyn_cast<func::FuncOp>(operation)) {
         inputs = function.getArgumentTypes();
+        for (auto type : inputs) {
+          if (!isQubitRegister(type)) {
+            continue;
+          }
+          auto reg = cast<MemRefType>(type);
+          if (!adaptive || !function.isPrivate() || function.isExternal() ||
+              reg.getRank() != 1 || !reg.getLayout().isIdentity() ||
+              reg.getMemorySpace()) {
+            function.emitError("QIR conversion requires quantum-register calls "
+                               "to be inlined unless a private Adaptive helper "
+                               "borrows a contiguous one-dimensional register");
+            hasInvalidMemory = true;
+          }
+          registerCalls = true;
+        }
         // Entry results are checked below against the output ABI.
         if (function != funcOp) {
           results = function.getResultTypes();
@@ -1120,25 +1154,16 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
       }
     }
 
-    // Quantum registers lower to pointers. Passing one to an operation
-    // lowered separately can request an incompatible memref descriptor.
-    if (auto function = dyn_cast<func::FuncOp>(operation);
-        function && !function.isExternal() &&
-        llvm::any_of(function.getArguments(), [&](Value argument) {
-          return !argument.use_empty() && isQubitRegister(argument.getType());
-        })) {
-      function.emitError("QIR conversion requires quantum-register calls to "
-                         "be inlined; compile the program before export");
-      hasInvalidMemory = true;
-    }
     const bool isCall = isa<func::CallOp, func::CallIndirectOp>(operation);
     const bool transfersValue =
         isCall ||
         isa<BranchOpInterface, RegionBranchOpInterface,
             RegionBranchTerminatorOpInterface, arith::SelectOp, func::ReturnOp>(
             operation);
+    const bool mayBorrow = adaptive && isa<func::CallOp>(operation);
     if (transfersValue &&
-        (llvm::any_of(operation->getOperandTypes(), isQubitRegister) ||
+        ((!mayBorrow &&
+          llvm::any_of(operation->getOperandTypes(), isQubitRegister)) ||
          llvm::any_of(operation->getResultTypes(), isQubitRegister))) {
       operation->emitError(
           isCall ? "QIR conversion requires quantum-register calls to be "
@@ -1163,6 +1188,28 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   });
   if (hasInvalidMemory) {
     return failure();
+  }
+  if (registerCalls) {
+    // Use the QIR pointer ABI before FuncToLLVM expands memref descriptors.
+    TypeConverter registers;
+    registers.addConversion([](Type type) { return type; });
+    registers.addConversion(convertRegister);
+    ConversionTarget target(*moduleOp->getContext());
+    target.addDynamicallyLegalOp<func::FuncOp>([&](func::FuncOp op) {
+      return registers.isSignatureLegal(op.getFunctionType());
+    });
+    target.addDynamicallyLegalOp<func::CallOp>(
+        [&](func::CallOp op) { return registers.isLegal(op); });
+    RewritePatternSet patterns(moduleOp->getContext());
+    populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(patterns,
+                                                                   registers);
+    populateCallOpTypeConversionPattern(patterns, registers);
+    ConversionConfig config;
+    config.buildMaterializations = false;
+    if (failed(applyPartialConversion(moduleOp, target, std::move(patterns),
+                                      config))) {
+      return failure();
+    }
   }
   if (failed(
           nameOpaqueQIRGates(cast<ModuleOp>(moduleOp), state.nativeTarget))) {
