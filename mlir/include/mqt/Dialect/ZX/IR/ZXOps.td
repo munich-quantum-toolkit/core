@@ -11,6 +11,7 @@
 
 include "mlir/IR/AttrTypeBase.td"
 include "mlir/IR/OpBase.td"
+include "mlir/IR/OpAsmInterface.td"
 include "mlir/IR/RegionKindInterface.td"
 
 def ZXDialect : Dialect {
@@ -25,19 +26,23 @@ def ZXDialect : Dialect {
     may appear after its first use. Boundary indices determine the order
     of inputs and outputs independently of the order of operations.
 
-    For example, this diagram represents a rotation about Z by `theta`.
+    The dialect uses Z spiders. To represent an X spider, change its color
+    to Z and toggle the Hadamard on every incident wire. For example, an X
+    rotation has the same scalar and spider as a Z rotation, with a
+    Hadamard edge on either side of the spider.
+
+    This diagram represents a rotation about Z by `theta`.
     The spider contributes the diagonal matrix `diag(1, exp(i * theta))`.
     The scalar supplies the global phase `exp(-i * theta / 2)`.
 
     ```text
-    zx.diagram {
+    zx.diagram params ["theta"] phase(-theta/2) {
       %in = zx.input 0
-      %z = zx.spider [0, 1]
+      %z = zx.z(theta)
       %out = zx.output 0
-      zx.edge %in, %z
-      zx.edge %z, %out
-    } {signature = ["theta"], scalar_phase = array<i64: 0, -1>,
-       sqrt2_power = 0 : si64}
+      zx.edge %in - %z
+      zx.edge %z - %out
+    }
     ```
 
     To use the dialect from C++, link `MLIRZXDialect` and call
@@ -57,14 +62,21 @@ def ZX_NodeType
 class ZXOp<string mnemonic, list<Trait> traits = []>
     : Op<ZXDialect, mnemonic, traits>;
 
-// A finite binary64 value needs up to 2098 magnitude bits in units of
-// 2^-1074. Leave room for signed sums and products by i64 coefficients.
-def ZX_RadianOffset
+def ZX_Literal
     : ConfinedAttr<
-          SignlessIntegerAttrBase<I<2176>, "signed radian offset (i2176)">,
+          F64Attr, [AttrConstraint<CPred<"::llvm::cast<::mlir::FloatAttr>($_"
+                                         "self).getValue().isFiniteNonZero()">,
+                                   "that is finite and nonzero">]>;
+
+// A folded sum may have no exact binary64 representation. A finite binary64
+// value spans at most 2098 bits in units of 2^-1074. Allow an i64 factor.
+def ZX_ExactSum
+    : ConfinedAttr<
+          SignlessIntegerAttrBase<I<2176>, "exact sum in units of 2^-1074">,
           [AttrConstraint<CPred<"!::llvm::cast<::mlir::IntegerAttr>($_self)."
                                 "getValue().isZero()">,
                           "that is nonzero">]>;
+def ZX_RadianOffset : AnyAttrOf<[ZX_Literal, ZX_ExactSum]>;
 
 def DiagramOp : ZXOp<"diagram", [GraphRegionNoTerminator, IsolatedFromAbove,
                                  NoRegionArguments]> {
@@ -75,28 +87,43 @@ def DiagramOp : ZXOp<"diagram", [GraphRegionNoTerminator, IsolatedFromAbove,
     Input and output indices each run from zero without gaps. Every boundary
     has exactly one incident edge. The two boundary counts may differ.
 
-    Each signature entry names a distinct real parameter by its nonempty ID.
-    The first entry of `scalar_phase` counts units of π/8. Each subsequent
-    entry multiplies the corresponding parameter by that integer divided
-    by two. The optional `scalar_radian_offset` counts units of `2^-1075`
-    radians. These half steps preserve the global phase of rotations.
+    The optional `params` list declares distinct, nonempty real parameter
+    IDs, including unused parameters. Phases refer to them by ID. Quote
+    IDs containing special characters, such as `"mqt:17"`. Bare `pi` means
+    the mathematical constant. Write `"pi"` for a parameter with that ID.
 
-    Both radian offsets are signed two's-complement integers of type
-    `i2176`. They preserve binary64 literals separately from ideal multiples
-    of π. Omit an offset if it is zero.
+    The scalar angle is the sum of `phase(...)` and half the `half_rad`
+    offset. The scalar uses multiples of π/8 and half-integer parameter
+    coefficients, so a rotation can contribute half its angle exactly.
+    The scalar angle and `sqrt2_pow` default to zero.
+
+    Both `rad` and `half_rad` take a finite, nonzero binary64 literal.
+    The stored bits specify an exact number of radians, distinct from
+    an ideal multiple of π. Omit a zero offset. When a folded sum cannot
+    be represented by one binary64 value, the exact fallback is a signed
+    two's-complement `i2176` count of units of `2^-1074` radians.
+    Apply the factor of one half to `half_rad` after decoding the offset.
   }];
 
-  let arguments = (ins StrArrayAttr:$signature, DenseI64ArrayAttr:$scalar_phase,
-      SI64Attr:$sqrt2_power,
+  let arguments = (ins DefaultValuedAttr<StrArrayAttr, "{}">:$signature,
+      SI64Attr:$scalar_pi_eighths, DictionaryAttr:$scalar_coefficients,
+      DefaultValuedAttr<SI64Attr, "0">:$sqrt2_power,
       OptionalAttr<ZX_RadianOffset>:$scalar_radian_offset);
   let regions = (region AnyRegion:$body);
-  let assemblyFormat = "$body attr-dict";
+  let assemblyFormat = [{
+    (`params` $signature^)? (`sqrt2_pow` $sqrt2_power^)?
+    `` custom<Phase>($scalar_pi_eighths, $scalar_coefficients, "true") (`half_rad` $scalar_radian_offset^)?
+    $body attr-dict
+  }];
   let hasRegionVerifier = 1;
 }
 
-class ZXBoundaryOp<string mnemonic> : ZXOp<mnemonic, [HasParent<"DiagramOp">]> {
-  let arguments = (ins I64Attr:$index);
+class ZXBoundaryOp<string mnemonic>
+    : ZXOp<mnemonic, [HasParent<"DiagramOp">,
+                      DeclareOpInterfaceMethods<
+                          OpAsmOpInterface, ["getAsmResultNames"]>]> {
   let results = (outs ZX_NodeType:$node);
+  let arguments = (ins I64Attr:$index);
   let assemblyFormat = "$index attr-dict";
 }
 
@@ -108,34 +135,40 @@ def OutputOp : ZXBoundaryOp<"output"> {
   let summary = "A diagram output at a zero-based boundary index";
 }
 
-def SpiderOp : ZXOp<"spider", [HasParent<"DiagramOp">]> {
+def ZSpiderOp : ZXOp<"z", [HasParent<"DiagramOp">]> {
+  let results = (outs ZX_NodeType:$node);
   let summary = "A Z spider with an exact affine phase";
   let description = [{
     For incident wires, the tensor is the sum of the all-zero basis tensor
-    and the all-one basis tensor weighted by `exp(i * angle)`. The first
-    entry of `phase` counts units of π/4. The remaining entries are integer
-    coefficients of the parameters in signature order. The optional
-    `radian_offset` counts units of `2^-1074` radians. A spider
+    and the all-one basis tensor weighted by `exp(i * angle)`. A spider
     without incident edges contributes the scalar `1 + exp(i * angle)`.
+
+    A bare `zx.z` has zero phase. For example,
+    `zx.z(pi/4 + theta - 2*phi) rad 0.125` adds 0.125 radians to the
+    indicated symbolic phase. Use multiples of π/4 and integer parameter
+    coefficients. Each phase may mention each parameter and π once.
+    Omitted terms have coefficient zero.
   }];
 
-  let arguments = (ins DenseI64ArrayAttr:$phase,
+  let arguments = (ins SI64Attr:$pi_quarters, DictionaryAttr:$coefficients,
       OptionalAttr<ZX_RadianOffset>:$radian_offset);
-  let results = (outs ZX_NodeType:$node);
-  let assemblyFormat = "$phase attr-dict";
+  let assemblyFormat = [{
+    `` custom<Phase>($pi_quarters, $coefficients, "false") (`rad` $radian_offset^)? attr-dict
+  }];
 }
 
 def EdgeOp : ZXOp<"edge", [HasParent<"DiagramOp">]> {
   let summary = "An undirected ordinary or normalized Hadamard edge";
   let description = [{
-    Each edge contributes an identity tensor or, with the Hadamard modifier,
-    a normalized Hadamard tensor. Multiple edges represent separate pairs
+    An ordinary edge `zx.edge %a - %b` contributes an identity tensor.
+    A Hadamard edge `zx.edge %a - H - %b` contributes a normalized
+    Hadamard tensor. Multiple edges represent separate pairs
     of tensor indices even when they connect the same vertices. A loop
     contributes two incidences at its vertex.
   }];
 
   let arguments = (ins ZX_NodeType:$lhs, ZX_NodeType:$rhs, UnitAttr:$hadamard);
-  let assemblyFormat = "$lhs `,` $rhs (`hadamard` $hadamard^)? attr-dict";
+  let assemblyFormat = "$lhs `-` (`H` $hadamard^ `-`)? $rhs attr-dict";
 }
 
 #endif // MQT_DIALECT_ZX_IR_ZXOPS_TD

@@ -13,21 +13,27 @@
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 
 #include "mlir/Dialect/Utils/IndexingUtils.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectImplementation.h" // IWYU pragma: keep
-#include "mlir/IR/OpImplementation.h"      // IWYU pragma: keep
+#include "mlir/IR/OpImplementation.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/Region.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/TypeSwitch.h" // IWYU pragma: keep
+#include "llvm/Support/MathExtras.h"
 
 #include <cstdint>
+#include <numeric>
+#include <string>
 
 using namespace mlir;
 using namespace mlir::zx;
@@ -51,6 +57,145 @@ void ZXDialect::initialize() {
 #define GET_TYPEDEF_CLASSES
 #include "mqt/Dialect/ZX/IR/ZXOpsTypes.cpp.inc"
 
+void InputOp::getAsmResultNames(
+    function_ref<void(Value, StringRef)> setNameFn) {
+  setNameFn(getNode(), "in");
+}
+
+void OutputOp::getAsmResultNames(
+    function_ref<void(Value, StringRef)> setNameFn) {
+  setNameFn(getNode(), "out");
+}
+
+// Spiders use pi/4 and whole parameters. The scalar uses half these units.
+static ParseResult parsePhase(OpAsmParser& parser, IntegerAttr& constant,
+                              DictionaryAttr& coefficients, bool scalar) {
+  auto& builder = parser.getBuilder();
+  NamedAttrList terms;
+  int64_t pi = 0;
+  if (succeeded(scalar ? parser.parseOptionalKeyword("phase")
+                       : parser.parseOptionalLParen())) {
+    if (scalar && parser.parseLParen()) {
+      return failure();
+    }
+    bool negative = succeeded(parser.parseOptionalMinus());
+    while (true) {
+      const auto loc = parser.getCurrentLocation();
+      llvm::APInt factor(64, 1);
+      if (auto parsed = parser.parseOptionalDecimalInteger(factor);
+          parsed.has_value()) {
+        if (failed(*parsed) || parser.parseStar()) {
+          return failure();
+        }
+      }
+      if (factor.isNegative() || factor.isZero()) {
+        return parser.emitError(loc,
+                                "expected a positive coefficient magnitude");
+      }
+      if (negative) {
+        factor.negate();
+      }
+      const bool isPi = succeeded(parser.parseOptionalKeyword("pi"));
+      std::string name;
+      if (!isPi && parser.parseKeywordOrString(&name)) {
+        return failure();
+      }
+      int64_t denominator = 1;
+      if (succeeded(parser.parseOptionalSlash()) &&
+          parser.parseDecimalInteger(denominator)) {
+        return failure();
+      }
+      const int64_t scale = scalar ? 2 : 1;
+      const auto units = isPi ? 4 * scale : scale;
+      if (!factor.isSignedIntN(64) || denominator <= 0) {
+        return parser.emitError(
+            loc, "expected an i64 numerator and a positive denominator");
+      }
+      // Cancel before multiplying so representable fractions cannot overflow.
+      const auto divisor = std::gcd(denominator, units);
+      denominator /= divisor;
+      const auto numerator = factor.getSExtValue();
+      int64_t value = 0;
+      if (numerator % denominator != 0 ||
+          llvm::MulOverflow(numerator / denominator, units / divisor, value) !=
+              0) {
+        return parser.emitError(loc, "phase term is not representable");
+      }
+      if (isPi) {
+        if (pi != 0) {
+          return parser.emitError(loc, "duplicate pi term");
+        }
+        pi = value;
+      } else {
+        if (name.empty()) {
+          return parser.emitError(loc, "expected a nonempty parameter ID");
+        }
+        terms.append(name, builder.getI64IntegerAttr(value));
+      }
+      negative = succeeded(parser.parseOptionalMinus());
+      if (!negative && failed(parser.parseOptionalPlus())) {
+        break;
+      }
+    }
+    if (parser.parseRParen()) {
+      return failure();
+    }
+  }
+  if (terms.findDuplicate()) {
+    return parser.emitError(parser.getCurrentLocation(),
+                            "duplicate parameter term");
+  }
+  constant = builder.getIntegerAttr(builder.getIntegerType(64, true), pi);
+  coefficients = terms.getDictionary(parser.getContext());
+  return success();
+}
+
+static void printPhase(OpAsmPrinter& printer, Operation*, IntegerAttr constant,
+                       DictionaryAttr coefficients, bool scalar) {
+  bool first = true;
+  const auto emit = [&](int64_t value, int64_t units, StringRef id = {}) {
+    if (first) {
+      printer << (scalar ? " phase(" : "(");
+      if (value < 0) {
+        printer << '-';
+      }
+      first = false;
+    } else {
+      printer << (value < 0 ? " - " : " + ");
+    }
+    const auto divisor = std::gcd(value % units, units);
+    if (const auto magnitude = llvm::AbsoluteValue(value / divisor);
+        magnitude != 1) {
+      printer << magnitude << '*';
+    }
+    if (id.empty()) {
+      printer << "pi";
+    } else if (id == "pi") {
+      printer.printString(id);
+    } else {
+      printer.printKeywordOrString(id);
+    }
+    if (divisor != units) {
+      printer << '/' << units / divisor;
+    }
+  };
+  if (const auto pi = constant.getSInt(); pi != 0) {
+    emit(pi, scalar ? 8 : 4);
+  }
+  // Print additions before subtractions, in dictionary order within each group.
+  for (bool negative : {false, true}) {
+    for (auto term : coefficients) {
+      const auto value = cast<IntegerAttr>(term.getValue()).getInt();
+      if ((value < 0) == negative) {
+        emit(value, scalar ? 2 : 1, term.getName().getValue());
+      }
+    }
+  }
+  if (!first) {
+    printer << ')';
+  }
+}
+
 LogicalResult DiagramOp::verifyRegions() {
   llvm::SmallDenseSet<StringRef> parameterIds;
   for (auto id : getSignature().getAsRange<StringAttr>()) {
@@ -59,9 +204,22 @@ LogicalResult DiagramOp::verifyRegions() {
     }
   }
 
-  const auto phaseSize = getSignature().size() + 1;
-  if (getScalarPhase().size() != phaseSize) {
-    return emitOpError("scalar phase size must match the parameter signature");
+  const auto verifyTerms = [&](Operation* op,
+                               DictionaryAttr terms) -> LogicalResult {
+    for (auto term : terms) {
+      if (!parameterIds.contains(term.getName().getValue())) {
+        return op->emitOpError() << "undeclared parameter " << term.getName();
+      }
+      auto coefficient = dyn_cast<IntegerAttr>(term.getValue());
+      if (!coefficient || !coefficient.getType().isSignlessInteger(64) ||
+          coefficient.getInt() == 0) {
+        return op->emitOpError("expected nonzero i64 coefficients");
+      }
+    }
+    return success();
+  };
+  if (failed(verifyTerms(*this, getScalarCoefficients()))) {
+    return failure();
   }
   SmallVector<int64_t> inputs;
   SmallVector<int64_t> outputs;
@@ -69,10 +227,9 @@ LogicalResult DiagramOp::verifyRegions() {
     if (isa<EdgeOp>(op)) {
       continue;
     }
-    if (auto spider = dyn_cast<SpiderOp>(op)) {
-      if (spider.getPhase().size() != phaseSize) {
-        return spider.emitOpError(
-            "phase size must match the parameter signature");
+    if (auto spider = dyn_cast<ZSpiderOp>(op)) {
+      if (failed(verifyTerms(spider, spider.getCoefficients()))) {
+        return failure();
       }
       continue;
     }
