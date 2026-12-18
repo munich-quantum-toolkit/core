@@ -1093,6 +1093,12 @@ Expected<CompiledProgram>
 CompiledProgram::serialize(QCProgram program,
                            const TargetEnvironment& environment,
                            const CompilationOptions& options) {
+  if (options.verify) {
+    return createStringError(
+        std::errc::invalid_argument,
+        "serialization requires a compilation reference for verification; "
+        "use CompiledProgram::compile");
+  }
   if (!environment.target().hasDeviceConstraints()) {
     return createStringError(std::errc::invalid_argument,
                              "Executable programs require a device target");

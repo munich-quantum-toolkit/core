@@ -13,6 +13,7 @@
 #include "mqt/Compiler/Programs.h"
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
 
 #include <cstddef>
@@ -31,6 +32,11 @@ template <typename... Ops> bool mayContain(ModuleOp input) {
   };
   return !input || input.walk(find).wasInterrupted();
 }
+
+/// Label allocated program qubits before untargeted optimization removes idle
+/// wires.
+[[nodiscard]] LogicalResult recordSourceQubitLayout(ModuleOp moduleOp,
+                                                    size_t maxQubits);
 
 /// Compile for export. The caller joins cleanup before releasing the IR
 /// context.

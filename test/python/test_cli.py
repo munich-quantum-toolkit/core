@@ -112,6 +112,19 @@ def test_compiler_cli(script_runner: ScriptRunner, tmp_path: Path, subcommand: l
     assert "qco.h" in ret.stdout
 
 
+def test_compiler_cli_verification(script_runner: ScriptRunner, tmp_path: Path) -> None:
+    """Fail before writing an output when the requested check cannot run."""
+    source = tmp_path / "input.qasm"
+    source.write_text('OPENQASM 3; include "stdgates.inc"; qubit q; x q; reset q;')
+    output = tmp_path / "checked.mlir"
+    command = ["mqt-core", "compile", str(source), "--emit=qco-optimized", "-o", str(output)]
+    ret = script_runner.run([*command, "--verify"])
+    assert not ret.success
+    assert "compilation verification failed: unsupported" in ret.stderr
+    assert not output.exists()
+    assert script_runner.run(command).success
+
+
 def test_compiler_cli_mcx_borrow_ancillas(script_runner: ScriptRunner, tmp_path: Path) -> None:
     """Borrow clean ancilla qubits and preserve every measurement."""
     source = tmp_path / "mcx.qasm"
@@ -141,6 +154,7 @@ def test_compiler_cli_serialized_target(script_runner: ScriptRunner, tmp_path: P
         "mqt-core",
         str(source),
         f"--target={target}",
+        "--verify",
         (
             '--payload-spec=#mqt.payload_spec<format = <id = "openqasm", version = "3.1.0", '
             'profile = "", encoding = text>, capabilities = [<id = "forward-branching", '
