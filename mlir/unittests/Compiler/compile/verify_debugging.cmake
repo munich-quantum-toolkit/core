@@ -354,7 +354,7 @@ module {
 ]=])
 run_compiler(0 "${reusable}" --emit=qir-adaptive "--pass-pipeline=builtin.module(hadamard-lifting)"
              --mlir-print-ir-before-all --mlir-disable-threading)
-string(FIND "${error}" "Before Inliner" inliner)
+string(FIND "${error}" "inline-adaptive-calls" inliner)
 string(FIND "${error}" "Before HadamardLifting" custom_pass)
 if(inliner LESS 0 OR NOT inliner LESS custom_pass OR NOT output MATCHES "define i64 @main")
   message(FATAL_ERROR "Custom pipeline discarded required inlining: ${error}")
