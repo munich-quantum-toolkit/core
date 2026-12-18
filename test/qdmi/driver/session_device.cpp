@@ -321,6 +321,49 @@ extern "C" int TEST_SESSION_QDMI_device_session_query_device_property(
   if (session == nullptr || !session->initialized) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (prop == QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES ||
+      prop == QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS) {
+    const auto mode = parameter(session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1);
+    if (!mode.starts_with("capabilities-")) {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    if (prop == QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS) {
+      if (mode == "capabilities-invalid-format") {
+        return queryValue(QDMI_PROGRAM_FORMAT_MAX, size, value, sizeRet);
+      }
+      return queryValue(QDMI_PROGRAM_FORMAT_QASM3, size, value, sizeRet);
+    }
+    if (mode == "capabilities-legacy" ||
+        (mode == "capabilities-read-error" && value != nullptr)) {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+    if (mode == "capabilities-empty") {
+      if (sizeRet != nullptr) {
+        *sizeRet = 0;
+      }
+      return QDMI_SUCCESS;
+    }
+    constexpr QDMI_Program_Capability version{
+        .format = QDMI_PROGRAM_FORMAT_QASM3,
+        .kind = QDMI_PROGRAM_CAPABILITY_VERSION,
+        .constraint = QDMI_PROGRAM_CONSTRAINT_NONE,
+        .value = QDMI_MAKE_VERSION(3, 1, 0),
+    };
+    QDMI_Program_Capability feature{
+        .format = QDMI_PROGRAM_FORMAT_QASM3,
+        .kind = QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION,
+        .constraint = QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT,
+        .value = 4,
+    };
+    if (mode == "capabilities-duplicate") {
+      feature = version;
+    } else if (mode == "capabilities-unadvertised") {
+      feature.format = QDMI_PROGRAM_FORMAT_QASM2;
+    } else if (mode == "capabilities-zero") {
+      feature.value = 0;
+    }
+    return queryValue(std::array{version, feature}, size, value, sizeRet);
+  }
   if (prop == QDMI_DEVICE_PROPERTY_ID) {
     return queryString("test.device-default", size, value, sizeRet);
   }

@@ -33,12 +33,14 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -967,8 +969,111 @@ Expected<std::optional<uint64_t>> Device::getMinAtomDistance() const {
 
 Expected<std::vector<QDMI_Program_Format>>
 Device::getSupportedProgramFormats() const {
-  return queryProperty<std::vector<QDMI_Program_Format>>(
+  auto formats = queryProperty<std::vector<QDMI_Program_Format>>(
       QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS);
+  if (!formats) {
+    return formats.takeError();
+  }
+  for (const auto& format : *formats) {
+    // Check the wire representation before loading an invalid enum. QDMI
+    // reserves the former calibration and batch program identifiers.
+    std::underlying_type_t<QDMI_Program_Format> bits{};
+    std::memcpy(&bits, &format, sizeof(bits));
+    if (std::cmp_less(bits, 0) || bits == 6 || bits == 9 ||
+        QDMI_IS_INVALID_ENUM_VALUE(bits, QDMI_PROGRAM_FORMAT)) {
+      return makeError(QDMI_ERROR_FATAL, "Invalid advertised program format");
+    }
+  }
+  return formats;
+}
+
+namespace {
+bool validProgramLimit(const QDMI_Program_Capability& entry) {
+  const auto [format, kind, constraint, value] = entry;
+  if (kind == QDMI_PROGRAM_CAPABILITY_VERSION) {
+    return constraint == QDMI_PROGRAM_CONSTRAINT_NONE &&
+           (format != QDMI_PROGRAM_FORMAT_QASM2 ||
+            value == QDMI_MAKE_VERSION(2, 0, 0)) &&
+           (format != QDMI_PROGRAM_FORMAT_QASM3 ||
+            QDMI_VERSION_MAJOR(value) == 3);
+  }
+  if (kind == 0 || kind > QDMI_PROGRAM_CAPABILITY_CONDITIONALLOOP) {
+    // Preserve future feature codes for clients that understand them.
+    return kind != 0;
+  }
+  if (constraint == QDMI_PROGRAM_CONSTRAINT_NONE) {
+    return value == 0;
+  }
+  if (kind == QDMI_PROGRAM_CAPABILITY_NOFEATURES) {
+    return false;
+  }
+  const bool loop = kind == QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION ||
+                    kind == QDMI_PROGRAM_CAPABILITY_CONDITIONALLOOP;
+  const bool multiway = kind == QDMI_PROGRAM_CAPABILITY_MULTIWAYBRANCHING;
+  switch (constraint) {
+  case QDMI_PROGRAM_CONSTRAINT_MAXNESTINGDEPTH:
+    return value != 0 && (loop || multiway ||
+                          kind == QDMI_PROGRAM_CAPABILITY_FORWARDBRANCHING);
+  case QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT:
+    return value != 0 && loop;
+  case QDMI_PROGRAM_CONSTRAINT_MAXCASECOUNT:
+    return value != 0 && multiway;
+  default:
+    // The consumer must discard the entire feature for an unknown constraint.
+    return true;
+  }
+}
+} // namespace
+
+Expected<std::optional<std::vector<QDMI_Program_Capability>>>
+Device::getProgramCapabilities() const {
+  auto report = queryOptionalProperty<std::vector<QDMI_Program_Capability>>(
+      [&](size_t size, void* value, size_t* sizeRet) {
+        return api().device_query_device_property(
+            device_, QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES, size, value,
+            sizeRet);
+      },
+      "Querying program capabilities");
+  if (!report || !*report || (*report)->empty()) {
+    return report;
+  }
+  auto formats = getSupportedProgramFormats();
+  if (!formats) {
+    return formats.takeError();
+  }
+  using Constraints = std::set<uint32_t>;
+  std::map<QDMI_Program_Format, std::map<uint32_t, Constraints>> features;
+  std::set<std::pair<QDMI_Program_Format, uint32_t>> versions;
+  for (const auto& entry : **report) {
+    // A provider can return an invalid enum representation. Check its bytes
+    // against the advertised formats before loading the enum.
+    std::underlying_type_t<QDMI_Program_Format> bits{};
+    std::memcpy(&bits, &entry.format, sizeof(bits));
+    if (!llvm::is_contained(*formats, bits)) {
+      return makeError(QDMI_ERROR_FATAL,
+                       "Program capabilities reference an unadvertised format");
+    }
+    if (!validProgramLimit(entry)) {
+      return makeError(QDMI_ERROR_FATAL,
+                       "Invalid program capability value or constraint");
+    }
+    if (entry.kind == QDMI_PROGRAM_CAPABILITY_VERSION) {
+      if (!versions.emplace(entry.format, entry.value).second) {
+        return makeError(QDMI_ERROR_FATAL, "Duplicate program version");
+      }
+      continue;
+    }
+    auto& reported = features[entry.format];
+    auto& limits = reported[entry.kind];
+    if ((reported.contains(QDMI_PROGRAM_CAPABILITY_NOFEATURES) &&
+         reported.size() > 1) ||
+        !limits.insert(entry.constraint).second ||
+        (limits.contains(QDMI_PROGRAM_CONSTRAINT_NONE) && limits.size() > 1)) {
+      return makeError(QDMI_ERROR_FATAL,
+                       "Duplicate or conflicting program capabilities");
+    }
+  }
+  return report;
 }
 
 Expected<std::vector<Device>> Device::getChildDevices() const {

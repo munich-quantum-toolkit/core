@@ -55,6 +55,9 @@ struct ConfiguredClientEnvironment {
       std::abort();
     }
 #else
+    // On macOS, include-cleaner cannot trace setenv from the private SDK
+    // declaration back to the public <stdlib.h> header.
+    // NOLINTNEXTLINE(misc-include-cleaner)
     if (setenv("MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_CLIENT_TEST_CONFIG,
                1) != 0) {
       std::abort();
@@ -548,6 +551,8 @@ TEST(QDMITest, DevicePropertyToString) {
                "MIN ATOM DISTANCE");
   EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS),
                "SUPPORTED PROGRAM FORMATS");
+  EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_PROGRAMCAPABILITIES),
+               "PROGRAM CAPABILITIES");
   EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_CHILDDEVICES),
                "CHILD DEVICES");
   EXPECT_STREQ(qdmi::toString(QDMI_DEVICE_PROPERTY_QUEUELENGTH),
@@ -641,6 +646,40 @@ TEST(QDMITest, BinaryProgramFormatClassification) {
   }
 }
 
+TEST(DeviceMetadataTest, ProgramCapabilities) {
+  const auto query = [](const char* mode) {
+    const auto device = value(builtin_driver::openDevice(
+        "test.program-formats",
+        std::string{R"({"custom1":")"} + mode + R"("})"));
+    return device.getProgramCapabilities();
+  };
+  EXPECT_FALSE(value(query("capabilities-legacy")));
+  const auto empty = value(query("capabilities-empty"));
+  ASSERT_TRUE(empty.has_value());
+  EXPECT_TRUE(empty->empty());
+  const auto report = value(query("capabilities-valid"));
+  ASSERT_TRUE(report.has_value());
+  ASSERT_EQ(report->size(), 2U);
+  EXPECT_EQ(report->front().kind, QDMI_PROGRAM_CAPABILITY_VERSION);
+  EXPECT_EQ(report->front().value, QDMI_MAKE_VERSION(3, 1, 0));
+  EXPECT_EQ(report->back().format, QDMI_PROGRAM_FORMAT_QASM3);
+  EXPECT_EQ(report->back().kind, QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION);
+  EXPECT_EQ(report->back().constraint,
+            QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT);
+  EXPECT_EQ(report->back().value, 4U);
+  EXPECT_EQ(errorStatus([&] { return query("capabilities-read-error"); }),
+            QDMI_ERROR_INVALIDARGUMENT);
+  for (const auto* mode : {
+           "capabilities-invalid-format",
+           "capabilities-duplicate",
+           "capabilities-unadvertised",
+           "capabilities-zero",
+       }) {
+    EXPECT_EQ(errorStatus([&] { return query(mode); }), QDMI_ERROR_FATAL)
+        << mode;
+  }
+}
+
 TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   // Expected calibration and topology come from
   // json/sc/mqt-core-qdmi-sc-device.json.
@@ -653,6 +692,7 @@ TEST(DeviceMetadataTest, QueriesLocalCalibrationAndTopology) {
   EXPECT_EQ(value(device.getDurationUnit()), "ns");
   EXPECT_EQ(value(device.getDurationScaleFactor()), 1.0);
   EXPECT_TRUE(value(device.getSupportedProgramFormats()).empty());
+  EXPECT_FALSE(value(device.getProgramCapabilities()));
   EXPECT_TRUE(value(device.getChildDevices()).empty());
   EXPECT_EQ(value(device.getLengthUnit()), std::nullopt);
   EXPECT_EQ(value(device.getLengthScaleFactor()), std::nullopt);

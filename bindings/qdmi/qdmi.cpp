@@ -25,6 +25,7 @@
 #include "nanobind/stl/pair.h"        // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/tuple.h"       // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/variant.h"     // NOLINT(misc-include-cleaner)
 #include "nanobind/stl/vector.h"      // NOLINT(misc-include-cleaner)
 #include "qdmi/client.h"
@@ -41,6 +42,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -548,6 +550,56 @@ when the custom slot is unsupported.)pb");
       .value("CUSTOM4", QDMI_PROGRAM_FORMAT_CUSTOM4)
       .value("CUSTOM5", QDMI_PROGRAM_FORMAT_CUSTOM5);
 
+  nb::enum_<QDMI_PROGRAM_CAPABILITY_KIND>(
+      qdmiModule, "ProgramCapabilityKind", nb::is_arithmetic(),
+      "Kinds of QDMI program capability records.")
+      .value("VERSION", QDMI_PROGRAM_CAPABILITY_VERSION)
+      .value("NO_FEATURES", QDMI_PROGRAM_CAPABILITY_NOFEATURES)
+      .value("MID_CIRCUIT_MEASUREMENT",
+             QDMI_PROGRAM_CAPABILITY_MIDCIRCUITMEASUREMENT)
+      .value("MEASURED_QUBIT_REUSE", QDMI_PROGRAM_CAPABILITY_MEASUREDQUBITREUSE)
+      .value("MEASUREMENT_RESULT_USE",
+             QDMI_PROGRAM_CAPABILITY_MEASUREMENTRESULTUSE)
+      .value("BOOLEAN_COMPUTATION", QDMI_PROGRAM_CAPABILITY_BOOLEANCOMPUTATION)
+      .value("CLASSICAL_ASSIGNMENT",
+             QDMI_PROGRAM_CAPABILITY_CLASSICALASSIGNMENT)
+      .value("FORWARD_BRANCHING", QDMI_PROGRAM_CAPABILITY_FORWARDBRANCHING)
+      .value("MULTIWAY_BRANCHING", QDMI_PROGRAM_CAPABILITY_MULTIWAYBRANCHING)
+      .value("COUNTED_ITERATION", QDMI_PROGRAM_CAPABILITY_COUNTEDITERATION)
+      .value("CONDITIONAL_LOOP", QDMI_PROGRAM_CAPABILITY_CONDITIONALLOOP);
+
+  nb::enum_<QDMI_PROGRAM_CONSTRAINT>(qdmiModule, "ProgramConstraint",
+                                     nb::is_arithmetic(),
+                                     "Limits on a QDMI program feature.")
+      .value("NONE", QDMI_PROGRAM_CONSTRAINT_NONE)
+      .value("MAX_NESTING_DEPTH", QDMI_PROGRAM_CONSTRAINT_MAXNESTINGDEPTH)
+      .value("MAX_ITERATION_COUNT", QDMI_PROGRAM_CONSTRAINT_MAXITERATIONCOUNT)
+      .value("MAX_CASE_COUNT", QDMI_PROGRAM_CONSTRAINT_MAXCASECOUNT);
+
+  nb::class_<QDMI_Program_Capability>(
+      qdmiModule, "ProgramCapability",
+      "One accepted version or optional feature for a program format.")
+      .def_ro("format", &QDMI_Program_Capability::format)
+      .def_ro("kind", &QDMI_Program_Capability::kind,
+              "ProgramCapabilityKind code, including codes from newer devices.")
+      .def_ro("constraint", &QDMI_Program_Capability::constraint,
+              "ProgramConstraint code. An unknown limit rules out the entire "
+              "feature.")
+      .def_ro("value", &QDMI_Program_Capability::value,
+              "Packed version, inclusive limit, or zero.")
+      .def_prop_ro(
+          "version",
+          [](const QDMI_Program_Capability& entry)
+              -> std::optional<std::tuple<uint32_t, uint32_t, uint32_t>> {
+            if (entry.kind != QDMI_PROGRAM_CAPABILITY_VERSION) {
+              return std::nullopt;
+            }
+            return std::tuple{QDMI_VERSION_MAJOR(entry.value),
+                              QDMI_VERSION_MINOR(entry.value),
+                              QDMI_VERSION_PATCH(entry.value)};
+          },
+          "Exact (major, minor, patch) version, or None for a feature.");
+
   qdmiModule.def("is_binary_program_format", &qdmi::isBinaryProgramFormat,
                  "program_format"_a,
                  R"pb(Returns whether a program format carries a binary payload.
@@ -668,6 +720,16 @@ Returns:
              bindResult(&qdmi::Device::getSupportedProgramFormats),
              nb::call_guard<nb::gil_scoped_release>(),
              "Returns the list of program formats supported by the device.");
+
+  device.def("program_capabilities",
+             bindResult(&qdmi::Device::getProgramCapabilities),
+             nb::call_guard<nb::gil_scoped_release>(),
+             R"pb(Return the device's version and feature records in any order.
+
+Returns:
+    None if the device does not report capabilities. An empty list leaves
+    all formats unspecified. NO_FEATURES explicitly reports an empty set
+    of optional features for one format.)pb");
 
   device.def("supports_seed", bindResult(&qdmi::Device::supportsSeed),
              nb::call_guard<nb::gil_scoped_release>(),
