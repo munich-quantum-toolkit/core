@@ -15,7 +15,7 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     Convert linear QCO values to QC references and QTensor registers to memrefs.
     A function returns the current values of its quantum arguments in order,
     after its ordinary results. QC updates the arguments in place and retains
-    the ordinary results. Private helpers may borrow fixed-size rank-one qubit
+    the ordinary results. Private helpers may borrow rank-one qubit
     tensors. They may return fresh scalar qubits. Register ownership stays
     with the caller. Use direct calls for functions whose signatures contain
     QCO qubits or registers. The pass cannot convert their function pointers.
@@ -33,7 +33,10 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     positions select a reference before the operation. Locally owned
     registers can share storage when joined. A split keeps the original
     allocation live until both parts are released in the same block. Calls
-    that borrow a view use a fixed-size buffer of references.
+    can borrow fixed views through buffers of references. For dynamic views,
+    private helpers borrow the backing registers and take indices and any
+    required lengths as arguments. Calls with the same view structure share
+    a helper across different runtime positions.
 
     With `scalarize-views`, resolve straight-line entry-block views and
     runtime indices to fixed slots before conversion. Conditional swaps
