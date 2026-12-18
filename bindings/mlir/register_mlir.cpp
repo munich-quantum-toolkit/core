@@ -237,8 +237,8 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
             requireValid(program);
             return program.parameters();
           },
-          "Named f64 scalar and fixed-length array inputs in function argument "
-          "order.")
+          "Bindable input names in argument order. If no input is named, use "
+          "current argument positions (arg0, arg1, etc.).")
       .def(
           "bind_parameters",
           [](T& program,
@@ -267,9 +267,9 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
               }
               mlir::ParameterValue parameter;
               if (!nb::try_cast(value, parameter)) {
-                throw nb::type_error(
-                    "parameter values must be floats or one-dimensional "
-                    "sequences of floats");
+                throw nb::type_error("parameter values must be integers, "
+                                     "floats or one-dimensional "
+                                     "sequences of floats");
               }
               bindings.emplace(std::move(name), std::move(parameter));
             }
@@ -282,13 +282,15 @@ static void registerParameterBinding(nb::class_<T, mlir::Program>& binding) {
             return result;
           },
           "values"_a, nb::kw_only(), "copy"_a = false,
-          R"pb(Bind named scalar and array parameters and return the bound program.
+          R"pb(Bind scalar and array parameters and return the bound program.
 
 Binding modifies this program unless ``copy=True`` requests an independent copy.
 
-Inputs must be f64 scalars or fixed-length, one-dimensional f64 arrays.
+Scalar inputs accept Booleans (0 or 1), signed integers up to 64 bits, or
+finite doubles. Arrays must be fixed-length, one-dimensional f64 inputs.
 Supply arrays as sequences or NumPy arrays with the expected length.
 Partial binding preserves unbound inputs and their source identities.
+Positional keys refer to the remaining arguments after each binding.
 Unknown names, mismatched scalar or array values, incorrect lengths,
 non-finite values, and references to the entry point raise ValueError
 without changing the program.
@@ -2330,7 +2332,8 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb")
           R"pb(Lower this program to QIR for the requested profile.
 
 Entry results may be direct measurements or CBit registers. Adaptive Profile
-also records Boolean (``i1``) and integer (``i64``) scalars.
+also records Booleans (``i1``), signed integers up to 64 bits, and doubles
+(``f64``).
 The generated QIR returns a zero execution status.
 Both profiles lower supported controls, inverses, and powers on individual operations.
 Base requires straight-line quantum operations. Adaptive retains loops and promotes

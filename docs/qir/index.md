@@ -264,9 +264,9 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
-prints each integer as a signed decimal value, including array elements. For
-example, an OpenQASM `uint[64]` with all bits set prints as `-1`.
+Adaptive compilation records Booleans, integers, and doubles. DDSIM prints
+integer records as signed decimal values, including array elements. For example,
+an OpenQASM `uint[32]` or `uint[64]` with all bits set prints as `-1`.
 
 For classical registers, the compiler preserves result order and the values at
 the time they were read. When measurements can write directly to the returned
@@ -327,18 +327,20 @@ contain execution failures in a worker process and keep the host usable.
 
 ### Runtime and QIS compatibility
 
-QIR entry points take no arguments and return an `i64` exit code. Bind named
-program parameters before lowering to either supported profile. Runtime and QIS
+QIR entry points take no arguments and return an `i64` exit code. Bind program
+parameters before lowering to either supported profile. Runtime and QIS
 declarations are checked before JIT compilation; a mismatched or unsupported
 declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
-scalars. Integer output requires integer computation support. MQT Core declares
-the widths used for computation. For example, extending an `i32` to `i64` only
-to record it requires just `i32` arithmetic. If there are no integer
-computations, MQT Core declares `i64` for the recorder.
+execution. Adaptive Profile also records `i1` as a Boolean, `f64` as a double,
+and signless integers of 2 to 64 bits as signed integer records. MQT Core
+sign-extends narrower integers to `i64` at the output boundary. Integer output
+requires integer computation support. MQT Core declares the widths used for
+computation. For example, extending an `i32` to `i64` only to record it requires
+just `i32` arithmetic. If there are no integer computations, MQT Core declares
+`i64` for the recorder.
 
 Explicit QC and QCO returns are program data. Programs without results use a
 void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar

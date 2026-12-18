@@ -1685,7 +1685,7 @@ TEST(CompilerQDMIAdapterTest, NativeAliasQIRPreservesGlobalPhase) {
   EXPECT_NEAR(std::abs(state[1] - 1.), 0., 1e-12);
 }
 
-TEST(CompilerQDMIAdapterTest, AcceptsI64OutputsInAdaptiveQIR) {
+TEST(CompilerQDMIAdapterTest, AcceptsIntegerOutputsInAdaptiveQIR) {
   const auto device = openTwoQubitDdsimDevice();
   for (const auto value : {0, 7}) {
     SCOPED_TRACE(value);
@@ -1710,11 +1710,11 @@ TEST(CompilerQDMIAdapterTest, AcceptsI64OutputsInAdaptiveQIR) {
     ASSERT_TRUE(mlir::succeeded(qco));
     auto compiled = mlir::compileProgram(qco->copy(), device,
                                          QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE);
-    EXPECT_EQ(llvm::errorToBool(compiled.takeError()), width == 32);
+    MQT_ASSERT_SUCCESS(compiled);
     auto portable = std::move(*qco).intoQC();
     ASSERT_TRUE(mlir::succeeded(portable));
     auto qir = std::move(*portable).intoQIR(mlir::QIRProfile::Adaptive);
-    EXPECT_EQ(mlir::succeeded(qir), width == 64);
+    EXPECT_TRUE(mlir::succeeded(qir));
   }
 }
 

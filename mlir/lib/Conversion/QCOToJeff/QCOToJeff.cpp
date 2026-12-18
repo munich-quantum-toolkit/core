@@ -939,6 +939,12 @@ static Value castInteger(OpBuilder& builder, Location loc, Value value,
   if (sourceType.getWidth() < targetType.getWidth()) {
     if (signExtend) {
       result = jeff::IntExtSOp::create(builder, loc, targetType, result);
+    } else if (sourceWidth == 1) {
+      // Express a Boolean as 0 or 1 for readers without unsigned extension.
+      auto one = integerConstant(builder, loc, targetType, APInt(1, 1));
+      auto zero = integerConstant(builder, loc, targetType, APInt(1, 0));
+      return jeff::IntSelectOp::create(builder, loc, targetType, value, one,
+                                       zero);
     } else {
       result = jeff::IntExtUOp::create(builder, loc, targetType, result);
     }
@@ -1092,7 +1098,8 @@ struct ConvertIntegerExpression final : ConversionPattern {
       return success();
     }
     if (getTypeConverter()->isLegal(op) &&
-        !isa<arith::CmpIOp, arith::ShRUIOp, arith::ShRSIOp>(op)) {
+        !isa<arith::CmpIOp, arith::ExtUIOp, arith::ShRUIOp, arith::ShRSIOp>(
+            op)) {
       return failure();
     }
     if (isa<arith::SIToFPOp>(op)) {
@@ -1458,6 +1465,36 @@ public:
 
 } // namespace
 
+/// Keep internal arithmetic at its original width across the jeff entry ABI.
+static void promoteEntryIntegers(func::FuncOp entry,
+                                 const TypeConverter& converter) {
+  const auto promoted = [&](Type type) -> Type {
+    return isa<IntegerType>(type) && !converter.isLegal(type)
+               ? converter.convertType(type)
+               : Type{};
+  };
+  auto& block = entry.front();
+  auto builder = OpBuilder::atBlockBegin(&block);
+  for (auto arg : block.getArguments()) {
+    auto type = arg.getType();
+    if (auto wide = promoted(type)) {
+      arg.setType(wide);
+      auto trunc = arith::TruncIOp::create(builder, arg.getLoc(), type, arg);
+      arg.replaceAllUsesExcept(trunc, trunc);
+    }
+  }
+  auto* ret = block.getTerminator();
+  builder.setInsertionPoint(ret);
+  for (auto& result : ret->getOpOperands()) {
+    if (auto wide = promoted(result.get().getType())) {
+      result.set(
+          arith::ExtSIOp::create(builder, ret->getLoc(), wide, result.get()));
+    }
+  }
+  entry.setType(FunctionType::get(entry.getContext(), block.getArgumentTypes(),
+                                  ret->getOperandTypes()));
+}
+
 /// Nested controls combine into one binary gate during lowering.
 static bool needsControlDecomposition(CtrlOp op) {
   if (op.getNumQubits() <= MAX_JEFF_CONTROLS) {
@@ -1749,6 +1786,7 @@ protected:
       }
       if (mqt::isEntryPoint(function)) {
         entryPointName = function.getSymName();
+        promoteEntryIntegers(function, typeConverter);
         mqt::removeEntryPoint(function);
       } else if (borrowsArray(function)) {
         function.emitError("jeff cannot preserve borrowed array helper "

@@ -108,6 +108,48 @@ using namespace mlir::qir;
               supported.format(), std::move(capabilities)))};
 }
 
+TEST_F(CompilerPipelineTest, RecordsBoundScalarsAcrossJeff) {
+  auto original = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main(%n: i3, %value: f64, %bit: i1) -> (i3, f64, i32, i32) attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %result = scf.for %i = %zero to %two step %one iter_args(%v = %n) -> i3 {
+        %delta = arith.extui %bit : i1 to i3
+        %next = arith.addi %v, %delta : i3
+        scf.yield %next : i3
+      }
+      %s = arith.extsi %n : i3 to i32
+      %u = arith.extui %n : i3 to i32
+      return %result, %value, %s, %u : i3, f64, i32, i32
+    }
+  })mlir"));
+  for (const bool roundTrip : {false, true}) {
+    auto qc = original.copy();
+    if (roundTrip) {
+      auto jeff = value(value(std::move(qc).intoQCO()).intoJeff());
+      auto restored = value(JeffProgram::fromBytes(jeff.toBytes()));
+      qc = value(value(std::move(restored).intoQCO()).intoQC());
+    }
+    if (!roundTrip) {
+      EXPECT_TRUE(failed(qc.bindParameters({{"arg0", 4}})));
+    }
+    ASSERT_TRUE(succeeded(
+        qc.bindParameters({{"arg0", -3}, {"arg1", 0.25}, {"arg2", 1}})));
+    auto qir = value(std::move(qc).intoQIR(QIRProfile::Adaptive));
+    auto ir = value(std::move(qir).intoLLVMIR());
+    std::string recorded;
+    llvm::raw_string_ostream sink(recorded);
+    auto session = value(::qir::JitSession::create(
+        ir, "scalars", ::qir::Execution::Sampling, 42, &sink));
+    ASSERT_EQ(value(session->run()), 0);
+    EXPECT_NE(recorded.find("INT\t-1\t"), std::string::npos);
+    EXPECT_NE(recorded.find("INT\t-3\t"), std::string::npos);
+    EXPECT_NE(recorded.find("INT\t5\t"), std::string::npos);
+    EXPECT_NE(recorded.find("DOUBLE\t0.25\t"), std::string::npos);
+  }
+}
+
 TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     def flip(bit b) -> bit { return !b; }

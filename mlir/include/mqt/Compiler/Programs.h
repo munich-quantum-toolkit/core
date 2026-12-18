@@ -64,8 +64,8 @@ enum class ProgramDialect : uint8_t { QC, QCO };
 [[nodiscard]] bool containsProgramOperations(ModuleOp moduleOp,
                                              ProgramDialect dialect);
 
-/// A value for a scalar or statically sized one-dimensional f64 input.
-using ParameterValue = std::variant<std::vector<double>, double>;
+/// A Boolean, signed integer, double, or fixed-length array of doubles.
+using ParameterValue = std::variant<std::vector<double>, int64_t, double>;
 
 /// Quantum resources and static IR statistics.
 struct QuantumProgramInfo {
@@ -285,11 +285,13 @@ public:
   /// Returns resource information and gate, control-flow, and operation counts.
   [[nodiscard]] QuantumProgramInfo inspect() const;
 
-  /// Return names of scalar and static rank-one f64 inputs in argument order.
+  /// Return bindable input names in argument order. If no input is named,
+  /// use current argument positions (arg0, arg1, etc.).
   [[nodiscard]] std::vector<std::string> parameters() const;
 
-  /// Bind named f64 scalars and arrays in place, preserving unbound inputs.
+  /// Bind scalar and array parameters in place, preserving unbound inputs.
   ///
+  /// Scalar inputs accept i1 (0 or 1), signed values up to 64 bits, or f64.
   /// Arrays must match the length of a static rank-one f64 tensor input.
   /// Reject unknown names, mismatched types or lengths, non-finite values, or
   /// references to the entry point without changing the program. Preserve
@@ -338,8 +340,8 @@ public:
   /// Consume this program and lower it to QIR.
   ///
   /// Entry results may be direct measurements or CBit registers. Adaptive
-  /// Profile also records `i1` and `i64` scalars and nonempty static array
-  /// snapshots of `i1`, `i64`, or `f64`.
+  /// Profile also records `f64` and signless integer scalars up to 64 bits
+  /// and nonempty static array snapshots of `i1`, `i64`, or `f64`.
   /// The generated QIR returns a zero execution status.
   /// Base conversion requires straight-line quantum operations;
   /// Adaptive conversion retains loops. Calls passing or returning quantum
@@ -427,10 +429,11 @@ public:
   /// Uses the rules of QCProgram::inspect().
   [[nodiscard]] QuantumProgramInfo inspect() const;
 
-  /// Return names of scalar and static rank-one f64 inputs in argument order.
+  /// Return bindable input names in argument order. If no input is named,
+  /// use current argument positions (arg0, arg1, etc.).
   [[nodiscard]] std::vector<std::string> parameters() const;
 
-  /// Bind named f64 scalars and arrays under the same contract as QCProgram.
+  /// Bind scalar and array parameters under the same contract as QCProgram.
   [[nodiscard]] LogicalResult
   bindParameters(const std::map<std::string, ParameterValue>& values);
 

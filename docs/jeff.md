@@ -166,15 +166,18 @@ possible extension. The conversion currently supports:
 
 - Quantum gates, modifiers in the supported normal form, measurements, and
   classical computation and structured control flow used in the tutorial.
-- Integer expressions through 64 bits. Integer absolute value and power require
-  jeff's native widths: 1, 8, 16, 32, or 64.
+- Integer expressions through 64 bits. jeff uses 1, 8, 16, 32 or 64 bits. At
+  other widths the entry point uses the low bits of each input and sign-extends
+  each result. Integer absolute value and power require a native width.
 - Scalar branch results and loop state, including different loop input and
   result tuples. Straight-line array snapshots are preserved.
 - Defined single-block functions and calls. Imported helper functions become
   private, while the designated entry point remains public.
-- Source-level function input names. Restored programs can list and bind named
-  `f64` parameters. Binary interchange preserves names, but not Qiskit parameter
-  identities or parameter-vector grouping.
+- Source-level function input names. For positional inputs, use the keys from
+  `program.parameters` to
+  [bind arguments](mlir/mqt_compiler_collection.md#bind-program-parameters)
+  before compiling to QIR. Binary interchange preserves names, but not Qiskit
+  parameter identities or parameter-vector grouping.
 - Each static qubit uses a `jeff.qubit_alloc` with its site ID stored as decimal
   text in `mqt.static_site` metadata. Readers that ignore the tag allocate
   ordinary qubits.

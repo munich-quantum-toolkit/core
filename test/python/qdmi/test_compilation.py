@@ -618,13 +618,18 @@ def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
 
 def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:
     """Report unsupported scalar widths through the compiler binding."""
-    source = "OPENQASM 3.0; qubit q; bit c = measure q; int[32] k = int[32](c);"
+    source = QCProgram.from_mlir_str("""module {
+      func.func @main() -> i65 attributes {mqt.entry_point} {
+        %k = arith.constant 1 : i65
+        return %k : i65
+      }
+    }""")
     with pytest.raises(ValueError, match="QIR entry return supports only direct measurements") as error:
         compile_program(
             source,
             target=TargetEnvironment.from_device(ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE),
         )
-    assert "scalar program outputs" in str(error.value)
+    assert "up to 64 bits" in str(error.value)
     assert not capfd.readouterr().err
 
 
