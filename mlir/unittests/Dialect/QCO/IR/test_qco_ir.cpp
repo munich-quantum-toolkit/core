@@ -466,7 +466,7 @@ TEST_F(QCOTest, KeepsRegisterSlotsDistinctAcrossRegistersAndBranches) {
   EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
-TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
+TEST_F(QCOTest, RejectsMismatchedInsertionBeforeDeallocation) {
   for (const bool anotherRegister : {false, true}) {
     SCOPED_TRACE(anotherRegister);
     const auto source = llvm::formatv(R"mlir(
@@ -479,18 +479,15 @@ TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
           %other = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
           %rest, %q = qtensor.extract %tensor[%c0] : tensor<2x!qco.qubit>
           %wrong = qtensor.insert %q into {0}[{1}] : tensor<2x!qco.qubit>
-          %remaining, %again = qtensor.extract {2}[%c0] : tensor<2x!qco.qubit>
-          qco.sink %again : !qco.qubit
-          qtensor.dealloc %remaining : tensor<2x!qco.qubit>
-          qtensor.dealloc {3} : tensor<2x!qco.qubit>
+          qtensor.dealloc %wrong : tensor<2x!qco.qubit>
+          qtensor.dealloc {2} : tensor<2x!qco.qubit>
           return
         }
       }
     )mlir",
                                       anotherRegister ? "%other" : "%rest",
                                       anotherRegister ? "%c0" : "%c1",
-                                      anotherRegister ? "%rest" : "%wrong",
-                                      anotherRegister ? "%wrong" : "%other")
+                                      anotherRegister ? "%rest" : "%other")
                             .str();
     auto moduleOp = parseSourceString<ModuleOp>(source, context.get());
     ASSERT_TRUE(moduleOp);
@@ -501,8 +498,7 @@ TEST_F(QCOTest, KeepsSlotsOutstandingAfterMismatchedInsertion) {
       return success();
     });
     EXPECT_TRUE(failed(qco::verifyLinearity(*moduleOp)));
-    EXPECT_NE(diagnostics.find("register slot that is already extracted"),
-              std::string::npos);
+    EXPECT_NE(diagnostics.find("original register slot"), std::string::npos);
   }
 }
 
