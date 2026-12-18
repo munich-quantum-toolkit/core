@@ -674,6 +674,86 @@ LogicalResult addInitialize(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   return success();
 }
 
+static bool isRecordableScalar(Type type) {
+  return type.isF64() ||
+         (type.isSignlessInteger() && type.getIntOrFloatBitWidth() <= 64);
+}
+
+static Value widenOutput(OpBuilder& builder, Location loc, Value value) {
+  auto type = dyn_cast<IntegerType>(value.getType());
+  if (type && type.getWidth() > 1 && type.getWidth() < 64) {
+    return builder.createOrFold<arith::ExtSIOp>(loc, builder.getI64Type(),
+                                                value);
+  }
+  return value;
+}
+
+/// Read snapshots before subsequent writes. Resolve tensor operands only once
+/// the conversion has replaced measurements and other computed values.
+static FailureOr<qir::ArrayOutput> captureArrayOutput(Value tensor) {
+  auto* source = tensor.getDefiningOp();
+  auto copy = tensor.getDefiningOp<bufferization::AllocTensorOp>();
+  auto view = copy && copy.getCopy()
+                  ? copy.getCopy().getDefiningOp<bufferization::ToTensorOp>()
+                  : nullptr;
+  auto type = cast<RankedTensorType>(tensor.getType());
+  if (auto splat = tensor.getDefiningOp<tensor::SplatOp>()) {
+    auto shape = getConstantIntValues(getMixedValues(
+        type.getShape(), splat.getDynamicSizes(), tensor.getContext()));
+    if (shape && llvm::all_of(*shape, [](int64_t n) { return n > 0; })) {
+      type = type.clone(*shape);
+    }
+  } else if (copy && (!view || !view->hasOneUse() || !copy->use_empty() ||
+                      !isa<MemRefType>(view.getBuffer().getType()))) {
+    return source->emitError(
+        "QIR array outputs require an immutable tensor or an owned snapshot");
+  }
+  if (!type.hasStaticShape() || type.getRank() < 1 || type.getRank() > 7 ||
+      !isRecordableScalar(type.getElementType())) {
+    return source->emitError(
+        "Adaptive QIR requires one to seven static dimensions and f64 or "
+        "integer elements up to 64 bits");
+  }
+  // Recording emits one call per element. Empty headers would omit the
+  // element type and any remaining dimensions.
+  const auto count = ShapedType::tryGetNumElements(type.getShape());
+  if (!count || *count == 0 || *count > 100'000) {
+    return source->emitError(
+        "Adaptive QIR array outputs require 1 to 100000 elements");
+  }
+  OpBuilder builder(view ? view.getOperation() : source);
+  auto loc = tensor.getLoc();
+  qir::ArrayOutput result{.shape = type.getShape(), .elements = {}};
+  result.elements.reserve(static_cast<size_t>(*count));
+  if (auto literal = dyn_cast<arith::ConstantOp>(source)) {
+    for (auto attr :
+         cast<ElementsAttr>(literal.getValue()).getValues<Attribute>()) {
+      result.elements.push_back(
+          arith::ConstantOp::create(builder, loc, cast<TypedAttr>(attr)));
+    }
+  } else if (auto splat = dyn_cast<tensor::SplatOp>(source)) {
+    result.elements.assign(static_cast<size_t>(*count), splat.getInput());
+  } else if (auto elements = dyn_cast<tensor::FromElementsOp>(source)) {
+    llvm::append_range(result.elements, elements.getElements());
+  } else {
+    SmallVector<Value> indices(result.shape.size());
+    for (int64_t index = 0; index < *count; ++index) {
+      auto offset = index;
+      for (size_t dim = indices.size(); dim-- > 0;) {
+        indices[dim] = arith::ConstantIndexOp::create(
+            builder, loc, offset % result.shape[dim]);
+        offset /= result.shape[dim];
+      }
+      result.elements.push_back(
+          memref::LoadOp::create(builder, loc, view.getBuffer(), indices));
+    }
+  }
+  for (auto& element : result.elements) {
+    element = widenOutput(builder, loc, element);
+  }
+  return result;
+}
+
 LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
                                  LoweringState& state) {
   OpBuilder builder(ctx);
@@ -681,6 +761,9 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
   // Record all outputs before releasing any result arrays.
   builder.setInsertionPointToStart(state.outputBlock);
   auto returned = returnOp.getOperand(0);
+  SmallVector<qir::ArrayOutput> arrays;
+  arrays.reserve(state.returnedOutputs.size());
+  DenseSet<Operation*> tensors;
   SmallVector<qir::OutputRecord> outputs;
   outputs.reserve(state.returnedOutputs.size());
   for (auto [position, output] : llvm::enumerate(state.returnedOutputs)) {
@@ -688,8 +771,13 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
     if (const auto* index = std::get_if<int64_t>(&output)) {
       record.value = builder.createOrFold<LLVM::ExtractValueOp>(
           returnOp.getLoc(), returned, ArrayRef<int64_t>{*index});
-    } else if (const auto* array = std::get_if<qir::ArrayOutput>(&output)) {
-      record.value = array;
+    } else if (const auto* tensor = std::get_if<Value>(&output)) {
+      auto array = captureArrayOutput(*tensor);
+      if (failed(array)) {
+        return failure();
+      }
+      record.value = &arrays.emplace_back(std::move(*array));
+      tensors.insert(tensor->getDefiningOp());
     } else {
       auto* operation = std::get<Operation*>(output);
       if (auto* const it = state.cregs.find(operation);
@@ -707,6 +795,15 @@ LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main, MLIRContext* ctx,
     returnOp->setOperands(status);
     main.setFunctionType(
         LLVM::LLVMFunctionType::get(status.getType(), main.getArgumentTypes()));
+  }
+  for (auto* tensor : tensors) {
+    if (auto copy = dyn_cast<bufferization::AllocTensorOp>(tensor)) {
+      auto* view = copy.getCopy().getDefiningOp();
+      copy.erase();
+      view->erase();
+    } else if (tensor->use_empty()) {
+      tensor->erase();
+    }
   }
   return emitOutputRecording(builder, main, outputs);
 }
@@ -1025,50 +1122,6 @@ void visitForwardedCBitRegisters(Operation* op,
   }
 }
 
-/// Capture the array at its original read, before any subsequent writes.
-///
-/// The QIR epilogue records the elements after all computation has finished.
-static FailureOr<qir::ArrayOutput>
-captureArrayOutput(bufferization::AllocTensorOp copy) {
-  auto view = copy.getCopy()
-                  ? copy.getCopy().getDefiningOp<bufferization::ToTensorOp>()
-                  : nullptr;
-  auto type = cast<RankedTensorType>(copy.getResult().getType());
-  auto element = type.getElementType();
-  if (!view || !view->hasOneUse() || !copy->hasOneUse() ||
-      !isa<MemRefType>(view.getBuffer().getType()) || !type.hasStaticShape() ||
-      type.getRank() < 1 || type.getRank() > 7 ||
-      !(element.isInteger(1) || element.isSignlessInteger(64) ||
-        element.isF64())) {
-    return copy.emitError(
-        "Adaptive QIR requires an array snapshot with one to seven static "
-        "dimensions and i1, i64 or f64 elements");
-  }
-  // Recording emits one call per element. Empty headers would omit the
-  // element type and any remaining dimensions.
-  const auto count = ShapedType::tryGetNumElements(type.getShape());
-  if (!count || *count == 0 || *count > 100'000) {
-    return copy.emitError(
-        "Adaptive QIR array outputs require 1 to 100000 elements");
-  }
-  OpBuilder builder(view);
-  auto loc = view.getLoc();
-  qir::ArrayOutput result{.shape = type.getShape(), .elements = {}};
-  result.elements.reserve(static_cast<size_t>(*count));
-  SmallVector<Value> indices(result.shape.size());
-  for (int64_t index = 0; index < *count; ++index) {
-    auto offset = index;
-    for (size_t dim = indices.size(); dim-- > 0;) {
-      indices[dim] = arith::ConstantIndexOp::create(builder, loc,
-                                                    offset % result.shape[dim]);
-      offset /= result.shape[dim];
-    }
-    result.elements.push_back(
-        memref::LoadOp::create(builder, loc, view.getBuffer(), indices));
-  }
-  return result;
-}
-
 LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
                                       bool allowComputedOutputs) {
   auto funcOp = mqt::getEntryPoint(cast<ModuleOp>(moduleOp));
@@ -1237,20 +1290,19 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
 
   size_t registerCount = 0;
   SmallVector<Value> scalarOutputs;
-  SmallVector<bufferization::AllocTensorOp> snapshots;
   for (auto operand : returnOp.getOperands()) {
     if (isa<RankedTensorType>(operand.getType())) {
-      auto copy = operand.getDefiningOp<bufferization::AllocTensorOp>();
-      if (!allowComputedOutputs || !copy) {
-        return returnOp.emitError("QIR array outputs require an owned tensor "
-                                  "snapshot and the Adaptive Profile");
+      if (!allowComputedOutputs) {
+        return returnOp.emitError(
+            "QIR array outputs require the Adaptive Profile");
       }
-      auto array = captureArrayOutput(copy);
-      if (failed(array)) {
-        return failure();
+      if (!isa_and_present<arith::ConstantOp, tensor::FromElementsOp,
+                           tensor::SplatOp, bufferization::AllocTensorOp>(
+              operand.getDefiningOp())) {
+        return returnOp.emitError(
+            "expected an immutable tensor or owned snapshot");
       }
-      state.returnedOutputs.emplace_back(std::move(*array));
-      snapshots.push_back(copy);
+      state.returnedOutputs.emplace_back(operand);
       continue;
     }
     auto* definition = operand.getDefiningOp();
@@ -1268,10 +1320,7 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
         reg.record = true;
       }
       state.returnedOutputs.push_back(definition);
-    } else if (allowComputedOutputs &&
-               (operand.getType().isF64() ||
-                (operand.getType().isSignlessInteger() &&
-                 operand.getType().getIntOrFloatBitWidth() <= 64))) {
+    } else if (allowComputedOutputs && isRecordableScalar(operand.getType())) {
       scalarOutputs.push_back(operand);
       state.returnedOutputs.emplace_back(
           static_cast<int64_t>(scalarOutputs.size()));
@@ -1440,19 +1489,10 @@ LogicalResult prepareClassicalResults(Operation* moduleOp, LoweringState& state,
   OpBuilder builder(returnOp);
   auto zero = arith::ConstantIntOp::create(builder, returnOp.getLoc(), 0, 64);
   for (auto& value : scalarOutputs) {
-    auto type = dyn_cast<IntegerType>(value.getType());
-    if (type && type.getWidth() > 1 && type.getWidth() < 64) {
-      value = arith::ExtSIOp::create(builder, returnOp.getLoc(),
-                                     builder.getI64Type(), value);
-    }
+    value = widenOutput(builder, returnOp.getLoc(), value);
   }
   scalarOutputs.insert(scalarOutputs.begin(), zero);
   returnOp.getOperandsMutable().assign(scalarOutputs);
-  for (auto copy : snapshots) {
-    auto* view = copy.getCopy().getDefiningOp();
-    rewriter.eraseOp(copy);
-    rewriter.eraseOp(view);
-  }
   funcOp.setFunctionType(FunctionType::get(funcOp.getContext(),
                                            funcOp.getFunctionType().getInputs(),
                                            returnOp.getOperandTypes()));

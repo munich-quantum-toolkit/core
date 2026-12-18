@@ -341,7 +341,7 @@ public:
   ///
   /// Entry results may be direct measurements or CBit registers. Adaptive
   /// Profile also records `f64` and signless integer scalars up to 64 bits
-  /// and nonempty static array snapshots of `i1`, `i64`, or `f64`.
+  /// and nonempty static arrays of the same types.
   /// The generated QIR returns a zero execution status.
   /// Base conversion requires straight-line quantum operations;
   /// Adaptive conversion retains loops and allows private helpers to borrow

@@ -104,8 +104,7 @@ struct LoweringState {
   }
 
   /// Resources, scalar return indices and array snapshots in output order.
-  SmallVector<std::variant<Operation*, int64_t, qir::ArrayOutput>>
-      returnedOutputs;
+  SmallVector<std::variant<Operation*, int64_t, Value>> returnedOutputs;
 
   /// Result pointers for returned measurements, resolved during conversion.
   DenseMap<Operation*, Value> measuredResults;

@@ -72,7 +72,7 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       `f64` or signless integer scalars up to 64 bits. Record `i1` as a
       Boolean and sign-extend narrower integers to `i64` for integer records.
       Integer output requires integer computation support.
-    - Record nonempty static array snapshots of i1, i64 or f64 as nested
+    - Record nonempty static arrays of the same scalar types as nested
       arrays with one typed record per element in row-major order. Support
       one through seven dimensions and at most 100000 elements per output.
     - A returned register uses static results when all accesses use constant
