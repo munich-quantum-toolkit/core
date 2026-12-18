@@ -209,6 +209,10 @@ class Job:
         """Returns an indexed result as exact bytes."""
 
     @property
+    def reservation_id(self) -> str:
+        """The effective provider reservation ID for the job."""
+
+    @property
     def seed(self) -> int:
         """The explicit base seed of the job."""
 
@@ -301,6 +305,17 @@ class CustomProperty(enum.Enum):
 
     CUSTOM5 = 5
 
+class JobParameterSupport:
+    """Optional job parameters accepted in this device session."""
+
+    @property
+    def seed(self) -> bool:
+        """Whether jobs accept a simulator seed."""
+
+    @property
+    def reservation_id(self) -> bool:
+        """Whether jobs accept a provider reservation ID."""
+
 class Device:
     """A device represents a quantum device with its properties and capabilities."""
 
@@ -377,8 +392,8 @@ class Device:
     def supported_program_formats(self) -> list[ProgramFormat]:
         """Returns the list of program formats supported by the device."""
 
-    def supports_seed(self) -> bool:
-        """Check whether jobs in this session accept a simulator seed."""
+    def job_parameter_support(self) -> JobParameterSupport:
+        """Check optional job parameters without submitting a job."""
 
     def child_devices(self) -> list[Device]:
         """Returns the direct child devices managed by this device."""
@@ -418,6 +433,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job:
         """Submit one program or an ordered list with common parameters."""
@@ -429,6 +445,7 @@ class Device:
         num_shots: int | None = None,
         *,
         seed: int | None = None,
+        reservation_id: str | None = None,
         custom_parameters: Mapping[CustomJobParameter, str | bool | int | float | bytes] | None = None,
     ) -> Job | None:
         """Return no job only when the device rejects the program before submission."""

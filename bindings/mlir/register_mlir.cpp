@@ -924,19 +924,19 @@ payloadForOutput(OutputFormat output) {
   return compiledResult(std::move(compiled), program);
 }
 
-[[nodiscard]] static qdmi::Job
-submitProgram(PythonInputTypes& types, const nb::handle program,
-              const nb::handle target, int64_t numShots,
-              std::optional<QDMI_Program_Format> programFormat,
-              std::optional<uint32_t> seed,
-              const std::optional<JobParameterMap>& customParameters,
-              const std::optional<mlir::CompilationOptions>& options) {
+[[nodiscard]] static qdmi::Job submitProgram(
+    PythonInputTypes& types, const nb::handle program, const nb::handle target,
+    int64_t numShots, std::optional<QDMI_Program_Format> programFormat,
+    std::optional<uint32_t> seed, std::optional<std::string> reservationId,
+    const std::optional<JobParameterMap>& customParameters,
+    const std::optional<mlir::CompilationOptions>& options) {
   if (numShots < 0) {
     throw nb::value_error("num_shots must be nonnegative");
   }
   const auto device = resolveDevice(target);
   const auto parameters =
-      toJobParameters(static_cast<size_t>(numShots), seed, customParameters);
+      toJobParameters(customParameters, std::move(reservationId),
+                      static_cast<size_t>(numShots), seed);
   if (nb::isinstance<mlir::CompiledProgram>(program)) {
     if (options) {
       throw nb::value_error(
@@ -3106,6 +3106,7 @@ Raises:
   m.def("submit_program", PythonInputAdapter<&submitProgram>{inputTypes},
         "program"_a, nb::kw_only(), "target"_a, "num_shots"_a = 1024,
         "program_format"_a = nb::none(), "seed"_a = nb::none(),
+        "reservation_id"_a = nb::none(),
         "custom_parameters"_a.noconvert() = nb::none(),
         "options"_a = nb::none(),
         R"pb(Compile source or submit a compiled program to a device.
@@ -3113,7 +3114,8 @@ Raises:
 ``target`` accepts a registered device ID or an open device. For source input,
 ``program_format`` selects the exact QDMI execution format, including text or
 binary QIR; omitting it selects a supported native format. Pass provider
-settings in ``custom_parameters`` with ``CustomJobParameter`` keys.
+settings in ``custom_parameters`` with ``CustomJobParameter`` keys. Use
+``reservation_id`` to run under an existing provider reservation.
 
 A compiled program reuses its serialized data after checking compatibility with
 the destination. Job results use the device's measurement order. When

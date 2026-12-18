@@ -217,17 +217,20 @@ void registerBindings(nb::module_& m) {
       pennylane, "Context", nb::sig("class Context(_ExecutionContext)"),
       "Retain a QDMI device, target snapshot, and job parameters.")
       .def(nb::new_([](const qdmi::Device& device,
+                       std::optional<std::string> reservationId,
                        const std::optional<JobParameterMap>& customParameters,
                        std::optional<QDMI_Program_Format> programFormat,
                        const std::optional<mlir::CompilationOptions>& options,
                        std::optional<uint32_t> seed) {
-             auto parameters = toCustomJobParameters(customParameters);
+             auto parameters =
+                 toJobParameters(customParameters, std::move(reservationId),
+                                 std::nullopt, seed);
              const nb::gil_scoped_release release;
              return catalyst::Context::create(
                  device, std::move(parameters), programFormat,
-                 options.value_or(mlir::CompilationOptions{}), seed);
+                 options.value_or(mlir::CompilationOptions{}));
            }),
-           "device"_a, nb::kw_only(),
+           "device"_a, nb::kw_only(), "reservation_id"_a = nb::none(),
            "custom_parameters"_a.noconvert() = nb::none(),
            "program_format"_a = nb::none(), "options"_a = nb::none(),
            "seed"_a = nb::none(),
@@ -239,6 +242,7 @@ Args:
     program_format: Preferred program format, or automatic selection.
     options: Compiler controls for each recorded program, or the defaults.
     seed: Optional base seed for the device stream.
+    reservation_id: Provider reservation to use for all submitted jobs.
 
 Byte parameters are copied so later submissions do not borrow Python storage.
 )doc")
