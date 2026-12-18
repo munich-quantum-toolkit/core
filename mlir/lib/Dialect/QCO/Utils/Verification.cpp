@@ -48,13 +48,17 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <stop_token>
 #include <utility>
+#include <vector>
 
 namespace mlir::qco {
 constexpr double NUMERICAL_GUARD = 1e-12;
 using Verdict = VerificationVerdict;
 using Relation = VerificationRelation;
+using Method = VerificationMethod;
+using Basis = dd::BasisStates;
 using Weight = std::complex<long double>;
 
 static Weight weight(dd::MatrixDD edge) {
@@ -194,6 +198,7 @@ struct Comparison {
   FailureOr<VerificationResult> unfinished =
       VerificationResult{Verdict::Unsupported};
   double uncertainty = 0.;
+  bool sampling = false;
 
   LogicalResult interrupt() {
     unfinished = VerificationResult{Verdict::Inconclusive};
@@ -206,7 +211,7 @@ struct Comparison {
     SmallVector<dd::Qubit> destination;
     auto& package = circuit.package;
     const bool readout = options.relation == Relation::TerminalProbabilities;
-    const bool alternating = options.method == VerificationMethod::Alternating;
+    const bool alternating = options.method == Method::Alternating;
     const auto permute = [&]() -> LogicalResult {
       // Fix one destination per swap, including any workspace moved by routing.
       for (size_t i = 0; i < destination.size(); ++i) {
@@ -244,11 +249,14 @@ struct Comparison {
           }
           zero.set(wire);
         }
+        // With a single allowed input construction is already rank one.
+        sampling = options.method == Method::Simulation && !zero.all();
       }
-      if (alternating || readout) {
-        if (alternating && width != *inputs) {
+      const bool alignOutputs = alternating || sampling;
+      if (alignOutputs || readout) {
+        if (alignOutputs && width != *inputs) {
           return func.emitError(
-              "alternating verification cannot check clean workspace");
+              "this verification method cannot check clean workspace");
         }
         circuit.pending.resize(width);
       }
@@ -264,7 +272,7 @@ struct Comparison {
       for (auto [i, wire] : llvm::enumerate(layout->inputWires)) {
         const auto slot = static_cast<dd::Qubit>(i);
         logical[wire] = slot;
-        if (i >= *inputs || zero[i]) {
+        if (!sampling && (i >= *inputs || zero[i])) {
           circuit.root = package.makeDDNode(
               slot, std::array{circuit.root, empty, empty, empty});
         }
@@ -279,13 +287,13 @@ struct Comparison {
       for (auto [i, wire] : llvm::enumerate(layout->outputWires)) {
         const auto output = static_cast<dd::Qubit>(i);
         destination[logical[wire]] = output;
-        if (alternating) {
+        if (alignOutputs) {
           logical[wire] = output;
         }
       }
-      // Walk backwards from aligned outputs. Relabeling the gates moves
-      // the same permutation P to the input since P U = (P U P†) P.
-      return alternating ? permute() : success();
+      // Align recorded gates at the outputs. Relabeling moves the
+      // permutation P to the input since P U = (P U P†) P.
+      return alignOutputs ? permute() : success();
     };
 
     const auto visit = [&](DDGate gate) -> LogicalResult {
@@ -299,7 +307,7 @@ struct Comparison {
         // For total Gram row-sum error e << 1, ||B†B-I|| <= exp(e)-1.
         // Multiplication by B† also distorts ||A-zB|| by O(e). Reserve
         // 3e before using unitarity for an inverse or discarding outputs.
-        if (readout || (alternating && !gate.targets.empty())) {
+        if (readout || sampling || (alternating && !gate.targets.empty())) {
           uncertainty += 3. * static_cast<double>(dimension) * *defect;
           if (uncertainty > NUMERICAL_GUARD / 2.) {
             return interrupt();
@@ -344,7 +352,7 @@ struct Comparison {
       }
       return success();
     }
-    if (alternating) {
+    if (alternating || sampling) {
       return success();
     }
     if (failed(permute())) {
@@ -436,6 +444,17 @@ static dd::MatrixDD compress(dd::Package& package, dd::MatrixDD root,
     return scale(block.matrix, w);
   }
   return root;
+}
+
+static void applyBlock(Circuit& circuit, dd::MatrixDD block, bool compressible,
+                       Comparison& comparison, double amplification) {
+  auto next = circuit.package.multiply(block, circuit.root);
+  // Single-wire layers rarely repay a traversal of the whole DD.
+  if (compressible && !next.isTerminal() && std::isfinite(amplification)) {
+    next = compress(circuit.package, next, comparison, amplification);
+  }
+  circuit.replace(next);
+  circuit.package.garbageCollect();
 }
 
 // Work backwards for coherent checks to compare B† A P with P on the
@@ -836,6 +855,22 @@ static VerificationResult compareEffects(Circuit& a, Circuit& b,
                   std::ldexp(squared, static_cast<int>(size - free) - 1));
 }
 
+static void cancelPrefix(Circuit& a, Circuit& b) {
+  size_t common = 0;
+  for (const auto& [x, y] : llvm::zip(a.gates, b.gates)) {
+    if (x.matrix.p != y.matrix.p || x.matrix.w != y.matrix.w) {
+      break;
+    }
+    a.package.decRef(x.matrix);
+    b.package.decRef(y.matrix);
+    ++common;
+  }
+  if (common != 0) {
+    a.gates.erase(a.gates.begin(), a.gates.begin() + common);
+    b.gates.erase(b.gates.begin(), b.gates.begin() + common);
+  }
+}
+
 static VerificationResult compareReadout(Circuit& a, Circuit& b,
                                          Comparison& comparison,
                                          func::FuncOp func) {
@@ -847,7 +882,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
     return {Verdict::NotEquivalent};
   }
   const auto& options = comparison.options;
-  const bool alternating = options.method == VerificationMethod::Alternating;
+  const bool alternating = options.method == Method::Alternating;
   const auto width = a.package.qubits();
   const bool unrestricted =
       comparison.zero.none() && *comparison.inputs == width;
@@ -867,19 +902,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   // A common unitary input prefix conjugates every effect by the same
   // matrix. This preserves Frobenius distance only on the full domain.
   if (unrestricted) {
-    size_t common = 0;
-    for (const auto& [x, y] : llvm::zip(a.gates, b.gates)) {
-      if (x.matrix.p != y.matrix.p || x.matrix.w != y.matrix.w) {
-        break;
-      }
-      a.package.decRef(x.matrix);
-      b.package.decRef(y.matrix);
-      ++common;
-    }
-    if (common != 0) {
-      a.gates.erase(a.gates.begin(), a.gates.begin() + common);
-      b.gates.erase(b.gates.begin(), b.gates.begin() + common);
-    }
+    cancelPrefix(a, b);
   }
   SmallVector<std::array<dd::Qubit, 2>> swaps;
   const bool aligned = alignReadout(a, b, swaps);
@@ -917,14 +940,8 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
       if (options.limits.stop.stop_requested()) {
         return {Verdict::Inconclusive};
       }
-      auto next = a.package.multiply(block, circuit->root);
-      // Single-wire layers rarely repay a traversal of the whole DD.
-      if (zone.size() > 1 && circuit->remaining != 0 && !next.isTerminal() &&
-          std::isfinite(amplification)) {
-        next = compress(a.package, next, comparison, amplification);
-      }
-      circuit->replace(next);
-      a.package.garbageCollect();
+      applyBlock(*circuit, block, zone.size() > 1 && circuit->remaining != 0,
+                 comparison, amplification);
     }
   }
   return compareEffects(a, b, comparison);
@@ -939,7 +956,7 @@ static VerificationResult compare(const Circuit& left, const Circuit& right,
   if (failed(projection)) {
     return {Verdict::Inconclusive};
   }
-  const auto fixed =
+  auto fixed =
       classify(comparison, projection->squared(left.scale, right.scale),
                Verdict::Equivalent);
   if (fixed.verdict != Verdict::NotEquivalent) {
@@ -951,6 +968,131 @@ static VerificationResult compare(const Circuit& left, const Circuit& right,
                   delta * delta * projection->norm +
                       std::norm(left.scale) * projection->residual,
                   Verdict::EquivalentUpToGlobalPhase);
+}
+
+// Retain the identity on common idle free wires. Their contribution cancels
+// in Distance. On all other wires store one column |s><0|.
+static dd::MatrixDD sampleInput(dd::Package& package,
+                                const llvm::SmallBitVector& used,
+                                ArrayRef<Basis> input) {
+  const auto empty = dd::mCachedEdge::zero();
+  auto state = dd::mCachedEdge::one();
+  for (auto i : used.set_bits()) {
+    if (input[i] == Basis::plus) {
+      state.w *= dd::SQRT2_2;
+    }
+    const auto low = input[i] == Basis::one ? empty : state;
+    const auto high = input[i] == Basis::zero ? empty : state;
+    state = package.makeDDNode(static_cast<dd::Qubit>(i),
+                               std::array{low, empty, high, empty});
+  }
+  return package.cn.lookup(state);
+}
+
+// Fuse once and retain the blocks across probes.
+static LogicalResult fuse(Circuit& circuit, const std::stop_token& stop) {
+  Circuit fused(circuit.package);
+  while (circuit.remaining != 0) {
+    auto zone = circuit.gates.back().wires;
+    auto block = circuit.take(zone, stop, true);
+    if (stop.stop_requested()) {
+      return failure();
+    }
+    circuit.package.incRef(block);
+    fused.gates.emplace_back(block, std::move(zone));
+  }
+  circuit.gates = std::move(fused.gates);
+  return success();
+}
+
+static VerificationResult simulate(Circuit& a, Circuit& b,
+                                   Comparison& comparison) {
+  const auto& options = comparison.options;
+  const auto& stop = options.limits.stop;
+  if (options.maxSimulationSamples == 0) {
+    return {Verdict::Inconclusive};
+  }
+  // A shared output suffix preserves the distance on every input.
+  std::ranges::reverse(a.gates);
+  std::ranges::reverse(b.gates);
+  cancelPrefix(a, b);
+  a.schedule();
+  b.schedule();
+  auto used = comparison.zero;
+  SmallVector<size_t> free;
+  for (auto [i, left, right] : llvm::enumerate(a.pending, b.pending)) {
+    if (!used[i] && (!left.empty() || !right.empty())) {
+      free.push_back(i);
+      used.set(i);
+    }
+  }
+  // Orthogonal outputs give the largest phase-aligned separation, sqrt(2).
+  const auto maximum = std::exp2(.5 * (1. - static_cast<double>(free.size())));
+  if (maximum <= options.tolerance + NUMERICAL_GUARD || failed(fuse(a, stop)) ||
+      failed(fuse(b, stop))) {
+    return {Verdict::Inconclusive};
+  }
+
+  const auto amplification =
+      std::exp2(.5 * static_cast<double>(comparison.zero.count()));
+  const auto initial = comparison.uncertainty;
+  const auto run = [&](const Circuit& circuit, Circuit& output) {
+    for (const auto& gate : circuit.gates) {
+      if (stop.stop_requested()) {
+        return failure();
+      }
+      applyBlock(output, gate.matrix, gate.wires.size() > 1, comparison,
+                 amplification);
+    }
+    output.data = output.root.p;
+    output.scale = circuit.scale * weight(output.root);
+    return success(std::isnormal(std::abs(output.scale)));
+  };
+  // With one active wire, the only adjacent pair is already probed by |+>.
+  constexpr std::array uniform{Basis::zero, Basis::one, Basis::plus};
+  auto limit = options.maxSimulationSamples;
+  if (free.size() <= 1) {
+    limit = std::min(limit, free.empty() ? size_t{1} : uniform.size());
+  }
+  std::mt19937_64 random(0);
+  std::vector<Basis> input(*comparison.inputs, Basis::zero);
+  for (size_t sample = 0; sample < limit; ++sample) {
+    if (sample < uniform.size()) {
+      for (auto wire : free) {
+        input[wire] = uniform[sample];
+      }
+    } else {
+      // Probe relative phases on adjacent basis states. Start at the
+      // all-ones corner to activate gates with many controls.
+      for (auto wire : free) {
+        input[wire] = sample == uniform.size() || random() % 2 != 0
+                          ? Basis::one
+                          : Basis::zero;
+      }
+      input[free[random() % free.size()]] = Basis::plus;
+    }
+    // Compression errors accumulate within one probe only.
+    comparison.uncertainty = initial;
+    Circuit left(a.package);
+    Circuit right(a.package);
+    left.replace(sampleInput(a.package, used, input));
+    right.replace(left.root);
+    if (stop.stop_requested() || failed(run(a, left)) ||
+        failed(run(b, right))) {
+      break;
+    }
+    // For every phase z and input projector P, the sample map S satisfies
+    // PS = S and ||S|| <= 1. Thus ||(A-zB)S||_F <= ||(A-zB)P||_F.
+    const auto result = compare(left, right, comparison);
+    if (result.verdict == Verdict::NotEquivalent) {
+      return {
+          Verdict::NotEquivalent,
+          std::nullopt,
+          SimulationCounterexample{std::move(input), *result.distance},
+      };
+    }
+  }
+  return {Verdict::Inconclusive};
 }
 
 FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
@@ -975,6 +1117,10 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (!valid(lhs) || (lhs != rhs && !valid(rhs))) {
     return failure();
   }
+  if (options.method == Method::Simulation &&
+      options.relation == Relation::TerminalProbabilities) {
+    return VerificationResult{Verdict::Unsupported};
+  }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});
   if (!package) {
     left.emitError(llvm::toString(package.takeError()));
@@ -990,7 +1136,10 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (options.relation == Relation::TerminalProbabilities) {
     return compareReadout(a, b, comparison, right);
   }
-  if (options.method == VerificationMethod::Alternating &&
+  if (comparison.sampling) {
+    return simulate(a, b, comparison);
+  }
+  if (options.method == Method::Alternating &&
       failed(alternate(a, b, comparison))) {
     return VerificationResult{Verdict::Inconclusive};
   }

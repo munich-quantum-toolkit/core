@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/DDDefinitions.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Compiler/Verification.h"
@@ -38,7 +39,7 @@
 
 namespace mqt::test::compiler {
 
-static mlir::FailureOr<mlir::QCOProgram> measured(const std::string& body) {
+static mlir::FailureOr<mlir::QCOProgram> fromQASM(const std::string& body) {
   auto qc = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
       "OPENQASM 3.0; include \"stdgates.inc\"; " + body));
   return std::move(qc).intoQCO();
@@ -137,6 +138,73 @@ TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   }
 }
 
+TEST(CompilerVerification, SimulationResolvesRelativePhaseOnActiveInputs) {
+  auto a = fromQASM("qubit[80] q; gphase(0.5); h q;");
+  auto b = fromQASM("qubit[80] q; rz(1e-8) q[79]; h q;");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  qco::VerificationOptions options{
+      .method = Method::Simulation,
+      .maxSimulationSamples = 2,
+  };
+  // The common H layer leaves just one active wire. The basis outputs
+  // agree up to phase. A superposition exposes the relative phase.
+  auto result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  EXPECT_FALSE(result->counterexample);
+  options.maxSimulationSamples = 3;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(result->distance);
+  ASSERT_TRUE(result->counterexample);
+  const auto& witness = *result->counterexample;
+  ASSERT_EQ(witness.input.size(), 80);
+  EXPECT_EQ(witness.input[79], dd::BasisStates::plus);
+  EXPECT_NEAR(witness.lowerBound, 5e-9 / std::sqrt(2.), 1e-14);
+
+  options.tolerance = witness.lowerBound;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+}
+
+TEST(CompilerVerification, SimulationBoundsLocalizedPhaseErrors) {
+  auto a = fromQASM("qubit[3] q;");
+  auto b = fromQASM("qubit[3] q; h q[2]; ccx q[0], q[1], q[2]; h q[2];");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  // CCZ changes only |111>. The all-plus probe gives a bound of 1/4.
+  // An edge incident on |111> gives orthogonal outputs and a bound of 1/2.
+  qco::VerificationOptions options{
+      .tolerance = 0.35,
+      .method = Method::Simulation,
+      .maxSimulationSamples = 3,
+  };
+  auto result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  ++options.maxSimulationSamples;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  ASSERT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->counterexample);
+  EXPECT_NEAR(result->counterexample->lowerBound, 0.5, 1e-14);
+
+  // The full distance is 2 / sqrt(8). A large error on a particular
+  // input cannot refute a larger whole-program tolerance.
+  options.tolerance = 0.75;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  options.tolerance = 1e-10;
+  options.zeroInputs = {0};
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+}
+
 TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   auto program = QCOProgram::fromMLIRString(R"(
     module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {
@@ -172,19 +240,25 @@ TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 
-  // Even an identity miter cannot certify each side's workspace.
-  result = qco::verify(entry, entry, {.method = Method::Alternating}, bindings,
-                       bindings);
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  // Neither an identity miter nor samples certify clean workspace.
+  for (auto method : {Method::Alternating, Method::Simulation}) {
+    result = qco::verify(entry, entry, {.method = method}, bindings, bindings);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  }
 
   bindings[entry.getArgument(0)] = builder.getIndexAttr(1);
   result = qco::verify(entry, entry, {}, bindings, bindings);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Unsupported);
-  result = qco::verify(entry, identity, {.zeroInputs = {0}}, bindings);
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  // A single allowed input is exhaustive, including workspace.
+  for (auto method : {Method::Construction, Method::Simulation}) {
+    result = qco::verify(entry, identity, {.zeroInputs = {0}, .method = method},
+                         bindings);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Equivalent);
+    EXPECT_EQ(result->distance, 0.);
+  }
   result = qco::verify(entry, identity, {.limits = {.maxSteps = 2}}, bindings);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
@@ -300,7 +374,7 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
 TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
-  auto original = measured("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
+  auto original = fromQASM("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
                            "q[1], q[2]; c = measure q;");
   ASSERT_TRUE(succeeded(original));
   auto compiled = original->copy();
@@ -314,7 +388,7 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 
-  auto swapped = measured(
+  auto swapped = fromQASM(
       "qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx q[1], q[2]; "
       "c[2] = measure q[0]; c[1] = measure q[1]; c[0] = measure q[2];");
   ASSERT_TRUE(succeeded(swapped));
@@ -334,8 +408,8 @@ TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
 
 TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
   auto bell =
-      measured("qubit[2] q; bit[2] c; h q[0]; cx q[0], q[1]; c = measure q;");
-  auto product = measured("qubit[2] q; bit[2] c; h q; c = measure q;");
+      fromQASM("qubit[2] q; bit[2] c; h q[0]; cx q[0], q[1]; c = measure q;");
+  auto product = fromQASM("qubit[2] q; bit[2] c; h q; c = measure q;");
   ASSERT_TRUE(succeeded(bell));
   ASSERT_TRUE(succeeded(product));
   qco::VerificationOptions options{.zeroInputs = {0, 1}, .relation = READOUT};
@@ -351,16 +425,18 @@ TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::Equivalent);
   }
-  options.method = Method::Alternating;
-  result = verify(*bell, *product, options);
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  for (auto method : {Method::Alternating, Method::Simulation}) {
+    options.method = method;
+    result = verify(*bell, *product, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  }
 }
 
 TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
-  auto a = measured("qubit[64] q; bit[64] c; h q; c = measure q;");
+  auto a = fromQASM("qubit[64] q; bit[64] c; h q; c = measure q;");
   auto b =
-      measured("qubit[64] q; bit[64] c; h q; z q[1]; x q[0]; c = measure q;");
+      fromQASM("qubit[64] q; bit[64] c; h q; z q[1]; x q[0]; c = measure q;");
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
   // An output Z preserves probabilities. X after H preserves them on |0>
@@ -434,10 +510,10 @@ TEST(CompilerVerification, DistinguishesBooleanAndUnnamedRegisterResults) {
 }
 
 TEST(CompilerVerification, RejectsFeedForwardAndPreservesOutputNames) {
-  auto a = measured("qubit q; bit c; c = measure q;");
-  auto b = measured("qubit q; bit d; d = measure q;");
+  auto a = fromQASM("qubit q; bit c; c = measure q;");
+  auto b = fromQASM("qubit q; bit d; d = measure q;");
   auto branch =
-      measured("qubit[2] q; bit c; c = measure q[0]; if (c) { x q[1]; }");
+      fromQASM("qubit[2] q; bit c; c = measure q[0]; if (c) { x q[1]; }");
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
   ASSERT_TRUE(succeeded(branch));
