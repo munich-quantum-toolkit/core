@@ -841,6 +841,33 @@ TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
   }
 }
 
+TEST_F(JeffRoundTripTest, PreservesControlledXZWireOrder) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> (i1, i1, i1) {
+        %x = jeff.qubit_alloc : !jeff.qubit
+        %z = jeff.qubit_alloc : !jeff.qubit
+        %c = jeff.qubit_alloc : !jeff.qubit
+        %one = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %c : !jeff.qubit
+        %pi = jeff.float_const64(3.141592653589793) : f64
+        %a:2, %b = jeff.ppr(%pi, [1, 3]) {is_adjoint = false, num_ctrls = 1 : i8, power = 1 : i8} %x, %z ctrls(%one) : !jeff.qubit, !jeff.qubit ctrls !jeff.qubit
+        %r = jeff.qubit_measure %a#0 : i1
+        %s = jeff.qubit_measure %a#1 : i1
+        %t = jeff.qubit_measure %b : i1
+        return %r, %s, %t : i1, i1, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto histogram =
+      qco::sample(program->lookupSymbol<func::FuncOp>("main"), 16, 17);
+  ASSERT_TRUE(succeeded(histogram));
+  EXPECT_EQ(histogram->at("101"), 16);
+  EXPECT_TRUE(succeeded(convertQCOToJeff(*program)));
+}
+
 TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& builder) {

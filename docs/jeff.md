@@ -213,7 +213,8 @@ The following limits affect interchange:
   format supports forward branching but not native multiway branching. `to_jeff`
   and target-independent `compile_program` with `OutputFormat.JEFF` do not
   perform this target legalization.
-- Only selected custom operations and Pauli-product rotations are supported.
+- Pauli-product rotations support XX, YY, ZZ, ZX and XZ, including controls.
+  Only selected custom operations are supported.
 - Unitary calls inside quantum modifiers need expansion before export. The
   default compiler pipeline performs modifier preparation. A direct pass
   requires each remaining modifier to contain one unitary using all body

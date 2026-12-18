@@ -249,12 +249,8 @@ static LogicalResult importAllocation(IRRewriter& rewriter,
 /// Build the ordinary gate directly or wrap it in QCO's canonical
 /// ctrl { pow { inv { ... } } } order.
 template <typename JeffOp, typename Build>
-static void replaceGate(IRRewriter& rewriter, JeffOp op, ValueRange targets,
-                        Build build) {
-  if (!op.getIsAdjoint() && op.getPower() == 1 && op.getNumCtrls() == 0) {
-    rewriter.replaceOp(op, build(targets));
-    return;
-  }
+static SmallVector<Value> buildGate(IRRewriter& rewriter, JeffOp op,
+                                    ValueRange targets, Build build) {
   auto loc = op.getLoc();
   auto inverted = [&](ValueRange qubits) -> SmallVector<Value> {
     if (!op.getIsAdjoint()) {
@@ -271,19 +267,19 @@ static void replaceGate(IRRewriter& rewriter, JeffOp op, ValueRange targets,
         .getQubitsOut();
   };
   if (op.getNumCtrls() == 0) {
-    rewriter.replaceOp(op, raised(targets));
-    return;
+    return raised(targets);
   }
   auto ctrl =
       CtrlOp::create(rewriter, loc, op.getInCtrlQubits(), targets, raised);
   // jeff returns the targets first. QCO returns the controls first.
   SmallVector<Value> results(ctrl.getTargetsOut());
   llvm::append_range(results, ctrl.getControlsOut());
-  rewriter.replaceOp(op, results);
+  return results;
 }
 
 template <typename Gate, typename JeffOp>
-static LogicalResult importGate(IRRewriter& rewriter, JeffOp op) {
+static LogicalResult importGate(IRRewriter& rewriter, JeffOp op,
+                                bool reverse = false) {
   constexpr auto numTargets = Gate::getNumTargets();
   constexpr auto numParams = Gate::getNumParams();
   if constexpr (std::is_same_v<JeffOp, jeff::CustomOp>) {
@@ -299,14 +295,25 @@ static LogicalResult importGate(IRRewriter& rewriter, JeffOp op) {
                  std::is_same_v<JeffOp, jeff::PPROp>)
                     ? operands.take_back(numParams)
                     : operands.slice(numTargets, numParams);
-  replaceGate(rewriter, op, targets, [&](ValueRange qubits) {
+  auto build = [&](ValueRange qubits) {
     return [&]<size_t... T, size_t... P>(std::index_sequence<T...>,
                                          std::index_sequence<P...>) {
       return Gate::create(rewriter, op.getLoc(), qubits[T]..., params[P]...)
           ->getResults();
     }(std::make_index_sequence<numTargets>{},
            std::make_index_sequence<numParams>{});
-  });
+  };
+  if (reverse) {
+    // Reverse the target pair outside any modifiers, keeping controls in order.
+    auto results = buildGate(rewriter, op, {targets[1], targets[0]}, build);
+    std::swap(results[0], results[1]);
+    rewriter.replaceOp(op, results);
+  } else if (!op.getIsAdjoint() && op.getPower() == 1 &&
+             op.getNumCtrls() == 0) {
+    rewriter.replaceOp(op, build(targets));
+  } else {
+    rewriter.replaceOp(op, buildGate(rewriter, op, targets, build));
+  }
   return success();
 }
 
@@ -325,11 +332,13 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   } else {
     auto custom = dyn_cast<jeff::CustomOp>(op);
     if (custom && custom.getName() == "barrier" && custom.getParams().empty()) {
-      replaceGate(rewriter, custom, custom.getInTargetQubits(),
-                  [&](ValueRange qubits) {
-                    return BarrierOp::create(rewriter, op->getLoc(), qubits)
-                        .getQubitsOut();
-                  });
+      rewriter.replaceOp(op,
+                         buildGate(rewriter, custom, custom.getInTargetQubits(),
+                                   [&](ValueRange qubits) {
+                                     return BarrierOp::create(
+                                                rewriter, op->getLoc(), qubits)
+                                         .getQubitsOut();
+                                   }));
       return success();
     }
     auto ppr = dyn_cast<jeff::PPROp>(op);
@@ -344,6 +353,9 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
 #define JEFF_PPR(QCO, P, Q)                                                    \
   if (ppr && ppr.getPauliGates() == ArrayRef<int32_t>({P, Q})) {               \
     return importGate<QCO##Op>(rewriter, ppr);                                 \
+  }                                                                            \
+  if ((P) != (Q) && ppr && ppr.getPauliGates() == ArrayRef<int32_t>({Q, P})) { \
+    return importGate<QCO##Op>(rewriter, ppr, /*reverse=*/true);               \
   }
 #include "mqt/Conversion/JeffGates.def"
     return op->emitOpError("unsupported jeff gate");
