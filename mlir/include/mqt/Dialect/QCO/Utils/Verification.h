@@ -41,6 +41,12 @@ enum class VerificationVerdict {
 
 /// Choose how to compare the two executions.
 ///
+/// Auto uses construction for workspace and small input domains. For
+/// larger coherent checks it prefers alternating. A second worker may
+/// search for counterexamples on unrestricted inputs or construct the
+/// two maps when some inputs are fixed. Terminal readout chooses its own
+/// algorithm. Auto may return Inconclusive without trying every method.
+///
 /// For coherent checks, Construction builds each map separately. Alternating
 /// combines gates from both sides in a single DD and requires every wire
 /// to be a program qubit.
@@ -58,6 +64,7 @@ enum class VerificationMethod : uint8_t {
   Construction,
   Alternating,
   Simulation,
+  Auto,
 };
 
 /// Choose which observations must agree.
@@ -78,7 +85,7 @@ struct VerificationOptions {
   double tolerance = 1e-10;
   std::vector<size_t> zeroInputs{};
   DDVisitOptions limits{.maxQubits = 256};
-  VerificationMethod method = VerificationMethod::Construction;
+  VerificationMethod method = VerificationMethod::Auto;
   VerificationRelation relation = VerificationRelation::Coherent;
 
   /// Select distinct zero-based (result, bit) pairs for terminal readout.
@@ -93,6 +100,14 @@ struct VerificationOptions {
   /// of two basis states differing on one wire. Zero disables sampling.
   /// Passing samples carry no statistical guarantee.
   size_t maxSimulationSamples = 32;
+
+  /// Cap concurrent checkers including the caller. Must be positive.
+  ///
+  /// Auto uses at most two workers from the budget shared with DD sampling
+  /// (MQT_CORE_DD_WORKER_BUDGET). One disables parallelism. Explicit methods
+  /// always use one worker. A decisive result cancels the other checker.
+  /// Conflicting completed verdicts yield Inconclusive.
+  size_t workers = 2;
 };
 
 /// A product input that refutes coherent equivalence even up to global phase.
@@ -127,6 +142,8 @@ struct VerificationResult {
 /// Compare two QCO functions using decision diagrams.
 ///
 /// The checker verifies each enclosing module and its QCO linearity.
+/// Each call walks the IR on the caller. Use separate modules for concurrent
+/// calls because classical folding can temporarily change SSA use lists.
 /// Program wire order follows resolveDDWireLayout. Workspace starts at zero
 /// and must end at zero for coherent checks. Terminal readout accepts only
 /// fully defined Boolean or CBit register results. Their identities include

@@ -138,6 +138,34 @@ TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   }
 }
 
+TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
+  const std::string layers = "for int i in [0:3] { h q; }";
+  auto a = fromQASM("qubit[8] q; " + layers);
+  auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  EXPECT_TRUE(failed(verify(*a, *b, {.workers = 0})));
+  for (size_t workers : {1U, 2U}) {
+    qco::VerificationOptions options{.workers = workers};
+    auto result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    ASSERT_EQ(result->verdict, Verdict::NotEquivalent);
+    if (result->counterexample) {
+      ASSERT_EQ(result->counterexample->input.size(), 8);
+      EXPECT_EQ(result->counterexample->input.front(), dd::BasisStates::plus);
+    } else {
+      ASSERT_TRUE(result->distance);
+      EXPECT_NEAR(*result->distance, std::sqrt(2.), 1e-12);
+    }
+
+    // On |0> the Z has no effect, but the scalar phase must survive.
+    options.zeroInputs = {0};
+    result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::EquivalentUpToGlobalPhase);
+  }
+}
+
 TEST(CompilerVerification, SimulationResolvesRelativePhaseOnActiveInputs) {
   auto a = fromQASM("qubit[80] q; gphase(0.5); h q;");
   auto b = fromQASM("qubit[80] q; rz(1e-8) q[79]; h q;");
@@ -337,7 +365,7 @@ TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
 TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
   auto program = QCOProgram::fromMLIRString(R"(
     module { func.func @main(%n: f64) attributes {mqt.entry_point} {
-      %q = qco.alloc : !qco.qubit
+      %q = qco.static 7 : !qco.qubit
       %r = qco.pow(%n) (%a = %q) {
         %b = qco.unitary dense<[[(1.00000000002, 0.0), (0.0, 0.0)],
                                 [(0.0, 0.0), (1.0, 0.0)]]>

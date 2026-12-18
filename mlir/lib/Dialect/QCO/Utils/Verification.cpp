@@ -17,6 +17,7 @@
 #include "dd/Edge.hpp"
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
+#include "dd/WorkerBudget.hpp"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -36,6 +37,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Error.h"
@@ -45,7 +47,9 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <future>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -63,6 +67,14 @@ using Weight = std::complex<long double>;
 
 static Weight weight(dd::MatrixDD edge) {
   return static_cast<std::complex<double>>(edge.w);
+}
+
+static DDGate swapGate(ArrayRef<dd::Qubit> pair) {
+  static const auto SWAP = SWAPOp::getUnitaryMatrix();
+  return {
+      .matrix = SWAP.data,
+      .targets = pair,
+  };
 }
 
 namespace {
@@ -102,6 +114,20 @@ struct Circuit {
     root = next;
   }
 
+  void initialize(size_t width, const llvm::SmallBitVector& zero,
+                  bool project) {
+    const auto empty = dd::MatrixDD::zero();
+    if (project) {
+      for (size_t i = 0; i < width; ++i) {
+        if (i >= zero.size() || zero[i]) {
+          root = package.makeDDNode(static_cast<dd::Qubit>(i),
+                                    std::array{root, empty, empty, empty});
+        }
+      }
+    }
+    package.incRef(root);
+  }
+
   LogicalResult apply(DDGate op, func::FuncOp func) {
     auto gate = op.getDD(package);
     if (!gate) {
@@ -118,15 +144,6 @@ struct Circuit {
       package.incRef(*gate);
     }
     return success();
-  }
-
-  LogicalResult swapWires(ArrayRef<dd::Qubit> pair, func::FuncOp func) {
-    return apply(
-        {
-            .matrix = SWAPOp::getUnitaryMatrix().data,
-            .targets = pair,
-        },
-        func);
   }
 
   [[nodiscard]] llvm::SmallBitVector measuredWires() const {
@@ -191,6 +208,12 @@ struct Circuit {
   }
 };
 
+struct Checker {
+  std::unique_ptr<dd::Package> package;
+  Circuit left{*package};
+  Circuit right{*package};
+};
+
 struct Comparison {
   const VerificationOptions& options;
   std::optional<size_t> inputs;
@@ -198,7 +221,16 @@ struct Comparison {
   FailureOr<VerificationResult> unfinished =
       VerificationResult{Verdict::Unsupported};
   double uncertainty = 0.;
-  bool sampling = false;
+  std::unique_ptr<Checker> helper = nullptr;
+  size_t workers = 0;
+
+  void releaseHelper() {
+    if (workers == 2) {
+      helper.reset();
+      workerBudget().release(1);
+      workers = 1;
+    }
+  }
 
   LogicalResult interrupt() {
     unfinished = VerificationResult{Verdict::Inconclusive};
@@ -212,14 +244,20 @@ struct Comparison {
     auto& package = circuit.package;
     const bool readout = options.relation == Relation::TerminalProbabilities;
     const bool alternating = options.method == Method::Alternating;
+    const bool automatic = options.method == Method::Auto && !readout;
+    bool sampling = false;
+    Circuit* other = nullptr;
+    const auto apply = [&](DDGate gate) {
+      return succeeded(circuit.apply(gate, func)) &&
+             (!other || succeeded(other->apply(gate, func)));
+    };
     const auto permute = [&]() -> LogicalResult {
       // Fix one destination per swap, including any workspace moved by routing.
       for (size_t i = 0; i < destination.size(); ++i) {
         while (destination[i] != i) {
           const auto j = destination[i];
           const std::array pair{static_cast<dd::Qubit>(i), j};
-          if (options.limits.stop.stop_requested() ||
-              failed(circuit.swapWires(pair, func))) {
+          if (options.limits.stop.stop_requested() || !apply(swapGate(pair))) {
             return interrupt();
           }
           std::swap(destination[i], destination[j]);
@@ -239,7 +277,8 @@ struct Comparison {
       if (inputs && *inputs != layout->numInputs) {
         return func.emitError("different numbers of program inputs");
       }
-      if (!inputs) {
+      const bool first = !inputs;
+      if (first) {
         inputs = layout->numInputs;
         zero.resize(*inputs);
         for (auto wire : options.zeroInputs) {
@@ -249,16 +288,41 @@ struct Comparison {
           }
           zero.set(wire);
         }
-        // With a single allowed input construction is already rank one.
-        sampling = options.method == Method::Simulation && !zero.all();
       }
-      const bool alignOutputs = alternating || sampling;
+      // With a single allowed input construction is already rank one.
+      sampling = options.method == Method::Simulation && !zero.all();
+      // Prefer streaming construction for tiny circuits and for projections
+      // onto at most four columns. Alternation builds the full miter first.
+      const bool useMiter = automatic && width == *inputs && width > 3 &&
+                            width - zero.count() > 2;
+      const bool alignOutputs = alternating || sampling || useMiter;
       if (alignOutputs || readout) {
         if (alignOutputs && width != *inputs) {
           return func.emitError(
               "this verification method cannot check clean workspace");
         }
         circuit.pending.resize(width);
+      }
+      // Below seven wires the extra package and thread rarely pay off.
+      // Resolve gates once on the caller, even for single-threaded MLIR
+      // contexts. Only the independent DD calculations run concurrently.
+      if (first && useMiter && options.workers > 1 && width >= 7 &&
+          (zero.any() || options.maxSimulationSamples != 0)) {
+        workers = workerBudget().reserve(2, workers);
+        if (workers == 2) {
+          auto second =
+              dd::Package::create(width, {.exactMatrixWeights = true});
+          if (!second) {
+            func.emitError(llvm::toString(second.takeError()));
+            return interrupt();
+          }
+          helper = std::make_unique<Checker>(std::move(*second));
+        }
+      }
+      if (helper && useMiter) {
+        other = first ? &helper->left : &helper->right;
+        other->pending.resize(width);
+        other->initialize(width, zero, true);
       }
       if (width > package.qubits()) {
         if (auto error = package.resize(width)) {
@@ -267,17 +331,10 @@ struct Comparison {
         }
       }
       logical.resize(width);
-
-      const auto empty = dd::MatrixDD::zero();
       for (auto [i, wire] : llvm::enumerate(layout->inputWires)) {
-        const auto slot = static_cast<dd::Qubit>(i);
-        logical[wire] = slot;
-        if (!sampling && (i >= *inputs || zero[i])) {
-          circuit.root = package.makeDDNode(
-              slot, std::array{circuit.root, empty, empty, empty});
-        }
+        logical[wire] = static_cast<dd::Qubit>(i);
       }
-      package.incRef(circuit.root);
+      circuit.initialize(width, zero, !sampling);
       // Measurements already name physical wires. Applying the routing
       // permutation again would move the gates away from their readout.
       if (readout) {
@@ -307,9 +364,10 @@ struct Comparison {
         // For total Gram row-sum error e << 1, ||B†B-I|| <= exp(e)-1.
         // Multiplication by B† also distorts ||A-zB|| by O(e). Reserve
         // 3e before using unitarity for an inverse or discarding outputs.
-        if (readout || sampling || (alternating && !gate.targets.empty())) {
+        if ((automatic && !circuit.pending.empty()) || readout || sampling ||
+            (alternating && !gate.targets.empty())) {
           uncertainty += 3. * static_cast<double>(dimension) * *defect;
-          if (uncertainty > NUMERICAL_GUARD / 2.) {
+          if (!automatic && uncertainty > NUMERICAL_GUARD / 2.) {
             return interrupt();
           }
         }
@@ -319,7 +377,7 @@ struct Comparison {
       const auto controls = llvm::map_to_vector(gate.controls, remap);
       gate.targets = targets;
       gate.controls = controls;
-      if (failed(circuit.apply(gate, func))) {
+      if (!apply(gate)) {
         return interrupt();
       }
       return success();
@@ -352,7 +410,7 @@ struct Comparison {
       }
       return success();
     }
-    if (alternating || sampling) {
+    if (!circuit.pending.empty() || alternating) {
       return success();
     }
     if (failed(permute())) {
@@ -916,7 +974,7 @@ static VerificationResult compareReadout(Circuit& a, Circuit& b,
   }
   for (const auto& pair : swaps) {
     if (options.limits.stop.stop_requested() ||
-        failed(b.swapWires(pair, func))) {
+        failed(b.apply(swapGate(pair), func))) {
       return {Verdict::Inconclusive};
     }
   }
@@ -1095,6 +1153,42 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   return {Verdict::Inconclusive};
 }
 
+static VerificationResult run(Checker& checker, Method method,
+                              Comparison& comparison) {
+  auto& a = checker.left;
+  auto& b = checker.right;
+  if (method == Method::Simulation && !comparison.zero.all()) {
+    return simulate(a, b, comparison);
+  }
+  if (method == Method::Alternating) {
+    if (failed(alternate(a, b, comparison))) {
+      return {Verdict::Inconclusive};
+    }
+  } else {
+    // Replay recorded gates when the other side needs workspace, the
+    // unitarity guard rules out the miter or construction runs alongside it.
+    comparison.uncertainty = 0.;
+    for (auto* circuit : {&a, &b}) {
+      if (circuit->pending.empty()) {
+        continue;
+      }
+      for (const auto& gate : circuit->gates) {
+        if (comparison.options.limits.stop.stop_requested()) {
+          return {Verdict::Inconclusive};
+        }
+        circuit->root =
+            circuit->package.applyOperation(gate.matrix, circuit->root);
+      }
+      if (!std::isnormal(std::abs(weight(circuit->root)))) {
+        return {Verdict::Inconclusive};
+      }
+      circuit->data = circuit->root.p;
+      circuit->scale *= weight(circuit->root);
+    }
+  }
+  return compare(a, b, comparison);
+}
+
 FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
                                      const VerificationOptions& options,
                                      const DDArgumentBindings& leftBindings,
@@ -1102,7 +1196,7 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if ((options.relation == Relation::Coherent &&
        !options.observedOutputs.empty()) ||
       !left || !right || !std::isfinite(options.tolerance) ||
-      options.tolerance < 0.) {
+      options.tolerance < 0. || options.workers == 0) {
     return failure();
   }
   if (options.limits.stop.stop_requested()) {
@@ -1121,14 +1215,26 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
       options.relation == Relation::TerminalProbabilities) {
     return VerificationResult{Verdict::Unsupported};
   }
+  Comparison comparison{options, {}, {}};
+  comparison.workers = workerBudget().reserve(1, 0, options.limits.stop);
+  if (comparison.workers == 0) {
+    return VerificationResult{Verdict::Inconclusive};
+  }
+  const auto release = llvm::scope_exit([&] {
+    comparison.releaseHelper();
+    workerBudget().release(1);
+  });
+  if (options.limits.stop.stop_requested()) {
+    return VerificationResult{Verdict::Inconclusive};
+  }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});
   if (!package) {
     left.emitError(llvm::toString(package.takeError()));
     return VerificationResult{Verdict::Inconclusive};
   }
-  Circuit a(**package);
-  Circuit b(**package);
-  Comparison comparison{options, {}, {}};
+  Checker checker{std::move(*package)};
+  auto& a = checker.left;
+  auto& b = checker.right;
   if (failed(comparison.prepare(a, left, leftBindings)) ||
       failed(comparison.prepare(b, right, rightBindings))) {
     return comparison.unfinished;
@@ -1136,14 +1242,52 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   if (options.relation == Relation::TerminalProbabilities) {
     return compareReadout(a, b, comparison, right);
   }
-  if (comparison.sampling) {
-    return simulate(a, b, comparison);
+  if (options.method != Method::Auto) {
+    return run(checker, options.method, comparison);
   }
-  if (options.method == Method::Alternating &&
-      failed(alternate(a, b, comparison))) {
-    return VerificationResult{Verdict::Inconclusive};
+  const bool useMiter = !a.pending.empty() && !b.pending.empty() &&
+                        comparison.uncertainty <= NUMERICAL_GUARD / 2.;
+  // Even a wide circuit may need only a handful of DD operations.
+  if (!useMiter || !comparison.helper || a.gates.size() + b.gates.size() < 64) {
+    comparison.releaseHelper();
+    return run(checker, useMiter ? Method::Alternating : Method::Construction,
+               comparison);
   }
-  return compare(a, b, comparison);
+
+  std::stop_source stop;
+  std::stop_callback forward(options.limits.stop, [&] { stop.request_stop(); });
+  auto local = options;
+  local.limits.stop = stop.get_token();
+  const auto decisive = [](const VerificationResult& result) {
+    return result.verdict != Verdict::Inconclusive &&
+           result.verdict != Verdict::Unsupported;
+  };
+  const auto check = [&](Checker& worker, Method method) {
+    Comparison state{local, comparison.inputs, comparison.zero};
+    state.uncertainty = comparison.uncertainty;
+    auto result = run(worker, method, state);
+    if (decisive(result)) {
+      stop.request_stop();
+    }
+    return result;
+  };
+  // Construction can exploit fixed inputs. For a full unitary, spend
+  // the extra worker on an early counterexample instead.
+  const auto second =
+      comparison.zero.any() ? Method::Construction : Method::Simulation;
+  auto task = std::async(std::launch::async,
+                         [&] { return check(*comparison.helper, second); });
+  auto result = check(checker, Method::Alternating);
+  auto other = task.get();
+  if (decisive(other)) {
+    if (!decisive(result)) {
+      return other;
+    }
+    if (other.verdict != result.verdict) {
+      return VerificationResult{Verdict::Inconclusive};
+    }
+  }
+  return result;
 }
 
 } // namespace mlir::qco
