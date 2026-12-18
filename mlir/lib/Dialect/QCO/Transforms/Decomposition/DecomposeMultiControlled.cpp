@@ -1845,21 +1845,8 @@ class ToffoliPairs {
 
 public:
   explicit ToffoliPairs(bool products) : products_(products) {}
-
-  [[nodiscard]] bool warrantsRouting(const ToffoliPairs& original) const {
-    if (pairs_.size() == original.pairs_.size()) {
-      return !llvm::equal(pairs_, original.pairs_);
-    }
-    // Mapping and synthesis repeat for the whole circuit. Skip a single
-    // extra pair below 1% of the plan only if every original pair survives.
-    if (original.pairs_.size() < 100 ||
-        pairs_.size() != original.pairs_.size() + 1) {
-      return true;
-    }
-    return llvm::any_of(original.pairs_, [&](const auto& entry) {
-      const auto it = pairs_.find(entry.first);
-      return it == pairs_.end() || it->second != entry.second;
-    });
+  [[nodiscard]] bool samePairs(const ToffoliPairs& other) const {
+    return llvm::equal(pairs_, other.pairs_);
   }
 
   void visit(CtrlOp last, const CompilerTarget* target, StaticSites* sites) {
@@ -2228,7 +2215,9 @@ protected:
       });
       PatternRewriter rewriter(&getContext());
       rewriter.setListener(sites);
-      if (compare && products.warrantsRouting(pairs)) {
+      // Keep the ordinary routing search intact when products expose a
+      // different pairing.
+      if (compare && !products.samePairs(pairs)) {
         routes_->toffoli = getOperation().clone();
       }
       pairs.lower(rewriter);

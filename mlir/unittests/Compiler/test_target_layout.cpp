@@ -1116,6 +1116,37 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
   }
 }
 
+TEST_F(CompilerPipelineTest, KeepLocalToffoliSavingsAfterRouting) {
+  using Capability = CompilerTarget::OperationCapability;
+  const TargetEnvironment environment(
+      llvm::cantFail(CompilerTarget::create(
+          6,
+          CompilerTarget::Connectivity::fromCouplings(
+              {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
+          CompilerTarget::NativeOperations::fromOperations({
+              llvm::cantFail(Capability::create("u", 1, 3)),
+              llvm::cantFail(Capability::create("cz", 2, 0)),
+              llvm::cantFail(Capability::create("gphase", 0, 1)),
+          }))),
+      makePayloadSpecification());
+  // Complementing one control leaves a single CX on the second triple.
+  // Unrelated phase gadgets must not hide this saving. Each gadget fits
+  // on the first three sites with two relative-phase Toffolis.
+  constexpr size_t repetitions = 128;
+  std::string source = R"(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;
+      h q; ccx q[3], q[4], q[5]; x q[3]; ccx q[3], q[4], q[5];)";
+  for (size_t i = 0; i < repetitions; ++i) {
+    source +=
+        "ccx q[0], q[1], q[2]; t q[2]; ccx q[0], q[1], q[2]; ry(0.31) q[2];";
+  }
+  const CompilationOptions options{
+      .seed = 42,
+      .mapping = {.trials = 4, .iterations = 2},
+  };
+  checkNativeCircuit(source, environment, options, 6 * repetitions + 1,
+                     6 * repetitions);
+}
+
 TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(6,

@@ -570,7 +570,14 @@ Before native synthesis, the compiler can discard a route if another route saves
 more than the estimated cost of two SWAPs and has lower two-qubit depth. The
 original route stays in the search unless the prioritized Clifford rewrite beats
 it by the same rule. Routes without estimates also stay in the search. The
-margin allows one SWAP to fuse differently in each circuit. Later cleanup can
+margin allows one SWAP to fuse differently in each circuit.
+
+For competing control groupings or Toffoli pairings, the compiler first maps
+both plans independently. It skips native synthesis of the alternative only when
+a single route from the original plan beats every competing route by the same
+rule. If the alternative contains an unscored route or a replay without a
+separate estimate, the compiler synthesizes both plans. It also tries the
+alternative if the preferred route fails during synthesis. Native cleanup can
 still change the ranking.
 
 After native synthesis and cleanup, the compiler compares all surviving circuits
@@ -598,11 +605,6 @@ an entangler. The compiler can compare control groupings inside structured
 programs. Individual rewrites such as diagonal sweeps require straight-line
 code. Site-dependent multi-qubit decomposition and targets with MOVE operations
 keep the ordinary path.
-
-Comparing two Toffoli pairings requires routing and synthesizing the entire
-circuit twice. If the original plan already has at least 100 pairs, MQT Core
-skips an alternative that only adds one pair. It still compares plans that
-change an existing pair, even when both plans contain the same number of pairs.
 
 ### Cancellation of controlled gates
 

@@ -1698,47 +1698,6 @@ TEST_F(MultiControlledDecompositionTest, LeavesSingleControlledUntouched) {
   EXPECT_EQ(singleControlled, 6U);
 }
 
-TEST_F(MultiControlledDecompositionTest, LimitsSpeculativeToffoliRouting) {
-  using Capability = CompilerTarget::OperationCapability;
-  const auto target = llvm::cantFail(CompilerTarget::create(
-      3, CompilerTarget::Connectivity::fromCouplings({{0, 1}, {1, 2}}),
-      CompilerTarget::NativeOperations::fromOperations(
-          {llvm::cantFail(Capability::create("x", 2, 0))})));
-  for (const bool changeExisting : {false, true}) {
-    SCOPED_TRACE(changeExisting);
-    auto moduleOp =
-        QCOProgramBuilder::build(context(), [&](QCOProgramBuilder& b) {
-          Value a = b.allocQubit();
-          Value c = b.allocQubit();
-          Value t = b.allocQubit();
-          for (size_t i = 0; i < 101; ++i) {
-            auto [bits, value] = b.mcx({a, c}, t);
-            auto first = bits[0];
-            if (i == 0) {
-              // An extra pair at the front shifts every shared pair.
-              first = b.x(first);
-            } else if (i == 1 && changeExisting) {
-              // Leave the target idle so the second pair can cancel.
-              first = b.t(first);
-            } else {
-              value = b.t(value);
-            }
-            auto [controls, result] = b.mcx({first, bits[1]}, value);
-            a = controls[0];
-            c = controls[1];
-            t = b.h(result);
-          }
-          return SmallVector<Value>{};
-        });
-    RoutingCandidates routes;
-    PassManager pm(context());
-    pm.addPass(createDecomposeMultiControlledForRouting(target, routes));
-    ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
-    expectFullyLowered(*moduleOp);
-    EXPECT_EQ(static_cast<bool>(routes.toffoli), changeExisting);
-  }
-}
-
 TEST_F(MultiControlledDecompositionTest, ToffoliPairsPreserveAllInputPhases) {
   for (const StringRef middle : {
            "control",

@@ -56,6 +56,7 @@
 #include "mlir/Transforms/InliningUtils.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
@@ -661,7 +662,12 @@ private:
     TargetPipeline pipeline;
     CircuitFeatures features;
     qco::RoutingCandidates circuits;
+    SmallVector<std::optional<qco::RouteEstimate>, 0> estimates;
     bool prioritizeRewrite = false;
+
+    // Return the index before synthesis can discard or append candidates.
+    [[nodiscard]] std::optional<size_t>
+    dominantRoute(const Search& other) const;
 
     void populateOptimizations(OpPassManager& pm,
                                std::optional<qco::ControlGrouping> grouping,
@@ -669,8 +675,12 @@ private:
   };
   void runSearch(Search& search, bool compare);
   void extendCandidates(Search& search);
-  LogicalResult lowerCandidates(Search& search, bool routed,
-                                const MappingOptions& mapping);
+  LogicalResult mapCandidates(Search& search, bool routed,
+                              const MappingOptions& mapping);
+  LogicalResult synthesizeCandidates(ModuleOp moduleOp, Search& search);
+  LogicalResult lower(ModuleOp input, Search& search,
+                      MutableArrayRef<OwningOpRef<ModuleOp>> discarded,
+                      auto populate);
 
   // A pipeline that supplies an environment also schedules its own lowering.
   std::optional<TargetEnvironment> environment_;
@@ -869,7 +879,7 @@ static LogicalResult runAlternative(ModuleOp input, auto populate) {
 void CompileForTargetPass::optimize(const CompilerTarget& target,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
-  Search search{target, pipeline, {}, {}};
+  Search search{target, pipeline, {}, {}, {}};
   auto& features = search.features;
   if (pipeline != TargetPipeline::PrepareOnly) {
     features = inspectCircuit(moduleOp, /*allowReadout=*/true);
@@ -893,6 +903,28 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     });
   }
   runSearch(search, compare);
+}
+
+// Route estimates precede native cleanup. Preserve unknown costs, near ties
+// and depth tradeoffs because fusion can reverse the gate count comparison.
+static bool dominates(const std::optional<qco::RouteEstimate>& a,
+                      const std::optional<qco::RouteEstimate>& b) {
+  return a && b && a->twoQubitGates + b->fusionMargin < b->twoQubitGates &&
+         a->twoQubitDepth < b->twoQubitDepth;
+}
+
+std::optional<size_t>
+CompileForTargetPass::Search::dominantRoute(const Search& other) const {
+  // A single route must beat the entire competing plan. Keep the plan
+  // if any replay lacks its own gate and depth estimates.
+  for (const auto& [i, route] : llvm::enumerate(estimates)) {
+    if (llvm::all_of(other.estimates, [&](const auto& rival) {
+          return dominates(route, rival) && rival->alternatives.empty();
+        })) {
+      return i;
+    }
+  }
+  return std::nullopt;
 }
 
 void CompileForTargetPass::runSearch(Search& search, bool compare) {
@@ -934,8 +966,8 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
   };
   auto& alternative = circuits.regroup ? circuits.regroup : circuits.toffoli;
   auto* context = moduleOp.getContext();
-  // The searches share rotation plans but run independently until scoring.
-  Search other{target, search.pipeline, search.features, {}};
+  // Each grouping generates and maps its own candidates.
+  Search other{target, search.pipeline, search.features, {}, {}};
   if (alternative) {
     other.circuits.diagonal =
         llvm::map_to_vector(circuits.diagonal, [](auto& route) {
@@ -958,7 +990,7 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
   auto secondary = success();
   parallelFor(context, 0, alternative ? 2 : 1, [&](size_t i) {
     if (i == 0) {
-      primary = lowerCandidates(search, routed, mapping);
+      primary = mapCandidates(search, routed, mapping);
     } else {
       secondary = runAlternative(*alternative, resume);
     }
@@ -966,11 +998,46 @@ void CompileForTargetPass::runSearch(Search& search, bool compare) {
   if (failed(primary)) {
     return signalPassFailure();
   }
+  if (routed && prepared_ != nullptr) {
+    // The outer search compares both sets of mapped routes.
+    return;
+  }
   auto& candidates = circuits.logical;
+  if (routed) {
+    const bool paired = succeeded(secondary) && !other.estimates.empty();
+    const auto better = paired ? search.dominantRoute(other) : std::nullopt;
+    const auto synthesizeAlternative = [&] {
+      secondary = synthesizeCandidates(*alternative, other);
+      if (succeeded(secondary)) {
+        qco::selectCircuit(*alternative, other.circuits.logical,
+                           /*preserveDepth=*/false);
+      }
+    };
+    parallelFor(context, 0, paired && !better ? 2 : 1, [&](size_t i) {
+      if (i == 0) {
+        primary = synthesizeCandidates(moduleOp, search);
+      } else {
+        synthesizeAlternative();
+      }
+    });
+    if (failed(primary)) {
+      return signalPassFailure();
+    }
+    if (better) {
+      // A detached route may fail to lower. In that case the estimate
+      // that justified pruning no longer represents a usable circuit.
+      if (*better != 0 && !candidates[*better - 1]) {
+        synthesizeAlternative();
+      } else {
+        other.circuits.logical.push_back(std::exchange(alternative, {}));
+      }
+    }
+  }
   if (alternative && succeeded(secondary)) {
     candidates.push_back(std::move(alternative));
   }
   qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+  llvm::move(other.circuits.logical, std::back_inserter(candidates));
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {
@@ -1143,7 +1210,7 @@ void CompileForTargetPass::getDependentDialects(
           : llvm::cantFail(CompilerTarget::create(
                 2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
                 CompilerTarget::NativeOperations::unrestricted()));
-  Search search{target, pipeline_, {.branches = true, .loops = true}, {}};
+  Search search{target, pipeline_, {.branches = true, .loops = true}, {}, {}};
   search.populateOptimizations(pm, qco::ControlGrouping{});
   if (!environment_) {
     populateTargetMapping(pm, target, {}, pipeline_);
@@ -1153,9 +1220,46 @@ void CompileForTargetPass::getDependentDialects(
 }
 
 LogicalResult
-CompileForTargetPass::lowerCandidates(Search& search, bool routed,
-                                      const MappingOptions& mapping) {
-  auto& [target, pipeline, features, circuits, prioritizeRewrite] = search;
+CompileForTargetPass::lower(ModuleOp input, Search& search,
+                            MutableArrayRef<OwningOpRef<ModuleOp>> discarded,
+                            auto populate) {
+  auto& candidates = search.circuits.logical;
+  auto& estimates = search.estimates;
+  auto* context = input.getContext();
+  const bool primary = input == getOperation();
+  const auto count = 1 + candidates.size();
+  return failableParallelForEachN(context, 0, count, [&](size_t i) {
+    const auto pipeline = [&](OpPassManager& pm) { populate(pm, i); };
+    if (i == 0) {
+      if (!primary) {
+        return runAlternative(input, pipeline);
+      }
+      OpPassManager pm(ModuleOp::getOperationName());
+      pipeline(pm);
+      return runPipeline(pm, input);
+    }
+    auto& alternative = candidates[i - 1];
+    if (!alternative) {
+      if (i <= discarded.size()) {
+        discarded[i - 1] = {};
+      }
+      return success();
+    }
+    if (failed(runAlternative(*alternative, pipeline))) {
+      alternative = {};
+      if (i < estimates.size()) {
+        estimates[i].reset();
+      }
+    }
+    return success();
+  });
+}
+
+LogicalResult
+CompileForTargetPass::mapCandidates(Search& search, bool routed,
+                                    const MappingOptions& mapping) {
+  auto& [target, pipeline, features, circuits, estimates, prioritizeRewrite] =
+      search;
   auto& candidates = circuits.logical;
   auto moduleOp = getOperation();
   // CombineControlledGates can join modifier bodies. Inspect the result
@@ -1200,37 +1304,9 @@ CompileForTargetPass::lowerCandidates(Search& search, bool routed,
   // Give diagonal rewrites at most three starts. Keep ordinary trials intact.
   auto diagonalMapping = mapping;
   diagonalMapping.trials = std::min<size_t>(trials, 3);
-  auto* context = moduleOp.getContext();
-  SmallVector<std::optional<qco::RouteEstimate>> estimates(routed ? routeCount
-                                                                  : 0);
-  // Let each idle worker release its discarded route while the others
-  // synthesize the surviving circuits.
-  SmallVector<OwningOpRef<ModuleOp>> discarded;
-  const auto lower = [&](auto populate) {
-    const auto count = 1 + candidates.size();
-    return failableParallelForEachN(context, 0, count, [&](size_t i) {
-      if (i == 0) {
-        OpPassManager pm(ModuleOp::getOperationName());
-        populate(pm, i);
-        return runPipeline(pm, moduleOp);
-      }
-      auto& alternative = candidates[i - 1];
-      if (!alternative) {
-        if (i <= discarded.size()) {
-          discarded[i - 1] = {};
-        }
-        return success();
-      }
-      if (failed(runAlternative(*alternative,
-                                [&](OpPassManager& pm) { populate(pm, i); }))) {
-        alternative = {};
-        if (i < estimates.size()) {
-          estimates[i].reset();
-        }
-      }
-      return success();
-    });
-  };
+  if (routed) {
+    estimates.resize(routeCount);
+  }
   const auto map = [&](OpPassManager& pm, size_t i) {
     auto input = i == 0 ? moduleOp : *candidates[i - 1];
     const bool diagonal = i >= originalCount && i < diagonalEnd;
@@ -1250,42 +1326,38 @@ CompileForTargetPass::lowerCandidates(Search& search, bool routed,
       qco::populateTargetNativeSynthesisPipeline(pm);
     }
   };
-  if (failed(lower(map))) {
+  if (failed(lower(moduleOp, search, {}, map))) {
     return failure();
   }
-  if (routed) {
-    // Route estimates precede native cleanup. Preserve the incumbent,
-    // unknown costs and near ties. Depth provides a second check when
-    // different fusions can reverse the gate count comparison.
-    const auto dominates = [](const auto& a, const auto& b) {
-      return a && b && a->twoQubitGates + b->fusionMargin < b->twoQubitGates &&
-             a->twoQubitDepth < b->twoQubitDepth;
-    };
-    if (prioritizeRewrite && dominates(estimates[1], estimates[0])) {
-      qco::exchangeCircuits(moduleOp, *candidates.front());
-      std::swap(estimates[0], estimates[1]);
-    }
-    discarded.resize(candidates.size());
-    for (auto [i, route] : llvm::enumerate(estimates)) {
-      if (!route) {
-        continue;
-      }
-      if (i != 0 && llvm::any_of(estimates, [&](const auto& other) {
-            return dominates(other, route);
-          })) {
-        discarded[i - 1] = std::move(candidates[i - 1]);
-        continue;
-      }
-      llvm::move(route->alternatives, std::back_inserter(candidates));
-    }
-    estimates.clear();
-    if (failed(lower([](OpPassManager& pm, size_t) {
-          qco::populateTargetNativeSynthesisPipeline(pm);
-        }))) {
-      return failure();
-    }
+  if (routed && prioritizeRewrite && dominates(estimates[1], estimates[0])) {
+    qco::exchangeCircuits(moduleOp, *candidates.front());
+    std::swap(estimates[0], estimates[1]);
   }
   return success();
+}
+
+LogicalResult CompileForTargetPass::synthesizeCandidates(ModuleOp moduleOp,
+                                                         Search& search) {
+  auto& estimates = search.estimates;
+  auto& candidates = search.circuits.logical;
+  // Let idle workers release discarded routes during native synthesis.
+  SmallVector<OwningOpRef<ModuleOp>> discarded(candidates.size());
+  for (auto [i, route] : llvm::enumerate(estimates)) {
+    if (!route) {
+      continue;
+    }
+    if (i != 0 && llvm::any_of(estimates, [&](const auto& other) {
+          return dominates(other, route);
+        })) {
+      discarded[i - 1] = std::move(candidates[i - 1]);
+      continue;
+    }
+    llvm::move(route->alternatives, std::back_inserter(candidates));
+  }
+  estimates.clear();
+  return lower(moduleOp, search, discarded, [](OpPassManager& pm, size_t) {
+    qco::populateTargetNativeSynthesisPipeline(pm);
+  });
 }
 
 void populateTargetCompilationPipeline(OpPassManager& pm,
