@@ -2021,12 +2021,35 @@ static UnitaryOpInterface removableGate(const FusableTwoQubitRun& run,
   return {};
 }
 
+// Bounds the CNOT count from below without a Weyl decomposition.
+//
+// For gamma = U (Y⊗Y) Uᵀ (Y⊗Y), the trace t = tr(gamma) / sqrt(det U) is a
+// local invariant. In Weyl coordinates, Re t = ±4 cos 2a cos 2b cos 2c and
+// Im t = ±4 sin 2a sin 2b sin 2c. Two CNOTs suffice only if t is real, a
+// real t has |t| = 4 only for local gates, and t = 0 in the CNOT class.
+// The margins leave borderline matrices to the exact count.
+static size_t cnotLowerBound(const Matrix4x4& u) {
+  constexpr std::array sign{-1., 1., 1., -1.};
+  Complex trace = 0.;
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t k = 0; k < 4; ++k) {
+      trace += sign[i] * sign[k] * u(i, k) * u(3 - i, 3 - k);
+    }
+  }
+  const auto t = trace / std::sqrt(u.determinant());
+  if (std::abs(t.imag()) > 1e-9) {
+    return 3;
+  }
+  const auto magnitude = std::abs(t);
+  return magnitude > 4. - 1e-8 ? 0 : (magnitude > 1e-8 ? 2 : 1);
+}
+
 // Overlapping pairs share a run. Save its original matrix and count once.
 using OriginalRuns = llvm::MapVector<size_t, std::pair<Matrix4x4, size_t>>;
 
 static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
                      const DenseMap<Value, size_t>& tails,
-                     OriginalRuns& originals, auto cost) {
+                     OriginalRuns& originals, auto cost, auto floor) {
   auto& last = runs.back();
   auto head = last.ops.front();
   std::array wires{head.getInputQubit(0), head.getInputQubit(1)};
@@ -2090,22 +2113,25 @@ static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
   const auto leftB = axisFilter(inverse, 1 - i);
   const auto rightA = axisFilter(b, 0);
   const auto rightB = axisFilter(b, 1);
+  // A reflection changes the count of the right end by at most one.
+  const size_t rightFloor = std::max<size_t>(floor(b), 1) - 1;
   for (const auto& [p, x] : axes[0]) {
     for (const auto& [q, y] : axes[1]) {
       // A tie can still win by avoiding resynthesis.
       const auto limit = best.first + static_cast<size_t>(best.second);
-      const size_t rightMin = !rightA(x) || !rightB(y);
+      const size_t rightMin =
+          std::max<size_t>(!rightA(x) || !rightB(y), rightFloor);
       const size_t leftMin = !leftA(p) || !leftB(q);
       if (leftMin + rightMin >= limit) {
         continue;
       }
       const auto left = (i == 0 ? reflection(p, q) : reflection(q, p)) * a;
-      const auto l = cost(left, first).value_or(limit);
+      const auto l = cost(left, first, limit - rightMin);
       if (l + rightMin >= limit) {
         continue;
       }
       const auto right = b * reflection(x, y);
-      const auto r = cost(right, last).value_or(limit);
+      const auto r = cost(right, last, limit - l);
       // On ties keep a bare entangler sequence free of local rotations.
       const bool resynthesize =
           bare && l + r < limit &&
@@ -2161,9 +2187,24 @@ static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
     auto head = run.ops.front();
     return getOperationSites(head.getInputQubits(), &sites);
   };
-  const auto cost = [&](const Matrix4x4& matrix,
-                        const FusableTwoQubitRun& run) {
-    return analysis.matrixCost(matrix, target, knownSites(placement(run)));
+  // With CNOT-class entanglers, a reflection costs one entangler and local
+  // invariants bound the count without a Weyl decomposition.
+  const bool cnotClass =
+      llvm::all_of(target.entanglerCandidates(), [](auto entangler) {
+        using enum CompilerTarget::GateKind;
+        return !entangler.parameterized() &&
+               llvm::is_contained({CZ, CX, CP, ECR}, entangler.gate);
+      });
+  const auto floor = [&](const Matrix4x4& matrix) {
+    return cnotClass ? cnotLowerBound(matrix) : 0;
+  };
+  // Counts at or above the bound cannot win, so report them as the bound.
+  const auto cost = [&](const Matrix4x4& matrix, const FusableTwoQubitRun& run,
+                        size_t bound) {
+    return floor(matrix) >= bound
+               ? bound
+               : analysis.matrixCost(matrix, target, knownSites(placement(run)))
+                     .value_or(bound);
   };
   DenseMap<Value, size_t> tails;
   // Index zero ends a wire and supplies the identity for an empty gap.
@@ -2178,7 +2219,7 @@ static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
       const auto& run =
           runs.emplace_back(scanFusableTwoQubitRun(gate, *matrix));
       covered.insert_range(llvm::drop_begin(run.ops));
-      pairRuns(runs, tails, originals, cost);
+      pairRuns(runs, tails, originals, cost, floor);
       tails[run.tailA] = tails[run.tailB] = runs.size() - 1;
     }
   });
@@ -2186,7 +2227,8 @@ static std::optional<PairEdits> planBlockPairs(ModuleOp moduleOp,
   // to originals, so fix the extent but reread each index.
   for (const auto j : llvm::seq(originals.size())) {
     const auto i = originals.getArrayRef()[j].first;
-    pairRuns(MutableArrayRef(runs).take_front(i + 1), tails, originals, cost);
+    pairRuns(MutableArrayRef(runs).take_front(i + 1), tails, originals, cost,
+             floor);
   }
 
   // Check the whole proposal before touching any wire.
