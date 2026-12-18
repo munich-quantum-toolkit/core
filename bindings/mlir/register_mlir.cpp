@@ -9,6 +9,7 @@
  */
 
 #include "bench/BV.hpp"
+#include "bench/DJ.hpp"
 #include "bench/FanOut.hpp"
 #include "bench/GHZ.hpp"
 #include "bench/Grover.hpp"
@@ -23,6 +24,7 @@
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 #include "dd/DDDefinitions.hpp"

@@ -299,9 +299,11 @@ Adding a family requires five extension points:
 3. Implement the structured emitter under `mlir/bench/` and add its source to
    the program library. The catalog supplies the emitter declaration, typed
    `generate(...)` overload, generation wrapper, and JSON dispatch row.
-4. Add the explicit Python types in a family registration source under
-   `bindings/bench/`, use `registerBenchmarkIO` for generation and JSON methods,
-   register its direct submodule in `register_bench.cpp`, and add the source to
+4. Define the Python types in a family registration source under
+   `bindings/bench/`. For benchmarks with options and an analytical
+   distribution, use `registerBenchmarkAPI` for construction, properties, and
+   evaluation. Use `registerBenchmarkIO` for generation and JSON methods.
+   Register the submodule in `register_bench.cpp` and add its source to
    `bindings/bench/CMakeLists.txt`.
 5. Test the reference, instance specification validation, emitter structure,
    `jeff` conversion, and Python generation.
@@ -433,6 +435,24 @@ Core version. Save the source program and reference route separately for
 comparisons across versions.
 
 ## Benchmark families
+
+### Deutsch–Jozsa
+
+The `dj` benchmark uses an affine Boolean oracle
+$f(x)=(a\cdot x)\bmod 2 \oplus b$. Set `mask` to a binary string $a$ of
+1–1,000,000 bits and `offset` to the Boolean $b$ (default `False`). An all-zero
+mask gives a constant oracle. Any other mask gives a balanced oracle that
+computes the parity of the selected input bits, optionally inverted. The circuit
+uses one extra qubit for the oracle. The measured input register always returns
+the mask in an ideal run.
+
+```{code-cell} ipython3
+from mqt.core.bench import dj
+
+balanced = dj.DJ(dj.Options(mask="110"))
+counts = {"110": 90, "000": 10}
+print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success_probability:.0%}")
+```
 
 ### Fan-out
 
@@ -926,6 +946,30 @@ distribution, TVD, or Hellinger fidelity. An unsuccessful phase is valid data;
 invalid outcomes and empty counts are rejected. The input limit bounds classical
 recovery, not simulation cost. See {doc}`getting_started` for phase
 interpretation, execution, and the callback-based factoring workflow.
+
+### Simon's algorithm
+
+Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
+The `simon` benchmark interleaves each input qubit with its corresponding output
+qubit. Its oracle maps $x$ and $x\oplus s$ to the same value. Measuring the
+input register gives each string $y$ with $y\cdot s=0\bmod 2$ probability
+$2^{1-n}$. All other outcomes have probability zero. At $n=1075$, the nonzero
+probability is $2^{-1074}$, the smallest positive value representable in double
+precision.
+
+Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
+uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
+the two rightmost bits of each measured string must agree.
+
+```{code-cell} ipython3
+from mqt.core.bench import simon
+
+period = simon.Simon(simon.Options(hidden_bitstring="011"))
+for k in range(8):
+    outcome = f"{k:03b}"
+    if probability := period.probability(outcome):
+        print(outcome, probability)
+```
 
 ### W-state preparation
 

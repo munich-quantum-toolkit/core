@@ -14,9 +14,6 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 
@@ -49,21 +46,8 @@ Bit 1 flags any rejected block; bit 0 checks the retained root state against
 :math:`T^\dagger|+\rangle`. Ideal output is ``00``. All blocks execute once,
 regardless of rejection. The benchmark models ideal logical circuits without
 input noise, physical error correction, or retries.)pb");
-  magicStateDistillation
-      .def("__init__", benchmarkInit(&bench::MagicStateDistillation::create),
-           "options"_a = bench::MagicStateDistillationOptions{})
-      .def_prop_ro("options", &bench::MagicStateDistillation::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::MagicStateDistillation::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability",
-           benchmarkOutcome(&bench::MagicStateDistillation::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate",
-           benchmarkMethod(&bench::MagicStateDistillation::evaluate),
-           "counts"_a, "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(magicStateDistillation,
+                       "options"_a = bench::MagicStateDistillationOptions{});
   registerBenchmarkIO(
       magicStateDistillation,
       &bench::magicStateDistillationFromInstanceSpecificationJSON,

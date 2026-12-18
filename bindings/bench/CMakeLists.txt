@@ -9,6 +9,7 @@
 set(BENCH_SOURCES
     register_bench.cpp
     register_bv.cpp
+    register_dj.cpp
     register_fan_out.cpp
     register_ghz.cpp
     register_grover.cpp
@@ -24,6 +25,7 @@ set(BENCH_SOURCES
     register_repeat_until_success.cpp
     register_routing.cpp
     register_shor.cpp
+    register_simon.cpp
     register_teleportation.cpp
     register_w_state.cpp)
 

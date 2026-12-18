@@ -16,6 +16,7 @@ import pytest
 
 from mqt.core.bench import (
     bv,
+    dj,
     fan_out,
     ghz,
     grover,
@@ -28,6 +29,7 @@ from mqt.core.bench import (
     qft_adder,
     qpe,
     repeat_until_success,
+    simon,
     teleportation,
     w_state,
 )
@@ -35,6 +37,7 @@ from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
     bv.BV
+    | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
     | grover.Grover
@@ -47,6 +50,7 @@ ReferenceBenchmark = (
     | qft_adder.QFTAdder
     | qpe.QPE
     | repeat_until_success.RepeatUntilSuccess
+    | simon.Simon
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -56,6 +60,7 @@ ReferenceBenchmark = (
     "benchmark",
     [
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
+        pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
         pytest.param(
             ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED, basis=ghz.Basis.X)), id="ghz"
@@ -84,6 +89,7 @@ ReferenceBenchmark = (
         ),
         pytest.param(qpe.QPE(qpe.Options(precision=2, phase=Fraction(1, 8), method=qpe.Method.ITERATIVE)), id="qpe"),
         pytest.param(repeat_until_success.RepeatUntilSuccess(), id="repeat-until-success"),
+        pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

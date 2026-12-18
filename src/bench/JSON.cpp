@@ -11,6 +11,7 @@
 #include "bench/JSON.hpp"
 
 #include "bench/BV.hpp"
+#include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
 #include "bench/GHZ.hpp"
@@ -26,6 +27,7 @@
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
 #include "bench/Shor.hpp"
+#include "bench/Simon.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 
@@ -261,6 +263,21 @@ bool sizeValue(const Json& parameters, llvm::StringRef key, size_t& out,
     return diagnostic.getError();
   }
   return withParameterSource(source, BV::create(std::move(options)));
+}
+
+[[nodiscard]] llvm::Expected<DJ> parseDJParameters(const Json& parameters,
+                                                   std::string_view source) {
+  DJOptions options{};
+  const auto diagnosticSource = std::string(source) + ":$/parameters";
+  llvm::json::Path::Root diagnostic(diagnosticSource);
+  const llvm::json::Path path(diagnostic);
+  llvm::json::ObjectMapper object(parameters, path);
+  if (!object || !keys(parameters, {"mask", "offset"}, path) ||
+      !object.map("mask", options.mask) ||
+      !object.mapOptional("offset", options.offset)) {
+    return diagnostic.getError();
+  }
+  return withParameterSource(source, DJ::create(std::move(options)));
 }
 
 [[nodiscard]] llvm::Expected<FanOut>
@@ -520,6 +537,20 @@ parseShorParameters(const Json& parameters, std::string_view source) {
   return withParameterSource(source, Shor::create(options));
 }
 
+[[nodiscard]] llvm::Expected<Simon>
+parseSimonParameters(const Json& parameters, std::string_view source) {
+  SimonOptions options{};
+  const auto diagnosticSource = std::string(source) + ":$/parameters";
+  llvm::json::Path::Root diagnostic(diagnosticSource);
+  const llvm::json::Path path(diagnostic);
+  llvm::json::ObjectMapper object(parameters, path);
+  if (!object || !keys(parameters, {"hidden_bitstring"}, path) ||
+      !object.map("hidden_bitstring", options.hiddenBitstring)) {
+    return diagnostic.getError();
+  }
+  return withParameterSource(source, Simon::create(std::move(options)));
+}
+
 [[nodiscard]] llvm::Expected<WState>
 parseWStateParameters(const Json& parameters, std::string_view source) {
   WStateOptions options{};
@@ -618,6 +649,13 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   return llvm::json::Object{
       {"hidden_bitstring", options.hiddenBitstring},
       {"method", methodName(options.method)},
+  };
+}
+
+[[nodiscard]] Json parametersJSON(const DJ& benchmark) {
+  return llvm::json::Object{
+      {"mask", benchmark.options().mask},
+      {"offset", benchmark.options().offset},
   };
 }
 
@@ -738,6 +776,12 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   return llvm::json::Object{{"data_qubits", benchmark.options().dataQubits}};
 }
 
+[[nodiscard]] Json parametersJSON(const Simon& benchmark) {
+  return llvm::json::Object{
+      {"hidden_bitstring", benchmark.options().hiddenBitstring},
+  };
+}
+
 [[nodiscard]] Json parametersJSON(const Teleportation& /*unused*/) {
   return llvm::json::Object{};
 }
@@ -790,6 +834,11 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
                                benchmark.options().hiddenBitstring);
 }
 
+[[nodiscard]] Json referenceJSON(const DJ& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "deutsch_jozsa",
+                               benchmark.options().mask);
+}
+
 [[nodiscard]] Json referenceJSON(const FanOut& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "fan_out");
 }
@@ -837,6 +886,10 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] Json referenceJSON(const RepeatUntilSuccess& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "repeat_until_success");
+}
+
+[[nodiscard]] Json referenceJSON(const Simon& benchmark) {
+  return analyticReferenceJSON(benchmark.output(), "simon");
 }
 
 [[nodiscard]] Json referenceJSON(const Teleportation& benchmark) {
@@ -983,6 +1036,22 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           },
       },
       {"required", llvm::json::Array{"hidden_bitstring"}},
+  });
+}
+
+[[nodiscard]] Json djInstanceSpecificationSchema() {
+  return baseInstanceSpecificationSchema<DJ>(llvm::json::Object{
+      {
+          "properties",
+          llvm::json::Object{
+              {"mask", bitstringSchema(1, DJOptions::MAX_BITS)},
+              {
+                  "offset",
+                  llvm::json::Object{{"default", false}, {"type", "boolean"}},
+              },
+          },
+      },
+      {"required", llvm::json::Array{"mask"}},
   });
 }
 
@@ -1503,6 +1572,26 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           },
       },
       {"required", llvm::json::Array{"number"}},
+  });
+}
+
+[[nodiscard]] Json simonInstanceSpecificationSchema() {
+  return baseInstanceSpecificationSchema<Simon>(llvm::json::Object{
+      {
+          "properties",
+          llvm::json::Object{
+              {
+                  "hidden_bitstring",
+                  llvm::json::Object{
+                      {"maxLength", SimonOptions::MAX_BITS},
+                      {"minLength", 1},
+                      {"pattern", "^0*1[01]*$"},
+                      {"type", "string"},
+                  },
+              },
+          },
+      },
+      {"required", llvm::json::Array{"hidden_bitstring"}},
   });
 }
 

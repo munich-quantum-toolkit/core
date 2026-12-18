@@ -9,6 +9,7 @@
 """Typed benchmark instances and references."""
 
 from mqt.core.bench import bv as bv
+from mqt.core.bench import dj as dj
 from mqt.core.bench import fan_out as fan_out
 from mqt.core.bench import ghz as ghz
 from mqt.core.bench import grover as grover
@@ -24,6 +25,7 @@ from mqt.core.bench import qpe as qpe
 from mqt.core.bench import repeat_until_success as repeat_until_success
 from mqt.core.bench import routing as routing
 from mqt.core.bench import shor as shor
+from mqt.core.bench import simon as simon
 from mqt.core.bench import teleportation as teleportation
 from mqt.core.bench import w_state as w_state
 

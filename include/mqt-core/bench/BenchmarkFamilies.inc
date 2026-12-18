@@ -24,6 +24,7 @@
 #endif
 
 MQT_BENCHMARK_FAMILY(BV, bv, "bv", 1)
+MQT_BENCHMARK_FAMILY(DJ, dj, "dj", 1)
 MQT_BENCHMARK_FAMILY(FanOut, fanOut, "fan-out", 1)
 MQT_BENCHMARK_FAMILY(GHZ, ghz, "ghz", 1)
 MQT_BENCHMARK_FAMILY(Grover, grover, "grover", 1)
@@ -42,6 +43,7 @@ MQT_BENCHMARK_FAMILY(QPE, qpe, "qpe", 1)
 MQT_BENCHMARK_FAMILY(RepeatUntilSuccess, repeatUntilSuccess,
                      "repeat-until-success", 1)
 MQT_BENCHMARK_FAMILY(Shor, shor, "shor", 1)
+MQT_BENCHMARK_FAMILY(Simon, simon, "simon", 1)
 MQT_BENCHMARK_FAMILY(Teleportation, teleportation, "teleportation", 1)
 MQT_BENCHMARK_FAMILY(WState, wState, "w-state", 1)
 
