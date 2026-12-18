@@ -54,7 +54,6 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
-#include "mlir/Rewrite/PatternApplicator.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/TypeID.h"
@@ -104,7 +103,7 @@ namespace {
 
 /// Composed unitary and metadata for a fusable two-qubit run.
 struct FusableTwoQubitRun {
-  SmallVector<Operation*> ops; ///< Members in dependency order.
+  SmallVector<UnitaryOpInterface> ops; ///< Members in dependency order.
   Matrix4x4 composed = Matrix4x4::identity();
   size_t numTwoQ = 0; ///< Number of two-qubit members.
   Value tailA;        ///< Current output wires of the run's tail.
@@ -197,6 +196,15 @@ static UnitaryOpInterface uniqueUnitaryUser(Value wire) {
   return dyn_cast<UnitaryOpInterface>(*wire.user_begin());
 }
 
+// Reject unrelated users before looking up the unitary interface.
+static UnitaryOpInterface localGate(Operation* op) {
+  if (op == nullptr || op->getNumResults() != 1 ||
+      !isa<QubitType>(op->getResult(0).getType()) || isa<BarrierOp>(op)) {
+    return {};
+  }
+  return dyn_cast<UnitaryOpInterface>(op);
+}
+
 /// Follow numeric one-qubit gates back to the operation that starts the wire.
 static UnitaryOpInterface previousRunBoundary(Value wire) {
   auto gate = wire.getDefiningOp<UnitaryOpInterface>();
@@ -210,15 +218,16 @@ static UnitaryOpInterface previousRunBoundary(Value wire) {
 // fusion to save gates. Check this before composing any matrices.
 static bool canRejoin(UnitaryOpInterface head) {
   const auto nextPair = [](Value wire) {
-    auto gate = uniqueUnitaryUser(wire);
-    while (gate && gate.isSingleQubit() &&
-           !isa<BarrierOp>(gate.getOperation())) {
-      gate = uniqueUnitaryUser(gate.getOutputQubit(0));
+    auto* op = *wire.user_begin();
+    while (auto gate = localGate(op)) {
+      op = *gate.getOutputQubit(0).user_begin();
     }
-    return gate;
+    return op;
   };
-  auto next = nextPair(head.getOutputQubit(0));
-  return next && next.isTwoQubit() && next == nextPair(head.getOutputQubit(1));
+  auto* next = nextPair(head.getOutputQubit(0));
+  return next->getNumResults() == 2 &&
+         next == nextPair(head.getOutputQubit(1)) &&
+         isa<UnitaryOpInterface>(next);
 }
 
 bool feedsFromSameTwoQubitRun(UnitaryOpInterface op) {
@@ -240,7 +249,7 @@ static void absorbTwoQubitIntoRun(FusableTwoQubitRun& run,
   run.tailA = op.getOutputQubit(first);
   run.tailB = op.getOutputQubit(1 - first);
   run.composed.premultiplyBy(opMatrix.reorderForQubits(first, 1 - first));
-  run.ops.push_back(op.getOperation());
+  run.ops.push_back(op);
   ++run.numTwoQ;
 }
 
@@ -250,7 +259,7 @@ static void absorbOneQubitIntoRun(FusableTwoQubitRun& run,
                                   const Matrix2x2& opMatrix,
                                   unsigned wireIndex) {
   run.composed.premultiplyByEmbedded1Q(opMatrix, wireIndex);
-  run.ops.push_back(op.getOperation());
+  run.ops.push_back(op);
   (wireIndex == 0 ? run.tailA : run.tailB) = op.getOutputQubit(0);
 }
 
@@ -265,19 +274,24 @@ static FusableTwoQubitRun scanFusableTwoQubitRun(UnitaryOpInterface head,
   run.composed = headMatrix;
   run.tailA = head.getOutputQubit(0);
   run.tailB = head.getOutputQubit(1);
-  run.ops.push_back(head.getOperation());
+  run.ops.push_back(head);
   run.numTwoQ = 1;
 
   while (true) {
-    auto nextA = uniqueUnitaryUser(run.tailA);
-    auto nextB = uniqueUnitaryUser(run.tailB);
-    if (nextA && nextA == nextB) {
-      auto matrix = twoQubitRunMemberMatrix(nextA);
+    auto* a = *run.tailA.user_begin();
+    auto* b = *run.tailB.user_begin();
+    if (a == b) {
+      auto gate = dyn_cast<UnitaryOpInterface>(a);
+      auto matrix = twoQubitRunMemberMatrix(gate);
       if (!matrix) {
         break;
       }
-      absorbTwoQubitIntoRun(run, nextA, *matrix);
-    } else if (auto matrixA = oneQubitRunMemberMatrix(nextA)) {
+      absorbTwoQubitIntoRun(run, gate, *matrix);
+      continue;
+    }
+    auto nextA = localGate(a);
+    auto nextB = localGate(b);
+    if (auto matrixA = oneQubitRunMemberMatrix(nextA)) {
       // Gates on distinct wires in the same block commute.
       if (nextB && nextA->getBlock() != nextB->getBlock() &&
           oneQubitRunMemberMatrix(nextB)) {
@@ -296,7 +310,7 @@ static FusableTwoQubitRun scanFusableTwoQubitRun(UnitaryOpInterface head,
 /// Erases all run members, successors first so each is dead when erased.
 static void eraseFusableRun(RewriterBase& rewriter,
                             const FusableTwoQubitRun& run) {
-  for (Operation* member : llvm::reverse(run.ops)) {
+  for (auto member : llvm::reverse(run.ops)) {
     rewriter.eraseOp(member);
   }
 }
@@ -1319,6 +1333,10 @@ struct NativeEmission {
   Block* block = nullptr;
   DenseMap<uint64_t, Value> angles;
 
+  auto constant(Location loc) {
+    return [this, loc](double value) { return angle(loc, value); };
+  }
+
   Value angle(Location loc, double value) {
     // The walk visits consumers first. A literal at block entry also
     // dominates earlier gates, even across intervening control flow.
@@ -1345,9 +1363,6 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
             NativeCostAnalysis::Sites sites, NativeCostAnalysis& analysis,
             NativeEmission* emit, const Matrix4x4* knownMatrix = nullptr) {
   Operation* const operation = op.getOperation();
-  const auto constant = [&](double value) {
-    return emit->angle(op.getLoc(), value);
-  };
   const auto apply = [&](size_t count, auto rewrite) {
     if (emit != nullptr) {
       emit->rewriter.setInsertionPoint(operation);
@@ -1363,7 +1378,8 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
         const auto emitLocal = [&](Value qubit, const Matrix2x2& matrix) {
           const auto result = decomposition::synthesizeUnitary1QEuler(
               rewriter, op.getLoc(), qubit, matrix, /*runSize=*/0,
-              /*hasNonBasisGate=*/true, *basis, std::nullopt, constant);
+              /*hasNonBasisGate=*/true, *basis, std::nullopt,
+              emit->constant(op.getLoc()));
           phase += result->globalPhase;
           return result->qubit;
         };
@@ -1416,7 +1432,7 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       const auto synthesized = decomposition::synthesizeUnitary1QEuler(
           rewriter, operation->getLoc(), op.getInputQubit(0), matrix,
           /*runSize=*/1, /*hasNonBasisGate=*/true, *basis, std::nullopt,
-          constant);
+          emit->constant(op.getLoc()));
       if (!synthesized) {
         llvm::reportFatalInternalError(
             "target single-qubit basis failed to synthesize a unitary matrix");
@@ -1438,9 +1454,9 @@ lowerNative(UnitaryOpInterface op, const CompilerTarget& target,
       [&](const decomposition::TwoQubitNativeDecomposition& native,
           bool reverse) {
         auto& rewriter = emit->rewriter;
-        rewriter.replaceOp(operation,
-                           emitFactors(rewriter, op, native, *basis, reverse,
-                                       &emit->phases, constant));
+        rewriter.replaceOp(operation, emitFactors(rewriter, op, native, *basis,
+                                                  reverse, &emit->phases,
+                                                  emit->constant(op.getLoc())));
         return native.numBasisUses;
       };
   if (const auto fixed = getWeylVertex(operation, inner)) {
@@ -1536,8 +1552,7 @@ static bool reducesNativeCost(const FusableTwoQubitRun& run, size_t fusedCost,
                               const SiteMap* sites,
                               NativeCostAnalysis& analysis) {
   size_t cost = 0;
-  for (Operation* operation : run.ops) {
-    auto unitary = cast<UnitaryOpInterface>(operation);
+  for (auto unitary : run.ops) {
     if (!unitary.isTwoQubit()) {
       continue;
     }
@@ -1612,55 +1627,40 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
   return true;
 }
 
+// An operation implementing a gate owns its decomposition.
+static void visitNativeGates(Operation* root, auto visit) {
+  root->walk<WalkOrder::PreOrder>([&](UnitaryOpInterface gate) {
+    visit(gate);
+    return WalkResult::skip();
+  });
+}
+
 // A numeric run can only fuse at its head. Collect the inputs before
 // rewriting so other circuits can use the greedy driver unchanged.
-static bool composeNumericRuns(ModuleOp moduleOp,
-                               const FrozenRewritePatternSet& patterns) {
-  auto entry = mqt::getEntryPoint(moduleOp);
-  if (!entry || !entry.getBody().hasOneBlock() ||
-      !llvm::hasSingleElement(moduleOp.getBody()->getOperations())) {
-    return false;
-  }
-  const auto member = [](UnitaryOpInterface gate) {
-    return gate && gate.isSingleQubit() && !isa<BarrierOp>(gate.getOperation());
-  };
+static void composeNumericRuns(ModuleOp moduleOp,
+                               const CompilerTarget::SynthesisBasis& basis,
+                               NativeEmission& emission) {
   SmallVector<Value> inputs;
-  for (auto& op : entry.front()) {
-    if (op.getNumRegions() != 0) {
-      auto* body = getSingleTargetGate(dyn_cast<CtrlOp>(op));
-      if (body == nullptr || body->getNumRegions() != 0) {
-        return false;
-      }
-    }
-    auto gate = dyn_cast<UnitaryOpInterface>(op);
-    if (!member(gate)) {
-      continue;
-    }
-    // Equatorial half turns also have a pair rewrite inside a run.
-    if (isa<ROp>(op) || !gate.hasCompileTimeKnownUnitaryMatrix()) {
-      return false;
+  visitNativeGates(moduleOp, [&](UnitaryOpInterface gate) {
+    if (!gate.isSingleQubit() || isa<BarrierOp>(gate.getOperation())) {
+      return;
     }
     auto input = gate.getInputQubit(0);
-    if (!member(input.getDefiningOp<UnitaryOpInterface>()) &&
-        member(uniqueUnitaryUser(gate.getOutputQubit(0)))) {
+    if (!localGate(input.getDefiningOp()) &&
+        localGate(*gate.getOutputQubit(0).user_begin())) {
       inputs.push_back(input);
     }
-  }
-  PatternApplicator applicator(patterns);
-  applicator.applyDefaultCostModel();
-  PatternRewriter rewriter(moduleOp.getContext());
+  });
   for (auto input : inputs) {
-    // The input survives replacement. A shorter run can now absorb
-    // a Z rotation across the preceding entangler.
-    while (member(uniqueUnitaryUser(input))) {
-      auto* head = *input.user_begin();
-      rewriter.setInsertionPoint(head);
-      if (failed(applicator.matchAndRewrite(head, rewriter))) {
+    // A shorter run can absorb a Z rotation across the preceding entangler.
+    while (auto head = localGate(*input.user_begin())) {
+      if (failed(decomposition::fuseNativeRun(
+              emission.rewriter, head, basis, &emission.phases,
+              emission.constant(head.getLoc())))) {
         break;
       }
     }
   }
-  return true;
 }
 
 /// Compose native runs from their candidate operations.
@@ -1886,7 +1886,7 @@ static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
       if (literal->use_empty()) {
         literal.erase();
       } else {
-        folder.insertKnownConstant(literal, literal.getValue());
+        folder.insertKnownConstant(literal, literal.getProperties().value);
       }
     } else if (auto function = dyn_cast<func::FuncOp>(op)) {
       wiresOnly &= function.getBody().hasOneBlock();
@@ -2020,7 +2020,7 @@ public:
     OperationFolder folder(moduleOp.getContext());
     moduleOp.walk([&](arith::ConstantOp literal) {
       if (generated_.contains(literal)) {
-        folder.insertKnownConstant(literal, literal.getValue());
+        folder.insertKnownConstant(literal, literal.getProperties().value);
       }
     });
   }
@@ -2168,7 +2168,8 @@ protected:
     NativeCostAnalysis analysis(compilationSeed(moduleOp, seed));
     // Uniform targets only need this pass for powers, equatorial
     // rotations and runtime parameters. Numeric fusion follows below.
-    if (targetBasis && (!wiresOnly || !uniform || needsComposition)) {
+    const bool numeric = wiresOnly && uniform && !needsComposition;
+    if (targetBasis && !numeric) {
       RewritePatternSet patterns(&getContext());
       // Splitting a fused modifier can expose a power of a global phase.
       // It has no wires for the one- and two-qubit synthesis below.
@@ -2270,21 +2271,23 @@ protected:
     }
     // Local composition and frame propagation use the selected basis directly.
     if (targetBasis && !equatorial) {
-      RewritePatternSet patterns(&getContext());
-      decomposition::populateRotationCompositionPatterns(patterns, &target);
-      decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
-          patterns, *targetBasis, &target, &phases);
-      auto config = compositionConfig;
-      FrozenRewritePatternSet frozen(std::move(patterns));
-      const bool composed =
-          wiresOnly && uniform && composeNumericRuns(moduleOp, frozen);
-      if (!composed &&
-          failed(composeNativeSingleQubitRuns(
-              moduleOp, frozen, config.setListener(emissionListener)))) {
-        signalPassFailure();
-        return;
+      if (numeric) {
+        composeNumericRuns(moduleOp, *targetBasis, emission);
+      } else {
+        RewritePatternSet patterns(&getContext());
+        decomposition::populateRotationCompositionPatterns(patterns, &target);
+        decomposition::populateFuseSingleQubitUnitaryRunsPatterns(
+            patterns, *targetBasis, &target, &phases);
+        auto config = compositionConfig;
+        if (failed(composeNativeSingleQubitRuns(
+                moduleOp, std::move(patterns),
+                config.setListener(emissionListener)))) {
+          signalPassFailure();
+          return;
+        }
       }
     }
+
     phases.flush(rewriter);
     // Propagate frames after local fusion: resynthesizing the shifted runs
     // can trade virtual Z gates for additional physical rotations.
@@ -2339,13 +2342,13 @@ protected:
                    : staticOp.emitError()
                          << "target does not contain static site " << site;
       }
-      auto gate = dyn_cast<UnitaryOpInterface>(operation);
-      if (!gate && !isa<DelayOp, MeasureOp, ResetOp>(operation)) {
-        return success();
-      }
       if (const auto sites = knownSites(placement);
           sites ? target.supports(operation, *sites)
                 : target.supports(operation)) {
+        return success();
+      }
+      auto gate = dyn_cast<UnitaryOpInterface>(operation);
+      if (!gate && !isa<DelayOp, MeasureOp, ResetOp>(operation)) {
         return success();
       }
       if (checkTopology &&
