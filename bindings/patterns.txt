@@ -207,6 +207,26 @@ mqt\.core\.mlir\.__prefix__$:
         ignore_input_layout: bool
         include_output_layout: bool
 
+    class _VerifyOptions(TypedDict, total=False, closed=True):
+        method: VerificationMethod
+        relation: VerificationRelation
+        tolerance: float
+        zero_inputs: Sequence[int]
+        observed_outputs: Sequence[tuple[int, int]]
+        max_simulation_samples: int
+        workers: int
+        max_steps: int
+        max_call_depth: int
+        max_qubits: int
+
+mqt\.core\.mlir\.verify$:
+    def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        \doc
+
+mqt\.core\.mlir\.\w+Program\.verify$:
+    def verify(self, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:
+        \doc
+
 mqt\.core\.mlir\.PayloadSpecification\.__init__$:
     def __new__(
         cls,

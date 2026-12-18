@@ -40,11 +40,13 @@
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Compiler/Verification.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/bench/Generate.h"
 #include "qdmi/Parameters.hpp"
 #include "qdmi/QDMI.hpp"
@@ -104,6 +106,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -158,27 +161,36 @@ toPythonList(llvm::ArrayRef<T> values) {
 template <nb::exception_type Exception = nb::exception_type::value_error,
           typename Fn>
 static auto withDiagnostics(mlir::MLIRContext* context, const char* message,
-                            Fn&& fn) {
+                            Fn&& fn, mlir::MLIRContext* other = nullptr) {
   std::string diagnostics;
-  const mlir::ScopedDiagnosticHandler handler(
-      context, [&](mlir::Diagnostic& diag) {
-        if (!diagnostics.empty()) {
-          diagnostics.push_back('\n');
-        }
-        llvm::raw_string_ostream os(diagnostics);
-        if (!llvm::isa<mlir::UnknownLoc>(diag.getLocation())) {
-          os << diag.getLocation() << ": ";
-        }
-        os << diag;
-        for (auto& note : diag.getNotes()) {
-          os << "\nnote: ";
-          if (!llvm::isa<mlir::UnknownLoc>(note.getLocation())) {
-            os << note.getLocation() << ": ";
-          }
-          os << note;
-        }
-        return mlir::success();
-      });
+  const auto caller = std::this_thread::get_id();
+  const auto collect = [&](mlir::Diagnostic& diag) {
+    // Copies can share a context. Both verification walks run on the caller.
+    if (other && std::this_thread::get_id() != caller) {
+      return mlir::failure();
+    }
+    if (!diagnostics.empty()) {
+      diagnostics.push_back('\n');
+    }
+    llvm::raw_string_ostream os(diagnostics);
+    if (!llvm::isa<mlir::UnknownLoc>(diag.getLocation())) {
+      os << diag.getLocation() << ": ";
+    }
+    os << diag;
+    for (auto& note : diag.getNotes()) {
+      os << "\nnote: ";
+      if (!llvm::isa<mlir::UnknownLoc>(note.getLocation())) {
+        os << note.getLocation() << ": ";
+      }
+      os << note;
+    }
+    return mlir::success();
+  };
+  const mlir::ScopedDiagnosticHandler handler(context, collect);
+  std::optional<mlir::ScopedDiagnosticHandler> second;
+  if (other && other != context) {
+    second.emplace(other, collect);
+  }
   auto result = std::forward<Fn>(fn)();
   if (mlir::failed(result)) {
     std::string full = message;
@@ -972,6 +984,42 @@ template <class Function>
         mlir::runDefaultPipeline(std::move(input), mlir::ProgramFormat::QCO));
   }();
   return std::forward<Function>(function)(std::get<mlir::QCOProgram>(compiled));
+}
+
+[[nodiscard]] static mlir::qco::VerificationResult
+verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
+               mlir::qco::VerificationMethod method,
+               mlir::qco::VerificationRelation relation, double tolerance,
+               std::vector<size_t> zeroInputs,
+               std::vector<std::pair<size_t, size_t>> observedOutputs,
+               size_t maxSimulationSamples, size_t workers, size_t maxSteps,
+               size_t maxCallDepth, size_t maxQubits) {
+  const mlir::qco::VerificationOptions options{
+      .tolerance = tolerance,
+      .zeroInputs = std::move(zeroInputs),
+      .limits =
+          {
+              .maxSteps = maxSteps,
+              .maxCallDepth = maxCallDepth,
+              .maxQubits = maxQubits,
+          },
+      .method = method,
+      .relation = relation,
+      .observedOutputs = std::move(observedOutputs),
+      .maxSimulationSamples = maxSimulationSamples,
+      .workers = workers,
+  };
+  return withQCOProgram(types, before, [&](const mlir::QCOProgram& left) {
+    return withQCOProgram(types, after, [&](const mlir::QCOProgram& right) {
+      requireValid(left);
+      requireValid(right);
+      const nb::gil_scoped_release release;
+      return withDiagnostics(
+          left.module().getContext(), "invalid verification inputs or options",
+          [&] { return mlir::verify(left, right, options); },
+          right.module().getContext());
+    });
+  });
 }
 
 [[nodiscard]] static dd::MatrixDD
@@ -2659,9 +2707,10 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
       .def("__str__", &mlir::IQMJSONProgram::str,
            "Return the emitted IQM JSON source.");
 
-  nb::class_<mlir::OpenQASMProgram>(
+  auto openQASMProgram = nb::class_<mlir::OpenQASMProgram>(
       m, "OpenQASMProgram",
-      "An immutable compiler program containing OpenQASM 3 source.")
+      "An immutable compiler program containing OpenQASM 3 source.");
+  openQASMProgram
       .def_prop_ro("source", &mlir::OpenQASMProgram::source,
                    "The emitted OpenQASM 3 source.")
       .def(
@@ -2843,6 +2892,99 @@ Returns:
 
 Raises:
     ValueError: When the program is unsupported for sampling.)pb");
+
+  {
+    using namespace mlir::qco;
+    nb::enum_<VerificationVerdict>(
+        m, "VerificationVerdict",
+        "Outcome for the supplied inputs and parameter bindings.")
+        .value("EQUIVALENT", VerificationVerdict::Equivalent)
+        .value("EQUIVALENT_UP_TO_GLOBAL_PHASE",
+               VerificationVerdict::EquivalentUpToGlobalPhase)
+        .value("NOT_EQUIVALENT", VerificationVerdict::NotEquivalent)
+        .value("INCONCLUSIVE", VerificationVerdict::Inconclusive)
+        .value("UNSUPPORTED", VerificationVerdict::Unsupported);
+    nb::enum_<VerificationMethod>(m, "VerificationMethod",
+                                  "Decision diagram verification method.")
+        .value("AUTO", VerificationMethod::Auto)
+        .value("CONSTRUCTION", VerificationMethod::Construction)
+        .value("ALTERNATING", VerificationMethod::Alternating)
+        .value("SIMULATION", VerificationMethod::Simulation);
+    nb::enum_<VerificationRelation>(m, "VerificationRelation",
+                                    "Observations to compare.")
+        .value("COHERENT", VerificationRelation::Coherent)
+        .value("TERMINAL_PROBABILITIES",
+               VerificationRelation::TerminalProbabilities);
+    nb::class_<SimulationCounterexample>(
+        m, "SimulationCounterexample",
+        "A product input that refutes equivalence.")
+        .def_ro("input", &SimulationCounterexample::input,
+                "Basis states in program qubit order.")
+        .def_ro("lower_bound", &SimulationCounterexample::lowerBound,
+                "Lower bound on the phase-minimized distance.");
+    nb::class_<VerificationResult>(m, "VerificationResult",
+                                   "Numerical evidence for one comparison.")
+        .def_ro("verdict", &VerificationResult::verdict,
+                "The outcome of verification.")
+        .def_ro("distance", &VerificationResult::distance,
+                "Normalized distance, when computed.")
+        .def_ro("counterexample", &VerificationResult::counterexample,
+                "The refuting input, if found by simulation.")
+        .def("__bool__", [](const VerificationResult&) -> bool {
+          throw nb::type_error("inspect result.verdict explicitly");
+        });
+
+    const VerificationOptions defaults;
+    const auto bindVerify = [&](auto& scope, auto... first) {
+      scope.def(
+          "verify", PythonInputAdapter<&verifyPrograms>{inputTypes}, first...,
+          "after"_a, nb::kw_only(), "method"_a = defaults.method,
+          "relation"_a = defaults.relation, "tolerance"_a = defaults.tolerance,
+          "zero_inputs"_a = nb::tuple(), "observed_outputs"_a = nb::tuple(),
+          "max_simulation_samples"_a = defaults.maxSimulationSamples,
+          "workers"_a = defaults.workers,
+          "max_steps"_a = defaults.limits.maxSteps,
+          "max_call_depth"_a = defaults.limits.maxCallDepth,
+          "max_qubits"_a = defaults.limits.maxQubits,
+          sizeof...(first) == 0
+              ? "Compare this program with another compiler input using "
+                ":func:`verify`."
+              :
+              R"pb(Compare two compiler inputs without consuming them.
+
+QCO programs are borrowed. Other inputs are lowered to QCO without
+optimization. Bind classical parameters before calling. Use separate
+programs for concurrent calls.
+
+Args:
+    before: The original compiler input.
+    after: The candidate compiler input.
+    method: Select a checker or let AUTO choose.
+    relation: Compare coherent maps or joint terminal probabilities.
+    tolerance: Maximum accepted normalized Frobenius distance.
+    zero_inputs: Program qubits initialized to zero. All others are free.
+    observed_outputs: Terminal (result, bit) pairs. Empty selects all bits.
+    max_simulation_samples: Product inputs to try. Zero disables sampling.
+    workers: Maximum concurrent checkers including the caller.
+    max_steps: Execution steps per program.
+    max_call_depth: Call depth per program.
+    max_qubits: Qubits per program including workspace.
+
+Returns:
+    A result that distinguishes global phase for coherent comparisons.
+    Inspect its verdict explicitly. Passing simulation samples, uncertain
+    distances and exhausted limits cannot establish equivalence.
+
+Raises:
+    ValueError: If the options or verification inputs are invalid.
+    RuntimeError: If a program was consumed or cannot be imported.)pb");
+    };
+    bindVerify(m, "before"_a);
+    bindVerify(qcProgram);
+    bindVerify(qcoProgram);
+    bindVerify(jeffProgram);
+    bindVerify(openQASMProgram);
+  }
 
   m.def("build_functionality",
         PythonInputAdapter<&buildDenseFunctionality>{inputTypes}, "program"_a,
