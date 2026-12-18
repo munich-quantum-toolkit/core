@@ -99,8 +99,10 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       Static-only targets use a local pointer array for runtime indices.
     - Local qubit-reference buffers support loads, stores, and shape casts without
       allocating qubits.
-    - Measurements use static result IDs, including fixed-width returned Result
-      arrays. Non-output measurements share one reusable scratch ID.
+    - When all measurements write directly to Result arrays and the target
+      permits dynamic result management, the runtime allocates the arrays
+      and releases them after output recording. Otherwise measurements use
+      static result IDs. Non-output measurements share one reusable scratch ID.
     - Measurement results may be used as classical values to drive conditional branches.
     - Constant classical tensors and element reads are lowered to constant LLVM
       arrays and loads, including reads with runtime indices. Other classical

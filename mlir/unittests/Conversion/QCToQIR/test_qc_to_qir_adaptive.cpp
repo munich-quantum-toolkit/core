@@ -517,9 +517,15 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*converted)));
   EXPECT_TRUE(succeeded(verify(*converted)));
   LLVM::CallOp measurementCall;
+  LLVM::CallOp record;
+  LLVM::CallOp release;
   converted->walk([&](LLVM::CallOp call) {
     if (call.getCallee() == mlir::qir::QIR_MEASURE) {
       measurementCall = call;
+    } else if (call.getCallee() == mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT) {
+      record = call;
+    } else if (call.getCallee() == mlir::qir::QIR_RESULT_ARRAY_RELEASE) {
+      release = call;
     }
   });
   ASSERT_TRUE(measurementCall);
@@ -531,7 +537,12 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_EQ(resultSlot.getDynamicIndices().size(), 1U);
   EXPECT_TRUE(isa<BlockArgument>(resultSlot.getDynamicIndices().front()));
   EXPECT_TRUE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
-      mlir::qir::QIR_RESULT_ARRAY_RECORD_OUTPUT));
+      mlir::qir::QIR_RESULT_ARRAY_ALLOC));
+  ASSERT_TRUE(record);
+  ASSERT_TRUE(release);
+  EXPECT_EQ(record.getOperand(1), release.getOperand(1));
+  ASSERT_EQ(record->getBlock(), release->getBlock());
+  EXPECT_TRUE(record->isBeforeInBlock(release));
   EXPECT_FALSE(converted->lookupSymbol<LLVM::LLVMFuncOp>(
       mlir::qir::QIR_BOOL_RECORD_OUTPUT));
 }
@@ -1029,6 +1040,8 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     EXPECT_TRUE(succeeded(verify(*module)));
     EXPECT_TRUE(
         module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_WRITE_RESULT));
+    EXPECT_FALSE(module->lookupSymbol<LLVM::LLVMFuncOp>(
+        mlir::qir::QIR_RESULT_ARRAY_ALLOC));
   }
 }
 

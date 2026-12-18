@@ -59,6 +59,9 @@ struct LoweringState {
   /// The runtime cannot mix static and dynamic qubit management.
   bool dynamicQubits = false;
 
+  /// Use runtime allocation only when all Results can use arrays.
+  bool dynamicResults = false;
+
   std::optional<CompilerTarget> nativeTarget;
 
   /// Whether the target confirms support for classical result writes.

@@ -120,6 +120,8 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
   };
   const bool supports21 =
       !payload || payload->versionRange()->contains(llvm::VersionTuple(2, 1));
+  state.dynamicResults = supports21 && permits("qir.arrays") &&
+                         permits("qir.dynamic-result-management");
   state.useWritableResults = payload && payload->optionalCapabilitiesKnown() &&
                              supports21 && permits("qir.writable-results") &&
                              permits("qir.arrays");
@@ -268,16 +270,14 @@ static Value resolveRegisterMeasurement(LoweringState& state, MeasureOp op,
   return result;
 }
 
-/// Allocate the register and retain its size for releases through shape casts.
-static Value allocateQubitArray(memref::AllocOp op, Value size,
-                                LoweringState& state,
-                                ConversionPatternRewriter& rewriter) {
-  auto loc = op.getLoc();
-  auto ptrType = LLVM::LLVMPointerType::get(op.getContext());
+/// Allocate a qubit or result array in caller-provided storage.
+static Value allocateArray(Operation* op, Value size, StringRef allocator,
+                           ConversionPatternRewriter& rewriter) {
+  auto loc = op->getLoc();
+  auto ptrType = LLVM::LLVMPointerType::get(op->getContext());
   auto array = LLVM::AllocaOp::create(rewriter, loc, ptrType, ptrType, size);
-  state.qregSizes.try_emplace(array.getResult(), size);
   auto zero = LLVM::ZeroOp::create(rewriter, loc, ptrType);
-  if (!createCall(rewriter, op, QIR_QUBIT_ARRAY_ALLOC, {size, array, zero})) {
+  if (!createCall(rewriter, op, allocator, {size, array, zero})) {
     return {};
   }
   return array.getResult();
@@ -296,12 +296,26 @@ static LogicalResult reserveRegisterResults(ModuleOp moduleOp,
     }
     reg.staticResults = state.profile == QIRProfile::Base ||
                         hasOnlyStaticResults(cast<cbit::AllocOp>(allocation));
+    if (reg.staticResults) {
+      state.dynamicResults = false;
+    }
     reg.resultOffset = state.staticRegisterResults;
     if (reg.size >
         std::numeric_limits<int64_t>::max() - state.staticRegisterResults) {
       return moduleOp.emitError("static result IDs exceed the supported range");
     }
     state.staticRegisterResults += reg.size;
+  }
+  // An unfused measurement needs a scalar or scratch ID. Static and dynamic
+  // Results cannot coexist in the same QIR module.
+  if (state.dynamicResults && state.staticRegisterResults != 0 &&
+      moduleOp
+          .walk([](MeasureOp measure) {
+            return getFusedStores(measure).empty() ? WalkResult::interrupt()
+                                                   : WalkResult::advance();
+          })
+          .wasInterrupted()) {
+    state.dynamicResults = false;
   }
   return success();
 }
@@ -360,8 +374,22 @@ struct ConvertCBitAllocOp final : StatefulOpConversionPattern<cbit::AllocOp> {
       return success();
     }
 
-    reg.array = createPointerArray(rewriter, loc, reg.resultOffset, reg.size,
-                                   QIR_RESULT_STORE_ATTR);
+    if (state.dynamicResults) {
+      auto size = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
+                                           reg.size);
+      reg.array = allocateArray(op, size, QIR_RESULT_ARRAY_ALLOC, rewriter);
+      if (!reg.array) {
+        return failure();
+      }
+      rewriter.setInsertionPoint(state.outputBlock->getTerminator());
+      if (!createCall(rewriter, op, QIR_RESULT_ARRAY_RELEASE,
+                      {size, reg.array})) {
+        return failure();
+      }
+    } else {
+      reg.array = createPointerArray(rewriter, loc, reg.resultOffset, reg.size,
+                                     QIR_RESULT_STORE_ATTR);
+    }
     rewriter.replaceOp(op, reg.array);
     return success();
   }
@@ -404,10 +432,12 @@ struct ConvertMemRefAllocOp final
       auto size = ShapedType::isDynamic(width)
                       ? adaptor.getDynamicSizes().front()
                       : constant(width);
-      array = allocateQubitArray(op, size, state, rewriter);
+      array = allocateArray(op, size, QIR_QUBIT_ARRAY_ALLOC, rewriter);
       if (!array) {
         return failure();
       }
+      // Retain the size for releases through shape casts.
+      state.qregSizes.try_emplace(array, size);
     }
     if (direct) {
       // Preserve wire order and compact sparse registers in both modes.
