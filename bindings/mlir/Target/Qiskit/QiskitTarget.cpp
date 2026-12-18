@@ -60,6 +60,11 @@ nativeArguments(const mlir::NativeGateAlias& alias, nb::handle parameters) {
   return arguments;
 }
 
+static nb::object projectedTargetType() {
+  return nb::module_::import_("mqt.core._qiskit_target")
+      .attr("ProjectedTarget");
+}
+
 static constexpr double SECONDS_PER_CALIBRATION_TICK = 1e-12;
 
 [[nodiscard]] static std::optional<uint64_t> calibrationTime(nb::handle value) {
@@ -103,6 +108,10 @@ readOperations(VersionedTranslation& translation, nb::handle target,
   const nb::object parameterExpressionType =
       circuit.attr("ParameterExpression");
   const nb::object available = target.attr("operation_names");
+  const auto variantKeys =
+      nb::isinstance(target, projectedTargetType())
+          ? nb::cast<nb::frozenset>(target.attr("variant_keys"))
+          : nb::frozenset();
   const bool selected = !operationNames.is_none();
   std::map<std::string, bool> names;
   if (selected) {
@@ -135,11 +144,15 @@ readOperations(VersionedTranslation& translation, nb::handle target,
         nb::cast<size_t>(instruction.attr("num_qubits")) > *nativeWidth) {
       continue;
     }
-    const auto properties = nb::cast<nb::dict>(target[nb::cast(operationName)]);
+    const auto key = nb::cast(operationName);
+    const auto properties = nb::cast<nb::dict>(target[key]);
+    const auto gateName = variantKeys.contains(key)
+                              ? nb::cast<std::string>(instruction.attr("name"))
+                              : operationName;
     const bool global = properties.contains(nb::none());
     const auto instructionType =
         instruction.is_type() ? nb::handle(instruction) : instruction.type();
-    const auto alias = mlir::nativeGateAlias(operationName);
+    const auto alias = mlir::nativeGateAlias(gateName);
     const bool nativeAlias =
         alias && nb::isinstance(instruction, circuit.attr("Gate")) &&
         nb::cast<size_t>(instruction.attr("num_qubits")) == alias->numQubits &&
@@ -150,7 +163,7 @@ readOperations(VersionedTranslation& translation, nb::handle target,
             nativeArguments(*alias, instruction.attr("params")));
     const bool isDelay = nb::isinstance(instruction, delayType);
     const auto nativeName =
-        nativeAlias ? std::optional(operationName)
+        nativeAlias ? std::optional(gateName)
         : isDelay   ? std::optional<std::string>("delay")
         : nb::isinstance(instruction, measureType)
             ? std::optional<std::string>("measure")
@@ -303,12 +316,12 @@ readOperations(VersionedTranslation& translation, nb::handle target,
     // Keep those placements first for lookup and retain the global fallback.
     if (global && !siteTuples.empty()) {
       operations.push_back(unwrap(Target::OperationCapability::create(
-          operationName, arity, numParameters, std::exchange(siteTuples, {}),
+          gateName, arity, numParameters, std::exchange(siteTuples, {}),
           std::nullopt, std::nullopt, fixedParameters, nativeName,
           parameterBounds)));
     }
     auto capability = unwrap(Target::OperationCapability::create(
-        operationName, arity, numParameters, std::move(siteTuples),
+        gateName, arity, numParameters, std::move(siteTuples),
         operationDuration, operationFidelity, std::move(fixedParameters),
         nativeName, std::move(parameterBounds)));
     operations.push_back(std::move(capability));
@@ -631,6 +644,7 @@ static nb::object projectTarget(
   llvm::MapVector<std::string, std::vector<TargetInstruction>,
                   llvm::StringMap<unsigned>>
       instructions;
+  bool hasVariants = false;
   const auto add = [&](const Target::OperationCapability& capability,
                        const std::string& name, nb::object operation) {
     const bool isClass = operation.is_type();
@@ -690,6 +704,7 @@ static nb::object projectTarget(
         .bounds = {bounds.begin(), bounds.end()},
         .properties = std::move(properties),
     };
+    hasVariants |= !variants.empty();
     // Qiskit looks up variable-width gates such as MCX by their base name.
     variants.insert(isClass ? variants.begin() : variants.end(),
                     std::move(entry));
@@ -707,6 +722,10 @@ static nb::object projectTarget(
   std::vector<std::pair<const Target::OperationCapability*, std::string>>
       variadicGates;
   for (const auto& capability : target.operations()) {
+    // Reserve real names even when the target uses a different spelling.
+    if (capability.name().contains('_')) {
+      instructions.try_emplace(capability.name().str());
+    }
     if (capability.canonicalName() == "barrier") {
       continue;
     }
@@ -814,9 +833,12 @@ static nb::object projectTarget(
     }
     coherence = properties;
   }
-  auto result = transpiler.attr("Target")(
-      nb::arg("description") = description, nb::arg("num_qubits") = width,
-      nb::arg("qubit_properties") = coherence);
+  const nb::object targetType =
+      hasVariants ? projectedTargetType() : transpiler.attr("Target");
+  nb::set variantKeys;
+  auto result = targetType(nb::arg("description") = description,
+                           nb::arg("num_qubits") = width,
+                           nb::arg("qubit_properties") = coherence);
 
   // Signature variants of one name get suffixes; the unrestricted one first.
   for (const auto& [baseName, variants] : instructions) {
@@ -834,6 +856,9 @@ static nb::object projectTarget(
             ++suffix;
           }
           name += "_" + std::to_string(suffix);
+          if (restricted) {
+            variantKeys.add(name);
+          }
         }
         ++suffix;
         if (instruction.isClass) {
@@ -851,6 +876,9 @@ static nb::object projectTarget(
     }
   }
 
+  if (!variantKeys.empty()) {
+    result.attr("variant_keys") = nb::frozenset(variantKeys);
+  }
   return result;
 }
 
