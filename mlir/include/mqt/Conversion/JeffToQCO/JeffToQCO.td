@@ -26,7 +26,9 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     - Live old or duplicate array operands across mutating control-flow regions require numeric literals or zero arrays
 
     Only the entry point remains public. Calls use `func.call`, since `jeff`
-    does not declare unitarity.
+    does not declare unitarity. A caller allocates fresh destinations and
+    helpers borrow the underlying wires in order.
+    Allocation sizes must be computable by the caller without side effects.
 
     Positive-width Boolean arrays become CBit registers. Other static arrays
     use stack memrefs, except that programs with other array arguments or

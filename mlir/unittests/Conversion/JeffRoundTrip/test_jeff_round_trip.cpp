@@ -10,6 +10,7 @@
 
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
+#include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
@@ -1547,11 +1548,152 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   EXPECT_EQ(histogram->at("1"), 16);
 }
 
+TEST_F(JeffRoundTripTest, BorrowsRegisterAllocatedByHelper) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %n = arith.constant 2 : i32
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %reg, %wire = func.call @fresh(%n, %q) : (i32, !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %wire : !jeff.qubit
+        %out, %bit = func.call @read(%reg, %i) : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, i1)
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %bit : i1
+      }
+      func.func @fresh(%n: i32, %q: !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit) {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %wire = jeff.qubit_reset %q : !jeff.qubit
+        return %reg, %wire : !jeff.qureg<?>, !jeff.qubit
+      }
+      func.func @read(%reg: !jeff.qureg<?>, %i: i32) -> (!jeff.qureg<?>, i1) {
+        %rest, %q = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %out = jeff.qureg_insert_index(%i) %rest %wire : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out, %bit : !jeff.qureg<?>, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  PassManager pm(context.get());
+  pm.addPass(createJeffToQCO());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto fresh = program->lookupSymbol<func::FuncOp>("fresh");
+  ASSERT_TRUE(fresh);
+  ASSERT_EQ(fresh.getNumArguments(), 3U);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(fresh.getArgument(1).getType()));
+  auto read = program->lookupSymbol<func::FuncOp>("read");
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(read.getArgument(0).getType()));
+}
+
+TEST_F(JeffRoundTripTest, BorrowsReturnedAllocationsAcrossSharedCalls) {
+  for (bool measure : {false, true}) {
+    SCOPED_TRACE(measure);
+    const std::string source =
+        R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %q = func.call @outer() : () -> !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        return %bit : i1
+      }
+      func.func @outer() -> !jeff.qubit {
+        %a = func.call @pair() : () -> !jeff.qubit
+        %b = func.call @pair() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @pair() -> !jeff.qubit {
+        %a = func.call @new() : () -> !jeff.qubit
+        %b = func.call @new() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @new() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+    )mlir" +
+        std::string(measure ? R"mlir(
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        return %wire : !jeff.qubit)mlir"
+                            : "return %q : !jeff.qubit") +
+        R"mlir(
+      }
+    })mlir";
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto main = mlir::mqt::getEntryPoint(*program);
+    EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qco::AllocOp>()));
+    if (measure) {
+      auto leaf = program->lookupSymbol<func::FuncOp>("new");
+      ASSERT_TRUE(leaf);
+      EXPECT_EQ(leaf.getNumArguments(), 1U);
+      EXPECT_TRUE(llvm::hasSingleElement(leaf.getOps<qco::MeasureOp>()));
+      EXPECT_EQ(llvm::range_size(program->getOps<func::FuncOp>()), 4U);
+    } else {
+      EXPECT_TRUE(llvm::hasSingleElement(program->getOps<func::FuncOp>()));
+    }
+  }
+}
+
+TEST_F(JeffRoundTripTest, RejectsUnrepresentableReturnedStorage) {
+  const auto rejects = [&](const std::string& helper, const char* message) {
+    auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        jeff.qureg_free %r : !jeff.qureg<?>
+        return
+      }
+    )mlir" + helper + "}",
+                                               context.get());
+    ASSERT_TRUE(program);
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+    EXPECT_NE(diagnostics.find(message), std::string::npos) << diagnostics;
+  };
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        %one = arith.constant 1 : i32
+        %two = arith.constant 2 : i32
+        %size = jeff.int_select %bit, %one, %two : i32, i32 -> i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "computable by the caller");
+  rejects(R"mlir(
+      func.func @fresh() -> (!jeff.qureg<?> {test.resource}) {
+        %size = arith.constant 2 : i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "cannot redistribute attributes");
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "nonrecursive helper");
+}
+
 TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
-    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read"]} {
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read", "fresh", "alloc"]} {
       func.func @main() -> tensor<1xi1> {
-        %q = jeff.qubit_alloc : !jeff.qubit
+        %q = func.call @fresh() : () -> !jeff.qubit
         %wire, %bit = func.call @read(%q) {
           res_attrs = [{tag = "wire"}, {tag = "bit"}]
         } : (!jeff.qubit) -> (!jeff.qubit, i1)
@@ -1572,6 +1714,17 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
         %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
         return %out, %bit : !jeff.qubit, i1
       }
+      func.func @fresh() -> !jeff.qubit {
+        %ancilla = func.call @alloc() : () -> !jeff.qubit
+        %q = func.call @alloc() : () -> !jeff.qubit
+        jeff.qubit_free %ancilla : !jeff.qubit
+        return %q : !jeff.qubit
+      }
+      func.func @alloc() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %zero = jeff.qubit_reset %q : !jeff.qubit
+        return %zero : !jeff.qubit
+      }
     })mlir",
                                              context.get());
   ASSERT_TRUE(program);
@@ -1582,8 +1735,11 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
   EXPECT_TRUE(helper.getResultAttr(0, "test.bit"));
   EXPECT_TRUE(helper.getResultAttr(1, "test.wire"));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  auto call = *main.getOps<func::CallOp>().begin();
-  auto attrs = call.getResAttrsAttr();
+  auto calls = main.getOps<func::CallOp>();
+  auto read = llvm::find_if(
+      calls, [](func::CallOp call) { return call.getCallee() == "read"; });
+  ASSERT_NE(read, calls.end());
+  auto attrs = (*read).getResAttrsAttr();
   ASSERT_TRUE(attrs);
   EXPECT_EQ(cast<DictionaryAttr>(attrs[0]).get("tag"),
             StringAttr::get(context.get(), "bit"));

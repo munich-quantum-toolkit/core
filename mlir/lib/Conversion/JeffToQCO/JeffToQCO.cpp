@@ -18,6 +18,7 @@
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -1392,9 +1393,10 @@ protected:
       return;
     }
 
-    if (failed(deserializeLayout(moduleOp, discardLayout))) {
-      signalPassFailure();
-      return;
+    if (failed(deserializeLayout(moduleOp, discardLayout)) ||
+        (!llvm::hasSingleElement(moduleOp.getOps<func::FuncOp>()) &&
+         failed(qco::normalizeQuantumReturns(moduleOp)))) {
+      return signalPassFailure();
     }
     moduleOp->removeAttr("jeff.entrypoint");
     moduleOp->removeAttr("jeff.strings");

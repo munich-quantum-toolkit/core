@@ -192,6 +192,10 @@ possible extension. The conversion currently supports:
 split position can be a runtime integer. Joining independent registers or
 reversing the two slices preserves the requested wire order.
 
+When a helper returns fresh storage, the caller allocates it and the helper
+borrows it. The size must be computable from constants and arguments without
+side effects.
+
 The following limits affect interchange:
 
 - Import rejects live old array values across mutating control flow and shared
