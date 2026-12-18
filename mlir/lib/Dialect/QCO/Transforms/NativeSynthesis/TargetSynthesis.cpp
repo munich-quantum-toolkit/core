@@ -2552,12 +2552,9 @@ protected:
         }
       }
 
-      phases.flush(rewriter);
       // Fuse local gates before moving frames to avoid extra pulses.
-      if (targetBasis && (failed(decomposition::propagateZFrames(
-                              rewriter, moduleOp, target)) ||
-                          failed(prepareGlobalPhases(moduleOp, dropGlobalPhases,
-                                                     &rewriter)))) {
+      if (targetBasis &&
+          failed(decomposition::propagateZFrames(rewriter, moduleOp, target))) {
         return signalPassFailure();
       }
       if (!cleanup_ || paired || target.entanglerCandidates().empty() ||
@@ -2575,6 +2572,12 @@ protected:
         break;
       }
       edits->apply(emission, *emissionBasis);
+    }
+    // Pairing only follows qubit wires, so normalize global phases once.
+    phases.flush(rewriter);
+    if (targetBasis &&
+        failed(prepareGlobalPhases(moduleOp, dropGlobalPhases, &rewriter))) {
+      return signalPassFailure();
     }
     // Uniform capabilities cover both directions of every legal coupling.
     if (emission.needsOrientation && !uniform &&
