@@ -187,14 +187,21 @@ TEST_F(CompilerPipelineTest, AdaptiveQIRBorrowsQuantumRegisters) {
     }
   })mlir");
   MQT_ASSERT_SUCCESS(qc);
-  auto direct = value(std::move(*qc).intoQIR(QIRProfile::Adaptive));
+  auto direct = value(qc->copy().intoQIR(QIRProfile::Adaptive));
   ASSERT_TRUE(direct.module().lookupSymbol<LLVM::LLVMFuncOp>("flip"));
-  const auto ir = value(std::move(direct).intoLLVMIR());
-  auto session = value(::qir::JitSession::create(
-      ir, "borrowed-register", ::qir::Execution::Sampling, 42));
-  std::vector<std::string> samples;
-  ASSERT_EQ(value(session->sample(1, samples)), 0);
-  EXPECT_EQ(samples, (std::vector<std::string>{"1"}));
+  ASSERT_TRUE(succeeded(runWithPassManager(qc->module(), addAdaptiveQIRInliner,
+                                           "failed to inline adaptive calls")));
+  EXPECT_TRUE(qc->module().lookupSymbol<func::FuncOp>("flip"));
+  EXPECT_TRUE(qc->module().lookupSymbol<func::FuncOp>("twice"));
+  auto prepared = value(std::move(*qc).intoQIR(QIRProfile::Adaptive));
+  for (auto* qir : {&direct, &prepared}) {
+    const auto ir = value(std::move(*qir).intoLLVMIR());
+    auto session = value(::qir::JitSession::create(
+        ir, "borrowed-register", ::qir::Execution::Sampling, 42));
+    std::vector<std::string> samples;
+    ASSERT_EQ(value(session->sample(1, samples)), 0);
+    EXPECT_EQ(samples, (std::vector<std::string>{"1"}));
+  }
 }
 
 TEST_F(CompilerPipelineTest, BorrowedArrayViewsPreserveAliasesInQIRAndJeff) {

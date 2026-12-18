@@ -24,13 +24,13 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/IntegerExpressions.h"
+#include "mqt/Support/Passes.h"
 
 #include "jeff/Conversion/NativeToJeff/NativeToJeff.h"
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Metadata.hpp"
 
-#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -69,7 +69,6 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -1549,24 +1548,10 @@ protected:
       return llvm::any_of(function.getArgumentTypes(),
                           llvm::IsaPred<MemRefType>);
     };
-    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), borrowsArray)) {
-      const InlinerConfig config;
-      Inliner inliner(
-          moduleOp, getAnalysis<CallGraph>(), *this, getAnalysisManager(),
-          [](Pass& pass, OpPassManager& pipeline, Operation* operation) {
-            return cast<QCOToJeff>(pass).runPipeline(pipeline, operation);
-          },
-          config,
-          [&](const Inliner::ResolvedCall& call) {
-            // jeff arrays have value semantics. Inline just the borrows.
-            auto target = dyn_cast<func::FuncOp>(
-                call.targetNode->getCallableRegion()->getParentOp());
-            return target && borrowsArray(target);
-          });
-      if (failed(inliner.doInlining())) {
-        signalPassFailure();
-        return;
-      }
+    // jeff arrays have value semantics.
+    if (failed(inlineHelpers(moduleOp, *this, getAnalysisManager(),
+                             borrowsArray))) {
+      return signalPassFailure();
     }
 
     if (hasArrays) {

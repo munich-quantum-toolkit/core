@@ -508,11 +508,7 @@ FailureOr<CompilerProgram> exportQCProgram(QCProgram qc, ProgramFormat output,
 /// A custom pipeline replaces the default optimizations. Its output is
 /// verified because it may not preserve QCO linearity.
 static void populateQCOOptimizationPipeline(OpPassManager& pm,
-                                            std::string_view qcoPipeline,
-                                            bool inlineCalls) {
-  if (inlineCalls) {
-    pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
-  }
+                                            std::string_view qcoPipeline) {
   // Optimizations need promoted classical values, not compact storage.
   populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
   if (qcoPipeline == "mqt-qco-default") {
@@ -544,8 +540,6 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   const bool fromJeff = std::holds_alternative<JeffProgram>(program);
   const bool openQASMOutput =
       output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;
-  const bool qirOutput =
-      output == ProgramFormat::QIRBase || output == ProgramFormat::QIRAdaptive;
   auto storage = std::visit(
       // Every program branch forwards the consumed value.
       // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
@@ -587,9 +581,12 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
       }
       addExportCompilation(pm, options.mapping, cleanup ? &*cleanup : nullptr);
     } else {
-      populateQCOOptimizationPipeline(pm, qcoPipeline,
-                                      /*inlineCalls=*/qirOutput ||
-                                          openQASMOutput);
+      if (output == ProgramFormat::QIRAdaptive) {
+        addAdaptiveQIRInliner(pm);
+      } else if (output == ProgramFormat::QIRBase || openQASMOutput) {
+        pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+      }
+      populateQCOOptimizationPipeline(pm, qcoPipeline);
     }
     if (output == ProgramFormat::QCOOptimized) {
       return;
