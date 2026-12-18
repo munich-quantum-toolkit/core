@@ -32,6 +32,7 @@ add_mlir_library(
   MLIRSCFDialect
   MLIRSCFTransforms
   MLIRSCFUtils
+  MLIRTensorDialect
   MLIRTransforms
   MLIRTransformUtils
   DEPENDS
