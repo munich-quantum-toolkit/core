@@ -19,7 +19,6 @@ namespace mqt {
 namespace nb = nanobind;
 
 // forward declarations
-void registerBell(const nb::module_& m);
 void registerBV(const nb::module_& m);
 void registerDJ(const nb::module_& m);
 void registerFanOut(const nb::module_& m);
@@ -39,7 +38,6 @@ void registerRippleCarryAdder(const nb::module_& m);
 void registerRouting(const nb::module_& m);
 void registerShor(nb::module_& m);
 void registerSimon(const nb::module_& m);
-void registerSuperdenseCoding(const nb::module_& m);
 void registerTeleportation(const nb::module_& m);
 void registerWState(const nb::module_& m);
 
@@ -65,9 +63,6 @@ void registerBench(nb::module_& m) {
               "The squared Hellinger fidelity with the ideal distribution.")
       .def_ro("success_probability", &bench::Evaluation::successProbability,
               "The observed success probability, when defined.");
-
-  registerBell(
-      m.def_submodule("bell", "Bell-pair benchmark instances and options."));
 
   const nb::module_ bv = m.def_submodule(
       "bv", "Bernstein--Vazirani benchmark instances and options.");
@@ -145,10 +140,6 @@ void registerBench(nb::module_& m) {
 
   registerSimon(
       m.def_submodule("simon", "Simon benchmark instances and options."));
-
-  registerSuperdenseCoding(
-      m.def_submodule("superdense_coding",
-                      "Superdense coding benchmark instances and options."));
 
   const nb::module_ teleportation = m.def_submodule(
       "teleportation", "Quantum teleportation benchmark instance.");

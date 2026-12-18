@@ -11,7 +11,6 @@
 #include "bench/JSON.hpp"
 
 #include "bench/BV.hpp"
-#include "bench/Bell.hpp"
 #include "bench/DJ.hpp"
 #include "bench/Evaluation.hpp"
 #include "bench/FanOut.hpp"
@@ -30,7 +29,6 @@
 #include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
-#include "bench/SuperdenseCoding.hpp"
 #include "bench/Teleportation.hpp"
 #include "bench/WState.hpp"
 
@@ -248,19 +246,6 @@ bool sizeValue(const Json& parameters, llvm::StringRef key, size_t& out,
     }
   }
   return root;
-}
-
-[[nodiscard]] llvm::Expected<Bell>
-parseBellParameters(const Json& parameters, std::string_view source) {
-  BellOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  if (!keys(parameters, {"pairs"}, path) ||
-      !sizeValue(parameters, "pairs", options.pairs, path)) {
-    return diagnostic.getError();
-  }
-  return withParameterSource(source, Bell::create(options));
 }
 
 [[nodiscard]] llvm::Expected<BV> parseBVParameters(const Json& parameters,
@@ -598,22 +583,6 @@ parseSimonParameters(const Json& parameters, std::string_view source) {
   return withParameterSource(source, Simon::create(std::move(options)));
 }
 
-[[nodiscard]] llvm::Expected<SuperdenseCoding>
-parseSuperdenseCodingParameters(const Json& parameters,
-                                std::string_view source) {
-  SuperdenseCodingOptions options{};
-  const auto diagnosticSource = std::string(source) + ":$/parameters";
-  llvm::json::Path::Root diagnostic(diagnosticSource);
-  const llvm::json::Path path(diagnostic);
-  llvm::json::ObjectMapper object(parameters, path);
-  if (!object || !keys(parameters, {"message"}, path) ||
-      !object.map("message", options.message)) {
-    return diagnostic.getError();
-  }
-  return withParameterSource(source,
-                             SuperdenseCoding::create(std::move(options)));
-}
-
 [[nodiscard]] llvm::Expected<WState>
 parseWStateParameters(const Json& parameters, std::string_view source) {
   WStateOptions options{};
@@ -727,10 +696,6 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 [[nodiscard]] Json parametersJSON(const Shor& benchmark) {
   const auto& options = benchmark.options();
   return llvm::json::Object{{"number", options.number}, {"base", options.base}};
-}
-
-[[nodiscard]] Json parametersJSON(const Bell& benchmark) {
-  return llvm::json::Object{{"pairs", benchmark.options().pairs}};
 }
 
 [[nodiscard]] Json parametersJSON(const BV& benchmark) {
@@ -871,10 +836,6 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
   };
 }
 
-[[nodiscard]] Json parametersJSON(const SuperdenseCoding& benchmark) {
-  return llvm::json::Object{{"message", benchmark.options().message}};
-}
-
 [[nodiscard]] Json parametersJSON(const Teleportation& /*unused*/) {
   return llvm::json::Object{};
 }
@@ -925,10 +886,6 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
       {"outcome_order", "big_endian"}, {"output", benchmark.output().name},
       {"version", uint64_t{1}},
   };
-}
-
-[[nodiscard]] Json referenceJSON(const Bell& benchmark) {
-  return analyticReferenceJSON(benchmark.output(), "bell_pairs");
 }
 
 [[nodiscard]] Json referenceJSON(const BV& benchmark) {
@@ -992,11 +949,6 @@ parseTeleportationParameters(const Json& parameters, std::string_view source) {
 
 [[nodiscard]] Json referenceJSON(const Simon& benchmark) {
   return analyticReferenceJSON(benchmark.output(), "simon");
-}
-
-[[nodiscard]] Json referenceJSON(const SuperdenseCoding& benchmark) {
-  return analyticReferenceJSON(benchmark.output(), "superdense_coding",
-                               benchmark.options().message);
 }
 
 [[nodiscard]] Json referenceJSON(const Teleportation& benchmark) {
@@ -1125,25 +1077,6 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
       {"minLength", minLength},
       {"maxLength", maxLength},
   };
-}
-
-[[nodiscard]] Json bellInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<Bell>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "pairs",
-                  llvm::json::Object{
-                      {"maximum", BellOptions::MAX_PAIRS},
-                      {"minimum", 1},
-                      {"type", "integer"},
-                  },
-              },
-          },
-      },
-      {"required", llvm::json::Array{"pairs"}},
-  });
 }
 
 [[nodiscard]] Json bvInstanceSpecificationSchema() {
@@ -1767,21 +1700,6 @@ baseInstanceSpecificationSchema(llvm::json::Object parameters) {
           },
       },
       {"required", llvm::json::Array{"hidden_bitstring"}},
-  });
-}
-
-[[nodiscard]] Json superdenseCodingInstanceSpecificationSchema() {
-  return baseInstanceSpecificationSchema<SuperdenseCoding>(llvm::json::Object{
-      {
-          "properties",
-          llvm::json::Object{
-              {
-                  "message",
-                  bitstringSchema(2, SuperdenseCodingOptions::MAX_BITS),
-              },
-          },
-      },
-      {"required", llvm::json::Array{"message"}},
   });
 }
 

@@ -15,7 +15,6 @@ from fractions import Fraction
 import pytest
 
 from mqt.core.bench import (
-    bell,
     bv,
     dj,
     fan_out,
@@ -32,15 +31,13 @@ from mqt.core.bench import (
     repeat_until_success,
     ripple_carry_adder,
     simon,
-    superdense_coding,
     teleportation,
     w_state,
 )
 from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
-    bell.Bell
-    | bv.BV
+    bv.BV
     | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
@@ -56,7 +53,6 @@ ReferenceBenchmark = (
     | repeat_until_success.RepeatUntilSuccess
     | ripple_carry_adder.RippleCarryAdder
     | simon.Simon
-    | superdense_coding.SuperdenseCoding
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -65,7 +61,6 @@ ReferenceBenchmark = (
 @pytest.mark.parametrize(
     "benchmark",
     [
-        pytest.param(bell.Bell(bell.Options(pairs=2)), id="bell"),
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
         pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
@@ -103,9 +98,6 @@ ReferenceBenchmark = (
             id="ripple-carry-adder",
         ),
         pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
-        pytest.param(
-            superdense_coding.SuperdenseCoding(superdense_coding.Options(message="1011")), id="superdense-coding"
-        ),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

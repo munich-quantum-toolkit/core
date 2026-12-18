@@ -8,7 +8,6 @@
 
 """Typed benchmark instances and references."""
 
-from mqt.core.bench import bell as bell
 from mqt.core.bench import bv as bv
 from mqt.core.bench import dj as dj
 from mqt.core.bench import fan_out as fan_out
@@ -28,7 +27,6 @@ from mqt.core.bench import ripple_carry_adder as ripple_carry_adder
 from mqt.core.bench import routing as routing
 from mqt.core.bench import shor as shor
 from mqt.core.bench import simon as simon
-from mqt.core.bench import superdense_coding as superdense_coding
 from mqt.core.bench import teleportation as teleportation
 from mqt.core.bench import w_state as w_state
 

@@ -18,15 +18,13 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
 #include <cstdint>
-#include <ranges>
 #include <string_view>
 
 namespace mqt::bench::detail {
@@ -36,17 +34,14 @@ using namespace mlir;
 Bitstring::Bitstring(qc::QCProgramBuilder& builder, std::string_view bits,
                      bool zeroExtend)
     : builder_(builder) {
-  SmallVector<bool> values;
-  values.reserve(bits.size() + static_cast<size_t>(zeroExtend));
-  for (const char bit : bits | std::views::reverse) {
-    values.push_back(bit == '1');
-  }
+  auto values = llvm::map_to_vector(llvm::reverse(bits),
+                                    [](char bit) { return bit == '1'; });
   if (zeroExtend) {
     values.push_back(false);
   }
   const auto type = RankedTensorType::get({static_cast<int64_t>(values.size())},
                                           builder.getI1Type());
-  auto value = DenseElementsAttr::get(type, ArrayRef<bool>(values));
+  auto value = DenseElementsAttr::get(type, values);
   bits_ = arith::ConstantOp::create(builder, value).getResult();
 }
 
