@@ -36,8 +36,8 @@ class Operation;
 
 namespace mlir::qco {
 
-/// Normalize private helpers to positional borrows by moving fresh
-/// storage to the caller.
+/// Normalize private helpers to positional borrows by moving fresh storage
+/// and returned views to the caller.
 [[nodiscard]] LogicalResult normalizeQuantumReturns(ModuleOp moduleOp);
 
 #define GEN_PASS_DECL

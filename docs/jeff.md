@@ -192,9 +192,12 @@ possible extension. The conversion currently supports:
 split position can be a runtime integer. Joining independent registers or
 reversing the two slices preserves the requested wire order.
 
-When a helper returns fresh storage, the caller allocates it and the helper
-borrows it. The size must be computable from constants and arguments without
-side effects.
+Helpers can borrow qubits, registers and views of static or dynamic width. When
+a helper returns fresh storage, the caller allocates it. The size must be
+computable from constants and arguments without side effects. The caller also
+constructs returned views and releases discarded pieces. A helper can compute
+the split position and return it alongside the updated register. When a view
+separates two computations, each can stay in a shared helper.
 
 The following limits affect interchange:
 

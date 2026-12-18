@@ -27,7 +27,8 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
 
     Only the entry point remains public. Calls use `func.call`, since `jeff`
     does not declare unitarity. A caller allocates fresh destinations and
-    helpers borrow the underlying wires in order.
+    constructs returned views. Helpers borrow the underlying wires in order.
+    Work on either side of a view can remain in separate shared functions.
     Allocation sizes must be computable by the caller without side effects.
 
     Positive-width Boolean arrays become CBit registers. Other static arrays
