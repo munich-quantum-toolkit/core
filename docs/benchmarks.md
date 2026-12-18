@@ -358,11 +358,14 @@ assert benchmark.generate().is_valid
 ### GHZ state preparation
 
 The `ghz` family prepares an equal superposition of the all-zero and all-one
-states. Choose `linear` for a chain of CNOTs, `star` to connect every qubit to
-the first, or `dynamic_linear` to use measurements and classical feedback on a
-line. The dynamic circuit measures parity on interior odd qubits. It uses the
-preceding parities to correct the even qubits, then entangles each odd qubit
-with its left neighbor. Only the final readout contributes to the score.
+states. Choose `linear` for a chain of CNOTs or `star` to connect the first
+qubit directly to all remaining qubits.
+
+The `measurement_based` option uses only nearest-neighbor gates on a line. Each
+interior odd qubit records whether its two even neighbors differ. The circuit
+measures these parities and uses their running XOR to align each even qubit with
+qubit zero. It then entangles each odd qubit with its left neighbor. Only the
+final measurements contribute to the score.
 
 In the Z basis, the all-zero and all-one strings each have probability one half.
 In the X basis, the outcomes are uniform over strings with even parity.
@@ -371,8 +374,8 @@ In the X basis, the outcomes are uniform over strings with even parity.
 from mqt.core.bench import ghz
 from mqt.core.mlir import sample
 
-dynamic = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.DYNAMIC_LINEAR))
-print(sample(dynamic.generate(), shots=1024, seed=17))
+state = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED))
+print(sample(state.generate(), shots=1024, seed=17))
 ```
 
 ### Grover search with weak measurement
@@ -635,31 +638,18 @@ total sum width, including an optional carry bit, is limited to 1024.
 
 ### Quantum Fourier transform
 
-The `qft` family transforms either a periodic input or a GHZ state. The `qubits`
-parameter sets the transform width and the number of output bits.
+The `qft` family applies a QFT to a uniform superposition of multiples of $2^k$,
+where `period_exponent` selects $k$. The opening example uses
+`Method.SEMICLASSICAL`; `Method.STANDARD` prepares the full input register
+before the transform and measurement.
 
-For a periodic input, set `period_exponent` to $k$ to prepare a uniform
-superposition of multiples of $2^k$. The standard method uses the full register.
-The {term}`semiclassical QFT` replaces controlled gates before measurement with
-classical feedback. For this input, MQT Core can also prepare each bit as needed
-and reuse one measured and reset qubit, as in the opening example. Both methods
-have the same output distribution.
-
-To transform an $n$-qubit GHZ state, set `input` to `qft.Input.GHZ` in Python or
-`"ghz"` in JSON and omit `period_exponent`. This input requires the standard
-method, which acts on the full GHZ register and swaps qubits into output order.
-For $N=2^n$, the probability of measuring integer $k$ is $2\cos^2(\pi k/N)/N$.
-At $k=N/2$ it is exactly zero. Widths from 1 to 359 keep the neighboring nonzero
-probabilities representable in double precision.
-
-```{code-cell} ipython3
-from mqt.core.bench import qft
-
-entangled = qft.QFT(qft.Options(qubits=3, input=qft.Input.GHZ))
-for k in range(8):
-    outcome = f"{k:03b}"
-    print(f"{outcome}  {entangled.probability(outcome):.4f}")
-```
+A {term}`semiclassical QFT` replaces controlled gates before measurement with
+single-qubit gates and classical feedback. This does not by itself require qubit
+reuse. MQT Core's benchmark also prepares its input one bit at a time, so its
+semiclassical implementation can measure, reset, and reuse a single qubit. Both
+methods produce `qubits` output bits and use the same reference distribution;
+`qubits` is the transform width, not necessarily the number of qubits needed by
+the implementation.
 
 ### Quantum phase estimation
 

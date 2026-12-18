@@ -27,39 +27,54 @@ namespace mqt::bench {
 
 using namespace mlir;
 
-static void prepareDynamicGHZ(qc::QCProgramBuilder& b, Value q, Value result,
-                              int64_t size) {
+static void prepareStaticGHZ(qc::QCProgramBuilder& b, Value q, int64_t size,
+                             GHZTopology topology) {
+  auto root = b.loadQubit(q, b.indexConstant(0));
+  b.h(root);
   auto one = b.indexConstant(1);
-  b.scfFor(0, size, 2, [&](Value i) { b.h(b.loadQubit(q, i)); });
-  // Each interior odd qubit records the parity of its even neighbors.
-  b.scfFor(1, size - 1, 2, [&](Value i) {
-    auto odd = b.loadQubit(q, i);
-    b.cx(b.loadQubit(q, arith::SubIOp::create(b, i, one)), odd);
-    b.cx(b.loadQubit(q, arith::AddIOp::create(b, i, one)), odd);
+  b.scfFor(one, size, one, [&](Value i) {
+    auto control = root;
+    if (topology == GHZTopology::Linear) {
+      auto previous = arith::SubIOp::create(b, i, one);
+      control = b.loadQubit(q, previous);
+    }
+    b.cx(control, b.loadQubit(q, i));
   });
-  b.scfFor(1, size, 2, [&](Value i) {
-    auto odd = b.loadQubit(q, i);
-    auto bit = b.measure(odd, result, i);
-    b.scfIf(bit, [&] { b.x(odd); });
-  });
-  // The prefix XOR aligns each even qubit with qubit zero. Final readout
-  // overwrites the intermediate parity bits in the result register.
+}
+
+static void prepareMeasurementBasedGHZ(qc::QCProgramBuilder& b, Value q,
+                                       int64_t size) {
+  auto one = b.indexConstant(1);
   auto two = b.indexConstant(2);
-  auto loop = scf::ForOp::create(b, two, b.indexConstant(size), two,
-                                 ValueRange{b.boolConstant(false)});
-  {
-    OpBuilder::InsertionGuard guard(b);
-    b.setInsertionPointToStart(loop.getBody());
-    auto i = loop.getInductionVar();
-    auto bit = b.loadClassicalBit(result,
-                                  arith::SubIOp::create(b, i, one).getResult());
-    auto parity = arith::XOrIOp::create(b, loop.getRegionIterArg(0), bit);
-    b.scfIf(parity, [&] { b.x(b.loadQubit(q, i)); });
-    scf::YieldOp::create(b, ValueRange{parity.getResult()});
-  }
-  b.scfFor(1, size, 2, [&](Value i) {
-    b.cx(b.loadQubit(q, arith::SubIOp::create(b, i, one)), b.loadQubit(q, i));
+  b.h(b.loadQubit(q, b.indexConstant(0)));
+  // Each interior odd qubit records the parity of its even neighbors.
+  b.scfFor(one, size - 1, two, [&](Value i) {
+    auto left = b.loadQubit(q, arith::SubIOp::create(b, i, one));
+    auto odd = b.loadQubit(q, i);
+    auto right = b.loadQubit(q, arith::AddIOp::create(b, i, one));
+    b.h(right);
+    b.cx(left, odd);
+    b.cx(right, odd);
   });
+
+  // The incoming parity aligns the left neighbor with qubit zero. The
+  // current measurement contributes to the correction for the next pair.
+  auto loop = scf::ForOp::create(
+      b, one, b.indexConstant(size), two, ValueRange{b.boolConstant(false)},
+      [&](OpBuilder& builder, Location loc, Value i, ValueRange args) {
+        auto left = b.loadQubit(q, arith::SubIOp::create(b, i, one));
+        auto odd = b.loadQubit(q, i);
+        auto bit = b.measure(odd);
+        b.scfIf(bit, [&] { b.x(odd); });
+        b.scfIf(args.front(), [&] { b.x(left); });
+        b.cx(left, odd);
+        auto parity = arith::XOrIOp::create(b, args.front(), bit);
+        scf::YieldOp::create(builder, loc, ValueRange{parity.getResult()});
+      });
+  if (size % 2 != 0) {
+    auto last = b.loadQubit(q, b.indexConstant(size - 1));
+    b.scfIf(loop.getResult(0), [&] { b.x(last); });
+  }
 }
 
 SmallVector<Value> ghz(qc::QCProgramBuilder& b, const GHZ& benchmark) {
@@ -68,20 +83,10 @@ SmallVector<Value> ghz(qc::QCProgramBuilder& b, const GHZ& benchmark) {
   auto q = b.allocQubitRegisterStorage(size, "q");
   auto result = b.allocClassicalBitRegister(size, benchmark.output().name);
 
-  if (options.topology == GHZTopology::DynamicLinear && size > 1) {
-    prepareDynamicGHZ(b, q, result, size);
+  if (options.topology == GHZTopology::MeasurementBased && size > 1) {
+    prepareMeasurementBasedGHZ(b, q, size);
   } else {
-    auto root = b.loadQubit(q, b.indexConstant(0));
-    b.h(root);
-    if (options.topology == GHZTopology::Linear) {
-      auto one = b.indexConstant(1);
-      b.scfFor(1, size, 1, [&](Value iv) {
-        auto previous = arith::SubIOp::create(b, iv, one);
-        b.cx(b.loadQubit(q, previous), b.loadQubit(q, iv));
-      });
-    } else {
-      b.scfFor(1, size, 1, [&](Value iv) { b.cx(root, b.loadQubit(q, iv)); });
-    }
+    prepareStaticGHZ(b, q, size, options.topology);
   }
 
   if (options.basis == GHZBasis::X) {

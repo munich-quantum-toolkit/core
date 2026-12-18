@@ -21,38 +21,17 @@ class Method(enum.Enum):
 
     SEMICLASSICAL = 1
 
-class Input(enum.Enum):
-    """State prepared before the QFT."""
-
-    PERIODIC = 0
-
-    GHZ = 1
-
 class Options:
     """Parameters for a QFT benchmark."""
 
-    def __init__(
-        self,
-        *,
-        qubits: int,
-        period_exponent: int | None = None,
-        method: Method = Method.STANDARD,
-        input: Input = Input.PERIODIC,
-    ) -> None: ...
-    @property
-    def input(self) -> Input:
-        """The input preparation."""
-
+    def __init__(self, *, qubits: int, period_exponent: int, method: Method = Method.STANDARD) -> None: ...
     @property
     def qubits(self) -> int:
         """The transform width and number of output bits, independent of qubit reuse."""
 
     @property
-    def period_exponent(self) -> int | None:
-        """The exponent :math:`k` of the input period :math:`2^k`.
-
-        A periodic input requires this value. Leave it as ``None`` for a GHZ input.
-        """
+    def period_exponent(self) -> int:
+        """The exponent :math:`k` of the input period :math:`2^k`."""
 
     @property
     def method(self) -> Method:
@@ -61,9 +40,12 @@ class Options:
 class QFT:
     """A validated QFT benchmark.
 
-    The standard method transforms the full periodic or GHZ input register.
-    For a periodic input, the semiclassical method uses one qubit, preparing and
-    measuring each bit in turn and correcting later phases by classical feedback.
+    The semiclassical method uses measurements and classical feedback in place of
+    controlled gates before readout. For this benchmark's input states, it also
+    prepares each input bit as needed and reuses one measured and reset qubit.
+    The standard method uses a full register. Both methods return the same number
+    of bits; qubit reuse is an implementation choice in addition to the
+    semiclassical transform.
     """
 
     def __init__(self, options: Options) -> None: ...

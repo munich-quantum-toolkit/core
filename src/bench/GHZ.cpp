@@ -34,7 +34,7 @@ llvm::Expected<GHZ> GHZ::create(GHZOptions options) {
   }
   if (options.topology != GHZTopology::Linear &&
       options.topology != GHZTopology::Star &&
-      options.topology != GHZTopology::DynamicLinear) {
+      options.topology != GHZTopology::MeasurementBased) {
     return llvm::createStringError(std::errc::invalid_argument,
                                    "unknown GHZ topology");
   }

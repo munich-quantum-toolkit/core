@@ -28,7 +28,7 @@ enum class GHZTopology : uint8_t {
   /// Entangle each remaining qubit directly with the first qubit.
   Star,
   /// Entangle a line using intermediate parity measurements and feed-forward.
-  DynamicLinear,
+  MeasurementBased,
 };
 
 /// Measurement basis used to verify the prepared GHZ state.

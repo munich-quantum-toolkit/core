@@ -124,7 +124,8 @@ TEST(GHZ, RoundTripsJSON) {
       toInstanceSpecificationJSON(defaults),
       R"({"benchmark":"ghz","parameters":{"basis":"z","qubits":3,"topology":"linear"},"schema_version":1})");
 
-  for (const auto topology : {GHZTopology::Star, GHZTopology::DynamicLinear}) {
+  for (const auto topology :
+       {GHZTopology::Star, GHZTopology::MeasurementBased}) {
     const auto configured = llvm::cantFail(
         GHZ::create({.qubits = 4, .topology = topology, .basis = GHZBasis::X}));
     const auto manifest = toManifestJSON(configured);
@@ -150,6 +151,7 @@ TEST(GHZ, UsesSemanticCaseIds) {
 
 TEST(GHZ, DescribesJSONSchema) {
   const auto schema = llvm::cantFail(describeBenchmarkJSON("ghz"));
+  EXPECT_NE(schema.find(R"("measurement_based")"), std::string::npos);
   EXPECT_NE(schema.find("\"maximum\":1000000"), std::string::npos);
   EXPECT_NE(schema.find("\"maximum\":1075"), std::string::npos);
 }

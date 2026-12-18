@@ -380,8 +380,6 @@ docstring-code-format = true
 "docs/**" = [ "INP001", "T20" ]
 "noxfile.py" = [ "PLC0415", "T20", "TID251" ]
 "*.pyi" = [ "D301", "D418", "E501", "PYI011", "PYI021" ]
-# Keep the QFT schema's "input" keyword in the generated signature.
-"python/mqt/core/bench/qft.pyi" = [ "A002" ]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

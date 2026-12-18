@@ -18,8 +18,6 @@
 
 #include "llvm/Support/Error.h"
 
-#include <cmath>
-#include <limits>
 #include <string>
 #include <system_error>
 
@@ -35,19 +33,10 @@ TEST(QFT, UsesTheStandardMethodByDefault) {
 TEST(QFT, ValidatesTheConfiguredInstance) {
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   constexpr auto invalidMethod = static_cast<QFTMethod>(2);
-  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  constexpr auto invalidInput = static_cast<QFTInput>(2);
-  test::expectError(
-      QFT::create({.qubits = 3, .periodExponent = 1, .input = invalidInput}),
-      std::errc::invalid_argument);
   test::expectError(QFT::create({.qubits = 0, .periodExponent = 0}),
                     std::errc::invalid_argument);
   test::expectError(
       QFT::create({.qubits = QFTOptions::MAX_QUBITS + 1, .periodExponent = 0}),
-      std::errc::invalid_argument);
-  test::expectError(QFT::create({.qubits = 3}), std::errc::invalid_argument);
-  test::expectError(
-      QFT::create({.qubits = 3, .periodExponent = 0, .input = QFTInput::GHZ}),
       std::errc::invalid_argument);
   test::expectError(QFT::create({.qubits = 3, .periodExponent = 4}),
                     std::errc::invalid_argument);
@@ -79,53 +68,6 @@ TEST(QFT, GivesFourPeaksForPeriodFour) {
   EXPECT_DOUBLE_EQ(evaluation.totalVariationDistance, 0.);
   EXPECT_DOUBLE_EQ(evaluation.squaredHellingerFidelity, 1.);
   EXPECT_FALSE(evaluation.successProbability);
-}
-
-TEST(QFT, GivesTheGHZInterferencePattern) {
-  const auto qft =
-      llvm::cantFail(QFT::create({.qubits = 3, .input = QFTInput::GHZ}));
-  EXPECT_DOUBLE_EQ(qft.probability("000"), 0.25);
-  EXPECT_EQ(qft.probability("100"), 0.);
-  EXPECT_NEAR(qft.probability("001"), (1. + std::sqrt(0.5)) / 8., 1e-15);
-  EXPECT_NEAR(qft.probability("101"), (1. - std::sqrt(0.5)) / 8., 1e-15);
-  EXPECT_DOUBLE_EQ(qft.probability("011"), qft.probability("101"));
-}
-
-TEST(QFT, ResolvesTheBinsNextToDestructiveInterference) {
-  constexpr auto width = QFTOptions::MAX_GHZ_QUBITS;
-  const auto benchmark =
-      llvm::cantFail(QFT::create({.qubits = width, .input = QFTInput::GHZ}));
-  auto above = std::string(width, '0');
-  above.front() = '1';
-  EXPECT_EQ(benchmark.probability(above), 0.);
-  above.back() = '1';
-  auto below = std::string(width, '1');
-  below.front() = '0';
-  EXPECT_EQ(benchmark.probability(above),
-            2 * std::numeric_limits<double>::denorm_min());
-  EXPECT_EQ(benchmark.probability(below), benchmark.probability(above));
-  test::expectError(QFT::create({.qubits = width + 1, .input = QFTInput::GHZ}),
-                    std::errc::invalid_argument);
-}
-
-TEST(QFT, ResolvesGHZInputSpecifications) {
-  const auto benchmark = llvm::cantFail(qftFromInstanceSpecificationJSON(
-      R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":3,"input":"ghz"}})"));
-  EXPECT_EQ(benchmark.options().input, QFTInput::GHZ);
-  EXPECT_EQ(caseId(benchmark), caseId(llvm::cantFail(QFT::create(
-                                   {.qubits = 3, .input = QFTInput::GHZ}))));
-  EXPECT_NE(
-      caseId(benchmark),
-      caseId(llvm::cantFail(QFT::create({.qubits = 3, .periodExponent = 0}))));
-  for (
-      const auto* json : {
-          R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":3,"input":"ghz","period_exponent":0}})",
-          R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":3,"input":"ghz","method":"semiclassical"}})",
-          R"({"schema_version":1,"benchmark":"qft","parameters":{"qubits":3}})",
-      }) {
-    test::expectInvalidJSON(
-        [&] { return qftFromInstanceSpecificationJSON(json); }, "$/parameters");
-  }
 }
 
 TEST(QFT, RoundTripsJSON) {

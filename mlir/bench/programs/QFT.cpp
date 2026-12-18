@@ -30,42 +30,21 @@ using namespace mlir;
 standardQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
   const auto& options = benchmark.options();
   const auto qubits = static_cast<int64_t>(options.qubits);
-  const bool ghzInput = options.input == QFTInput::GHZ;
+  const auto period = static_cast<int64_t>(options.periodExponent);
   auto query = builder.allocQubitRegisterStorage(qubits, "query");
   auto result =
       builder.allocClassicalBitRegister(qubits, benchmark.output().name);
 
-  auto last = builder.indexConstant(qubits - 1);
-  if (ghzInput) {
-    builder.h(builder.loadQubit(query, last));
-    auto one = builder.indexConstant(1);
-    builder.scfFor(0, qubits - 1, 1, [&](Value step) {
-      auto control = arith::SubIOp::create(builder, last, step);
-      auto target = arith::SubIOp::create(builder, control, one);
-      builder.cx(builder.loadQubit(query, control),
-                 builder.loadQubit(query, target));
-    });
-  } else {
-    builder.scfFor(
-        static_cast<int64_t>(*options.periodExponent), qubits, 1,
-        [&](Value index) { builder.h(builder.loadQubit(query, index)); });
-  }
+  builder.scfFor(period, qubits, 1, [&](Value index) {
+    builder.h(builder.loadQubit(query, index));
+  });
   detail::qft(builder, query, qubits);
 
-  if (ghzInput) {
-    // Put the transformed state in wire order before measuring it.
-    builder.scfFor(0, qubits / 2, 1, [&](Value index) {
-      auto other = arith::SubIOp::create(builder, last, index);
-      builder.swap(builder.loadQubit(query, index),
-                   builder.loadQubit(query, other));
-    });
-    builder.measureQubitRegister(query, result, qubits);
-  } else {
-    builder.scfFor(0, qubits, 1, [&](Value index) {
-      auto resultIndex = arith::SubIOp::create(builder, last, index);
-      builder.measure(builder.loadQubit(query, index), result, resultIndex);
-    });
-  }
+  auto last = builder.indexConstant(qubits - 1);
+  builder.scfFor(0, qubits, 1, [&](Value index) {
+    auto resultIndex = arith::SubIOp::create(builder, last, index);
+    builder.measure(builder.loadQubit(query, index), result, resultIndex);
+  });
   return {result};
 }
 
@@ -73,7 +52,7 @@ standardQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
 semiclassicalQFT(qc::QCProgramBuilder& builder, const QFT& benchmark) {
   const auto& options = benchmark.options();
   const auto qubits = static_cast<int64_t>(options.qubits);
-  const auto period = static_cast<int64_t>(*options.periodExponent);
+  const auto period = static_cast<int64_t>(options.periodExponent);
   auto query = builder.allocQubit();
   auto result =
       builder.allocClassicalBitRegister(qubits, benchmark.output().name);

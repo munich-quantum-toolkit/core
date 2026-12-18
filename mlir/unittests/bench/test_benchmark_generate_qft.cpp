@@ -9,11 +9,7 @@
  */
 
 #include "bench/QFT.hpp"
-#include "dd/Edge.hpp"
-#include "dd/Package.hpp"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
-#include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
 #include "TestUtils.h"
@@ -29,9 +25,6 @@
 #include "llvm/Support/LogicalResult.h"
 
 #include <cmath>
-#include <complex>
-#include <cstddef>
-#include <numbers>
 
 namespace mqt::bench {
 
@@ -58,26 +51,6 @@ TEST(GenerateProgramTest, KeepsLargeQFTStructured) {
         EXPECT_TRUE(std::isfinite(value.getValueAsDouble()));
       }
     });
-  }
-}
-
-TEST(GenerateProgramTest, PreservesEntangledQFTAmplitudesInWireOrder) {
-  constexpr size_t qubits = 3;
-  constexpr size_t dimension = 1U << qubits;
-  auto program = test::generateQCO(
-      llvm::cantFail(QFT::create({.qubits = qubits, .input = QFTInput::GHZ})));
-  ASSERT_TRUE(succeeded(program));
-  auto package = llvm::cantFail(dd::Package::create(0));
-  auto state = qco::simulateStatevector(
-      mlir::mqt::getEntryPoint(program->module()), *package);
-  ASSERT_TRUE(succeeded(state));
-  for (size_t k = 0; k < dimension; ++k) {
-    const auto angle =
-        -2. * std::numbers::pi * static_cast<double>(k) / dimension;
-    const auto expected =
-        (1. + std::polar(1., angle)) / std::sqrt(2. * dimension);
-    const auto actual = llvm::cantFail(dd::getValueByIndex(*state, k));
-    EXPECT_NEAR(std::abs(actual - expected), 0., 1e-10) << k;
   }
 }
 
