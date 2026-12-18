@@ -2242,6 +2242,30 @@ def test_classical_views_share_bits_and_leave_uncovered_bits_loose() -> None:
     assert restored.data[0].clbits == (restored.clbits[1],)
 
 
+def test_ordered_registers_after_loose_clbits_keep_their_storage() -> None:
+    """A register that follows loose bits keeps its name and whole-register condition."""
+    circuit = QuantumCircuit(2)
+    circuit.add_bits([Clbit()])
+    control = ClassicalRegister(2, "control")
+    circuit.add_register(control)
+    circuit.x(0)
+    circuit.measure(0, control[1])
+    with circuit.if_test((control, 2)):
+        circuit.x(1)
+    circuit.measure(1, 0)
+
+    program = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qc().to_qiskit()
+    assert restored.num_clbits == 3
+    register = restored.cregs[-1]
+    assert register.name == "control"
+    assert [restored.find_bit(bit).index for bit in register] == [1, 2]
+    branch = next(item.operation for item in restored.data if item.operation.name == "if_else")
+    assert expr.structurally_equivalent(branch.condition, expr.equal(register, 2))
+    assert "bit[2] control;" in program.to_openqasm3().source
+    assert sample(restored, shots=1, seed=1) == {"101": 1}
+
+
 @pytest.mark.parametrize(("write", "expected"), [("copy", "011"), ("indexed", "010"), ("literal", "100")])
 def test_classical_view_store_snapshots_aliased_inputs(write: str, expected: str) -> None:
     """Writing one member must not change the source or index of the same assignment."""

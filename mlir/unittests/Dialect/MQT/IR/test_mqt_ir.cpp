@@ -1280,6 +1280,7 @@ TEST_F(MQTIRTest, VerifiesRegisterViews) {
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [1, 1]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [2]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", []>)"));
+  EXPECT_FALSE(withViews(""));
   EXPECT_FALSE(withViews(R"("z")"));
 }
 
@@ -1300,6 +1301,15 @@ TEST_F(MQTIRTest, ClassicalViewsCheckSlotsAndResourceKinds) {
       R"(#mqt.register_view<"pair", [0] at [1] of 2>]} : memref<1x!qc.qubit>)"));
   EXPECT_FALSE(withPart(
       R"(#mqt.register_view<"pair", [1] at [1] of 2>]} : memref<1xi1>)"));
+  EXPECT_FALSE(parse(R"mlir(
+    module {
+      func.func @dynamic(%size: index) {
+        %reg = memref.alloc(%size) {mqt.register_views = [
+          #mqt.register_view<"first", [0]>]} : memref<?xi1>
+        return
+      }
+    }
+  )mlir"));
 }
 
 TEST_F(MQTIRTest, RejectsDuplicateProgramNames) {

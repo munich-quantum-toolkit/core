@@ -71,8 +71,21 @@ struct RegisterReference {
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
-/// Return the leading loose bits, or all bits for noncanonical views.
-[[nodiscard]] uint32_t
+/// How the registers of a circuit divide its qubits or classical bits.
+struct RegisterLayout {
+  /// Bits of the unnamed allocation.
+  ///
+  /// These are the bits before the first register, or all bits when the
+  /// registers are views.
+  uint32_t loose = 0;
+  /// Whether the registers share, skip, or reorder bits.
+  ///
+  /// Views select from the unnamed allocation instead of owning their bits.
+  bool views = false;
+};
+
+/// Check register names and bounds and describe how to allocate the bits.
+[[nodiscard]] RegisterLayout
 validateRegisterLayout(const std::vector<Register>& registers, uint32_t total,
                        std::string_view kind);
 
