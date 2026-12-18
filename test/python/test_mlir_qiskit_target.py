@@ -874,7 +874,28 @@ def test_export_sqrt_iswap_native_signature(theta: float, beta: float, sites: tu
     exported = program.to_qiskit(target=target)
     assert exported.count_ops() == {"sqrt_iswap": 1}
     assert exported.data[0].operation.params == []
-    assert Operator(exported).equiv(Operator(circuit))
+    np.testing.assert_allclose(Operator(exported).data, Operator(circuit).data, atol=1e-14)
+
+    projected = target.to_qiskit()
+    restored = TargetEnvironment.from_qiskit(projected, strict=True).target
+    alias = next(op for op in restored.operations if op.name == "sqrt_iswap")
+    assert alias.canonical_name == "xx_plus_yy"
+    assert alias.fixed_parameters == [theta, beta]
+    definition = projected.operation_from_name("sqrt_iswap").definition
+    # Mutating the cached Python gate does not change the stored instruction.
+    definition.data[0].operation.params[0] = 0.3
+    assert TargetEnvironment.from_qiskit(projected, strict=True).target
+    definition.global_phase = 1e-12
+    with pytest.raises(ValueError, match="custom"):
+        TargetEnvironment.from_qiskit(projected, strict=True)
+
+
+def test_sqrt_iswap_target_key_requires_the_exchange_angles() -> None:
+    """A target key alone cannot fix the parameters of a standard gate."""
+    source = Target(num_qubits=2)
+    source.add_instruction(library.XXPlusYYGate(0.3, 0.2), name="sqrt_iswap")
+    with pytest.raises(ValueError, match="parameter constraints"):
+        TargetEnvironment.from_qiskit(source, strict=True)
 
 
 def test_export_aliases_inside_control_flow() -> None:

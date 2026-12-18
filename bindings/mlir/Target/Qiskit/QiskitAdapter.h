@@ -3203,6 +3203,38 @@ public:
         symbol, OutputGate{.operation = std::move(gate), .nativeName = {}});
   }
 
+  [[nodiscard]] bool matchesDefinition(nb::handle operation,
+                                       const mlir::NativeGateAlias& alias,
+                                       nb::handle parameters) override {
+    try {
+      const nb::object body = operation.attr("definition");
+      if (!body.type().is(python_->circuit.attr("QuantumCircuit")) ||
+          nb::cast<size_t>(body.attr("num_vars")) != 0 ||
+          !body.attr("global_phase").equal(nb::float_(alias.globalPhase))) {
+        return false;
+      }
+      const NativeCircuitReader reader(body, definitions_);
+      if (reader.numQubits() != alias.numQubits || reader.numClbits() != 0 ||
+          reader.numInstructions() != 1 ||
+          reader.instructionKind(0) != OperationKind::Gate) {
+        return false;
+      }
+      const nb::object item = body.attr("data")[nb::int_(0)];
+      const nb::object gate = item.attr("operation");
+      // The Python gate can cache stale parameters. CircuitInstruction keeps
+      // the stored values and the identity of symbolic parameters.
+      return gate.type().is(
+                 pythonStandardGateIdentity(gate).attr("gate_class")) &&
+             item.attr("name").equal(nb::str(alias.canonicalName.data(),
+                                             alias.canonicalName.size())) &&
+             item.attr("qubits").equal(
+                 nb::tuple(nb::object(body.attr("qubits")))) &&
+             item.attr("params").equal(parameters);
+    } catch (const nb::python_error&) {
+      return false;
+    }
+  }
+
   [[nodiscard]] std::optional<std::string>
   nativeGateName(nb::handle operation,
                  bool selectNamedControls) const override {
