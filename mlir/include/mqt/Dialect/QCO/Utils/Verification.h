@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "dd/DDDefinitions.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -44,11 +45,20 @@ enum class VerificationVerdict {
 /// combines gates from both sides in a single DD and requires every wire
 /// to be a program qubit.
 ///
+/// Simulation searches for a counterexample on coherent inputs without
+/// workspace. A finite search can refute equivalence or stay inconclusive.
+/// If all inputs are fixed, it uses exhaustive single-column construction,
+/// including the workspace check.
+///
 /// Terminal readout uses a single alternating DD when all inputs are free
 /// and the measured sources match up to a permutation. Otherwise Alternating
 /// returns Unsupported. Construction handles those cases by building the two
 /// sets of effects separately.
-enum class VerificationMethod : uint8_t { Construction, Alternating };
+enum class VerificationMethod : uint8_t {
+  Construction,
+  Alternating,
+  Simulation,
+};
 
 /// Choose which observations must agree.
 ///
@@ -75,6 +85,24 @@ struct VerificationOptions {
   ///
   /// An empty list selects all bits. A Boolean result has bit index zero.
   std::vector<std::pair<size_t, size_t>> observedOutputs{};
+
+  /// Limit the number of product inputs tested by Simulation.
+  ///
+  /// The search starts with all zeros, all ones and all plus on active
+  /// free wires. It then tests a reproducible sequence of superpositions
+  /// of two basis states differing on one wire. Zero disables sampling.
+  /// Passing samples carry no statistical guarantee.
+  size_t maxSimulationSamples = 32;
+};
+
+/// A product input that refutes coherent equivalence even up to global phase.
+///
+/// The states are in logical input order. For k active free inputs the
+/// numerical lower bound is the phase-aligned output vector distance
+/// divided by sqrt(2^k). Common idle wires cancel from the normalization.
+struct SimulationCounterexample {
+  std::vector<dd::BasisStates> input;
+  double lowerBound;
 };
 
 /// Evidence for the supplied bindings only.
@@ -88,10 +116,12 @@ struct VerificationOptions {
 /// E_y and F_y are the effects for joint outcome y on the allowed inputs.
 /// With all inputs fixed these are outcome probabilities. Global phase has
 /// no effect. Different output labels give NotEquivalent without a distance.
+/// Sampled refutations report a counterexample instead of the full distance.
 /// The distance is also absent when the comparison could not be evaluated.
 struct VerificationResult {
   VerificationVerdict verdict;
   std::optional<double> distance = std::nullopt;
+  std::optional<SimulationCounterexample> counterexample = std::nullopt;
 };
 
 /// Compare two QCO functions using decision diagrams.
@@ -104,8 +134,8 @@ struct VerificationResult {
 /// used by later gates. Resets, measurement-dependent control and unresolved
 /// parameters are unsupported. No external change to the DD tolerance may
 /// overlap a call. Invalid IR or options return failure. Distances within 1e-12
-/// of the threshold are inconclusive. Alternating checks and terminal readout
-/// widen this guard for dense-matrix unitarity errors and DD compression.
+/// of the threshold are inconclusive. Checks that rely on unitarity or DD
+/// compression widen this guard to account for the additional error.
 /// Excessive unitarity error is inconclusive. The guard is not a certified
 /// error bound.
 [[nodiscard]] FailureOr<VerificationResult>
