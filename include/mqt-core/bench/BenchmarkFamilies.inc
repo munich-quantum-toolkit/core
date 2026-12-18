@@ -42,6 +42,7 @@ MQT_BENCHMARK_FAMILY(QFTAdder, qftAdder, "qft-adder", 1)
 MQT_BENCHMARK_FAMILY(QPE, qpe, "qpe", 1)
 MQT_BENCHMARK_FAMILY(RepeatUntilSuccess, repeatUntilSuccess,
                      "repeat-until-success", 1)
+MQT_BENCHMARK_FAMILY(RippleCarryAdder, rippleCarryAdder, "ripple-carry-adder", 1)
 MQT_BENCHMARK_FAMILY(Shor, shor, "shor", 1)
 MQT_BENCHMARK_FAMILY(Simon, simon, "simon", 1)
 MQT_BENCHMARK_FAMILY(Teleportation, teleportation, "teleportation", 1)

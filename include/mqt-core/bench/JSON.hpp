@@ -26,6 +26,7 @@
 #include "bench/QFTAdder.hpp"
 #include "bench/QPE.hpp"
 #include "bench/RepeatUntilSuccess.hpp"
+#include "bench/RippleCarryAdder.hpp"
 #include "bench/Shor.hpp"
 #include "bench/Simon.hpp"
 #include "bench/Teleportation.hpp"
@@ -44,8 +45,8 @@ namespace mqt::bench {
 using BenchmarkInstance =
     std::variant<BV, DJ, FanOut, GHZ, Grover, GroverWeakMeasurement,
                  MagicStateDistillation, ModularMultiplier, Multiplexer, QAE,
-                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, Shor, Simon,
-                 Teleportation, WState>;
+                 QAOA, QFT, QFTAdder, QPE, RepeatUntilSuccess, RippleCarryAdder,
+                 Shor, Simon, Teleportation, WState>;
 
 /// Owns a validated benchmark and its canonical manifest metadata.
 struct ParsedBenchmark {
