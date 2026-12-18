@@ -575,20 +575,10 @@ struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
     const bool base = state.profile == QIRProfile::Base;
-
     auto returnedResult = state.measuredResults.find(op);
     auto result = resolveRegisterMeasurement(state, op, rewriter);
     if (!result) {
-      if (base || returnedResult != state.measuredResults.end()) {
-        result = getResultPtr(state, op.getOperation(), rewriter);
-      } else {
-        // Non-output results are read into SSA values before the next measure.
-        if (!state.scratchResult) {
-          state.scratchResult =
-              getResultPtr(state, op.getOperation(), rewriter);
-        }
-        result = state.scratchResult;
-      }
+      result = getResultPtr(state, op.getOperation(), rewriter);
     }
 
     if (returnedResult != state.measuredResults.end()) {
@@ -1063,12 +1053,10 @@ private:
       // Defer classical memory and index types to final MemRef-to-LLVM
       // lowering.
       target.addDynamicallyLegalDialect<memref::MemRefDialect>(
-          [&](Operation* op) {
-            return llvm::all_of(
+          [](Operation* op) {
+            return llvm::none_of(
                 llvm::concat<Type>(op->getOperandTypes(), op->getResultTypes()),
-                [&](Type type) {
-                  return !isa<MemRefType>(type) || typeConverter.isLegal(type);
-                });
+                isQubitRegister);
           });
       populateQCToQIRPatterns(patterns, typeConverter, ctx, state);
       populatePatterns(patterns, typeConverter, ctx, state);

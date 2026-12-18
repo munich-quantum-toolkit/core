@@ -26,6 +26,7 @@ add_mlir_conversion_library(
   MLIRLLVMCommonConversion
   MLIRControlFlowToLLVM
   MLIRFuncToLLVM
+  MLIRFuncTransforms
   MLIRMathDialect
   MLIRMathToLLVM
   MLIRReconcileUnrealizedCasts

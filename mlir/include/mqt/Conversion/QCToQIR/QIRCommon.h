@@ -116,8 +116,8 @@ struct LoweringState {
   /// Number of static IDs reserved for returned result registers.
   int64_t staticRegisterResults = 0;
 
-  /// Reusable Adaptive measurement result.
-  Value scratchResult;
+  /// Reusable Adaptive result ID. Pointer values are local to each function.
+  std::optional<int64_t> scratchResult;
 
   /// Converted controls associated with their specific body unitary.
   DenseMap<Operation*, SmallVector<Value>> controlledGates;
@@ -148,6 +148,12 @@ finalizeQIRMetadata(ModuleOp moduleOp, QIRProfile profile,
 [[nodiscard]] LogicalResult
 finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
                       LLVMTypeConverter& typeConverter);
+
+/// Only qubit registers use the QIR pointer-array ABI.
+[[nodiscard]] inline bool isQubitRegister(Type type) {
+  auto memref = dyn_cast<MemRefType>(type);
+  return memref && isa<qc::QubitType>(memref.getElementType());
+}
 
 struct QCToQIRTypeConverter final : LLVMTypeConverter {
   explicit QCToQIRTypeConverter(MLIRContext* ctx);

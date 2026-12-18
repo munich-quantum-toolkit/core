@@ -342,8 +342,9 @@ public:
   /// snapshots of `i1`, `i64`, or `f64`.
   /// The generated QIR returns a zero execution status.
   /// Base conversion requires straight-line quantum operations;
-  /// Adaptive conversion retains loops. Calls passing or returning quantum
-  /// registers or ranked classical memrefs must be inlined.
+  /// Adaptive conversion retains loops and allows private helpers to borrow
+  /// contiguous qubit registers. Inline calls returning registers or passing
+  /// ranked classical memrefs before conversion.
   /// An attached `mqt.target_env` selects native names and payload checks; if
   /// it drops global phases, the entry-point phase is discarded.
   /// Use runDefaultPipeline for compilation before export.
