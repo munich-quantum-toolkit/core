@@ -16,8 +16,8 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 
-#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 

@@ -22,7 +22,7 @@
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Support/Passes.h"
 
-#include "ExactUnitaryTest.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -546,7 +546,7 @@ TEST_F(CombineControlledGatesTest, PreservesSiteSpecificToffolis) {
   pm.addPass(createVerifyTargetConformance());
   ASSERT_TRUE(succeeded(pm.run(*moduleOp)));
   EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
-  ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+  ::mqt::test::expectStaticUnitaryEqual(*original, *moduleOp, 3);
 }
 
 TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
@@ -595,7 +595,7 @@ TEST_F(CombineControlledGatesTest, TargetOptionPreservesNativeControls) {
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
     EXPECT_EQ(countControls(*moduleOp), mode == "generic" ? 1U : 6U);
-    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 3);
+    ::mqt::test::expectStaticUnitaryEqual(*original, *moduleOp, 3);
   }
 }
 

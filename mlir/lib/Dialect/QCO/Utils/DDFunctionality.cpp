@@ -444,7 +444,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
       return walk.visitor->visit({nullptr, {}, ArrayRef{phase}, {}, {}});
     }
     auto id = dd::Package::makeIdent();
-    id.w = walk.dd->cn.lookup(phase.real(), phase.imag());
+    id.w = walk.dd->cn.lookupMatrixWeight({phase.real(), phase.imag()});
     state = walk.dd->applyOperation(id, state);
     return success();
   }
