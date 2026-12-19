@@ -1970,40 +1970,6 @@ TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
       "Each case must have a corresponding case body function");
 }
 
-TEST_F(QCOTest, IndexSwitchTargetExtension) {
-  QCOProgramBuilder builder(context.get());
-  builder.initialize();
-
-  auto index = arith::ConstantIndexOp::create(builder, 0);
-  const auto target = builder.allocQubit();
-  const auto addon = builder.allocQubit();
-  const auto identity = [](Value value) { return value; };
-  const SmallVector<function_ref<Value(Value)>> caseBuilders{identity};
-  auto switchOp =
-      IndexSwitchOp::create(builder, index.getResult(), target,
-                            ArrayRef<int64_t>{0}, caseBuilders, identity);
-
-  IRRewriter rewriter(context.get());
-  rewriter.setInsertionPoint(switchOp);
-  EXPECT_EQ(switchOp.replaceWithAdditionalTargets(rewriter, ValueRange{}),
-            switchOp);
-
-  auto expanded =
-      switchOp.replaceWithAdditionalTargets(rewriter, {addon.value});
-  ASSERT_EQ(expanded.getTargets().size(), 2);
-  ASSERT_EQ(expanded.getResults().size(), 2);
-  EXPECT_EQ(expanded.getTargets()[0], target.value);
-  EXPECT_EQ(expanded.getTargets()[1], addon.value);
-  for (Region* region : expanded.getRegions()) {
-    ASSERT_EQ(region->getNumArguments(), 2);
-    auto yield = cast<YieldOp>(region->front().getTerminator());
-    ASSERT_EQ(yield.getTargets().size(), 2);
-    EXPECT_EQ(yield.getTargets()[0], region->getArgument(0));
-    EXPECT_EQ(yield.getTargets()[1], region->getArgument(1));
-  }
-  EXPECT_TRUE(expanded.verify().succeeded());
-}
-
 TEST_F(QCOTest, IfOpParser) {
   // Test IfOp parser
   const char* mlirCode = R"(
@@ -2490,52 +2456,6 @@ TEST_F(QCOTest, ClassicalYieldOrderAffectsConditionalEquivalence) {
     }
     EXPECT_TRUE(areModulesEquivalentWithPermutations(duplicateLhs.get(),
                                                      duplicateRhs.get()));
-  }
-}
-
-TEST_F(QCOTest, ExtendsMixedResultIndexSwitchTargets) {
-  constexpr StringLiteral mlirCode = R"mlir(
-    module {
-      func.func @main(%index: index) -> i64 {
-        %q0 = qco.alloc : !qco.qubit
-        %state, %q1 = qco.index_switch %index -> (i64, !qco.qubit)
-        case 0 args(%arg0 = %q0) {
-          %case = arith.constant 1 : i64
-          qco.yield %case, %arg0 : i64, !qco.qubit
-        }
-        default args(%arg0 = %q0) {
-          %default = arith.constant 2 : i64
-          qco.yield %default, %arg0 : i64, !qco.qubit
-        }
-        qco.sink %q1 : !qco.qubit
-        return %state : i64
-      }
-    }
-  )mlir";
-
-  auto moduleOp = parseSourceString<ModuleOp>(mlirCode, context.get());
-  ASSERT_TRUE(moduleOp);
-  IndexSwitchOp switchOp;
-  moduleOp->walk([&](IndexSwitchOp candidate) { switchOp = candidate; });
-  ASSERT_TRUE(switchOp);
-
-  IRRewriter rewriter(context.get());
-  rewriter.setInsertionPoint(switchOp);
-  auto addon = AllocOp::create(rewriter, switchOp.getLoc());
-  auto extended =
-      switchOp.replaceWithAdditionalTargets(rewriter, addon.getResult());
-  rewriter.setInsertionPointAfter(extended);
-  SinkOp::create(rewriter, extended.getLoc(),
-                 extended.getLinearResults().back());
-
-  ASSERT_TRUE(succeeded(verify(*moduleOp)));
-  ASSERT_EQ(extended.getClassicalResults().size(), 1);
-  ASSERT_EQ(extended.getLinearResults().size(), 2);
-  for (Region* region : extended.getRegions()) {
-    ASSERT_EQ(region->getNumArguments(), 2);
-    auto yield = cast<YieldOp>(region->front().getTerminator());
-    ASSERT_EQ(yield.getNumOperands(), 3);
-    EXPECT_TRUE(yield.getOperand(0).getType().isInteger(64));
   }
 }
 

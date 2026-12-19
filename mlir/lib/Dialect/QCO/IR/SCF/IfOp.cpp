@@ -35,7 +35,6 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
-#include <cstddef>
 #include <cstdint>
 #include <utility>
 
@@ -308,49 +307,4 @@ LogicalResult IfOp::verify() {
   }
 
   return success();
-}
-
-IfOp IfOp::replaceWithAdditionalQubits(RewriterBase& rewriter,
-                                       ValueRange addons) {
-  if (addons.empty()) {
-    return *this;
-  }
-
-  auto qubits = getQubits();
-
-  SmallVector<Value> newQubits;
-  newQubits.reserve(qubits.size() + addons.size());
-  newQubits.append(qubits.begin(), qubits.end());
-  newQubits.append(addons.begin(), addons.end());
-  const auto allQubitTypes = ValueRange(newQubits).getTypes();
-
-  auto newIfOp =
-      create(rewriter, getLoc(), getClassicalResults().getTypes(),
-             ValueRange(newQubits).getTypes(), getCondition(), newQubits);
-
-  const auto rewriteRegion = [&](Region& oldRegion, Region& newRegion) {
-    auto* oldBlock = &oldRegion.front();
-    const auto numOldArgs = oldBlock->getNumArguments();
-    auto* newBlock =
-        rewriter.createBlock(&newRegion, {}, allQubitTypes,
-                             SmallVector<Location>(newQubits.size(), getLoc()));
-    const auto oldArgs = newBlock->getArguments().take_front(numOldArgs);
-    const auto addonArgs = newBlock->getArguments().drop_front(numOldArgs);
-
-    rewriter.mergeBlocks(oldBlock, newBlock, oldArgs);
-
-    auto yield = cast<YieldOp>(newBlock->getTerminator());
-    SmallVector<Value> yieldedValues;
-    yieldedValues.reserve(yield.getTargets().size() + addons.size());
-    yieldedValues.append(yield.getTargets().begin(), yield.getTargets().end());
-    yieldedValues.append(addonArgs.begin(), addonArgs.end());
-    rewriter.replaceOpWithNewOp<YieldOp>(yield, yieldedValues);
-  };
-
-  rewriteRegion(getThenRegion(), newIfOp.getThenRegion());
-  rewriteRegion(getElseRegion(), newIfOp.getElseRegion());
-
-  rewriter.replaceOp(*this, newIfOp.getResults().take_front(getNumResults()));
-
-  return newIfOp;
 }

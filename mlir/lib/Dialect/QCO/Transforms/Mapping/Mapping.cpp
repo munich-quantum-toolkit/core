@@ -1476,140 +1476,69 @@ private:
     return success();
   }
 
-  /// Extend the init arguments of an `scf::ForOp` by adding a given range of
-  /// additional SSA values.
-  ///
-  /// Replaces the existing operation and returns the newly created one.
-  static scf::ForOp extend(scf::ForOp forOp, ValueRange addons,
+  /// Build a branch or while loop with space for the extra wires.
+  static Operation* createExtendedControlFlow(Operation* op, ValueRange addons,
+                                              IRRewriter& rewriter) {
+    const auto loc = op->getLoc();
+    if (auto loop = dyn_cast<scf::WhileOp>(op)) {
+      SmallVector<Value> inputs(loop.getInits());
+      llvm::append_range(inputs, addons);
+      // A while loop can return different classical types than it takes.
+      SmallVector<Type> types(loop.getResultTypes());
+      llvm::append_range(types, addons.getTypes());
+      return scf::WhileOp::create(rewriter, loc, types, inputs);
+    }
+
+    SmallVector<Value> inputs(cast<WireOpInterface>(op).getInputQubits());
+    llvm::append_range(inputs, addons);
+    auto types = ValueRange(inputs).getTypes();
+    if (auto branch = dyn_cast<IfOp>(op)) {
+      return IfOp::create(rewriter, loc,
+                          branch.getClassicalResults().getTypes(), types,
+                          branch.getCondition(), inputs);
+    }
+    auto branch = cast<IndexSwitchOp>(op);
+    return IndexSwitchOp::create(
+        rewriter, loc, branch.getClassicalResults().getTypes(), types,
+        branch.getArg(), branch.getCases(), inputs, branch.getNumCases());
+  }
+
+  /// Carry idle wires through all paths of a branch or loop.
+  static Operation* extend(Operation* op, ValueRange addons,
                            IRRewriter& rewriter) {
     OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(forOp);
+    rewriter.setInsertionPoint(op);
 
-    const auto res =
-        forOp.replaceWithAdditionalIterOperands(rewriter, addons, true);
-    assert(succeeded(res));
-    auto newForOp = cast<scf::ForOp>(*res);
-
-    for (auto [before, after] : llvm::zip_equal(
-             addons, newForOp.getResults().take_back(addons.size()))) {
-      rewriter.replaceAllUsesExcept(before, after, newForOp);
+    Operation* replacement = nullptr;
+    if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+      auto loop =
+          forOp.replaceWithAdditionalIterOperands(rewriter, addons, true);
+      assert(succeeded(loop));
+      replacement = loop->getOperation();
+    } else {
+      replacement = createExtendedControlFlow(op, addons, rewriter);
+      replacement->setDiscardableAttrs(op->getDiscardableAttrDictionary());
+      const SmallVector locations(addons.size(), op->getLoc());
+      for (auto [region, dest] :
+           llvm::zip_equal(op->getRegions(), replacement->getRegions())) {
+        auto& block = region.front();
+        block.addArguments(addons.getTypes(), locations);
+        auto* terminator = block.getTerminator();
+        rewriter.modifyOpInPlace(terminator, [&] {
+          terminator->insertOperands(
+              terminator->getNumOperands(),
+              block.getArguments().take_back(addons.size()));
+        });
+        rewriter.inlineRegionBefore(region, dest, dest.end());
+      }
+      rewriter.replaceOp(
+          op, replacement->getResults().take_front(op->getNumResults()));
     }
-    return newForOp;
-  }
-
-  /// Extend the qubit arguments of an `IfOp` by adding a given range of
-  /// additional SSA values.
-  ///
-  /// Replaces the existing operation and returns the newly created one.
-  static IfOp extend(IfOp ifOp, ValueRange addons, IRRewriter& rewriter) {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(ifOp);
-
-    auto newIfOp = ifOp.replaceWithAdditionalQubits(rewriter, addons);
-
     for (auto [before, after] : llvm::zip_equal(
-             addons, newIfOp->getResults().take_back(addons.size()))) {
-      rewriter.replaceAllUsesExcept(before, after, newIfOp);
+             addons, replacement->getResults().take_back(addons.size()))) {
+      rewriter.replaceAllUsesExcept(before, after, replacement);
     }
-
-    return newIfOp;
-  }
-
-  /// Extend the target arguments of an `IndexSwitchOp` by adding a given range
-  /// of additional SSA values.
-  ///
-  /// Replaces the existing operation and returns the newly created one.
-  static IndexSwitchOp extend(IndexSwitchOp switchOp, ValueRange addons,
-                              IRRewriter& rewriter) {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(switchOp);
-
-    auto newSwitchOp = switchOp.replaceWithAdditionalTargets(rewriter, addons);
-    for (auto [before, after] : llvm::zip_equal(
-             addons, newSwitchOp.getLinearResults().take_back(addons.size()))) {
-      rewriter.replaceAllUsesExcept(before, after, newSwitchOp);
-    }
-    return newSwitchOp;
-  }
-
-  /// Extend the arguments of an `scf::WhileOp` by adding a given range of
-  /// additional SSA values.
-  ///
-  /// Replaces the existing operation and returns the newly created one.
-  static scf::WhileOp extend(scf::WhileOp whileOp, ValueRange addons,
-                             IRRewriter& rewriter) {
-    OpBuilder::InsertionGuard guard(rewriter);
-    rewriter.setInsertionPoint(whileOp);
-
-    Block* oldBefBlock = whileOp.getBeforeBody();
-    Block* oldAftBlock = whileOp.getAfterBody();
-
-    const auto oldBefNumArgs = oldBefBlock->getNumArguments();
-    const auto oldAftNumArgs = oldAftBlock->getNumArguments();
-
-    // Create a new while op at the same location as the old one with the
-    // additional arguments.
-
-    SmallVector<Value> newInits(whileOp.getInits());
-    newInits.append(addons.begin(), addons.end());
-
-    SmallVector<Type> newTypes(whileOp.getResultTypes());
-    newTypes.append(addons.getTypes().begin(), addons.getTypes().end());
-
-    auto newWhileOp =
-        scf::WhileOp::create(rewriter, whileOp.getLoc(), newTypes, newInits);
-
-    const SmallVector<Location> beforeLocs(newInits.size(), whileOp.getLoc());
-    const SmallVector<Location> afterLocs(newTypes.size(), whileOp.getLoc());
-    Block* newBefBlock =
-        rewriter.createBlock(&newWhileOp.getBefore(), {},
-                             ValueRange(newInits).getTypes(), beforeLocs);
-    Block* newAftBlock =
-        rewriter.createBlock(&newWhileOp.getAfter(), {}, newTypes, afterLocs);
-
-    rewriter.mergeBlocks(oldBefBlock, newBefBlock,
-                         newBefBlock->getArguments().take_front(oldBefNumArgs));
-    rewriter.mergeBlocks(oldAftBlock, newAftBlock,
-                         newAftBlock->getArguments().take_front(oldAftNumArgs));
-
-    auto conditionOp = cast<scf::ConditionOp>(newBefBlock->getTerminator());
-    rewriter.setInsertionPoint(conditionOp);
-
-    // Replace the old condition operation with one that includes the new
-    // "before" block arguments.
-
-    SmallVector<Value> newConditionArgs(conditionOp.getArgs());
-    llvm::append_range(newConditionArgs,
-                       newBefBlock->getArguments().drop_front(oldBefNumArgs));
-
-    scf::ConditionOp::create(rewriter, conditionOp.getLoc(),
-                             conditionOp.getCondition(), newConditionArgs);
-    rewriter.eraseOp(conditionOp);
-
-    // Replace the old yield operation with one that includes the new "after"
-    // block arguments.
-
-    auto yieldOp = cast<scf::YieldOp>(newAftBlock->getTerminator());
-    rewriter.setInsertionPoint(yieldOp);
-
-    SmallVector<Value> newYieldArgs(yieldOp.getResults());
-    llvm::append_range(newYieldArgs,
-                       newAftBlock->getArguments().drop_front(oldAftNumArgs));
-
-    scf::YieldOp::create(rewriter, yieldOp.getLoc(), newYieldArgs);
-    rewriter.eraseOp(yieldOp);
-
-    // Finally, replace the old while operation with the new one.
-
-    rewriter.replaceOp(
-        whileOp, newWhileOp.getResults().take_front(whileOp.getNumResults()));
-
-    for (auto [before, after] : llvm::zip_equal(
-             addons, newWhileOp->getResults().take_back(addons.size()))) {
-      rewriter.replaceAllUsesExcept(before, after, newWhileOp);
-    }
-
-    return newWhileOp;
+    return replacement;
   }
 
   /// Record the circuit in block order and count interactions for placement.
@@ -2649,11 +2578,7 @@ private:
     }
     llvm::erase(sites, Step::NO_PARTNER);
     if (!addons.empty()) {
-      op = TypeSwitch<Operation*, Operation*>(op)
-               .Case<scf::ForOp, scf::WhileOp, IfOp, IndexSwitchOp>(
-                   [&](auto control) {
-                     return extend(control, addons, rewriter);
-                   });
+      op = extend(op, addons, rewriter);
     }
     for (auto [site, result] :
          zip_equal(sites, getQubitValues(op->getResults()))) {

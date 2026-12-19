@@ -15,7 +15,6 @@
 
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OperationSupport.h"
@@ -241,53 +240,4 @@ LogicalResult IndexSwitchOp::verify() {
   }
 
   return success();
-}
-
-IndexSwitchOp
-IndexSwitchOp::replaceWithAdditionalTargets(RewriterBase& rewriter,
-                                            ValueRange addons) {
-  if (addons.empty()) {
-    return *this;
-  }
-
-  auto targets = getTargets();
-  const auto nregions = getNumRegions();
-
-  SmallVector<Value> newTargets;
-  newTargets.reserve(targets.size() + addons.size());
-  newTargets.append(targets.begin(), targets.end());
-  newTargets.append(addons.begin(), addons.end());
-  const auto newTargetTypes = ValueRange(newTargets).getTypes();
-
-  auto newSwitchOp =
-      create(rewriter, getLoc(), getClassicalResults().getTypes(),
-             newTargetTypes, getArg(), getCases(), newTargets, getNumCases());
-
-  const auto rewriteRegion = [&](Region& oldRegion, Region& newRegion) {
-    auto* oldBlock = &oldRegion.front();
-    const auto numOldArgs = oldBlock->getNumArguments();
-    auto* newBlock = rewriter.createBlock(
-        &newRegion, {}, newTargetTypes,
-        SmallVector<Location>(newTargets.size(), getLoc()));
-    const auto oldArgs = newBlock->getArguments().take_front(numOldArgs);
-    const auto addonArgs = newBlock->getArguments().drop_front(numOldArgs);
-
-    rewriter.mergeBlocks(oldBlock, newBlock, oldArgs);
-
-    auto yield = cast<YieldOp>(newBlock->getTerminator());
-    SmallVector<Value> yieldedValues;
-    yieldedValues.reserve(yield.getTargets().size() + addons.size());
-    yieldedValues.append(yield.getTargets().begin(), yield.getTargets().end());
-    yieldedValues.append(addonArgs.begin(), addonArgs.end());
-    rewriter.replaceOpWithNewOp<YieldOp>(yield, yieldedValues);
-  };
-
-  for (size_t i = 0; i < nregions; ++i) {
-    rewriteRegion(getRegion(i), newSwitchOp.getRegion(i));
-  }
-
-  rewriter.replaceOp(*this,
-                     newSwitchOp.getResults().take_front(getNumResults()));
-
-  return newSwitchOp;
 }
