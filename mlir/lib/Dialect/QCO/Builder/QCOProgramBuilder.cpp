@@ -10,10 +10,8 @@
 
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 
-#include "mqt/Dialect/CBit/IR/CBitAttributes.h"
-#include "mqt/Dialect/CBit/IR/CBitDialect.h"
-#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -23,18 +21,15 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -48,14 +43,12 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -64,15 +57,8 @@ using namespace mlir::mqt;
 
 namespace mlir::qco {
 QCOProgramBuilder::QCOProgramBuilder(MLIRContext* context)
-    : ImplicitLocOpBuilder(
-          FileLineColLoc::get(context, "<qco-program-builder>", 1, 1), context),
-      moduleOp_(ModuleOp::create(*this)) {
-  context->loadDialect<cbit::CBitDialect, func::FuncDialect, mqt::MQTDialect,
-                       QCODialect, qtensor::QTensorDialect>();
-  setInsertionPointToStart(moduleOp_->getBody());
-  auto mainFunc = func::FuncOp::create(*this, "main", getFunctionType({}, {}));
-  mqt::setEntryPoint(mainFunc);
-  setInsertionPointToStart(mainFunc.addEntryBlock());
+    : ProgramBuilder(context, "<qco-program-builder>") {
+  context->loadDialect<QCODialect, qtensor::QTensorDialect>();
 }
 
 static bool isQubitTensor(Type type) {
@@ -83,16 +69,6 @@ static bool isQubitTensor(Type type) {
 func::FuncOp QCOProgramBuilder::createFunction(
     const StringRef name, const TypeRange argumentTypes,
     const function_ref<SmallVector<Value>(ValueRange)> body) {
-  checkFinalized();
-  auto moduleOp = *moduleOp_;
-  auto mainFunc = mqt::getEntryPoint(moduleOp);
-  if (!mainFunc) {
-    llvm::reportFatalUsageError("Could not find entry-point function");
-  }
-  if (SymbolTable::lookupSymbolIn(moduleOp, name) != nullptr) {
-    llvm::reportFatalUsageError("Function name is already defined");
-  }
-
   const InsertionGuard insertionGuard(*this);
   auto savedQubits = std::move(validQubits);
   auto savedTensors = std::move(validTensors);
@@ -105,12 +81,8 @@ func::FuncOp QCOProgramBuilder::createFunction(
   validQubits.clear();
   validTensors.clear();
 
-  setInsertionPoint(mainFunc);
-  auto function = func::FuncOp::create(
-      *this, name, getFunctionType(argumentTypes, TypeRange{}));
-  function.setPrivate();
-  auto* block = function.addEntryBlock();
-  setInsertionPointToStart(block);
+  auto function = beginFunction(name, argumentTypes);
+  auto* block = getInsertionBlock();
   for (auto argument : block->getArguments()) {
     if (isa<QubitType>(argument.getType())) {
       validQubits.try_emplace(argument);
@@ -180,12 +152,7 @@ func::FuncOp QCOProgramBuilder::createUnitaryFunction(
 
 SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
                                            ValueRange operands) {
-  checkFinalized();
-  if (callee->getParentOp() != moduleOp_->getOperation() ||
-      callee.getArgumentTypes() != operands.getTypes()) {
-    llvm::reportFatalUsageError(
-        "Call operands must match a function in the current module");
-  }
+  checkCall(callee, operands);
   auto quantumArguments = getQuantumArgumentIndices(operands.getTypes());
   auto updatedOperands = prepareInitArgs(operands);
 
@@ -218,21 +185,6 @@ SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
     }
   }
   return results;
-}
-
-Value QCOProgramBuilder::intConstant(const int64_t value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getI64IntegerAttr(value)).getResult();
-}
-
-Value QCOProgramBuilder::floatConstant(const double value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getF64FloatAttr(value)).getResult();
-}
-
-Value QCOProgramBuilder::boolConstant(const bool value) {
-  checkFinalized();
-  return arith::ConstantOp::create(*this, getBoolAttr(value)).getResult();
 }
 
 Value& QCOProgramBuilder::QubitRegister::operator[](const size_t index) {
@@ -293,42 +245,6 @@ QCOProgramBuilder::allocQubitRegister(const int64_t size,
   }
 
   return {.value = qtensor, .qubits = std::move(qubits)};
-}
-
-Value QCOProgramBuilder::allocClassicalBitRegister(
-    const int64_t size, const StringRef name,
-    const cbit::Initialization initialization) {
-  checkFinalized();
-
-  if (size <= 0) {
-    llvm::reportFatalUsageError("Size must be positive");
-  }
-
-  const auto type = cbit::RegisterType::get(getContext(), size);
-  auto alloc = cbit::AllocOp::create(*this, type, initialization);
-  if (!name.empty()) {
-    getContext()
-        ->getLoadedDialect<mqt::MQTDialect>()
-        ->getRegisterNameAttrHelper()
-        .setAttr(alloc, getStringAttr(name));
-  }
-  return alloc.getResult();
-}
-
-Value QCOProgramBuilder::loadClassicalBit(
-    Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  return cbit::LoadOp::create(*this, getI1Type(), reg, indexValue).getResult();
-}
-
-void QCOProgramBuilder::storeClassicalBit(
-    Value value, Value reg, const std::variant<int64_t, Value>& index) {
-  checkFinalized();
-  cbit::validateStaticRegisterIndex(reg, index);
-  auto indexValue = variantToValue(*this, getLoc(), index);
-  cbit::StoreOp::create(*this, value, reg, indexValue);
 }
 
 //===----------------------------------------------------------------------===//
@@ -1587,45 +1503,6 @@ QCOProgramBuilder::scfCondition(Value reg,
 // Finalization
 //===----------------------------------------------------------------------===//
 
-void QCOProgramBuilder::checkFinalized() const {
-  if (!moduleOp_) {
-    llvm::reportFatalUsageError(
-        "QCOProgramBuilder instance has been finalized");
-  }
-}
-
-void QCOProgramBuilder::ensureAllocationMode(
-    const AllocationMode requestedMode) {
-  if (requestedMode == AllocationMode::Dynamic) {
-    auto* block = getInsertionBlock();
-    auto function = dyn_cast_or_null<func::FuncOp>(
-        block != nullptr ? block->getParentOp() : nullptr);
-    if (!function || block != &function.getBody().front()) {
-      llvm::reportFatalUsageError(
-          "Dynamic qubit allocation requires the entry block of a function");
-    }
-  }
-  if (allocationMode == AllocationMode::Unset) {
-    allocationMode = requestedMode;
-    return;
-  }
-  if (allocationMode == requestedMode) {
-    return;
-  }
-
-  const char* const existingName =
-      allocationMode == AllocationMode::Static ? "static" : "dynamic";
-  const char* const requestedName =
-      requestedMode == AllocationMode::Static ? "static" : "dynamic";
-
-  const std::string message =
-      llvm::formatv("Cannot mix {0} and {1} qubit allocation modes in "
-                    "QCOProgramBuilder",
-                    existingName, requestedName)
-          .str();
-  llvm::reportFatalUsageError(message.c_str());
-}
-
 void QCOProgramBuilder::disposeLinearValues() {
   auto tensors = llvm::to_vector(validTensors);
   llvm::sort(tensors, [](const auto& lhs, const auto& rhs) {
@@ -1660,34 +1537,7 @@ void QCOProgramBuilder::disposeLinearValues() {
 }
 
 OwningOpRef<ModuleOp> QCOProgramBuilder::finalize(ValueRange returnValues) {
-  checkFinalized();
-
-  // Ensure that the entry-point function exists and the insertion point is
-  // valid.
-  auto* insertionBlock = getInsertionBlock();
-  auto mainFunc = mqt::getEntryPoint(*moduleOp_);
-  if (mainFunc == nullptr) {
-    llvm::reportFatalUsageError("Could not find entry-point function");
-  }
-  if ((insertionBlock == nullptr) ||
-      insertionBlock != &mainFunc.getBody().front()) {
-    llvm::reportFatalUsageError(
-        "Insertion point is not in entry block of main function");
-  }
-
-  mainFunc.setType(
-      getFunctionType(mainFunc.getArgumentTypes(), returnValues.getTypes()));
-  if (failed(mqt::verifyEntryPointResults(mainFunc))) {
-    llvm::reportFatalUsageError(
-        "Entry-point function cannot return quantum values");
-  }
-
-  disposeLinearValues();
-
-  // Add return statement with the given return values to the main function
-  func::ReturnOp::create(*this, returnValues);
-
-  return moduleOp_.release();
+  return finishProgram(returnValues, [this] { disposeLinearValues(); });
 }
 
 OwningOpRef<ModuleOp> QCOProgramBuilder::build(

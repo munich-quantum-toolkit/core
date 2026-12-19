@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "mqt/Dialect/CBit/IR/CBitAttributes.h"
+#include "mqt/Dialect/MQT/IR/ProgramBuilder.h"
 #include "mqt/Dialect/MQT/Utils/Parameters.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -25,7 +25,6 @@
 #include "llvm/ADT/DenseMap.h"
 
 #include <cstdint>
-#include <string>
 #include <variant>
 
 namespace mlir {
@@ -73,7 +72,7 @@ void emitGateWithModifiers(OpBuilder& builder, Location loc,
 ///
 /// auto moduleOp = builder.finalize();
 /// ```
-class QCProgramBuilder final : public ImplicitLocOpBuilder {
+class QCProgramBuilder final : public mqt::ProgramBuilder {
 public:
   /// Build a reference-semantic loop with early exits, then lift its CFG to
   /// SCF.
@@ -132,15 +131,6 @@ public:
   //===--------------------------------------------------------------------===//
   // Constants
   //===--------------------------------------------------------------------===//
-
-  /// Creates an `i1` constant with the given Boolean value.
-  Value boolConstant(bool value);
-
-  /// Creates an `i64` constant with the given integer value.
-  Value intConstant(int64_t value);
-
-  /// Creates an `f64` constant with the given floating-point value.
-  Value floatConstant(double value);
 
   /// Creates an `index` constant with the given integer value.
   Value indexConstant(int64_t value);
@@ -243,36 +233,6 @@ public:
   /// %q0 = memref.load %memref[%index] : memref<3x!qc.qubit>
   /// ```
   Value loadQubit(Value memref, Value index);
-
-  /// Allocate a classical bit register
-  ///
-  /// The register uses `!cbit.reg<N>`. Its initialization is explicit
-  /// and independent of every other register built by this builder.
-  ///
-  /// @param size Number of bits (must be positive)
-  /// @param name Optional source-level register name; defaults to no name
-  /// @param initialization Initial value of the register elements; defaults to
-  /// zero
-  /// @return The CBit register value
-  ///
-  /// @par Example:
-  /// ```c++
-  /// auto c = builder.allocClassicalBitRegister(3, "c");
-  /// ```
-  /// ```mlir
-  /// %c = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "c"}
-  ///     : !cbit.reg<3>
-  /// ```
-  Value allocClassicalBitRegister(
-      int64_t size, StringRef name = {},
-      cbit::Initialization initialization = cbit::Initialization::Zero);
-
-  /// Load one value from a classical-bit register.
-  Value loadClassicalBit(Value reg, const std::variant<int64_t, Value>& index);
-
-  /// Store one value in a classical-bit register.
-  void storeClassicalBit(Value value, Value reg,
-                         const std::variant<int64_t, Value>& index);
 
   //===--------------------------------------------------------------------===//
   // Measurement and Reset
@@ -1342,10 +1302,6 @@ public:
         const function_ref<Value(QCProgramBuilder&)>& buildFunc);
 
 private:
-  enum class AllocationMode : uint8_t { Unset, Static, Dynamic };
-
-  OwningOpRef<ModuleOp> moduleOp_;
-
   struct FunctionAllocations {
     // Keep ordered slots so removing one qubit never shifts later allocations.
     SmallVector<Value> qubits;
@@ -1357,15 +1313,6 @@ private:
   } allocations;
 
   void releaseFunctionAllocations();
-
-  /// Check if the builder has been finalized
-  void checkFinalized() const;
-
-  /// Track whether static or dynamic qubit allocation is used.
-  AllocationMode allocationMode = AllocationMode::Unset;
-
-  /// Check allocation mode and placement.
-  void ensureAllocationMode(AllocationMode requestedMode);
 };
 } // namespace qc
 } // namespace mlir
