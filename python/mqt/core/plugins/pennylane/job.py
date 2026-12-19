@@ -23,8 +23,6 @@ __lazy_modules__ = {
     "pennylane2.measurements",
 }
 
-from contextlib import contextmanager
-from time import monotonic
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -44,7 +42,7 @@ else:
     from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Sequence
+    from collections.abc import Iterable, Sequence
 
     from pennylane2.core.measurements import SampleMeasurement
     from pennylane2.core.qscript import QuantumScript
@@ -210,21 +208,12 @@ class PennyLaneJob:
             )
             self._device.tracker.record()
 
-    @contextmanager
-    def _record_time(self) -> Generator[None, None, None]:
-        started = monotonic()
-        try:
-            yield
-        finally:
-            self._device._execution_time += monotonic() - started  # ruff:ignore[private-member-access] Include recovery in the device's read-only total.
-
     def submit(self, indices: Sequence[int] | None = None) -> None:
         """Submit selected untouched entries, or all remaining untouched entries.
 
         Previously attempted entries require :meth:`resubmit`.
         """
-        with self._record_time():
-            self._batch.submit(indices)
+        self._batch.submit(indices)
 
     def collect(self) -> tuple[BatchEntry[object], ...]:
         """Read existing jobs without replacement executions or aggregate errors.
@@ -232,8 +221,7 @@ class PennyLaneJob:
         Returns:
             Entry snapshots; successful results are cached.
         """
-        with self._record_time():
-            return self._batch.collect()
+        return self._batch.collect()
 
     def result(self) -> Result | ResultBatch:
         """Collect, retry confirmed failures, and assemble the device's usual output.
@@ -245,19 +233,18 @@ class PennyLaneJob:
         Returns:
             Measurement results for the preprocessed input tapes.
         """
-        with self._record_time():
-            self._batch.complete()
-            tape_results: list[list[object]] = [[] for _ in self._tapes]
-            for entry in self.entries:
-                assert entry.result is not None
-                tape_results[entry.input_index].append(entry.result)
-            results = tuple(
-                tuple(samples) if tape.shots.has_partitioned_shots else samples[0]
-                for tape, samples in zip(self._tapes, tape_results, strict=True)
-            )
-            if self._single:
-                return cast("Result", results[0])
-            return results
+        self._batch.complete()
+        tape_results: list[list[object]] = [[] for _ in self._tapes]
+        for entry in self.entries:
+            assert entry.result is not None
+            tape_results[entry.input_index].append(entry.result)
+        results = tuple(
+            tuple(samples) if tape.shots.has_partitioned_shots else samples[0]
+            for tape, samples in zip(self._tapes, tape_results, strict=True)
+        )
+        if self._single:
+            return cast("Result", results[0])
+        return results
 
     def resubmit(self, indices: Sequence[int], *, allow_unknown: bool = False) -> PennyLaneJob:
         """Replace selected failed or cancelled entries, retaining earlier attempts.
@@ -269,8 +256,7 @@ class PennyLaneJob:
         Returns:
             This batch handle, with previous attempts retained.
         """
-        with self._record_time():
-            self._batch.resubmit(indices, allow_unknown=allow_unknown)
+        self._batch.resubmit(indices, allow_unknown=allow_unknown)
         return self
 
     def cancel(self) -> bool:

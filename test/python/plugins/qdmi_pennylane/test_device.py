@@ -178,25 +178,19 @@ def test_empty_batch_keeps_execution_state(ddsim_device: partial[QDMIDevice]) ->
         assert device.execute(()) == ()
     assert device.last_job is None
     assert device.submitted_jobs == 0
-    assert device.execution_time == 0
     assert tracker.totals == {}
     assert device.submit(()).result() == ()
 
 
-def test_execution_time_accumulates_batch_wall_time(
-    ddsim_device: partial[QDMIDevice], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Count overlapping execution once per submit/collect phase."""
+def test_submitted_jobs_accumulate_across_batches(ddsim_device: partial[QDMIDevice]) -> None:
+    """Count each native submission once, including repeated shot partitions."""
     from .sdk import QuantumScript, ops, qp
 
-    readings = iter([0.0, 0.5, 0.5, 1.5, 10.0, 11.0, 11.0, 12.25])
-    monkeypatch.setattr("mqt.core.plugins.pennylane.job.monotonic", lambda: next(readings))
     device = ddsim_device(wires=2)
     tape = QuantumScript([ops.X(0)], [qp.sample(wires=[0, 1])], shots=[(5, 2), 7])
     device.execute(tape)
     device.execute(tape)
     assert device.submitted_jobs == 4
-    assert device.execution_time == pytest.approx(1.5 + 2.25)
 
 
 @pytest.mark.parametrize("max_retries", [0, 3])

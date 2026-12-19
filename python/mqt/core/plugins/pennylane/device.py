@@ -240,7 +240,6 @@ class QDMIDevice(Device):
             raise ConfigurationError(str(exc)) from exc
         self.device_kwargs = {"context": self._context.id}
         self._submitted_jobs = 0
-        self._execution_time = 0.0
 
     @property
     def device_id(self) -> str:
@@ -256,11 +255,6 @@ class QDMIDevice(Device):
     def submitted_jobs(self) -> int:
         """Number of QDMI jobs submitted by this instance."""
         return self._submitted_jobs
-
-    @property
-    def execution_time(self) -> float:
-        """Cumulative wall-clock time spent submitting and waiting for QDMI jobs."""
-        return self._execution_time
 
     @override
     def preprocess_transforms(self, execution_config: ExecutionConfig | None = None) -> qp.CompilePipeline:
