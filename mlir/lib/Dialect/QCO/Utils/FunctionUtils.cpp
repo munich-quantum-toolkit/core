@@ -13,7 +13,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -160,21 +159,11 @@ FailureOr<unsigned> mlir::qco::traceQubitArgument(Block& block, Value value) {
       continue;
     }
 
-    if (auto tensor = dyn_cast<TypedValue<RankedTensorType>>(value)) {
-      qtensor::TensorIterator iterator(tensor);
-      --iterator;
-      if (iterator == std::default_sentinel || iterator.tensor() == value) {
-        return failure();
-      }
-      value = iterator.tensor();
-    } else {
-      WireIterator iterator(value);
-      --iterator;
-      if (iterator == std::default_sentinel) {
-        return failure();
-      }
-      value = iterator.qubit();
+    WireIterator iterator(value);
+    if (--iterator == std::default_sentinel) {
+      return failure();
     }
+    value = iterator.value();
   }
 }
 

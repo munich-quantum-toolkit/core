@@ -699,7 +699,7 @@ struct MergeSingleQubitRotationGatesPattern final
         break;
       }
       if (auto ctrl = dyn_cast<CtrlOp>(op);
-          ctrl && canCross(ctrl, it.qubit(), axis)) {
+          ctrl && canCross(ctrl, it.value(), axis)) {
         continue;
       }
       if (auto other = dyn_cast<UnitaryOpInterface>(op);

@@ -1570,7 +1570,7 @@ public:
         if (iterator == std::default_sentinel) {
           return std::nullopt;
         }
-        value = iterator.qubit();
+        value = iterator.value();
       }
     }();
     if (site) {
@@ -1703,10 +1703,10 @@ class ToffoliPairs {
     Bit common;
     std::optional<double> phase;
     for (WireIterator it(last.getInputTarget(0));
-         it.qubit() != first.getOutputTarget(0); --it) {
+         it.value() != first.getOutputTarget(0); --it) {
       if (auto ctrl = dyn_cast<CtrlOp>(*it)) {
         if (ctrl.getNumControls() != 1 || ctrl.getNumTargets() != 1 ||
-            ctrl.getOutputTarget(0) != it.qubit() ||
+            ctrl.getOutputTarget(0) != it.value() ||
             (common.root && bit(ctrl.getInputControl(0)) != common)) {
           return standard;
         }

@@ -16,7 +16,6 @@
 #include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "gtest/gtest.h"
 
@@ -34,6 +33,8 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
@@ -47,7 +48,7 @@ using namespace mlir::qco;
 
 namespace {
 
-class TensorIteratorTest : public ::testing::Test {
+class TensorWireTest : public ::testing::Test {
 protected:
   std::unique_ptr<MLIRContext> context;
 
@@ -66,7 +67,7 @@ protected:
 };
 } // namespace
 
-TEST_F(TensorIteratorTest, Traversal) {
+TEST_F(TensorWireTest, Traversal) {
   QCOProgramBuilder builder(context.get());
   builder.initialize();
 
@@ -123,154 +124,68 @@ TEST_F(TensorIteratorTest, Traversal) {
   builder.qtensorDealloc(tensor9);
   [[maybe_unused]] auto m = builder.finalize();
 
-  TensorIterator it(cast<TypedValue<RankedTensorType>>(tensor0));
-
-  ASSERT_EQ(it.operation(), tensor0.getDefiningOp()); // qtensor.alloc
-  ASSERT_EQ(it.tensor(), tensor0);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor1.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor1);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor2.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(it.tensor(), tensor2);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor3.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor3);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor4.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor4);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor5.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(it.tensor(), tensor5);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor6.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(it.tensor(), tensor6);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor7.getDefiningOp()); // scf.for
-  ASSERT_EQ(it.tensor(), tensor7);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor8.getDefiningOp()); // qco.if
-  ASSERT_EQ(it.tensor(), tensor8);
-
-  ++it;
-  ASSERT_EQ(it.operation(), tensor9.getDefiningOp()); // qco.index_switch
-  ASSERT_EQ(it.tensor(), tensor9);
-
-  ++it;
-  ASSERT_EQ(it.operation(), *(tensor9.user_begin())); // qtensor.dealloc
-  ASSERT_EQ(it.tensor(), nullptr);
-
-  ++it;
-  ASSERT_EQ(it, std::default_sentinel);
-
-  ++it;
-  ASSERT_EQ(it, std::default_sentinel);
-
-  --it;
-  ASSERT_EQ(it.operation(), *(tensor9.user_begin())); // qtensor.dealloc
-  ASSERT_EQ(it.tensor(), nullptr);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor9.getDefiningOp()); // qco.index_switch
-  ASSERT_EQ(it.tensor(), tensor9);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor8.getDefiningOp()); // qco.if
-  ASSERT_EQ(it.tensor(), tensor8);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor7.getDefiningOp()); // scf.for
-  ASSERT_EQ(it.tensor(), tensor7);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor6.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(it.tensor(), tensor6);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor5.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(it.tensor(), tensor5);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor4.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor4);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor3.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor3);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor2.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor2);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor1.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(it.tensor(), tensor1);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor0.getDefiningOp()); // qtensor.alloc
-  ASSERT_EQ(it.tensor(), tensor0);
-
-  --it;
-  ASSERT_EQ(it.operation(), tensor0.getDefiningOp()); // qtensor.alloc
-  ASSERT_EQ(it.tensor(), tensor0);
-
-  //
-  // Test recursive use with block-argument.
-  //
-
-  TensorIterator recIt(cast<TypedValue<RankedTensorType>>(tensorElse0));
-
-  ASSERT_EQ(recIt.operation(), nullptr);
-  ASSERT_EQ(recIt.tensor(), tensorElse0);
-
-  ++recIt;
-  ASSERT_EQ(recIt.operation(), tensorElse1.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(recIt.tensor(), tensorElse1);
-
-  ++recIt;
-  ASSERT_EQ(recIt.operation(), tensorElse2.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(recIt.tensor(), tensorElse2);
-
-  ++recIt;
-  ASSERT_EQ(recIt.operation(), *(tensorElse2.user_begin())); // qco.yield
-  ASSERT_EQ(recIt.tensor(), nullptr);
-
-  ++recIt;
-  ASSERT_EQ(recIt, std::default_sentinel);
-
-  ++recIt;
-  ASSERT_EQ(recIt, std::default_sentinel);
-
-  --recIt;
-  ASSERT_EQ(recIt.operation(), *(tensorElse2.user_begin())); // qco.yield
-  ASSERT_EQ(recIt.tensor(), nullptr);
-
-  --recIt;
-  ASSERT_EQ(recIt.operation(), tensorElse2.getDefiningOp()); // qtensor.insert
-  ASSERT_EQ(recIt.tensor(), tensorElse2);
-
-  --recIt;
-  ASSERT_EQ(recIt.operation(), tensorElse1.getDefiningOp()); // qtensor.extract
-  ASSERT_EQ(recIt.tensor(), tensorElse1);
-
-  --recIt;
-  ASSERT_EQ(recIt.operation(), nullptr);
-  ASSERT_EQ(recIt.tensor(), tensorElse0);
-
-  --recIt;
-  ASSERT_EQ(recIt.operation(), nullptr);
-  ASSERT_EQ(recIt.tensor(), tensorElse0);
+  const auto checkChain = [](ArrayRef<Value> values) {
+    WireIterator it(values.front());
+    for (auto value : values) {
+      ASSERT_NE(it, std::default_sentinel);
+      EXPECT_EQ(it.operation(), value.getDefiningOp());
+      EXPECT_EQ(it.value(), value);
+      ++it;
+    }
+    auto* tail = *values.back().user_begin();
+    EXPECT_EQ(it.operation(), tail);
+    EXPECT_EQ(it.value(), values.back());
+    EXPECT_EQ(++it, std::default_sentinel);
+    EXPECT_EQ(++it, std::default_sentinel);
+    --it;
+    EXPECT_EQ(it.operation(), tail);
+    EXPECT_EQ(it.value(), values.back());
+    for (auto value : llvm::reverse(values)) {
+      ASSERT_NE(--it, std::default_sentinel);
+      EXPECT_EQ(it.operation(), value.getDefiningOp());
+      EXPECT_EQ(it.value(), value);
+    }
+    EXPECT_EQ(--it, std::default_sentinel);
+    EXPECT_EQ((++it).value(), values.front());
+  };
+  checkChain({
+      tensor0,
+      tensor1,
+      tensor2,
+      tensor3,
+      tensor4,
+      tensor5,
+      tensor6,
+      tensor7,
+      tensor8,
+      tensor9,
+  });
+  checkChain({tensorThen0, tensorThen1, tensorThen2});
+  checkChain({tensorElse0, tensorElse1, tensorElse2});
+  checkChain({q00, q01});
 }
 
-TEST_F(TensorIteratorTest, CallResultStartsALifeChain) {
+TEST_F(TensorWireTest, SplitsAndJoinsStartNewChains) {
+  QCOProgramBuilder builder(context.get());
+  builder.initialize();
+  auto input = builder.qtensorAlloc(3);
+  auto [left, right] = builder.qtensorSplit(input, 1);
+  auto output = builder.qtensorJoin(left, right);
+  builder.qtensorDealloc(output);
+  [[maybe_unused]] auto moduleOp = builder.finalize();
+
+  for (auto value : {input, left, right, output}) {
+    WireIterator it(value);
+    EXPECT_EQ((++it).operation(), *value.user_begin());
+    EXPECT_EQ(it.value(), value);
+    EXPECT_EQ(++it, std::default_sentinel);
+    --it;
+    EXPECT_EQ((--it).operation(), value.getDefiningOp());
+    EXPECT_EQ(--it, std::default_sentinel);
+  }
+}
+
+TEST_F(TensorWireTest, CallResultStartsALifeChain) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
 func.func private @relabel(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
   return %t : tensor<2x!qco.qubit>
@@ -304,21 +219,20 @@ func.func @main() {
   ASSERT_TRUE(extract);
 
   auto result = cast<TypedValue<RankedTensorType>>(call.getResult(0));
-  TensorIterator it(extract.getOutTensor());
+  WireIterator it(extract.getOutTensor());
   ASSERT_EQ(it.operation(), extract.getOperation());
 
   --it;
   EXPECT_EQ(it.operation(), call.getOperation());
-  EXPECT_EQ(it.tensor(), result);
+  EXPECT_EQ(it.value(), result);
 
-  // The call produced this tensor, so the chain starts here: stepping back
-  // again must not walk into the tensor that was passed in.
-  --it;
+  EXPECT_EQ(--it, std::default_sentinel);
+  ++it;
   EXPECT_EQ(it.operation(), call.getOperation());
-  EXPECT_EQ(it.tensor(), result);
+  EXPECT_EQ(it.value(), result);
 }
 
-TEST_F(TensorIteratorTest, TraversesMixedResultConditionals) {
+TEST_F(TensorWireTest, TraversesMixedResultConditionals) {
   constexpr StringLiteral source = R"mlir(
     module {
       func.func @main(%condition: i1, %selector: index) -> i64 {
@@ -355,32 +269,32 @@ TEST_F(TensorIteratorTest, TraversesMixedResultConditionals) {
   moduleOp->walk([&](qtensor::AllocOp candidate) { alloc = candidate; });
   ASSERT_TRUE(alloc);
 
-  TensorIterator iterator(alloc.getResult());
+  WireIterator iterator(alloc.getResult());
   EXPECT_EQ(iterator.operation(), alloc.getOperation());
   ++iterator;
   ASSERT_TRUE(isa<qco::IfOp>(iterator.operation()));
   auto ifOp = cast<qco::IfOp>(iterator.operation());
-  EXPECT_EQ(iterator.tensor(), ifOp.getLinearResults().front());
+  EXPECT_EQ(iterator.value(), ifOp.getLinearResults().front());
   ++iterator;
   ASSERT_TRUE(isa<qco::IndexSwitchOp>(iterator.operation()));
   auto switchOp = cast<qco::IndexSwitchOp>(iterator.operation());
-  EXPECT_EQ(iterator.tensor(), switchOp.getLinearResults().front());
+  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
   ++iterator;
   EXPECT_TRUE(isa<qtensor::DeallocOp>(iterator.operation()));
-  EXPECT_EQ(iterator.tensor(), nullptr);
+  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
 
   --iterator;
   EXPECT_EQ(iterator.operation(), switchOp.getOperation());
-  EXPECT_EQ(iterator.tensor(), switchOp.getLinearResults().front());
+  EXPECT_EQ(iterator.value(), switchOp.getLinearResults().front());
   --iterator;
   EXPECT_EQ(iterator.operation(), ifOp.getOperation());
-  EXPECT_EQ(iterator.tensor(), ifOp.getLinearResults().front());
+  EXPECT_EQ(iterator.value(), ifOp.getLinearResults().front());
   --iterator;
   EXPECT_EQ(iterator.operation(), alloc.getOperation());
-  EXPECT_EQ(iterator.tensor(), alloc.getResult());
+  EXPECT_EQ(iterator.value(), alloc.getResult());
 }
 
-TEST_F(TensorIteratorTest, TraversesWhileCarriedTensors) {
+TEST_F(TensorWireTest, TraversesWhileCarriedTensors) {
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     func.func private @touch(%t: tensor<2x!qco.qubit>) -> tensor<2x!qco.qubit> {
       return %t : tensor<2x!qco.qubit>
@@ -419,25 +333,25 @@ TEST_F(TensorIteratorTest, TraversesWhileCarriedTensors) {
   ASSERT_TRUE(loop);
   qco::WireIterator wire(loop.getInits()[2]);
   ++wire;
-  EXPECT_EQ(wire.qubit(), loop.getResult(1));
+  EXPECT_EQ(wire.value(), loop.getResult(1));
   --wire;
-  EXPECT_EQ(wire.qubit(), loop.getInits()[2]);
+  EXPECT_EQ(wire.value(), loop.getInits()[2]);
   for (auto [input, output] : {std::pair{1U, 0U}, std::pair{3U, 3U}}) {
     auto tensor = cast<TypedValue<RankedTensorType>>(loop.getInits()[input]);
-    TensorIterator iterator(tensor);
+    WireIterator iterator(tensor);
     ++iterator;
     EXPECT_EQ(iterator.operation(), loop.getOperation());
-    EXPECT_EQ(iterator.tensor(), loop.getResult(output));
+    EXPECT_EQ(iterator.value(), loop.getResult(output));
     ++iterator;
     EXPECT_TRUE(isa<qtensor::DeallocOp>(iterator.operation()));
-    EXPECT_EQ(iterator.tensor(), nullptr);
+    EXPECT_EQ(iterator.value(), loop.getResult(output));
     ++iterator;
     EXPECT_EQ(iterator, std::default_sentinel);
     --iterator;
     --iterator;
-    EXPECT_EQ(iterator.tensor(), loop.getResult(output));
+    EXPECT_EQ(iterator.value(), loop.getResult(output));
     --iterator;
-    EXPECT_EQ(iterator.tensor(), tensor);
+    EXPECT_EQ(iterator.value(), tensor);
     EXPECT_EQ(iterator.operation(), tensor.getDefiningOp());
   }
 }

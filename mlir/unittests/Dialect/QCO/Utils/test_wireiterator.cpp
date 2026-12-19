@@ -80,7 +80,7 @@ struct Chain {
 static Chain getChain(Value q, std::ptrdiff_t n = 1) {
   Chain chain;
   for (WireIterator it(q); it != std::default_sentinel; std::advance(it, n)) {
-    chain.values.emplace_back(it.qubit());
+    chain.values.emplace_back(it.value());
     chain.ops.emplace_back(it.operation());
   }
   return chain;
@@ -135,21 +135,21 @@ TEST_F(WireIteratorFixture, TraversalVisitsSourcesAndSinks) {
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
   WireIterator it(q0);
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), q0.getDefiningOp());
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   ++it;
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), *(q0.value.user_begin()));
   ASSERT_TRUE(isa<SinkOp>(it.operation()));
   --it;
-  ASSERT_EQ(it.qubit(), q0);
+  ASSERT_EQ(it.value(), q0);
   ASSERT_EQ(it.operation(), q0.getDefiningOp());
   ASSERT_TRUE(isa<StaticOp>(it.operation()));
   --it;
@@ -172,23 +172,23 @@ TEST_F(WireIteratorFixture, TraversalRespectsNestedBoundaries) {
   [[maybe_unused]] auto moduleOp = builder.finalize();
 
   WireIterator it(inLoop);
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), inLoop.getDefiningOp());
   ++it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), *(inLoop.user_begin()));
   ASSERT_TRUE(isa<scf::YieldOp>(it.operation()));
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
   --it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), *(inLoop.user_begin()));
   ASSERT_TRUE(isa<scf::YieldOp>(it.operation()));
   --it;
-  ASSERT_EQ(it.qubit(), inLoop);
+  ASSERT_EQ(it.value(), inLoop);
   ASSERT_EQ(it.operation(), inLoop.getDefiningOp());
   --it;
-  ASSERT_TRUE(isa<BlockArgument>(it.qubit()));
+  ASSERT_TRUE(isa<BlockArgument>(it.value()));
   ASSERT_EQ(it.operation(), nullptr);
   --it;
   ASSERT_EQ(it, std::default_sentinel);
@@ -205,7 +205,7 @@ TEST_F(WireIteratorFixture, FailOnSentinelAccess) {
   WireIterator it(q0);
   --it;
   ASSERT_EQ(it, std::default_sentinel);
-  ASSERT_DEATH(std::ignore = it.qubit(), "Trying to access qubit of sentinel!");
+  ASSERT_DEATH(std::ignore = it.value(), "Trying to access value of sentinel!");
   ASSERT_DEATH(std::ignore = it.operation(),
                "Trying to access operation of sentinel!");
 }
@@ -401,26 +401,26 @@ TEST_F(WireIteratorFixture, TraversalTerminatesAtFunctionReturn) {
 
   qco::WireIterator it(source);
   ASSERT_EQ(it.operation(), source.getDefiningOp());
-  ASSERT_EQ(it.qubit(), source);
+  ASSERT_EQ(it.value(), source);
 
   ++it;
   ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.qubit(), output);
+  ASSERT_EQ(it.value(), output);
 
   ++it;
   ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.qubit(), output);
+  ASSERT_EQ(it.value(), output);
 
   ++it;
   ASSERT_EQ(it, std::default_sentinel);
 
   --it;
   ASSERT_TRUE(isa<func::ReturnOp>(it.operation()));
-  ASSERT_EQ(it.qubit(), output);
+  ASSERT_EQ(it.value(), output);
 
   --it;
   ASSERT_EQ(it.operation(), output.getDefiningOp());
-  ASSERT_EQ(it.qubit(), output);
+  ASSERT_EQ(it.value(), output);
 }
 
 TEST_F(WireIteratorFixture, TraversalTerminatesAtUnknownCarrier) {
@@ -480,9 +480,9 @@ TEST_F(WireIteratorFixture, UnitaryCallContinuesWire) {
     WireIterator iterator(inputs[i]);
     ++iterator;
     EXPECT_TRUE(isa<CallOp>(iterator.operation()));
-    EXPECT_EQ(iterator.qubit(), outputs[i]);
+    EXPECT_EQ(iterator.value(), outputs[i]);
     --iterator;
-    EXPECT_EQ(iterator.qubit(), inputs[i]);
+    EXPECT_EQ(iterator.value(), inputs[i]);
   }
 }
 

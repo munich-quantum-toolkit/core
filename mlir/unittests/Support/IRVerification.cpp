@@ -12,9 +12,10 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
@@ -109,64 +110,36 @@ static bool compareRegions(Region& lhs, Region& rhs,
                            TensorMapping& tm);
 
 /// Recursively initialize the equivalence group for a tensor value.
-static void initEquivGroup(TypedValue<RankedTensorType> v, size_t id,
+static void initEquivGroup(Value tensor, size_t id,
                            DenseMap<Value, size_t>& group) {
-  for (qtensor::TensorIterator it(v); it != std::default_sentinel; ++it) {
-    if (it.tensor() == nullptr) {
+  for (qco::WireIterator it(tensor); it != std::default_sentinel; ++it) {
+    group[it.value()] = id;
+    auto* op = it.operation();
+    if (op == nullptr) {
       continue;
     }
-
-    group[it.tensor()] = id;
-
-    if (isa<BlockArgument>(it.tensor())) {
-      continue;
-    }
-
-    if (auto op = dyn_cast<qco::IfOp>(it.operation())) {
-      const auto prev = std::prev(it);
-      auto qubits = op.getQubits();
-      const auto qIt = llvm::find(qubits, prev.tensor());
-      assert(qIt != op.getQubits().end());
-      const auto idx = std::distance(qubits.begin(), qIt);
-
-      auto& thenRegion = op.getThenRegion();
-      auto& elseRegion = op.getElseRegion();
-
-      auto thenArg = thenRegion.getArgument(idx);
-      auto elseArg = elseRegion.getArgument(idx);
-
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(thenArg), id, group);
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(elseArg), id, group);
-    } else if (auto op = dyn_cast<qco::IndexSwitchOp>(it.operation())) {
-      const auto prev = std::prev(it);
-      auto targets = op.getTargets();
-      const auto targetIt = llvm::find(targets, prev.tensor());
-      assert(targetIt != targets.end());
-      const auto idx = std::distance(targets.begin(), targetIt);
-
-      for (Region* region : op.getRegions()) {
-        initEquivGroup(
-            cast<TypedValue<RankedTensorType>>(region->getArgument(idx)), id,
-            group);
+    if (isa<qco::IfOp, qco::IndexSwitchOp>(op)) {
+      auto inputs = cast<qco::WireOpInterface>(op).getInputQubits();
+      const auto input = llvm::find(inputs, std::prev(it).value());
+      assert(input != inputs.end());
+      const auto index = std::distance(inputs.begin(), input);
+      for (auto& region : op->getRegions()) {
+        initEquivGroup(region.getArgument(index), id, group);
       }
-    } else if (auto forOp = dyn_cast<scf::ForOp>(it.operation())) {
-      auto arg = forOp.getTiedLoopRegionIterArg(cast<OpResult>(it.tensor()));
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(arg), id, group);
-    } else if (auto whileOp = dyn_cast<scf::WhileOp>(it.operation())) {
-      const auto previous = std::prev(it);
-      const auto init = llvm::find(whileOp.getInits(), previous.tensor());
+    } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+      auto arg = forOp.getTiedLoopRegionIterArg(cast<OpResult>(it.value()));
+      initEquivGroup(arg, id, group);
+    } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
+      const auto init = llvm::find(whileOp.getInits(), std::prev(it).value());
       assert(init != whileOp.getInits().end());
       const auto initNumber = static_cast<unsigned>(
           std::distance(whileOp.getInits().begin(), init));
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(
-                         whileOp.getBeforeBody()->getArgument(initNumber)),
-                     id, group);
-
-      auto result = cast<OpResult>(it.tensor());
+      initEquivGroup(whileOp.getBeforeBody()->getArgument(initNumber), id,
+                     group);
+      auto result = cast<OpResult>(it.value());
       initEquivGroup(
-          cast<TypedValue<RankedTensorType>>(
-              whileOp.getAfterBody()->getArgument(result.getResultNumber())),
-          id, group);
+          whileOp.getAfterBody()->getArgument(result.getResultNumber()), id,
+          group);
     }
   }
 }
@@ -181,8 +154,7 @@ static DenseMap<Value, size_t> getEquivGroup(ModuleOp mod) {
       initEquivGroup(alloc.getResult(), id, group);
       ++id;
     } else if (auto from = dyn_cast<qtensor::FromElementsOp>(op)) {
-      initEquivGroup(cast<TypedValue<RankedTensorType>>(from.getResult()), id,
-                     group);
+      initEquivGroup(from.getResult(), id, group);
       ++id;
     }
   });
@@ -454,23 +426,14 @@ static SetVector<Operation*> getReadyOps(const SetVector<Operation*>& open,
       }
     } else if (auto dealloc = dyn_cast<qtensor::DeallocOp>(op)) {
 
-      // Deallocations are ready whenever we've visited each op on the tensor
-      // chain. Because we initialize the iterator with its input tensor, the
-      // iterator already points at the previous operation. Thus use a
-      // do-while loop instead of a regular while.
-
       bool fullChain{true};
-      qtensor::TensorIterator it(dealloc.getTensor());
-
-      do {
-        if (!closed.contains(it.operation())) {
+      for (qco::WireIterator it(dealloc.getTensor());
+           it != std::default_sentinel; --it) {
+        if (!isReady(it.value())) {
           fullChain = false;
           break;
         }
-
-        --it;
-      } while (std::prev(it) != it);
-
+      }
       if (fullChain) {
         ready.insert(dealloc);
       }

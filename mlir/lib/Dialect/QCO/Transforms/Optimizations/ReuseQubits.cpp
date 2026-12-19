@@ -15,8 +15,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "QubitReuse.h"
 
@@ -559,7 +559,7 @@ static bool prepareRegisters(Block& block,
   for (auto alloc : block.getOps<qtensor::AllocOp>()) {
     auto& reg = registers.emplace_back();
     reg.alloc = alloc;
-    qtensor::TensorIterator cursor(alloc.getResult());
+    WireIterator cursor(alloc.getResult());
     while (!isa<qtensor::DeallocOp>(*++cursor)) {
       if (auto extract = dyn_cast<qtensor::ExtractOp>(*cursor)) {
         auto& slot = reg.slots[*getConstantIntValue(extract.getIndex())];
@@ -643,7 +643,7 @@ static void compactRegister(Register& reg) {
     }
     qtensor::DeallocOp::create(finish, loc, tensor);
   }
-  qtensor::TensorIterator cursor(reg.release.getTensor());
+  WireIterator cursor(reg.release.getTensor());
   reg.release.erase();
   while (*cursor != alloc) {
     auto* op = *cursor;
