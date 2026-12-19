@@ -9,6 +9,7 @@
 add_mlir_dialect_library(
   MLIRZXDialect
   EXCLUDE_FROM_LIBMLIR
+  Phase.cpp
   ZXOps.cpp
   ADDITIONAL_HEADER_DIRS
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Dialect/ZX
