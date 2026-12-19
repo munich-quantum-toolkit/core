@@ -1970,7 +1970,7 @@ TEST_F(QCOTest, IndexSwitchBuildersRejectMismatchedCasesAndBodies) {
       "Each case must have a corresponding case body function");
 }
 
-TEST_F(QCOTest, IndexSwitchTiedValuesAndTargetExtension) {
+TEST_F(QCOTest, IndexSwitchTargetExtension) {
   QCOProgramBuilder builder(context.get());
   builder.initialize();
 
@@ -1982,32 +1982,6 @@ TEST_F(QCOTest, IndexSwitchTiedValuesAndTargetExtension) {
   auto switchOp =
       IndexSwitchOp::create(builder, index.getResult(), target,
                             ArrayRef<int64_t>{0}, caseBuilders, identity);
-
-  auto* targetOperand = &switchOp->getOpOperand(1);
-  auto caseArgument = switchOp.getCaseBlock(0)->getArgument(0);
-  auto defaultArgument = switchOp.getDefaultBlock()->getArgument(0);
-  auto* caseYieldOperand = &switchOp.getCaseYield(0)->getOpOperand(0);
-  auto* defaultYieldOperand = &switchOp.getDefaultYield()->getOpOperand(0);
-
-  EXPECT_EQ(switchOp.getTiedResult(targetOperand), switchOp.getResult(0));
-  EXPECT_EQ(switchOp.getTiedTarget(cast<OpResult>(switchOp.getResult(0))),
-            targetOperand);
-  EXPECT_EQ(switchOp.getTiedCaseBlockArgument(targetOperand, 0), caseArgument);
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(caseArgument, 0),
-            caseYieldOperand);
-  EXPECT_EQ(switchOp.getTiedDefaultBlockArgument(targetOperand),
-            defaultArgument);
-  EXPECT_EQ(switchOp.getTiedDefaultYieldedValue(defaultArgument),
-            defaultYieldOperand);
-
-  EXPECT_FALSE(switchOp.getTiedResult(caseYieldOperand));
-  EXPECT_EQ(switchOp.getTiedTarget(cast<OpResult>(addon.value)), nullptr);
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(caseYieldOperand, 0));
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(targetOperand, 1));
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(defaultArgument, 0), nullptr);
-  EXPECT_EQ(switchOp.getTiedCaseYieldedValue(caseArgument, 1), nullptr);
-  EXPECT_FALSE(switchOp.getTiedDefaultBlockArgument(defaultYieldOperand));
-  EXPECT_EQ(switchOp.getTiedDefaultYieldedValue(caseArgument), nullptr);
 
   IRRewriter rewriter(context.get());
   rewriter.setInsertionPoint(switchOp);
@@ -2104,28 +2078,6 @@ TEST_F(QCOTest, IfOpWithClassicalResultRoundTripsAndPreservesTies) {
   ASSERT_EQ(ifOp.getLinearResults().size(), 1);
   EXPECT_TRUE(ifOp.getClassicalResults().front().getType().isInteger(1));
   EXPECT_TRUE(isa<QubitType>(ifOp.getLinearResults().front().getType()));
-
-  auto* conditionOperand = &ifOp->getOpOperand(0);
-  auto* qubitOperand = &ifOp->getOpOperand(1);
-  EXPECT_FALSE(ifOp.getTiedResult(conditionOperand));
-  EXPECT_FALSE(ifOp.getTiedThenBlockArgument(conditionOperand));
-  EXPECT_FALSE(ifOp.getTiedElseBlockArgument(conditionOperand));
-  EXPECT_EQ(ifOp.getTiedResult(qubitOperand), ifOp.getLinearResults().front());
-  EXPECT_EQ(
-      ifOp.getTiedQubit(cast<OpResult>(ifOp.getClassicalResults().front())),
-      nullptr);
-  EXPECT_EQ(ifOp.getTiedQubit(cast<OpResult>(ifOp.getLinearResults().front())),
-            qubitOperand);
-  EXPECT_EQ(
-      ifOp.getTiedThenYieldedValue(ifOp.thenBlock()->getArgument(0))->get(),
-      ifOp.thenYield().getTargets().back());
-  EXPECT_EQ(
-      ifOp.getTiedElseYieldedValue(ifOp.elseBlock()->getArgument(0))->get(),
-      ifOp.elseYield().getTargets().back());
-  EXPECT_EQ(ifOp.getTiedThenYieldedValue(ifOp.elseBlock()->getArgument(0)),
-            nullptr);
-  EXPECT_EQ(ifOp.getTiedElseYieldedValue(ifOp.thenBlock()->getArgument(0)),
-            nullptr);
 
   SmallVector<RegionSuccessor> successors;
   ifOp.getSuccessorRegions(RegionBranchPoint(ifOp.thenYield()), successors);
@@ -2426,30 +2378,6 @@ TEST_F(QCOTest, IndexSwitchWithClassicalResultRoundTripsAndPreservesTies) {
   ASSERT_EQ(switchOp.getLinearResults().size(), 1);
   EXPECT_TRUE(switchOp.getClassicalResults().front().getType().isInteger(64));
   EXPECT_TRUE(isa<QubitType>(switchOp.getLinearResults().front().getType()));
-
-  auto* targetOperand = &switchOp->getOpOperand(1);
-  auto* indexOperand = &switchOp->getOpOperand(0);
-  EXPECT_FALSE(switchOp.getTiedResult(indexOperand));
-  EXPECT_FALSE(switchOp.getTiedCaseBlockArgument(indexOperand, 0));
-  EXPECT_FALSE(switchOp.getTiedDefaultBlockArgument(indexOperand));
-  EXPECT_EQ(switchOp.getTiedResult(targetOperand),
-            switchOp.getLinearResults().front());
-  EXPECT_EQ(switchOp.getTiedTarget(
-                cast<OpResult>(switchOp.getClassicalResults().front())),
-            nullptr);
-  EXPECT_EQ(switchOp.getTiedTarget(
-                cast<OpResult>(switchOp.getLinearResults().front())),
-            targetOperand);
-  EXPECT_EQ(
-      switchOp
-          .getTiedCaseYieldedValue(switchOp.getCaseBlock(0)->getArgument(0), 0)
-          ->get(),
-      switchOp.getCaseYield(0).getTargets().back());
-  EXPECT_EQ(switchOp
-                .getTiedDefaultYieldedValue(
-                    switchOp.getDefaultBlock()->getArgument(0))
-                ->get(),
-            switchOp.getDefaultYield().getTargets().back());
 
   SmallVector<Attribute> operands(switchOp->getNumOperands());
   SmallVector<RegionSuccessor> successors;

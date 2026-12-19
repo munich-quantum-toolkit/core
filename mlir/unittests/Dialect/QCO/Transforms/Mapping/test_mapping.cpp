@@ -222,11 +222,8 @@ static bool isExecutable(Region& body,
                        .Case([&](scf::ForOp forOp) {
                          return forOp.getTiedLoopInit(res)->get();
                        })
-                       .Case([&](qco::IfOp ifOp) {
-                         return ifOp.getTiedQubit(res)->get();
-                       })
-                       .Case([&](qco::IndexSwitchOp switchOp) {
-                         return switchOp.getTiedTarget(res)->get();
+                       .Case([&](qco::WireOpInterface wires) {
+                         return wires.getInputForOutput(res);
                        });
 
       const auto hw = m.at(init);
