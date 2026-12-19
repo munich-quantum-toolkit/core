@@ -1619,6 +1619,45 @@ TEST_F(JeffRoundTripTest, ReordersRegisterSlicesAndReleasesLastMeasurement) {
   EXPECT_EQ(llvm::range_size(main.getOps<qc::DeallocOp>()), 2U);
 }
 
+TEST_F(JeffRoundTripTest, MovesAndReplacesExtractedQubits) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> (i1, i1) {
+        %i = arith.constant 0 : i32
+        %j = arith.constant 1 : i32
+        %n = arith.constant 2 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %a = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %s, %b = jeff.qureg_extract_index(%j) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
+        %t = jeff.qureg_insert_index(%i) %s %b : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %u = jeff.qureg_insert_index(%j) %t %x : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %v, %old = jeff.qureg_extract_index(%j) %u : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %before = jeff.qubit_measure %old : i1
+        %fresh = jeff.qubit_alloc : !jeff.qubit
+        %w = jeff.qureg_insert_index(%j) %v %fresh : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %z, %new = jeff.qureg_extract_index(%j) %w : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %after = jeff.qubit_measure %new : i1
+        jeff.qureg_free %z : !jeff.qureg<?>
+        return %before, %after : i1, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto sample = qco::sample(program->lookupSymbol<func::FuncOp>("main"), 1, 17);
+  ASSERT_TRUE(succeeded(sample));
+  EXPECT_EQ(sample->at("01"), 1);
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*program)));
+  auto copy = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(copy);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*copy)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  EXPECT_TRUE(succeeded(pm.run(*copy)));
+}
+
 TEST_F(JeffRoundTripTest, ResolvesBorrowedSliceLength) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     module attributes {jeff.entrypoint = 0 : ui16} {

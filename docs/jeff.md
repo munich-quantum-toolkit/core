@@ -198,11 +198,15 @@ extent without consuming the register, including inside borrowing helpers.
 split position can be a runtime integer. Joining independent registers or
 reversing the two slices preserves the requested wire order.
 
-Slice extraction leaves a hole at the original position. A matching insertion
-can fill that hole with a different slice of the same length. One open slice can
-use a runtime start and length. Reuse its start value for reinsertion. Multiple
-open slices require disjoint constant bounds. Fill the holes before other
-operations on the original register, or release its remaining qubits.
+Extracting a qubit or slice leaves a hole at the original position. An insertion
+can fill that hole with another qubit or slice of the same length. For example,
+you can exchange two qubits by extracting both and inserting them in reverse
+order, or discard an extracted qubit and insert a fresh one.
+
+MQT Core treats a moved qubit as a slice of length one. One open slice can use a
+runtime start and length. Reuse its start value for reinsertion. Multiple open
+slices require disjoint constant bounds. Fill the holes before other operations
+on the original register, or release its remaining qubits.
 
 Helpers can borrow qubits, registers and views of static or dynamic width. When
 a helper returns fresh storage, the caller allocates it. The size must be
