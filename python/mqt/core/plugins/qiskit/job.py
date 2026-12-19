@@ -6,14 +6,12 @@
 #
 # Licensed under the MIT License
 
-"""QDMI Qiskit Job implementation.
-
-Provides a Qiskit JobV1-compatible wrapper for QDMI job execution and results.
-"""
+"""Qiskit jobs for V2 primitives and QDMI backend execution."""
 
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "concurrent.futures",
     "datetime",
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qdmi_batch",
@@ -21,11 +19,17 @@ __lazy_modules__ = {
     "mqt.core.qdmi",
     "qiskit.result",
     "qiskit.result.models",
+    "uuid",
 }
 
 import datetime as dt
-from typing import TYPE_CHECKING, Any
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from os import getpid
+from typing import TYPE_CHECKING, Any, TypeVar
+from uuid import uuid4
 
+from qiskit.primitives import BasePrimitiveJob, PrimitiveResult, PubResult
 from qiskit.providers import JobError, JobStatus, JobV1
 from qiskit.result import Result
 from qiskit.result.models import ExperimentResult, ExperimentResultData
@@ -37,7 +41,7 @@ from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionE
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.qiskit.backend import QDMIBackend
@@ -48,6 +52,55 @@ __all__ = ["QDMIJob"]
 
 def __dir__() -> list[str]:
     return __all__
+
+
+_Pub = TypeVar("_Pub", bound=PubResult)
+
+
+@lru_cache(maxsize=1)
+def _workers(_pid: int) -> ThreadPoolExecutor:
+    # A fork inherits the executor's queue but none of its worker threads.
+    return ThreadPoolExecutor(thread_name_prefix="mqt-primitive")
+
+
+class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
+    """Run a V2 primitive asynchronously and retain its result or failure."""
+
+    def __init__(self, results: Iterable[_Pub]) -> None:
+        super().__init__(str(uuid4()))
+        self._future = _workers(getpid()).submit(PrimitiveResult, results, metadata={"version": 2})
+
+    @override
+    def result(self) -> PrimitiveResult[_Pub]:
+        return self._future.result()
+
+    @override
+    def status(self) -> JobStatus:
+        if not self.in_final_state():
+            return JobStatus.RUNNING if self.running() else JobStatus.QUEUED
+        if self.cancelled():
+            return JobStatus.CANCELLED
+        return JobStatus.ERROR if self._future.exception() is not None else JobStatus.DONE
+
+    @override
+    def done(self) -> bool:
+        return self.status() == JobStatus.DONE
+
+    @override
+    def running(self) -> bool:
+        return self._future.running()
+
+    @override
+    def cancelled(self) -> bool:
+        return self._future.cancelled()
+
+    @override
+    def in_final_state(self) -> bool:
+        return self._future.done()
+
+    @override
+    def cancel(self) -> bool:
+        return self._future.cancel()
 
 
 class QDMIJob(JobV1):

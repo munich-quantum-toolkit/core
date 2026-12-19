@@ -24,6 +24,7 @@ __lazy_modules__ = {
     "numbers",
     "qiskit.circuit",
     "qiskit.primitives",
+    "qiskit.primitives.backend_sampler_v2",
 }
 
 from numbers import Integral
@@ -31,6 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from qiskit.circuit import Parameter, QuantumCircuit
 from qiskit.primitives import BackendEstimatorV2
+from qiskit.primitives.backend_sampler_v2 import Options as SamplerOptions
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
@@ -53,7 +55,6 @@ if TYPE_CHECKING:
     from typing import ClassVar, Unpack
 
     from qiskit.circuit.parameterexpression import ParameterValueType
-    from qiskit.primitives import BackendSamplerV2
     from qiskit.transpiler import CouplingMap, Target
 
     from mqt.core.mlir import CompilationOptions
@@ -165,13 +166,13 @@ class QDMIBackend(BackendV2):
         """Stable QDMI device ID, if known."""
         return self._device_id
 
-    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> BackendSamplerV2:
+    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> QDMISampler:
         """Construct a Qiskit sampler that reads each register in its declared bit order.
 
         Returns:
             A sampler that executes on this backend.
         """
-        return QDMISampler(backend=self, options=dict(options))
+        return QDMISampler(self, SamplerOptions(**options))
 
     def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> BackendEstimatorV2:
         """Construct Qiskit's native estimator with typed keyword options.

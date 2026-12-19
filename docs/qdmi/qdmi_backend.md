@@ -169,8 +169,10 @@ cancellation.
 
 ## Qiskit Primitives
 
-The factories support Qiskit's `BackendSamplerV2` and `BackendEstimatorV2`
-options and PUB broadcasting. The Bell circuit above already uses DDSIM's native
+`backend.sampler()` implements Qiskit's `BaseSamplerV2` with `BackendSamplerV2`
+options. It and `DDEstimator` return asynchronous `BasePrimitiveJob` instances.
+`backend.estimator()` returns Qiskit's `BackendEstimatorV2`. Both factories
+support PUB broadcasting. The Bell circuit above already uses DDSIM's native
 gates.
 
 ```{code-cell} ipython3

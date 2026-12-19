@@ -125,11 +125,11 @@ def test_memory_order_registers_and_correlations(
     qc.add_register(ClassicalRegister(1, "a"), ClassicalRegister(2, "b"))
     qc.metadata = {"experiment": "joint"}
     qc.measure(range(3), range(3))
-    samples = ["101", "000", "011", "100"]
-    job = backend.run(qc, shots=4, memory=True)
+    samples = ["101", "000", "011", "100", "000", "101", "100", "011", "101"]
+    job = backend.run(qc, shots=len(samples), memory=True)
     jobs[0].get_shots.side_effect = lambda _program_index=0: samples
     result = job.result()
-    assert result.get_memory() == ["10 1", "00 0", "01 1", "10 0"]
+    assert result.get_memory() == ["10 1", "00 0", "01 1", "10 0", "00 0", "10 1", "10 0", "01 1", "10 1"]
     assert result.get_counts() == Counter(result.get_memory())
     assert result.results is not None
     assert result.results[0].to_dict()["header"]["metadata"] == qc.metadata
@@ -142,20 +142,20 @@ def test_memory_order_registers_and_correlations(
         return handle
 
     monkeypatch.setattr(backend, "run", run)
-    pub = backend.sampler().run([qc], shots=4).result()[0]
-    assert pub.metadata == {"shots": 4, "circuit_metadata": qc.metadata}
-    assert pub.data["a"].get_bitstrings() == ["1", "0", "1", "0"]
-    assert pub.data["b"].get_bitstrings() == ["10", "00", "01", "10"]
+    pub = backend.sampler().run([qc], shots=len(samples)).result()[0]
+    assert pub.metadata == {"shots": len(samples), "circuit_metadata": qc.metadata}
+    assert pub.data["a"].get_bitstrings() == ["1", "0", "1", "0", "0", "1", "0", "1", "1"]
+    assert pub.data["b"].get_bitstrings() == ["10", "00", "01", "10", "00", "10", "10", "01", "10"]
     joint = pub.join_data()
     assert isinstance(joint, BitArray)
     assert joint.get_bitstrings() == samples
-    assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011"]
+    assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011", "101", "011", "101"]
 
     qc.add_register(ClassicalRegister(bits=[qc.clbits[2], qc.clbits[0]], name="cross"))
-    shared = backend.sampler().run([qc], shots=4).result()[0]
+    shared = backend.sampler().run([qc], shots=len(samples)).result()[0]
     assert shared.data["a"].get_bitstrings() == pub.data["a"].get_bitstrings()
     assert shared.data["b"].get_bitstrings() == pub.data["b"].get_bitstrings()
-    assert shared.data["cross"].get_bitstrings() == ["11", "00", "10", "01"]
+    assert shared.data["cross"].get_bitstrings() == ["11", "00", "10", "01", "00", "11", "01", "10", "11"]
 
 
 def test_result_header_snapshot(recording_backend: RecordingBackend) -> None:

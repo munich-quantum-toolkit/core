@@ -28,6 +28,7 @@
 #include "QiskitVersion.h"
 
 #include "nanobind/nanobind.h"
+#include "nanobind/stl/string.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -2632,7 +2633,8 @@ static void validateGeneratedControlFlow(mlir::Operation* operation,
 }
 
 mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
-                              const bool ignoreLayout) {
+                              const bool ignoreLayout,
+                              nb::object* resultHeader) {
   auto translation = selectTranslation();
   auto view = translation->openCircuit(circuit);
   const auto freeParameters = view->parameters();
@@ -2656,6 +2658,28 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
       validateRegisterLayout(quantumRegisters, view->numQubits(), "quantum");
   const auto classicalLayout = validateRegisterLayout(
       classicalRegisters, view->numClbits(), "classical");
+
+  if (resultHeader != nullptr) {
+    // Qiskit can split a shot only at consecutive register boundaries.
+    nb::list sizes;
+    if (classicalLayout == 0U) {
+      for (const auto& reg : classicalRegisters) {
+        if (!reg.bits.empty()) {
+          nb::list item;
+          item.append(reg.name);
+          item.append(reg.bits.size());
+          sizes.append(item);
+        }
+      }
+    }
+    nb::dict header;
+    header["creg_sizes"] = sizes;
+    header["memory_slots"] = view->numClbits();
+    header["name"] = circuit.attr("name");
+    header["metadata"] =
+        nb::module_::import_("copy").attr("deepcopy")(circuit.attr("metadata"));
+    *resultHeader = std::move(header);
+  }
 
   // Loading dialects can dominate small imports. Borrow an idle context
   // only when no live program owns it. A nested import gets its own.

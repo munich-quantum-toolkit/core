@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from threading import Event
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock
 
@@ -17,12 +19,15 @@ import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter, ParameterVector
+from qiskit.primitives import PrimitiveJob
 from qiskit.primitives.containers.estimator_pub import EstimatorPub
+from qiskit.providers import JobStatus
 from qiskit.quantum_info import SparsePauliOp, Statevector
 
 from mqt.core.mlir import expectation_values
 from mqt.core.plugins.qiskit import DDEstimator
 from mqt.core.plugins.qiskit import estimator as estimator_module
+from mqt.core.plugins.qiskit import job as job_module
 
 if TYPE_CHECKING:
     from qiskit.primitives.containers import BindingsArrayLike, EstimatorPubLike
@@ -127,8 +132,9 @@ def test_exact_estimator_rejects_nonfinite_parameters(value: float) -> None:
         DDEstimator().run([(circuit, "Z", {"angle": [value]})])
 
 
-def test_exact_estimator_terminal_readout_and_dynamic_rejection() -> None:
+def test_exact_estimator_terminal_readout_and_dynamic_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     """Terminal measurements preserve coherence; feedback and reset do not."""
+    monkeypatch.delattr(PrimitiveJob, "_submit", raising=False)
     circuit = QuantumCircuit(1, 1)
     circuit.h(0)
     circuit.measure(0, 0)
@@ -136,8 +142,12 @@ def test_exact_estimator_terminal_readout_and_dynamic_rejection() -> None:
     np.testing.assert_allclose(result.data["evs"], 1, atol=1e-12)
     with circuit.if_test((circuit.clbits[0], True)):
         circuit.x(0)
+    job = DDEstimator().run([(circuit, "Z")])
     with pytest.raises(ValueError, match=r"statevector|measurement|terminal"):
-        DDEstimator().run([(circuit, "Z")]).result()
+        job.result()
+    assert job.status() == JobStatus.ERROR
+    assert job.in_final_state()
+    assert not job.done()
     circuit = QuantumCircuit(1)
     circuit.reset(0)
     with pytest.raises(ValueError, match=r"statevector|reset|terminal"):
@@ -162,3 +172,34 @@ def test_exact_estimator_binding_preserves_qubit_width() -> None:
     circuit.rx(-angle, 0)
     result = DDEstimator().run([(circuit, "Z", {angle: [0.0, 0.3]})]).result()[0]
     np.testing.assert_allclose(result.data["evs"], [1, 1], atol=1e-12)
+
+
+def test_primitive_job_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling queued work leaves the running estimate intact."""
+    started, release = Event(), Event()
+
+    def wait_for_release(*_args: object) -> list[float]:
+        started.set()
+        assert release.wait(5)
+        return [1.0]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(job_module, "_workers", lambda _pid: pool)
+        monkeypatch.setattr(estimator_module, "expectation_values", wait_for_release)
+        estimator = DDEstimator()
+        circuit = QuantumCircuit(1)
+        running = estimator.run([(circuit, "Z")])
+        try:
+            assert started.wait(5)
+            queued = estimator.run([(circuit, "Z")])
+            assert running.running()
+            assert not running.cancel()
+            assert queued.status() == JobStatus.QUEUED
+            assert queued.cancel()
+            assert queued.cancelled()
+            assert queued.in_final_state()
+            with pytest.raises(CancelledError):
+                queued.result()
+        finally:
+            release.set()
+        assert running.result()[0].data["evs"] == 1

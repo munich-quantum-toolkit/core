@@ -13,23 +13,23 @@ from __future__ import annotations
 __lazy_modules__ = {
     "math",
     "mqt.core.mlir",
+    "mqt.core.plugins.qiskit.job",
     "numpy",
     "qiskit.primitives.containers",
     "qiskit.primitives.containers.estimator_pub",
-    "qiskit.primitives.primitive_job",
 }
 
 from math import isfinite
 from typing import TYPE_CHECKING
 
 import numpy as np
-from qiskit.primitives import BaseEstimatorV2, PrimitiveResult, PubResult
+from qiskit.primitives import BaseEstimatorV2, PubResult
 from qiskit.primitives.containers import DataBin
 from qiskit.primitives.containers.estimator_pub import EstimatorPub
-from qiskit.primitives.primitive_job import PrimitiveJob
 from typing_extensions import override
 
 from mqt.core.mlir import QCProgram, expectation_values
+from mqt.core.plugins.qiskit.job import PrimitiveJob
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -77,9 +77,7 @@ class DDEstimator(BaseEstimatorV2):
         return self._default_precision
 
     @override
-    def run(
-        self, pubs: Iterable[EstimatorPubLike], *, precision: float | None = None
-    ) -> PrimitiveJob[PrimitiveResult[PubResult]]:
+    def run(self, pubs: Iterable[EstimatorPubLike], *, precision: float | None = None) -> PrimitiveJob[PubResult]:
         """Evaluate PUBs using their broadcast observable and binding shapes.
 
         PUB precision overrides run precision, which overrides the default.
@@ -102,12 +100,7 @@ class DDEstimator(BaseEstimatorV2):
             if not np.all(np.isfinite(pub.parameter_values.as_array())):
                 msg = "parameter values must be finite"
                 raise ValueError(msg)
-        job: PrimitiveJob[PrimitiveResult[PubResult]] = PrimitiveJob(self._run, coerced_pubs)
-        job._submit()  # ruff: ignore[private-member-access] -- Qiskit's PrimitiveJob exposes submission only through this method.
-        return job
-
-    def _run(self, pubs: list[EstimatorPub]) -> PrimitiveResult[PubResult]:
-        return PrimitiveResult([self._run_pub(pub) for pub in pubs], metadata={"version": 2})
+        return PrimitiveJob(map(self._run_pub, coerced_pubs))
 
     @staticmethod
     def _run_pub(pub: EstimatorPub) -> PubResult:

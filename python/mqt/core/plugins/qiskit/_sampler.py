@@ -10,51 +10,60 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"itertools", "mqt.core.plugins.qiskit.exceptions", "numpy"}
+__lazy_modules__ = {"mqt.core.plugins.qiskit.job", "numpy", "qiskit.primitives.containers", "warnings"}
 
-from itertools import chain
-from typing import TYPE_CHECKING, Any
+import warnings
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
-from qiskit.primitives import BackendSamplerV2, BitArray, DataBin, SamplerPubResult
+from qiskit.primitives import BaseSamplerV2, BitArray, DataBin, SamplerPubResult
+from qiskit.primitives.containers import SamplerPub
 from typing_extensions import override
 
-from mqt.core.plugins.qiskit.exceptions import QDMIQiskitError
+from mqt.core.plugins.qiskit.job import PrimitiveJob
 
 if TYPE_CHECKING:
-    from qiskit.primitives.containers import SamplerPub
-    from qiskit.providers import BackendV2
+    from collections.abc import Collection, Iterable, Iterator
+
+    from qiskit.primitives.backend_sampler_v2 import Options
+    from qiskit.primitives.containers import SamplerPubLike
+
+    from mqt.core.plugins.qiskit.backend import QDMIBackend
 
 
-class QDMISampler(BackendSamplerV2):
+@dataclass(frozen=True, eq=False)
+class QDMISampler(BaseSamplerV2):
     """Project joint QDMI samples onto each register's ordered circuit bits."""
 
-    def __init__(self, *, backend: BackendV2, options: dict[str, Any] | None = None) -> None:
-        """Reject a Qiskit version that would bypass the register projection.
-
-        Args:
-            backend: The backend that executes the circuits.
-            options: Qiskit's sampler options.
-
-        Raises:
-            QDMIQiskitError: If Qiskit's sampler no longer collects results through ``_run_pubs``.
-        """
-        # The projection replaces a private Qiskit method. Without that method, Qiskit would
-        # return contiguous slices for registers that share, skip or reorder bits.
-        if not callable(getattr(BackendSamplerV2, "_run_pubs", None)):
-            msg = (
-                "The installed Qiskit version does not collect sampler results through "
-                "BackendSamplerV2._run_pubs, which this MQT Core version requires."
-            )
-            raise QDMIQiskitError(msg)
-        super().__init__(backend=backend, options=options)
+    backend: QDMIBackend
+    options: Options
 
     @override
-    def _run_pubs(self, pubs: list[SamplerPub], shots: int) -> list[SamplerPubResult]:
-        # BackendSamplerV2 assumes contiguous slices starting at each register's first bit.
-        if all(list(chain.from_iterable(pub.circuit.cregs)) == pub.circuit.clbits for pub in pubs):
-            return super()._run_pubs(pubs, shots)
+    def run(self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None) -> PrimitiveJob[SamplerPubResult]:
+        """Submit one batch per shot count.
 
+        Returns:
+            An asynchronous job with one result per PUB in input order.
+        """
+        default = self.options.default_shots if shots is None else shots
+        groups: dict[int, dict[int, SamplerPub]] = {}
+        for i, item in enumerate(pubs):
+            pub = SamplerPub.coerce(item, default)
+            if not pub.circuit.cregs:
+                warnings.warn(f"PUB {i} has no output classical registers and will have empty data.", stacklevel=2)
+            groups.setdefault(pub.shots or default, {})[i] = pub
+
+        def sample() -> Iterator[SamplerPubResult]:
+            results: dict[int, SamplerPubResult] = {}
+            for count, group in groups.items():
+                results.update(zip(group, self._batch(group.values(), count), strict=True))
+            for i in range(len(results)):
+                yield results[i]
+
+        return PrimitiveJob(sample())
+
+    def _batch(self, pubs: Collection[SamplerPub], shots: int) -> list[SamplerPubResult]:
         # Keep a single submission for all parameter bindings with this shot count.
         circuits = [circuit for pub in pubs for circuit in pub.parameter_values.bind_all(pub.circuit).flat]
         result = self.backend.run(
@@ -68,21 +77,34 @@ class QDMISampler(BackendSamplerV2):
         start = 0
         for pub in pubs:
             circuit = pub.circuit
-            registers = {}
-            if circuit.cregs:
-                # Unpack each shot once. Axis indices now match circuit.clbits.
-                joint = np.empty((*pub.shape, shots, circuit.num_clbits), dtype=bool)
+            views = {reg.name: [circuit.find_bit(bit).index for bit in reg] for reg in circuit.cregs if reg}
+            registers = {
+                name: BitArray(np.empty((*pub.shape, shots, (len(bits) + 7) // 8), dtype=np.uint8), len(bits))
+                for name, bits in views.items()
+            }
+            if registers:
+                num_bytes = (circuit.num_clbits + 7) // 8
                 for i, loc in enumerate(np.ndindex(pub.shape), start):
-                    samples = BitArray.from_samples(result.data(i)["memory"], num_bits=circuit.num_clbits)
-                    joint[loc] = samples.to_bool_array(order="little")
-                for reg in circuit.cregs:
-                    indices = [circuit.find_bit(bit).index for bit in reg]
-                    registers[reg.name] = BitArray.from_bool_array(joint[..., indices], order="little")
-            results.append(
-                SamplerPubResult(
-                    DataBin(shape=pub.shape, **registers),
-                    metadata={"shots": shots, "circuit_metadata": circuit.metadata},
-                )
-            )
+                    # Decode only distinct outcomes when repeated shots make that worthwhile.
+                    data = result.data(i)
+                    keys, order = data["memory"], None
+                    if 2 * len(data["counts"]) < shots:
+                        keys = dict(zip(data["counts"], range(len(data["counts"])), strict=True))
+                        order = np.fromiter(map(keys.__getitem__, data["memory"]), dtype=np.intp, count=shots)
+                    # Native readout supplies width-validated hexadecimal strings.
+                    hexadecimal = "".join(key[2:].zfill(2 * num_bytes) for key in keys)
+                    packed = np.frombuffer(bytes.fromhex(hexadecimal), dtype=np.uint8).reshape(-1, num_bytes)
+                    joint = np.unpackbits(packed[:, ::-1], axis=-1, count=circuit.num_clbits, bitorder="little")
+                    for name, bits in views.items():
+                        # Little-endian packing pads the most significant bits. BitArray stores bytes big-endian.
+                        samples = np.packbits(np.take(joint, bits, axis=1), axis=-1, bitorder="little")[:, ::-1]
+                        destination = registers[name].array[loc]
+                        if order is None:
+                            destination[:] = samples
+                        else:
+                            # The table provides valid indices; clip mode avoids a temporary output buffer.
+                            np.take(samples, order, axis=0, out=destination, mode="clip")
+            metadata = {"shots": shots, "circuit_metadata": circuit.metadata}
+            results.append(SamplerPubResult(DataBin(shape=pub.shape, **registers), metadata=metadata))
             start += pub.size
         return results

@@ -566,7 +566,8 @@ programFromString(const std::string_view input) {
 /// Text, paths and external circuit objects remain borrowed.
 [[nodiscard]] static ImportedProgram
 programFromInput(PythonInputTypes& types, const nb::handle program,
-                 const bool copy, const bool ignoreInputLayout = false) {
+                 const bool copy, const bool ignoreInputLayout = false,
+                 nb::object* resultHeader = nullptr) {
   if (nb::isinstance<nb::str>(program)) {
     const auto input = nb::cast<std::string_view>(program);
     const nb::gil_scoped_release release;
@@ -610,8 +611,8 @@ programFromInput(PythonInputTypes& types, const nb::handle program,
   if (const auto type = types.quantumCircuit();
       type && nb::isinstance(program, type)) {
     return {
-        .program = bindings::qiskit::importCircuit(program, /*native=*/false,
-                                                   ignoreInputLayout),
+        .program = bindings::qiskit::importCircuit(
+            program, /*native=*/false, ignoreInputLayout, resultHeader),
         .format = OutputFormat::Qiskit,
     };
   }
@@ -674,31 +675,10 @@ payloadForOutput(OutputFormat output) {
 }
 
 [[nodiscard]] static nb::object compiledResult(mlir::CompiledProgram compiled,
-                                               nb::handle program) {
+                                               nb::object header) {
   auto result = nb::cast(std::move(compiled));
-  if (nb::hasattr(program, "cregs")) {
-    nb::list bits;
-    nb::list registers;
-    for (auto reg : program.attr("cregs")) {
-      nb::list item;
-      item.append(reg.attr("name"));
-      item.append(reg.attr("size"));
-      registers.append(item);
-      for (auto bit : reg) {
-        bits.append(bit);
-      }
-    }
-    const auto partitioned =
-        nb::cast<bool>(bits.attr("__eq__")(program.attr("clbits")));
-    nb::dict header;
-    header["name"] = program.attr("name");
-    header["memory_slots"] = program.attr("num_clbits");
-    header["metadata"] =
-        nb::module_::import_("copy").attr("deepcopy")(program.attr("metadata"));
-    // Qiskit slices a flat shot at these boundaries. Only a partition in
-    // circuit order can be represented without duplicating or losing bits.
-    header["creg_sizes"] = partitioned ? registers : nb::list{};
-    result.attr("_qiskit_header") = header;
+  if (header.is_valid()) {
+    result.attr("_qiskit_header") = std::move(header);
   }
   return result;
 }
@@ -736,14 +716,16 @@ payloadForOutput(OutputFormat output) {
           "include_output_layout=False requires Qiskit or explicit QPY output");
     }
   }
-  auto input = programFromInput(types, program, copy, ignoreInputLayout);
+  nb::object header;
+  auto input = programFromInput(types, program, copy, ignoreInputLayout,
+                                compiledOutput ? &header : nullptr);
   if (compiledOutput) {
     auto compiled = [&] {
       const nb::gil_scoped_release release;
       return unwrap(mlir::CompiledProgram::compile(
           std::move(input.program), *targetEnvironment, options));
     }();
-    return compiledResult(std::move(compiled), program);
+    return compiledResult(std::move(compiled), std::move(header));
   }
 
   const auto selected = output.value_or(input.format);
@@ -957,9 +939,11 @@ payloadForOutput(OutputFormat output) {
 
 [[nodiscard]] static nb::object serializeProgram(const nb::handle program,
                                                  const nb::handle target) {
-  auto native = nb::isinstance<mlir::QCProgram>(program)
-                    ? nb::cast<const mlir::QCProgram&>(program).copy()
-                    : bindings::qiskit::importCircuit(program, true);
+  nb::object header;
+  auto native =
+      nb::isinstance<mlir::QCProgram>(program)
+          ? nb::cast<const mlir::QCProgram&>(program).copy()
+          : bindings::qiskit::importCircuit(program, true, false, &header);
   auto compiled = [&] {
     if (nb::isinstance<mlir::TargetEnvironment>(target)) {
       const auto& environment =
@@ -972,7 +956,7 @@ payloadForOutput(OutputFormat output) {
     const nb::gil_scoped_release release;
     return unwrap(mlir::CompiledProgram::serialize(std::move(native), device));
   }();
-  return compiledResult(std::move(compiled), program);
+  return compiledResult(std::move(compiled), std::move(header));
 }
 
 [[nodiscard]] static qdmi::Job submitProgram(
