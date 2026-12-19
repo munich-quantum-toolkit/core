@@ -28,8 +28,20 @@ The function must have one block and return exactly its scalar qubit arguments
 in order. A SWAP exchanges the states on two wires. The boundary indices still
 follow argument order. The conversion accepts Id, H, X, Y, Z, S, Sdg, T, Tdg,
 SX, SXdg, P, RX, RY, RZ, R, U, U2, SWAP, a single control on X or Z, barriers
-and global phases. Lower calls, control flow and other gates first. Allocations,
-static sites, registers, resets and measurements are outside this interface.
+and global phases. Allocations, static sites, registers, resets and measurements
+are outside this interface.
+
+The conversion follows direct, nonrecursive `func.call` and `qco.call`
+operations in the enclosing module. Each callee must have one block and return
+its qubits in order. Helpers can take and return `f64` angles. The caller
+supplies their values, so only the selected function declares parameters.
+
+A counted `scf.for` loop needs constant bounds and a positive constant step.
+Pass qubits as iteration arguments. The loop can also carry and yield angles.
+The conversion visits the body once per iteration and builds the graph without
+unrolling the source IR. Each block entry and non-terminator operation costs one
+step. The standalone conversion allows 1,000,000 steps and 64 active calls,
+including the selected function.
 
 For example, the following function contributes the spider `zx.z(pi/4 + theta)`
 and the scalar `phase(-theta/2)`. Omitting the scalar would change the result if

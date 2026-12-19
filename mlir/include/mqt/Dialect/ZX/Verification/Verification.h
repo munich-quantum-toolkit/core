@@ -36,8 +36,8 @@ inline constexpr int64_t DEFAULT_MAX_REWRITES = 100'000;
 /// Return Unsupported unless both functions lower with convertToZX and have
 /// matching qubit counts and parameter IDs. A global phase may depend on the
 /// parameters. NotEquivalent refutes equality up to phase for at least one
-/// assignment. Unresolved graphs, overflow during composition and rewrite
-/// budget exhaustion give Inconclusive.
+/// assignment. Unresolved graphs, overflow during composition and exhausted
+/// expansion or rewrite budgets give Inconclusive.
 [[nodiscard]] qco::VerificationVerdict
 verify(func::FuncOp left, func::FuncOp right,
        int64_t maxRewrites = DEFAULT_MAX_REWRITES);

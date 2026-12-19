@@ -199,6 +199,53 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   EXPECT_EQ(check(), Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, FollowsSymbolicCallsAndRegisterIndices) {
+  const std::string decl = "input float[64] theta; ";
+  auto source = fromQASM(decl + R"(
+    def twice(float[64] a) -> float[64] { return a + a; }
+    gate g(a) p { h p; rz(a) p; h p; }
+    qubit[4] q;
+    for int i in [1:2:3] { g(twice(theta)) q[i]; }
+  )");
+  auto flat =
+      fromQASM(decl + "qubit[4] q; rx(2.*theta) q[1]; rx(2.*theta) q[3];");
+  ASSERT_TRUE(succeeded(source));
+  ASSERT_TRUE(succeeded(flat));
+  auto result = verify(*source, *flat);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  result = verify(*source, *flat, {.limits = {.maxCallDepth = 1}});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+}
+
+TEST(CompilerVerification, RejectsAliasedLoopSlots) {
+  // The two indices refer to the same slot only in the second iteration.
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} {
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %two = arith.constant 2 : index
+        %q = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+        %r = scf.for %i = %zero to %two step %one
+            iter_args(%t = %q) -> tensor<2x!qco.qubit> {
+          %a, %x = qtensor.extract %t[%i] : tensor<2x!qco.qubit>
+          %b, %y = qtensor.extract %a[%one] : tensor<2x!qco.qubit>
+          %c = qtensor.insert %y into %b[%one] : tensor<2x!qco.qubit>
+          %d = qtensor.insert %x into %c[%i] : tensor<2x!qco.qubit>
+          scf.yield %d : tensor<2x!qco.qubit>
+        }
+        qtensor.dealloc %r : tensor<2x!qco.qubit>
+        return
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto result = verify(*program, *program, {.method = Method::ZX});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+}
+
 TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
   const std::string layers = "for int i in [0:3] { h q; }";
   auto a = fromQASM("qubit[8] q; " + layers);

@@ -31,7 +31,6 @@
 #include "DDGateWalk.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
@@ -1196,7 +1195,6 @@ static VerificationResult run(Checker& checker, Method method,
   return compare(a, b, comparison);
 }
 
-// A straight-line ZX circuit has a fixed slot for each scalar wire.
 // Reuse the DD layout for program order, routed outputs and idle wires.
 static std::optional<Verdict> prepareZX(func::FuncOp func,
                                         zx::detail::CircuitWires& wires,
@@ -1221,11 +1219,7 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
       return Verdict::Unsupported;
     }
   }
-  size_t steps = 1;
   for (auto& op : func.front().without_terminator()) {
-    if (limits.stop.stop_requested() || steps++ == limits.maxSteps) {
-      return Verdict::Inconclusive;
-    }
     if (isa<AllocOp, StaticOp, qtensor::AllocOp>(op)) {
       if (!mqt::isEntryPoint(func)) {
         return Verdict::Unsupported;
@@ -1245,21 +1239,6 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
       wires.positions[root] = roots.size();
       for (size_t i = 0; i < count; ++i) {
         roots.push_back({root, i});
-      }
-    } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
-      auto root = wires.positions.find(wires.origin(extract.getTensor()));
-      auto index = getConstantIntValue(extract.getIndex());
-      if (root == wires.positions.end() || !index) {
-        return Verdict::Unsupported;
-      }
-      wires.positions[extract.getResult()] = root->second + *index;
-    } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
-      // Linearity checks the slot for extracted qubits. Replacing a
-      // register element with a fresh allocation would change the map.
-      if (!getConstantIntValue(insert.getIndex()) ||
-          !wires.origin(insert.getScalar())
-               .getDefiningOp<qtensor::ExtractOp>()) {
-        return Verdict::Unsupported;
       }
     }
   }
@@ -1289,13 +1268,15 @@ static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
   if (a.inputs.size() != b.inputs.size()) {
     return {Verdict::Unsupported};
   }
-  auto lhs = zx::detail::lowerCircuit(left, a);
-  if (!lhs) {
-    return {Verdict::Unsupported};
-  }
-  auto rhs = zx::detail::lowerCircuit(right, b);
+  zx::detail::Lowering visit{
+      .maxSteps = limits.maxSteps,
+      .maxCallDepth = limits.maxCallDepth,
+      .stop = limits.stop,
+  };
+  auto lhs = visit.lower(left, a);
+  auto rhs = lhs ? visit.lower(right, b) : nullptr;
   if (!rhs) {
-    return {Verdict::Unsupported};
+    return {visit.interrupted ? Verdict::Inconclusive : Verdict::Unsupported};
   }
   if (limits.stop.stop_requested()) {
     return {Verdict::Inconclusive};

@@ -301,13 +301,12 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
   if (left.getNumResults() != right.getNumResults()) {
     return VerificationVerdict::Unsupported;
   }
-  auto a = convertToZX(left);
-  if (!a) {
-    return VerificationVerdict::Unsupported;
-  }
-  auto b = convertToZX(right);
+  detail::Lowering lowering;
+  auto a = lowering.lower(left);
+  auto b = a ? lowering.lower(right) : nullptr;
   if (!b) {
-    return VerificationVerdict::Unsupported;
+    return lowering.interrupted ? VerificationVerdict::Inconclusive
+                                : VerificationVerdict::Unsupported;
   }
   return detail::verifyUnitary(*a, *b, left.getNumResults(), maxRewrites);
 }

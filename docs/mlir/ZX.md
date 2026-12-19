@@ -48,16 +48,32 @@ declares a named `f64` angle and neither input has explicit bindings. Parameter
 IDs must match even for unused angles. The checker uses `mqt.input_id` when
 present and otherwise the input name.
 
-Program verification also accepts straight-line circuit entries with scalar
-allocations, fixed-size registers with constant indices, or static sites. The
-same input and output layouts as in DD verification preserve source slots and
-routing permutations. ZX requires all wires to be free program inputs.
-Workspace, fixed inputs, terminal readout, calls and control flow require a
-numerical check with concrete inputs.
+Program verification follows
+[direct calls and counted loops](Conversions.md#qco-to-zx). It also accepts
+circuit entries with scalar allocations, fixed-size registers or static sites.
+Register indices can be constants or loop induction variables. For example, the
+following OpenQASM program applies $R_X(\theta)$ to qubits 1 and 3 for every
+real $\theta$.
+
+```openqasm3
+OPENQASM 3;
+include "stdgates.inc";
+input float[64] theta;
+gate g(a) p { h p; rz(a) p; h p; }
+qubit[4] q;
+for int i in [1:2:3] { g(theta) q[i]; }
+```
+
+ZX uses the same input and output layouts as DD verification to preserve source
+slots and routing permutations. It requires all wires to be free program inputs.
+Bind parameters for workspace, fixed inputs, terminal readout, branches or other
+control flow. Computing angles from an induction variable is outside the
+supported angle arithmetic.
 
 ZX uses one worker and reports no numerical distance. Leave the tolerance at its
-default or set it to zero. A custom positive tolerance gives `Unsupported`. The
-step limit counts the entry block and its non-terminator operations per side.
+default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
+side has its own step and call-depth limits. Each executed block entry and
+non-terminator operation costs one step, including calls and loop iterations.
 The separate rewrite limit applies to the miter.
 
 Use `mlir::zx::verify(left, right)` to compare two coherent QCO functions for
