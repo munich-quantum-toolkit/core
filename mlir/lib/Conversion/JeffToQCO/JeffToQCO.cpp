@@ -17,6 +17,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
@@ -871,6 +872,137 @@ struct RegisterSlices {
     return getConstantIntValue(value);
   }
 
+  // Keep ordinary positional borrows as scalar operations. Only accesses
+  // with simultaneously open holes need to agree on using slices.
+  struct Group {
+    size_t first;
+    unsigned open;
+  };
+  struct Access {
+    Operation* op;
+    size_t first;
+    bool useSlices = false;
+  };
+  DenseMap<Value, Group> groups;
+  SmallVector<Access> accesses;
+
+  static Value lastWire(jeff::QuregExtractIndexOp extract) {
+    Value wire = extract->getResult(1);
+    while (wire.hasOneUse()) {
+      auto gate = dyn_cast<WireOpInterface>(*wire.user_begin());
+      if (!gate) {
+        break;
+      }
+      wire = gate.getOutputForInput(wire);
+    }
+    return wire;
+  }
+
+  /// A fresh qubit that refills the hole of a discarded one is a reset of
+  /// the discarded wire. This keeps the register a single allocation.
+  bool resetInPlace(jeff::QuregInsertIndexOp insert, AllocOp fresh,
+                    size_t first, IRRewriter& rewriter) {
+    const auto index = sliceConstant(insert.getIndex());
+    // Match the latest extraction in this register, even if accesses
+    // interleave.
+    for (auto access : llvm::reverse(llvm::drop_begin(accesses, first))) {
+      if (access.first != first) {
+        continue;
+      }
+      auto source = dyn_cast<jeff::QuregExtractIndexOp>(access.op);
+      if (!source || (source.getIndex() != insert.getIndex() &&
+                      (!index || index != sliceConstant(source.getIndex())))) {
+        continue;
+      }
+      Value wire = lastWire(source);
+      auto* def = wire.getDefiningOp();
+      if (!wire.hasOneUse() || !isa<SinkOp>(*wire.user_begin()) ||
+          def == nullptr || def->getBlock() != fresh->getBlock() ||
+          !def->isBeforeInBlock(fresh)) {
+        return false;
+      }
+      rewriter.eraseOp(*wire.user_begin());
+      rewriter.setInsertionPoint(fresh);
+      rewriter.replaceOpWithNewOp<ResetOp>(fresh, wire);
+      return true;
+    }
+    return false;
+  }
+
+  void collect(Operation* op, IRRewriter& rewriter) {
+    auto group = groups.lookup(op->getOperand(0));
+    if (group.open == 0) {
+      group.first = accesses.size();
+    }
+    accesses.push_back({.op = op, .first = group.first});
+    if (auto insert = dyn_cast<jeff::QuregInsertIndexOp>(op)) {
+      auto wire = op->getOperand(2);
+      while (auto gate = wire.getDefiningOp<WireOpInterface>()) {
+        wire = gate.getInputForOutput(wire);
+      }
+      if (auto source = wire.getDefiningOp<jeff::QuregExtractIndexOp>()) {
+        const auto from = groups.lookup(source.getOutQreg()).first;
+        const auto src = sliceConstant(source.getIndex());
+        const auto dst = sliceConstant(insert.getIndex());
+        if (from != group.first || (src && dst && *src != *dst)) {
+          accesses[from].useSlices = true;
+          accesses[group.first].useSlices = true;
+        }
+      } else if (auto fresh = wire.getDefiningOp<AllocOp>();
+                 fresh && !resetInPlace(insert, fresh, group.first, rewriter)) {
+        accesses[group.first].useSlices = true;
+      }
+    } else if (!isa<jeff::QuregExtractIndexOp>(op)) {
+      accesses[group.first].useSlices = true;
+    }
+    if (isa<jeff::QuregExtractIndexOp, jeff::QuregExtractSliceOp>(op)) {
+      ++group.open;
+    } else if (group.open != 0) {
+      --group.open;
+    }
+    groups[op->getResult(0)] = group;
+  }
+
+  // A moved qubit stays in its own one-element view. Only expose the
+  // scalar when the program actually operates on it.
+  static LogicalResult moveWire(jeff::QuregExtractIndexOp extract, Value part,
+                                IRRewriter& rewriter) {
+    Value wire = lastWire(extract);
+    if (!wire.hasOneUse() ||
+        !isa<SinkOp, jeff::QuregInsertIndexOp>(*wire.user_begin())) {
+      return extract.emitOpError(
+          "expected a single insertion or release of the moved qubit");
+    }
+    auto* user = *wire.user_begin();
+    auto loc = extract.getLoc();
+    if (wire != extract->getResult(1)) {
+      auto zero = arith::ConstantIntOp::create(rewriter, loc, 0, 32);
+      auto read = jeff::QuregExtractIndexOp::create(
+          rewriter, loc, part.getType(), wire.getType(), part, zero);
+      rewriter.replaceAllUsesWith(extract->getResult(1), read->getResult(1));
+      rewriter.setInsertionPoint(user);
+      part = jeff::QuregInsertIndexOp::create(rewriter, user->getLoc(),
+                                              part.getType(), read.getOutQreg(),
+                                              zero, wire);
+    }
+    if (isa<SinkOp>(user)) {
+      rewriter.replaceOpWithNewOp<jeff::QuregFreeOp>(user, part);
+    } else {
+      user->setOperand(2, part);
+    }
+    return success();
+  }
+
+  LogicalResult lower(IRRewriter& rewriter) {
+    for (auto access : accesses) {
+      if (accesses[access.first].useSlices &&
+          failed(lower(access.op, rewriter))) {
+        return failure();
+      }
+    }
+    return success();
+  }
+
   LogicalResult lower(Operation* op, IRRewriter& rewriter) {
     auto dynamic =
         jeff::QuregType::get(rewriter.getContext(), ShapedType::kDynamic);
@@ -884,9 +1016,16 @@ struct RegisterSlices {
     }
     auto start = op->getOperand(1);
     const auto offset = sliceConstant(start);
-    if (auto extract = dyn_cast<jeff::QuregExtractSliceOp>(op)) {
-      const auto length = sliceConstant(extract.getLength());
-      const auto end = extract.getOutQreg().getType().getLength();
+    auto one = jeff::QuregType::get(rewriter.getContext(), 1);
+    auto type = cast<jeff::QuregType>(op->getResult(0).getType());
+    if (isa<jeff::QuregExtractIndexOp, jeff::QuregExtractSliceOp>(op)) {
+      auto extract = dyn_cast<jeff::QuregExtractSliceOp>(op);
+      Value size =
+          extract
+              ? op->getOperand(2)
+              : arith::ConstantIntOp::create(rewriter, loc, 1, 32).getResult();
+      const auto length = sliceConstant(size);
+      const auto end = type.getLength();
       if ((offset && *offset < 0) || (length && *length < 0) ||
           (end >= 0 && offset && length && *offset + *length > end)) {
         return op->emitOpError("slice out of range");
@@ -915,13 +1054,18 @@ struct RegisterSlices {
       auto left =
           jeff::QuregSplitOp::create(rewriter, loc, dynamic, dynamic, run, cut);
       auto right = jeff::QuregSplitOp::create(
-          rewriter, loc, extract.getNewQreg().getType(), dynamic,
-          left.getOutQregTwo(), extract.getLength());
+          rewriter, loc, extract ? extract.getNewQreg().getType() : one,
+          dynamic, left.getOutQregTwo(), size);
       run = right.getOutQregTwo();
-      holes.insert(pos, {start, extract.getLength(), left.getOutQregOne()});
-      rewriter.replaceAllUsesWith(extract.getNewQreg(), right.getOutQregOne());
+      holes.insert(pos, {start, size, left.getOutQregOne()});
+      if (extract) {
+        rewriter.replaceAllUsesWith(extract.getNewQreg(),
+                                    right.getOutQregOne());
+      } else if (failed(moveWire(cast<jeff::QuregExtractIndexOp>(op),
+                                 right.getOutQregOne(), rewriter))) {
+        return failure();
+      }
     } else {
-      auto insert = cast<jeff::QuregInsertSliceOp>(op);
       auto* pos = llvm::find_if(holes, [&](const Hole& hole) {
         return start == hole.start ||
                (offset && offset == sliceConstant(hole.start));
@@ -930,9 +1074,13 @@ struct RegisterSlices {
         return op->emitOpError(
             "expected an empty slice at the insertion position");
       }
-      auto slice = insert.getNewQreg();
+      auto slice = op->getOperand(2);
+      if (isa<QubitType>(slice.getType())) {
+        slice =
+            jeff::QuregCreateOp::create(rewriter, loc, one, ValueRange{slice});
+      }
       const auto length = sliceConstant(pos->length);
-      auto width = slice.getType().getLength();
+      auto width = cast<jeff::QuregType>(slice.getType()).getLength();
       if (auto split = slice.getDefiningOp<jeff::QuregSplitOp>();
           split && split.getOutQregOne() == slice) {
         width = sliceConstant(split.getIndex()).value_or(width);
@@ -945,8 +1093,7 @@ struct RegisterSlices {
       auto* next = holes.erase(pos);
       Value& run = next == holes.end() ? tail : next->prefix;
       run = jeff::QuregJoinOp::create(
-          rewriter, loc, holes.empty() ? insert.getType() : dynamic, prefix,
-          run);
+          rewriter, loc, holes.empty() ? type : dynamic, prefix, run);
     }
     auto result = op->getResult(0);
     if (!holes.empty()) {
@@ -960,7 +1107,8 @@ struct RegisterSlices {
         for (auto hole : holes) {
           rewriter.clone(*next)->setOperand(0, hole.prefix);
         }
-      } else if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp>(
+      } else if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp,
+                     jeff::QuregExtractIndexOp, jeff::QuregInsertIndexOp>(
                      next)) {
         pending[tail] = std::move(holes);
       } else {
@@ -1353,10 +1501,9 @@ protected:
         }
         return WalkResult::skip();
       }
-      if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp>(operation)) {
-        return failed(slices.lower(operation, rewriter))
-                   ? WalkResult::interrupt()
-                   : WalkResult::skip();
+      if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp,
+              jeff::QuregExtractIndexOp, jeff::QuregInsertIndexOp>(operation)) {
+        slices.collect(operation, rewriter);
       }
       hasRegisterLength |= isa<jeff::QuregLengthOp>(operation);
       if (isa<jeff::QuregAllocOp>(operation)) {
@@ -1453,7 +1600,8 @@ protected:
       }
       return WalkResult::advance();
     };
-    if (moduleOp->walk<WalkOrder::PreOrder>(convert).wasInterrupted()) {
+    if (moduleOp->walk<WalkOrder::PreOrder>(convert).wasInterrupted() ||
+        failed(slices.lower(rewriter))) {
       return signalPassFailure();
     }
     if (!claimedSites.empty() && claimedSites.size() != quantumAllocations) {
