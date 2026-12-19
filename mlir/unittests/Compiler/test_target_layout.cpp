@@ -59,6 +59,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -1017,6 +1018,46 @@ static CompilerTarget cliffordTarget(StringRef mode) {
       })));
 }
 
+static TargetEnvironment
+cliffordEnvironment(size_t width, ArrayRef<CompilerTarget::Coupling> edges) {
+  return {llvm::cantFail(CompilerTarget::create(
+              width, CompilerTarget::Connectivity::fromCouplings(edges),
+              CompilerTarget::NativeOperations::fromOperations(
+                  cliffordTarget("all-to-all").operations()))),
+          makePayloadSpecification()};
+}
+
+TEST_F(CompilerPipelineTest, CompareRoutesAcrossFeedback) {
+  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[4] q;
+    output bit[5] m;
+    h q[0]; m[0] = measure q[0];
+    if (m[0]) {
+      cx q[0], q[3]; cx q[2], q[1]; cx q[1], q[0];
+    } else {
+      cx q[0], q[3]; cx q[1], q[0]; cx q[3], q[2];
+      cx q[1], q[2]; cx q[1], q[0];
+    }
+    cx q[2], q[1]; cx q[0], q[3]; cx q[3], q[1];
+    m[1] = measure q[0]; m[2] = measure q[1];
+    m[3] = measure q[2]; m[4] = measure q[3];
+  )");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      cliffordEnvironment(4, {{0, 1}, {1, 2}, {2, 3}}),
+      {.seed = 42, .mapping = {.trials = 4}})));
+  EXPECT_LE(program->numTwoQubitGates(), 23U);
+  auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->size(), 2U);
+  EXPECT_TRUE(counts->contains("00000"));
+  EXPECT_TRUE(counts->contains("00011"));
+}
+
 TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
@@ -1117,13 +1158,8 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
 }
 
 TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(6,
-                             CompilerTarget::Connectivity::fromCouplings(
-                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
-                             CompilerTarget::NativeOperations::fromOperations(
-                                 cliffordTarget("all-to-all").operations())));
-  const TargetEnvironment environment(target, makePayloadSpecification());
+  const auto environment =
+      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}});
   const CompilationOptions options{
       .seed = 11,
       .mapping = {.trials = 1, .iterations = 0},
@@ -1163,13 +1199,8 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
 }
 
 TEST_F(CompilerPipelineTest, BalanceDiagonalDepthOnRing) {
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(5,
-                             CompilerTarget::Connectivity::fromCouplings(
-                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}}),
-                             CompilerTarget::NativeOperations::fromOperations(
-                                 cliffordTarget("all-to-all").operations())));
-  const TargetEnvironment environment(target, makePayloadSpecification());
+  const auto environment =
+      cliffordEnvironment(5, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}});
   const CompilationOptions options{.seed = 95, .mapping = {.trials = 8}};
   const auto check = [&](StringRef gates, size_t maxGates, size_t maxDepth) {
     checkNativeCircuit(

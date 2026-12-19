@@ -607,6 +607,7 @@ private:
     };
     SmallVector<Range> ranges;
     Operation* control = nullptr;
+    QubitIndex firstWire = 0;
     std::vector<BlockPlan> regions;
   };
 
@@ -1385,12 +1386,12 @@ protected:
     }
     SmallVector<Trial, 0> runners;
     auto winner = generateLayout(std::move(*starts), func, env, runners);
-    if (estimate_ != nullptr && winner.score && !env.plan.hasControlFlow() &&
+    if (estimate_ != nullptr && winner.score &&
         winner.score->first != std::numeric_limits<size_t>::max()) {
       auto& result = estimate_->emplace(RouteEstimate{
           .twoQubitGates = winner.score->first,
           .twoQubitDepth = winner.score->second,
-          .swaps = winner.route.swaps.size(),
+          .swaps = 0,
           .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
       });
       // Replay close, distinct routes before changing the operations
@@ -1451,6 +1452,10 @@ private:
              "cold scoring and hot routing must agree");
       if (circuit == getOperation()) {
         numSwaps += arena.swaps;
+        // Replay also counts SWAPs that restore layouts at region boundaries.
+        if (estimate_ != nullptr && *estimate_) {
+          (*estimate_)->swaps = arena.swaps;
+        }
       }
     }
     reorderTopologically(block, rewriter);
@@ -1685,6 +1690,7 @@ private:
           }
           auto& section = sections.back();
           section.control = &op;
+          section.firstWire = wires.front();
           for (auto& region : op.getRegions()) {
             DenseMap<Value, QubitIndex> arguments;
             for (auto [arg, q] : zip_equal(
@@ -2720,6 +2726,9 @@ private:
     auto* op = section.control;
     SmallVector<QubitIndex> sites;
     if constexpr (Mode == RoutingMode::Hot) {
+      // Resolve the region on the live wire, including in a cloned circuit.
+      const auto site = parent.layout.getHardwareIndex(section.firstWire);
+      op = *parent.wires[site].user_begin();
       sites = place(op, parent, *rewriter);
     }
 
