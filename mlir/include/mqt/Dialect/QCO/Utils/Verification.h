@@ -145,15 +145,18 @@ struct VerificationResult {
 /// Program wire order follows resolveDDWireLayout.
 ///
 /// ZX accepts scalar qubit functions and marked entries with static wires
-/// or fixed-size allocations. All wires must be program inputs. Direct
+/// or fixed-size allocations. Workspace follows the layout. Direct
 /// nonrecursive calls and constant-bound scf.for loops use the gate and
 /// angle subset of convertToZX. A register index can be a constant or a
 /// loop induction variable. Cancellation is checked during expansion and
 /// between proof stages.
 ///
-/// Numerical checks initialize workspace to zero. Coherent checks require it
-/// to end at zero. Terminal readout accepts only fully defined Boolean or
-/// CBit register results. Their identities include
+/// Each side can have its own workspace initialized to zero. Coherent checks
+/// require it to return to zero for every allowed input. ZX must establish
+/// this for every real parameter assignment. A violation gives Unsupported.
+///
+/// Terminal readout accepts only fully defined Boolean or CBit register
+/// results. Their identities include
 /// result position, register name and bit index. Measured wires may not be
 /// used by later gates. Resets, measurement-dependent control and unresolved
 /// numerical inputs are unsupported. No external change to the DD tolerance may

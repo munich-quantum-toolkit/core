@@ -32,6 +32,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
@@ -1243,13 +1244,14 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
     }
   }
   auto layout = resolveDDWireLayout(func, roots);
-  if (failed(layout) || layout->numInputs != layout->inputWires.size()) {
+  if (failed(layout)) {
     return Verdict::Unsupported;
   }
-  if (layout->numInputs > limits.maxQubits) {
+  if (layout->inputWires.size() > limits.maxQubits) {
     return Verdict::Inconclusive;
   }
-  wires.inputs.assign(layout->inputWires.begin(), layout->inputWires.end());
+  llvm::append_range(
+      wires.inputs, ArrayRef(layout->inputWires).take_front(layout->numInputs));
   wires.outputs.assign(layout->outputWires.begin(), layout->outputWires.end());
   return std::nullopt;
 }
@@ -1281,8 +1283,40 @@ static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
   if (limits.stop.stop_requested()) {
     return {Verdict::Inconclusive};
   }
-  auto verdict = zx::detail::verifyUnitary(*lhs, *rhs, a.inputs.size());
-  return {limits.stop.stop_requested() ? Verdict::Inconclusive : verdict};
+  auto remaining = zx::DEFAULT_MAX_REWRITES;
+  const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y) {
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining);
+    return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
+  };
+  // Consume a graph without workspace when possible. Only two projected
+  // maps require a copy to retain both for a possible cleanliness check.
+  OwningOpRef<zx::DiagramOp> saved;
+  if (a.hasWorkspace() && b.hasWorkspace()) {
+    saved = rhs->clone();
+  } else if (b.hasWorkspace()) {
+    std::swap(lhs, rhs);
+  }
+
+  auto verdict = overlap(*lhs, *rhs);
+  // Unit overlap proves both maps clean by Cauchy-Schwarz. A smaller
+  // overlap may mean leakage, so check each norm before refuting.
+  if (verdict == Verdict::NotEquivalent &&
+      (a.hasWorkspace() || b.hasWorkspace())) {
+    for (auto map : {*lhs, saved.get()}) {
+      if (!map) {
+        break;
+      }
+      OwningOpRef<zx::DiagramOp> copy(map.clone());
+      auto clean = overlap(map, *copy);
+      if (clean == Verdict::NotEquivalent) {
+        return {Verdict::Unsupported};
+      }
+      if (clean != Verdict::Equivalent) {
+        return {Verdict::Inconclusive};
+      }
+    }
+  }
+  return {verdict};
 }
 
 FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,

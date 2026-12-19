@@ -65,16 +65,26 @@ for int i in [1:2:3] { g(theta) q[i]; }
 ```
 
 ZX uses the same input and output layouts as DD verification to preserve source
-slots and routing permutations. It requires all wires to be free program inputs.
-Bind parameters for workspace, fixed inputs, terminal readout, branches or other
-control flow. Computing angles from an induction variable is outside the
-supported angle arithmetic.
+slots and routing permutations. The programs can use different numbers of
+ancillas. For example, a compiler can copy a data bit into a zero ancilla with a
+CNOT, apply $R_Z(\theta)$ to the ancilla and undo the CNOT. This implements
+$R_Z(\theta)$ on the data qubit and returns the ancilla to zero, even on a
+superposition.
+
+The layout identifies workspace separately from program qubits. Without a
+layout, an extra circuit wire counts as a program input. When recompiling a
+[mapped Qiskit circuit](qiskit.md#transpiler-layouts), supply a target so the
+compiler can preserve the input and output mapping.
+
+ZX requires all program inputs to be free. Bind parameters for fixed program
+inputs, terminal readout, branches or other control flow. Computing angles from
+an induction variable is outside the supported angle arithmetic.
 
 ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
 side has its own step and call-depth limits. Each executed block entry and
 non-terminator operation costs one step, including calls and loop iterations.
-The separate rewrite limit applies to the miter.
+The miter and any workspace checks share one rewrite limit.
 
 Use `mlir::zx::verify(left, right)` to compare two coherent QCO functions for
 every quantum input and every real assignment of their parameters. Link
@@ -94,7 +104,7 @@ uses exact phases, so even a small synthesis error can change the verdict.
 | `Equivalent`                     | The functions agree exactly. Require this result if the function may later be controlled.             |
 | `EquivalentUpToGlobalPhase`      | The functions agree up to a global phase that may depend on the parameters.                           |
 | `NotEquivalent`                  | For some assignment, the functions differ even up to global phase.                                    |
-| `Unsupported`                    | Conversion failed or the interfaces differ.                                                           |
+| `Unsupported`                    | Conversion failed, the interfaces differ or an ancilla does not return to zero.                       |
 | `Inconclusive`                   | The proof is incomplete, the rewrite budget ran out or the miter exceeded the scalar or phase bounds. |
 
 The checker joins corresponding outputs to form the **miter** $L^\dagger R$ and
@@ -121,6 +131,23 @@ returned diagram belongs to the right MLIR context. Both source diagrams remain
 unchanged. Failure produces a diagnostic and a null handle. This operation also
 accepts nonunitary diagrams, for which an identity product alone cannot
 establish equality.
+
+### Clean ancillas
+
+For each program, the checker prepares workspace in $|0\rangle$ and projects its
+routed outputs onto $|0\rangle$. The resulting maps $A$ and $B$ on the program
+qubits cannot increase norms. For $d$ input basis states,
+
+$$
+|\operatorname{tr}(A^\dagger B)| \le \|A\|_F \|B\|_F \le d.
+$$
+
+Reaching $d$ proves equality up to phase and rules out leakage from either
+program. A smaller overlap can also mean that an ancilla did not return to zero.
+Before reporting a mismatch, ZX checks that each map with workspace satisfies
+$\operatorname{tr}(A^\dagger A)=d$ for every parameter assignment. Proven
+leakage gives `Unsupported`, even for identical programs. An unfinished proof
+gives `Inconclusive`.
 
 ### Bounding the trace
 

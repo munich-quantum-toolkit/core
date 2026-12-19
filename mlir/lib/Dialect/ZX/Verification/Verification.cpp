@@ -176,7 +176,7 @@ OwningOpRef<DiagramOp> buildMiter(DiagramOp left, DiagramOp right) {
   return result;
 }
 
-// A unitary on k wires is a scalar identity iff |tr(U)| = 2^k.
+// A contraction on k wires is a unit scalar identity iff |tr(U)| = 2^k.
 // Pair ports by index. Direct identity wires cancel against normalization.
 static void closeTrace(DiagramOp miter, size_t width) {
   auto& body = miter.getBody();
@@ -252,22 +252,22 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
 }
 
 static VerificationVerdict classify(DiagramOp miter, size_t width,
-                                    int64_t remaining) {
+                                    int64_t& remaining) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
   size_t indirect = 0;
   for (auto in : body.getOps<InputOp>()) {
     auto [edge, end] = incident(in.getNode());
     auto out = end.getDefiningOp<OutputOp>();
-    if (!out) {
+    if (end.getDefiningOp<ZSpiderOp>()) {
       ++indirect;
-    } else if (edge.getHadamard() || out.getIndex() != in.getIndex()) {
+    } else if (!out || edge.getHadamard() || out.getIndex() != in.getIndex()) {
       return NotEquivalent;
     }
   }
 
-  // Unitarity forbids two inputs (or outputs) on one spider: that would
-  // reduce rank. At equality every spider carries one input and one output.
+  // A scalar identity has full rank, so no two inputs or outputs can
+  // share a spider. At equality each spider carries one of each.
   int64_t target = 0;
   if (indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
     closeTrace(miter, width);
@@ -278,12 +278,12 @@ static VerificationVerdict classify(DiagramOp miter, size_t width,
     if (!body.getOps().empty()) {
       return traceTooSmall(miter, target) ? NotEquivalent : Inconclusive;
     }
-    if (miter.getSqrt2Power() < target) {
-      return NotEquivalent;
-    }
   } else if (indirect != 0) {
     // Up to local Hadamards and a permutation this is a diagonal phase.
     // Each remaining spider has a nonzero phase or a distinct CZ interaction.
+    return NotEquivalent;
+  }
+  if (miter.getSqrt2Power() < target) {
     return NotEquivalent;
   }
   if (miter.getSqrt2Power() != target) {
@@ -308,18 +308,18 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
     return lowering.interrupted ? VerificationVerdict::Inconclusive
                                 : VerificationVerdict::Unsupported;
   }
-  return detail::verifyUnitary(*a, *b, left.getNumResults(), maxRewrites);
+  return detail::verifyOverlap(*a, *b, left.getNumResults(), maxRewrites);
 }
 
-VerificationVerdict detail::verifyUnitary(DiagramOp left, DiagramOp right,
-                                          size_t width, int64_t maxRewrites) {
+VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
+                                          size_t width, int64_t& remaining) {
   if (!sameParameters(left.getSignature(), right.getSignature())) {
     return VerificationVerdict::Unsupported;
   }
   if (failed(appendAdjoint(left, right, width)) ||
-      failed(detail::simplifyWithBudget(right, maxRewrites))) {
+      failed(detail::simplifyWithBudget(right, remaining))) {
     return VerificationVerdict::Inconclusive;
   }
-  return classify(right, width, maxRewrites);
+  return classify(right, width, remaining);
 }
 } // namespace mlir::zx

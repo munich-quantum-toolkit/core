@@ -277,7 +277,10 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
       continue;
     }
     const auto rhsPhase = constantPhase(rhs);
-    if (rhsPhase != 0 && rhsPhase != PI) {
+    // A zero-phase leaf fixes the other bit to zero. Its phase drops
+    // out of the pivot formula (p = 0), even when symbolic.
+    if (rhsPhase != 0 && rhsPhase != PI &&
+        !(lhsPhase == 0 && node.hasOneUse())) {
       continue;
     }
     auto left = hadamardNeighbors(lhs, edge);

@@ -48,8 +48,12 @@ namespace detail {
 struct CircuitWires {
   const DenseMap<Value, Value>& origins;
   DenseMap<Value, unsigned> positions{};
+  // Only program inputs have open ports. Outputs list all physical wires
+  // in logical order, with workspace last.
   SmallVector<unsigned> inputs{};
   SmallVector<unsigned> outputs{};
+
+  bool hasWorkspace() const { return inputs.size() != outputs.size(); }
 
   Value origin(Value value) const {
     auto root = origins.lookup(value);

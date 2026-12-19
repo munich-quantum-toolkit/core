@@ -174,13 +174,33 @@ struct Circuit {
           zx::detail::Lowering& limits)
       : builder(function.getLoc(), function.getContext()), layout(positions),
         budget(limits), calls{function}, remaining(limits.maxSteps),
-        extracted(layout.inputs.size()), wires(layout.inputs.size()) {}
+        extracted(layout.outputs.size()), wires(layout.outputs.size()) {}
 
   [[nodiscard]] unsigned position(Value value) const {
     return layout.positions.at(layout.origin(value));
   }
 
-  Wire& wire(Value value) { return wires[position(value)]; }
+  // A degree-one Z spider is |0> + |1>. Apply H and divide by √2
+  // at each workspace boundary to prepare |0> or project onto <0|.
+  Value zero() {
+    --sqrt2Power;
+    return ZSpiderOp::create(builder, NodeType::get(builder.getContext()),
+                             int64_t{0}, builder.getDictionaryAttr({}),
+                             Attribute{})
+        .getNode();
+  }
+
+  // Materialize a zero input only when used. Idle workspace costs no nodes.
+  Wire& wire(unsigned index) {
+    auto& w = wires[index];
+    if (!w.node) {
+      w.node = zero();
+      w.hadamard = true;
+    }
+    return w;
+  }
+
+  Wire& wire(Value value) { return wire(position(value)); }
 
   LogicalResult interrupt(Operation* op) {
     budget.interrupted = true;
@@ -340,7 +360,8 @@ struct Circuit {
       return success();
     }
     if (auto swap = dyn_cast<qco::SWAPOp>(op)) {
-      std::swap(wire(swap.getInputTarget(0)), wire(swap.getInputTarget(1)));
+      std::swap(wires[position(swap.getInputTarget(0))],
+                wires[position(swap.getInputTarget(1))]);
       return success();
     }
     if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
@@ -533,10 +554,15 @@ OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
   }
   builder.setLoc(function.front().back().getLoc());
   for (auto [index, position] : llvm::enumerate(layout.outputs)) {
-    auto& wire = circuit.wires[position];
+    const bool project = index >= layout.inputs.size();
+    if (project && !circuit.wires[position].node) {
+      continue;
+    }
+    auto& wire = circuit.wire(position);
     wire.flush(builder);
-    auto output = OutputOp::create(builder, node, index);
-    EdgeOp::create(builder, wire.node, output.getNode(), wire.hadamard);
+    auto output = project ? circuit.zero()
+                          : OutputOp::create(builder, node, index).getNode();
+    EdgeOp::create(builder, wire.node, output, wire.hadamard != project);
   }
   const auto scalar = circuit.scalar.get(builder);
   diagram->setScalarPiEighths(circuit.eighths);

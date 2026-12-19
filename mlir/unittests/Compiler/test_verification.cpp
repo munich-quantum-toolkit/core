@@ -199,6 +199,46 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   EXPECT_EQ(check(), Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
+  const std::string decl = "input float[64] a; ";
+  auto direct = fromQASM(decl + "qubit q; rz(a) q;");
+  ASSERT_TRUE(succeeded(direct));
+  // Data starts on wire 1 and leaves on wire 0. Copying its bit into a
+  // zero ancilla, rotating the copy and uncomputing implements RZ(a).
+  const auto routed = [&](const std::string& gates) {
+    return fromQASM(decl + "qubit[2] q; " + gates + " swap q[0], q[1];");
+  };
+  auto clean = routed("cx q[1], q[0]; rz(a) q[0]; cx q[1], q[0];");
+  auto phase = routed("rz(a) q[1]; rz(a) q[0];");
+  auto wrong = routed("rz(-a) q[1];");
+  auto dirty = routed("cx q[1], q[0];");
+  auto half = routed("h q[0];");
+  const mlir::mqt::QubitLayout layout{
+      .initial = {1, 0},
+      .routing = {{1, 0}},
+      .inputCount = 1,
+  };
+  for (auto* circuit : {&clean, &phase, &wrong, &dirty, &half}) {
+    ASSERT_TRUE(succeeded(*circuit));
+    auto moduleOp = (*circuit)->module();
+    moduleOp->setAttr(mlir::mqt::kLayoutAttr,
+                      layout.toAttr(moduleOp.getContext()));
+  }
+  const auto check = [](QCOProgram& a, QCOProgram& b) {
+    auto result = verify(a, b);
+    EXPECT_TRUE(succeeded(result));
+    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+  };
+  EXPECT_EQ(check(*direct, *clean), Verdict::Equivalent);
+  EXPECT_EQ(check(*phase, *direct), Verdict::EquivalentUpToGlobalPhase);
+  EXPECT_EQ(check(*clean, *wrong), Verdict::NotEquivalent);
+  // Matching dirty outputs and a smaller projected norm both violate cleanup.
+  EXPECT_EQ(check(*dirty, *dirty), Verdict::Unsupported);
+  EXPECT_EQ(check(*clean, *half), Verdict::Unsupported);
+  clean->module()->removeAttr(mlir::mqt::kLayoutAttr);
+  EXPECT_EQ(check(*direct, *clean), Verdict::Unsupported);
+}
+
 TEST(CompilerVerification, FollowsSymbolicCallsAndRegisterIndices) {
   const std::string decl = "input float[64] theta; ";
   auto source = fromQASM(decl + R"(
