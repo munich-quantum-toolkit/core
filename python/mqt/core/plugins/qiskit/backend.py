@@ -219,7 +219,7 @@ class QDMIBackend(BackendV2):
             return None
         return cast("CouplingMap | None", super().coupling_map)
 
-    def _preprocess_circuit(self, circuit: QuantumCircuit) -> QuantumCircuit:  # ruff:ignore[no-self-use]
+    def _preprocess_circuit(self, circuit: QuantumCircuit) -> QuantumCircuit:  # ruff:ignore[unused-self]
         """Rewrite a bound circuit before validation and conversion.
 
         Called once per circuit in :meth:`run`, after parameter binding and
@@ -309,7 +309,7 @@ class QDMIBackend(BackendV2):
             >>> qc2.ry(theta, 0)
             >>> qc2.measure_all()
             >>> job = backend.run([qc1, qc2], parameter_values=[{theta: 0.5}, {theta: 1.5}])
-        """  # ruff:ignore[docstring-extraneous-exception] Job submission raises JobSubmissionError.
+        """  # ruff:ignore[extraneous-docstring-exception] Job submission raises JobSubmissionError.
         self.last_job = None
         circuits = [run_input] if isinstance(run_input, (QuantumCircuit, CompiledProgram)) else run_input
 
