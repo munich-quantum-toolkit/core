@@ -16,6 +16,9 @@ add_mlir_conversion_library(
   MLIRZXDialect
   PRIVATE
   MLIRArithDialect
+  MLIRCallInterfaces
+  MLIRDialectUtils
+  MLIRSCFDialect
   MLIRMQTDialect
   MLIRQCODialect
   MLIRQCOUtils

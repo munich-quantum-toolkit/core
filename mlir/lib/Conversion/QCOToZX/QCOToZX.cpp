@@ -22,25 +22,35 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
+#include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -147,22 +157,184 @@ struct Wire {
 
 struct Circuit {
   ImplicitLocOpBuilder builder;
-  const zx::detail::CircuitWires& layout;
+  zx::detail::CircuitWires& layout;
+  zx::detail::Lowering& budget;
+  SymbolTableCollection symbols;
+  SmallVector<func::FuncOp, 4> calls;
+  llvm::SmallDenseMap<Value, int64_t, 4> indices;
+  size_t remaining;
+  llvm::SmallBitVector extracted;
   SmallVector<Wire> wires;
   Angles angles;
   AngleSum scalar;
   int64_t eighths = 0;
   int64_t sqrt2Power = 0;
 
-  Circuit(func::FuncOp function, const zx::detail::CircuitWires& positions)
+  Circuit(func::FuncOp function, zx::detail::CircuitWires& positions,
+          zx::detail::Lowering& limits)
       : builder(function.getLoc(), function.getContext()), layout(positions),
-        wires(layout.inputs.size()) {}
+        budget(limits), calls{function}, remaining(limits.maxSteps),
+        extracted(layout.inputs.size()), wires(layout.inputs.size()) {}
 
-  Wire& wire(Value value) {
-    return wires[layout.positions.at(layout.origin(value))];
+  [[nodiscard]] unsigned position(Value value) const {
+    return layout.positions.at(layout.origin(value));
+  }
+
+  Wire& wire(Value value) { return wires[position(value)]; }
+
+  LogicalResult interrupt(Operation* op) {
+    budget.interrupted = true;
+    return op->emitError("ZX circuit expansion interrupted");
+  }
+
+  static bool supported(Type type) {
+    return type.isF64() || qco::isLinearQubitType(type);
+  }
+
+  // Linearity already ties quantum results to their inputs. Rebind only
+  // block arguments and angles, reusing the slots on each nonrecursive visit.
+  void bind(ValueRange from, ValueRange to) {
+    for (auto [input, output] : llvm::zip_equal(from, to)) {
+      if (output.getType().isF64()) {
+        angles[output] = angles.lookup(input);
+      } else if (isa<BlockArgument>(output)) {
+        layout.positions[output] = position(input);
+      }
+    }
+  }
+
+  LogicalResult call(CallOpInterface op) {
+    auto callee =
+        dyn_cast_or_null<func::FuncOp>(op.resolveCallableInTable(&symbols));
+    if (!callee || !callee.getBody().hasOneBlock() ||
+        !isa<func::ReturnOp>(callee.front().back()) ||
+        llvm::is_contained(calls, callee) ||
+        !llvm::all_of(callee.getArgumentTypes(), supported) ||
+        !llvm::all_of(callee.getResultTypes(), supported)) {
+      return op.emitError(
+          "expected a nonrecursive call with qubits, registers and f64 angles");
+    }
+    if (calls.size() >= budget.maxCallDepth) {
+      return interrupt(op);
+    }
+    bind(op.getArgOperands(), callee.getArguments());
+    calls.push_back(callee);
+    if (failed(block(callee.front()))) {
+      return failure();
+    }
+    calls.pop_back();
+    bind(callee.front().back().getOperands(), op->getResults());
+    return success();
+  }
+
+  LogicalResult repeat(scf::ForOp loop) {
+    auto start = getConstantAPIntValue(loop.getLowerBound());
+    const auto step = getConstantAPIntValue(loop.getStep());
+    const auto trips = loop.getStaticTripCount();
+    if (!start || !step || step->first.isZero() ||
+        (!loop.getUnsignedCmp() && step->first.isNegative()) || !trips ||
+        qco::hasLinearQubitCapture(loop) ||
+        !llvm::all_of(loop.getResultTypes(), supported)) {
+      return loop.emitError(
+          "expected a static loop carrying qubits, registers or f64 angles");
+    }
+    if (trips->ugt(remaining)) {
+      return interrupt(loop);
+    }
+    if (trips->isZero()) {
+      bind(loop.getInitArgs(), loop.getResults());
+      return success();
+    }
+    bind(loop.getInitArgs(), loop.getRegionIterArgs());
+    const bool carriesAngles = llvm::any_of(
+        loop.getResultTypes(), [](Type type) { return type.isF64(); });
+    auto iv = loop.getInductionVar();
+    const bool usesIndex = iv.getType().isIndex() && !iv.use_empty();
+    auto& value = start->first;
+    for (auto n = trips->getZExtValue(); n != 0; --n) {
+      if (usesIndex) {
+        indices[iv] = value.getSExtValue();
+      }
+      if (failed(block(*loop.getBody()))) {
+        return failure();
+      }
+      if (carriesAngles) {
+        // Snapshot all yields before rebinding. Two angles can exchange places.
+        bind(loop.getBody()->back().getOperands(), loop.getResults());
+        bind(loop.getResults(), loop.getRegionIterArgs());
+      }
+      bool overflow = false;
+      value = loop.getUnsignedCmp() ? value.uadd_ov(step->first, overflow)
+                                    : value.sadd_ov(step->first, overflow);
+      if (overflow) {
+        return loop.emitError("induction variable would overflow");
+      }
+    }
+    return success();
+  }
+
+  [[nodiscard]] std::optional<unsigned> slot(Value tensor, Value index) const {
+    const auto iv = indices.find(index);
+    const auto i = iv == indices.end() ? getConstantIntValue(index).value_or(-1)
+                                       : iv->second;
+    if (i < 0 || i >= cast<RankedTensorType>(tensor.getType()).getDimSize(0)) {
+      return std::nullopt;
+    }
+    return position(tensor) + static_cast<unsigned>(i);
+  }
+
+  LogicalResult block(Block& body) {
+    // Count the terminator as the block entry, including empty iterations.
+    for (auto& op : body) {
+      if (remaining == 0 || budget.stop.stop_requested()) {
+        return interrupt(&op);
+      }
+      --remaining;
+      if (&op != &body.back() && failed(lower(op))) {
+        return failure();
+      }
+    }
+    return success();
   }
 
   LogicalResult lower(Operation& op) {
+    // OpenQASM can leave a dead cast of the induction variable.
+    if (isa<qco::SinkOp, qtensor::DeallocOp, arith::ConstantIndexOp,
+            arith::ConstantIntOp>(op) ||
+        (isa<arith::IndexCastOp>(op) && op.use_empty())) {
+      return success();
+    }
+    if (isa<qco::AllocOp, qco::StaticOp, qtensor::AllocOp>(op)) {
+      if (!layout.positions.contains(op.getResult(0))) {
+        return op.emitError("expected a program wire");
+      }
+      return success();
+    }
+    if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+      auto id = slot(extract.getTensor(), extract.getIndex());
+      if (!id || extracted.test(*id)) {
+        return op.emitError("expected an available register slot");
+      }
+      extracted.set(*id);
+      layout.positions[extract.getResult()] = *id;
+      return success();
+    }
+    if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+      auto id = slot(insert.getDest(), insert.getIndex());
+      auto root = layout.origin(insert.getScalar());
+      if (!id || !root.getDefiningOp<qtensor::ExtractOp>() ||
+          position(root) != *id) {
+        return op.emitError("expected the original register slot");
+      }
+      extracted.reset(*id);
+      return success();
+    }
+    if (isa<func::CallOp, qco::CallOp>(op)) {
+      return call(cast<CallOpInterface>(op));
+    }
+    if (auto loop = dyn_cast<scf::ForOp>(op)) {
+      return repeat(loop);
+    }
     builder.setLoc(op.getLoc());
     if (isa<qco::BarrierOp, qco::IdOp>(op)) {
       return success();
@@ -279,11 +451,28 @@ static StringAttr parameterID(func::FuncOp function, unsigned index) {
 }
 
 OwningOpRef<DiagramOp> mlir::zx::convertToZX(func::FuncOp function) {
+  return zx::detail::Lowering{}.lower(function);
+}
+
+OwningOpRef<DiagramOp>
+mlir::zx::detail::Lowering::lower(func::FuncOp function) {
   auto* context = function.getContext();
   context->getOrLoadDialect<mqt::MQTDialect>();
   DenseMap<Value, Value> origins;
-  if (failed(verify(function)) ||
-      failed(qco::verifyLinearity(function, origins))) {
+  Operation* root = function;
+  // Calls need module verification for symbol signatures and callee origins.
+  auto calls = function.walk([](Operation* op) {
+    return isa<func::CallOp, qco::CallOp>(op) ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+  });
+  if (calls.wasInterrupted()) {
+    root = function->getParentOfType<ModuleOp>();
+    if (root == nullptr) {
+      function.emitError("expected an enclosing module for circuit calls");
+      return {};
+    }
+  }
+  if (failed(verify(root)) || failed(qco::verifyLinearity(root, origins))) {
     return {};
   }
   zx::detail::CircuitWires layout{origins};
@@ -301,12 +490,11 @@ OwningOpRef<DiagramOp> mlir::zx::convertToZX(func::FuncOp function) {
     function.emitError("expected only the input qubits as results");
     return {};
   }
-  return zx::detail::lowerCircuit(function, layout);
+  return lower(function, layout);
 }
 
-OwningOpRef<DiagramOp>
-mlir::zx::detail::lowerCircuit(func::FuncOp function,
-                               const CircuitWires& layout) {
+OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
+                                                         CircuitWires& layout) {
   if (!function.getBody().hasOneBlock() ||
       !isa<func::ReturnOp>(function.front().back())) {
     function.emitError("expected a single block returning its qubits");
@@ -314,7 +502,7 @@ mlir::zx::detail::lowerCircuit(func::FuncOp function,
   }
   auto* context = function.getContext();
   context->getOrLoadDialect<ZXDialect>();
-  Circuit circuit(function, layout);
+  Circuit circuit(function, layout, *this);
   auto& builder = circuit.builder;
   SmallVector<Attribute> signature;
   OwningOpRef<DiagramOp> diagram{DiagramOp::create(
@@ -340,22 +528,8 @@ mlir::zx::detail::lowerCircuit(func::FuncOp function,
     circuit.angles[arg] = {builder.getDictionaryAttr(term), {}};
   }
   diagram->setSignatureAttr(builder.getArrayAttr(signature));
-  for (auto& op : function.front().without_terminator()) {
-    if (isa<qco::AllocOp, qco::StaticOp, qtensor::AllocOp, qtensor::ExtractOp>(
-            op)) {
-      if (!layout.positions.contains(op.getResults().back())) {
-        op.emitError("expected a program wire");
-        return {};
-      }
-      continue;
-    }
-    if (isa<qco::SinkOp, qtensor::InsertOp, qtensor::DeallocOp,
-            arith::ConstantIndexOp>(op)) {
-      continue;
-    }
-    if (failed(circuit.lower(op))) {
-      return {};
-    }
+  if (failed(circuit.block(function.front()))) {
+    return {};
   }
   builder.setLoc(function.front().back().getLoc());
   for (auto [index, position] : llvm::enumerate(layout.outputs)) {

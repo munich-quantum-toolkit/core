@@ -144,10 +144,12 @@ struct VerificationResult {
 /// Load the MQT and ZX dialects before sharing a context between calls.
 /// Program wire order follows resolveDDWireLayout.
 ///
-/// ZX accepts straight-line scalar qubit functions and marked circuit entries
-/// with static wires or fixed-size allocations and constant register indices.
-/// All wires must be program inputs. The checker uses the gate and angle
-/// subset of convertToZX. Cancellation is checked between stages.
+/// ZX accepts scalar qubit functions and marked entries with static wires
+/// or fixed-size allocations. All wires must be program inputs. Direct
+/// nonrecursive calls and constant-bound scf.for loops use the gate and
+/// angle subset of convertToZX. A register index can be a constant or a
+/// loop induction variable. Cancellation is checked during expansion and
+/// between proof stages.
 ///
 /// Numerical checks initialize workspace to zero. Coherent checks require it
 /// to end at zero. Terminal readout accepts only fully defined Boolean or

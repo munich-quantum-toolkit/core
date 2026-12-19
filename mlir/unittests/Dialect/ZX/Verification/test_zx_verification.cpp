@@ -22,6 +22,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -147,6 +148,73 @@ TEST(ZXVerification, ComparesAllBindingsByIdAndPreservesGlobalPhase) {
   EXPECT_EQ(zx::verify(get("rx"), get("scaled")), NotEquivalent);
   EXPECT_EQ(zx::verify(get("rx"), get("different")), Unsupported);
   EXPECT_EQ(zx::verify(get("rotate"), get("rx"), 1), Inconclusive);
+}
+
+TEST(ZXVerification, CarriesAnglesAndWiresThroughNestedCallsAndLoops) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, qco::QCODialect, scf::SCFDialect>();
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    func.func private @step(%q: !qco.qubit, %a: f64) -> !qco.qubit {
+      %r = qco.rz(%a) %q : !qco.qubit
+      return %r : !qco.qubit
+    }
+    func.func @loop(%q: !qco.qubit, %x: f64 {mqt.input_name = "x"},
+                    %y: f64 {mqt.input_name = "y"}) -> !qco.qubit {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c2 = arith.constant 2 : index
+      %s:3 = scf.for %i = %c0 to %c2 step %c1
+          iter_args(%a = %x, %b = %y, %p = %q) -> (f64, f64, !qco.qubit) {
+        %r = scf.for %j = %c0 to %c2 step %c1 iter_args(%u = %p) -> !qco.qubit {
+          %v = func.call @step(%u, %a) : (!qco.qubit, f64) -> !qco.qubit
+          scf.yield %v : !qco.qubit
+        }
+        scf.yield %b, %a, %r : f64, f64, !qco.qubit
+      }
+      %out = func.call @step(%s#2, %s#0) : (!qco.qubit, f64) -> !qco.qubit
+      return %out : !qco.qubit
+    }
+    func.func @flat(%q: !qco.qubit, %x: f64 {mqt.input_name = "x"},
+                    %y: f64 {mqt.input_name = "y"}) -> !qco.qubit {
+      %sum = arith.addf %x, %y : f64
+      %twice = arith.addf %sum, %sum : f64
+      %angle = arith.addf %twice, %x : f64
+      %r = qco.rz(%angle) %q : !qco.qubit
+      return %r : !qco.qubit
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  EXPECT_EQ(zx::verify(moduleOp->lookupSymbol<func::FuncOp>("loop"),
+                       moduleOp->lookupSymbol<func::FuncOp>("flat")),
+            Equivalent);
+}
+
+TEST(ZXVerification, DistinguishesRecursionFromExpansionLimits) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, qco::QCODialect, scf::SCFDialect>();
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+    func.func @empty() { return }
+    func.func @recursive() {
+      func.call @recursive() : () -> ()
+      return
+    }
+    func.func @large() {
+      %a = arith.constant -9223372036854775808 : i64
+      %b = arith.constant 9223372036854775807 : i64
+      %step = arith.constant 1 : i64
+      scf.for %i = %a to %b step %step : i64 { }
+      return
+    }
+  )mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  auto get = [&](StringRef name) {
+    return moduleOp->lookupSymbol<func::FuncOp>(name);
+  };
+  ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
+  EXPECT_EQ(zx::verify(get("empty"), get("recursive")), Unsupported);
+  EXPECT_EQ(zx::verify(get("empty"), get("large")), Inconclusive);
 }
 
 TEST(ZXVerification, RefutesNonScalarMiters) {
