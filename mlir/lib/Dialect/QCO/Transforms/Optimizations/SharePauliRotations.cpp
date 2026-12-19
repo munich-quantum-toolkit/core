@@ -40,11 +40,14 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -87,8 +90,35 @@ struct Frame {
   Axis x;
 };
 
+// Recognize equivalent basis changes before adjacent gates are fused.
+static bool isHadamard(Operation* op) {
+  auto u = dyn_cast<U2Op>(op);
+  return isa<HOp>(op) ||
+         (u && mqt::valueToDouble(u.getPhi()) == 0. &&
+          mqt::valueToDouble(u.getLambda()) == std::numbers::pi);
+}
+
+static std::optional<double> basisAngle(Operation* op) {
+  if (auto u = dyn_cast<UOp>(op);
+      u && mqt::valueToDouble(u.getPhi()) == -std::numbers::pi / 2 &&
+      mqt::valueToDouble(u.getLambda()) == std::numbers::pi / 2) {
+    return mqt::valueToDouble(u.getTheta());
+  }
+  if (isa<RXOp, RYOp>(op)) {
+    return getLiteralRotationAngle(op);
+  }
+  return std::nullopt;
+}
+
+// A CNOT rewrite also erases its target gate and terminator.
+static bool isPlainCX(CtrlOp op) {
+  return isCX(op) && llvm::all_of(*op.getBody(), [](Operation& nested) {
+           return nested.getDiscardableAttrs().empty();
+         });
+}
+
 struct Rotation {
-  RZOp angle;
+  Operation* angle = nullptr;
   bool negative = false;
   bool sameSupport = false;
   bool isolated = false;
@@ -101,20 +131,22 @@ struct Rotation {
   // exposes two independent subtrees, in any instruction order. A gate
   // claimed by an inverse cannot also start the next rotation.
   bool read(DenseSet<Operation*>& claimed) {
-    factors.push_back({&angle.getQubitInMutable(), angle.getQubitOut()});
+    factors.push_back({&angle->getOpOperand(0), angle->getResult(0)});
     size_t i = 0;
     while (i < factors.size()) {
       auto& f = factors[i];
       auto* a = f.input->get().getDefiningOp();
       auto* b = *f.output.user_begin();
       if (a == nullptr || a->getBlock() != angle->getBlock() ||
-          b->getBlock() != a->getBlock() || claimed.contains(a)) {
+          b->getBlock() != a->getBlock() || claimed.contains(a) ||
+          claimed.contains(b) || !a->getDiscardableAttrs().empty() ||
+          !b->getDiscardableAttrs().empty()) {
         ++i;
         continue;
       }
-      if (auto cx = dyn_cast<CtrlOp>(a); f.axis == Axis::Z && isCX(cx)) {
+      if (auto cx = dyn_cast<CtrlOp>(a); f.axis == Axis::Z && isPlainCX(cx)) {
         auto undo = dyn_cast<CtrlOp>(b);
-        if (!isCX(undo) || cx.getOutputTarget(0) != f.input->get() ||
+        if (!isPlainCX(undo) || cx.getOutputTarget(0) != f.input->get() ||
             undo.getInputTarget(0) != f.output ||
             cx.getOutputControl(0) != undo.getInputControl(0)) {
           ++i;
@@ -127,15 +159,14 @@ struct Rotation {
         if (isa<XOp, YOp, ZOp>(a) && a->getName() == b->getName()) {
           const bool anticommutes = f.axis != getCommutingAxis(a);
           negative = negative != anticommutes;
-        } else if (isa<HOp>(a) && isa<HOp>(b)) {
+        } else if (isHadamard(a) && isHadamard(b)) {
           // A Y basis change ends this factor. Otherwise H exchanges X and Z.
           f.axis = f.axis == Axis::Z ? Axis::X : Axis::Z;
-        } else if (const auto theta = getLiteralRotationAngle(a);
-                   f.axis == Axis::Z && isa<RXOp, RYOp>(a) &&
-                   a->getName() == b->getName() && theta &&
+        } else if (const auto theta = basisAngle(a);
+                   f.axis == Axis::Z && a->getName() == b->getName() && theta &&
                    std::abs(*theta) == std::numbers::pi / 2 &&
-                   getLiteralRotationAngle(b) == -*theta) {
-          const bool aroundX = isa<RXOp>(a);
+                   basisAngle(b) == -*theta) {
+          const bool aroundX = isa<RXOp, UOp>(a);
           // RX(+pi/2) maps Z to Y. RY(+pi/2) maps Z to -X.
           negative = negative != (aroundX ? *theta < 0 : *theta > 0);
           f.axis = aroundX ? Axis::Y : Axis::X;
@@ -161,12 +192,13 @@ struct Rotation {
     for (auto& f : factors) {
       f.output.replaceAllUsesWith(cancel ? f.input->get() : f.wire);
     }
-    // Remove users before their definitions on both sides of the RZ.
+    // Remove users before their definitions on both sides of the phase.
     for (const auto& pair : llvm::reverse(pairs)) {
       pair.second->erase();
     }
     if (cancel) {
-      angle.erase();
+      angle->erase();
+      angle = nullptr;
     }
     for (const auto& pair : pairs) {
       pair.first->erase();
@@ -175,18 +207,146 @@ struct Rotation {
 
   // Sharing part of a rotation followed by its inverse can hide cancellation.
   bool cancels(Rotation& prev) {
-    if (!llvm::equal(prev.factors, factors,
+    if (!isa<RZOp>(angle) || !isa<RZOp>(prev.angle) ||
+        !llvm::equal(prev.factors, factors,
                      [](const Factor& a, const Factor& b) {
                        return a.axis == b.axis && a.output == b.input->get();
                      })) {
       return false;
     }
-    const auto theta = mqt::valueToDouble(angle.getTheta());
+    const auto theta = mqt::valueToDouble(cast<RZOp>(angle).getTheta());
     return theta && std::isfinite(*theta) &&
-           mqt::valueToDouble(prev.angle.getTheta()) ==
+           mqt::valueToDouble(cast<RZOp>(prev.angle).getTheta()) ==
                (negative == prev.negative ? -*theta : *theta);
   }
 };
+
+// A complete commuting family has a fixed Z support and X or Y on
+// every other wire. Equal parity of the number of Ys ensures commutation.
+// The axes on all but the pivot then identify each term uniquely.
+static size_t shareGroup(MutableArrayRef<Rotation> rows,
+                         llvm::function_ref<void()> preserveOriginal) {
+  auto& first = rows.front();
+  if (first.factors.size() < 3) {
+    return 0;
+  }
+  // Four active wires bound the complete family to eight terms.
+  SmallVector<size_t, 4> active;
+  for (size_t j = first.factors.size(); j-- > 0;) {
+    if (first.factors[j].axis != Axis::Z) {
+      if (active.size() == 4) {
+        return 0;
+      }
+      active.push_back(j);
+    }
+  }
+  // As for ordered rotations, require at least half the CNOTs to be
+  // removable before routing another circuit for a nested block.
+  if (active.size() < 2 ||
+      (active.size() == 2 && !isa<func::FuncOp>(first.angle->getParentOp()))) {
+    return 0;
+  }
+  const size_t count = size_t{1} << (active.size() - 1);
+  if (rows.size() < count) {
+    return 0;
+  }
+  auto group = rows.take_front(count);
+  std::array<Operation*, 8> terms{};
+  std::array<bool, 8> negative{};
+  bool odd = false;
+  for (auto [i, row] : llvm::enumerate(group)) {
+    if (i != 0 && !llvm::equal(group[i - 1].factors, row.factors,
+                               [](const Factor& a, const Factor& b) {
+                                 return a.output == b.input->get() &&
+                                        (a.axis == Axis::Z) ==
+                                            (b.axis == Axis::Z);
+                               })) {
+      return 0;
+    }
+    size_t ys = 0;
+    for (auto [k, j] : llvm::enumerate(active)) {
+      if (row.factors[j].axis == Axis::Y) {
+        ys |= size_t{1} << k;
+      }
+    }
+    const auto weight = std::popcount(ys);
+    const auto mask = ys >> 1;
+    if (terms[mask] || (i != 0 && odd != ((weight & 1) != 0))) {
+      return 0;
+    }
+    odd = (weight & 1) != 0;
+    terms[mask] = row.angle;
+    // Y = iXZ. The pivot supplies one factor of i for odd families.
+    negative[mask] = row.negative != ((weight & 2) != 0);
+  }
+
+  preserveOriginal();
+  // All angle operands dominate this point, even when computed at runtime.
+  OpBuilder builder(group.back().angle);
+  auto loc = first.angle->getLoc();
+  auto wires = llvm::map_to_vector(
+      first.factors, [](const Factor& f) { return f.input->get(); });
+  const auto cx = [&](size_t a, size_t b) {
+    emitCX(builder, loc, wires[a], wires[b]);
+  };
+  const auto root = active.front();
+  auto& pivot = wires[root];
+  if (odd) {
+    pivot = SdgOp::create(builder, loc, pivot).getQubitOut();
+  }
+  for (const auto j : llvm::drop_begin(active)) {
+    cx(root, j);
+  }
+  pivot = HOp::create(builder, loc, pivot).getQubitOut();
+  SmallVector<size_t> path;
+  for (size_t j = first.factors.size(); j-- > 0;) {
+    if (first.factors[j].axis == Axis::Z) {
+      path.push_back(j);
+    }
+  }
+  path.push_back(root);
+  for (size_t i = 1; i < path.size(); ++i) {
+    cx(path[i - 1], path[i]);
+  }
+
+  // A cyclic Gray code changes one parity bit per term and returns to
+  // the initial mask. Conjugate P as well as RZ to preserve global phase.
+  for (size_t i = 0; i < count; ++i) {
+    const auto mask = i ^ (i >> 1);
+    auto* gate = terms[mask];
+    auto theta = gate->getOperand(1);
+    if (negative[mask]) {
+      pivot = XOp::create(builder, loc, pivot).getQubitOut();
+    }
+    pivot =
+        isa<POp>(gate)
+            ? POp::create(builder, gate->getLoc(), pivot, theta).getQubitOut()
+            : RZOp::create(builder, gate->getLoc(), pivot, theta).getQubitOut();
+    if (negative[mask]) {
+      pivot = XOp::create(builder, loc, pivot).getQubitOut();
+    }
+    const auto next = (i + 1) % count;
+    const auto changed = mask ^ next ^ (next >> 1);
+    cx(active[1 + static_cast<size_t>(std::countr_zero(changed))], root);
+  }
+  for (size_t i = path.size() - 1; i > 0; --i) {
+    cx(path[i - 1], path[i]);
+  }
+  pivot = HOp::create(builder, loc, pivot).getQubitOut();
+  for (const auto j : llvm::reverse(llvm::drop_begin(active))) {
+    cx(root, j);
+  }
+  if (odd) {
+    pivot = SOp::create(builder, loc, pivot).getQubitOut();
+  }
+  for (auto [f, wire] : llvm::zip_equal(group.back().factors, wires)) {
+    f.output.replaceAllUsesWith(wire);
+  }
+  for (auto& row : llvm::reverse(group)) {
+    row.replace(/*cancel=*/true);
+  }
+  return count;
+}
 
 // Cyclic permutations of X,Y,Z preserve signs. Choose which control
 // axis maps to Z and which target axis maps to X. A CX reduces exactly
@@ -667,11 +827,12 @@ struct Diagonal {
 // Cyclic basis changes use H then S (X to Z to Y to X) or its inverse.
 // Reuse the RZ and close frames inside out.
 static void emitRotation(Rotation& row, bool routed) {
-  auto loc = row.angle.getLoc();
-  OpBuilder builder(row.angle);
+  auto angle = cast<RZOp>(row.angle);
+  auto loc = angle.getLoc();
+  OpBuilder builder(angle);
   if (row.negative) {
-    row.angle.getThetaMutable().assign(
-        builder.createOrFold<arith::NegFOp>(loc, row.angle.getTheta()));
+    angle.getThetaMutable().assign(
+        builder.createOrFold<arith::NegFOp>(loc, angle.getTheta()));
   }
   const auto cx = [&](Value& a, Value& b) { emitCX(builder, loc, a, b); };
   const auto change = [&](Frame frame, bool inverse) {
@@ -727,9 +888,9 @@ static void emitRotation(Rotation& row, bool routed) {
   for (auto it = live.end(); --it != live.begin();) {
     step(it);
   }
-  row.angle.getQubitInMutable().set(pivot);
-  pivot = row.angle.getQubitOut();
-  builder.setInsertionPointAfter(row.angle);
+  angle.getQubitInMutable().set(pivot);
+  pivot = angle.getQubitOut();
+  builder.setInsertionPointAfter(angle);
   for (auto it = std::next(live.begin()); it != live.end(); ++it) {
     step(it);
   }
@@ -795,22 +956,42 @@ static void share(Block& block, RoutingCandidates* routed = nullptr) {
     }
   };
   SmallVector<Rotation, 0> rows;
-  DenseSet<Operation*> claimed;
-  for (auto angle : llvm::make_early_inc_range(block.getOps<RZOp>())) {
-    if (!angle.getQubitIn().getDefiningOp<CtrlOp>()) {
-      continue;
-    }
-    auto& row = rows.emplace_back();
-    row.angle = angle;
-    if (!row.read(claimed)) {
-      rows.pop_back();
-    } else if (rows.size() > 1 && row.cancels(rows[rows.size() - 2])) {
-      preserveOriginal();
-      row.replace(/*cancel=*/true);
-      rows[rows.size() - 2].replace(/*cancel=*/true);
-      rows.pop_back_n(2);
+  {
+    DenseSet<Operation*> claimed;
+    auto angles = llvm::make_filter_range(
+        block, [](Operation& op) { return isa<POp, RZOp>(op); });
+    for (auto& angle : llvm::make_early_inc_range(angles)) {
+      if (!angle.getOperand(0).getDefiningOp<CtrlOp>() ||
+          !angle.getDiscardableAttrs().empty()) {
+        continue;
+      }
+      auto& row = rows.emplace_back();
+      row.angle = &angle;
+      if (!row.read(claimed)) {
+        rows.pop_back();
+      } else if (rows.size() > 1 && row.cancels(rows[rows.size() - 2])) {
+        preserveOriginal();
+        for (auto& canceled :
+             llvm::reverse(MutableArrayRef<Rotation>(rows).take_back(2))) {
+          for (auto& pair : canceled.pairs) {
+            claimed.erase(pair.second);
+          }
+          canceled.replace(/*cancel=*/true);
+        }
+        rows.pop_back_n(2);
+      }
     }
   }
+  // Consumed rows have no angle. Skip their entire span before linking
+  // the remaining RZ rotations, whose input operands were updated in place.
+  for (size_t i = 0; i + 1 < rows.size();) {
+    const auto count = shareGroup(MutableArrayRef<Rotation>(rows).drop_front(i),
+                                  preserveOriginal);
+    i += std::max<size_t>(1, count);
+  }
+  llvm::erase_if(rows, [](const Rotation& row) {
+    return !row.angle || !isa<RZOp>(row.angle);
+  });
   if (rows.size() < 2) {
     return;
   }

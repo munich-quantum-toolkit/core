@@ -432,14 +432,23 @@ factor, with the inverse gates after the tree. It also recognizes matching
 inverse quarter turns about X or Y. For example, RX(π/2) before the tree and
 RX(−π/2) after it give Y. The same angles about Y give −X.
 
-Successive Pauli rotations can share part of this computation even when their
-axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
-its target. The compiler also absorbs matching Pauli gates around a rotation.
-For example, X changes a Z factor to −Z, so the compiler negates the angle even
-when it is a runtime parameter. Matching rotations with opposite constant angles
-cancel. The remaining rotations stay in order. The compiler considers both
-directions along the factors of each parity tree and emits the plan that saves
-more CNOT pairs.
+A complete group of commuting rotations can share one change of basis and one
+parity computation. The compiler looks for RZ or P gates whose Pauli products
+share the same Z factors. On two to four other qubits the products must cover
+every combination of X and Y with an even number of Y factors, or every
+combination with an odd number. For example, XYZ and YXZ commute because they
+differ on two axes. A cyclic Gray code changes one parity bit between terms and
+returns to the starting parity. Conjugating a phase gate with X preserves the
+global phase when a sign changes. With four active qubits and one common Z
+factor, the eight rotations need 16 CNOTs instead of 64.
+
+Other rotations can share part of this computation even when their axes change.
+For example, the same CNOT reduces both ZZ and ZY to rotations on its target.
+The compiler also absorbs matching Pauli gates around a rotation. For example, X
+changes a Z factor to −Z, so the compiler negates the angle even when it is a
+runtime parameter. Matching rotations with opposite constant angles cancel. The
+remaining rotations stay in order. The compiler considers both directions along
+the factors of each parity tree and emits the plan that saves more CNOT pairs.
 
 On all-to-all targets, the compiler shares parities before inlining so repeated
 calls copy the smaller circuit. On an explicit coupling graph, the compiler

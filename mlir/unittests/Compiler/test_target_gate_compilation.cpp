@@ -546,6 +546,78 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, DiagonalizeCommutingPauliRotations) {
+  enum class Case : uint8_t {
+    Odd,
+    Even,
+    Noncommuting,
+    Duplicate,
+    Annotated,
+    Barrier
+  };
+  for (const auto scenario :
+       {Case::Odd, Case::Even, Case::Noncommuting, Case::Duplicate,
+        Case::Annotated, Case::Barrier}) {
+    SCOPED_TRACE(testing::PrintToString(scenario));
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [scenario](QCOProgramBuilder& builder) {
+          std::array<Value, 5> q{builder.staticQubit(0), builder.staticQubit(1),
+                                 builder.staticQubit(2), builder.staticQubit(3),
+                                 builder.staticQubit(4)};
+          constexpr auto halfPi = std::numbers::pi / 2;
+          // Four active wires, one common Z and distinct angles. Changing
+          // only the pivot of the last word breaks commutation.
+          std::array<unsigned, 8> ys{1, 2, 4, 7, 8, 11, 13, 14};
+          if (scenario == Case::Noncommuting) {
+            ys.back() ^= 1U;
+          } else if (scenario == Case::Duplicate) {
+            ys.back() = ys.front();
+          }
+          for (auto [i, mask] : llvm::enumerate(ys)) {
+            const bool even = scenario == Case::Even;
+            if (even) {
+              mask ^= 1U;
+            }
+            const auto basis = [&](double theta) {
+              for (size_t j = 0; j < 4; ++j) {
+                if ((mask & (1U << j)) != 0U) {
+                  q[j] = even ? builder.rx(theta, q[j])
+                              : builder.u(theta, -halfPi, halfPi, q[j]);
+                } else {
+                  q[j] = even ? builder.h(q[j])
+                              : builder.u2(0., std::numbers::pi, q[j]);
+                }
+              }
+            };
+            basis(halfPi);
+            for (size_t j = 1; j < q.size(); ++j) {
+              std::tie(q[j - 1], q[j]) = builder.cx(q[j - 1], q[j]);
+            }
+            const auto theta = 0.13 * static_cast<double>(i + 1);
+            q.back() =
+                even ? builder.rz(theta, q.back()) : builder.p(theta, q.back());
+            if (i == 3 && scenario == Case::Annotated) {
+              q.back().getDefiningOp()->setAttr(
+                  "test.tag", UnitAttr::get(q.back().getContext()));
+            }
+            for (size_t j = q.size() - 1; j > 0; --j) {
+              std::tie(q[j - 1], q[j]) = builder.cx(q[j - 1], q[j]);
+            }
+            basis(-halfPi);
+            if (i == 3 && scenario == Case::Barrier) {
+              q[2] = builder.barrier({q[2]}).front();
+            }
+          }
+          return SmallVector<Value>{};
+        });
+    auto reference = OwningOpRef<ModuleOp>(moduleOp->clone());
+    qco::sharePauliRotations(*moduleOp);
+    expectStaticUnitaryEqual(*reference, *moduleOp, 5);
+    const bool eligible = scenario == Case::Odd || scenario == Case::Even;
+    EXPECT_EQ(qco::countInteractions(*moduleOp), eligible ? 16U : 64U);
+  }
+}
+
 TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
