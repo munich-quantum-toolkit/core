@@ -147,7 +147,7 @@ TEST(QAOA, RoundTripsJSON) {
   const auto manifest = toManifestJSON(parsed);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(qaoaFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qaoa");
+  test::expectManifestBenchmark(manifest, "qaoa");
   EXPECT_NE(manifest.find(R"("kind":"verification")"), std::string::npos);
   EXPECT_NE(manifest.find(R"("model":"qaoa_max_cut_cycle")"),
             std::string::npos);

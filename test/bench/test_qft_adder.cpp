@@ -134,7 +134,7 @@ TEST(QFTAdder, RoundTripsJSON) {
   const auto manifest = toManifestJSON(benchmark);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(qftAdderFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "qft-adder");
+  test::expectManifestBenchmark(manifest, "qft-adder");
   EXPECT_NE(manifest.find("\"model\":\"qft_adder\""), std::string::npos);
   EXPECT_NE(manifest.find("\"width\":6"), std::string::npos);
 

@@ -111,8 +111,7 @@ TEST(GroverWeakMeasurement, RoundTripsJSON) {
   EXPECT_EQ(toManifestJSON(llvm::cantFail(
                 groverWeakMeasurementFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
-            "grover-weak-measurement");
+  test::expectManifestBenchmark(manifest, "grover-weak-measurement");
   EXPECT_NE(manifest.find(R"("model":"grover_weak_measurement")"),
             std::string::npos);
   EXPECT_NE(manifest.find(R"("success_outcome":"10")"), std::string::npos);

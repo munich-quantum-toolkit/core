@@ -75,7 +75,7 @@ TEST(BV, RoundTripsJSON) {
   const auto manifest = toManifestJSON(dynamic);
   EXPECT_EQ(toManifestJSON(llvm::cantFail(bvFromManifestJSON(manifest))),
             manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)), "bv");
+  test::expectManifestBenchmark(manifest, "bv");
 }
 
 TEST(BV, UsesSemanticCaseIds) {

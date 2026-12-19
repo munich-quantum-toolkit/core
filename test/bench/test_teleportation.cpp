@@ -58,8 +58,7 @@ TEST(Teleportation, RoundTripsJSON) {
   EXPECT_EQ(
       toManifestJSON(llvm::cantFail(teleportationFromManifestJSON(manifest))),
       manifest);
-  EXPECT_EQ(llvm::cantFail(benchmarkIdFromManifestJSON(manifest)),
-            "teleportation");
+  test::expectManifestBenchmark(manifest, "teleportation");
   EXPECT_NE(manifest.find("\"model\":\"teleportation\""), std::string::npos);
   EXPECT_NE(manifest.find("\"parameters\":{}"), std::string::npos);
 }
