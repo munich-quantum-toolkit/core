@@ -665,13 +665,17 @@ target-specific diagnostic without writing partial output.
 
 OpenQASM 3 output includes `stdgates.inc`. Controlled gates use compact
 standard-library names such as `cx`, `cu`, and `ccx` when available, and `ctrl`
-modifiers otherwise. Gates in MQT Core's compatibility catalog, such as `r`,
-`rzz`, and `ecr`, receive definitions under their catalog names. Strict
-consumers use those definitions. MQT Core's default compatibility mode
-recognizes a definition with the catalog name and signature and imports calls
-directly as the corresponding native QC operation; the definition body is
-deliberately ignored. A same-name definition with a mismatched signature is
-rejected. Strict mode always analyzes the custom definition normally.
+modifiers otherwise. Adjacent controls combine, so `ctrl @ ctrl @ x` becomes
+`ccx` even in OpenQASM 2. A controlled global phase acts as a phase gate on the
+last control, with any remaining controls applied to that gate.
+
+Gates in MQT Core's compatibility catalog, such as `r`, `rzz`, and `ecr`,
+receive definitions under their catalog names. Strict consumers use those
+definitions. MQT Core's default compatibility mode recognizes a definition with
+the catalog name and signature and imports calls directly as the corresponding
+native QC operation; the definition body is deliberately ignored. A same-name
+definition with a mismatched signature is rejected. Strict mode always analyzes
+the custom definition normally.
 
 The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
@@ -679,12 +683,13 @@ U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
 `CUGate`. The `qelib1.inc` gate `cu3(theta, phi, lambda)` is exactly U under one
 control, like Qiskit's `CU3Gate`, in both OpenQASM versions.
 
-For a single control over a QC U gate, portable export uses `cu3` in OpenQASM 2
-and `cu` in OpenQASM 3. A phase inside the controlled body becomes the fourth
-angle of `cu`. Without that phase, the angle is zero. A device that advertises
-`cu3` receives it under that name. The standardized `U`, `u2`, and `u3`
-spellings retain their OpenQASM phase conventions. Use `u3` for the legacy
-OpenQASM 2 U matrix.
+Portable export uses `cu3` in OpenQASM 2 and `cu` in OpenQASM 3 for a singly
+controlled QC U or U2 gate. OpenQASM 3 uses additional `ctrl` modifiers for more
+controls. A single global phase before or after the gate inside the controlled
+body becomes the fourth angle of `cu`. Without that phase, the angle is zero. A
+device that advertises `cu3` receives it under that name. The standardized `U`,
+`u2`, and `u3` spellings retain their OpenQASM phase conventions. Use `u3` for
+the legacy OpenQASM 2 U matrix.
 
 OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids
 collisions with custom gates. Input parameters cannot use this prefix. The

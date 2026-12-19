@@ -1132,9 +1132,18 @@ private:
       return;
     }
 
-    emitCatalogGate(builder,
-                    std::get<const GateCatalogEntry*>(application.callee), loc,
-                    parameters, qubits, program.openQASM2);
+    const auto* gate = std::get<const GateCatalogEntry*>(application.callee);
+    // Keep a modified cu a single operation inside the enclosing modifier.
+    if (!application.modifiers.empty() && gate->gate == qc::StandardGate::CU) {
+      qc::CtrlOp::create(builder, loc, qubits.front(), qubits.back(),
+                         [&](Value target) {
+                           qc::GPhaseOp::create(builder, loc, parameters[3]);
+                           qc::UOp::create(builder, loc, target, parameters[0],
+                                           parameters[1], parameters[2]);
+                         });
+      return;
+    }
+    emitCatalogGate(builder, gate, loc, parameters, qubits, program.openQASM2);
   }
 
 public:

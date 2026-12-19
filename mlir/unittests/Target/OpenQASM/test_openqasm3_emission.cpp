@@ -840,7 +840,10 @@ ctrl @ ry(0.2) q[0], q[1];
 ctrl @ rz(0.2) q[0], q[1];
 ctrl @ u(0.1, 0.2, 0.3) q[2], q[0];
 ctrl @ swap q[0], q[1], q[2];
-ctrl(2) @ x q[0], q[1], q[2];
+ctrl @ ctrl @ x q[0], q[1], q[2];
+ctrl(2) @ gphase(0.125) q[2], q[1];
+ctrl(2) @ U(0.5, 0.25, 0.125) q[1], q[2], q[0];
+ctrl @ inv @ rx(0.25) q[1], q[0];
 ctrl(2) @ z q[0], q[1], q[2];
 )qasm";
   MLIRContext context;
@@ -858,6 +861,9 @@ ctrl(2) @ z q[0], q[1], q[2];
            "cry(",
            "crz(",
            "cu(",
+           "cp(0.125) q[2], q[1]",
+           "ctrl @ cu(",
+           "ctrl @ inv @ rx(",
            "cswap q[0], q[1], q[2]",
            "ccx q[0], q[1], q[2]",
        }) {
@@ -867,6 +873,11 @@ ctrl(2) @ z q[0], q[1], q[2];
   EXPECT_NE(emitted->find("ctrl(2) @ z"), std::string::npos);
   auto restored = qc::translateOpenQASMToQC(*emitted, &context);
   ASSERT_TRUE(restored) << *emitted;
+  // A second export must keep modified cu directly evaluable.
+  auto repeated = qc::emitOpenQASM(*restored, ProgramFormat::OpenQASM3);
+  ASSERT_TRUE(succeeded(repeated));
+  restored = qc::translateOpenQASMToQC(*repeated, &context);
+  ASSERT_TRUE(restored) << *repeated;
   PassManager manager(&context);
   manager.addPass(createQCToQCO());
   ASSERT_TRUE(succeeded(manager.run(*original)));
@@ -2151,6 +2162,9 @@ TEST(OpenQASM3EmissionTest, EmitsCatalogHelpersUnderTheirNativeNames) {
       .xx_minus_yy(0.7, 0.8, q0, q1)
       .rccx(q0, q1, q2);
   builder.ctrl(q0, q1, [&](Value target) { builder.h(target).x(target); });
+  builder.ctrl(q2, q0, [&](Value target) {
+    builder.u2(0.25, 0.5, target).gphase(-0.125);
+  });
   builder.pow(0.5, q2, [&](Value target) { builder.z(target); });
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
@@ -2160,6 +2174,7 @@ TEST(OpenQASM3EmissionTest, EmitsCatalogHelpersUnderTheirNativeNames) {
   ASSERT_TRUE(succeeded(emitted));
   EXPECT_NE(emitted->find("inv @ sx"), std::string::npos);
   EXPECT_NE(emitted->find("_mqt_u(pi / 2,"), std::string::npos);
+  EXPECT_NE(emitted->find("cu(pi / 2, 0.25, 0.5, -0.125)"), std::string::npos);
   EXPECT_NE(emitted->find("U("), std::string::npos);
   constexpr std::array helperNames{
       "r",   "iswap", "dcx",        "ecr",         "rxx",  "ryy",
