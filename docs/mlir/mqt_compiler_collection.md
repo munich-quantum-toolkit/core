@@ -93,7 +93,7 @@ qubit allocations, no return values and no live arguments. Specialized
 Measure at least one qubit. Each qubit can be measured once, after its last gate
 or reset. The result register contains the measured qubits in allocation order.
 MQT Core's `sample` returns counts with bit zero on the right.
-[CUDA-Q sampling](../qdmi/index.md#sample-a-cuda-q-kernel) puts it on the left.
+[CUDA-Q sampling](../qdmi/cudaq.md) puts it on the left.
 
 In CUDA-Q 0.17, get the specialized module with
 `module = cudaq.synthesize(kernel, *args).qkeModule`. Use

@@ -74,6 +74,16 @@ python -c "from importlib.metadata import version; print(version('mqt.core'))"
 
 This prints the installed package version.
 
+## Install an SDK adapter
+
+Choose the extra for your SDK to install it alongside MQT Core. Each guide lists
+the supported versions and shows how to run your first circuit locally.
+
+- {doc}`Qiskit <qdmi/qdmi_backend>` — `mqt-core[qiskit]`
+- {doc}`PennyLane <qdmi/pennylane_device>` — `mqt-core[pennylane2]` for
+  PennyLane 2 or `mqt-core[pennylane]` for PennyLane Classic
+- {doc}`CUDA-Q <qdmi/cudaq>` — `mqt-core[cudaq]`
+
 ## Build performance
 
 Prebuilt wheels include the compiler, simulator, QDMI driver, and device

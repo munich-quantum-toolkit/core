@@ -97,11 +97,16 @@ the devices. `run source.qasm --qdmi-device=<id>` opens only the selected device
 and shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
 
-The Qiskit `QDMIBackend.from_device_id` factory and PennyLane's
-`qp.device("mqt.ddsim.default", wires=4)` use this opening API. Python
-{py:class}`mqt.core.typing.QDMISessionParameters` describes the supported
-overrides for device session parameters. To use another driver with these SDKs,
-pass an already-open `Device` to the backend constructor.
+Use the same device ID with any of the SDK adapters.
+
+- In {doc}`Qiskit <qdmi_backend>`, call `QDMIBackend.from_device_id(device_id)`.
+- In {doc}`PennyLane <pennylane_device>`, use `QDMIDevice(device_id=device_id)`
+  or a registered plugin such as `qp.device("mqt.ddsim.default", wires=4)`.
+- In {doc}`CUDA-Q <cudaq>`, call `set_target(device_id)`.
+
+For Qiskit and PennyLane, {py:class}`mqt.core.typing.QDMISessionParameters`
+describes the session parameters you can override. To use another driver, pass
+an already-open `Device` to `QDMIBackend` or `QDMIDevice`.
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a

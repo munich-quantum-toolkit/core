@@ -1,7 +1,7 @@
 # Run CUDA-Q kernels on QDMI devices
 
 To sample a kernel with the CUDA-Q 0.17 Python wheel, follow the
-[QDMI guide](../../../../docs/qdmi/index.md#sample-a-cuda-q-kernel).
+[QDMI guide](../../../../docs/qdmi/cudaq.md).
 The Python endpoint works without a native CUDA-Q build.
 
 ## Build the native target for nvq++

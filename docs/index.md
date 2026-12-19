@@ -36,7 +36,8 @@ Factor 21 with Shor's algorithm and measurement feedback.
 :img-top: _static/tasks/devices.webp
 :img-alt:
 
-Discover QDMI devices, integrate SDKs, and implement device interfaces.
+Run programs on QDMI devices with {doc}`Qiskit <qdmi/qdmi_backend>`,
+{doc}`PennyLane <qdmi/pennylane_device>`, or {doc}`CUDA-Q <qdmi/cudaq>`.
 
 - **First example:** [Discover and use a device](qdmi/driver.md#python-bindings)
 - **Guide:** {doc}`QDMI devices and integrations <qdmi/index>`

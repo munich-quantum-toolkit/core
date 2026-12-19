@@ -213,7 +213,7 @@ test-runner = [
   "pytest-cov>=7.1",
   "pytest-xdist>=3.8",
 ]
-# Remove this group once the generated tape signatures no longer reference Classic (#3618).
+# Remove this group once the generated tape signatures no longer reference PennyLane Classic (#3618).
 typing = [ { include-group = "dev" }, "pennylane==0.45.1" ]
 
 

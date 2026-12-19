@@ -223,6 +223,6 @@ repos:
     rev: v1.4.0
     hooks:
       - id: ty
-        # Drop the typing group with Classic (#3618). Isolate uv so the Python pin cannot replace .venv.
+        # Drop the typing group with PennyLane Classic (#3618). Isolate uv so the Python pin cannot replace .venv.
         args: [--isolated, --python=3.14, --only-group=typing, --fix]
         priority: 9

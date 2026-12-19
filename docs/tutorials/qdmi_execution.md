@@ -194,9 +194,10 @@ The execution format changed, but the QDMI job workflow stayed the same.
 Different execution paths can use different random sequences; compare the
 semantics and distribution rather than requiring identical counts.
 
-Use {doc}`Qiskit <../qdmi/qdmi_backend>` or
-{doc}`PennyLane <../qdmi/pennylane_device>` to access QDMI through an SDK, and
-the
+To prepare the same state as for `theta = pi / 2` in your SDK, follow the guide
+for {doc}`Qiskit <../qdmi/qdmi_backend>`,
+{doc}`PennyLane <../qdmi/pennylane_device>`, or {doc}`CUDA-Q <../qdmi/cudaq>`.
+Use the
 [MQSC Orchestrator](https://github.com/munich-quantum-software/orchestrator)
 to coordinate hybrid workflows with Slurm. A compiled artifact must still match
 the selected device's capabilities; a stable ID does not make artifacts portable
