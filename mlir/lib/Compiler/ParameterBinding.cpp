@@ -10,6 +10,7 @@
 
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -17,7 +18,6 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -108,9 +108,7 @@ static bool foldScalarOps(func::FuncOp entry) {
                       [](Value v) { return isa<BlockArgument>(v); })) {
       return WalkResult::advance();
     }
-    if (op->getNumResults() == 1 && op->getResult(0).getType().isF64() &&
-        isa_and_present<arith::ArithDialect, math::MathDialect>(
-            op->getDialect())) {
+    if (mqt::isScalarArithmetic(op)) {
       arithmetic.push_back(op);
       return WalkResult::advance();
     }

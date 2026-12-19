@@ -18,6 +18,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -793,26 +794,28 @@ protected:
 
 } /* namespace */
 
-// Only returned registers can skip classical memory promotion. Local registers
-// and computed values need canonicalization before quantum simplification.
-static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
+// Only compilation can skip memory promotion for scalar angles and
+// returned registers. Direct device export needs a closed circuit.
+static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
   auto entry = mqt::getEntryPoint(moduleOp);
   if (!entry || !entry.getBody().hasOneBlock() ||
-      entry.getNumArguments() != 0 ||
-      (!allowReadout && entry.getNumResults() != 0) ||
+      (!allowClassical &&
+       (entry.getNumArguments() != 0 || entry.getNumResults() != 0)) ||
+      llvm::any_of(entry.getArgumentTypes(),
+                   [](Type type) { return !type.isF64(); }) ||
       !llvm::hasSingleElement(*moduleOp.getBody())) {
     return {};
   }
   CircuitFeatures features;
   auto result = entry.walk([&](Operation* op) {
-    if (allowReadout && isa<qco::ResetOp, qco::DelayOp, qco::MeasureOp,
-                            qco::BarrierOp, cbit::StoreOp>(op)) {
+    if (allowClassical && isa<qco::ResetOp, qco::DelayOp, qco::MeasureOp,
+                              qco::BarrierOp, cbit::StoreOp>(op)) {
       features.delay |= isa<qco::DelayOp>(op);
       return WalkResult::advance();
     }
     // A controlled X on scalar wires needs decomposition, but introduces
     // neither classical memory nor control flow.
-    if (auto ctrl = dyn_cast<qco::CtrlOp>(op); allowReadout && ctrl &&
+    if (auto ctrl = dyn_cast<qco::CtrlOp>(op); allowClassical && ctrl &&
                                                ctrl.getNumControls() >= 2 &&
                                                qco::isControlledX(ctrl)) {
       features.multiControlledX = true;
@@ -827,7 +830,7 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
               return true;
             })
             .Case([&](cbit::AllocOp alloc) {
-              return allowReadout &&
+              return allowClassical &&
                      llvm::is_contained(alloc->getUsers(),
                                         entry.front().getTerminator());
             })
@@ -838,8 +841,9 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
             .Case([](memref::AllocOp alloc) {
               return isa<qc::QubitType>(alloc.getType().getElementType());
             })
-            .Default([](Operation* other) {
-              return isa<func::FuncOp, func::ReturnOp, arith::ConstantOp,
+            .Default([&](Operation* other) {
+              return (allowClassical && mqt::isScalarArithmetic(other)) ||
+                     isa<func::FuncOp, func::ReturnOp, arith::ConstantOp,
                          memref::LoadOp, memref::DeallocOp, qc::YieldOp,
                          qco::YieldOp, qc::AllocOp, qc::DeallocOp, qco::AllocOp,
                          qco::SinkOp, qtensor::AllocOp, qtensor::DeallocOp,
@@ -854,7 +858,7 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowReadout) {
 bool isFlatDeviceCircuit(ModuleOp moduleOp, const CompilerTarget& target) {
   return target.hasDeviceConstraints() &&
          canCompareNativeCircuits(target, target) &&
-         inspectCircuit(moduleOp, /*allowReadout=*/false).simple;
+         inspectCircuit(moduleOp, /*allowClassical=*/false).simple;
 }
 
 // A detached circuit is speculative. Keep its diagnostics and failures
@@ -883,7 +887,7 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   Search search{target, pipeline, {}, {}};
   auto& features = search.features;
   if (pipeline != TargetPipeline::PrepareOnly) {
-    features = inspectCircuit(moduleOp, /*allowReadout=*/true);
+    features = inspectCircuit(moduleOp, /*allowClassical=*/true);
   }
   if (!features.simple) {
     // Folding can eliminate the last branch or loop.

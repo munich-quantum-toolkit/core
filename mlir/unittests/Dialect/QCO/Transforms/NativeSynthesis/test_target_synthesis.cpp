@@ -5172,6 +5172,21 @@ TEST_F(TargetSynthesisTest, FoldedCliffordAngleUsesNumericalSynthesis) {
       *actual, target, mlir::qco::createTargetNativeSynthesis())));
   EXPECT_EQ(countOps<CtrlOp>(*actual), 1U);
   expectEquivalent(expected, actual);
+
+  // Fold the constant angle even when the device accepts this gate directly.
+  const auto fixed =
+      valid(Target::create(2, Connectivity::allToAll(),
+                           NativeOperations::fromOperations({
+                               valid(OperationCapability::create(
+                                   "rxx", 2, 1, {}, std::nullopt, std::nullopt,
+                                   {std::numbers::pi / 2.})),
+                           })));
+  attachTestEnvironment(*expected, fixed);
+  mlir::PassManager manager(context.get());
+  mlir::qco::populateTargetNativeSynthesisPipeline(manager);
+  ASSERT_TRUE(mlir::succeeded(manager.run(*expected)));
+  EXPECT_EQ(countOps<mlir::arith::AddFOp>(*expected), 0U);
+  EXPECT_EQ(countOps<RXXOp>(*expected), 1U);
 }
 
 TEST_F(TargetSynthesisTest,
