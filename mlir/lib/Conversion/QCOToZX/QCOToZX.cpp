@@ -12,6 +12,7 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/MQT/Utils/GatePowering.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
@@ -753,21 +754,22 @@ struct Circuit {
     }
     uint64_t repetitions = 1;
     if (auto power = dyn_cast<qco::PowOp>(op)) {
-      auto literal =
-          power.getExponent().getDefiningOp<arith::ConstantFloatOp>();
-      if (!literal) {
+      auto exponent = power.getExponentValue();
+      if (!exponent || !mqt::isIntegerExponent(*exponent)) {
         return op.emitError("expected a literal integral power");
       }
-      const double exponent = literal.value().convertToDouble();
-      if (std::trunc(exponent) != exponent) {
-        return op.emitError("expected an integral power");
+      if (body.size() == 1) {
+        if (const auto period = mqt::getFixedGatePowerPeriod(
+                body.front()->getName().stripDialect())) {
+          exponent = std::remainder(*exponent, static_cast<double>(period));
+        }
       }
-      if (std::abs(exponent) >= 0x1p64 ||
-          std::abs(exponent) > static_cast<double>(remaining)) {
+      const auto count = std::abs(*exponent);
+      if (count >= 0x1p64 || count > static_cast<double>(remaining)) {
         return interrupt(&op);
       }
-      repetitions = static_cast<uint64_t>(std::abs(exponent));
-      inverse = inverse != (exponent < 0);
+      repetitions = static_cast<uint64_t>(count);
+      inverse = inverse != (*exponent < 0);
     } else if (isa<qco::InvOp>(op)) {
       inverse = !inverse;
     }

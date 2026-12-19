@@ -47,6 +47,8 @@ unrolling the source IR. Each block entry and non-terminator operation costs one
 step. The standalone conversion allows 1,000,000 steps and 64 active calls,
 including the selected function. The same depth bound limits nested modifier
 regions, and the step budget also limits repetition and conjunction expansion.
+For a single gate with a known period, the conversion reduces the exponent
+before expanding the power. It lowers $T^{8k-1}$ to a single $T^\dagger$.
 
 For example, the following function contributes the spider `zx.z(pi/4 + theta)`
 and the scalar `phase(-theta/2)`. Omitting the scalar would change the result if
