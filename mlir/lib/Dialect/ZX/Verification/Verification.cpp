@@ -311,14 +311,79 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
   return detail::verifyOverlap(*a, *b, left.getNumResults(), maxRewrites);
 }
 
+// A plain edge or a shared Z spider already equates two basis bits.
+// Only constrain the other pairs and copy the graph if needed.
+static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
+                                          const detail::Readout& readout) {
+  auto& body = map.getBody();
+  SmallVector<Value> inputs(width), outputs(width);
+  for (auto in : body.getOps<InputOp>()) {
+    inputs[in.getIndex()] = in.getNode();
+  }
+  for (auto out : body.getOps<OutputOp>()) {
+    outputs[out.getIndex()] = out.getNode();
+  }
+  ImplicitLocOpBuilder builder(map.getLoc(), map.getContext());
+  builder.setInsertionPointToEnd(&body.front());
+  const auto attach = [&](Value port) {
+    auto z = ZSpiderOp::create(builder, port.getType(), int64_t{0},
+                               builder.getDictionaryAttr({}), Attribute{})
+                 .getNode();
+    port.replaceAllUsesWith(z);
+    EdgeOp::create(builder, port, z, false);
+    return z;
+  };
+  OwningOpRef<DiagramOp> original;
+  for (auto [a, b] : readout.wires) {
+    auto [x, u] = incident(outputs[a]);
+    auto [y, v] = incident(inputs[b]);
+    if (!x.getHadamard() && !y.getHadamard() && (x == y || u == v)) {
+      continue;
+    }
+    if (!original) {
+      original = map.clone();
+    }
+    auto out = attach(outputs[a]);
+    EdgeOp::create(builder, out, attach(inputs[b]), false);
+  }
+  if (!original && readout.workspace) {
+    original = map.clone();
+  }
+  return original;
+}
+
 VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
-                                          size_t width, int64_t& remaining) {
+                                          size_t width, int64_t& remaining,
+                                          const Readout* readout) {
   if (!sameParameters(left.getSignature(), right.getSignature())) {
     return VerificationVerdict::Unsupported;
   }
-  if (failed(appendAdjoint(left, right, width)) ||
-      failed(detail::simplifyWithBudget(right, remaining))) {
+  if (readout != nullptr) {
+    if (readout->mismatch) {
+      return VerificationVerdict::NotEquivalent;
+    }
+    if (readout->wires.empty() && !readout->workspace) {
+      return VerificationVerdict::Equivalent;
+    }
+  }
+  const auto compose = [&](DiagramOp adjoint) {
+    return succeeded(appendAdjoint(adjoint, right, width)) &&
+           succeeded(detail::simplifyWithBudget(right, remaining));
+  };
+  if (!compose(left)) {
     return VerificationVerdict::Inconclusive;
+  }
+  if (readout != nullptr) {
+    // M = (R L†)^T. The overlap with its mask is the squared Frobenius
+    // norm inside equal-outcome blocks. It reaches 2^width exactly when
+    // both maps are clean and all joint effects agree.
+    auto original = maskReadout(right, width, *readout);
+    if (!original) {
+      return VerificationVerdict::Equivalent;
+    }
+    if (!compose(*original)) {
+      return VerificationVerdict::Inconclusive;
+    }
   }
   return classify(right, width, remaining);
 }

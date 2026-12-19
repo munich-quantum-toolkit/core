@@ -545,6 +545,70 @@ TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
 
 constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
 
+TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
+  const std::string decl = "input float[64] a; qubit[3] q; bit[3] c; h q; ";
+  auto source = fromQASM(decl + "for int i in [0:2] { c[i] = measure q[i]; }");
+  ASSERT_TRUE(succeeded(source));
+  const auto check = [&](const std::string& tail,
+                         qco::VerificationOptions options = {}) {
+    auto other = fromQASM(decl + tail);
+    if (failed(other)) {
+      return Verdict::Inconclusive;
+    }
+    options.relation = READOUT;
+    auto result = verify(*source, *other, options);
+    if (failed(result)) {
+      return Verdict::Inconclusive;
+    }
+    EXPECT_FALSE(result->distance);
+    return result->verdict;
+  };
+  // Starting with control |0> and target |+>, the CNOT correlates
+  // two uniform bits without changing their individual distributions.
+  const std::string controlled = "cx q[0], q[1]; c = measure q;";
+  EXPECT_EQ(check(controlled, {.method = Method::ZX}), Verdict::NotEquivalent);
+  EXPECT_EQ(
+      check(controlled, {.method = Method::ZX, .observedOutputs = {{0, 0}}}),
+      Verdict::Equivalent);
+  EXPECT_EQ(
+      check(
+          "rz(a) q[0]; swap q[0], q[1]; swap q[1], q[2]; c[1] = measure q[0]; "
+          "c[2] = measure q[1]; c[0] = measure q[2];"),
+      Verdict::Equivalent);
+  EXPECT_EQ(check("rx(a) q[0]; c = measure q;"), Verdict::NotEquivalent);
+  EXPECT_EQ(check("c = measure q; x q[0];"), Verdict::Unsupported);
+}
+
+TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
+  // The unwritten bit starts at zero. The routed program measures its
+  // workspace into that bit instead.
+  auto direct = fromQASM("qubit q; bit[2] c; c[0] = measure q;");
+  ASSERT_TRUE(succeeded(direct));
+  const mlir::mqt::QubitLayout layout{
+      .initial = {0, 1},
+      .routing = {{1, 0}},
+      .inputCount = 1,
+  };
+  for (const auto& [gate, verdict] : {
+           std::pair{"", Verdict::Equivalent},
+           std::pair{"x q[0];", Verdict::NotEquivalent},
+           std::pair{"x q[1];", Verdict::Unsupported},
+       }) {
+    auto other =
+        fromQASM(std::string("qubit[2] q; bit[2] c; ") + gate +
+                 " swap q[0], q[1]; c[0] = measure q[1]; c[1] = measure q[0];");
+    ASSERT_TRUE(succeeded(other));
+    auto moduleOp = other->module();
+    moduleOp->setAttr(mlir::mqt::kLayoutAttr,
+                      layout.toAttr(moduleOp.getContext()));
+    auto result =
+        verify(*direct, *other, {.method = Method::ZX, .relation = READOUT});
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, verdict);
+    EXPECT_FALSE(result->distance);
+  }
+}
+
 TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   auto original = fromQASM("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
                            "q[1], q[2]; c = measure q;");
@@ -598,7 +662,7 @@ TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::Equivalent);
   }
-  for (auto method : {Method::Alternating, Method::Simulation}) {
+  for (auto method : {Method::Alternating, Method::Simulation, Method::ZX}) {
     options.method = method;
     result = verify(*bell, *product, options);
     ASSERT_TRUE(succeeded(result));
@@ -690,13 +754,16 @@ TEST(CompilerVerification, RejectsFeedForwardAndPreservesOutputNames) {
   ASSERT_TRUE(succeeded(a));
   ASSERT_TRUE(succeeded(b));
   ASSERT_TRUE(succeeded(branch));
-  auto result = verify(*a, *b, {.relation = READOUT});
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
-  EXPECT_FALSE(result->distance);
-  result = verify(*branch, *branch, {.relation = READOUT});
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  for (auto method : {Method::Auto, Method::ZX}) {
+    qco::VerificationOptions options{.method = method, .relation = READOUT};
+    auto result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+    EXPECT_FALSE(result->distance);
+    result = verify(*branch, *branch, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  }
 }
 } // namespace
 } // namespace mqt::test::compiler

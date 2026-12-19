@@ -10,6 +10,7 @@
 
 #include "mqt/Conversion/QCOToZX/QCOToZX.h"
 
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -164,6 +165,8 @@ struct Circuit {
   llvm::SmallDenseMap<Value, int64_t, 4> indices;
   size_t remaining;
   llvm::SmallBitVector extracted;
+  zx::detail::ReadoutVisitor readout = nullptr;
+  llvm::SmallBitVector measured;
   SmallVector<Wire> wires;
   Angles angles;
   AngleSum scalar;
@@ -356,6 +359,31 @@ struct Circuit {
       return repeat(loop);
     }
     builder.setLoc(op.getLoc());
+    if (readout) {
+      if (auto measure = dyn_cast<qco::MeasureOp>(op)) {
+        const auto id = position(measure.getQubitIn());
+        measured.resize(wires.size());
+        measured.set(id);
+        return readout(op, layout.outputs[id]);
+      }
+      if (auto store = dyn_cast<cbit::StoreOp>(op)) {
+        return readout(op, indices.lookup(store.getIndex()));
+      }
+      if (auto load = dyn_cast<cbit::LoadOp>(op)) {
+        return readout(op, indices.lookup(load.getIndex()));
+      }
+      if (isa<cbit::AllocOp, cbit::WriteOp>(op)) {
+        return readout(op, 0);
+      }
+      if (!measured.empty() && !isa<qco::BarrierOp>(op)) {
+        if (auto gate = dyn_cast<qco::UnitaryOpInterface>(op);
+            gate && llvm::any_of(gate.getInputQubits(), [&](Value input) {
+              return measured.test(position(input));
+            })) {
+          return op.emitError("gate on a measured wire");
+        }
+      }
+    }
     if (isa<qco::BarrierOp, qco::IdOp>(op)) {
       return success();
     }
@@ -514,8 +542,9 @@ mlir::zx::detail::Lowering::lower(func::FuncOp function) {
   return lower(function, layout);
 }
 
-OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
-                                                         CircuitWires& layout) {
+OwningOpRef<DiagramOp>
+mlir::zx::detail::Lowering::lower(func::FuncOp function, CircuitWires& layout,
+                                  ReadoutVisitor readout) {
   if (!function.getBody().hasOneBlock() ||
       !isa<func::ReturnOp>(function.front().back())) {
     function.emitError("expected a single block returning its qubits");
@@ -524,6 +553,7 @@ OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
   auto* context = function.getContext();
   context->getOrLoadDialect<ZXDialect>();
   Circuit circuit(function, layout, *this);
+  circuit.readout = readout;
   auto& builder = circuit.builder;
   SmallVector<Attribute> signature;
   OwningOpRef<DiagramOp> diagram{DiagramOp::create(
@@ -531,9 +561,13 @@ OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
       builder.getDictionaryAttr({}), int64_t{0}, Attribute{})};
   builder.createBlock(&diagram->getBody());
   auto node = NodeType::get(context);
+  const auto port = [&](unsigned index, bool input) {
+    return input != static_cast<bool>(readout)
+               ? InputOp::create(builder, node, index).getNode()
+               : OutputOp::create(builder, node, index).getNode();
+  };
   for (auto [index, position] : llvm::enumerate(layout.inputs)) {
-    circuit.wires[position].node =
-        InputOp::create(builder, node, index).getNode();
+    circuit.wires[position].node = port(index, true);
   }
   for (auto arg : function.getArguments()) {
     if (isa<qco::QubitType>(arg.getType())) {
@@ -553,15 +587,14 @@ OwningOpRef<DiagramOp> mlir::zx::detail::Lowering::lower(func::FuncOp function,
     return {};
   }
   builder.setLoc(function.front().back().getLoc());
-  for (auto [index, position] : llvm::enumerate(layout.outputs)) {
+  for (auto [position, index] : llvm::enumerate(layout.outputs)) {
     const bool project = index >= layout.inputs.size();
     if (project && !circuit.wires[position].node) {
       continue;
     }
     auto& wire = circuit.wire(position);
     wire.flush(builder);
-    auto output = project ? circuit.zero()
-                          : OutputOp::create(builder, node, index).getNode();
+    auto output = project ? circuit.zero() : port(index, false);
     EdgeOp::create(builder, wire.node, output, wire.hadamard != project);
   }
   const auto scalar = circuit.scalar.get(builder);

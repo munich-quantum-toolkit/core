@@ -16,11 +16,14 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <stop_token>
 
 namespace mlir::zx {
@@ -48,11 +51,10 @@ namespace detail {
 struct CircuitWires {
   const DenseMap<Value, Value>& origins;
   DenseMap<Value, unsigned> positions{};
-  // Only program inputs have open ports. Outputs list all physical wires
-  // in logical order, with workspace last.
+  // Inputs map program indices to physical wires. Outputs map physical
+  // wires back to logical indices, with workspace last.
   SmallVector<unsigned> inputs{};
   SmallVector<unsigned> outputs{};
-
   bool hasWorkspace() const { return inputs.size() != outputs.size(); }
 
   Value origin(Value value) const {
@@ -60,6 +62,9 @@ struct CircuitWires {
     return root ? root : value;
   }
 };
+
+/// Visit a terminal measurement or register operation with its wire or index.
+using ReadoutVisitor = function_ref<LogicalResult(Operation&, int64_t)>;
 
 /// Expansion budget for one side of a comparison.
 struct Lowering {
@@ -71,8 +76,10 @@ struct Lowering {
   /// Validate a scalar function and lower its circuit.
   [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function);
   /// Lower an already verified function with resolved logical boundaries.
+  /// With a readout visitor, transpose the map to join the two input bases.
   [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function,
-                                             CircuitWires& wires);
+                                             CircuitWires& wires,
+                                             ReadoutVisitor readout = nullptr);
 };
 } // namespace detail
 } // namespace mlir::zx
