@@ -107,16 +107,6 @@ private:
 /// Categorizes the current traversal direction.
 enum class WireDirection : uint8_t { Forward, Backward };
 
-template <WireDirection Direction> struct WireTraversalTraits {
-  /// Return the increment stride size.
-  static constexpr std::ptrdiff_t stride() {
-    if constexpr (Direction == WireDirection::Forward) {
-      return 1;
-    }
-    return -1;
-  }
-};
-
 /// A range over the def-use chain of a qubit wire.
 struct WireRange {
   explicit WireRange(Value qubit) : begin_(qubit) {}
