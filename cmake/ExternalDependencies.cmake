@@ -13,6 +13,11 @@ include(CMakeDependentOption)
 set(FETCH_PACKAGES "")
 
 if(BUILD_MQT_CORE_BINDINGS)
+  # CMake 4.5 can select abi3t on GIL-enabled Python 3.15, which accepts both
+  # suffixes. Older interpreters loading the abi3 wheel only recognize abi3.
+  if(SKBUILD_SOABI MATCHES "^abi3(-|$)" AND Python_SOSABI STREQUAL "abi3t")
+    set(SKBUILD_SOSABI "${SKBUILD_SOABI}")
+  endif()
   # Detect the installed nanobind package and import it into CMake
   execute_process(
     COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir OUTPUT_STRIP_TRAILING_WHITESPACE
