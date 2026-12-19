@@ -12,6 +12,7 @@
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
@@ -545,7 +546,7 @@ TEST_F(QCOModifierSimplificationTest, NestedControlsRetainOtherBodyGates) {
   auto function = moduleOp->lookupSymbol<func::FuncOp>("test");
   auto ctrl = *function.getBody().getOps<CtrlOp>().begin();
   EXPECT_EQ(ctrl.getNumControls(), 1U);
-  EXPECT_EQ(ctrl.getNumBodyUnitaries(), 2U);
+  EXPECT_TRUE(llvm::hasNItems(ctrl.getBody()->getOps<UnitaryOpInterface>(), 2));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<HOp>()));
   EXPECT_TRUE(llvm::hasSingleElement(ctrl.getBody()->getOps<CtrlOp>()));
 }
@@ -630,7 +631,8 @@ TEST_F(QCOModifierSimplificationTest, SingleInverseRetainsMultipleGates) {
   auto inverses = function.getBody().getOps<InvOp>();
   ASSERT_TRUE(llvm::hasSingleElement(inverses));
   auto inverse = *inverses.begin();
-  EXPECT_EQ(inverse.getNumBodyUnitaries(), 2U);
+  EXPECT_TRUE(
+      llvm::hasNItems(inverse.getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 TEST_F(QCOModifierSimplificationTest, KnownInversePreservesUnusedQubits) {

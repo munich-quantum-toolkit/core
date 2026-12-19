@@ -148,14 +148,6 @@ struct DropUnusedTargets final : OpRewritePattern<CtrlOp> {
 
 } // namespace
 
-size_t CtrlOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface CtrlOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
 void CtrlOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                    ValueRange controls, ValueRange targets,
                    const function_ref<void(ValueRange)>& body) {

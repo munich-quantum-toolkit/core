@@ -1270,8 +1270,6 @@ def CtrlOp
     /// Adjacent control merging requires gate optimization patterns in the same driver.
     static void getOptimizationPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumControls() + getNumTargets(); }
         size_t getNumTargets() { return getTargetsIn().size(); }
         size_t getNumControls() { return getControlsIn().size(); }
@@ -1355,9 +1353,6 @@ def InvOp
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
@@ -1444,9 +1439,6 @@ def PowOp
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }

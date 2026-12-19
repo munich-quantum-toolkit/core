@@ -14,6 +14,7 @@
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Transforms/UnrollModifiers.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -3916,8 +3917,10 @@ static void checkCtrlTwoStructure(ModuleOp moduleOp) {
   ASSERT_EQ(modifiers.size(), 2);
   EXPECT_EQ(modifiers[0].getNumTargets(), 1);
   EXPECT_EQ(modifiers[1].getNumTargets(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  EXPECT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
+  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+      *modifiers[0].getBody()));
+  EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+      *modifiers[1].getBody()));
   EXPECT_EQ(modifiers[1].getControlsIn(), modifiers[0].getControlsOut());
   EXPECT_EQ(modifiers[1].getTargetsIn()[0], modifiers[0].getTargetsOut()[0]);
 
@@ -3950,10 +3953,12 @@ static void checkInvStructure(ModuleOp moduleOp) {
   SmallVector<InvOp> modifiers;
   moduleOp.walk([&](InvOp op) { modifiers.push_back(op); });
   ASSERT_EQ(modifiers.size(), 2);
-  ASSERT_EQ(modifiers[0].getNumBodyUnitaries(), 1);
-  ASSERT_EQ(modifiers[1].getNumBodyUnitaries(), 1);
-  EXPECT_TRUE(isa<RXXOp>(modifiers[0].getBodyUnitary(0).getOperation()));
-  EXPECT_TRUE(isa<XOp>(modifiers[1].getBodyUnitary(0).getOperation()));
+  EXPECT_TRUE(isa_and_nonnull<RXXOp>(
+      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[0].getBody())
+          .getOperation()));
+  EXPECT_TRUE(isa_and_nonnull<XOp>(
+      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifiers[1].getBody())
+          .getOperation()));
   EXPECT_EQ(modifiers[0].getNumQubits(), 2);
   EXPECT_EQ(modifiers[1].getNumQubits(), 1);
   EXPECT_EQ(modifiers[1].getQubitsIn()[0], modifiers[0].getResults()[0]);
@@ -3970,7 +3975,8 @@ static void checkSplitPowStructure(ModuleOp moduleOp) {
   ASSERT_EQ(modifiers.size(), 2);
   for (auto modifier : modifiers) {
     EXPECT_EQ(modifier.getNumQubits(), 1);
-    EXPECT_EQ(modifier.getNumBodyUnitaries(), 1);
+    EXPECT_TRUE(
+        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*modifier.getBody()));
   }
 
   auto measurements = getMeasurements(moduleOp);
@@ -3984,7 +3990,8 @@ static void checkPreservedPowStructure(ModuleOp moduleOp) {
   moduleOp.walk([&](PowOp op) { modifiers.push_back(op); });
   ASSERT_EQ(modifiers.size(), 1);
   EXPECT_EQ(modifiers[0].getNumQubits(), 2);
-  EXPECT_EQ(modifiers[0].getNumBodyUnitaries(), 2);
+  EXPECT_TRUE(
+      llvm::hasNItems(modifiers[0].getBody()->getOps<UnitaryOpInterface>(), 2));
 }
 
 /// Reference for `ctrlThree` after unrolling.

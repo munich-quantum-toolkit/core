@@ -911,9 +911,6 @@ def CtrlOp
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets() + getNumControls(); }
         size_t getNumTargets() { return getTargets().size(); }
         size_t getNumControls() { return getControls().size(); }
@@ -975,9 +972,6 @@ def InvOp : QCOp<"inv",
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-        size_t getNumBodyUnitaries();
-        [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubits().size(); }
         size_t getNumControls() { return 0; }
@@ -1044,9 +1038,6 @@ def PowOp : QCOp<"pow",
     /// Populate modifier lowering without combining adjacent gates.
     static void getLoweringPatterns(::mlir::RewritePatternSet &patterns, ::mlir::MLIRContext *context);
 
-
-          size_t getNumBodyUnitaries();
-          [[nodiscard]] UnitaryOpInterface getBodyUnitary(size_t i);
           size_t getNumQubits() { return getNumTargets(); }
           size_t getNumTargets() { return getQubits().size(); }
           size_t getNumControls() { return 0; }
