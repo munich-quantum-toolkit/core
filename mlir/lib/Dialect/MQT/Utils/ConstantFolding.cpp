@@ -20,6 +20,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
@@ -27,13 +28,50 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cassert>
+#include <cstddef>
 #include <optional>
 #include <utility>
 
 namespace mlir::mqt {
+
+bool sameIndexComputation(Value lhs, Value rhs) {
+  if (lhs == rhs) {
+    return true;
+  }
+  if (isa<BlockArgument>(lhs) || isa<BlockArgument>(rhs)) {
+    return false;
+  }
+  // Compare each pair of SSA producers once, even when both operands of an
+  // expression reuse the same subexpression.
+  llvm::SmallSetVector<std::pair<Value, Value>, 8> pending;
+  pending.insert({lhs, rhs});
+  for (size_t i = 0; i < pending.size(); ++i) {
+    auto [a, b] = pending[i];
+    if (a == b) {
+      continue;
+    }
+    auto* aOp = a.getDefiningOp();
+    auto* bOp = b.getDefiningOp();
+    if (aOp == nullptr || bOp == nullptr ||
+        cast<OpResult>(a).getResultNumber() !=
+            cast<OpResult>(b).getResultNumber() ||
+        !isMemoryEffectFree(aOp) || !isMemoryEffectFree(bOp) ||
+        !OperationEquivalence::isEquivalentTo(
+            aOp, bOp,
+            [&](Value x, Value y) {
+              pending.insert({x, y});
+              return success();
+            },
+            nullptr, OperationEquivalence::IgnoreLocations)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 std::optional<double> attributeToDouble(Attribute attr) {
   if (auto floatAttr = dyn_cast_if_present<FloatAttr>(attr)) {
@@ -55,7 +93,7 @@ static Attribute getLiteral(Operation* op) {
     return {};
   }
   if (auto literal = dyn_cast<arith::ConstantOp>(op)) {
-    return literal.getValue();
+    return literal.getProperties().value;
   }
   Attribute attr;
   return matchPattern(op, m_Constant(&attr)) ? attr : Attribute{};

@@ -19,9 +19,11 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -77,7 +79,22 @@ LogicalResult verifyDenseUnitaryMatrix(Operation* operation,
     values.push_back(value);
   }
 
-  const auto dimension = static_cast<size_t>(expectedDimension);
+  if (failed(
+          checkDenseUnitary(values, static_cast<size_t>(expectedDimension)))) {
+    return operation->emitOpError()
+           << "matrix must be unitary within absolute tolerance "
+           << DENSE_UNITARY_TOLERANCE;
+  }
+  return success();
+}
+
+FailureOr<double> checkDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
+                                    size_t dimension) {
+  if (dimension == 0 || values.size() / dimension != dimension ||
+      values.size() % dimension != 0) {
+    return failure();
+  }
+  double error = 0.;
   for (size_t lhsColumn = 0; lhsColumn < dimension; ++lhsColumn) {
     for (size_t rhsColumn = lhsColumn; rhsColumn < dimension; ++rhsColumn) {
       std::complex<double> innerProduct{};
@@ -87,16 +104,14 @@ LogicalResult verifyDenseUnitaryMatrix(Operation* operation,
         innerProduct += std::conj(lhs) * rhs;
       }
       const std::complex<double> expected = lhsColumn == rhsColumn ? 1.0 : 0.0;
-      if (!std::isfinite(innerProduct.real()) ||
-          !std::isfinite(innerProduct.imag()) ||
-          std::abs(innerProduct - expected) > DENSE_UNITARY_TOLERANCE) {
-        return operation->emitOpError()
-               << "matrix must be unitary within absolute tolerance "
-               << DENSE_UNITARY_TOLERANCE;
+      const auto deviation = std::abs(innerProduct - expected);
+      if (!std::isfinite(deviation) || deviation > DENSE_UNITARY_TOLERANCE) {
+        return failure();
       }
+      error = std::max(error, deviation);
     }
   }
-  return success();
+  return error;
 }
 
 bool isExactIdentityMatrix(ElementsAttr matrixAttr) {

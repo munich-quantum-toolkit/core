@@ -511,6 +511,24 @@ def test_openqasm_program_direct_and_pipeline_output(tmp_path: Path) -> None:
     assert compiled.operation_counts()["llvm.func"] >= 1
 
 
+@requires_qiskit_translation
+@pytest.mark.parametrize("cz", [library.CZGate(), Gate("cz", 2, [])])
+def test_native_cz_order(garnet_target: CompilerTarget, cz: Gate) -> None:
+    """The bundled Garnet model lists CZ on QB1, QB2 in one order and has no QB1, QB3 link."""
+    assert not garnet_target.supports_operation("cz", 2, 0, sites=[1, 0])
+    circuit = QuantumCircuit(2)
+    circuit.append(cz, [1, 0])
+    circuit.measure_all()
+    iqm = TargetEnvironment(garnet_target, PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON))
+    instructions = json.loads(serialize_program(circuit, target=iqm).payload)["instructions"]
+    assert instructions[0] == {"name": "cz", "locus": ["QB1", "QB2"], "args": {}}
+
+    unsupported = QuantumCircuit(3)
+    unsupported.append(cz, [0, 2])
+    with pytest.raises(ValueError, match=r"not native for the target|target does not support"):
+        serialize_program(unsupported, target=iqm)
+
+
 @pytest.mark.parametrize("frontend", ["openqasm", "qiskit", "native"])
 def test_iqm_json_program(frontend: str, tmp_path: Path) -> None:
     """Preserve the PRX/CZ unitary and permuted readout across both frontends."""
@@ -674,6 +692,23 @@ def test_compile_program_qc_import_output() -> None:
 
     assert isinstance(result, QCProgram)
     assert "qc.h" in result.ir
+
+
+def test_verify_compaction_preserves_source_slots() -> None:
+    """Dropping idle qubit 1 must not relabel qubit 2 during verification."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit[3] q; h q[0]; cx q[0], q[2];'
+    baseline = compile_program(source, output=OutputFormat.QCO_OPTIMIZED)
+    checked = compile_program(source, output=OutputFormat.QCO_OPTIMIZED, options=CompilationOptions(verify=True))
+    assert checked.ir == baseline.ir
+
+
+def test_compilation_requires_a_decisive_verdict() -> None:
+    """Neither unsupported operations nor numerical uncertainty certify a result."""
+    source = 'OPENQASM 3; include "stdgates.inc"; qubit q; x q;'
+    with pytest.raises(RuntimeError, match="compilation verification failed: unsupported"):
+        compile_program(source + " reset q;", options=CompilationOptions(verify=True))
+    with pytest.raises(RuntimeError, match="compilation verification failed: inconclusive"):
+        compile_program(source, options=CompilationOptions(verify=True, verification_tolerance=0))
 
 
 def test_compile_program_exposes_raw_and_optimized_qco() -> None:
@@ -1925,6 +1960,18 @@ if (c) { x q; }
     valid.to_qc()
     with pytest.raises(RuntimeError, match="already been consumed"):
         valid.compile_for_target(TargetEnvironment(target, payload))
+
+
+def test_duration_unit_seconds() -> None:
+    """Convert scaled QDMI ticks without guessing the length of custom units."""
+    unit = CompilerTarget.DurationUnit
+    assert unit("cs", 2.5).seconds == pytest.approx(0.025)
+    assert unit("ms", 1.0).seconds == pytest.approx(1e-3, abs=0)
+    assert unit("Ms", 1.0).seconds == pytest.approx(1e6, abs=0)
+    assert unit("qs", 1.0).seconds == pytest.approx(1e-30, abs=0)
+    assert unit("Qs", 1.0).seconds == pytest.approx(1e30, abs=0)
+    assert unit("Qs", 1e300).seconds is None
+    assert unit("cycle", 1.0).seconds is None
 
 
 def test_compiler_target_constructors_preserve_python_api() -> None:

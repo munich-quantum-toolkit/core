@@ -3174,23 +3174,38 @@ TEST_F(MappingPassFixture, RouteThreeIndependentPairsOnALine) {
 }
 
 TEST_F(MappingPassFixture, RefineDisjointLayersInsideLoop) {
-  // A square lattice cannot embed the triangle 0-1-3. One SWAP and its
-  // inverse suffice to route the body and restore the loop layout.
   const auto target = withNativeBasis(getSquareGridTarget(3), "cz");
-  auto circuit = makeRoutingBasisProgram(
-      context.get(), /*structured=*/true, /*xBasis=*/false, 0b010101U,
+  const auto check = [&](ArrayRef<std::pair<size_t, size_t>> pairs) {
+    auto circuit = makeRoutingBasisProgram(context.get(), /*structured=*/true,
+                                           /*xBasis=*/false, 0b010101U, pairs);
+    const auto expected = qco::sample(getEntryPoint(*circuit), 1, 42);
+    ASSERT_TRUE(succeeded(expected));
+    attachTestEnvironment(*circuit, target);
+    std::optional<RouteEstimate> estimate;
+    PassManager pm(context.get());
+    pm.addPass(createMappingPass({.ntrials = 2, .seed = 42}, estimate));
+    ASSERT_TRUE(succeeded(pm.run(*circuit)));
+    ASSERT_TRUE(estimate);
+    size_t swaps = 0;
+    circuit->walk([&](SWAPOp) { ++swaps; });
+    EXPECT_EQ(swaps, 2U);
+    EXPECT_EQ(estimate->swaps, swaps);
+    const auto checkRoute = [&](ModuleOp routed) {
+      EXPECT_TRUE(isExecutable(getEntryPoint(routed), target));
+      const auto actual = qco::sample(getEntryPoint(routed), 1, 42);
+      ASSERT_TRUE(succeeded(actual));
+      EXPECT_EQ(*expected, *actual);
+    };
+    checkRoute(*circuit);
+    for (const auto& other : estimate->alternatives) {
+      checkRoute(*other);
+    }
+  };
+  // A square lattice cannot embed a triangle. Count both the SWAP
+  // inside the body and its inverse at the loop boundary.
+  check({{0, 1}, {1, 2}, {2, 0}});
+  check(
       {{4, 0}, {1, 3}, {2, 5}, {5, 4}, {3, 2}, {1, 0}, {2, 1}, {4, 5}, {0, 3}});
-  const auto expected = qco::sample(getEntryPoint(*circuit), 1, 42);
-  ASSERT_TRUE(succeeded(expected));
-  ASSERT_TRUE(succeeded(runMapping(
-      *circuit, target, MappingPassOptions{.ntrials = 2, .seed = 42})));
-  EXPECT_TRUE(isExecutable(getEntryPoint(*circuit), target));
-  size_t swaps = 0;
-  circuit->walk([&](SWAPOp) { ++swaps; });
-  EXPECT_EQ(swaps, 2U);
-  const auto actual = qco::sample(getEntryPoint(*circuit), 1, 42);
-  ASSERT_TRUE(succeeded(actual));
-  EXPECT_EQ(*expected, *actual);
 }
 
 TEST_F(MappingPassFixture, PreserveBasisStateAcrossWideRoutingLayers) {

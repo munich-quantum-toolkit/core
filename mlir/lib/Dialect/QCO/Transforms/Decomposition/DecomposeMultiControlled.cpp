@@ -29,6 +29,7 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/PatternMatch.h"
@@ -1872,6 +1873,19 @@ public:
     }
   }
 
+  // Lower the pairings already proven on the input, before a competing
+  // grouping can rewrite the controls that established them.
+  ModuleOp lowerCopy(ModuleOp input, PatternRewriter& rewriter) {
+    IRMapping copy;
+    auto module = cast<ModuleOp>(input->clone(copy));
+    for (auto [last, pair] : pairs_.takeVector()) {
+      pair.first = cast<CtrlOp>(copy.lookup(pair.first.getOperation()));
+      pairs_.try_emplace(cast<CtrlOp>(copy.lookup(last.getOperation())), pair);
+    }
+    lower(rewriter);
+    return module;
+  }
+
   void lower(PatternRewriter& rewriter) {
     // Match outside in before replacing the operations that prove a parity.
     while (!pairs_.empty()) {
@@ -2113,14 +2127,9 @@ struct DecomposeMultiControlled final
     : impl::DecomposeMultiControlledBase<DecomposeMultiControlled> {
   using DecomposeMultiControlledBase::DecomposeMultiControlledBase;
 
-  DecomposeMultiControlled(const CompilerTarget& target, uint64_t minQubitsIn)
-      : target_(target) {
-    minQubits = minQubitsIn;
-  }
-
   DecomposeMultiControlled(const CompilerTarget& target,
-                           RoutingCandidates& circuits)
-      : target_(target), routes_(&circuits) {}
+                           OwningOpRef<ModuleOp>* alternative)
+      : target_(target), alternative_(alternative) {}
 
 protected:
   void runOnOperation() override {
@@ -2187,8 +2196,8 @@ protected:
     // Borrowing on fixed sites could add edges that cannot be routed.
     if (planControls && fits && !(routed && hasStatic)) {
       SmallVector<CtrlOp> candidates;
-      const bool compare = routes_ != nullptr && !routes_->regroup;
-      ToffoliPairs pairs(routes_ == nullptr), products(true);
+      const bool compare = alternative_ != nullptr && !*alternative_;
+      ToffoliPairs pairs(alternative_ == nullptr), products(true);
       getOperation().walk([&](CtrlOp op) {
         if (op.getNumQubits() <= 3) {
           if (minQubits == 3 && minControls <= 2) {
@@ -2218,7 +2227,7 @@ protected:
       // Keep the ordinary routing search intact when products expose a
       // different pairing.
       if (compare && !products.samePairs(pairs)) {
-        routes_->toffoli = getOperation().clone();
+        *alternative_ = products.lowerCopy(getOperation(), rewriter);
       }
       pairs.lower(rewriter);
       // These proofs remain valid only during this input-gate sweep. Discard
@@ -2265,21 +2274,15 @@ protected:
 
 private:
   std::optional<CompilerTarget> target_;
-  RoutingCandidates* routes_ = nullptr;
+  OwningOpRef<ModuleOp>* alternative_ = nullptr;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
-                               uint64_t minQubits) {
-  return std::make_unique<DecomposeMultiControlled>(target, minQubits);
-}
-
-std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(const CompilerTarget& target,
-                                         RoutingCandidates& circuits) {
-  return std::make_unique<DecomposeMultiControlled>(target, circuits);
+                               OwningOpRef<ModuleOp>* alternative) {
+  return std::make_unique<DecomposeMultiControlled>(target, alternative);
 }
 
 } // namespace mlir::qco

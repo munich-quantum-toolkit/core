@@ -14,10 +14,8 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
 
 #include <string>
 
@@ -50,23 +48,12 @@ void registerModularMultiplier(const nb::module_& m) {
 
 The initially zero product register stores :math:`c \cdot a \cdot x \bmod N`,
 where :math:`c` is the control, :math:`a` is the classical multiplier,
-:math:`x` is the multiplicand, and :math:`N` is the modulus.)pb");
-  modularMultiplier
-      .def("__init__", benchmarkInit(&bench::ModularMultiplier::create),
-           "options"_a)
-      .def_prop_ro("options", &bench::ModularMultiplier::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::ModularMultiplier::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical control, multiplicand, and accumulator output.")
-      .def_prop_ro("expected_result", &bench::ModularMultiplier::expectedResult,
-                   "The unique outcome, or ``None`` for superposed inputs.")
-      .def("probability",
-           benchmarkOutcome(&bench::ModularMultiplier::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::ModularMultiplier::evaluate),
-           "counts"_a, "Compare sampled counts with the ideal distribution.");
+:math:`x` is the multiplicand, and :math:`N` is the modulus.
+The output contains the control, multiplicand, and accumulator in that order.)pb");
+  registerBenchmarkAPI(modularMultiplier);
+  modularMultiplier.def_prop_ro(
+      "expected_result", &bench::ModularMultiplier::expectedResult,
+      "The unique outcome, or ``None`` for superposed inputs.");
   registerBenchmarkIO(modularMultiplier,
                       &bench::modularMultiplierFromInstanceSpecificationJSON,
                       &bench::modularMultiplierFromManifestJSON);

@@ -22,7 +22,7 @@ add_mlir_conversion_library(
   MLIRArithDialect
   MLIRArithValueBoundsOpInterfaceImpl
   MLIRFuncDialect
-  MLIRFuncInlinerExtension
+  MLIRAnalysis
   MLIRFunctionInterfaces
   MLIRMemRefDialect
   MLIRMQTDialect

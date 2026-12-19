@@ -81,7 +81,10 @@ class Options:
         """The selected QAE method and its circuit parameter."""
 
 class QAE:
-    """A validated QAE benchmark."""
+    """A validated QAE benchmark.
+
+    For canonical QAE, :meth:`evaluate` also returns a probability estimate.
+    """
 
     def __init__(self, options: Options) -> None: ...
     @property
@@ -96,10 +99,7 @@ class QAE:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> Evaluation:
-        """Compare sampled counts with the ideal distribution.
-
-        Canonical QAE also returns a probability estimate.
-        """
+        """Compare sampled counts with the ideal distribution."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""

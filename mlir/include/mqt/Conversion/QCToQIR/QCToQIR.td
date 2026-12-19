@@ -69,14 +69,15 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
     Adaptive Profile (`profile=adaptive`):
 
     - Returns may contain direct measurements, direct CBit allocations, and
-      `i1` or `i64` scalars. Scalars use Boolean or integer output records
-      without register storage. Integer output requires integer computation support.
-    - Record nonempty static array snapshots of i1, i64 or f64 as nested
+      `f64` or signless integer scalars up to 64 bits. Record `i1` as a
+      Boolean and sign-extend narrower integers to `i64` for integer records.
+      Integer output requires integer computation support.
+    - Record nonempty static arrays of the same scalar types as nested
       arrays with one typed record per element in row-major order. Support
       one through seven dimensions and at most 100000 elements per output.
-    - A returned register uses static Results when all accesses use constant
+    - A returned register uses static results when all accesses use constant
       indices and measurements can write directly to their destinations.
-      Reads use the same Result IDs. Other measurement registers use Result
+      Reads use the same result IDs. Other measurement registers use result
       arrays when fusion preserves returned measurement snapshots.
       Targets that support QIR 2.1 arrays and
       writable results can initialize and update result slots with classical values.
@@ -93,14 +94,19 @@ def QCToQIR : Pass<"qc-to-qir", "mlir::ModuleOp"> {
       epilogue blocks keep the control flow of the entry function.
     - Static qubits follow allocation order. Constant-index registers omit
       unused elements and preserve the index order of the remaining elements.
-      Runtime-sized registers require dynamic qubit management. When the target
+      Runtime-sized registers and allocations outside the entry block require
+      dynamic qubit management. When the target
       permits it, runtime indexing and allocation after release also use
       dynamic qubits. Dynamic releases retain their control-flow positions.
       Static-only targets use a local pointer array for runtime indices.
+    - Direct calls to private helpers can borrow contiguous one-dimensional
+      qubit registers of static or dynamic length. Ownership stays with the caller.
     - Local qubit-reference buffers support loads, stores, and shape casts without
       allocating qubits.
-    - Measurements use static result IDs, including fixed-width returned Result
-      arrays. Non-output measurements share one reusable scratch ID.
+    - When all measurements write directly to result arrays and the target
+      permits dynamic result management, the runtime allocates the arrays
+      and releases them after output recording. Otherwise measurements use
+      static result IDs. Non-output measurements share one reusable scratch ID.
     - Measurement results may be used as classical values to drive conditional branches.
     - Constant classical tensors and element reads are lowered to constant LLVM
       arrays and loads, including reads with runtime indices. Other classical

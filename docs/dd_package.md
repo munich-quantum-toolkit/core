@@ -105,6 +105,64 @@ SVG(filename="bell_state.svg")
 
 See {py:class}`~mqt.core.dd.DDPackage` for the full API.
 
+## Verify a compiled program
+
+To make a successful check a condition of compilation, enable
+[compilation verification](mlir/mqt_compiler_collection.md#verify-compilation).
+
+Use {py:func}`~mqt.core.mlir.verify` to compare source text, paths, Qiskit
+circuits, or typed compiler inputs in any combination. A `QCProgram`,
+`QCOProgram`, `JeffProgram`, or `OpenQASMProgram` can also call `verify`
+directly. Verification preserves both operands. Pass `copy=True` to
+`compile_program` to keep the original available for comparison.
+
+```{code-cell} ipython3
+from mqt.core.mlir import OutputFormat, VerificationVerdict, compile_program
+
+before = QCProgram.from_openqasm_str(bell)
+after = compile_program(before, output=OutputFormat.QCO_OPTIMIZED, copy=True)
+result = before.verify(after)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+The default compares coherent operations on all quantum inputs. Use
+`zero_inputs` to fix selected program qubits to zero. Bind classical parameters
+with `bind_parameters` first. The verdict applies only to those values. A
+standalone program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require
+`EQUIVALENT` if the program may later run under quantum control.
+
+For terminal measurements, compare the joint probabilities of returned bits. A
+phase change just before measurement in the computational basis leaves these
+probabilities unchanged.
+
+```{code-cell} ipython3
+from mqt.core.mlir import VerificationRelation, verify
+
+readout = "bit[2] result; result = measure q;"
+result = verify(
+    bell + readout,
+    bell + "z q[0];" + readout,
+    relation=VerificationRelation.TERMINAL_PROBABILITIES,
+)
+assert result.verdict == VerificationVerdict.EQUIVALENT
+```
+
+Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result. Readout
+equivalence says nothing about the remaining quantum state. Resets and
+measurement-dependent control give `UNSUPPORTED`.
+
+Inspect `result.verdict` explicitly. The tolerance applies to normalized
+Frobenius distance, which can hide a large error on one input. A sampled
+refutation supplies `result.counterexample` in place of a full distance.
+Matching samples alone cannot prove equivalence. Numerical uncertainty and
+execution limits can give `INCONCLUSIVE`.
+
+For repeated checks, convert to QCO once. Verification borrows QCO programs and
+lowers other inputs without optimization. Use separate program objects for
+concurrent calls. Set `workers=1` to disable parallel checking within a call.
+The step and qubit limits do not bound the time or memory of a single DD
+operation.
+
 ## Memory and Cache Growth
 
 Decision diagrams share identical nodes through unique tables and reuse computed
@@ -221,7 +279,9 @@ and
 \ket{1}\equiv\begin{bmatrix}0 & 1\end{bmatrix}^\top
 ```
 
-In each of the cases, one of the successors ends in the terminal node, while the other ends in a _zero stub_ (indicated by a black dot)---uncannily resembling the corresponding vector descriptions.
+In each of the cases, one of the successors ends in the terminal node, while the
+other ends in a _zero stub_ (indicated by a black dot)---uncannily resembling
+the corresponding vector descriptions.
 ````
 
 Building off the intuition of a single-qubit state, we can move to larger
@@ -234,7 +294,8 @@ Consider the following statevector of a three-qubit system:
 ```{math}
 \ket{\Psi} = \begin{bmatrix} \frac{1}{2\sqrt{2}} & \frac{1}{2\sqrt{2}} &  \frac{1}{2} & 0 & \frac{1}{2\sqrt{2}} & \frac{1}{2\sqrt{2}} & \frac{1}{2} & 0\end{bmatrix}^T
 ```
-Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to {eq}`splitting`, i.e.,
+Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to
+{eq}`splitting`, i.e.,
 ```{math}
 \overbrace{
 \overbrace{\begin{matrix}
@@ -276,8 +337,8 @@ Then, $\ket{\Psi}$ can be recursively split into equally-sized parts similar to 
 \end{matrix}}^{\ket{1q_1q_0}}
 }^{\ket{q_2q_1q_0}}
 ```
-where $q_2, q_1, q_0 \in \{0, 1\}$.
-This directly translates to the decision-diagram formalism:
+where $q_2, q_1, q_0 \in \{0, 1\}$. This directly translates to the
+decision-diagram formalism:
 
 ```{image} _static/dd-figure-04.svg
 :alt: Unreduced three-qubit state with repeated branches.
@@ -286,9 +347,11 @@ This directly translates to the decision-diagram formalism:
 :width: 65%
 ```
 
-
-Each level of the decision diagram consists of decision nodes with corresponding left and right successor edges.
-These successors represent the path that leads to an amplitude where the local quantum system (corresponding to the _level_ of the node, annotated here with the labels) is in the $\ket{0}$ (left successor) or the $\ket{1}$ state (right successor).
+Each level of the decision diagram consists of decision nodes with corresponding
+left and right successor edges. These successors represent the path that leads
+to an amplitude where the local quantum system (corresponding to the _level_ of
+the node, annotated here with the labels) is in the $\ket{0}$ (left successor)
+or the $\ket{1}$ state (right successor).
 ````
 
 The diagrams above represent each part of the statevector separately. Merging
@@ -308,8 +371,8 @@ result, the whole sub-diagram does not need to be represented twice, i.e.,
 :width: 40%
 ```
 
-The two branches now share one copy of the subdiagram. The root and the
-terminal still occupy the same space.
+The two branches now share one copy of the subdiagram. The root and the terminal
+still occupy the same space.
 ````
 
 Identifying redundancies in these kinds of representations heavily depends on
@@ -374,10 +437,14 @@ following _normalized_ and _reduced_ decision diagram:
 :width: 35%
 ```
 
-The first two levels ($q_2$ and $q_1$) of the above diagram naturally encode that the respective qubits have a $50/50$ chance to be in $\ket{0}$ and $\ket{1}$ (since $\vert1/\sqrt{2}\vert^2 = 0.5$).
-Meanwhile, the bottom level ($q_0$) encodes that the probability of $q_0$ depends on the state of $q_1$.
-If $q_1$ is in the $\ket{0}$ state (following the left successor), then $q_0$ has probability $0.5$ for both $\ket{0}$ and $\ket{1}$.
-If $q_1$ is in the $\ket{1}$ state (following the right successor), it is guaranteed that the remaining qubit is in the $\ket{0}$ state.
+The first two levels ($q_2$ and $q_1$) of the above diagram naturally encode
+that the respective qubits have a $50/50$ chance to be in $\ket{0}$ and
+$\ket{1}$ (since $\vert1/\sqrt{2}\vert^2 = 0.5$). Meanwhile, the bottom level
+($q_0$) encodes that the probability of $q_0$ depends on the state of $q_1$. If
+$q_1$ is in the $\ket{0}$ state (following the left successor), then $q_0$ has
+probability $0.5$ for both $\ket{0}$ and $\ket{1}$. If $q_1$ is in the $\ket{1}$
+state (following the right successor), it is guaranteed that the remaining qubit
+is in the $\ket{0}$ state.
 ````
 
 A statevector DD recursively halves the vector and shares redundant subgraphs.
@@ -445,7 +512,8 @@ operations:
 :width: 65%
 ```
 
-The last equivalence demonstrates how a common factor between the edge weights can be pulled out and attached to the incoming (root) edge.
+The last equivalence demonstrates how a common factor between the edge weights
+can be pulled out and attached to the incoming (root) edge.
 ````
 
 The generalization to larger matrices works analogously to the vector case. To
@@ -485,7 +553,8 @@ R_{xx} \Bigl(\theta = \frac{\pi}{2} \Bigl) = \frac{1}{\sqrt{2}}\begin{bmatrix}
 \end{bmatrix}.
 ```
 
-This matrix is equivalent to blocks of $2 \times 2$ matrices corresponding to the identity $I$ and the Pauli-$X$ matrix, i.e.,
+This matrix is equivalent to blocks of $2 \times 2$ matrices corresponding to
+the identity $I$ and the Pauli-$X$ matrix, i.e.,
 
 ```{math}
 :label: rxxmat
@@ -495,7 +564,8 @@ I & -iX \\
 \end{bmatrix}.
 ```
 
-The corresponding (already reduced) decision diagram has the following structure:
+The corresponding (already reduced) decision diagram has the following
+structure:
 
 ```{image} _static/dd-figure-09.svg
 :alt: Rxx rotation sharing identity and Pauli-X submatrices.
@@ -503,10 +573,10 @@ The corresponding (already reduced) decision diagram has the following structure
 :width: 40%
 ```
 
-The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram.
-The two off-diagonal quadrants share the $X$ subdiagram. MQT Core also
-omits identity levels, so a DD stored in the package can have fewer nodes
-than this illustration.
+The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram. The
+two off-diagonal quadrants share the $X$ subdiagram. MQT Core also omits
+identity levels, so a DD stored in the package can have fewer nodes than this
+illustration.
 ````
 
 Again, some interesting properties to point out:

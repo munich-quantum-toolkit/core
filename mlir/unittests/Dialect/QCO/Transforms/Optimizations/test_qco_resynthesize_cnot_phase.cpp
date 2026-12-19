@@ -16,8 +16,8 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Support/Passes.h"
 
-#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
+#include "VerificationTest.h"
 
 #include "gtest/gtest.h"
 
@@ -140,6 +140,45 @@ TEST_F(CNOTPhaseResynthesisTest, PureLinearMapAndNonidentityResidual) {
   auto moduleOp = builder.finalize();
   check(*moduleOp, 4);
   EXPECT_LT(countOps<CtrlOp>(*moduleOp), 13U);
+}
+
+TEST_F(CNOTPhaseResynthesisTest, PreservesInputAndCandidateOrder) {
+  SmallVector<Value> qubits{
+      builder.allocQubit(),
+      builder.allocQubit(),
+      builder.allocQubit(),
+  };
+  // The alternating chain implements CX(0, 2) without a commuting pair.
+  for (unsigned i = 0; i < 2; ++i) {
+    cx(builder, qubits, 0, 1);
+    cx(builder, qubits, 1, 2);
+  }
+  // Both CZ pairs cancel across the shared target.
+  for (const auto control : {0U, 1U, 0U, 1U}) {
+    std::tie(qubits[control], qubits[2]) =
+        builder.cz(qubits[control], qubits[2]);
+  }
+  auto input = builder.finalize();
+  OwningOpRef<ModuleOp> original = input->clone();
+  auto candidates = createCNOTPhaseCandidates(*input);
+  EXPECT_TRUE(areModulesStructurallyEquivalent(*original, *input));
+  ASSERT_EQ(candidates.size(), 2U);
+  for (auto& candidate : candidates) {
+    ASSERT_TRUE(succeeded(verify(*candidate)));
+    ASSERT_TRUE(succeeded(verifyLinearity(*candidate)));
+    ::mqt::test::expectFullUnitaryEqual(*original, *candidate, 3);
+  }
+  auto phase = createCNOTPhaseCandidates(*input, /*earlyCancellation=*/false);
+  ASSERT_EQ(phase.size(), 1U);
+  EXPECT_TRUE(
+      areModulesStructurallyEquivalent(*phase.front(), *candidates.front()));
+  EXPECT_EQ(countOps<CtrlOp>(*candidates.back()), 4U);
+
+  // The remaining CNOT chain still admits resynthesis, but no cancellation.
+  context.disableMultithreading();
+  auto chain = createCNOTPhaseCandidates(*candidates.back());
+  ASSERT_EQ(chain.size(), 1U);
+  EXPECT_EQ(countOps<CtrlOp>(*chain.front()), 1U);
 }
 
 TEST_F(CNOTPhaseResynthesisTest, CancelsPureCNOTNetwork) {
@@ -334,8 +373,10 @@ TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
   alternatives.push_back(network(3));
   EXPECT_TRUE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
+  alternatives.emplace_back();
+  EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
   // A lead of exactly one CNOT per wire keeps the other networks in play.
-  alternatives.push_back(network(2));
+  alternatives.back() = network(2);
   EXPECT_FALSE(preferCliffordRewrite(*input, *rewritten, alternatives, 2));
 }
 
@@ -386,6 +427,7 @@ TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
   auto baseline = network(3, 2);
   SmallVector<OwningOpRef<ModuleOp>> alternatives;
   alternatives.push_back(network(2, 0));
+  alternatives.emplace_back();
   alternatives.push_back(network(1, 2));
   ASSERT_TRUE(selectCircuit(*baseline, alternatives, /*preserveDepth=*/true));
   EXPECT_EQ(countOps<CtrlOp>(*baseline), 2U);

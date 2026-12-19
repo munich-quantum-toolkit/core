@@ -59,6 +59,9 @@ struct LoweringState {
   /// The runtime cannot mix static and dynamic qubit management.
   bool dynamicQubits = false;
 
+  /// Use runtime allocation only when all results can use arrays.
+  bool dynamicResults = false;
+
   std::optional<CompilerTarget> nativeTarget;
 
   /// Whether the target confirms support for classical result writes.
@@ -101,8 +104,7 @@ struct LoweringState {
   }
 
   /// Resources, scalar return indices and array snapshots in output order.
-  SmallVector<std::variant<Operation*, int64_t, qir::ArrayOutput>>
-      returnedOutputs;
+  SmallVector<std::variant<Operation*, int64_t, Value>> returnedOutputs;
 
   /// Result pointers for returned measurements, resolved during conversion.
   DenseMap<Operation*, Value> measuredResults;
@@ -113,8 +115,8 @@ struct LoweringState {
   /// Number of static IDs reserved for returned result registers.
   int64_t staticRegisterResults = 0;
 
-  /// Reusable Adaptive measurement result.
-  Value scratchResult;
+  /// Reusable Adaptive result ID. Pointer values are local to each function.
+  std::optional<int64_t> scratchResult;
 
   /// Converted controls associated with their specific body unitary.
   DenseMap<Operation*, SmallVector<Value>> controlledGates;
@@ -145,6 +147,12 @@ finalizeQIRMetadata(ModuleOp moduleOp, QIRProfile profile,
 [[nodiscard]] LogicalResult
 finalizeQIRConversion(ModuleOp moduleOp, ConversionTarget& target,
                       LLVMTypeConverter& typeConverter);
+
+/// Only qubit registers use the QIR pointer-array ABI.
+[[nodiscard]] inline bool isQubitRegister(Type type) {
+  auto memref = dyn_cast<MemRefType>(type);
+  return memref && isa<qc::QubitType>(memref.getElementType());
+}
 
 struct QCToQIRTypeConverter final : LLVMTypeConverter {
   explicit QCToQIRTypeConverter(MLIRContext* ctx);
@@ -207,7 +215,7 @@ void populateQCToQIRPatterns(RewritePatternSet& patterns,
 /// Record entry-function outputs in return order, independently of ownership.
 ///
 /// Static and computed registers record an array header and one element per
-/// bit. Array-backed Results use a single record. Repeated outputs retain
+/// bit. Array-backed results use a single record. Repeated outputs retain
 /// their positions in the output stream.
 [[nodiscard]] LogicalResult addOutputRecording(LLVM::LLVMFuncOp& main,
                                                MLIRContext* ctx,
@@ -237,7 +245,7 @@ inline constexpr auto QIR_FUSED_STORE_ATTR = "qir.fused_store";
 /// With \p allowComputedOutputs, returned registers use Boolean storage when
 /// they contain computed bits or fusion cannot preserve their stores and
 /// returned measurement snapshots. Otherwise these cases fail.
-/// With writable results enabled in \p state, these stores retain Result
+/// With writable results enabled in \p state, these stores retain result
 /// arrays and write Boolean values into their slots instead.
 /// Scalar outputs remain function results until output recording.
 /// Local CBit stores retain ordinary semantics.

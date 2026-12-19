@@ -508,6 +508,10 @@ public:
   [[nodiscard]] virtual std::unique_ptr<CircuitReader>
   openCircuit(nb::handle circuit) = 0;
   [[nodiscard]] virtual bool supportsGate(StandardGateMapping gate) const = 0;
+  /// Check the single standard gate that defines a native alias.
+  [[nodiscard]] virtual bool
+  matchesDefinition(nb::handle operation, const mlir::NativeGateAlias& alias,
+                    nb::handle parameters) = 0;
   [[nodiscard]] virtual std::optional<std::string>
   nativeGateName(nb::handle operation, bool selectNamedControls) const = 0;
   [[nodiscard]] virtual mlir::PayloadSpecification

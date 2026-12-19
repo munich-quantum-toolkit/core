@@ -1,0 +1,318 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#include "mqt/Dialect/ZX/Verification/Verification.h"
+
+#include "mqt/Conversion/QCOToZX/QCOToZX.h"
+#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/ZX/IR/Phase.h"
+#include "mqt/Dialect/ZX/IR/ZXOps.h"
+#include "mqt/Dialect/ZX/Transforms/Simplify.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/Attributes.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Operation.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Region.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
+namespace mlir::zx {
+using qco::VerificationVerdict;
+
+static bool sameParameters(ArrayAttr a, ArrayAttr b) {
+  if (a == b || (a.empty() && b.empty())) {
+    return true;
+  }
+  auto ids = a.getAsValueRange<StringAttr>();
+  llvm::SmallDenseSet<StringRef> names(ids.begin(), ids.end());
+  return names.size() == b.size() &&
+         llvm::all_of(b.getAsValueRange<StringAttr>(),
+                      [&](StringRef id) { return names.contains(id); });
+}
+
+namespace {
+struct Endpoint {
+  Value node;
+  bool hadamard = false;
+};
+} // namespace
+
+// Every boundary has exactly one incident edge, in either orientation.
+static std::pair<EdgeOp, Value> incident(Value port) {
+  auto& use = *port.use_begin();
+  auto edge = cast<EdgeOp>(use.getOwner());
+  return {edge, edge->getOperand(1U - use.getOperandNumber())};
+}
+
+// Append the conjugated left graph to an owned copy of the right graph.
+// Real, symmetric edge tensors are unchanged by the adjoint.
+static LogicalResult appendAdjoint(DiagramOp left, DiagramOp right,
+                                   size_t width) {
+  int64_t power = 0;
+  AngleSum scalar;
+  const Angle lhs{
+      left.getScalarCoefficients(),
+      left.getScalarRadianOffsetAttr(),
+  };
+  const Angle rhs{
+      right.getScalarCoefficients(),
+      right.getScalarRadianOffsetAttr(),
+  };
+  if (llvm::AddOverflow(left.getSqrt2Power(), right.getSqrt2Power(), power) !=
+          0 ||
+      failed(scalar.add(rhs)) || failed(scalar.add(lhs, -1))) {
+    return failure();
+  }
+  ImplicitLocOpBuilder builder(right.getLoc(), right.getContext());
+  auto phase = scalar.get(builder);
+  right.setScalarCoefficientsAttr(phase.terms);
+  right.setScalarRadianOffsetAttr(phase.radians);
+  right.setScalarPiEighths(
+      (right.getScalarPiEighths() % 16 - left.getScalarPiEighths() % 16) % 16);
+  right.setSqrt2Power(power);
+
+  auto& body = right.getBody();
+  if (body.empty()) {
+    builder.createBlock(&body);
+  }
+  builder.setInsertionPointToEnd(&body.front());
+  auto node = NodeType::get(right.getContext());
+  // Splice the wires directly. A pair of connected outputs needs one
+  // summation index in case joining the diagrams closes a loop.
+  SmallVector<Endpoint> outputs(width);
+  for (auto out : llvm::make_early_inc_range(body.getOps<OutputOp>())) {
+    auto [edge, end] = incident(out.getNode());
+    if (end.getDefiningOp<OutputOp>()) {
+      auto junction =
+          ZSpiderOp::create(builder, node, int64_t{0},
+                            builder.getDictionaryAttr({}), Attribute{});
+      out.getNode().replaceAllUsesWith(junction.getNode());
+      outputs[out.getIndex()] = {junction.getNode()};
+    } else {
+      outputs[out.getIndex()] = {end, edge.getHadamard()};
+      edge.erase();
+    }
+    out.erase();
+  }
+
+  DenseMap<Value, Value> spiders;
+  auto& source = left.getBody();
+  for (auto spider : source.getOps<ZSpiderOp>()) {
+    AngleSum negative;
+    const Angle original{
+        spider.getCoefficients(),
+        spider.getRadianOffsetAttr(),
+    };
+    if (failed(negative.add(original, -1))) {
+      return failure();
+    }
+    auto angle = negative.get(builder);
+    auto adjoint =
+        ZSpiderOp::create(builder, node, -(spider.getPiQuarters() % 8),
+                          angle.terms, angle.radians);
+    spiders[spider.getNode()] = adjoint.getNode();
+  }
+  // Only spiders can have multiple uses. Create each new output when
+  // visiting its unique edge, even if the edge precedes the input.
+  auto endpoint = [&](Value value) -> Endpoint {
+    if (auto out = value.getDefiningOp<OutputOp>()) {
+      return outputs[out.getIndex()];
+    }
+    if (auto in = value.getDefiningOp<InputOp>()) {
+      return {OutputOp::create(builder, node, in.getIndex()).getNode()};
+    }
+    return {spiders.at(value)};
+  };
+  for (auto edge : source.getOps<EdgeOp>()) {
+    auto a = endpoint(edge.getLhs());
+    auto b = endpoint(edge.getRhs());
+    EdgeOp::create(builder, a.node, b.node,
+                   edge.getHadamard() != (a.hadamard != b.hadamard));
+  }
+  return success();
+}
+
+OwningOpRef<DiagramOp> buildMiter(DiagramOp left, DiagramOp right) {
+  if (failed(mlir::verify(left)) || failed(mlir::verify(right))) {
+    return {};
+  }
+  const auto width = llvm::range_size(right.getBody().getOps<OutputOp>());
+  if (width != llvm::range_size(left.getBody().getOps<OutputOp>()) ||
+      llvm::range_size(left.getBody().getOps<InputOp>()) !=
+          llvm::range_size(right.getBody().getOps<InputOp>()) ||
+      !sameParameters(left.getSignature(), right.getSignature())) {
+    right.emitError("miter requires matching boundaries and parameter IDs");
+    return {};
+  }
+  OwningOpRef<DiagramOp> result(right.clone());
+  if (failed(appendAdjoint(left, *result, width))) {
+    right.emitError("miter phase or scalar overflow");
+    return {};
+  }
+  return result;
+}
+
+// A unitary on k wires is a scalar identity iff |tr(U)| = 2^k.
+// Pair ports by index. Direct identity wires cancel against normalization.
+static void closeTrace(DiagramOp miter, size_t width) {
+  auto& body = miter.getBody();
+  SmallVector<OutputOp> outputs(width);
+  for (auto out : body.getOps<OutputOp>()) {
+    outputs[out.getIndex()] = out;
+  }
+  for (auto in : llvm::make_early_inc_range(body.getOps<InputOp>())) {
+    auto out = outputs[in.getIndex()];
+    auto [a, end] = incident(in.getNode());
+    if (end != out.getNode()) {
+      auto b = incident(out.getNode()).first;
+      out.getNode().replaceAllUsesWith(end);
+      b.setHadamard(a.getHadamard() != b.getHadamard());
+    }
+    a.erase();
+    out.erase();
+    in.erase();
+  }
+}
+
+// Each spider contributes at most 2 to the sum, each H edge 1/√2.
+// Saturation for all bindings would require no relative phases or
+// interactions, leaving the graph empty after simplification.
+static bool traceTooSmall(DiagramOp miter, int64_t target) {
+  auto spiders = miter.getBody().getOps<ZSpiderOp>();
+  const auto count = static_cast<int64_t>(llvm::range_size(spiders));
+  target -= 2 * count;
+  for (auto edge : miter.getBody().getOps<EdgeOp>()) {
+    if (!edge.getHadamard()) {
+      return false; // Phase overflow prevented fusion.
+    }
+    ++target;
+  }
+  const auto power = miter.getSqrt2Power();
+  if (power <= target) {
+    return true;
+  }
+
+  if (power > target + count / 2) {
+    return false; // Each selected spider needs a distinct outside bit.
+  }
+
+  // Reserve a fresh neighbor per selected spider. The triangular cut
+  // makes the outside parities uniform, so summing the selected bits
+  // saves a factor of √2 each by Parseval. Non-Clifford phases make
+  // the bound strict for some binding (see the ZX verification docs).
+  llvm::SmallDenseSet<Value> seen;
+  llvm::SmallDenseSet<Value> reserved;
+  for (auto z : spiders) {
+    auto node = z.getNode();
+    if (reserved.contains(node) ||
+        (!z.getRadianOffsetAttr() && z.getCoefficients().empty() &&
+         z.getPiQuarters() % 2 == 0)) {
+      continue;
+    }
+    Value pivot;
+    for (auto& use : node.getUses()) {
+      auto bit = use.getOwner()->getOperand(1U - use.getOperandNumber());
+      if (seen.insert(bit).second && !pivot) {
+        pivot = bit;
+      }
+    }
+    if (pivot) {
+      seen.insert(node);
+      reserved.insert(pivot);
+      if (++target == power) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static VerificationVerdict classify(DiagramOp miter, size_t width,
+                                    int64_t remaining) {
+  using enum VerificationVerdict;
+  auto& body = miter.getBody();
+  size_t indirect = 0;
+  for (auto in : body.getOps<InputOp>()) {
+    auto [edge, end] = incident(in.getNode());
+    auto out = end.getDefiningOp<OutputOp>();
+    if (!out) {
+      ++indirect;
+    } else if (edge.getHadamard() || out.getIndex() != in.getIndex()) {
+      return NotEquivalent;
+    }
+  }
+
+  // Unitarity forbids two inputs (or outputs) on one spider: that would
+  // reduce rank. At equality every spider carries one input and one output.
+  int64_t target = 0;
+  if (indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
+    closeTrace(miter, width);
+    if (failed(detail::simplifyWithBudget(miter, remaining))) {
+      return Inconclusive;
+    }
+    target = 2 * static_cast<int64_t>(indirect);
+    if (!body.getOps().empty()) {
+      return traceTooSmall(miter, target) ? NotEquivalent : Inconclusive;
+    }
+    if (miter.getSqrt2Power() < target) {
+      return NotEquivalent;
+    }
+  } else if (indirect != 0) {
+    // Up to local Hadamards and a permutation this is a diagonal phase.
+    // Each remaining spider has a nonzero phase or a distinct CZ interaction.
+    return NotEquivalent;
+  }
+  if (miter.getSqrt2Power() != target) {
+    return Inconclusive;
+  }
+  return miter.getScalarPiEighths() % 16 == 0 &&
+                 miter.getScalarCoefficients().empty() &&
+                 !miter.getScalarRadianOffsetAttr()
+             ? Equivalent
+             : EquivalentUpToGlobalPhase;
+}
+
+VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
+                           int64_t maxRewrites) {
+  if (left.getNumResults() != right.getNumResults()) {
+    return VerificationVerdict::Unsupported;
+  }
+  auto a = convertToZX(left);
+  if (!a) {
+    return VerificationVerdict::Unsupported;
+  }
+  auto b = convertToZX(right);
+  if (!b || !sameParameters(a->getSignature(), b->getSignature())) {
+    return VerificationVerdict::Unsupported;
+  }
+  if (failed(appendAdjoint(*a, *b, left.getNumResults())) ||
+      failed(detail::simplifyWithBudget(*b, maxRewrites))) {
+    return VerificationVerdict::Inconclusive;
+  }
+  return classify(*b, left.getNumResults(), maxRewrites);
+}
+} // namespace mlir::zx

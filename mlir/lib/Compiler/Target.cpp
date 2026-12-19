@@ -209,15 +209,36 @@ CompilerTarget::DurationUnit::DurationUnit(std::string unit, double scaleFactor)
 StringRef CompilerTarget::DurationUnit::unit() const noexcept { return unit_; }
 
 std::optional<double> CompilerTarget::DurationUnit::seconds() const noexcept {
+  // QDMI uses case-sensitive ASCII symbols for SI units of time.
   const auto seconds = llvm::StringSwitch<double>(unit_)
-                           .Case("s", 1.)
-                           .Case("ms", 1e-3)
-                           .Case("us", 1e-6)
-                           .Case("ns", 1e-9)
-                           .Case("ps", 1e-12)
+                           .Case("qs", 1e-30)
+                           .Case("rs", 1e-27)
+                           .Case("ys", 1e-24)
+                           .Case("zs", 1e-21)
+                           .Case("as", 1e-18)
                            .Case("fs", 1e-15)
+                           .Case("ps", 1e-12)
+                           .Case("ns", 1e-9)
+                           .Case("us", 1e-6)
+                           .Case("ms", 1e-3)
+                           .Case("cs", 1e-2)
+                           .Case("ds", 1e-1)
+                           .Case("s", 1.)
+                           .Case("das", 1e1)
+                           .Case("hs", 1e2)
+                           .Case("ks", 1e3)
+                           .Case("Ms", 1e6)
+                           .Case("Gs", 1e9)
+                           .Case("Ts", 1e12)
+                           .Case("Ps", 1e15)
+                           .Case("Es", 1e18)
+                           .Case("Zs", 1e21)
+                           .Case("Ys", 1e24)
+                           .Case("Rs", 1e27)
+                           .Case("Qs", 1e30)
                            .Default(0.);
-  return seconds == 0. ? std::nullopt : std::optional(seconds * scaleFactor_);
+  const auto tick = seconds * scaleFactor_;
+  return tick > 0. && std::isfinite(tick) ? std::optional(tick) : std::nullopt;
 }
 
 double CompilerTarget::DurationUnit::scaleFactor() const noexcept {

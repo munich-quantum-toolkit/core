@@ -71,11 +71,12 @@ static bool getRunMemberMatrix(UnitaryOpInterface gate, Matrix2x2& matrix) {
   return isRunMemberCandidate(gate) && gate.getUnitaryMatrix2x2(matrix);
 }
 
-/// Compose the numeric segment starting at @p head.
+/// Compose the numeric segment starting at @p head. Native runs need no basis
+/// check.
 static FusableRunScan
 scanFusableRun(UnitaryOpInterface head, Matrix2x2 matrix,
-               const CompilerTarget::SynthesisBasis& basis,
-               const CompilerTarget* target) {
+               const CompilerTarget::SynthesisBasis* basis = nullptr,
+               const CompilerTarget* target = nullptr) {
   FusableRunScan scan;
   auto member = head;
   do {
@@ -84,7 +85,8 @@ scanFusableRun(UnitaryOpInterface head, Matrix2x2 matrix,
         scan.hasNonBasisGate ||
         (target != nullptr
              ? !target->supports(member.getOperation())
-             : !decomposition::isSingleQubitBasisGate(member, basis));
+             : basis != nullptr &&
+                   !decomposition::isSingleQubitBasisGate(member, *basis));
     scan.tail = member;
     ++scan.gateCount;
     if (std::norm(matrix(1, 0)) > MATRIX_TOLERANCE * MATRIX_TOLERANCE) {
@@ -116,11 +118,12 @@ static LogicalResult
 fuseRun(RewriterBase& rewriter, UnitaryOpInterface head, FusableRunScan& run,
         const CompilerTarget::SynthesisBasis& basis,
         decomposition::SynthesisPhases* phases = nullptr,
+        function_ref<Value(double)> constant = nullptr,
         std::optional<size_t> maxNonZSteps = std::nullopt) {
   rewriter.setInsertionPoint(head);
   const auto synthesized = decomposition::synthesizeUnitary1QEuler(
       rewriter, head.getLoc(), head.getInputQubit(0), run.composed,
-      run.gateCount, run.hasNonBasisGate, basis, maxNonZSteps);
+      run.gateCount, run.hasNonBasisGate, basis, maxNonZSteps, constant);
   if (!synthesized) {
     return failure();
   }
@@ -129,6 +132,54 @@ fuseRun(RewriterBase& rewriter, UnitaryOpInterface head, FusableRunScan& run,
   rewriter.replaceAllUsesWith(run.tail.getOutputQubit(0), synthesized->qubit);
   eraseFusableRun(rewriter, head, run.tail);
   return success();
+}
+
+static LogicalResult
+fuseWithFrame(RewriterBase& rewriter, UnitaryOpInterface op,
+              FusableRunScan& run, const CompilerTarget::SynthesisBasis& basis,
+              decomposition::SynthesisPhases* phases,
+              function_ref<Value(double)> constant = nullptr) {
+  if (succeeded(fuseRun(rewriter, op, run, basis, phases, constant))) {
+    return success();
+  }
+  // Try the incoming frame against the complete run after local fusion.
+  auto predecessor = op.getInputQubit(0).getDefiningOp<UnitaryOpInterface>();
+  if (!predecessor || !decomposition::commutesWithZFrames(predecessor)) {
+    return failure();
+  }
+  auto frame =
+      predecessor.getInputForOutput(op.getInputQubit(0)).getDefiningOp<RZOp>();
+  if (!frame || frame->getBlock() != op->getBlock()) {
+    return failure();
+  }
+  const auto angle = mqt::valueToConstantDouble(frame.getTheta());
+  if (!angle) {
+    return failure();
+  }
+  run.composed = run.composed * RZOp::unitaryMatrix(*angle);
+  if (failed(fuseRun(rewriter, op, run, basis, phases, constant,
+                     run.nonDiagonalGates))) {
+    return failure();
+  }
+  rewriter.replaceOp(frame, frame.getQubitIn());
+  return success();
+}
+
+LogicalResult
+decomposition::fuseNativeRun(RewriterBase& rewriter, UnitaryOpInterface head,
+                             const CompilerTarget::SynthesisBasis& basis,
+                             SynthesisPhases* phases,
+                             function_ref<Value(double)> constant) {
+  Matrix2x2 matrix;
+  if (!isRunMemberCandidate(nextGate(head)) ||
+      !head.getUnitaryMatrix2x2(matrix)) {
+    return failure();
+  }
+  auto run = scanFusableRun(head, matrix);
+  if (run.gateCount == 1) {
+    return failure();
+  }
+  return fuseWithFrame(rewriter, head, run, basis, phases, constant);
 }
 
 namespace {
@@ -147,61 +198,29 @@ struct FuseSingleQubitUnitaryRunsPattern final
   const CompilerTarget* target;
   decomposition::SynthesisPhases* phases;
 
-  /// Fuses the run anchored at `op` when beneficial.
-  ///
-  /// Fuses if the run contains a non-basis gate or Euler resynthesis would
-  /// shorten it (@ref synthesizeUnitary1QEuler).
-  ///
-  /// @param op The matched unitary operation.
-  /// @param rewriter The pattern rewriter.
-  /// @return `success()` if a run was fused, `failure()` otherwise.
   LogicalResult matchAndRewrite(UnitaryOpInterface op,
                                 PatternRewriter& rewriter) const override {
-    if (((target != nullptr) && target->synthesisBasis()->singleQubit !=
-                                    decomposition::SingleQubitBasis::U) &&
-        (op.getOperation()->getParentOfType<CtrlOp>() != nullptr)) {
+    if (!isRunMemberCandidate(op) ||
+        (target != nullptr && !isRunMemberCandidate(nextGate(op)))) {
       return failure();
     }
-    if (!isRunMemberCandidate(op)) {
+    if (target != nullptr &&
+        target->synthesisBasis()->singleQubit !=
+            decomposition::SingleQubitBasis::U &&
+        op->getParentOfType<CtrlOp>()) {
       return failure();
     }
-    if (target != nullptr && !isRunMemberCandidate(nextGate(op))) {
-      return failure();
-    }
-    auto predecessor = dyn_cast_or_null<UnitaryOpInterface>(
-        op.getInputQubit(0).getDefiningOp());
+    auto predecessor = op.getInputQubit(0).getDefiningOp<UnitaryOpInterface>();
     Matrix2x2 matrix;
     if (getRunMemberMatrix(predecessor, matrix) ||
         !getRunMemberMatrix(op, matrix)) {
       return failure();
     }
-    auto run = scanFusableRun(op, matrix, basis, target);
+    auto run = scanFusableRun(op, matrix, &basis, target);
     if (target != nullptr && run.gateCount == 1) {
       return failure();
     }
-    if (succeeded(fuseRun(rewriter, op, run, basis, phases))) {
-      return success();
-    }
-    // Try the incoming frame against the complete run after local fusion.
-    if (!predecessor || !decomposition::commutesWithZFrames(predecessor)) {
-      return failure();
-    }
-    auto frame = predecessor.getInputForOutput(op.getInputQubit(0))
-                     .getDefiningOp<RZOp>();
-    if (!frame || frame->getBlock() != op->getBlock()) {
-      return failure();
-    }
-    const auto angle = mqt::valueToConstantDouble(frame.getTheta());
-    if (!angle) {
-      return failure();
-    }
-    run.composed = run.composed * RZOp::unitaryMatrix(*angle);
-    if (failed(
-            fuseRun(rewriter, op, run, basis, phases, run.nonDiagonalGates))) {
-      return failure();
-    }
-    rewriter.replaceOp(frame, frame.getQubitIn());
-    return success();
+    return fuseWithFrame(rewriter, op, run, basis, phases);
   }
 };
 
@@ -339,7 +358,7 @@ LogicalResult SingleQubitRunFusion::apply(Operation* operation) {
       op = next;
       continue;
     }
-    auto run = scanFusableRun(op, matrix, basis_, target_);
+    auto run = scanFusableRun(op, matrix, &basis_, target_);
     auto next = nextGate(run.tail);
     if (target_ == nullptr || run.gateCount > 1) {
       static_cast<void>(fuseRun(rewriter, op, run, basis_));

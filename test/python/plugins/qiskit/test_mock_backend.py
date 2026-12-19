@@ -16,6 +16,7 @@ import string
 import struct
 from io import BytesIO
 from math import pi
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, cast
 from unittest.mock import Mock
 
@@ -56,9 +57,9 @@ class MockQDMIDevice:
     """
 
     @staticmethod
-    def supports_seed() -> bool:
-        """Return whether the mock device supports a simulator seed."""
-        return False
+    def job_parameter_support() -> SimpleNamespace:
+        """Return the optional parameters supported by the mock device."""
+        return SimpleNamespace(seed=False, reservation_id=False)
 
     @staticmethod
     def query_custom_property(*_args: object) -> None:
@@ -210,7 +211,7 @@ class MockQDMIDevice:
             """Return immediately for this completed job."""
             return True
 
-        def get_counts(self, program_index: int = 0) -> dict[str, int]:  # ruff:ignore[unused-method-argument] Match the indexed result interface.
+        def get_counts(self, program_index: int = 0) -> dict[str, int]:  # ruff:ignore[unused-method-parameter] Match the indexed result interface.
             """Get measurement counts with uniform random distribution.
 
             Returns:
@@ -324,7 +325,7 @@ class MockQDMIDevice:
     def try_submit_job(self, *_args: object, **_kwargs: object) -> None:
         """Reject native groups before submission to exercise independent jobs."""
 
-    def submit_job(self, program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MockJob:  # ruff:ignore[unused-method-argument]
+    def submit_job(self, program: str, program_format: ProgramFormat, num_shots: int, **_kwargs: object) -> MockJob:  # ruff:ignore[unused-method-parameter]
         """Submit a mock job to the device.
 
         Args:
@@ -558,7 +559,7 @@ def test_backend_qasm_serialization_failure(monkeypatch: pytest.MonkeyPatch) -> 
     """Backend should raise TranslationError when OpenQASM serialization fails."""
 
     # Exercise the shared compiler import error boundary.
-    def failing_dumps(circuit: object, **_kwargs: object) -> NoReturn:  # ruff:ignore[unused-function-argument]
+    def failing_dumps(circuit: object, **_kwargs: object) -> NoReturn:  # ruff:ignore[unused-function-parameter]
         msg = "Simulated conversion failure"
         raise RuntimeError(msg)
 

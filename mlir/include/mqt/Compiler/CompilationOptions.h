@@ -50,6 +50,13 @@ struct CompilationOptions {
   /// CompiledProgram::compile write one trace for the complete compilation.
   /// Typed transformations write one trace for their pass-manager run.
   std::optional<std::filesystem::path> traceFile;
+  /// Require equivalence after QCO optimization or target compilation.
+  ///
+  /// Compare all program inputs, using joint probabilities for terminal
+  /// readout. Unsupported or inconclusive comparisons fail compilation.
+  bool verify = false;
+  /// Override the normalized distance accepted when verification runs.
+  std::optional<double> verificationTolerance;
 };
 
 } // namespace mlir

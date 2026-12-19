@@ -299,9 +299,11 @@ Adding a family requires five extension points:
 3. Implement the structured emitter under `mlir/bench/` and add its source to
    the program library. The catalog supplies the emitter declaration, typed
    `generate(...)` overload, generation wrapper, and JSON dispatch row.
-4. Add the explicit Python types in a family registration source under
-   `bindings/bench/`, use `registerBenchmarkIO` for generation and JSON methods,
-   register its direct submodule in `register_bench.cpp`, and add the source to
+4. Define the Python types in a family registration source under
+   `bindings/bench/`. For benchmarks with options and an analytical
+   distribution, use `registerBenchmarkAPI` for construction, properties, and
+   evaluation. Use `registerBenchmarkIO` for generation and JSON methods.
+   Register the submodule in `register_bench.cpp` and add its source to
    `bindings/bench/CMakeLists.txt`.
 5. Test the reference, instance specification validation, emitter structure,
    `jeff` conversion, and Python generation.
@@ -434,6 +436,24 @@ comparisons across versions.
 
 ## Benchmark families
 
+### Deutsch–Jozsa
+
+The `dj` benchmark uses an affine Boolean oracle
+$f(x)=(a\cdot x)\bmod 2 \oplus b$. Set `mask` to a binary string $a$ of
+1–1,000,000 bits and `offset` to the Boolean $b$ (default `False`). An all-zero
+mask gives a constant oracle. Any other mask gives a balanced oracle that
+computes the parity of the selected input bits, optionally inverted. The circuit
+uses one extra qubit for the oracle. The measured input register always returns
+the mask in an ideal run.
+
+```{code-cell} ipython3
+from mqt.core.bench import dj
+
+balanced = dj.DJ(dj.Options(mask="110"))
+counts = {"110": 90, "000": 10}
+print(f"Fraction of shots returning the mask: {balanced.evaluate(counts).success_probability:.0%}")
+```
+
 ### Fan-out
 
 The `fan-out` family implements the Hamming-weight rotation in Figure 5 of
@@ -470,6 +490,29 @@ assert benchmark.output.width == 4
 assert benchmark.probability("0000") == 0.125
 assert benchmark.probability("0011") == 0.0625
 assert benchmark.generate().is_valid
+```
+
+### GHZ state preparation
+
+The `ghz` family prepares an equal superposition of the all-zero and all-one
+states. Choose `linear` for a chain of CNOTs or `star` to connect the first
+qubit directly to all remaining qubits.
+
+The `measurement_based` option uses only nearest-neighbor gates on a line. Each
+interior odd qubit records whether its two even neighbors differ. The circuit
+measures these parities and uses their running XOR to align each even qubit with
+qubit zero. It then entangles each odd qubit with its left neighbor. Only the
+final measurements contribute to the score.
+
+In the Z basis, the all-zero and all-one strings each have probability one half.
+In the X basis, the outcomes are uniform over strings with even parity.
+
+```{code-cell} ipython3
+from mqt.core.bench import ghz
+from mqt.core.mlir import sample
+
+state = ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED))
+print(sample(state.generate(), shots=1024, seed=17))
 ```
 
 ### Grover search with weak measurement
@@ -876,6 +919,40 @@ many qubits. See {doc}`mlir/target_compilation` for device and control-flow
 limits. The benchmark models an ideal adaptive circuit without physical noise or
 error correction.
 
+### Ripple-carry addition
+
+The `ripple-carry-adder` family adds two big-endian binary operands in place.
+Give `addend` and `accumulator` the same width $n$, from 1 to 1,000,000 bits.
+Leading zeros count toward the width. For long alternating operands, the
+generator stores the input bits in a constant and uses a loop to apply the
+initial X gates. The measured result contains the sum, with any carry-out as its
+most significant bit. The analytical reference assigns probability one to that
+bitstring.
+
+| `kind`  | Carry behavior                               | CDKM qubits | VBE qubits |
+| ------- | -------------------------------------------- | ----------- | ---------- |
+| `full`  | Accepts `carry_in` and returns carry-out     | $2n+2$      | $3n+1$     |
+| `half`  | Starts with zero carry and returns carry-out | $2n+2$      | $3n$       |
+| `fixed` | Starts with zero carry and returns $n$ bits  | $2n+1$      | $3n-1$     |
+
+The default is a full Cuccaro–Draper–Kutin–Moulton (CDKM) adder. Set `method` to
+`vbe` in JSON to use the Vedral–Barenco–Ekert circuit instead.
+
+The example adds $3 + 4$ with an incoming carry of one. The fourth output bit
+holds the carry-out, so the expected sum is `1000`. The sample counts below
+contain eight correct results in ten shots.
+
+```{code-cell} ipython3
+from mqt.core.bench import ripple_carry_adder
+
+adder = ripple_carry_adder.RippleCarryAdder(
+    ripple_carry_adder.Options(addend="011", accumulator="100", carry_in=True)
+)
+print(f"Expected sum = {adder.expected_result}")
+score = adder.evaluate({"1000": 8, "0000": 2})
+print(f"Success probability = {score.success_probability:.0%}")
+```
+
 ### Shor order finding
 
 The `shor` family implements the semiclassical circuit in Sections 2.3–2.4 of
@@ -903,6 +980,30 @@ distribution, TVD, or Hellinger fidelity. An unsuccessful phase is valid data;
 invalid outcomes and empty counts are rejected. The input limit bounds classical
 recovery, not simulation cost. See {doc}`getting_started` for phase
 interpretation, execution, and the callback-based factoring workflow.
+
+### Simon's algorithm
+
+Set `hidden_bitstring` to a nonzero binary string $s$ of length $n$ (1–1075).
+The `simon` benchmark interleaves each input qubit with its corresponding output
+qubit. Its oracle maps $x$ and $x\oplus s$ to the same value. Measuring the
+input register gives each string $y$ with $y\cdot s=0\bmod 2$ probability
+$2^{1-n}$. All other outcomes have probability zero. At $n=1075$, the nonzero
+probability is $2^{-1074}$, the smallest positive value representable in double
+precision.
+
+Qubit zero corresponds to the rightmost bit of `hidden_bitstring`. The oracle
+uses the lowest-index qubit whose period bit is one as its control. For $s=011$,
+the two rightmost bits of each measured string must agree.
+
+```{code-cell} ipython3
+from mqt.core.bench import simon
+
+period = simon.Simon(simon.Options(hidden_bitstring="011"))
+for k in range(8):
+    outcome = f"{k:03b}"
+    if probability := period.probability(outcome):
+        print(outcome, probability)
+```
 
 ### W-state preparation
 

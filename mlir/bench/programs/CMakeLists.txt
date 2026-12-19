@@ -10,6 +10,8 @@ add_library(
   MQTBenchmarkPrograms
   STATIC
     BV.cpp
+    Bitstring.cpp
+    DJ.cpp
     FanOut.cpp
     GHZ.cpp
     Grover.cpp
@@ -27,7 +29,9 @@ add_library(
     QPE.cpp
     QPEUtils.cpp
     RepeatUntilSuccess.cpp
+    RippleCarryAdder.cpp
     Shor.cpp
+    Simon.cpp
     Teleportation.cpp
     WState.cpp)
 target_link_libraries(

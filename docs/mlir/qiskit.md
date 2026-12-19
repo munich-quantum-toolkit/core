@@ -66,6 +66,14 @@ instructions of the same gate, such as `RXGate(pi / 2)` and `RXGate(pi)`, retain
 their distinct target names and placements. The compiler uses canonical gate
 names; `to_qiskit(target=target)` selects the target name by gate, parameters,
 and ordered sites. This also preserves legacy spellings such as `u1` and `u3`.
+
+When MQT Core exports `RXGate(pi)` and `RXGate(pi / 2)`, Qiskit needs a unique
+key for each angle. The exported target records the generated keys so that
+reimporting it keeps both angles and their placements under `rx`. To check the
+second angle with Qiskit's `instruction_supported`, use its key (for example,
+`rx_1`) or pass `operation_class=RXGate` with the parameters and qubits. If you
+add the same gate to a new target as `rx_1`, MQT Core preserves that name.
+
 The custom `gpi` and `gpi2` aliases are supported when their definitions match
 the corresponding fixed-angle R gates, including global phase.
 

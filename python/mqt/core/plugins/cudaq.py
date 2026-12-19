@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
     from cudaq._experimental import CustomTarget
 
+    from mqt.core.typing import QDMISessionParameters
+
 __all__ = ["set_target"]
 
 _PROGRAM_FORMATS = {
@@ -65,7 +67,13 @@ def _native_target_options(
     return options
 
 
-def set_target(device: str, *, program_format: str = "auto", **job_options: str) -> CustomTarget | None:
+def set_target(
+    device: str,
+    *,
+    session_parameters: QDMISessionParameters | None = None,
+    program_format: str = "auto",
+    **job_options: str,
+) -> CustomTarget | None:
     """Select a QDMI device for CUDA-Q.
 
     Uses CUDA-Q's native QDMI target if available. Otherwise, installs a Python
@@ -74,6 +82,8 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
 
     Args:
         device: Stable QDMI device identifier.
+        session_parameters: Session overrides for the Python endpoint. The native
+            target uses the settings in the device manifest.
         program_format: Target program format. By default, select a supported format.
         **job_options: Provider-defined string parameters ``job_custom1`` through
             ``job_custom5``.
@@ -84,7 +94,8 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
     Raises:
         ImportError: CUDA-Q or the compiler support for the Python endpoint is unavailable.
         TypeError: A target option is unknown.
-        ValueError: The device identifier or program format is invalid.
+        ValueError: The device identifier or program format is invalid, or the
+            native target cannot apply the requested session overrides.
     """
     if not device:
         msg = "A stable QDMI device identifier is required."
@@ -104,6 +115,10 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
         raise ImportError(msg) from exc
 
     if cudaq.has_target("qdmi"):
+        if bool(session_parameters):
+            msg = "The native CUDA-Q target requires session settings in the QDMI device manifest."
+            raise ValueError(msg)
+
         from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
         options = _native_target_options(
@@ -114,4 +129,4 @@ def set_target(device: str, *, program_format: str = "auto", **job_options: str)
 
     from mqt.core.plugins._cudaq_endpoint import set_python_target
 
-    return set_python_target(device, program_format, job_options)
+    return set_python_target(device, program_format, job_options, session_parameters)

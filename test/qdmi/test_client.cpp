@@ -792,7 +792,9 @@ TEST_F(DDSimulatorDeviceTest, SubmitJobRejectsIncompatiblePayloadKinds) {
 
 TEST_F(DDSimulatorDeviceTest, SubmitJobValidatesCustomParameters) {
   constexpr auto program = "OPENQASM 3.0; qubit q; bit c = measure q;";
-  ASSERT_TRUE(value(device.supportsSeed()));
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_TRUE(support.seed);
+  EXPECT_FALSE(support.reservationId);
   const auto job =
       value(device.submitJob(program, QDMI_PROGRAM_FORMAT_QASM3,
                              {

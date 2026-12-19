@@ -49,45 +49,20 @@
 namespace mqt::bindings::qiskit {
 namespace nb = nanobind;
 
-/// GPI and GPI2 are target names for fixed-angle R gates with one phase.
-[[nodiscard]] static std::optional<double>
-nativeRAngle(nb::handle operation, const std::string_view name) {
-  const auto alias = mlir::nativeGateAlias(name);
-  if (!alias || alias->canonicalName != "r" ||
-      !nb::isinstance(operation,
-                      nb::module_::import_("qiskit.circuit").attr("Gate"))) {
-    return std::nullopt;
+[[nodiscard]] static nb::list
+nativeArguments(const mlir::NativeGateAlias& alias, nb::handle parameters) {
+  nb::list arguments;
+  size_t next = 0;
+  for (const auto fixed : alias.parameters) {
+    arguments.append(fixed ? nb::object(nb::float_(*fixed))
+                           : nb::object(parameters[nb::int_(next++)]));
   }
-  const nb::object parameters = operation.attr("params");
-  if (nb::len(parameters) != 1 ||
-      nb::cast<size_t>(operation.attr("num_qubits")) != 1) {
-    return std::nullopt;
-  }
-  try {
-    const nb::object body = operation.attr("definition");
-    if (body.is_none() || nb::cast<size_t>(body.attr("num_qubits")) != 1U ||
-        nb::cast<size_t>(body.attr("num_clbits")) != 0U ||
-        nb::cast<size_t>(body.attr("num_vars")) != 0U ||
-        !body.attr("global_phase").equal(nb::float_(alias->globalPhase))) {
-      return std::nullopt;
-    }
-    const nb::object data = body.attr("data");
-    if (nb::len(data) == 1U) {
-      const nb::object gate = data[nb::int_(0)].attr("operation");
-      const nb::object angles = gate.attr("params");
-      if (gate.type().is(
-              nb::module_::import_("qiskit.circuit.library").attr("RGate")) &&
-          nb::len(angles) == 2U &&
-          angles[nb::int_(0)].equal(nb::float_(*alias->parameters[0])) &&
-          angles[nb::int_(1)].equal(parameters[nb::int_(0)])) {
-        return alias->parameters[0];
-      }
-    }
-  } catch (const nb::python_error&) {
-    // Other custom definitions use normal circuit import.
-    return std::nullopt;
-  }
-  return std::nullopt;
+  return arguments;
+}
+
+static nb::object projectedTargetType() {
+  return nb::module_::import_("mqt.core._qiskit_target")
+      .attr("ProjectedTarget");
 }
 
 static constexpr double SECONDS_PER_CALIBRATION_TICK = 1e-12;
@@ -115,7 +90,7 @@ calibrationFidelity(nb::handle error) {
 }
 
 static mlir::CompilerTarget::NativeOperations
-readOperations(const VersionedTranslation& translation, nb::handle target,
+readOperations(VersionedTranslation& translation, nb::handle target,
                nb::handle operationNames, bool strict,
                std::set<mlir::CompilerTarget::SiteId>* activeSites,
                std::optional<size_t> nativeWidth = std::nullopt) {
@@ -133,6 +108,10 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
   const nb::object parameterExpressionType =
       circuit.attr("ParameterExpression");
   const nb::object available = target.attr("operation_names");
+  const auto variantKeys =
+      nb::isinstance(target, projectedTargetType())
+          ? nb::cast<nb::frozenset>(target.attr("variant_keys"))
+          : nb::frozenset();
   const bool selected = !operationNames.is_none();
   std::map<std::string, bool> names;
   if (selected) {
@@ -165,15 +144,27 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
         nb::cast<size_t>(instruction.attr("num_qubits")) > *nativeWidth) {
       continue;
     }
-    const auto properties = nb::cast<nb::dict>(target[nb::cast(operationName)]);
+    const auto key = nb::cast(operationName);
+    const auto properties = nb::cast<nb::dict>(target[key]);
+    const auto gateName = variantKeys.contains(key)
+                              ? nb::cast<std::string>(instruction.attr("name"))
+                              : operationName;
     const bool global = properties.contains(nb::none());
     const auto instructionType =
         instruction.is_type() ? nb::handle(instruction) : instruction.type();
-    const auto rAngle = nativeRAngle(instruction, operationName);
+    const auto alias = mlir::nativeGateAlias(gateName);
+    const bool nativeAlias =
+        alias && nb::isinstance(instruction, circuit.attr("Gate")) &&
+        nb::cast<size_t>(instruction.attr("num_qubits")) == alias->numQubits &&
+        nb::len(nb::object(instruction.attr("params"))) ==
+            alias->numNativeParameters() &&
+        translation.matchesDefinition(
+            instruction, *alias,
+            nativeArguments(*alias, instruction.attr("params")));
     const bool isDelay = nb::isinstance(instruction, delayType);
     const auto nativeName =
-        rAngle    ? std::optional<std::string>("r")
-        : isDelay ? std::optional<std::string>("delay")
+        nativeAlias ? std::optional(gateName)
+        : isDelay   ? std::optional<std::string>("delay")
         : nb::isinstance(instruction, measureType)
             ? std::optional<std::string>("measure")
         : nb::isinstance(instruction, resetType)
@@ -221,9 +212,8 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
             closedControlState(
                 nb::cast<uint64_t>(instruction.attr("num_ctrl_qubits")))) {
       reason = "open controls";
-    } else if (const auto alias = mlir::nativeGateAlias(operationName);
-               !nativeName ||
-               (alias && alias->canonicalName == "r" && !rAngle)) {
+    } else if (!nativeName ||
+               (alias && !nativeAlias && alias->numNativeParameters() != 0)) {
       reason = "custom or unsupported operation";
     } else if (operationName != *nativeName &&
                (*nativeName == "measure" || *nativeName == "reset" ||
@@ -245,6 +235,10 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
           }
           fixedParameters.emplace_back(number);
         }
+      }
+      if (alias && !nativeAlias && alias->canonicalName == *nativeName &&
+          !llvm::equal(fixedParameters, alias->parameters)) {
+        supported = false;
       }
       // A fixed delay includes its time unit, which a numeric target
       // parameter cannot express.
@@ -293,11 +287,6 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
       continue;
     }
 
-    if (rAngle) {
-      fixedParameters.insert(fixedParameters.begin(), rAngle);
-      ++numParameters;
-    }
-
     const auto arity = nb::cast<size_t>(instruction.attr("num_qubits"));
     std::vector<Target::SiteTuple> siteTuples;
     std::optional<uint64_t> operationDuration;
@@ -327,12 +316,12 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
     // Keep those placements first for lookup and retain the global fallback.
     if (global && !siteTuples.empty()) {
       operations.push_back(unwrap(Target::OperationCapability::create(
-          operationName, arity, numParameters, std::exchange(siteTuples, {}),
+          gateName, arity, numParameters, std::exchange(siteTuples, {}),
           std::nullopt, std::nullopt, fixedParameters, nativeName,
           parameterBounds)));
     }
     auto capability = unwrap(Target::OperationCapability::create(
-        operationName, arity, numParameters, std::move(siteTuples),
+        gateName, arity, numParameters, std::move(siteTuples),
         operationDuration, operationFidelity, std::move(fixedParameters),
         nativeName, std::move(parameterBounds)));
     operations.push_back(std::move(capability));
@@ -356,7 +345,7 @@ readOperations(const VersionedTranslation& translation, nb::handle target,
 }
 
 [[nodiscard]] static mlir::CompilerTarget
-readTarget(const VersionedTranslation& translation, nb::handle target,
+readTarget(VersionedTranslation& translation, nb::handle target,
            nb::handle operationNames, const std::optional<std::string>& name,
            bool strict) {
   using Target = mlir::CompilerTarget;
@@ -496,12 +485,7 @@ nb::object nativeGate(const std::string_view name, nb::handle standardGates,
     return nb::none();
   }
   const auto circuit = nb::module_::import_("qiskit.circuit");
-  nb::list arguments;
-  size_t next = 0;
-  for (const auto fixed : alias->parameters) {
-    arguments.append(fixed ? nb::object(nb::float_(*fixed))
-                           : nb::object(parameters[next++]));
-  }
+  const auto arguments = nativeArguments(*alias, parameters);
   const nb::object standard = standardGates[alias->canonicalName.data()];
   auto definition = circuit.attr("QuantumCircuit")(alias->numQubits);
   definition.attr("append")(standard.attr("base_class")(*arguments),
@@ -543,9 +527,11 @@ struct TargetPlacements {
 
   [[nodiscard]] std::optional<double>
   seconds(std::optional<uint64_t> value) const {
-    return value && secondsPerTick
-               ? std::optional(static_cast<double>(*value) * *secondsPerTick)
-               : std::nullopt;
+    if (!value || !secondsPerTick) {
+      return std::nullopt;
+    }
+    const auto duration = static_cast<double>(*value) * *secondsPerTick;
+    return std::isfinite(duration) ? std::optional(duration) : std::nullopt;
   }
 
   [[nodiscard]] nb::dict
@@ -658,6 +644,7 @@ static nb::object projectTarget(
   llvm::MapVector<std::string, std::vector<TargetInstruction>,
                   llvm::StringMap<unsigned>>
       instructions;
+  bool hasVariants = false;
   const auto add = [&](const Target::OperationCapability& capability,
                        const std::string& name, nb::object operation) {
     const bool isClass = operation.is_type();
@@ -717,6 +704,7 @@ static nb::object projectTarget(
         .bounds = {bounds.begin(), bounds.end()},
         .properties = std::move(properties),
     };
+    hasVariants |= !variants.empty();
     // Qiskit looks up variable-width gates such as MCX by their base name.
     variants.insert(isClass ? variants.begin() : variants.end(),
                     std::move(entry));
@@ -734,6 +722,10 @@ static nb::object projectTarget(
   std::vector<std::pair<const Target::OperationCapability*, std::string>>
       variadicGates;
   for (const auto& capability : target.operations()) {
+    // Reserve real names even when the target uses a different spelling.
+    if (capability.name().contains('_')) {
+      instructions.try_emplace(capability.name().str());
+    }
     if (capability.canonicalName() == "barrier") {
       continue;
     }
@@ -841,9 +833,12 @@ static nb::object projectTarget(
     }
     coherence = properties;
   }
-  auto result = transpiler.attr("Target")(
-      nb::arg("description") = description, nb::arg("num_qubits") = width,
-      nb::arg("qubit_properties") = coherence);
+  const nb::object targetType =
+      hasVariants ? projectedTargetType() : transpiler.attr("Target");
+  nb::set variantKeys;
+  auto result = targetType(nb::arg("description") = description,
+                           nb::arg("num_qubits") = width,
+                           nb::arg("qubit_properties") = coherence);
 
   // Signature variants of one name get suffixes; the unrestricted one first.
   for (const auto& [baseName, variants] : instructions) {
@@ -861,6 +856,9 @@ static nb::object projectTarget(
             ++suffix;
           }
           name += "_" + std::to_string(suffix);
+          if (restricted) {
+            variantKeys.add(name);
+          }
         }
         ++suffix;
         if (instruction.isClass) {
@@ -878,6 +876,9 @@ static nb::object projectTarget(
     }
   }
 
+  if (!variantKeys.empty()) {
+    result.attr("variant_keys") = nb::frozenset(variantKeys);
+  }
   return result;
 }
 

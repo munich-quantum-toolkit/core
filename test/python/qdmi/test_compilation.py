@@ -17,10 +17,11 @@ from typing import TYPE_CHECKING, assert_type, cast
 import pytest
 
 from mqt.core import ddsim
-from mqt.core.bench import qae, qpe, repeat_until_success, shor
+from mqt.core.bench import qae, qpe, repeat_until_success, ripple_carry_adder, shor
 from mqt.core.mlir import (
     CompiledProgram,
     CompilerTarget,
+    JeffProgram,
     OpenQASMProgram,
     OutputFormat,
     QCProgram,
@@ -335,6 +336,26 @@ def test_shor_device_execution(
     assert result.attempts == 1
 
 
+def test_ripple_carry_adder_device_execution() -> None:
+    """Preserve the carry chain of a 22-bit CDKM adder through JEFF and OpenQASM 3."""
+    adder = ripple_carry_adder.RippleCarryAdder(
+        ripple_carry_adder.Options(
+            addend="1010110101011010101101",
+            accumulator="0110010011001001100100",
+            method=ripple_carry_adder.Method.CDKM,
+            carry_in=True,
+        )
+    )
+    program = JeffProgram.from_bytes(adder.generate().to_qco().to_jeff().to_bytes())
+    device = open_ddsim_device(46)
+    environment = TargetEnvironment.from_device(device, program_format=ProgramFormat.QASM3)
+    compiled = compile_program(program, target=environment)
+    job = submit_program(compiled, target=device, num_shots=1)
+    assert job.wait()
+    counts = decode_counts(job.get_counts(), compiled.result_width, 1, compiled.result_layout)
+    assert counts == {"10001001000100100010010": 1}
+
+
 def test_qae_device_execution(ddsim_device: Device) -> None:
     """Estimate a known probability through DDSIM's native controlled-Z gates."""
     problem = qae.Problem(good_states=["01"], amplitude=0.5)
@@ -597,13 +618,18 @@ def test_qir_artifact_records_integer_output(ddsim_device: Device) -> None:
 
 def test_qir_artifact_rejects_unsupported_entry_result(ddsim_device: Device, capfd: pytest.CaptureFixture[str]) -> None:
     """Report unsupported scalar widths through the compiler binding."""
-    source = "OPENQASM 3.0; qubit q; bit c = measure q; int[32] k = int[32](c);"
+    source = QCProgram.from_mlir_str("""module {
+      func.func @main() -> i65 attributes {mqt.entry_point} {
+        %k = arith.constant 1 : i65
+        return %k : i65
+      }
+    }""")
     with pytest.raises(ValueError, match="QIR entry return supports only direct measurements") as error:
         compile_program(
             source,
             target=TargetEnvironment.from_device(ddsim_device, program_format=ProgramFormat.QIR_ADAPTIVE_MODULE),
         )
-    assert "scalar program outputs" in str(error.value)
+    assert "up to 64 bits" in str(error.value)
     assert not capfd.readouterr().err
 
 

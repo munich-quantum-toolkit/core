@@ -88,10 +88,12 @@ consume the program unless `copy=True` is set. Both profiles lower supported
 controls, inverses, and powers on individual operations, simplify the emitted
 LLVM IR, and attach its QIR metadata. Base conversion requires straight-line
 quantum operations. Adaptive conversion retains loops and promotes eligible
-classical memory to SSA values. Use `compile_program` to inline calls with
-quantum-register arguments, unroll eligible multi-operation modifiers and
-bounded Base loops, and apply circuit optimizations. It also consumes typed MLIR
-programs unless `copy=True` is set.
+classical memory to SSA values. Private helpers in Adaptive QIR can borrow a
+contiguous one-dimensional qubit register of static or dynamic length through a
+direct call. The caller retains ownership. Helpers can measure qubits and return
+the measured bits. Use `compile_program` to inline eligible helpers, unroll
+multi-operation modifiers and bounded Base loops, and apply circuit
+optimizations. It also consumes typed MLIR programs unless `copy=True` is set.
 
 ## Execute LLVM text or bitcode
 
@@ -264,9 +266,9 @@ program. To inspect more of the QIR output, capture its textual output stream.
 The stream includes labels, array and tuple structure, other recorded scalar
 values, and boundaries between shots.
 
-Adaptive compilation records Boolean and 64-bit integer scalars directly. DDSIM
-prints each integer as a signed decimal value, including array elements. For
-example, an OpenQASM `uint[64]` with all bits set prints as `-1`.
+Adaptive compilation records Booleans, integers, and doubles. DDSIM prints
+integer records as signed decimal values, including array elements. For example,
+an OpenQASM `uint[32]` or `uint[64]` with all bits set prints as `-1`.
 
 For classical registers, the compiler preserves result order and the values at
 the time they were read. When measurements can write directly to the returned
@@ -327,29 +329,33 @@ contain execution failures in a worker process and keep the host usable.
 
 ### Runtime and QIS compatibility
 
-QIR entry points take no arguments and return an `i64` exit code. Bind named
-program parameters before lowering to either supported profile. Runtime and QIS
+QIR entry points take no arguments and return an `i64` exit code. Bind program
+parameters before lowering to either supported profile. Runtime and QIS
 declarations are checked before JIT compilation; a mismatched or unsupported
 declaration is reported with its actual and accepted LLVM function types.
 
 QC-to-QIR conversion records direct measurement and CBit-register returns in
 source order, including repetitions, and emits exit code 0 for successful
-execution. Adaptive Profile also records Boolean (`i1`) and integer (`i64`)
-scalars. Integer output requires integer computation support. MQT Core declares
-the widths used for computation. For example, extending an `i32` to `i64` only
-to record it requires just `i32` arithmetic. If there are no integer
-computations, MQT Core declares `i64` for the recorder.
+execution. Adaptive Profile also records `i1` as a Boolean, `f64` as a double,
+and signless integers of 2 to 64 bits as signed integer records. MQT Core
+sign-extends narrower integers to `i64` at the output boundary. Integer output
+requires integer computation support. MQT Core declares the widths used for
+computation. For example, extending an `i32` to `i64` only to record it requires
+just `i32` arithmetic. If there are no integer computations, MQT Core declares
+`i64` for the recorder.
 
 Explicit QC and QCO returns are program data. Programs without results use a
 void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
 output types.
 
-Adaptive Profile can record owned array snapshots with one to seven static
-dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
+Adaptive Profile can record constant arrays, arrays built from individual
+values, splats, and owned array snapshots. The shape must be known at compile
+time, with one to seven dimensions and 1 to 100,000 elements. The scalar rules
+above also apply to array elements, including sign extension to `i64`. Each
 dimension produces an array record, with Boolean, integer, or double values in
 row-major order. Angles are doubles in radians. An empty array record cannot
 convey its element type or trailing dimensions, so conversion rejects empty
-arrays. Base Profile rejects all array snapshots.
+arrays. Base Profile rejects array outputs.
 
 [Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
 to read the shape and numeric values. Binary counts include only measurement and
@@ -499,10 +505,12 @@ These restrictions also apply inside helpers.
 
 When lowering QC to Adaptive QIR, the compiler assigns static IDs in allocation
 order. It numbers the used elements of a constant-index register in increasing
-index order and omits unused elements. Registers with runtime sizes require
-dynamic allocation. When the target permits it, the compiler also uses dynamic
-allocation for runtime indexing and for allocations that follow a release. This
-lets sampling reuse a wire without adding a reset to the program.
+index order and omits unused elements. Registers with runtime sizes and qubits
+allocated outside the entry block require dynamic allocation. Release each local
+allocation in its own block so each iteration can start with fresh qubits. When
+the target permits it, the compiler also uses dynamic allocation for runtime
+indexing and for allocations that follow a release. This lets sampling reuse a
+wire without adding a reset to the program.
 
 During Adaptive extraction, each executed allocation adds a zero-initialized
 wire. Release calls mark lifetimes without resetting or recycling simulator

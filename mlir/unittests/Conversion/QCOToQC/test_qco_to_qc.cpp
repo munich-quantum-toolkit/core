@@ -116,41 +116,31 @@ TEST(QCOToQCRegressionTest, RejectsUnsupportedDynamicTensorOwnership) {
   context
       .loadDialect<qco::QCODialect, qtensor::QTensorDialect,
                    arith::ArithDialect, func::FuncDialect, scf::SCFDialect>();
-  for (const auto* body : {
-           R"mlir(%q = qco.alloc : !qco.qubit
-             %tensor = qtensor.from_elements %q : tensor<1x!qco.qubit>
-             qtensor.dealloc %tensor : tensor<1x!qco.qubit>)mlir",
-           R"mlir(%size = arith.constant 2 : index
-             %index = arith.constant 1 : index
-             %tensor = qtensor.alloc(%size) : tensor<2x!qco.qubit>
-             %rest, %q = qtensor.extract %tensor[%index] : tensor<2x!qco.qubit>
-             qtensor.dealloc %rest : tensor<2x!qco.qubit>
-             qco.sink %q : !qco.qubit)mlir",
-           R"mlir(%size = arith.constant 2 : index
-             %index = arith.constant 1 : index
-             %tensor = qtensor.alloc(%size) : tensor<?x!qco.qubit>
-             %rest, %q = qtensor.extract %tensor[%index] : tensor<?x!qco.qubit>
-             qco.sink %q : !qco.qubit
-             qtensor.dealloc %rest : tensor<?x!qco.qubit>)mlir",
-       }) {
-    auto moduleOp = parseSourceString<ModuleOp>(
-        std::string(
-            "module { func.func @main() attributes {mqt.entry_point} {") +
-            body + " return } }",
-        &context);
-    ASSERT_TRUE(moduleOp);
-    ASSERT_TRUE(succeeded(verify(*moduleOp)));
-    ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-    std::string diagnostics;
-    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
-      diagnostics += diagnostic.str();
-      return success();
-    });
-    EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
-    EXPECT_NE(diagnostics.find("QCO-to-QC requires"), std::string::npos);
-    EXPECT_TRUE(succeeded(verify(*moduleOp)));
-    EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-  }
+  auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
+      module {
+        func.func @main() attributes {mqt.entry_point} {
+          %size = arith.constant 2 : index
+          %index = arith.constant 1 : index
+          %tensor = qtensor.alloc(%size) : tensor<2x!qco.qubit>
+          %rest, %q = qtensor.extract %tensor[%index] : tensor<2x!qco.qubit>
+          qtensor.dealloc %rest : tensor<2x!qco.qubit>
+          qco.sink %q : !qco.qubit
+          return
+        }
+      })mlir",
+                                              &context);
+  ASSERT_TRUE(moduleOp);
+  ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+  std::string diagnostics;
+  ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+    diagnostics += diagnostic.str();
+    return success();
+  });
+  EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
+  EXPECT_NE(diagnostics.find("QCO-to-QC requires"), std::string::npos);
+  EXPECT_TRUE(succeeded(verify(*moduleOp)));
+  EXPECT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
 }
 
 TEST(QCOToQCRegressionTest, RejectsBorrowedTensorConsumption) {
@@ -230,6 +220,48 @@ TEST(QCOToQCRegressionTest, RejectsIncompleteOrReorderedBorrowedRegisters) {
         moduleOp->getOperation(), original->getOperation(),
         OperationEquivalence::Flags::None));
   }
+}
+
+TEST(QCOToQCRegressionTest, RejectsUnrepresentableDynamicViewCalls) {
+  MLIRContext context;
+  context.loadDialect<qco::QCODialect, qtensor::QTensorDialect,
+                      arith::ArithDialect, func::FuncDialect>();
+  const auto rejects = [&](const std::string& helper, const char* message) {
+    auto moduleOp = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func @main(%i: index) {
+      %n = arith.constant 3 : index
+      %r = qtensor.alloc(%n) : tensor<3x!qco.qubit>
+      %a, %b = qtensor.split %r[%i] : tensor<3x!qco.qubit> -> tensor<?x!qco.qubit>, tensor<?x!qco.qubit>
+      %out = func.call @borrow(%b) : (tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      qtensor.dealloc %a : tensor<?x!qco.qubit>
+      qtensor.dealloc %out : tensor<?x!qco.qubit>
+      return
+    }
+  )mlir" + helper + "}",
+                                                &context);
+    ASSERT_TRUE(moduleOp);
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(&context, [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
+    EXPECT_NE(diagnostics.find(message), std::string::npos) << diagnostics;
+  };
+  rejects(R"mlir(
+    func.func private @borrow(%r: tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit> {
+      %out = func.call @borrow(%r) : (tensor<?x!qco.qubit>) -> tensor<?x!qco.qubit>
+      return %out : tensor<?x!qco.qubit>
+    }
+  )mlir",
+          "nonrecursive helper");
+  rejects(R"mlir(
+    func.func private @borrow(%r: tensor<?x!qco.qubit> {test.view}) -> tensor<?x!qco.qubit> {
+      return %r : tensor<?x!qco.qubit>
+    }
+  )mlir",
+          "cannot distribute argument attributes");
 }
 
 TEST(QCOToQCRegressionTest, FindsAllocationModeBeforeConvertingCaller) {
@@ -1177,12 +1209,15 @@ module attributes {{mqt.target_env = #mqt.target_env<
   auto scoped = parseProgram(R"mlir(
       %zero = arith.constant 0 : index
       %one = arith.constant 1 : index
-      scf.for %i = %zero to %one step %one {
-        %scratch = qtensor.alloc(%one) : tensor<1x!qco.qubit>
-        %rest, %q = qtensor.extract %scratch[%zero] : tensor<1x!qco.qubit>
+      %two = arith.constant 2 : index
+      scf.for %i = %zero to %two step %one {
+        %scratch = qtensor.alloc(%two) : tensor<2x!qco.qubit>
+        %rest, %q = qtensor.extract %scratch[%i] : tensor<2x!qco.qubit>
         %out = qco.x %q : !qco.qubit
-        %full = qtensor.insert %out into %rest[%zero] : tensor<1x!qco.qubit>
-        qtensor.dealloc %full : tensor<1x!qco.qubit>
+        %next = arith.addi %i, %one : index
+        %same = arith.subi %next, %one : index
+        %full = qtensor.insert %out into %rest[%same] : tensor<2x!qco.qubit>
+        qtensor.dealloc %full : tensor<2x!qco.qubit>
       }
     )mlir");
   ASSERT_TRUE(scoped);
@@ -1207,13 +1242,8 @@ module attributes {{mqt.target_env = #mqt.target_env<
     ASSERT_TRUE(moduleOp);
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
     ASSERT_TRUE(succeeded(qco::verifyLinearity(*moduleOp)));
-    if (placed) {
-      ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
-      EXPECT_TRUE(moduleOp->lookupSymbol<func::FuncOp>("main")
-                      .getOps<qc::DeallocOp>()
-                      .empty());
-    } else {
-      EXPECT_TRUE(failed(runQCOToQCConversion(*moduleOp)));
-    }
+    ASSERT_TRUE(succeeded(runQCOToQCConversion(*moduleOp)));
+    auto main = moduleOp->lookupSymbol<func::FuncOp>("main");
+    EXPECT_EQ(llvm::range_size(main.getOps<qc::DeallocOp>()), placed ? 0U : 1U);
   }
 }

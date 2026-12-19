@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ from mqt.core.mlir import (
     ProgramCapability,
     ProgramConstraint,
     TargetEnvironment,
+    compile_program,
     serialize_program,
 )
 from mqt.core.plugins.qiskit import QDMIBackend
@@ -49,7 +51,11 @@ def backend_for_snapshot(
     monkeypatch.setattr(
         "mqt.core.plugins.qiskit.backend.Context", lambda _device: SimpleNamespace(environment=environment)
     )
-    device = SimpleNamespace(name=lambda: "snapshot", version=lambda: "1.0", supports_seed=lambda: False)
+    device = SimpleNamespace(
+        name=lambda: "snapshot",
+        version=lambda: "1.0",
+        job_parameter_support=lambda: SimpleNamespace(seed=False, reservation_id=False),
+    )
     return QDMIBackend(device)  # ty: ignore[invalid-argument-type] Prepared snapshot fixture.
 
 
@@ -452,6 +458,75 @@ def test_device_snapshot_retains_opaque_native_gates(monkeypatch: pytest.MonkeyP
         backend.run(circuit)
 
 
+@pytest.mark.parametrize(("native", "name"), [("rx", "rx"), ("phaseshift", "p")])
+def test_round_trip_fixed_angles(native: str, name: str) -> None:
+    """Generated target keys select an angle without renaming the circuit gate."""
+    op = CompilerTarget.OperationCapability
+    hardware = CompilerTarget(
+        1,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            op(native, 1, 1, fixed_parameters=[np.pi]),
+            op(native, 1, 1, fixed_parameters=[np.pi / 2]),
+            op("rz", 1, 1),
+            op("sx", 1, 0),
+            op("measure", 1, 0),
+            op("gphase", 0, 1),
+        ]),
+    )
+    target = hardware.to_qiskit()
+    key = f"{name}_1"
+    assert target.operation_from_name(key).params == [np.pi / 2]
+    source = QuantumCircuit(1, global_phase=0.25)
+    if name == "rx":
+        source.rx(np.pi / 2, 0)
+    else:
+        source.p(np.pi / 2, 0)
+    restored = TargetEnvironment.from_qiskit(deepcopy(target), strict=True)
+    compiled = compile_program(source, target=restored, include_output_layout=False)
+    assert compiled.count_ops() == {name: 1}
+    qasm = TargetEnvironment(hardware, PayloadSpecification.from_program_format(ProgramFormat.QASM3))
+    assert serialize_program(compiled, target=qasm).payload == serialize_program(source, target=qasm).payload
+
+    binary = TargetEnvironment(hardware, PayloadSpecification.from_program_format(ProgramFormat.QPY))
+    payload = serialize_program(compiled, target=binary).payload
+    assert isinstance(payload, bytes)
+    (decoded,) = qpy.load(BytesIO(payload))
+    assert decoded.count_ops() == {native: 1}
+    np.testing.assert_allclose(Operator(decoded).data, Operator(source).data, atol=1e-12)
+
+    # The same gate and key can be an explicit naming choice on another target.
+    gate = target.operation_from_name(key)
+    explicit = Target(num_qubits=1)
+    explicit.add_instruction(gate, name=key)
+    assert {op.name for op in CompilerTarget.from_qiskit(explicit).operations} == {key, "gphase"}
+    target.add_instruction(gate, name="quarter_turn")
+    assert "quarter_turn" in {op.name for op in CompilerTarget.from_qiskit(target).operations}
+
+
+def test_projected_variant_sites(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filtered backend and the full target can assign different keys to the same angle."""
+    op = CompilerTarget.OperationCapability
+    hardware = CompilerTarget(
+        3,
+        connectivity=CompilerTarget.Connectivity.all_to_all(),
+        native_operations=CompilerTarget.NativeOperations([
+            *(op("rx", 1, 1, [[i]], fixed_parameters=[angle]) for i, angle in enumerate([0.1, 0.2, 0.3])),
+            op("rx", 1, 1, [[2]], fixed_parameters=[0.2]),
+            op("rx_1", 1, 0, canonical_name="h"),
+            op("measure", 1, 0, [[1], [2]]),
+            op("cx", 2, 0),
+        ]),
+    )
+    backend = backend_for_snapshot(monkeypatch, hardware)
+    for target, key, count in ((hardware.to_qiskit(), "rx_3", 3), (backend.target, "rx_2", 2)):
+        assert target.instruction_supported(key, (2,), parameters=[0.3])
+        restored = CompilerTarget.from_qiskit(target)
+        assert restored.supports_operation("rx", 1, 1, parameters=[0.3], sites=[2])
+        assert not restored.supports_operation("rx", 1, 1, parameters=[0.3], sites=[1])
+        assert [gate.name for gate in restored.operations if gate.canonical_name == "rx"] == ["rx"] * count
+
+
 def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fixed-parameter variants cannot shadow a device's real native gate."""
     capability = CompilerTarget.OperationCapability
@@ -492,21 +567,31 @@ def test_snapshot_variant_names_preserve_native_names(monkeypatch: pytest.Monkey
     assert set(coupling.get_edges()) == {(0, 1)}
 
 
-def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Calibration values cannot be presented as seconds without physical units."""
+@pytest.mark.parametrize(("unit", "scale"), [("dt", 1.0), ("Qs", 1e278)])
+def test_snapshot_projects_only_physical_durations(monkeypatch: pytest.MonkeyPatch, unit: str, scale: float) -> None:
+    """Keep representable timings and omit unknown or overflowing durations."""
     capability = CompilerTarget.OperationCapability
     target = CompilerTarget(
-        1,
+        [CompilerTarget.Site(0, t1=10, t2=1)],
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             capability("x", 1, 0, [CompilerTarget.SiteTuple([0], duration=20, fidelity=0.99)]),
-            capability("measure", 1, 0),
+            capability("measure", 1, 0, duration=0),
         ]),
-        duration_unit=CompilerTarget.DurationUnit("dt", 1.0),
+        duration_unit=CompilerTarget.DurationUnit(unit, scale),
     )
-    properties = backend_for_snapshot(monkeypatch, target).target["x"][0,]
+    projected = backend_for_snapshot(monkeypatch, target).target
+    properties = projected["x"][0,]
     assert properties.duration is None
     assert properties.error == pytest.approx(0.01)
+    coherence = projected.qubit_properties
+    if unit == "Qs":
+        assert coherence is not None
+        assert coherence[0].t1 is None
+        assert coherence[0].t2 == pytest.approx(1e308)
+        assert projected["measure"][0,].duration == pytest.approx(0.0, abs=0.0)
+    else:
+        assert coherence is None
 
 
 def test_braket_aliases_global_duration_and_native_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -626,24 +711,33 @@ def test_native_r_alias_round_trip(monkeypatch: pytest.MonkeyPatch, name: str, p
         connectivity=CompilerTarget.Connectivity.all_to_all(),
         native_operations=CompilerTarget.NativeOperations([
             capability(name, 1, 1, fixed_parameters=[phase]),
+            capability(name, 1, 1, fixed_parameters=[0.75]),
+            capability("sx", 1, 0),
+            capability("rz", 1, 1),
             capability("gphase", 0, 1),
             capability("measure", 1, 0),
         ]),
     )
     backend = backend_for_snapshot(monkeypatch, target)
-    restored = TargetEnvironment.from_qiskit(backend.target, strict=True).target
+    restored = TargetEnvironment.from_qiskit(backend.target, strict=True)
     for original, actual in zip(
         sorted(target.operations, key=lambda op: op.name),
-        sorted(restored.operations, key=lambda op: op.name),
+        sorted(restored.target.operations, key=lambda op: op.name),
         strict=True,
     ):
         assert actual.name == original.name
         assert actual.canonical_name == original.canonical_name
         assert actual.fixed_parameters == original.fixed_parameters
     circuit = QuantumCircuit(1)
-    circuit.append(backend.target.operation_from_name(name), [0])
     if phase is None:
+        circuit.append(backend.target.operation_from_name(name), [0])
         circuit.assign_parameters([0.25], inplace=True)
+    else:
+        source = QuantumCircuit(1)
+        source.r(np.pi if name == "gpi" else np.pi / 2, 0.75, 0)
+        circuit = compile_program(source, target=restored, include_output_layout=False)
+        assert circuit.count_ops() == {name: 1}
+        np.testing.assert_allclose(Operator(circuit).data, Operator(source).data, atol=1e-12, rtol=0)
     program = serialize_program(
         circuit,
         target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY)),

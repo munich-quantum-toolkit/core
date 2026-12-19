@@ -2685,6 +2685,11 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   const bool small =
       view->numInstructions() + view->numQubits() + view->numClbits() <=
       maxOperations;
+  // Verification holds the first program while importing the second.
+  if (small && idle.context.use_count() > 1) {
+    static thread_local Batch spare;
+    std::swap(idle, spare);
+  }
   auto batch = small && idle.context.use_count() == 1
                    ? std::exchange(idle, {})
                    : Batch{mlir::createCompilerContext()};
