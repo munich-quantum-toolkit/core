@@ -50,7 +50,7 @@ def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
     """Stage each valid, explicitly advertised device manifest."""
     try:
         entries = tuple(entry_points(group=_ENTRY_POINT_GROUP))
-    except Exception as error:  # ruff: ignore[blind-except]
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
         warnings.warn(
             f"Skipping QDMI manifest discovery: {error}",
             RuntimeWarning,
@@ -62,7 +62,7 @@ def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
         try:
             for path in _manifest_paths(entry):
                 add_manifest(path)
-        except Exception as error:  # ruff: ignore[blind-except]
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             warnings.warn(
                 f"Skipping QDMI manifest entry point {entry.name!r}: {error}",
                 RuntimeWarning,
