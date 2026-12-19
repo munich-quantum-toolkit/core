@@ -15,6 +15,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
@@ -32,14 +33,11 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/MathExtras.h"
 
-#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -49,114 +47,7 @@
 using namespace mlir;
 using namespace mlir::zx;
 
-static constexpr unsigned OFFSET_BITS = 2176;
-// One extra word holds a signed i64 product plus another i2176 offset.
-static constexpr unsigned SUM_BITS = OFFSET_BITS + 64;
-
-static llvm::APInt expand(Attribute offset) {
-  if (auto wide = dyn_cast<IntegerAttr>(offset)) {
-    return wide.getValue().sext(SUM_BITS);
-  }
-  const auto bits =
-      cast<FloatAttr>(offset).getValue().bitcastToAPInt().getZExtValue();
-  const auto exponent = static_cast<unsigned>((bits >> 52U) & 0x7ffU);
-  constexpr uint64_t hidden = uint64_t{1} << 52U;
-  // The smallest normal and all subnormals have the same unit, 2^-1074.
-  llvm::APInt value(SUM_BITS,
-                    (bits & (hidden - 1)) | (exponent != 0 ? hidden : 0));
-  if (exponent != 0) {
-    value <<= exponent - 1;
-  }
-  if ((bits >> 63U) != 0) {
-    value.negate();
-  }
-  return value;
-}
-
-static Attribute compact(Builder& builder, const llvm::APInt& offset) {
-  if (offset.isZero()) {
-    return {};
-  }
-  const auto magnitude = offset.abs();
-  const unsigned length = magnitude.getActiveBits();
-  // Keep the exact sum if its exponent or significand cannot fit binary64.
-  if (length > 2098 || length - magnitude.countr_zero() > 53) {
-    return builder.getIntegerAttr(builder.getIntegerType(OFFSET_BITS),
-                                  offset.trunc(OFFSET_BITS));
-  }
-  // The leading bit of a normal significand supplies one exponent unit.
-  const unsigned shift = length > 53 ? length - 53 : 0;
-  auto bits = magnitude.extractBitsAsZExtValue(53, shift) +
-              (static_cast<uint64_t>(shift) << 52U);
-  bits |= static_cast<uint64_t>(offset.isNegative()) << 63U;
-  return builder.getF64FloatAttr(std::bit_cast<double>(bits));
-}
-
-namespace {
-struct Angle {
-  DictionaryAttr terms;
-  Attribute radians;
-};
-
-// Commit only a representable sum. Adjacent spiders can stay separate if
-// their combined phase would overflow.
-struct Sum {
-  llvm::SmallDenseMap<StringAttr, int64_t> terms;
-  llvm::APInt radians;
-
-  LogicalResult add(Angle angle, int64_t factor = 1) {
-    SmallVector<std::pair<StringAttr, int64_t>, 2> updates;
-    for (auto term : angle.terms) {
-      auto id = term.getName();
-      const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
-      int64_t value = 0;
-      const auto total = terms.lookup(id);
-      // Subtraction can cancel INT64_MIN without negating it first.
-      if (factor == -1 ? llvm::SubOverflow(total, coefficient, value) != 0
-                       : llvm::MulOverflow(coefficient, factor, value) != 0 ||
-                             llvm::AddOverflow(total, value, value) != 0) {
-        return failure();
-      }
-      updates.emplace_back(id, value);
-    }
-    if (angle.radians) {
-      auto value = expand(angle.radians);
-      if (factor != 1 && factor != -1) {
-        value *= llvm::AbsoluteValue(factor);
-      }
-      if (factor < 0) {
-        value.negate();
-      }
-      if (!radians.isZero()) {
-        value += radians;
-      }
-      if (!value.isSignedIntN(OFFSET_BITS)) {
-        return failure();
-      }
-      radians = std::move(value);
-    }
-    for (auto [id, value] : updates) {
-      if (value == 0) {
-        terms.erase(id);
-      } else {
-        terms[id] = value;
-      }
-    }
-    return success();
-  }
-
-  Angle get(Builder& builder) const {
-    NamedAttrList coefficients;
-    for (auto [id, value] : terms) {
-      coefficients.append(id, builder.getI64IntegerAttr(value));
-    }
-    auto termsAttr = coefficients.getDictionary(builder.getContext());
-    return {termsAttr, compact(builder, radians)};
-  }
-};
-
 using Angles = DenseMap<Value, Angle>;
-} // namespace
 
 static std::optional<int64_t> integerFactor(Value operand) {
   if (auto literal = operand.getDefiningOp<arith::ConstantFloatOp>()) {
@@ -179,7 +70,7 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
     angles[constant] = {builder.getDictionaryAttr({}), radians};
     return success();
   }
-  Sum sum;
+  AngleSum sum;
   if (auto mul = dyn_cast<arith::MulFOp>(op)) {
     auto input = mul.getRhs();
     auto factor = integerFactor(mul.getLhs());
@@ -215,10 +106,10 @@ struct Wire {
   Value node;
   bool hadamard = false;
   int64_t quarters = 0;
-  Sum phase;
+  AngleSum phase;
 
   void flush(ImplicitLocOpBuilder& builder, bool needSpider = false) {
-    if (quarters == 0 && phase.terms.empty() && phase.radians.isZero() &&
+    if (quarters == 0 && phase.empty() &&
         (!needSpider || (!hadamard && node.getDefiningOp<ZSpiderOp>()))) {
       return;
     }
@@ -229,7 +120,7 @@ struct Wire {
     node = next.getNode();
     hadamard = false;
     quarters = 0;
-    phase = Sum();
+    phase = AngleSum();
   }
 
   void h(ImplicitLocOpBuilder& builder) {
@@ -258,7 +149,7 @@ struct Circuit {
   DenseMap<Value, Value> origins;
   SmallVector<Wire> wires;
   Angles angles;
-  Sum scalar;
+  AngleSum scalar;
   int64_t eighths = 0;
   int64_t sqrt2Power = 0;
 
@@ -348,7 +239,7 @@ struct Circuit {
         w.x(builder, 0, theta);
         w.append(builder, 2, angles.lookup(u.getPhi()));
       } else if (auto r = dyn_cast<qco::ROp>(op)) {
-        Sum negative;
+        AngleSum negative;
         if (failed(negative.add(angles.lookup(r.getPhi()), -1))) {
           return op.emitError("phase overflow");
         }
