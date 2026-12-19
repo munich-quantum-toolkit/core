@@ -62,7 +62,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
@@ -582,31 +581,10 @@ Expected<CompilerTarget> compilerTargetFromDevice(const qdmi::Device& device) {
   return snapshotCompilerTarget(device);
 }
 
-Expected<CompilerTarget>
-compilerTargetFromDeviceId(const std::string_view deviceId) {
-  auto device = qdmi::Session::openDevice(deviceId);
-  if (!device) {
-    return device.takeError();
-  }
-  return snapshotCompilerTarget(*device);
-}
-
-Expected<std::vector<std::string>> registeredQDMIDeviceIds() {
-  auto session = qdmi::Session::create();
-  if (!session) {
-    return session.takeError();
-  }
-  return session->getDeviceIds();
-}
-
 static std::mutex qpyMutex;
 static std::pair<QPYExporter, bool (*)()> qpyExporter;
 
-void setQPYExporter(QPYExporter exporter) {
-  setConditionalQPYExporter(exporter, nullptr);
-}
-
-void setConditionalQPYExporter(QPYExporter exporter, bool (*available)()) {
+void setQPYExporter(QPYExporter exporter, bool (*available)()) {
   const std::scoped_lock lock(qpyMutex);
   qpyExporter = {exporter, available};
 }
