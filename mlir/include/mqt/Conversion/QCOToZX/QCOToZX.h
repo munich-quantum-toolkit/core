@@ -35,7 +35,9 @@ namespace mlir::zx {
 /// in order. Direct, nonrecursive calls and constant-bound scf.for loops
 /// can pass qubits and f64 angles. Calls require a verified enclosing module.
 /// Conversion visits at most 1,000,000 blocks and operations in total, with
-/// at most 64 active calls including the entry function.
+/// at most 64 active calls including the entry function. The same depth
+/// limit applies to nested gate modifiers. Named gates support controls,
+/// adjoints and literal integer powers.
 ///
 /// Named f64 arguments denote real parameters, identified by mqt.input_id
 /// when present and otherwise by mqt.input_name. The prefix `mqt:` is
@@ -81,7 +83,7 @@ struct Lowering {
   /// Validate a scalar function and lower its circuit.
   [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function);
   /// Lower an already verified function with resolved logical boundaries.
-  /// With a readout visitor, transpose the map to join the two input bases.
+  /// Transpose for readout only when all program inputs are free.
   [[nodiscard]] OwningOpRef<DiagramOp> lower(func::FuncOp function,
                                              CircuitWires& wires,
                                              ReadoutVisitor readout = nullptr);

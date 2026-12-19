@@ -26,10 +26,14 @@ returns a null handle.
 
 The function must have one block and return exactly its scalar qubit arguments
 in order. A SWAP exchanges the states on two wires. The boundary indices still
-follow argument order. The conversion accepts Id, H, X, Y, Z, S, Sdg, T, Tdg,
-SX, SXdg, P, RX, RY, RZ, R, U, U2, SWAP, a single control on X or Z, barriers
-and global phases. Allocations, static sites, registers, resets and measurements
-are outside this interface.
+follow argument order.
+
+The conversion accepts all named QCO gates, including their controlled and
+adjoint forms, and modifiers with literal integer powers. It also accepts
+barriers, delays and global phases. Use DD verification for arbitrary dense
+matrices and fractional powers. Their numerical evaluation does not supply the
+exact phases required here. Allocations, static sites, registers, resets and
+measurements are outside this standalone interface.
 
 The conversion follows direct, nonrecursive `func.call` and `qco.call`
 operations in the enclosing module. Each callee must have one block and return
@@ -41,7 +45,8 @@ Pass qubits as iteration arguments. The loop can also carry and yield angles.
 The conversion visits the body once per iteration and builds the graph without
 unrolling the source IR. Each block entry and non-terminator operation costs one
 step. The standalone conversion allows 1,000,000 steps and 64 active calls,
-including the selected function.
+including the selected function. The same depth bound limits nested modifier
+regions, and the step budget also limits repetition and conjunction expansion.
 
 For example, the following function contributes the spider `zx.z(pi/4 + theta)`
 and the scalar `phase(-theta/2)`. Omitting the scalar would change the result if
