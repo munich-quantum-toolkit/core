@@ -1,21 +1,17 @@
 # Configuring the builtin MQT Core QDMI driver
 
-The configuration format on this page belongs to the
-**builtin MQT Core QDMI driver**. Other QDMI drivers may use different
-configuration and discovery mechanisms. MQT Core's C++ and Python `Session` and
-`open_device` APIs use the standard QDMI Client Interface with any compatible
-driver library; they do not require this manifest format or the MQT Core
-driver's private extensions.
+The builtin MQT Core QDMI driver reads device definitions from JSON files called
+manifests. Each definition associates a stable device ID with a native library
+and session settings. Several IDs can refer to the same library with different
+settings.
 
-The builtin driver discovers device manifests: versioned JSON files that map
-stable IDs to device libraries and session settings. The driver uses a manifest
-to find a device when an application opens it by ID. Discovery only parses
-metadata. When a session initializes, the driver opens the configured native
-libraries. `builtin_driver.open_device` opens only the requested device.
+If you [install a provider package](index.md#connect-to-a-provider), MQT Core
+discovers its manifests automatically in Python. You can list the registered IDs
+without loading libraries or contacting providers. `builtin_driver.open_device`
+loads only the device you select.
 
-This lets applications list installed devices without loading device libraries
-or contacting services. They can then open one device by stable ID. Distinct IDs
-can select independently configured instances of the same library.
+Other QDMI drivers can use their own configuration formats. The C++ and Python
+`Session` and `open_device` APIs work with any compatible QDMI client library.
 
 :::{warning}
 QDMI configuration is a native-code loading trust boundary. Use configuration
@@ -31,9 +27,31 @@ too.
 Decimal numbers in JSON configuration require the C numeric locale
 (`LC_NUMERIC=C`).
 
+## Provider credentials
+
+Configure access before opening a remote device. You can use the installed
+device definitions without putting credentials in `qdmi.json`.
+
+- **Amazon Braket** uses the
+  [AWS SDK credential chain](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html).
+  Set `AWS_PROFILE` to select a profile. Jobs on SV1 and on QPUs also need
+  access to an S3 result bucket.
+- **IBM Quantum** reads your IBM Cloud API key from `IBM_QUANTUM_API_KEY` and
+  your instance's cloud resource name from `IBM_QUANTUM_INSTANCE_CRN`. See
+  [IBM session configuration](https://ibm-qdmi-device.readthedocs.io/latest/api.html#session-configuration)
+  for other ways to supply the key.
+- **IQM Resonance** reads `IQM_TOKEN` or `IQM_TOKENS_FILE`. The same
+  [authentication methods](https://iqm-finland.github.io/QDMI-on-IQM/usage.html#authentication-methods)
+  apply to mock devices such as `iqm.emerald.mock`.
+- **Pasqal** reads `PASQAL_EMAIL`, `PASQAL_PASSWORD`, and `PASQAL_PROJECT_ID`.
+  Set the project ID to the UUID of a project you can access. The device accepts
+  only Pulser sequences. See the
+  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/stable/usage.html)
+  for an example on `pasqal.emu-free`.
+
 ## Device definitions
 
-The following `qdmi.json` registers one device:
+To register a device yourself, create a `qdmi.json` file like this one.
 
 ```json
 {
@@ -87,16 +105,14 @@ select a backend. The driver sends the manifest `backend` before legacy settings
 and a per-call `backend` after them. Remove obsolete settings when you switch to
 `backend` because the provider can reject any value it receives.
 
-Set `request-timeout-ms` to a positive integer to bound each transport request
-on a device that supports the QDMI request timeout. In Python, pass
-`request_timeout_ms` to `builtin_driver.open_device` or in the SDK integration's
-session parameters. Omitting it preserves the device default.
+Set `request-timeout-ms` to a positive integer to limit how long each request to
+a provider can take. For example, `"request-timeout-ms": 30000` allows 30
+seconds per request. Omit it to use the device default. In Python, pass
+`request_timeout_ms` to `builtin_driver.open_device` or include it in the
+session parameters for your SDK.
 
-With the standard CUDA-Q wheel, you can pass session settings to the Python
-endpoint through {py:func}`mqt.core.plugins.cudaq.set_target`. For example,
-`set_target(device_id, session_parameters={"request_timeout_ms": 30_000})`
-allows 30 seconds per request. If CUDA-Q has a native QDMI target, configure the
-session in the device manifest instead.
+See [Set session parameters](driver.md#set-session-parameters) for examples
+using Qiskit, PennyLane, and CUDA-Q.
 
 `device-config` selects exactly one device configuration source:
 

@@ -146,7 +146,7 @@ def minimums(session: nox.Session) -> None:
     mqt.nox.minimums(session, build_isolation=False)
 
 
-# Remove the Python 3.11 test of Classic and Catalyst 0.15 (#3618).
+# Remove the Python 3.11 test of PennyLane Classic and Catalyst 0.15 (#3618).
 @nox.session(python=["3.11", "3.14"], reuse_venv=True)
 def catalyst(session: nox.Session) -> None:
     """Run the same device tests with each PennyLane and Catalyst pair."""

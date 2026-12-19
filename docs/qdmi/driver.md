@@ -97,11 +97,36 @@ the devices. `run source.qasm --qdmi-device=<id>` opens only the selected device
 and shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
 
-The Qiskit `QDMIBackend.from_device_id` factory and PennyLane's
-`qp.device("mqt.ddsim.default", wires=4)` use this opening API. Python
-{py:class}`mqt.core.typing.QDMISessionParameters` describes the supported
-overrides for device session parameters. To use another driver with these SDKs,
-pass an already-open `Device` to the backend constructor.
+### Set session parameters
+
+All three SDK adapters accept the same
+{py:class}`~mqt.core.typing.QDMISessionParameters`. For example, you can give
+each request to a [remote provider](index.md#connect-to-a-provider) up to 30
+seconds to complete. This timeout does not limit how long a job can run.
+
+```python
+settings = {"request_timeout_ms": 30_000}
+```
+
+You can keep this setting when you switch devices. DDSIM and the superconducting
+(SC) device models accept it but make no network requests.
+
+Pass the settings when you select the device in your SDK.
+
+- {doc}`Qiskit <qdmi_backend>` —
+  `QDMIBackend.from_device_id(device_id, **settings)`
+- {doc}`PennyLane <pennylane_device>` —
+  `QDMIDevice(device_id=device_id, session_parameters=settings)`
+- {doc}`CUDA-Q <cudaq>` (standard wheel) —
+  `set_target(device_id, session_parameters=settings)`
+
+If CUDA-Q includes the
+[native QDMI target](cudaq.md#use-the-native-qdmi-target), set the session
+parameters in the [device manifest](configuration.md#device-definitions)
+instead.
+
+If you already have an open `Device`, you can pass it to `QDMIBackend` or
+`QDMIDevice`. CUDA-Q requires a registered ID.
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a

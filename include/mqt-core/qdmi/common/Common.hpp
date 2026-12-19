@@ -61,6 +61,20 @@ struct JobParameters {
 [[nodiscard]] llvm::Error makeError(int status, const llvm::Twine& message);
 
 namespace detail {
+/// Local devices make no transport requests, so only validate the timeout.
+[[nodiscard]] inline QDMI_STATUS validateRequestTimeout(const size_t size,
+                                                        const void* value) {
+  if (value == nullptr) {
+    return QDMI_SUCCESS;
+  }
+  uint64_t milliseconds{};
+  if (size != sizeof(milliseconds)) {
+    return QDMI_ERROR_INVALIDARGUMENT;
+  }
+  std::memcpy(&milliseconds, value, size);
+  return milliseconds == 0 ? QDMI_ERROR_INVALIDARGUMENT : QDMI_SUCCESS;
+}
+
 /// Return whether the number of unique ordered tuples covers every placement
 /// of distinct sites.
 [[nodiscard]] constexpr bool coversAllPlacements(size_t sites, size_t arity,

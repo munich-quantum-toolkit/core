@@ -7,20 +7,27 @@ mystnb:
   output_stderr: remove
 ---
 
-# Qiskit Backend Integration
+# Qiskit
 
 {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend` exposes a QDMI device
 as a Qiskit {py:class}`~qiskit.providers.BackendV2`. Compile circuits for that
 backend before calling
 {py:meth}`~mqt.core.plugins.qiskit.backend.QDMIBackend.run`.
 
-## Installation
+## Install
+
+The extra installs Qiskit 2.5 or later in the 2.x series. To work with Qiskit
+circuits without submitting a job, see {doc}`../mlir/qiskit`.
 
 ```console
 uv pip install "mqt-core[qiskit]"
 ```
 
-## Quickstart
+## Sample a Bell state
+
+Use {py:class}`~mqt.core.plugins.qiskit.backend.DDSIMBackend` to run a two-qubit
+circuit on the local {doc}`DDSIM simulator <ddsim_device>`. Compile the circuit
+once, then submit it with the number of shots you want.
 
 ```{code-cell} ipython3
 from qiskit import QuantumCircuit
@@ -32,30 +39,66 @@ qc.h(0)
 qc.cx(0, 1)
 qc.measure_all()
 native = backend.compile(qc)
-job = backend.run(native, shots=1024, memory=True, seed_simulator=71)
+job = backend.run(native, shots=1000, memory=True, seed_simulator=71)
 result = job.result()
 print(f"Bell counts: {result.get_counts()}")
 ```
 
-`DDSIMBackend` opens the built-in DD simulator. `seed_simulator` accepts `None`
-for fresh randomness or an unsigned 32-bit integer. `max_workers=0` selects
-automatic concurrency and `1` runs serially. Set it on the backend or override
-it for a single `run`. Circuit `i` uses `(seed_simulator + i) % 2**32`,
-including on retry. Each run starts again at `seed_simulator`. Fixed seeds
-reproduce samples with the same program, build, execution path, shot count, and
-worker configuration. Use `backend.sampler()` and `backend.estimator()` for
-Qiskit V2 primitives.
+You should see roughly 500 shots each for `00` and `11`. To check the bit order,
+replace the two gates with `qc.x(0)`. Every shot now gives `01`. Here,
+`measure_all()` maps qubit 0 to classical bit 0, which Qiskit displays on the
+right.
+
+## Configure DDSIM
+
+`seed_simulator` accepts `None` for fresh randomness or an unsigned 32-bit
+integer. `max_workers=0` selects automatic concurrency and `1` runs serially.
+Set it on the backend or override it for a single `run`. Circuit `i` uses
+`(seed_simulator + i) % 2**32`, including on retry. Each run starts again at
+`seed_simulator`. Fixed seeds reproduce samples with the same program, build,
+execution path, shot count, and worker configuration. Use `backend.sampler()`
+and `backend.estimator()` for Qiskit V2 primitives.
 
 Choose `num_qubits` to cover the circuit width. It limits target construction
 and the idle qubits added by Qiskit for an explicit layout. Omitting it selects
 all 65,535 sites. See {doc}`ddsim_device` for session configuration.
 
-`run` expects gates and qubit placements that the device can execute. It checks
-the circuit and submits it, so compile first with Qiskit's `transpile` or
-`backend.compile`. Bind parameters before compilation when the device restricts
-their values. Some services require a provider-specific backend.
+## Choose another device
 
-## Provider and Device Discovery
+[Configure your provider](index.md#connect-to-a-provider) and choose a device
+that accepts gate-based circuits. For example, set `device_id` to
+`"amazon.braket.sv1"` for Amazon Braket, `"ibm.berlin"` for IBM Quantum, or
+`"iqm.emerald"` for IQM Resonance.
+
+Compile the original circuit for the new backend. Leave out the DDSIM sampling
+seed unless the device supports it.
+
+```python
+from mqt.core.plugins.qiskit import QDMIBackend
+
+backend = QDMIBackend.from_device_id(device_id)
+native = backend.compile(qc)
+job = backend.run(native, shots=1000)
+print(job.result().get_counts())
+```
+
+### Set session and job parameters
+
+Pass [session settings](driver.md#set-session-parameters) as keyword arguments
+when you open the backend. For example, allow up to 30 seconds for each request
+to the provider.
+
+```python
+backend = QDMIBackend.from_device_id(device_id, request_timeout_ms=30_000)
+```
+
+Pass [device-specific job parameters](#device-specific-execution-options) to
+`backend.run` when you submit the circuit.
+
+### Discover backends
+
+Use `QDMIProvider` to list the backends you can open without passing credentials
+explicitly. Unlike listing registered IDs, this opens device sessions.
 
 ```{code-cell} ipython3
 from mqt.core.plugins.qiskit import QDMIProvider
@@ -67,7 +110,7 @@ print([backend.name for backend in provider.backends()])
 `provider.backends(name="DDSIM")` filters names. Open a known device directly
 with `QDMIBackend.from_device_id`. For registry setup, see {doc}`configuration`.
 
-## Authentication
+### Authentication
 
 `QDMIBackend.from_device_id` and `QDMIProvider.get_backend_by_device_id` accept
 {py:class}`~mqt.core.typing.QDMISessionParameters`, including `base_url`,
@@ -75,7 +118,7 @@ with `QDMIBackend.from_device_id`. For registry setup, see {doc}`configuration`.
 provider libraries may also use environment variables or credential stores.
 Discovery opens fresh sessions without explicit authentication parameters.
 
-## Device Capabilities and Target
+## Inspect the backend target
 
 Use `backend.target` to inspect the gates and placements available to Qiskit's
 transpiler. Qubit indices are physical site IDs and can have gaps. Placement
@@ -101,7 +144,12 @@ two-qubit gates; MQT Core inserts the required MOVE operations. Qiskit
 devices. See
 [resonator routing](../mlir/target_compilation.md).
 
-## Circuit Execution
+## Run circuits
+
+`run` expects gates and qubit placements that the device can execute. It checks
+the circuit and submits it, so compile first with Qiskit's `transpile` or
+`backend.compile`. Bind parameters before compilation when the device restricts
+their values. Some services require a provider-specific backend.
 
 All parameters must be bound before submission. `parameter_values` can bind
 already-native parameterized circuits; it cannot make a non-native angle legal.
@@ -128,7 +176,7 @@ up to three times and can incur additional charges. Successful results are
 reused. Use `backend.set_options(...)` to change defaults for subsequent runs
 and primitives.
 
-## Job Handling
+## Track jobs
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
 counts, optional shot memory, and the original circuit/register metadata. The
@@ -165,7 +213,7 @@ requires the same Python process. See
 {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob` for uncertain submissions and
 cancellation.
 
-## Qiskit Primitives
+## Use Qiskit primitives
 
 The factories return Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` with
 Qiskit's own options and PUB broadcasting. The Bell circuit above already uses
@@ -262,7 +310,7 @@ mapping keyed by `CustomJobParameter`. Invalid options raise
 `backend.set_options(...)` also sets defaults for primitives. Sampler accepts
 `run_options={...}`; Estimator uses backend defaults.
 
-## API Reference
+## API reference
 
 - {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider`
 - {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend`

@@ -174,6 +174,9 @@ int MQT_SC_QDMI_Device_Session_impl_d::setParameter(
     return QDMI_ERROR_BADSTATE;
   }
 
+  if (parameter == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    return qdmi::detail::validateRequestTimeout(size, value);
+  }
   return qdmi::detail::setDeviceConfigurationParameter(
       parameter, size, value, inlineConfiguration, fileConfiguration);
 }
