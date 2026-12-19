@@ -331,6 +331,63 @@ TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
   EXPECT_EQ(zx::verify(id, circuit("eight", 8.)), Inconclusive);
 }
 
+TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect>();
+  qco::QCOProgramBuilder b(&context);
+  b.initialize();
+  auto q = qco::QubitType::get(&context);
+  auto circuit = [&](StringRef name, auto body) {
+    auto f = b.createFunction(name, TypeRange{q, q, q, b.getF64Type()}, body);
+    f.setArgAttr(3, "mqt.input_name", b.getStringAttr("theta"));
+    return f;
+  };
+  // The phase on |111> is symmetric in all three wires.
+  auto left = circuit("left", [&](ValueRange v) {
+    auto [c, t] = b.mcp(v[3], {v[0], v[2]}, v[1]);
+    return SmallVector<Value>{c[0], t, c[1]};
+  });
+  auto permuted = [&](ValueRange v) {
+    auto [c, t] = b.mcp(v[3], {v[1], v[0]}, v[2]);
+    return SmallVector<Value>{c[1], c[0], t};
+  };
+  auto same = circuit("permuted", permuted);
+  auto phase = circuit("phase", [&](ValueRange v) {
+    b.gphase(v[3]);
+    return permuted(v);
+  });
+  auto missing = circuit("missing", [&](ValueRange v) {
+    auto [c, t] = b.cp(v[3], v[2], v[1]);
+    return SmallVector<Value>{v[0], t, c};
+  });
+  EXPECT_EQ(zx::verify(left, same), Equivalent);
+  EXPECT_EQ(zx::verify(left, phase), EquivalentUpToGlobalPhase);
+  EXPECT_EQ(zx::verify(left, missing), NotEquivalent);
+  EXPECT_EQ(zx::verify(left, same, 256), Inconclusive);
+
+  // XX−YY mixes |00> and |11>, so swapping operands preserves its action.
+  auto forward = circuit("forward", [&](ValueRange v) {
+    auto [a, d] = b.xx_minus_yy(v[3], v[3], v[0], v[1]);
+    return SmallVector<Value>{a, d, v[2]};
+  });
+  auto reverse = circuit("reverse", [&](ValueRange v) {
+    auto [d, a] = b.xx_minus_yy(v[3], v[3], v[1], v[0]);
+    return SmallVector<Value>{a, d, v[2]};
+  });
+  EXPECT_EQ(zx::verify(forward, reverse), Equivalent);
+
+  // The product of these Fredkin gates fixes five of eight basis states.
+  auto first = circuit("first", [&](ValueRange v) {
+    auto [c, t] = b.cswap(v[0], v[1], v[2]);
+    return SmallVector<Value>{c, t.first, t.second};
+  });
+  auto second = circuit("second", [&](ValueRange v) {
+    auto [c, t] = b.cswap(v[1], v[0], v[2]);
+    return SmallVector<Value>{t.first, c, t.second};
+  });
+  EXPECT_EQ(zx::verify(first, second), NotEquivalent);
+}
+
 TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect>();
