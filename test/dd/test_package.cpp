@@ -2283,6 +2283,11 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
   }
   EXPECT_DEATH(package.multiply(x, vEdge::one()), "outside the vector");
   const auto zero = value(makeZeroState(qubits, package));
+  const auto shortState = value(makeZeroState(1, package));
+  EXPECT_DEATH(package.add(shortState, zero), "same number of qubits");
+  EXPECT_DEATH(package.innerProduct(zero, shortState), "same number of qubits");
+  EXPECT_EQ(package.add(zero, vEdge::zero()), zero);
+  EXPECT_EQ(package.innerProduct(vEdge::zero(), zero), ComplexValue{0.});
   const auto vector = value(dd::getVector(package.multiply(x, zero)));
   const auto matrix = value(dd::getMatrix(x, qubits));
   ASSERT_EQ(vector.size(), dimension);

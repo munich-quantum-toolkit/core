@@ -446,7 +446,7 @@ Expected<std::string> Package::measureAll(vEdge& rootEdge, const bool collapse,
 Expected<std::map<std::string, size_t>> Package::sampleCounts(
     const vEdge& state, const std::span<const SamplingOutput> outputs,
     const size_t shots, std::mt19937_64& mt, const fp epsilon) {
-  const size_t width = state.isTerminal() ? 0 : size_t{state.p->v} + 1;
+  const auto width = state.minWidth();
   std::vector<llvm::SmallVector<size_t, 1>> positions(width);
   std::string outcome(outputs.size(), '0');
   size_t lowest = width;
@@ -731,68 +731,35 @@ mCachedEdge Package::conjugateTransposeRec(const mEdge& a) {
   // adjust top weight including conjugate
   return {res.p, res.w * ComplexNumbers::conj(a.w)};
 }
+
 template <class Node>
-CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y) {
+CachedEdge<Node> Package::multiplyNodes(mNode* x, Node* y) {
   using ResultEdge = CachedEdge<Node>;
-
-  if (x.w.exactlyZero() || y.w.exactlyZero()) {
-    return ResultEdge::zero();
-  }
-
-  const auto xWeight = static_cast<ComplexValue>(x.w);
-  const auto yWeight = static_cast<ComplexValue>(y.w);
-  const auto rWeight = xWeight * yWeight;
-  if (x.isTerminal()) {
-    return {y.p, rWeight};
-  }
-
-  if constexpr (IsMatrix<Node>) {
-    if (y.isTerminal()) {
-      return {x.p, rWeight};
-    }
-  }
-
   auto& computeTable = getMultiplicationComputeTable<Node>();
-  const auto key = computeTable.hash(x.p, y.p);
-  if (const auto* r = computeTable.lookupAt(key, x.p, y.p); r != nullptr) {
-    return {r->p, r->w * rWeight};
+  const auto key = computeTable.hash(x, y);
+  if (const auto* r = computeTable.lookupAt(key, x, y); r != nullptr) {
+    return *r;
   }
 
-  const auto var = std::max(x.p->v, y.p->v);
-  const auto successor = [var]<class T>(const Edge<T>& edge, size_t index) {
-    if (edge.p->v == var) {
-      return edge.p->e[index];
-    }
-    return index == 0 || index == 3 ? Edge<T>{edge.p, Complex::one()}
-                                    : Edge<T>::zero();
-  };
-  constexpr std::size_t n = std::tuple_size_v<decltype(y.p->e)>;
-
-  constexpr std::size_t rows = RADIX;
-  constexpr std::size_t cols = n == NEDGE ? RADIX : 1U;
-
+  const auto var = IsVector<Node> ? y->v : std::max(x->v, y->v);
+  constexpr size_t n = std::tuple_size_v<decltype(y->e)>;
+  constexpr size_t cols = n / RADIX;
   std::array<ResultEdge, n> edge{};
-  if (x.p->v < var) {
-    // The left operand acts as identity at this level.
-    for (std::size_t i = 0; i < n; ++i) {
-      edge[i] = multiply2(mEdge{.p = x.p, .w = Complex::one()}, y.p->e[i]);
-    }
+  // A missing matrix level acts as the identity on the other operand.
+  if (x->v < var) {
+    llvm::transform(y->e, edge.begin(), [&](const auto& child) {
+      return multiplyEdges(mEdge{x, Complex::one()}, child);
+    });
+  } else if (IsMatrix<Node> && y->v < var) {
+    llvm::transform(x->e, edge.begin(), [&](const auto& child) {
+      return multiplyEdges(child, Edge<Node>{y, Complex::one()});
+    });
   } else {
-    for (auto i = 0U; i < rows; i++) {
-      for (auto j = 0U; j < cols; j++) {
-        const auto idx = (cols * i) + j;
-        edge[idx] = ResultEdge::zero();
-        for (auto k = 0U; k < rows; k++) {
-          const auto e1 = successor(x, (rows * i) + k);
-          const auto e2 = successor(y, j + (cols * k));
-          const auto m = multiply2(e1, e2);
-
-          if (k == 0 || edge[idx].w.exactlyZero()) {
-            edge[idx] = m;
-          } else if (!m.w.exactlyZero()) {
-            edge[idx] = add2(edge[idx], m);
-          }
-        }
+    for (size_t i = 0; i < RADIX; ++i) {
+      for (size_t j = 0; j < cols; ++j) {
+        const auto a = multiplyEdges(x->e[RADIX * i], y->e[j]);
+        const auto b = multiplyEdges(x->e[(RADIX * i) + 1], y->e[cols + j]);
+        edge[(cols * i) + j] = add2(a, b);
       }
     }
   }
@@ -800,20 +767,18 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y) {
   // Reuse an unchanged node without normalizing or interning its weights
   // again. Only exact equality permits skipping normalization.
   const bool unchanged =
-      y.p->v == var &&
-      std::ranges::equal(y.p->e, edge, [](const auto& a, const auto& b) {
+      y->v == var && llvm::equal(y->e, edge, [](const auto& a, const auto& b) {
         return a.p == b.p && static_cast<ComplexValue>(a.w) == b.w;
       });
-  auto e =
-      unchanged ? ResultEdge{y.p, ComplexValue{1.}} : makeDDNode(var, edge);
-  computeTable.insertAt(key, x.p, y.p, e);
+  const auto e =
+      unchanged ? ResultEdge{y, ComplexValue{1.}} : makeDDNode(var, edge);
+  computeTable.insertAt(key, x, y, e);
 
-  e.w = e.w * rWeight;
   return e;
 }
 
-template vCachedEdge Package::multiply2(const mEdge&, const vEdge&);
-template mCachedEdge Package::multiply2(const mEdge&, const mEdge&);
+template vCachedEdge Package::multiplyNodes(mNode*, vNode*);
+template mCachedEdge Package::multiplyNodes(mNode*, mNode*);
 
 VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
   const auto tmp = multiply(operation, e);
@@ -829,30 +794,22 @@ MatrixDD Package::applyOperation(const MatrixDD& operation, const MatrixDD& e) {
   garbageCollect();
   return tmp;
 }
+
 ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y) {
-  if (x.isTerminal() != y.isTerminal()) {
-    return 0.;
-  }
-  return innerProduct({.p = x.p, .w = ComplexNumbers::conj(x.w)}, y,
-                      std::max(x.minWidth(), y.minWidth()));
+  checkVectorWidths(x, y);
+  return innerProductRec(x, y);
 }
+
 fp Package::fidelity(const vEdge& x, const vEdge& y) {
   return innerProduct(x, y).mag2();
 }
 
-ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
-                                   const size_t var) {
-  const auto xWeight = static_cast<ComplexValue>(x.w);
-  if (xWeight.approximatelyZero()) {
-    return 0;
+ComplexValue Package::innerProductRec(const vEdge& x, const vEdge& y) {
+  if (x.w.approximatelyZero() || y.w.approximatelyZero()) {
+    return 0.;
   }
-  const auto yWeight = static_cast<ComplexValue>(y.w);
-  if (yWeight.approximatelyZero()) {
-    return 0;
-  }
-
-  const auto rWeight = xWeight * yWeight;
-  if (var == 0) { // Multiplies terminal weights
+  const auto rWeight = ComplexNumbers::conj(x.w) * y.w;
+  if (x.isTerminal()) {
     return rWeight;
   }
 
@@ -862,28 +819,14 @@ ComplexValue Package::innerProduct(const vEdge& x, const vEdge& y,
     return r->w * rWeight;
   }
 
-  const auto w = static_cast<Qubit>(var - 1U);
-  ComplexValue sum = 0;
-  // Iterates through edge weights recursively until terminal
-  for (auto i = 0U; i < RADIX; i++) {
-    vEdge e1{};
-    if (!x.isTerminal() && x.p->v == w) {
-      e1 = x.p->e[i];
-      e1.w = ComplexNumbers::conj(e1.w);
-    } else {
-      e1 = {.p = x.p, .w = Complex::one()};
-    }
-    vEdge e2{};
-    if (!y.isTerminal() && y.p->v == w) {
-      e2 = y.p->e[i];
-    } else {
-      e2 = {.p = y.p, .w = Complex::one()};
-    }
-    sum += innerProduct(e1, e2, w);
+  ComplexValue sum = 0.;
+  for (const auto& [bra, ket] : llvm::zip_equal(x.p->e, y.p->e)) {
+    sum += innerProductRec(bra, ket);
   }
   vectorInnerProduct.insertAt(key, x.p, y.p, vCachedEdge::terminal(sum));
   return sum * rWeight;
 }
+
 Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   if (x.minWidth() > y.minWidth()) {
     return createStringError(
@@ -893,7 +836,7 @@ Expected<fp> Package::expectationValue(const mEdge& x, const vEdge& y) {
   }
 
   const auto yPrime = multiply(x, y);
-  const ComplexValue expValue = innerProduct(y, yPrime);
+  const auto expValue = innerProductRec(y, yPrime);
 
   assert(ComplexNumbers::approximatelyZero(expValue.i));
   return expValue.r;
@@ -907,8 +850,7 @@ Package::expectationValues(const vEdge& state,
         std::make_error_code(std::errc::invalid_argument),
         "State must have a live reference in this package.");
   }
-  const auto numQubits =
-      state.isTerminal() ? size_t{0} : static_cast<size_t>(state.p->v) + 1U;
+  const auto numQubits = state.minWidth();
   for (const auto& observable : observables) {
     for (const auto& term : observable) {
       if (term.paulis.size() != numQubits ||
@@ -921,7 +863,7 @@ Package::expectationValues(const vEdge& state,
       }
     }
   }
-  llvm::DenseMap<llvm::StringRef, fp> expectations;
+  llvm::SmallDenseMap<llvm::StringRef, fp> expectations;
   std::vector<fp> values;
   values.reserve(observables.size());
   for (const auto& observable : observables) {
@@ -930,40 +872,29 @@ Package::expectationValues(const vEdge& state,
       if (term.coefficient == 0.) {
         continue;
       }
-      auto [entry, inserted] = expectations.try_emplace(term.paulis, 1.);
-      if (inserted && term.paulis.find_first_not_of('I') != std::string::npos) {
-        const auto lowest = static_cast<Qubit>(
-            numQubits - term.paulis.find_last_not_of('I') - 1);
-        llvm::DenseMap<std::tuple<vNode*, vNode*, size_t>, ComplexValue> memo;
+      const auto paulis = llvm::StringRef(term.paulis).rtrim('I');
+      auto [entry, inserted] = expectations.try_emplace(paulis, 1.);
+      if (inserted && !paulis.empty()) {
+        const auto lowest = numQubits - paulis.size();
+        llvm::SmallDenseMap<std::pair<vNode*, vNode*>, ComplexValue> memo;
         const auto contract = [&](const auto& self, const vEdge& left,
-                                  const vEdge& right,
-                                  const size_t levels) -> ComplexValue {
-          if (levels <= lowest) {
-            return innerProduct(
-                {.p = left.p, .w = ComplexNumbers::conj(left.w)}, right,
-                static_cast<Qubit>(levels));
+                                  const vEdge& right) -> ComplexValue {
+          if (left.minWidth() <= lowest) {
+            return innerProductRec(left, right);
           }
-          const auto weight =
-              ComplexNumbers::conj(left.w) * static_cast<ComplexValue>(right.w);
           if (left.w.approximatelyZero() || right.w.approximatelyZero()) {
             return 0.;
           }
-          const auto key = std::tuple{left.p, right.p, levels};
+          const auto weight = ComplexNumbers::conj(left.w) * right.w;
+          const auto key = std::pair{left.p, right.p};
           if (const auto found = memo.find(key); found != memo.end()) {
             return found->second * weight;
           }
-          const auto qubit = static_cast<Qubit>(levels - 1);
-          const auto pauli = term.paulis[numQubits - levels];
+          const auto pauli = paulis[numQubits - left.minWidth()];
           ComplexValue sum = 0.;
           for (size_t row = 0; row < RADIX; ++row) {
             const auto column = (pauli == 'X' || pauli == 'Y') ? 1 - row : row;
-            const auto bra = !left.isTerminal() && left.p->v == qubit
-                                 ? left.p->e[row]
-                                 : vEdge{.p = left.p, .w = Complex::one()};
-            const auto ket = !right.isTerminal() && right.p->v == qubit
-                                 ? right.p->e[column]
-                                 : vEdge{.p = right.p, .w = Complex::one()};
-            auto contribution = self(self, bra, ket, qubit);
+            auto contribution = self(self, left.p->e[row], right.p->e[column]);
             if (pauli == 'Y') {
               contribution =
                   contribution * ComplexValue{0., row == 0 ? -1. : 1.};
@@ -977,7 +908,7 @@ Package::expectationValues(const vEdge& state,
           }
           return sum * weight;
         };
-        entry->second = contract(contract, state, state, numQubits).r;
+        entry->second = contract(contract, state, state).r;
       }
       value += term.coefficient * entry->second;
     }

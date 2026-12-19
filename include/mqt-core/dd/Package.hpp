@@ -511,6 +511,7 @@ public:
   /// Add two decision diagrams.
   ///
   /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @tparam Node The type of the node.
   /// @param x The first DD.
   /// @param y The second DD.
@@ -518,6 +519,9 @@ public:
   ///
   template <class Node>
   Edge<Node> add(const Edge<Node>& x, const Edge<Node>& y) {
+    if constexpr (IsVector<Node>) {
+      checkVectorWidths(x, y);
+    }
     const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w});
     return cn.lookup(result);
   }
@@ -750,12 +754,33 @@ public:
         llvm::report_fatal_error("Matrix acts on a qubit outside the vector.");
       }
     }
-    return cn.lookup(multiply2(x, y));
+    return cn.lookup(multiplyEdges(x, y));
   }
 
 private:
   template <class Node>
-  CachedEdge<Node> multiply2(const mEdge& x, const Edge<Node>& y);
+  CachedEdge<Node> multiplyEdges(const mEdge& x, const Edge<Node>& y) {
+    if (x.w.exactlyZero() || y.w.exactlyZero()) {
+      return CachedEdge<Node>::zero();
+    }
+
+    const auto rWeight = x.w * y.w;
+    if (x.isTerminal()) {
+      return {y.p, rWeight};
+    }
+
+    if constexpr (IsMatrix<Node>) {
+      if (y.isTerminal()) {
+        return {x.p, rWeight};
+      }
+    }
+
+    auto result = multiplyNodes(x.p, y.p);
+    result.w = result.w * rWeight;
+    return result;
+  }
+
+  template <class Node> CachedEdge<Node> multiplyNodes(mNode* x, Node* y);
 
   ///
   /// Inner product, fidelity, expectation value
@@ -766,6 +791,7 @@ public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
   /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return A complex number representing the scalar product of the DDs.
@@ -774,20 +800,22 @@ public:
   /// Calculates the fidelity between two vector decision diagrams.
   ///
   /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return The fidelity between the two quantum states.
   fp fidelity(const vEdge& x, const vEdge& y);
 
 private:
-  /// Recursively calculates the inner product of two vector decision
-  /// diagrams.
-  ///
-  /// @param x A vector DD representing a quantum state.
-  /// @param y A vector DD representing a quantum state.
-  /// @param var The number of levels contained in each vector DD.
-  /// @return A complex number representing the scalar product of the DDs.
-  ComplexValue innerProduct(const vEdge& x, const vEdge& y, size_t var);
+  static void checkVectorWidths(const vEdge& x, const vEdge& y) {
+    if (x.minWidth() != y.minWidth() && !x.isZeroTerminal() &&
+        !y.isZeroTerminal()) {
+      llvm::report_fatal_error(
+          "Both vectors must have the same number of qubits.");
+    }
+  }
+
+  ComplexValue innerProductRec(const vEdge& x, const vEdge& y);
 
 public:
   /// Compute the real expectation value <y|x|y>.
@@ -910,9 +938,7 @@ private:
     if (x.w.exactlyZero() || y.w.exactlyZero()) {
       return CachedEdge<Node>::zero();
     }
-    const auto xWeight = static_cast<ComplexValue>(x.w);
-    const auto yWeight = static_cast<ComplexValue>(y.w);
-    const auto rWeight = xWeight * yWeight;
+    const auto rWeight = x.w * y.w;
 
     if (x.isTerminal()) {
       return {y.p, rWeight};

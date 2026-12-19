@@ -638,9 +638,10 @@ the size of the result, as described below. The examples use vectors; the same
 recursive approach extends to matrices.
 
 Use vectors with the same number of qubits for addition, inner products, and
-fidelity. An all-zero vector reduces to a single terminal. These operations
-accept that terminal at any width. The state $\ket{0}$ has amplitude one at
-index zero and retains its qubit.
+fidelity. If two nonzero vectors have different widths, Python raises
+`ValueError` and C++ reports a fatal error. An all-zero vector reduces to a
+single terminal that these operations accept at any width. The state $\ket{0}$
+has amplitude one at index zero and retains its qubit.
 
 #### Kronecker Product
 
