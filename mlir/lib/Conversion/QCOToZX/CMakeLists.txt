@@ -19,6 +19,7 @@ add_mlir_conversion_library(
   MLIRCallInterfaces
   MLIRCBitDialect
   MLIRDialectUtils
+  MLIRMathDialect
   MLIRSCFDialect
   MLIRMQTDialect
   MLIRQCODialect

@@ -23,6 +23,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Attributes.h"
@@ -48,24 +49,36 @@
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/MathExtras.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 #include <optional>
 #include <utility>
 
 using namespace mlir;
 using namespace mlir::zx;
 
-using Angles = DenseMap<Value, Angle>;
+namespace {
+// denominator * value = numerator (mod 4π). Powers of two suffice for
+// the compiler's reduced quarter angles and half-angle global phases.
+struct ScaledAngle {
+  Angle numerator;
+  int64_t denominator = 1;
+};
+using Angles = llvm::SmallDenseMap<Value, ScaledAngle, 8>;
+} // namespace
 
-static std::optional<int64_t> integerFactor(Value operand) {
+static std::optional<double> literalFactor(Value operand) {
   if (auto literal = operand.getDefiningOp<arith::ConstantFloatOp>()) {
     const double factor = literal.value().convertToDouble();
-    if (factor >= -0x1p63 && factor < 0x1p63 && std::trunc(factor) == factor) {
-      return static_cast<int64_t>(factor);
+    if (std::abs(factor) == 0.5 || (factor >= -0x1p63 && factor < 0x1p63 &&
+                                    std::trunc(factor) == factor)) {
+      return factor;
     }
   }
   return std::nullopt;
@@ -79,35 +92,85 @@ static LogicalResult lowerAngle(Operation& op, Builder& builder,
       return op.emitError("expected a finite f64 angle");
     }
     auto radians = value.getValue().isZero() ? FloatAttr{} : value;
-    angles[constant] = {builder.getDictionaryAttr({}), radians};
+    angles[constant] = {{builder.getDictionaryAttr({}), radians}};
     return success();
   }
-  AngleSum sum;
-  if (auto mul = dyn_cast<arith::MulFOp>(op)) {
-    auto input = mul.getRhs();
-    auto factor = integerFactor(mul.getLhs());
-    if (!factor) {
-      input = mul.getLhs();
-      factor = integerFactor(mul.getRhs());
+  if (auto tan = dyn_cast<math::TanOp>(op)) {
+    if (!llvm::all_of(tan->getUsers(), [](Operation* user) {
+          return isa<math::AtanOp>(user);
+        })) {
+      return op.emitError("expected tan only inside atan(tan(x))");
     }
-    if (!factor) {
-      return op.emitError("expected an integer literal factor");
+    return success();
+  }
+
+  ScaledAngle angle;
+  int64_t factor = 1;
+  if (auto atan = dyn_cast<math::AtanOp>(op)) {
+    auto tan = atan.getOperand().getDefiningOp<math::TanOp>();
+    if (!tan) {
+      return op.emitError("expected atan(tan(x))");
     }
-    if (failed(sum.add(angles.lookup(input), *factor))) {
+    // atan(tan(x)) agrees with x only modulo π.
+    angle = angles.lookup(tan.getOperand());
+    factor = std::max<int64_t>(1, 4 / angle.denominator);
+    angle.denominator *= factor;
+  } else if (isa<arith::MulFOp, arith::DivFOp>(op)) {
+    auto input = op.getOperand(0);
+    auto scale = literalFactor(op.getOperand(1));
+    const bool divide = isa<arith::DivFOp>(op);
+    // Prefer integer scaling when both operands are literals.
+    if (!divide && (!scale || std::abs(*scale) == 0.5)) {
+      if (auto lhs = literalFactor(input)) {
+        input = op.getOperand(1);
+        scale = lhs;
+      }
+    }
+    if (!scale || (divide && *scale != 2 && *scale != 4)) {
+      return op.emitError("unsupported angle scale");
+    }
+    angle = angles.lookup(input);
+    if (divide || std::abs(*scale) == 0.5) {
+      const int64_t divisor = divide ? static_cast<int64_t>(*scale) : 2;
+      if (llvm::MulOverflow(angle.denominator, divisor, angle.denominator) !=
+          0) {
+        return op.emitError("angle denominator overflow");
+      }
+      factor = *scale < 0 ? -1 : 1;
+    } else {
+      factor = static_cast<int64_t>(*scale);
+      // The remainder also keeps INT64_MIN out of gcd.
+      const auto common =
+          std::gcd(factor % angle.denominator, angle.denominator);
+      factor /= common;
+      angle.denominator /= common;
+    }
+  } else if (isa<arith::NegFOp>(op)) {
+    angle = angles.lookup(op.getOperand(0));
+    factor = -1;
+  } else if (isa<arith::AddFOp, arith::SubFOp>(op)) {
+    const auto lhs = angles.lookup(op.getOperand(0));
+    const auto rhs = angles.lookup(op.getOperand(1));
+    angle.denominator = std::max(lhs.denominator, rhs.denominator);
+    AngleSum sum;
+    if (failed(sum.add(lhs.numerator, angle.denominator / lhs.denominator)) ||
+        failed(sum.add(rhs.numerator,
+                       (isa<arith::SubFOp>(op) ? -1 : 1) *
+                           (angle.denominator / rhs.denominator)))) {
       return op.emitError("angle coefficient overflow");
     }
-  } else if (isa<arith::AddFOp, arith::SubFOp, arith::NegFOp>(op)) {
-    if (failed(sum.add(angles.lookup(op.getOperand(0)),
-                       isa<arith::NegFOp>(op) ? -1 : 1)) ||
-        (op.getNumOperands() == 2 &&
-         failed(sum.add(angles.lookup(op.getOperand(1)),
-                        isa<arith::SubFOp>(op) ? -1 : 1)))) {
-      return op.emitError("angle coefficient overflow");
-    }
+    angle.numerator = sum.get(builder);
   } else {
     return op.emitError("unsupported operation in QCO to ZX conversion");
   }
-  angles[op.getResult(0)] = sum.get(builder);
+  if (factor != 1) {
+    AngleSum sum;
+    if (failed(sum.add(angle.numerator, factor))) {
+      return op.emitError("angle coefficient overflow");
+    }
+    angle.numerator = sum.get(builder);
+  }
+  angles[op.getResult(0)] = angle;
   return success();
 }
 
@@ -416,7 +479,11 @@ struct Circuit {
       // The scalar stores half units. Adding twice permits cancellation
       // even when twice the angle alone would overflow.
       const auto angle = angles.lookup(phase.getTheta());
-      if (failed(scalar.add(angle)) || failed(scalar.add(angle))) {
+      if (angle.denominator > 2) {
+        return op.emitError("expected a global phase modulo 2π");
+      }
+      if (failed(scalar.add(angle.numerator)) ||
+          (angle.denominator == 1 && failed(scalar.add(angle.numerator)))) {
         return op.emitError("scalar phase overflow");
       }
       return success();
@@ -444,30 +511,40 @@ struct Circuit {
       w.append(builder, isa<qco::SOp>(op) ? 2 : -2);
     } else if (isa<qco::TOp, qco::TdgOp>(op)) {
       w.append(builder, isa<qco::TOp>(op) ? 1 : -1);
-    } else if (auto u2 = dyn_cast<qco::U2Op>(op)) {
-      // U2(phi, lambda) = P(phi) H Z P(lambda).
-      w.append(builder, 4, angles.lookup(u2.getLambda()));
-      w.h(builder);
-      w.append(builder, 0, angles.lookup(u2.getPhi()));
     } else if (isa<qco::POp, qco::RZOp, qco::RXOp, qco::RYOp, qco::UOp,
-                   qco::ROp>(op)) {
-      auto theta = angles.lookup(gate.getParameter(0));
+                   qco::U2Op, qco::ROp>(op)) {
+      SmallVector<Angle, 3> params;
+      for (auto parameter : gate.getParameters()) {
+        const auto angle = angles.lookup(parameter);
+        if (angle.denominator != 1) {
+          return op.emitError("expected a gate angle modulo 4π");
+        }
+        params.push_back(angle.numerator);
+      }
+      if (isa<qco::U2Op>(op)) {
+        // U2(phi, lambda) = P(phi) H Z P(lambda).
+        w.append(builder, 4, params[1]);
+        w.h(builder);
+        w.append(builder, 0, params[0]);
+        return success();
+      }
+      auto theta = params[0];
       if (!isa<qco::POp>(op) && failed(scalar.add(theta, -1))) {
         return op.emitError("scalar phase overflow");
       }
-      if (auto u = dyn_cast<qco::UOp>(op)) {
+      if (isa<qco::UOp>(op)) {
         // U = P(phi) RY(theta) P(lambda), RY = S RX(theta) S†.
-        w.append(builder, -2, angles.lookup(u.getLambda()));
+        w.append(builder, -2, params[2]);
         w.x(builder, 0, theta);
-        w.append(builder, 2, angles.lookup(u.getPhi()));
-      } else if (auto r = dyn_cast<qco::ROp>(op)) {
+        w.append(builder, 2, params[1]);
+      } else if (isa<qco::ROp>(op)) {
         AngleSum negative;
-        if (failed(negative.add(angles.lookup(r.getPhi()), -1))) {
+        if (failed(negative.add(params[1], -1))) {
           return op.emitError("phase overflow");
         }
         w.append(builder, 0, negative.get(builder));
         w.x(builder, 0, theta);
-        w.append(builder, 0, angles.lookup(r.getPhi()));
+        w.append(builder, 0, params[1]);
       } else if (isa<qco::RYOp>(op)) {
         w.append(builder, -2);
         w.x(builder, 0, theta);
@@ -580,7 +657,7 @@ mlir::zx::detail::Lowering::lower(func::FuncOp function, CircuitWires& layout,
     }
     signature.push_back(id);
     const NamedAttribute term(id, builder.getI64IntegerAttr(1));
-    circuit.angles[arg] = {builder.getDictionaryAttr(term), {}};
+    circuit.angles[arg] = {{builder.getDictionaryAttr(term), {}}};
   }
   diagram->setSignatureAttr(builder.getArrayAttr(signature));
   if (failed(circuit.block(function.front()))) {
