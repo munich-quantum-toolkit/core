@@ -158,29 +158,32 @@ TEST(CustomPropertyTest, SelectorsMapToEveryQDMIPropertyFamily) {
   };
 
   for (size_t i = 0; i < properties.size(); ++i) {
-    EXPECT_EQ(value(detail::toDeviceProperty(properties[i])),
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_DEVICE_PROPERTY_CUSTOM1)),
               deviceProperties[i]);
-    EXPECT_EQ(value(detail::toSiteProperty(properties[i])), siteProperties[i]);
-    EXPECT_EQ(value(detail::toOperationProperty(properties[i])),
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_SITE_PROPERTY_CUSTOM1)),
+              siteProperties[i]);
+    EXPECT_EQ(value(detail::customProperty(properties[i],
+                                           QDMI_OPERATION_PROPERTY_CUSTOM1)),
               operationProperties[i]);
-    EXPECT_EQ(value(detail::toJobProperty(properties[i])), jobProperties[i]);
-    EXPECT_EQ(value(detail::toJobResult(properties[i])), jobResults[i]);
+    EXPECT_EQ(
+        value(detail::customProperty(properties[i], QDMI_JOB_PROPERTY_CUSTOM1)),
+        jobProperties[i]);
+    EXPECT_EQ(
+        value(detail::customProperty(properties[i], QDMI_JOB_RESULT_CUSTOM1)),
+        jobResults[i]);
   }
 }
 
 TEST(CustomPropertyTest, RejectsInvalidSelector) {
-  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
-  constexpr auto invalid = static_cast<CustomProperty>(0);
-  EXPECT_EQ(errorStatus([&] { return detail::toDeviceProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toSiteProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toOperationProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toJobProperty(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return detail::toJobResult(invalid); }),
-            QDMI_ERROR_INVALIDARGUMENT);
+  for (const auto slot : {0, 6, 255}) {
+    EXPECT_EQ(errorStatus([&] {
+                return detail::customProperty(static_cast<CustomProperty>(slot),
+                                              QDMI_DEVICE_PROPERTY_CUSTOM1);
+              }),
+              QDMI_ERROR_INVALIDARGUMENT);
+  }
 }
 
 TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {

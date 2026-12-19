@@ -40,6 +40,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -114,7 +115,7 @@ queryOptionalProperty(const Query& query, const char* message) {
     const auto status = query(size, value, sizeRet);
     if (status == QDMI_ERROR_INVALIDARGUMENT) {
       // A failed value read alone does not establish that the ID is unknown.
-      if constexpr (maybe_optional_size_constructible_contiguous_range<T>) {
+      if constexpr (std::ranges::contiguous_range<T>) {
         if (value == nullptr) {
           return static_cast<int>(QDMI_ERROR_NOTSUPPORTED);
         }
@@ -869,7 +870,8 @@ Expected<std::vector<Operation>> Device::getOperations() const {
 
 Expected<std::optional<std::vector<Operation>>>
 Device::queryCustomOperations(const CustomProperty property) const {
-  auto propertyResult = detail::toDeviceProperty(property);
+  auto propertyResult =
+      detail::customProperty(property, QDMI_DEVICE_PROPERTY_CUSTOM1);
   if (!propertyResult) {
     return propertyResult.takeError();
   }
