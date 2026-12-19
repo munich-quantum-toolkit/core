@@ -44,7 +44,9 @@ def QCOToQC : Pass<"qco-to-qc", "mlir::ModuleOp"> {
     Inline register helpers before this step.
 
     A module may use dynamic allocations or static physical qubits. Restore
-    all slots before deallocating an owned register. A buffer of references
+    all slots before deallocating an owned register, or sink the extracted
+    wires earlier in the same block. Registers built from individual qubits
+    release their owned qubits individually. A buffer of references
     to physical sites may still have extracted slots when it is discarded.
     For ownership during placement and gate-set synthesis, see the
     [quantum resource rules](index.md#quantum-resource-rules).

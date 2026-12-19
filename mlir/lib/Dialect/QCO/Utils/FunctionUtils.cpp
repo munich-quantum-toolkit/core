@@ -39,6 +39,10 @@ Value RegisterLengths::length(OpBuilder& rewriter, Value value, Location loc,
   if (type.hasStaticShape()) {
     return arith::ConstantIndexOp::create(rewriter, loc, type.getDimSize(0));
   }
+  if (auto elements = value.getDefiningOp<qtensor::FromElementsOp>()) {
+    return arith::ConstantIndexOp::create(rewriter, loc,
+                                          elements.getNumOperands());
+  }
   if (auto alloc = value.getDefiningOp<qtensor::AllocOp>()) {
     return alloc.getSize();
   }
