@@ -1051,6 +1051,13 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
              cx q[3], q[2]; cx q[2], q[1];)qasm",
                5U,
            },
+           // Folding the repeated controls before using their product
+           // destroys the cheaper pairing across the middle Toffoli.
+           Example{
+               "ccx q[0], q[1], q[2]; x q[1]; ccx q[0], q[1], q[2]; x q[1]; "
+               "ccx q[0], q[2], q[3]; x q[1]; ccx q[0], q[1], q[2];",
+               16U,
+           },
            // Clifford followed by phase synthesis exposes a two-edge path.
            Example{
                R"qasm(
