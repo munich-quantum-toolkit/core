@@ -27,11 +27,17 @@ namespace mlir::qco {
 
 /// Choose how to compare the two executions.
 ///
-/// Auto uses construction for workspace and small input domains. For
-/// larger coherent checks it prefers alternating. A second worker may
-/// search for counterexamples on unrestricted inputs or construct the
-/// two maps when some inputs are fixed. Terminal readout chooses its own
-/// algorithm. Auto may return Inconclusive without trying every method.
+/// Auto selects ZX for named f64 inputs when neither side supplies bindings.
+/// ZX checks exact equality on all quantum inputs for every real assignment
+/// of matching parameter IDs. A global phase can depend on the assignment.
+/// Explicit ZX also accepts concrete circuits. It requires the coherent
+/// relation, no bindings or fixed inputs, and the default tolerance or zero.
+///
+/// For numerical comparisons, Auto uses construction for workspace and
+/// small input domains. For larger coherent checks it prefers alternating. A
+/// second worker may search for counterexamples on unrestricted inputs or
+/// construct the two maps when some inputs are fixed. Terminal readout chooses
+/// its own algorithm. Auto may return Inconclusive without trying every method.
 ///
 /// For coherent checks, Construction builds each map separately. Alternating
 /// combines gates from both sides in a single DD and requires every wire
@@ -51,6 +57,7 @@ enum class VerificationMethod : uint8_t {
   Alternating,
   Simulation,
   Auto,
+  ZX,
 };
 
 /// Choose which observations must agree.
@@ -63,10 +70,10 @@ enum class VerificationRelation : uint8_t { Coherent, TerminalProbabilities };
 /// Compare all quantum inputs with the listed program wires fixed to zero.
 ///
 /// The zero input positions must be distinct and in range. The tolerance
-/// is an accepted normalized Frobenius distance. Visit limits apply per side
-/// and include workspace and restored idle wires. Cancellation is cooperative
-/// between DD operations. A single DD operation can take exponential time and
-/// memory.
+/// applies to the normalized Frobenius distance in numerical checks.
+/// Visit limits apply per side and include workspace and restored idle wires.
+/// Cancellation is cooperative between DD operations. A single DD operation
+/// can take exponential time and memory.
 struct VerificationOptions {
   double tolerance = 1e-10;
   std::vector<size_t> zeroInputs{};
@@ -106,7 +113,11 @@ struct SimulationCounterexample {
   double lowerBound;
 };
 
-/// Evidence for the supplied bindings only.
+/// Evidence for a program comparison.
+///
+/// ZX reports only a verdict. NotEquivalent means that some real assignment
+/// distinguishes the programs even up to phase. Numerical results apply only
+/// to the supplied bindings.
 ///
 /// Coherent distance is ||A - B||_F / sqrt(d) for d allowed input columns. If
 /// this exceeds the tolerance plus the numerical guard, report the minimum over
@@ -125,17 +136,25 @@ struct VerificationResult {
   std::optional<SimulationCounterexample> counterexample = std::nullopt;
 };
 
-/// Compare two QCO functions using decision diagrams.
+/// Compare two QCO functions on the selected input domain.
 ///
 /// The checker verifies each enclosing module and its QCO linearity.
 /// Each call walks the IR on the caller. Use separate modules for concurrent
 /// calls because classical folding can temporarily change SSA use lists.
-/// Program wire order follows resolveDDWireLayout. Workspace starts at zero
-/// and must end at zero for coherent checks. Terminal readout accepts only
-/// fully defined Boolean or CBit register results. Their identities include
+/// Load the MQT and ZX dialects before sharing a context between calls.
+/// Program wire order follows resolveDDWireLayout.
+///
+/// ZX accepts straight-line scalar qubit functions and marked circuit entries
+/// with static wires or fixed-size allocations and constant register indices.
+/// All wires must be program inputs. The checker uses the gate and angle
+/// subset of convertToZX. Cancellation is checked between stages.
+///
+/// Numerical checks initialize workspace to zero. Coherent checks require it
+/// to end at zero. Terminal readout accepts only fully defined Boolean or
+/// CBit register results. Their identities include
 /// result position, register name and bit index. Measured wires may not be
 /// used by later gates. Resets, measurement-dependent control and unresolved
-/// parameters are unsupported. No external change to the DD tolerance may
+/// numerical inputs are unsupported. No external change to the DD tolerance may
 /// overlap a call. Invalid IR or options return failure. Distances within 1e-12
 /// of the threshold are inconclusive. Checks that rely on unitarity or DD
 /// compression widen this guard to account for the additional error.

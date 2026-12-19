@@ -42,6 +42,24 @@ simplification.
 
 ## Check exact equivalence
 
+Use [program verification](../dd_package.md#verify-a-compiled-program) to
+compare compiler inputs. Automatic selection chooses ZX when either input
+declares a named `f64` angle and neither input has explicit bindings. Parameter
+IDs must match even for unused angles. The checker uses `mqt.input_id` when
+present and otherwise the input name.
+
+Program verification also accepts straight-line circuit entries with scalar
+allocations, fixed-size registers with constant indices, or static sites. The
+same input and output layouts as in DD verification preserve source slots and
+routing permutations. ZX requires all wires to be free program inputs.
+Workspace, fixed inputs, terminal readout, calls and control flow require a
+numerical check with concrete inputs.
+
+ZX uses one worker and reports no numerical distance. Leave the tolerance at its
+default or set it to zero. A custom positive tolerance gives `Unsupported`. The
+step limit counts the entry block and its non-terminator operations per side.
+The separate rewrite limit applies to the miter.
+
 Use `mlir::zx::verify(left, right)` to compare two coherent QCO functions for
 every quantum input and every real assignment of their parameters. Link
 `MLIRZXVerification` and include `mqt/Dialect/ZX/Verification/Verification.h`.

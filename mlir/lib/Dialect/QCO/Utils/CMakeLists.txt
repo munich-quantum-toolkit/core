@@ -130,7 +130,10 @@ add_mlir_library(
   MLIRQCODDFunctionality
   PRIVATE
   MLIRQCOUtils
-  MLIRMQTUtils)
+  MLIRMQTUtils
+  MLIRZXVerification
+  MLIRQCOToZX
+  MLIRQTensorDialect)
 
 mqt_mlir_target_use_project_options(MLIRQCOVerification)
 

@@ -14,6 +14,11 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Value.h"
+#include "mlir/Support/LLVM.h"
+
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 
 namespace mlir::zx {
 
@@ -30,4 +35,22 @@ namespace mlir::zx {
 /// invalid IR, unsupported operations or unrepresentable phase coefficients.
 [[nodiscard]] OwningOpRef<DiagramOp> convertToZX(func::FuncOp function);
 
+namespace detail {
+/// Wire positions for a verified straight-line circuit.
+struct CircuitWires {
+  const DenseMap<Value, Value>& origins;
+  DenseMap<Value, unsigned> positions{};
+  SmallVector<unsigned> inputs{};
+  SmallVector<unsigned> outputs{};
+
+  Value origin(Value value) const {
+    auto root = origins.lookup(value);
+    return root ? root : value;
+  }
+};
+
+/// Lower an already verified function with resolved logical boundaries.
+[[nodiscard]] OwningOpRef<DiagramOp> lowerCircuit(func::FuncOp function,
+                                                  const CircuitWires& wires);
+} // namespace detail
 } // namespace mlir::zx

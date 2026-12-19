@@ -19,6 +19,7 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 #include "mqt/Target/Quake/TranslateQuakeToQC.h"
@@ -95,9 +96,10 @@ static void ensureInlinerExtensions(MLIRContext* context) {
 std::shared_ptr<MLIRContext> createCompilerContext() {
   DialectRegistry registry;
   registry.insert<cbit::CBitDialect, mqt::MQTDialect, qc::QCDialect,
-                  qco::QCODialect, qtensor::QTensorDialect, arith::ArithDialect,
-                  cf::ControlFlowDialect, func::FuncDialect, math::MathDialect,
-                  scf::SCFDialect, memref::MemRefDialect, tensor::TensorDialect,
+                  qco::QCODialect, qtensor::QTensorDialect, zx::ZXDialect,
+                  arith::ArithDialect, cf::ControlFlowDialect,
+                  func::FuncDialect, math::MathDialect, scf::SCFDialect,
+                  memref::MemRefDialect, tensor::TensorDialect,
                   jeff::JeffDialect, bufferization::BufferizationDialect>();
   registerBuiltinDialectTranslation(registry);
 

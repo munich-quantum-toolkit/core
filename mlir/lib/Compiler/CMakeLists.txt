@@ -110,6 +110,7 @@ add_mlir_library(
   MLIRQCODialect
   MLIRQCOUtils
   MLIRQTensorDialect
+  MLIRZXDialect
   MLIRSCFDialect
   MLIRSupport
   MLIRTensorDialect

@@ -16,9 +16,11 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/OwningOpRef.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace mlir::zx {
+inline constexpr int64_t DEFAULT_MAX_REWRITES = 100'000;
 
 /// Construct L†R by joining equally numbered outputs of L and R.
 ///
@@ -37,5 +39,13 @@ namespace mlir::zx {
 /// assignment. Unresolved graphs, overflow during composition and rewrite
 /// budget exhaustion give Inconclusive.
 [[nodiscard]] qco::VerificationVerdict
-verify(func::FuncOp left, func::FuncOp right, int64_t maxRewrites = 100'000);
+verify(func::FuncOp left, func::FuncOp right,
+       int64_t maxRewrites = DEFAULT_MAX_REWRITES);
+
+namespace detail {
+/// Compare two unitary diagrams of the given width. Consumes the right graph.
+[[nodiscard]] qco::VerificationVerdict
+verifyUnitary(DiagramOp left, DiagramOp right, size_t width,
+              int64_t maxRewrites = DEFAULT_MAX_REWRITES);
+} // namespace detail
 } // namespace mlir::zx

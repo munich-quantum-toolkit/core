@@ -15,6 +15,7 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
@@ -146,19 +147,19 @@ struct Wire {
 
 struct Circuit {
   ImplicitLocOpBuilder builder;
-  DenseMap<Value, Value> origins;
+  const zx::detail::CircuitWires& layout;
   SmallVector<Wire> wires;
   Angles angles;
   AngleSum scalar;
   int64_t eighths = 0;
   int64_t sqrt2Power = 0;
 
-  explicit Circuit(func::FuncOp function)
-      : builder(function.getLoc(), function.getContext()) {}
+  Circuit(func::FuncOp function, const zx::detail::CircuitWires& positions)
+      : builder(function.getLoc(), function.getContext()), layout(positions),
+        wires(layout.inputs.size()) {}
 
   Wire& wire(Value value) {
-    auto root = origins.lookup(value);
-    return wires[cast<BlockArgument>(root ? root : value).getArgNumber()];
+    return wires[layout.positions.at(layout.origin(value))];
   }
 
   LogicalResult lower(Operation& op) {
@@ -280,31 +281,53 @@ static StringAttr parameterID(func::FuncOp function, unsigned index) {
 OwningOpRef<DiagramOp> mlir::zx::convertToZX(func::FuncOp function) {
   auto* context = function.getContext();
   context->getOrLoadDialect<mqt::MQTDialect>();
-  context->getOrLoadDialect<ZXDialect>();
-  Circuit circuit(function);
+  DenseMap<Value, Value> origins;
   if (failed(verify(function)) ||
-      failed(qco::verifyLinearity(function, circuit.origins))) {
+      failed(qco::verifyLinearity(function, origins))) {
     return {};
   }
+  zx::detail::CircuitWires layout{origins};
+  if (!function.isExternal()) {
+    for (auto arg : function.getArguments()) {
+      if (isa<qco::QubitType>(arg.getType())) {
+        const auto index = static_cast<unsigned>(layout.inputs.size());
+        layout.positions[arg] = index;
+        layout.inputs.push_back(index);
+      }
+    }
+  }
+  layout.outputs = layout.inputs;
+  if (function.getNumResults() != layout.inputs.size()) {
+    function.emitError("expected only the input qubits as results");
+    return {};
+  }
+  return zx::detail::lowerCircuit(function, layout);
+}
+
+OwningOpRef<DiagramOp>
+mlir::zx::detail::lowerCircuit(func::FuncOp function,
+                               const CircuitWires& layout) {
   if (!function.getBody().hasOneBlock() ||
       !isa<func::ReturnOp>(function.front().back())) {
     function.emitError("expected a single block returning its qubits");
     return {};
   }
-
+  auto* context = function.getContext();
+  context->getOrLoadDialect<ZXDialect>();
+  Circuit circuit(function, layout);
   auto& builder = circuit.builder;
   SmallVector<Attribute> signature;
-  circuit.wires.resize(function.getNumArguments());
   OwningOpRef<DiagramOp> diagram{DiagramOp::create(
       builder, builder.getArrayAttr({}), int64_t{0},
       builder.getDictionaryAttr({}), int64_t{0}, Attribute{})};
   builder.createBlock(&diagram->getBody());
   auto node = NodeType::get(context);
-  unsigned numQubits = 0;
+  for (auto [index, position] : llvm::enumerate(layout.inputs)) {
+    circuit.wires[position].node =
+        InputOp::create(builder, node, index).getNode();
+  }
   for (auto arg : function.getArguments()) {
     if (isa<qco::QubitType>(arg.getType())) {
-      circuit.wires[arg.getArgNumber()].node =
-          InputOp::create(builder, node, numQubits++).getNode();
       continue;
     }
     auto id = parameterID(function, arg.getArgNumber());
@@ -316,21 +339,27 @@ OwningOpRef<DiagramOp> mlir::zx::convertToZX(func::FuncOp function) {
     const NamedAttribute term(id, builder.getI64IntegerAttr(1));
     circuit.angles[arg] = {builder.getDictionaryAttr(term), {}};
   }
-  if (function.getNumResults() != numQubits) {
-    function.emitError("expected only the input qubits as results");
-    return {};
-  }
-
   diagram->setSignatureAttr(builder.getArrayAttr(signature));
   for (auto& op : function.front().without_terminator()) {
+    if (isa<qco::AllocOp, qco::StaticOp, qtensor::AllocOp, qtensor::ExtractOp>(
+            op)) {
+      if (!layout.positions.contains(op.getResults().back())) {
+        op.emitError("expected a program wire");
+        return {};
+      }
+      continue;
+    }
+    if (isa<qco::SinkOp, qtensor::InsertOp, qtensor::DeallocOp,
+            arith::ConstantIndexOp>(op)) {
+      continue;
+    }
     if (failed(circuit.lower(op))) {
       return {};
     }
   }
   builder.setLoc(function.front().back().getLoc());
-  for (auto [index, result] :
-       llvm::enumerate(function.front().back().getOperands())) {
-    auto& wire = circuit.wire(result);
+  for (auto [index, position] : llvm::enumerate(layout.outputs)) {
+    auto& wire = circuit.wires[position];
     wire.flush(builder);
     auto output = OutputOp::create(builder, node, index);
     EdgeOp::create(builder, wire.node, output.getNode(), wire.hadamard);

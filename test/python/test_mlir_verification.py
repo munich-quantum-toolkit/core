@@ -15,7 +15,16 @@ from math import pi
 import pytest
 
 from mqt.core.dd import BasisStates
-from mqt.core.mlir import QCProgram, VerificationMethod, VerificationRelation, VerificationVerdict, verify
+from mqt.core.mlir import (
+    CompilationOptions,
+    OutputFormat,
+    QCProgram,
+    VerificationMethod,
+    VerificationRelation,
+    VerificationVerdict,
+    compile_program,
+    verify,
+)
 
 QUBIT = 'OPENQASM 3; include "stdgates.inc"; qubit q;'
 
@@ -58,6 +67,31 @@ def test_verify_bound_inputs() -> None:
     assert witness.lower_bound == pytest.approx(1)
     assert bound.verify(QUBIT, zero_inputs=[0]).verdict == VerificationVerdict.EQUIVALENT
     assert bound.verify(QUBIT, max_steps=0).verdict == VerificationVerdict.INCONCLUSIVE
+
+
+def test_verify_symbolic_programs() -> None:
+    """Check all angles through QC import, QCO optimization and the standalone API."""
+    source = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+    before = QCProgram.from_openqasm_str(source + "h q; rz(theta) q; h q;")
+    after = compile_program(
+        source + "rx(theta) q;", output=OutputFormat.QCO_OPTIMIZED, options=CompilationOptions(verify=True)
+    )
+    result = before.verify(after)
+    assert result.verdict == VerificationVerdict.EQUIVALENT
+    assert result.distance is None
+    assert result.counterexample is None
+    phase = source + "h q; p(theta) q; h q;"
+    assert (
+        verify(before, phase, method=VerificationMethod.ZX).verdict == VerificationVerdict.EQUIVALENT_UP_TO_GLOBAL_PHASE
+    )
+    assert before.verify(phase.replace("theta", "other")).verdict == VerificationVerdict.UNSUPPORTED
+
+
+def test_verify_literal_precision() -> None:
+    """A stored nonzero angle can be numerically negligible."""
+    rotated = QUBIT + "p(1e-14) q;"
+    assert verify(QUBIT, rotated).verdict == VerificationVerdict.EQUIVALENT
+    assert verify(QUBIT, rotated, method=VerificationMethod.ZX).verdict == VerificationVerdict.NOT_EQUIVALENT
 
 
 def test_verify_selected_readout() -> None:

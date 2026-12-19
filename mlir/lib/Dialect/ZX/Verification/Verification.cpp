@@ -306,13 +306,21 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
     return VerificationVerdict::Unsupported;
   }
   auto b = convertToZX(right);
-  if (!b || !sameParameters(a->getSignature(), b->getSignature())) {
+  if (!b) {
     return VerificationVerdict::Unsupported;
   }
-  if (failed(appendAdjoint(*a, *b, left.getNumResults())) ||
-      failed(detail::simplifyWithBudget(*b, maxRewrites))) {
+  return detail::verifyUnitary(*a, *b, left.getNumResults(), maxRewrites);
+}
+
+VerificationVerdict detail::verifyUnitary(DiagramOp left, DiagramOp right,
+                                          size_t width, int64_t maxRewrites) {
+  if (!sameParameters(left.getSignature(), right.getSignature())) {
+    return VerificationVerdict::Unsupported;
+  }
+  if (failed(appendAdjoint(left, right, width)) ||
+      failed(detail::simplifyWithBudget(right, maxRewrites))) {
     return VerificationVerdict::Inconclusive;
   }
-  return classify(*b, left.getNumResults(), maxRewrites);
+  return classify(right, width, maxRewrites);
 }
 } // namespace mlir::zx
