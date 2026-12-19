@@ -410,21 +410,25 @@ computeOrderedWeylCoordinates(const Matrix4x4& u, uint64_t seed) {
   return std::tuple{uP, p, cs, dReal};
 }
 
+/// Without factors, the chamber keeps identity single-qubit factors and
+/// only its coordinates are meaningful.
 static std::optional<ChamberState>
-buildChamberState(const Matrix4x4& uP, Matrix4x4 p, std::array<double, 3> cs,
-                  const std::array<double, 4>& dReal, double globalPhase) {
-  const Matrix4x4 temp =
-      Matrix4x4::fromDiagonal(std::exp(1i * dReal[0]), std::exp(1i * dReal[1]),
-                              std::exp(1i * dReal[2]), std::exp(1i * dReal[3]));
-
-  Matrix4x4 k1 = uP * p * temp;
-  k1 = magicBasisTransform(k1, /*outOfMagicBasis=*/false);
-
-  Matrix4x4 k2 = p.adjoint();
-  k2 = magicBasisTransform(k2, /*outOfMagicBasis=*/false);
-
-  auto factors1 = decomposeTwoQubitProductGate(k1);
-  auto factors2 = decomposeTwoQubitProductGate(k2);
+buildChamberState(const Matrix4x4& uP, const Matrix4x4& p,
+                  std::array<double, 3> cs, const std::array<double, 4>& dReal,
+                  double globalPhase, bool withFactors) {
+  std::optional<std::tuple<Matrix2x2, Matrix2x2, double>> factors1{
+      std::tuple{Matrix2x2::identity(), Matrix2x2::identity(), 0.}};
+  auto factors2 = factors1;
+  if (withFactors) {
+    const Matrix4x4 temp = Matrix4x4::fromDiagonal(
+        std::exp(1i * dReal[0]), std::exp(1i * dReal[1]),
+        std::exp(1i * dReal[2]), std::exp(1i * dReal[3]));
+    const auto k1 =
+        magicBasisTransform(uP * p * temp, /*outOfMagicBasis=*/false);
+    const auto k2 = magicBasisTransform(p.adjoint(), /*outOfMagicBasis=*/false);
+    factors1 = decomposeTwoQubitProductGate(k1);
+    factors2 = decomposeTwoQubitProductGate(k2);
+  }
   if (!factors1 || !factors2) {
     return std::nullopt;
   }
@@ -501,10 +505,7 @@ buildChamberState(const Matrix4x4& uP, Matrix4x4 p, std::array<double, 3> cs,
 // TwoQubitWeylDecomposition
 //===----------------------------------------------------------------------===//
 
-std::optional<TwoQubitWeylDecomposition>
-TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
-                                  std::optional<double> fidelity,
-                                  uint64_t seed) {
+static void checkFidelity(std::optional<double> fidelity) {
   if (fidelity &&
       (!std::isfinite(*fidelity) || *fidelity < 0.0 || *fidelity > 1.0)) {
     llvm::reportFatalInternalError(llvm::formatv(
@@ -512,14 +513,25 @@ TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
         "(got {0})",
         *fidelity));
   }
+}
 
+static std::optional<ChamberState> chamberOf(const Matrix4x4& unitaryMatrix,
+                                             uint64_t seed, bool withFactors) {
   const auto [u, globalPhase0] = projectToSU4(unitaryMatrix);
-  auto coordinates = computeOrderedWeylCoordinates(u, seed);
+  const auto coordinates = computeOrderedWeylCoordinates(u, seed);
   if (!coordinates) {
     return std::nullopt;
   }
   const auto& [uP, p, cs, dReal] = *coordinates;
-  const auto chamber = buildChamberState(uP, p, cs, dReal, globalPhase0);
+  return buildChamberState(uP, p, cs, dReal, globalPhase0, withFactors);
+}
+
+std::optional<TwoQubitWeylDecomposition>
+TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
+                                  std::optional<double> fidelity,
+                                  uint64_t seed) {
+  checkFidelity(fidelity);
+  const auto chamber = chamberOf(unitaryMatrix, seed, /*withFactors=*/true);
   if (!chamber) {
     return std::nullopt;
   }
@@ -544,6 +556,35 @@ TwoQubitWeylDecomposition::create(const Matrix4x4& unitaryMatrix,
   }
 
   return decomposition;
+}
+
+std::optional<std::array<double, 3>>
+TwoQubitWeylDecomposition::weylCoordinates(const Matrix4x4& unitaryMatrix,
+                                           std::optional<double> fidelity,
+                                           uint64_t seed) {
+  checkFidelity(fidelity);
+  // Without factors there is no reconstruction to check. Reject the
+  // near-unitary inputs that @ref create rejects by testing unitarity.
+  if (!(unitaryMatrix * unitaryMatrix.adjoint()).isIdentity(WEYL_TOLERANCE)) {
+    return std::nullopt;
+  }
+  const auto chamber = chamberOf(unitaryMatrix, seed, /*withFactors=*/false);
+  if (!chamber) {
+    return std::nullopt;
+  }
+  // Specialization only adjusts the identity factors here.
+  TwoQubitWeylDecomposition decomposition;
+  decomposition.a_ = chamber->a;
+  decomposition.b_ = chamber->b;
+  decomposition.c_ = chamber->c;
+  decomposition.k1l_ = chamber->k1l;
+  decomposition.k2l_ = chamber->k2l;
+  decomposition.k1r_ = chamber->k1r;
+  decomposition.k2r_ = chamber->k2r;
+  if (fidelity && !decomposition.applySpecialization(*fidelity)) {
+    return std::nullopt;
+  }
+  return decomposition.coordinates();
 }
 
 Matrix4x4 TwoQubitWeylDecomposition::unitaryMatrix() const {
