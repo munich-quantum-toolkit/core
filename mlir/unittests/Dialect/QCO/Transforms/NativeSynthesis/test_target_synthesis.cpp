@@ -3235,7 +3235,7 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionPreservesNativeSymbolicRuns) {
     const auto before = printModule(*moduleOp);
     ASSERT_TRUE(mlir::succeeded(
         runPass(*moduleOp, mlir::qco::createFuseSingleQubitUnitaryRuns(
-                               {.basis = "u", .useTarget = useTarget}))));
+                               {.useTarget = useTarget, .basis = "u"}))));
     ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
     ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
     EXPECT_EQ(countOps<UOp>(*moduleOp), useTarget ? 2U : 1U);
