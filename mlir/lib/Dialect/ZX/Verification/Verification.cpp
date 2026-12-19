@@ -176,7 +176,83 @@ OwningOpRef<DiagramOp> buildMiter(DiagramOp left, DiagramOp right) {
   return result;
 }
 
-static VerificationVerdict classify(DiagramOp miter) {
+// A unitary on k wires is a scalar identity iff |tr(U)| = 2^k.
+// Pair ports by index. Direct identity wires cancel against normalization.
+static void closeTrace(DiagramOp miter, size_t width) {
+  auto& body = miter.getBody();
+  SmallVector<OutputOp> outputs(width);
+  for (auto out : body.getOps<OutputOp>()) {
+    outputs[out.getIndex()] = out;
+  }
+  for (auto in : llvm::make_early_inc_range(body.getOps<InputOp>())) {
+    auto out = outputs[in.getIndex()];
+    auto [a, end] = incident(in.getNode());
+    if (end != out.getNode()) {
+      auto b = incident(out.getNode()).first;
+      out.getNode().replaceAllUsesWith(end);
+      b.setHadamard(a.getHadamard() != b.getHadamard());
+    }
+    a.erase();
+    out.erase();
+    in.erase();
+  }
+}
+
+// Each spider contributes at most 2 to the sum, each H edge 1/√2.
+// Saturation for all bindings would require no relative phases or
+// interactions, leaving the graph empty after simplification.
+static bool traceTooSmall(DiagramOp miter, int64_t target) {
+  auto spiders = miter.getBody().getOps<ZSpiderOp>();
+  const auto count = static_cast<int64_t>(llvm::range_size(spiders));
+  target -= 2 * count;
+  for (auto edge : miter.getBody().getOps<EdgeOp>()) {
+    if (!edge.getHadamard()) {
+      return false; // Phase overflow prevented fusion.
+    }
+    ++target;
+  }
+  const auto power = miter.getSqrt2Power();
+  if (power <= target) {
+    return true;
+  }
+
+  if (power > target + count / 2) {
+    return false; // Each selected spider needs a distinct outside bit.
+  }
+
+  // Reserve a fresh neighbor per selected spider. The triangular cut
+  // makes the outside parities uniform, so summing the selected bits
+  // saves a factor of √2 each by Parseval. Non-Clifford phases make
+  // the bound strict for some binding (see the ZX verification docs).
+  llvm::SmallDenseSet<Value> seen;
+  llvm::SmallDenseSet<Value> reserved;
+  for (auto z : spiders) {
+    auto node = z.getNode();
+    if (reserved.contains(node) ||
+        (!z.getRadianOffsetAttr() && z.getCoefficients().empty() &&
+         z.getPiQuarters() % 2 == 0)) {
+      continue;
+    }
+    Value pivot;
+    for (auto& use : node.getUses()) {
+      auto bit = use.getOwner()->getOperand(1U - use.getOperandNumber());
+      if (seen.insert(bit).second && !pivot) {
+        pivot = bit;
+      }
+    }
+    if (pivot) {
+      seen.insert(node);
+      reserved.insert(pivot);
+      if (++target == power) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static VerificationVerdict classify(DiagramOp miter, size_t width,
+                                    int64_t remaining) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
   size_t indirect = 0;
@@ -192,16 +268,25 @@ static VerificationVerdict classify(DiagramOp miter) {
 
   // Unitarity forbids two inputs (or outputs) on one spider: that would
   // reduce rank. At equality every spider carries one input and one output.
+  int64_t target = 0;
   if (indirect != llvm::range_size(body.getOps<ZSpiderOp>())) {
-    return Inconclusive;
-  }
-  // Up to local Hadamards and a permutation this is a diagonal phase.
-  // At a fixed point each remaining spider has a nonzero phase or a
-  // distinct CZ interaction. Neither can be scalar for all assignments.
-  if (indirect != 0) {
+    closeTrace(miter, width);
+    if (failed(detail::simplifyWithBudget(miter, remaining))) {
+      return Inconclusive;
+    }
+    target = 2 * static_cast<int64_t>(indirect);
+    if (!body.getOps().empty()) {
+      return traceTooSmall(miter, target) ? NotEquivalent : Inconclusive;
+    }
+    if (miter.getSqrt2Power() < target) {
+      return NotEquivalent;
+    }
+  } else if (indirect != 0) {
+    // Up to local Hadamards and a permutation this is a diagonal phase.
+    // Each remaining spider has a nonzero phase or a distinct CZ interaction.
     return NotEquivalent;
   }
-  if (miter.getSqrt2Power() != 0) {
+  if (miter.getSqrt2Power() != target) {
     return Inconclusive;
   }
   return miter.getScalarPiEighths() % 16 == 0 &&
@@ -225,9 +310,9 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
     return VerificationVerdict::Unsupported;
   }
   if (failed(appendAdjoint(*a, *b, left.getNumResults())) ||
-      failed(simplifyZX(*b, maxRewrites))) {
+      failed(detail::simplifyWithBudget(*b, maxRewrites))) {
     return VerificationVerdict::Inconclusive;
   }
-  return classify(*b);
+  return classify(*b, left.getNumResults(), maxRewrites);
 }
 } // namespace mlir::zx
