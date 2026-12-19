@@ -114,7 +114,6 @@ std::vector<intptr_t> CircuitRecorder::allocate(size_t count) {
       compiler_ = mlir::createCompilerContext();
     }
     builder_ = std::make_unique<mlir::qc::QCProgramBuilder>(compiler_.get());
-    builder_->initialize();
     initialState_ = true;
   }
   // Recycle physical slots only after resetting them. Logical IDs never

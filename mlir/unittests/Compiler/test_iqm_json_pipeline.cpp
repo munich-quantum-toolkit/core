@@ -122,7 +122,6 @@ TEST(IQMJSONPipelineTest, DiscardsPhaseForTheRequestedIQMOutput) {
 TEST(IQMJSONPipelineTest, PreservesReversedStoresToDistinctOutputRegisters) {
   auto context = createCompilerContext();
   qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto q0 = builder.allocQubit();
   auto q1 = builder.allocQubit();
   auto r0 = builder.allocClassicalBitRegister(1);

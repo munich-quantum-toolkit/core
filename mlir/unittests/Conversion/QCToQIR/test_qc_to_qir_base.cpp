@@ -89,7 +89,6 @@ static void expectFollowingXIsUncontrolled(
   context.loadDialect<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
                       LLVM::LLVMDialect>();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto control = builder.allocQubit();
   auto target = builder.allocQubit();
   buildModifier(builder, control, target);
@@ -112,7 +111,6 @@ static void expectFollowingXIsUncontrolled(
 
 TEST_F(QCToQIRBaseNativeTest, RejectsExplicitRuntimeAssertions) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   cf::AssertOp::create(builder, builder.getUnknownLoc(),
                        builder.boolConstant(false),
                        "unsupported runtime precondition");
@@ -123,7 +121,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsExplicitRuntimeAssertions) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsMeasurementFeedbackDuringConversion) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto control = builder.allocQubit();
   auto target = builder.allocQubit();
   builder.h(control);
@@ -139,7 +136,6 @@ TEST_F(QCToQIRBaseNativeTest, CtrlBodyCardinalityIgnoresClassicalOps) {
   for (uint32_t numUnitaries : {0U, 1U, 2U}) {
     SCOPED_TRACE(numUnitaries);
     qc::QCProgramBuilder builder(&context);
-    builder.initialize();
     auto control = builder.allocQubit();
     auto target = builder.allocQubit();
     builder.ctrl(control, target, [&](Value argument) {
@@ -182,7 +178,6 @@ TEST_F(QCToQIRBaseNativeTest, CtrlBodyCardinalityIgnoresClassicalOps) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsReorderedOverlappingOutputStores) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q0 = builder.allocQubit();
   auto q1 = builder.allocQubit();
   auto reg = builder.allocClassicalBitRegister(1);
@@ -201,7 +196,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsReorderedOverlappingOutputStores) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsMultiBlockEntryFunctionWithoutMutation) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto moduleOp = builder.finalize();
   ASSERT_TRUE(moduleOp);
   auto entryPoint = moduleOp->lookupSymbol<func::FuncOp>("main");
@@ -225,7 +219,6 @@ static void expectMeasurementOrderRejected(
   context.loadDialect<qc::QCDialect, arith::ArithDialect, func::FuncDialect,
                       LLVM::LLVMDialect, memref::MemRefDialect>();
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto result = buildProgram(builder);
 
   auto moduleOp = builder.finalize(result);
@@ -359,7 +352,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsRepeatedMeasurementThroughRegisterAlias) {
 
 TEST_F(QCToQIRBaseNativeTest, RegisterLoadsPreserveQubitIdentity) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto qubits = builder.allocQubitRegister(1);
   builder.x(qubits[0]);
   auto result = builder.measure(
@@ -385,7 +377,6 @@ TEST_F(QCToQIRBaseNativeTest, RegisterLoadsPreserveQubitIdentity) {
 
 TEST_F(QCToQIRBaseNativeTest, AllowsGateAfterMeasurementOnIndependentQubit) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto qubits = builder.allocQubitRegister(4);
   auto result = builder.measure(qubits[0]);
   builder.x(qubits[1]);
@@ -421,7 +412,6 @@ TEST_F(QCToQIRBaseNativeTest, ControlledBarrierDoesNotControlFollowingGate) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsResidualClassicalComputations) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto value = builder.intConstant(7);
   auto count = math::CtPopOp::create(builder, value);
   auto angle = arith::UIToFPOp::create(builder, builder.getF64Type(), count);
@@ -434,7 +424,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsResidualClassicalComputations) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsRuntimeControlArrays) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto control0 = builder.allocQubit();
   auto control1 = builder.allocQubit();
   auto control2 = builder.allocQubit();
@@ -484,7 +473,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnsupportedEntryOutputs) {
   for (uint32_t shape = 0; shape < names.size(); ++shape) {
     SCOPED_TRACE(names[shape]);
     qc::QCProgramBuilder builder(&context);
-    builder.initialize();
     SmallVector<Value> outputs;
     if (shape == 0) {
       auto first = builder.allocClassicalBitRegister(1);
@@ -519,7 +507,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnsupportedEntryOutputs) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementClassicalStore) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto c = builder.allocClassicalBitRegister(1);
   builder.storeClassicalBit(builder.boolConstant(true), c, 0);
 
@@ -537,7 +524,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnmeasuredOutputBits) {
        {cbit::Initialization::Zero, cbit::Initialization::Undefined}) {
     for (bool partiallyMeasured : {false, true}) {
       qc::QCProgramBuilder builder(&context);
-      builder.initialize();
       auto c = builder.allocClassicalBitRegister(2, {}, initialization);
       if (partiallyMeasured) {
         builder.measure(builder.allocQubit(), c, 1);
@@ -553,7 +539,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsUnmeasuredOutputBits) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementStoreAfterMeasurement) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   builder.measure(q, c, 0);
@@ -570,7 +555,6 @@ TEST_F(QCToQIRBaseNativeTest, RejectsNonMeasurementStoreAfterMeasurement) {
 
 TEST_F(QCToQIRBaseNativeTest, RejectsDynamicClassicalRegisterIndex) {
   qc::QCProgramBuilder builder(&context);
-  builder.initialize();
   auto q = builder.allocQubit();
   auto c = builder.allocClassicalBitRegister(1);
   auto unknown = LLVM::UndefOp::create(builder, builder.getI64Type());

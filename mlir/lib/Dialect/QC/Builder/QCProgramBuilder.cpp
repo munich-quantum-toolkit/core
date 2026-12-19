@@ -180,24 +180,13 @@ QCProgramBuilder::QCProgramBuilder(MLIRContext* context)
     : ImplicitLocOpBuilder(
           FileLineColLoc::get(context, "<qc-program-builder>", 1, 1), context),
       moduleOp_(ModuleOp::create(*this)) {
-  getContext()->loadDialect<cbit::CBitDialect, mqt::MQTDialect, QCDialect>();
-}
-
-void QCProgramBuilder::initialize() {
-  checkFinalized();
-  // Set insertion point to the module body
+  context->loadDialect<cbit::CBitDialect, func::FuncDialect, mqt::MQTDialect,
+                       QCDialect>();
   setInsertionPointToStart(moduleOp_->getBody());
-
-  // Create main function as entry point
-  auto funcType = getFunctionType({}, {});
-  auto mainFunc = func::FuncOp::create(*this, "main", funcType);
-
+  auto mainFunc = func::FuncOp::create(*this, "main", getFunctionType({}, {}));
   mqt::setEntryPoint(mainFunc);
-
-  // Create entry block and set insertion point
-  auto& entryBlock = mainFunc.getBody().emplaceBlock();
-  allocations.entryBlock = &entryBlock;
-  setInsertionPointToStart(&entryBlock);
+  setInsertionPointToStart(mainFunc.addEntryBlock());
+  allocations.entryBlock = getInsertionBlock();
 }
 
 func::FuncOp QCProgramBuilder::createFunction(
@@ -207,8 +196,7 @@ func::FuncOp QCProgramBuilder::createFunction(
   auto moduleOp = *moduleOp_;
   auto mainFunc = mqt::getEntryPoint(moduleOp);
   if (!mainFunc) {
-    llvm::reportFatalUsageError(
-        "QCProgramBuilder must be initialized before creating a function");
+    llvm::reportFatalUsageError("Could not find entry-point function");
   }
   if (SymbolTable::lookupSymbolIn(moduleOp, name) != nullptr) {
     llvm::reportFatalUsageError("Function name is already defined");
@@ -1064,7 +1052,6 @@ OwningOpRef<ModuleOp> QCProgramBuilder::build(
     MLIRContext* context,
     const function_ref<SmallVector<Value>(QCProgramBuilder&)>& buildFunc) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }
@@ -1073,7 +1060,6 @@ OwningOpRef<ModuleOp> QCProgramBuilder::build(
     MLIRContext* context,
     const function_ref<Value(QCProgramBuilder&)>& buildFunc) {
   QCProgramBuilder builder(context);
-  builder.initialize();
   auto result = buildFunc(builder);
   return builder.finalize(result);
 }

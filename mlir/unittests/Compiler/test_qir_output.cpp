@@ -441,7 +441,6 @@ TEST_F(CompilerPipelineTest, KeepsUnrelatedMeasurementFusedWhenHandlesMerge) {
   for (const bool writable : {false, true}) {
     SCOPED_TRACE(writable);
     QCProgramBuilder builder(context.get());
-    builder.initialize();
     auto first = builder.allocClassicalBitRegister(1, "first");
     auto independent = builder.allocClassicalBitRegister(1, "independent");
     auto unwritten = builder.allocClassicalBitRegister(1, "unwritten");
@@ -497,7 +496,6 @@ TEST_F(CompilerPipelineTest, PreservesRepeatedQIROutputsAndLabels) {
   // Together the two shots distinguish all four measurement sources.
   for (const unsigned mask : {1U, 2U}) {
     QCProgramBuilder builder(context.get());
-    builder.initialize();
     SmallVector<Value> registers;
     SmallVector<Value> bits;
     for (StringRef name : {"c", "c_0", "named_result"}) {
@@ -1600,7 +1598,6 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
        {"confirmed", "unknown", "absent", "constrained"}) {
     SCOPED_TRACE(support.str());
     QCProgramBuilder builder(context.get());
-    builder.initialize();
     auto qubit = builder.allocQubit();
     auto bits = builder.allocClassicalBitRegister(3);
     builder.storeClassicalBit(builder.boolConstant(true), bits, 0);

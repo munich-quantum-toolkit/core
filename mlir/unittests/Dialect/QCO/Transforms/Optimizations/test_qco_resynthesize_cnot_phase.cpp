@@ -97,7 +97,6 @@ protected:
   void SetUp() override {
     context.loadDialect<QCODialect, func::FuncDialect, arith::ArithDialect,
                         qtensor::QTensorDialect>();
-    builder.initialize();
   }
 
   static LogicalResult run(ModuleOp moduleOp,
@@ -360,7 +359,6 @@ TEST_F(CNOTPhaseResynthesisTest, RetainsCompetingParityNetworks) {
   // entanglers and two layers, independent of the target basis.
   const auto network = [&](unsigned pairs) {
     QCOProgramBuilder circuit(&context);
-    circuit.initialize();
     auto q = staticQubits(circuit, 2);
     for (unsigned i = 0; i < pairs; ++i) {
       cx(circuit, q, 0, 1);
@@ -385,7 +383,6 @@ TEST_F(CNOTPhaseResynthesisTest, BreaksCountTiesByTwoQubitDepth) {
   // layers even with a pair of cancelling Z gates on the first wire.
   const auto network = [&](bool parallel) {
     QCOProgramBuilder circuit(&context);
-    circuit.initialize();
     auto q = staticQubits(circuit, 4);
     cx(circuit, q, 0, 2);
     cx(circuit, q, parallel ? 1 : 0, 3);
@@ -413,7 +410,6 @@ TEST_F(CNOTPhaseResynthesisTest, LimitLogicalDepthAgainstTheInput) {
   // original depth, even though the first is shallower than the second.
   const auto network = [&](unsigned pairs, unsigned layers) {
     QCOProgramBuilder circuit(&context);
-    circuit.initialize();
     auto q = staticQubits(circuit, 2 * pairs);
     for (unsigned i = 0; i < pairs; ++i) {
       cx(circuit, q, 2 * i, 2 * i + 1);
@@ -527,7 +523,6 @@ TEST_F(CNOTPhaseResynthesisTest, RandomParityGadgetsAndResidualMaps) {
   for (unsigned trial = 0; trial < 50; ++trial) {
     SCOPED_TRACE(trial);
     QCOProgramBuilder randomBuilder(&context);
-    randomBuilder.initialize();
     auto qubits = staticQubits(randomBuilder, 5);
     for (unsigned i = 0; i < 15; ++i) {
       const auto target = rng() % 5U;
@@ -555,7 +550,6 @@ TEST_F(CNOTPhaseResynthesisTest, RandomCircuitsPreserveCompleteMatrices) {
   for (unsigned trial = 0; trial < 100; ++trial) {
     SCOPED_TRACE(trial);
     QCOProgramBuilder randomBuilder(&context);
-    randomBuilder.initialize();
     const auto width = 2U + trial % 4U;
     auto qubits = staticQubits(randomBuilder, width);
     for (unsigned i = 0; i < 50; ++i) {

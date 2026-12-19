@@ -69,7 +69,6 @@ protected:
 
 TEST_F(TensorWireTest, Traversal) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   constexpr int64_t n = 3;
   auto tensor0 = builder.qtensorAlloc(n);
@@ -167,7 +166,6 @@ TEST_F(TensorWireTest, Traversal) {
 
 TEST_F(TensorWireTest, SplitsAndJoinsStartNewChains) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto input = builder.qtensorAlloc(3);
   auto [left, right] = builder.qtensorSplit(input, 1);
   auto output = builder.qtensorJoin(left, right);

@@ -106,7 +106,6 @@ public:
         qc::QCDialect, arith::ArithDialect, cf::ControlFlowDialect,
         func::FuncDialect, math::MathDialect, memref::MemRefDialect,
         scf::SCFDialect, ub::UBDialect, bufferization::BufferizationDialect>();
-    builder.initialize();
     for (const auto& alias : program.aliases) {
       collectRegisterView(alias);
     }

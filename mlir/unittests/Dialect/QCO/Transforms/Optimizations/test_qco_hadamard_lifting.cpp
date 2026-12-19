@@ -59,9 +59,6 @@ protected:
                     memref::MemRefDialect>();
     context.appendDialectRegistry(registry);
     context.loadAllAvailableDialects();
-
-    programBuilder.initialize();
-    referenceBuilder.initialize();
   }
 
   /// Adds the hadamardLiftingPass to the current context and runs it.

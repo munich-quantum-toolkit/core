@@ -2703,7 +2703,6 @@ mlir::QCProgram importCircuit(const nb::handle circuit, const bool native,
   auto& context = batch.context;
   const auto layout = ignoreLayout ? std::nullopt : view->layout();
   mlir::qc::QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto function = llvm::cast<mlir::func::FuncOp>(
       builder.getInsertionBlock()->getParentOp());
   llvm::SmallVector<mlir::DictionaryAttr> parameterAttributes;

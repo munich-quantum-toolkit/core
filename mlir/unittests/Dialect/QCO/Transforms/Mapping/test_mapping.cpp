@@ -561,7 +561,6 @@ TEST_F(MappingPassFixture, RouteBeforeLaterClassicalControl) {
       NativeOperations::unrestricted()));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   auto q0 = builder.allocQubit();
   auto q1 = builder.allocQubit();
@@ -672,7 +671,6 @@ TEST_F(MappingPassFixture, EmptyProgramNeedsNoPlacementWorkspace) {
 
 TEST_F(MappingPassFixture, RequiresTypedTargetEnvironment) {
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   builder.sink(builder.allocQubit());
   auto input = builder.finalize();
 
@@ -703,7 +701,6 @@ TEST_F(MappingPassFixture, MapTopologyOnlyWithEmptyOperationSet) {
                              NativeOperations::fromOperations({})));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> qubits(size);
   SmallVector<Value> bits(size);
@@ -759,7 +756,6 @@ TEST_F(MappingPassFixture,
                              NativeOperations::fromOperations({})));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   auto q0 = builder.allocQubit();
   auto q1 = builder.allocQubit();
@@ -798,7 +794,6 @@ TEST_F(MappingPassFixture, RouteIndependentControlAfterTerminalWire) {
   for (const bool measure : {false, true}) {
     SCOPED_TRACE(measure);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto q0 = builder.allocQubit();
     auto q1 = builder.allocQubit();
     auto q2 = builder.allocQubit();
@@ -828,7 +823,6 @@ TEST_F(MappingPassFixture, RouteControlAcrossTensorWireBoundaries) {
   for (const bool lateExtract : {false, true}) {
     SCOPED_TRACE(lateExtract ? "late extract" : "early insert");
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     Value tensor = builder.qtensorAlloc(3);
     Value q0;
     Value q1;
@@ -890,7 +884,6 @@ TEST_F(MappingPassFixture,
     for (size_t budget : {size_t{0}, size_t{1024} * 1024}) {
       for (bool measureAll : {false, true}) {
         QCOProgramBuilder builder(context.get());
-        builder.initialize();
         auto bits = builder.allocClassicalBitRegister(3);
         Value tensor = builder.qtensorAlloc(3);
         SmallVector<Value> qubits(3);
@@ -955,7 +948,6 @@ TEST_F(MappingPassFixture, RouteControlAfterConsecutiveMeasurements) {
       3, Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
       NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto q0 = builder.allocQubit();
   auto q1 = builder.allocQubit();
   auto q2 = builder.allocQubit();
@@ -1053,7 +1045,6 @@ TEST_F(MappingPassFixture,
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                              NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocClassicalBitRegister(1);
   Value index = arith::ConstantIndexOp::create(builder, 0);
   auto q0 = builder.allocQubit();
@@ -1089,7 +1080,6 @@ TEST_F(MappingPassFixture, KeepMeasurementRunTerminalAfterEarlierRegisterRead) {
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                              NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocClassicalBitRegister(1);
   Value index = arith::ConstantIndexOp::create(builder, 0);
   auto q0 = builder.allocQubit();
@@ -1123,7 +1113,6 @@ TEST_F(MappingPassFixture, PreserveMeasurementsWhenExtendingRegions) {
   for (StringRef kind : {"for", "while", "if"}) {
     SCOPED_TRACE(kind.str());
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto reg = builder.allocClassicalBitRegister(1);
     auto qubit = builder.x(builder.allocQubit());
     MeasureOp measurement;
@@ -1185,7 +1174,6 @@ TEST_F(MappingPassFixture, RouteControlFromConsecutiveMeasurementResults) {
     for (const size_t controlIndex : {size_t{0}, numMeasurements - 1}) {
       SCOPED_TRACE(controlIndex);
       QCOProgramBuilder builder(context.get());
-      builder.initialize();
       auto reg = builder.allocClassicalBitRegister(1);
       Value index = arith::ConstantIndexOp::create(builder, 0);
       auto q0 = builder.allocQubit();
@@ -1232,7 +1220,6 @@ TEST_F(MappingPassFixture, KeepMeasurementStoreBeforeConditionalOverwrite) {
       3, Connectivity::fromCouplings({{0, 1}, {1, 2}, {0, 2}}),
       NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto reg = builder.allocClassicalBitRegister(1);
   Value index = arith::ConstantIndexOp::create(builder, 0);
   auto q0 = builder.allocQubit();
@@ -1271,7 +1258,6 @@ TEST_F(MappingPassFixture, KeepOutputOnlyRegisterMeasurementsTerminal) {
   for (const bool returnRead : {false, true}) {
     SCOPED_TRACE(returnRead);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto reg = builder.allocClassicalBitRegister(1);
     Value index = arith::ConstantIndexOp::create(builder, 0);
     auto q0 = builder.allocQubit();
@@ -1321,7 +1307,6 @@ TEST_F(MappingPassFixture, PreserveNoncontiguousTargetSiteIds) {
       NativeOperations::fromOperations({})));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> qubits(size);
   SmallVector<Value> bits(size);
@@ -1365,7 +1350,6 @@ TEST_F(MappingPassFixture, PlaceNoncontiguousTargetCompactly) {
                              NativeOperations::unrestricted()));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   const auto inputQubit = builder.h(builder.allocQubit());
   const auto [qubit, bit] = builder.measure(inputQubit);
   builder.sink(qubit);
@@ -1398,7 +1382,6 @@ TEST_F(MappingPassFixture, PlaceTensorOnFirstTargetSites) {
       NativeOperations::unrestricted()));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   Value tensor = builder.qtensorAlloc(2);
   Value first;
   Value second;
@@ -1438,7 +1421,6 @@ TEST_F(MappingPassFixture, RejectNonExplicitTopologyBeforeMutation) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       2, Connectivity::allToAll(), NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.h(builder.allocQubit());
   builder.sink(qubit);
   auto moduleOp = builder.finalize();
@@ -1461,7 +1443,6 @@ TEST_F(MappingPassFixture, RejectOversizedPlacementBeforeMutation) {
   const auto target = llvm::cantFail(CompilerTarget::create(
       1, Connectivity::allToAll(), NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto first = builder.allocQubit();
   auto second = builder.allocQubit();
   builder.sink(first);
@@ -1486,7 +1467,6 @@ TEST_F(MappingPassFixture, RejectIndexCapacityBeforeMutation) {
   for (const bool placement : {false, true}) {
     SCOPED_TRACE(placement);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     builder.sink(builder.allocQubit());
     auto moduleOp = builder.finalize();
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -1521,7 +1501,6 @@ TEST_F(MappingPassFixture, KeepWorkspaceSparseOnLargeTarget) {
       NativeOperations::unrestricted()));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> bits(2);
   const auto inputQ0 = builder.allocQubit();
@@ -1671,7 +1650,6 @@ TEST_F(MappingPassFixture, MapScalarAllocation) {
   const auto target = getSquareGridTarget(3);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   Value q0;
   Value c0;
   q0 = builder.allocQubit();
@@ -1698,7 +1676,6 @@ TEST_F(MappingPassFixture, ExchangingIfArmsPreservesRoutingCost) {
   const auto target = getSquareGridTarget(3);
   const auto countSwaps = [&](bool first) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     SmallVector<Value> wires{
         builder.allocQubit(),
         builder.allocQubit(),
@@ -1736,7 +1713,6 @@ TEST_F(MappingPassFixture, ExpandNonAdjacentTwoQubitIfOnLineTarget) {
       CompilerTarget::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                              NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value q0 = builder.allocQubit();
   Value q1 = builder.allocQubit();
@@ -1774,7 +1750,6 @@ TEST_F(MappingPassFixture, MapMixedScalarAndTensorAllocations) {
   const auto target = getSquareGridTarget(3);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value scalar = builder.allocQubit();
   Value tensor = builder.qtensorAlloc(2);
@@ -1812,7 +1787,6 @@ TEST_F(MappingPassFixture, MapProgramAfterQubitReuse) {
   const auto target = getSquareGridTarget(3);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   Value q0 = builder.allocQubit();
   q0 = builder.h(q0);
   Value bit0;
@@ -1848,7 +1822,6 @@ TEST_F(MappingPassFixture, FailNestedHigherArityUnitary) {
   const auto target = getSquareGridTarget(2);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits{
       builder.allocQubit(),
       builder.allocQubit(),
@@ -1891,7 +1864,6 @@ TEST_F(MappingPassFixture, FailNoExtractAfterInsert) {
   const auto target = getSquareGridTarget(2);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor0 = builder.qtensorAlloc(1);
 
@@ -1921,7 +1893,6 @@ TEST_F(MappingPassFixture, FailTooManyQubitsForArch) {
   SmallVector<Value> qubits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
 
@@ -1950,7 +1921,6 @@ TEST_F(MappingPassFixture, MapFlatGHZ) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   auto tensor = builder.qtensorAlloc(3);
   for (int64_t i = 0; i < size; ++i) {
@@ -1992,7 +1962,6 @@ TEST_F(MappingPassFixture, MapLoopBasedGHZByUnrolling) {
   pm.addPass(createMappingPass(MappingPassOptions{.ntrials = 1}));
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
 
@@ -2029,7 +1998,6 @@ TEST_F(MappingPassFixture, MapGroverLike) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(4);
   Value flagTensor = builder.qtensorAlloc(1);
@@ -2092,7 +2060,6 @@ TEST_F(MappingPassFixture, MapParallelLoops) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
   for (int64_t i = 0; i < size; ++i) {
@@ -2590,7 +2557,6 @@ TEST_F(MappingPassFixture, MapSABRECircuit) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensorUp = builder.qtensorAlloc(4);
   Value tensorDown = builder.qtensorAlloc(2);
@@ -2662,7 +2628,6 @@ TEST_F(MappingPassFixture, MapBranchingGHZ) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
   for (int64_t i = 0; i < size; ++i) {
@@ -2712,7 +2677,6 @@ TEST_F(MappingPassFixture, MapDoUntil) {
   const auto size = 4;
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
   SmallVector<Value> qubits(size);
@@ -2776,7 +2740,6 @@ TEST_F(MappingPassFixture, MapNestedForSwitch) {
   std::mt19937 gen(42);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   Value tensor = builder.qtensorAlloc(size);
   SmallVector<Value> qubits(size);
@@ -2871,7 +2834,6 @@ TEST_F(MappingPassFixture, MapPaddedCXCZGrid) {
   SmallVector<Value> bits(size);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   for (size_t i = 0; i < size; ++i) {
     qubits[i] = builder.allocQubit();
@@ -2895,7 +2857,6 @@ TEST_F(MappingPassFixture, EmbedInteractionHubWithIdleQubitAndSpareSite) {
       6, Connectivity::fromCouplings({{2, 0}, {2, 1}, {2, 3}, {2, 4}, {2, 5}}),
       NativeOperations::unrestricted()));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits;
   for (size_t i = 0; i < 5; ++i) {
     qubits.push_back(builder.h(builder.allocQubit()));
@@ -2933,7 +2894,6 @@ TEST_F(MappingPassFixture, KeepExecutableIdentityAcrossTrialOptions) {
   for (const size_t numQubits : {size_t{0}, size_t{1}, size_t{3}}) {
     SCOPED_TRACE(numQubits);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     SmallVector<Value> qubits;
     SmallVector<Value> bits(numQubits);
     for (size_t i = 0; i < numQubits; ++i) {
@@ -2994,7 +2954,6 @@ TEST_F(MappingPassFixture, EmbedShuffledInteractionPathWithoutSwaps) {
   std::mt19937_64 rng(42);
   std::shuffle(order.begin(), order.end(), rng);
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits;
   for (size_t i = 0; i < numQubits; ++i) {
     qubits.push_back(builder.h(builder.allocQubit()));
@@ -3465,7 +3424,6 @@ TEST_F(MappingPassFixture, PreserveBasisStatesWithTinySearchMemory) {
 TEST_F(MappingPassFixture, ScoreGreedyLayoutWithoutRefinement) {
   const auto target = getSquareGridTarget(2);
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits;
   for (size_t i = 0; i < 4; ++i) {
     qubits.push_back(builder.h(builder.allocQubit()));
@@ -3531,7 +3489,6 @@ TEST_F(MappingPassFixture, PlaceGridWithOneExtraInteraction) {
 TEST_F(MappingPassFixture, RefineLadderPlacementOnLargerGrid) {
   const auto target = withNativeBasis(getSquareGridTarget(5), "cx");
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits(14);
   for (auto& qubit : qubits) {
     qubit = builder.allocQubit();
@@ -3560,7 +3517,6 @@ TEST_F(MappingPassFixture, PlaceCountedLoopInteractionsWithoutRouting) {
   for (const bool nested : {false, true}) {
     SCOPED_TRACE(nested);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto bits = builder.allocClassicalBitRegister(3);
     SmallVector<Value> qubits;
     for (size_t i = 0; i < 3; ++i) {
@@ -3705,7 +3661,6 @@ TEST_F(MappingPassFixture, ProduceStableOutputForFixedSeed) {
 
   for (size_t repetition = 0; repetition < repetitions; ++repetition) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
 
     SmallVector<Value> qubits((target.numSites() + 1) / 2);
     for (Value& qubit : qubits) {
@@ -3738,7 +3693,6 @@ TEST_F(MappingPassFixture, ProduceStableOutputForFixedSeed) {
 TEST_F(MappingPassFixture, RouteAcrossIntermediateBarrier) {
   const auto target = withNativeBasis(getSquareGridTarget(2), "cz");
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto bits = builder.allocClassicalBitRegister(4);
   SmallVector<Value> q(4);
   for (auto& wire : q) {
@@ -3786,7 +3740,6 @@ TEST_F(MappingPassFixture, MapCircuitWithQubitPairBlock) {
   const auto target = getSquareGridTarget(3);
 
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
 
   SmallVector<Value> qubits(5);
   for (size_t i = 0; i < 5; ++i) {
@@ -4073,7 +4026,6 @@ TEST_F(MappingPassFixture, RejectInvalidOptionsBeforeMutation) {
            MappingPassOptions{.alpha = std::numeric_limits<float>::quiet_NaN()},
        }) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     builder.sink(builder.allocQubit());
     auto moduleOp = builder.finalize();
     ASSERT_TRUE(succeeded(verify(*moduleOp)));
@@ -4103,7 +4055,6 @@ TEST_F(MappingPassFixture, LookaheadAllocationFollowsCircuitSize) {
            std::numeric_limits<size_t>::max(),
        }) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto [control, targetQubit] =
         builder.cx(builder.allocQubit(), builder.allocQubit());
     builder.sink(control);
@@ -4126,7 +4077,6 @@ TEST_F(MappingPassFixture, DefaultSearchBudgetIsIndependentOfThreading) {
 
   const auto target = getSquareGridTarget(3);
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   SmallVector<Value> qubits;
   for (size_t i = 0; i < 5; ++i) {
     qubits.push_back(builder.allocQubit());
@@ -4391,7 +4341,6 @@ TEST_F(MappingPassFixture, ScoreAdjacentLayoutsOnTheNativeCoupling) {
           llvm::cantFail(Capability::create("gphase", 0, 1)),
       })));
   QCOProgramBuilder builder(context.get());
-  builder.initialize();
   auto first = builder.h(builder.allocQubit());
   auto second = builder.h(builder.allocQubit());
   auto [a, b] = builder.rzz(0.37, first, second);
@@ -4451,7 +4400,6 @@ TEST_F(MappingPassFixture, RankAdjacentLayoutsWhenSwapsCanReduceNativeCost) {
   for (const bool iswap : {false, true}) {
     const auto target = withNativeBasis(line, iswap ? "iswap" : "cz");
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto a = builder.allocQubit();
     auto b = builder.allocQubit();
     auto c = builder.allocQubit();
@@ -4636,7 +4584,6 @@ TEST_F(MappingPassFixture, PreserveRegionsWithIdleWiresAcrossCostAvailability) {
                                             << ", parallel=" << parallel);
             context->enableMultithreading(parallel);
             QCOProgramBuilder builder(context.get());
-            builder.initialize();
             auto bits = builder.allocClassicalBitRegister(3);
             SmallVector<Value> qubits;
             for (size_t i = 0; i < 3; ++i) {
@@ -4721,7 +4668,6 @@ TEST_F(MappingPassFixture, RouteMeasuredBranchesOnReorderedWires) {
   for (const bool takeBranch : {false, true}) {
     SCOPED_TRACE(takeBranch);
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto bits = builder.allocClassicalBitRegister(4);
     SmallVector<Value> qubits;
     for (size_t i = 0; i < 4; ++i) {
@@ -4773,7 +4719,6 @@ TEST_F(MappingPassFixture, PreserveCoherenceAcrossRoutedRegionResults) {
       NativeOperations::unrestricted()));
   for (size_t shape = 0; shape < 3; ++shape) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto bits = builder.allocClassicalBitRegister(5);
     SmallVector<Value> qubits;
     for (size_t i = 0; i < 4; ++i) {
@@ -4891,7 +4836,6 @@ TEST_F(MappingPassFixture, RespectRegionBoundariesBeforeFrontierDiscovery) {
       "cz");
   for (bool hiddenRegion : {true, false}) {
     QCOProgramBuilder builder(context.get());
-    builder.initialize();
     auto bits = builder.allocClassicalBitRegister(5);
     SmallVector<Value> qubits;
     for (size_t i = 0; i < 5; ++i) {

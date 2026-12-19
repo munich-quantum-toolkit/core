@@ -144,7 +144,6 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
   context->loadAllAvailableDialects();
 
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   auto qubit = builder.allocQubit();
   builder.h(qubit);
   auto moduleOp = builder.finalize();
@@ -160,20 +159,17 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
       mlir::failed(QCProgram::fromModule(context, OwningOpRef<ModuleOp>{})));
 
   QCProgramBuilder contextlessBuilder(context.get());
-  contextlessBuilder.initialize();
   contextlessBuilder.h(contextlessBuilder.allocQubit());
   auto contextlessModule = contextlessBuilder.finalize();
   EXPECT_TRUE(
       mlir::failed(QCProgram::fromModule({}, std::move(contextlessModule))));
 
   QCProgramBuilder emptyBuilder(context.get());
-  emptyBuilder.initialize();
   auto emptyModule = emptyBuilder.finalize();
   EXPECT_TRUE(
       mlir::succeeded(QCProgram::fromModule(context, std::move(emptyModule))));
 
   QCProgramBuilder mismatchedBuilder(context.get());
-  mismatchedBuilder.initialize();
   mismatchedBuilder.h(mismatchedBuilder.allocQubit());
   auto mismatchedModule = mismatchedBuilder.finalize();
   auto otherContext = std::make_shared<MLIRContext>(registry);
@@ -184,7 +180,6 @@ TEST(CompilerProgramOwnershipTest, ValidatesAndOwnsExistingQCModules) {
 TEST(CompilerProgramOwnershipTest, AdoptsBuiltQCModules) {
   auto context = createCompilerContext();
   QCProgramBuilder builder(context.get());
-  builder.initialize();
   builder.h(builder.allocQubit());
   auto moduleOp = builder.finalize();
   auto borrowed = *moduleOp;

@@ -50,7 +50,6 @@ protected:
   void SetUp() override {
     context.loadDialect<QCODialect, func::FuncDialect, arith::ArithDialect,
                         qtensor::QTensorDialect>();
-    builder.initialize();
     for (unsigned i = 0; i < 4; ++i) {
       wires.push_back(builder.staticQubit(i));
     }
