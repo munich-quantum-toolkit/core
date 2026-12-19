@@ -13,22 +13,15 @@
 
 #pragma once
 
-#include "qdmi/common/Common.hpp"
-
 #include "qdmi/client.h"
 #include "qdmi/device.h"
 
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/StringMap.h"
-#include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/ADT/ilist.h"
 #include "llvm/ADT/ilist_node.h"
 #include "llvm/Support/Error.h"
 
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -36,13 +29,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
 namespace qdmi {
-
-class Session;
 
 /// Inline JSON used to configure one QDMI device session.
 struct InlineDeviceConfiguration {
@@ -101,10 +91,7 @@ struct DeviceSessionConfig {
   llvm::Error validate(const llvm::Twine& path = "Device session") const;
 };
 
-/// Stable registration for a QDMI device.
-///
-/// Registration records this metadata without loading the native
-/// library. Use @ref Driver::open to create the corresponding device session.
+/// A configured device that can be discovered without loading its library.
 struct DeviceDefinition {
   /// Stable identifier used to open this device.
   std::string id;
@@ -114,6 +101,10 @@ struct DeviceDefinition {
   std::string prefix;
   /// Parameters applied before the device session is initialized.
   DeviceSessionConfig session;
+
+  /// Open a catalog device or a fresh session with per-call overrides.
+  [[nodiscard]] llvm::Expected<std::unique_ptr<QDMI_Device_impl_d>>
+  open(const DeviceSessionConfig* overrides = nullptr) const;
 };
 
 /// Function table for one QDMI device implementation.
@@ -423,109 +414,3 @@ public:
   int querySessionProperty(QDMI_Session_Property prop, size_t size, void* value,
                            size_t* sizeRet) const;
 };
-
-namespace qdmi {
-/// The MQT QDMI driver class.
-///
-/// This driver discovers configured QDMI device definitions and opens
-/// their libraries. Additional definitions can be registered at runtime.
-/// @note This class is a singleton that manages the QDMI libraries and
-/// sessions. It is responsible for loading the libraries, allocating sessions,
-/// and providing access to the devices.
-/// Fallible C++ methods return owned llvm::Error or llvm::Expected results.
-/// The QDMI C API reports failures with status codes.
-class Driver final : public Singleton<Driver> {
-  friend class Singleton;
-  friend class Session;
-
-  /// Private constructor to enforce the singleton pattern.
-  Driver() = default;
-
-  /// Called with stateMutex_ held. A failed discovery can be retried.
-  llvm::Error initialize();
-  bool initialized_ = false;
-
-  /// Guards all mutable driver state below.
-  mutable std::mutex stateMutex_;
-
-  /// Wakes callers waiting for a persistent device to finish opening.
-  std::condition_variable stateChanged_;
-
-  /// Ensures that the configured client catalog is materialized once.
-  std::once_flag clientCatalogOnce_;
-
-  struct RegistryEntry {
-    DeviceDefinition definition;
-    std::unique_ptr<QDMI_Device_impl_d> device;
-    bool opening = false;
-  };
-  /// Entries stay at stable addresses while the registry grows.
-  llvm::StringMap<RegistryEntry> definitions_;
-  llvm::SmallVector<RegistryEntry*> registrationOrder_;
-  llvm::StringSet<> disabledDeviceIds_;
-  /// Keys owned by definitions_; runtime registration does not extend this
-  /// list.
-  llvm::SmallVector<llvm::StringRef> clientDefinitionIds_;
-  /// Published once; sessions borrow this immutable catalog.
-  llvm::SmallVector<QDMI_Device> clientDevices_;
-
-  /// Opens the initially configured definitions for the client API.
-  void materializeClientCatalog();
-
-  /// Opens a fresh device session with per-call overrides.
-  llvm::Expected<std::unique_ptr<QDMI_Device_impl_d>>
-  openFresh(std::string_view id, const DeviceSessionConfig& overrides);
-
-public:
-  /// Returns the instance owned by this driver library.
-  ///
-  /// This out-of-line accessor keeps static-library consumers from
-  /// instantiating separate singleton storage in different translation units.
-  [[nodiscard]] static Driver& get();
-
-  /// Registers a device definition without loading its library.
-  ///
-  /// @param definition The definition to validate and store.
-  /// @param replace Whether an existing unopened definition may be replaced.
-  /// Reports QDMI_ERROR_INVALIDARGUMENT if the definition is incomplete or its
-  /// ID is already registered. Replacing an opened definition also fails.
-  [[nodiscard]] llvm::Error registerDevice(DeviceDefinition definition,
-                                           bool replace = false);
-
-  /// Registers a device definition unless its ID is already present.
-  ///
-  /// @param definition The definition to validate and store.
-  /// @returns Whether the definition was inserted.
-  /// Reports QDMI_ERROR_INVALIDARGUMENT if the definition is incomplete.
-  ///
-  /// Existing and explicitly disabled IDs are not inserted. The
-  /// complete definition is validated before checking for either condition.
-  llvm::Expected<bool> registerDeviceIfAbsent(DeviceDefinition definition);
-
-  /// Lists the stable IDs of all registered devices.
-  ///
-  /// @returns The enabled device IDs in deterministic registration order.
-  ///
-  /// This query includes runtime registrations and does not load device
-  /// libraries or expose their definitions.
-  [[nodiscard]] llvm::Expected<std::vector<std::string>> registeredDeviceIds();
-
-  /// Opens the registered device with the given stable ID.
-  ///
-  /// @returns The existing device handle when the ID is already open.
-  /// Reports QDMI_ERROR_NOTFOUND if the ID is unknown.
-  /// Loading or session initialization can also fail.
-  llvm::Expected<QDMI_Device> open(std::string_view id);
-
-  /// Allocates a new session.
-  ///
-  /// @see QDMI_session_alloc
-  int sessionAlloc(QDMI_Session* session);
-
-  /// Allocates a strict one-device session for the private MQT Core extension.
-  int sessionAllocForDevice(std::string_view id,
-                            const DeviceSessionConfig& config,
-                            QDMI_Session* session);
-};
-
-} // namespace qdmi

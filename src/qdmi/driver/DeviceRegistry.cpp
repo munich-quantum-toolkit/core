@@ -88,18 +88,6 @@ void DeviceSessionConfig::applyOverrides(const DeviceSessionConfig& overrides) {
 }
 
 namespace detail {
-Error validateDeviceId(const std::string_view id) {
-  if (id.empty()) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           "Device definition ID must not be empty");
-  }
-  if (id.find('\0') != std::string_view::npos) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           "Device definition ID must not contain NUL");
-  }
-  return Error::success();
-}
-
 namespace {
 using Json = llvm::json::Value;
 
@@ -116,12 +104,14 @@ struct DeviceManifestState {
   std::mutex mutex;
   std::vector<std::filesystem::path> paths;
   llvm::StringSet<> ids;
-  bool frozen = false;
+  std::optional<DeviceRegistry> registry;
 };
 
 [[nodiscard]] DeviceManifestState& deviceManifestState() {
-  static DeviceManifestState state;
-  return state;
+  // The driver can be called from global destructors.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  static auto* const STATE = new DeviceManifestState();
+  return *STATE;
 }
 
 [[nodiscard]] std::string sourceLabel(const std::string_view source,
@@ -294,8 +284,9 @@ parseDevicePatch(const Json& value, const std::string_view source,
                            sourceLabel(source, path + ".id") +
                                " must be a non-empty string");
   }
-  if (auto error = validateDeviceId(*id)) {
-    return error;
+  if (id->find('\0') != std::string::npos) {
+    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
+                           "Device definition ID must not contain NUL");
   }
   DefinitionPatch patch;
   patch.id = *id;
@@ -635,6 +626,10 @@ materialize(const DefinitionPatch& patch) {
                            patch.source + ": enabled device '" + patch.id +
                                "' is missing prefix");
   }
+  // Individually valid patches can conflict after merging.
+  if (auto error = patch.session.validate()) {
+    return error;
+  }
   qdmi::DeviceDefinition definition;
   definition.id = patch.id;
   definition.library = *patch.library;
@@ -662,7 +657,7 @@ int stageDeviceManifest(const std::filesystem::path& path) {
     if (std::ranges::find(state.paths, canonical) != state.paths.end()) {
       return QDMI_SUCCESS;
     }
-    if (state.frozen) {
+    if (state.registry) {
       return QDMI_ERROR_BADSTATE;
     }
   }
@@ -709,7 +704,7 @@ int stageDeviceManifest(const std::filesystem::path& path) {
   if (std::ranges::find(state.paths, canonical) != state.paths.end()) {
     return QDMI_SUCCESS;
   }
-  if (state.frozen) {
+  if (state.registry) {
     return QDMI_ERROR_BADSTATE;
   }
   for (const auto& patch : *patches) {
@@ -752,20 +747,21 @@ int parseDeviceSessionJson(const char* const data, const size_t size,
   return QDMI_SUCCESS;
 }
 
-std::vector<std::filesystem::path> freezeDeviceManifests() {
+Expected<const DeviceRegistry&> DeviceRegistry::get() {
   auto& state = deviceManifestState();
   const std::scoped_lock lock(state.mutex);
-  state.frozen = true;
-  return state.paths;
+  if (!state.registry) {
+    auto registry = discover(state.paths);
+    if (!registry) {
+      return registry.takeError();
+    }
+    state.registry.emplace(std::move(*registry));
+  }
+  return *state.registry;
 }
 
-void rollbackDeviceManifestFreeze() {
-  auto& state = deviceManifestState();
-  const std::scoped_lock lock(state.mutex);
-  state.frozen = false;
-}
-
-Expected<DeviceRegistry> DeviceRegistry::discover() {
+Expected<DeviceRegistry>
+DeviceRegistry::discover(llvm::ArrayRef<std::filesystem::path> staged) {
   llvm::SmallString<256> directory;
   if (const auto filesystemError = llvm::sys::fs::current_path(directory)) {
     return qdmi::makeError(QDMI_ERROR_FATAL, "Cannot read current directory: " +
@@ -796,7 +792,6 @@ Expected<DeviceRegistry> DeviceRegistry::discover() {
     }
     return Error::success();
   };
-  auto staged = freezeDeviceManifests();
   files->insert(files->begin(), staged.begin(), staged.end());
   for (const auto& file : (*files)) {
     auto root = readJson(file);

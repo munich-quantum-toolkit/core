@@ -9,6 +9,7 @@
  */
 
 #include "qdmi/QDMI.hpp"
+#include "qdmi/common/Common.hpp"
 
 #include "Driver.hpp"
 #include "support/TestSupport.hpp"
@@ -33,6 +34,7 @@
 #include <filesystem>
 #include <future>
 #include <iterator>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/Support/Error.h>
 #include <map>
 #include <memory>
@@ -277,13 +279,14 @@ public:
 [[nodiscard]] auto openTestDevice(const std::string& library,
                                   const std::string& prefix,
                                   const qdmi::DeviceSessionConfig& session = {})
-    -> QDMI_Device {
-  static size_t nextId = 0;
-  auto& driver = qdmi::Driver::get();
-  const auto id = "test.runtime." + std::to_string(nextId++);
-  value(driver.registerDevice(
-      {.id = id, .library = library, .prefix = prefix, .session = session}));
-  return value(driver.open(id));
+    -> std::unique_ptr<QDMI_Device_impl_d> {
+  const qdmi::DeviceDefinition definition{
+      .id = "test.device",
+      .library = library,
+      .prefix = prefix,
+      .session = session,
+  };
+  return value(definition.open());
 }
 
 class DriverTest : public testing::TestWithParam<const char*> {
@@ -915,24 +918,6 @@ constexpr std::array DEVICES{
     "MQT Core DDSIM QDMI Device",
 };
 
-namespace {
-void registerSessionTestDevice() {
-  static_cast<void>(value(qdmi::Driver::get().registerDeviceIfAbsent({
-      .id = "test.session-overrides",
-      .library = MQT_CORE_QDMI_SESSION_DEVICE,
-      .prefix = "TEST_SESSION",
-      .session =
-          {
-              .baseUrl = "registered-base",
-              .token = "registered-token",
-              .projectId = "registered-project",
-              .backend = "registered-backend",
-              .custom1 = "registered-custom",
-          },
-  })));
-}
-} // namespace
-
 // Instantiate the test suite with different parameters
 INSTANTIATE_TEST_SUITE_P(
     // Custom instantiation name
@@ -950,12 +935,6 @@ INSTANTIATE_TEST_SUITE_P(
       std::erase(name, ')');
       return name;
     });
-
-TEST(ConfiguredDriverTest, ConstructionRegistersWithoutOpeningDevices) {
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  EXPECT_NO_THROW(value(qdmi::Driver::get().registerDevice(
-      {.id = "mqt.sc.default", .library = library, .prefix = prefix}, true)));
-}
 
 TEST(DriverSessionTest, CustomEnumsAreValidButUnsupported) {
   QDMI_Session session = nullptr;
@@ -1059,206 +1038,62 @@ TEST(ConfiguredDriverTest,
   EXPECT_EQ(session, nullptr);
 }
 
-TEST(DeviceRegistrationTest, ErrorSurvivesAnUnrelatedOperation) {
-  auto& driver = qdmi::Driver::get();
-  auto result = driver.open("test.missing-diagnostic");
-  ASSERT_FALSE(result);
-  auto error = result.takeError();
-  static_cast<void>(value(driver.registeredDeviceIds()));
-  llvm::visitErrors(error, [](const llvm::ErrorInfoBase& info) {
-    EXPECT_EQ(info.convertToErrorCode().value(), QDMI_ERROR_NOTFOUND);
-  });
-  EXPECT_THAT(llvm::toString(std::move(error)),
-              testing::HasSubstr("test.missing-diagnostic"));
-}
-
-TEST(DeviceRegistrationTest, ValidatesDuplicatesAndReplacement) {
-  auto& driver = qdmi::Driver::get();
-  EXPECT_EQ(errorStatus([&] { return driver.registerDevice({}); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-  EXPECT_EQ(errorStatus([&] { return driver.open("test.unknown"); }),
-            QDMI_ERROR_NOTFOUND);
-
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  const qdmi::DeviceDefinition original{
-      .id = "test.replaceable",
-      .library = library,
-      .prefix = prefix,
-  };
-  auto invalidId = original;
-  invalidId.id = std::string{"test.alias\0hidden", 17};
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.registerDevice(std::move(invalidId));
-              }).has_value());
-  auto invalidLibrary = original;
-  invalidLibrary.library =
-      std::filesystem::path{std::string{"device\0alias", 12}};
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.registerDevice(std::move(invalidLibrary));
-              }).has_value());
-  auto invalidPrefix = original;
-  invalidPrefix.prefix.clear();
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.registerDevice(std::move(invalidPrefix));
-              }).has_value());
-  value(driver.registerDevice(original));
-  EXPECT_TRUE(
-      errorStatus([&] { return driver.registerDevice(original); }).has_value());
-
-  auto replacement = original;
-  replacement.session.custom3 = "replacement";
-  EXPECT_NO_THROW(value(driver.registerDevice(replacement, true)));
-  auto* const opened = value(driver.open(original.id));
-  ASSERT_NE(opened, nullptr);
-  EXPECT_EQ(value(driver.open(original.id)), opened);
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.registerDevice(original, true);
-              }).has_value());
-  EXPECT_NO_THROW(value(driver.registerDevice(
-      {.id = "test.upserted", .library = library, .prefix = prefix}, true)));
-  EXPECT_NE(value(driver.open("test.upserted")), nullptr);
-}
-
-TEST(DeviceRegistrationTest, RegistersOnlyWhenIdIsAbsent) {
-  auto& driver = qdmi::Driver::get();
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  const qdmi::DeviceDefinition definition{
-      .id = "test.insert-if-absent",
-      .library = library,
-      .prefix = prefix,
-  };
-  EXPECT_TRUE(value(driver.registerDeviceIfAbsent(definition)));
-  EXPECT_FALSE(value(driver.registerDeviceIfAbsent(definition)));
-
-  auto invalidDuplicate = definition;
-  invalidDuplicate.library.clear();
-  EXPECT_EQ(errorStatus([&] {
-              return driver.registerDeviceIfAbsent(std::move(invalidDuplicate));
-            }),
-            QDMI_ERROR_INVALIDARGUMENT);
-
-  const qdmi::DeviceDefinition disabled{
-      .id = "test.disabled",
-      .library = library,
-      .prefix = prefix,
-  };
-  EXPECT_FALSE(value(driver.registerDeviceIfAbsent(disabled)));
-  EXPECT_TRUE(
-      errorStatus([&] { return driver.open(disabled.id); }).has_value());
-  EXPECT_EQ(errorStatus([&] { return driver.registerDevice(disabled); }),
-            QDMI_ERROR_INVALIDARGUMENT);
-}
-
-TEST(DeviceRegistrationTest, ConcurrentRegistrationInsertsOnce) {
+TEST(ConfiguredDriverTest, ConcurrentSessionsBorrowTheSameDevices) {
   constexpr size_t threadCount = 8;
-  auto& driver = qdmi::Driver::get();
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  const qdmi::DeviceDefinition definition{
-      .id = "test.concurrent-insert-if-absent",
-      .library = library,
-      .prefix = prefix,
-  };
-  std::array<bool, threadCount> inserted{};
+  std::array<std::vector<QDMI_Device>, threadCount> devices;
   std::barrier start(threadCount);
-  std::vector<std::thread> threads;
+  std::vector<std::jthread> threads;
   threads.reserve(threadCount);
-
-  for (size_t thread = 0; thread < threadCount; ++thread) {
-    threads.emplace_back([&, thread] {
+  for (auto& handles : devices) {
+    threads.emplace_back([&] {
       start.arrive_and_wait();
-      inserted[thread] = value(driver.registerDeviceIfAbsent(definition));
+      QDMI_Session session = nullptr;
+      ASSERT_EQ(QDMI_session_alloc(&session), QDMI_SUCCESS);
+      const auto guard =
+          llvm::make_scope_exit([&] { QDMI_session_free(session); });
+      ASSERT_EQ(QDMI_session_init(session), QDMI_SUCCESS);
+      handles = value(qdmi::queryRequiredBuffer<std::vector<QDMI_Device>>(
+          [session](size_t size, void* data, size_t* sizeRet) {
+            return QDMI_session_query_session_property(
+                session, QDMI_SESSION_PROPERTY_DEVICES, size, data, sizeRet);
+          },
+          "device list size", "device list"));
     });
   }
-  for (auto& thread : threads) {
-    thread.join();
+  threads.clear();
+  ASSERT_FALSE(devices.front().empty());
+  for (const auto& handles : devices) {
+    EXPECT_EQ(handles, devices.front());
   }
-
-  EXPECT_EQ(std::ranges::count(inserted, true), 1);
-  EXPECT_EQ(
-      std::ranges::count(value(driver.registeredDeviceIds()), definition.id),
-      1);
 }
 
-TEST(DeviceRegistrationTest, ConcurrentOpenReturnsOnePersistentDevice) {
-  constexpr size_t threadCount = 8;
-  auto& driver = qdmi::Driver::get();
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  const qdmi::DeviceDefinition definition{
-      .id = "test.concurrent-open",
-      .library = library,
-      .prefix = prefix,
-  };
-  value(driver.registerDevice(definition));
-  std::array<QDMI_Device, threadCount> devices{};
-  std::barrier start(threadCount);
-  std::vector<std::thread> threads;
-  threads.reserve(threadCount);
-
-  for (size_t thread = 0; thread < threadCount; ++thread) {
-    threads.emplace_back([&, thread] {
-      start.arrive_and_wait();
-      devices[thread] = value(driver.open(definition.id));
-    });
-  }
-  for (auto& thread : threads) {
-    thread.join();
-  }
-
-  ASSERT_NE(devices.front(), nullptr);
-  EXPECT_TRUE(std::ranges::all_of(
-      devices, [&](const auto device) { return device == devices.front(); }));
-}
-
-TEST(DeviceRegistrationTest, RegistrationDoesNotLoadLibraries) {
-  auto& driver = qdmi::Driver::get();
-  value(driver.registerDevice({
-      .id = "test.missing-library",
-      .library = "/nonexistent/device-library",
-      .prefix = "MISSING",
-  }));
-  EXPECT_EQ(errorStatus([&] { return driver.open("test.missing-library"); }),
-            QDMI_ERROR_LIBNOTFOUND);
-  value(driver.registerDevice(
-      {
-          .id = "test.missing-library",
-          .library = MQT_CORE_QDMI_SESSION_DEVICE,
-          .prefix = "MISSING",
-      },
-      true));
+TEST(ConfiguredDriverTest, EnumeratesEnabledIdsWithoutLoadingLibraries) {
+  const auto ids = value(qdmi::builtin_driver::registeredDeviceIds());
+  EXPECT_TRUE(std::ranges::is_sorted(ids));
+  EXPECT_THAT(ids, testing::Contains("broken.example"));
+  EXPECT_THAT(ids, testing::Not(testing::Contains("test.disabled")));
   QDMI_Session session = nullptr;
   EXPECT_EQ(MQT_CORE_QDMI_driver_session_alloc_for_device_v1(
-                "test.missing-library", 0, nullptr, &session),
-            QDMI_ERROR_FATAL);
+                "broken.example", 0, nullptr, &session),
+            QDMI_ERROR_LIBNOTFOUND);
   EXPECT_EQ(session, nullptr);
 }
 
-TEST(DeviceRegistrationTest,
-     EnumeratesEnabledIdsInOrderWithoutLoadingLibraries) {
-  auto& driver = qdmi::Driver::get();
-  const auto idsBefore = value(driver.registeredDeviceIds());
-  EXPECT_THAT(value(qdmi::builtin_driver::registeredDeviceIds()),
-              testing::Contains("broken.example"));
-  value(driver.registerDevice({
-      .id = "test.enumeration.first",
-      .library = "/nonexistent/first-device-library",
-      .prefix = "MISSING_FIRST",
-  }));
-  value(driver.registerDevice({
-      .id = "test.enumeration.second",
-      .library = "/nonexistent/second-device-library",
-      .prefix = "MISSING_SECOND",
-  }));
-
-  const auto idsAfter = value(driver.registeredDeviceIds());
-  ASSERT_EQ(idsAfter.size(), idsBefore.size() + 2);
-  EXPECT_TRUE(std::equal(idsBefore.begin(), idsBefore.end(), idsAfter.begin()));
-  EXPECT_EQ(idsAfter[idsBefore.size()], "test.enumeration.first");
-  EXPECT_EQ(idsAfter[idsBefore.size() + 1], "test.enumeration.second");
-  EXPECT_THAT(idsAfter, testing::Not(testing::Contains("test.disabled")));
-
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.open("test.enumeration.first");
-              }).has_value());
+TEST(LoadedDeviceAPITest, MissingSymbolErrorSurvivesAnotherOpen) {
+  const qdmi::DeviceDefinition missing{
+      .id = "missing",
+      .library = MQT_CORE_QDMI_SESSION_DEVICE,
+      .prefix = "MISSING",
+  };
+  auto result = missing.open();
+  ASSERT_FALSE(result);
+  auto error = result.takeError();
+  static_cast<void>(
+      openTestDevice(MQT_CORE_QDMI_SESSION_DEVICE, "TEST_SESSION"));
+  llvm::visitErrors(error, [](const llvm::ErrorInfoBase& info) {
+    EXPECT_EQ(info.convertToErrorCode().value(), QDMI_ERROR_FATAL);
+  });
+  EXPECT_THAT(llvm::toString(std::move(error)), testing::HasSubstr("MISSING"));
 }
 
 TEST(DeviceRegistrationTest, SynthesizesManifestForMetadataOnlyTarget) {
@@ -1271,19 +1106,6 @@ TEST(DeviceRegistrationTest, SynthesizesManifestForMetadataOnlyTarget) {
 }
 
 TEST(DeviceRegistrationTest, TypedConfigurationUsesExactlyOneAdapterSlot) {
-  static_cast<void>(value(qdmi::Driver::get().registerDeviceIfAbsent({
-      .id = "test.typed-configuration",
-      .library = MQT_CORE_QDMI_SESSION_DEVICE,
-      .prefix = "TEST_SESSION",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::InlineDeviceConfiguration{
-                      .json = R"({"name":"inline"})",
-                  },
-          },
-  })));
-
   const auto inlineDevice =
       value(qdmi::Session::openDevice("test.typed-configuration"));
   EXPECT_THAT(
@@ -1291,45 +1113,20 @@ TEST(DeviceRegistrationTest, TypedConfigurationUsesExactlyOneAdapterSlot) {
       testing::HasSubstr(R"(custom1={"name":"inline"};custom2=<unset>)"));
 }
 
-TEST(DeviceRegistrationTest, TypedConfigurationRejectsRawAdapterSlotConflict) {
-  auto& driver = qdmi::Driver::get();
-  const qdmi::DeviceDefinition definition{
-      .id = "test.typed-conflict",
-      .library = MQT_CORE_QDMI_SESSION_DEVICE,
-      .prefix = "TEST_SESSION",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::InlineDeviceConfiguration{.json = "{}"},
-              .custom1 = "raw",
-          },
-  };
-  EXPECT_TRUE(errorStatus([&] {
-                return driver.registerDevice(definition);
-              }).has_value());
+TEST(ConfiguredDriverTest, RejectsConflictingSessionSettingsAfterMerging) {
+  const mqt::test::ScopedEnvironmentVariable config("MQT_CORE_QDMI_CONFIG_JSON",
+                                                    R"({
+    "schema-version": 1, "qdmi": {"devices": [{
+      "id": "test.typed-configuration", "session": {"custom1": "raw"}
+    }]}
+  })");
+  size_t size = 0;
+  EXPECT_EQ(MQT_CORE_QDMI_driver_registered_device_ids_v1(0, nullptr, &size),
+            QDMI_ERROR_INVALIDARGUMENT);
 }
 
 TEST(DeviceRegistrationTest,
      RuntimeConfigurationSeparatesModelsUsingOneScProviderLibrary) {
-  auto& driver = qdmi::Driver::get();
-  static_cast<void>(value(driver.registerDeviceIfAbsent({
-      .id = "test.sc.runtime-default",
-      .library = MQT_CORE_QDMI_SC_LIBRARY,
-      .prefix = "MQT_SC",
-  })));
-  static_cast<void>(value(driver.registerDeviceIfAbsent({
-      .id = "test.sc.runtime-custom",
-      .library = MQT_CORE_QDMI_SC_LIBRARY,
-      .prefix = "MQT_SC",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::FileDeviceConfiguration{
-                      .path = MQT_CORE_QDMI_CUSTOM_SC_FILE,
-                  },
-          },
-  })));
-
   const auto defaultDevice =
       value(qdmi::Session::openDevice("test.sc.runtime-default"));
   const auto customDevice =
@@ -1343,18 +1140,6 @@ TEST(DeviceRegistrationTest,
   EXPECT_EQ(value(value(customDevice.getOperations()).front().getDuration()),
             77);
 
-  static_cast<void>(value(driver.registerDeviceIfAbsent({
-      .id = "test.sc.runtime-invalid",
-      .library = MQT_CORE_QDMI_SC_LIBRARY,
-      .prefix = "MQT_SC",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::InlineDeviceConfiguration{
-                      .json = "{}",
-                  },
-          },
-  })));
   EXPECT_TRUE(errorStatus([&] {
                 return qdmi::Session::openDevice("test.sc.runtime-invalid");
               }).has_value());
@@ -1364,7 +1149,6 @@ TEST(DeviceRegistrationTest,
 }
 
 TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
-  registerSessionTestDevice();
   const auto first = value(qdmi::Session::openDevice("test.session-overrides"));
   const auto second = value(qdmi::builtin_driver::openDevice(
       "test.session-overrides",
@@ -1386,7 +1170,6 @@ TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
 }
 
 TEST(DeviceRegistrationTest, ReservationAppliesToAllPrograms) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   const auto support = value(device.getJobParameterSupport());
@@ -1415,7 +1198,6 @@ TEST(DeviceRegistrationTest, ReservationAppliesToAllPrograms) {
 }
 
 TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   const auto bytesOf = [](const auto& value) {
@@ -1474,7 +1256,6 @@ TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
 }
 
 TEST(DeviceRegistrationTest, CustomOperationListSupportsRawAndQDMIQueries) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
 
@@ -1512,7 +1293,6 @@ TEST(DeviceRegistrationTest, CustomOperationListSupportsRawAndQDMIQueries) {
 
 TEST(DeviceRegistrationTest,
      CustomOperationListDistinguishesUnsupportedEmptyAndMalformed) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
 
@@ -1530,7 +1310,6 @@ TEST(DeviceRegistrationTest,
 }
 
 TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
-  registerSessionTestDevice();
   const auto operation = [] {
     const auto operations =
         value(value(qdmi::Session::openDevice("test.session-overrides"))
@@ -1547,54 +1326,6 @@ TEST(DeviceRegistrationTest, CustomOperationRetainsOwningDeviceSession) {
 
 TEST(DeviceRegistrationTest,
      ScRuntimeConfigurationSeparatesModelsUsingOneProviderLibrary) {
-  auto& driver = qdmi::Driver::get();
-  static_cast<void>(value(driver.registerDeviceIfAbsent({
-      .id = "test.sc.runtime-one",
-      .library = MQT_CORE_QDMI_SC_LIBRARY,
-      .prefix = "MQT_SC",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::InlineDeviceConfiguration{
-                      .json = R"({
-                 "schema-version":1,
-                 "name":"SC runtime one",
-                 "numQubits":1,
-                 "durationUnit":{"unit":"ns","scaleFactor":1},
-                 "qubitProperties":{"defaults":{"t1":10,"t2":20},"overrides":[]},
-                 "couplings":[],
-                 "operations":[{
-                   "name":"r",
-                   "numParameters":2,
-                   "numQubits":1,
-                   "duration":7,
-                   "fidelity":0.8
-                 }]
-               })",
-                  },
-          },
-  })));
-  static_cast<void>(value(driver.registerDeviceIfAbsent({
-      .id = "test.sc.runtime-two",
-      .library = MQT_CORE_QDMI_SC_LIBRARY,
-      .prefix = "MQT_SC",
-      .session =
-          {
-              .deviceConfiguration =
-                  qdmi::InlineDeviceConfiguration{
-                      .json = R"({
-                 "schema-version":1,
-                 "name":"SC runtime two",
-                 "numQubits":2,
-                 "durationUnit":{"unit":"us","scaleFactor":0.5},
-                 "qubitProperties":{"defaults":{},"overrides":[]},
-                 "couplings":[[1,0]],
-                 "operations":[]
-               })",
-                  },
-          },
-  })));
-
   const auto first = value(qdmi::Session::openDevice("test.sc.runtime-one"));
   const auto second = value(qdmi::Session::openDevice("test.sc.runtime-two"));
   EXPECT_EQ(value(first.getName()), "SC runtime one");
@@ -1616,7 +1347,6 @@ TEST(DeviceRegistrationTest,
 }
 
 TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
-  registerSessionTestDevice();
   std::optional<qdmi::Job> job;
   std::string baseline;
   {
@@ -1636,7 +1366,6 @@ TEST(DeviceRegistrationTest, FreshJobRetainsItsDeviceSession) {
 }
 
 TEST(DeviceRegistrationTest, ValidatesHistogramKeys) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::builtin_driver::openDevice("test.session-overrides"));
   const auto counts = [&](std::span<const char> keys, size_t shots = 5) {
@@ -1662,7 +1391,6 @@ TEST(DeviceRegistrationTest, ValidatesHistogramKeys) {
 }
 
 TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   constexpr std::array payload{std::byte{0}, std::byte{1}};
@@ -1676,7 +1404,6 @@ TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {
 }
 
 TEST(DeviceRegistrationTest, TextJobDoesNotRequireShots) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
 
@@ -1692,7 +1419,6 @@ TEST(DeviceRegistrationTest, TextJobDoesNotRequireShots) {
 TEST(DeviceRegistrationTest, ConcurrentlyFreesDistinctJobs) {
   constexpr size_t threadCount = 8;
   constexpr size_t jobCount = 64;
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   size_t freedBefore = 0;
@@ -1728,7 +1454,6 @@ TEST(DeviceRegistrationTest, ConcurrentlyFreesDistinctJobs) {
 }
 
 TEST(DeviceRegistrationTest, RetrievesExistingJobs) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
 
@@ -1777,7 +1502,6 @@ TEST(DeviceRegistrationTest, RetrievesExistingJobs) {
 }
 
 TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   const std::array programs{
@@ -1805,7 +1529,6 @@ TEST(DeviceRegistrationTest, SubmitsOrderedBinaryProgramsAtomically) {
 }
 
 TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   const std::array<std::string, 2> programs{
@@ -1827,7 +1550,6 @@ TEST(DeviceRegistrationTest, PreparesOrderedTextProgramsForExplicitSubmission) {
 }
 
 TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   // The test device accepts at most eight shots in total.
@@ -1854,7 +1576,6 @@ TEST(DeviceRegistrationTest, JudgesProgramListsWithRequestedShots) {
 }
 
 TEST(DeviceRegistrationTest, RejectedProgramListPreservesPreviousPayload) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   QDMI_Job handle = nullptr;
@@ -1884,7 +1605,6 @@ TEST(DeviceRegistrationTest, RejectedProgramListPreservesPreviousPayload) {
 }
 
 TEST(DeviceRegistrationTest, RetrievesIndexedHistograms) {
-  registerSessionTestDevice();
   const auto device =
       value(qdmi::Session::openDevice("test.session-overrides"));
   const auto job = value(device.retrieveJobById("session-job"));
@@ -1893,60 +1613,6 @@ TEST(DeviceRegistrationTest, RetrievesIndexedHistograms) {
             (std::map<std::string, size_t>{{"10", 1U}, {"01", 1U}}));
   EXPECT_EQ(value(job.getCounts(1U)),
             (std::map<std::string, size_t>{{"11", 1U}, {"", 1U}}));
-}
-
-TEST(DeviceRegistrationTest, RuntimeRegistrationsStayOutOfClientCatalog) {
-  auto& driver = qdmi::Driver::get();
-  QDMI_Session existingSession = nullptr;
-  ASSERT_EQ(QDMI_session_alloc(&existingSession), QDMI_SUCCESS);
-  ASSERT_EQ(QDMI_session_init(existingSession), QDMI_SUCCESS);
-  size_t originalSize = 0;
-  ASSERT_EQ(QDMI_session_query_session_property(existingSession,
-                                                QDMI_SESSION_PROPERTY_DEVICES,
-                                                0, nullptr, &originalSize),
-            QDMI_SUCCESS);
-
-  std::vector<QDMI_Device> original(originalSize / sizeof(QDMI_Device));
-  ASSERT_EQ(QDMI_session_query_session_property(
-                existingSession, QDMI_SESSION_PROPERTY_DEVICES, originalSize,
-                static_cast<void*>(original.data()), nullptr),
-            QDMI_SUCCESS);
-  const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  for (size_t i = 0; i < 256; ++i) {
-    value(driver.registerDevice({
-        .id = "test.growth." + std::to_string(i),
-        .library = library,
-        .prefix = prefix,
-    }));
-  }
-  value(driver.registerDevice(
-      {.id = "test.snapshot", .library = library, .prefix = prefix}));
-  ASSERT_NE(value(driver.open("test.snapshot")), nullptr);
-
-  size_t existingSize = 0;
-  EXPECT_EQ(QDMI_session_query_session_property(existingSession,
-                                                QDMI_SESSION_PROPERTY_DEVICES,
-                                                0, nullptr, &existingSize),
-            QDMI_SUCCESS);
-  EXPECT_EQ(existingSize, originalSize);
-  std::vector<QDMI_Device> current(original.size());
-  ASSERT_EQ(QDMI_session_query_session_property(
-                existingSession, QDMI_SESSION_PROPERTY_DEVICES, existingSize,
-                static_cast<void*>(current.data()), nullptr),
-            QDMI_SUCCESS);
-  EXPECT_EQ(current, original);
-
-  QDMI_Session newSession = nullptr;
-  ASSERT_EQ(QDMI_session_alloc(&newSession), QDMI_SUCCESS);
-  ASSERT_EQ(QDMI_session_init(newSession), QDMI_SUCCESS);
-  size_t newSize = 0;
-  EXPECT_EQ(QDMI_session_query_session_property(newSession,
-                                                QDMI_SESSION_PROPERTY_DEVICES,
-                                                0, nullptr, &newSize),
-            QDMI_SUCCESS);
-  EXPECT_EQ(newSize, originalSize);
-  QDMI_session_free(newSession);
-  QDMI_session_free(existingSession);
 }
 
 TEST(DeviceSessionConfigTest, PreservesAndBorrowsInlineConfiguration) {
@@ -2162,40 +1828,33 @@ TEST(LoadedDeviceAPIDeathTest,
       return QDMI_SUCCESS;
     });
 
-    auto& driver = qdmi::Driver::get();
-    value(driver.registerDevice({
+    const qdmi::DeviceDefinition slow{
         .id = "cache.slow",
         .library = MQT_CORE_QDMI_SESSION_DEVICE,
         .prefix = "TEST_SESSION",
-    }));
-    value(driver.registerDevice({
-        .id = "cache.alias",
-        .library =
-            std::filesystem::path(MQT_CORE_QDMI_SESSION_DEVICE).filename(),
-        .prefix = "TEST_SESSION",
-    }));
-    static_cast<void>(value(driver.open("mqt.sc.default")));
-    auto first = std::async(std::launch::async, [&driver] {
-      return errorStatus([&] { return driver.open("cache.slow"); }).has_value();
+    };
+    auto alias = slow;
+    alias.library = slow.library.filename();
+    const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
+    auto first = std::async(std::launch::async, [&] {
+      return errorStatus([&] { return slow.open(); }).has_value();
     });
     if (entered.get_future().wait_for(std::chrono::seconds(5)) !=
         std::future_status::ready) {
       std::_Exit(2);
     }
-    auto alias = std::async(std::launch::async,
-                            [&driver] { return driver.open("cache.alias"); });
-    auto unrelated = std::async(std::launch::async, [&driver] {
-      return driver.open("mqt.sc.default");
-    });
-    const auto aliasWaited = alias.wait_for(std::chrono::milliseconds(50)) ==
+    auto retry = std::async(std::launch::async, [&] { return alias.open(); });
+    auto unrelated = std::async(
+        std::launch::async, [&] { return openTestDevice(library, prefix); });
+    const auto aliasWaited = retry.wait_for(std::chrono::milliseconds(50)) ==
                              std::future_status::timeout;
     const auto unrelatedReady = unrelated.wait_for(std::chrono::seconds(5)) ==
                                 std::future_status::ready;
     release.set_value();
     const auto failed = first.get();
-    const auto* const retried = value(alias.get());
-    static_cast<void>(value(unrelated.get()));
-    const auto* const later = value(driver.open("cache.slow"));
+    const auto retried = value(retry.get());
+    static_cast<void>(unrelated.get());
+    const auto later = value(slow.open());
     const auto shared = &retried->api() == &later->api();
     std::_Exit(
         failed && aliasWaited && unrelatedReady && shared && attempts == 2 ? 0
@@ -2206,13 +1865,13 @@ TEST(LoadedDeviceAPIDeathTest,
 
 TEST(LoadedDeviceAPITest, ReusesLibraryWithFreshDeviceSessions) {
   const auto [library, prefix] = TEST_DEVICE_LIBRARIES.front();
-  auto* const first =
+  const auto first =
       openTestDevice(library, prefix, {.custom3 = "first-session"});
   const auto equivalentLibrary = std::filesystem::path(library).parent_path() /
                                  "." /
                                  std::filesystem::path(library).filename();
-  auto* const second = openTestDevice(equivalentLibrary.string(), prefix,
-                                      {.custom3 = "second-session"});
+  const auto second = openTestDevice(equivalentLibrary.string(), prefix,
+                                     {.custom3 = "second-session"});
 
   ASSERT_NE(first, second);
   EXPECT_EQ(&first->api(), &second->api());
@@ -2224,15 +1883,14 @@ TEST(LoadedDeviceAPITest, OpenReturnsDevice) {
   }
   for (const auto& [lib, prefix] : TEST_DEVICE_LIBRARIES) {
     const qdmi::DeviceSessionConfig config;
-    QDMI_Device device = nullptr;
-    ASSERT_NO_THROW({ device = openTestDevice(lib, prefix, config); });
+    const auto device = openTestDevice(lib, prefix, config);
     ASSERT_NE(device, nullptr)
         << "open should return a non-null device pointer";
 
     // Verify the device is valid by querying its name
     size_t size = 0;
     EXPECT_EQ(QDMI_device_query_device_property(
-                  device, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &size),
+                  device.get(), QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, &size),
               QDMI_SUCCESS);
     EXPECT_GT(size, 0) << "Device should have a non-empty name";
   }
