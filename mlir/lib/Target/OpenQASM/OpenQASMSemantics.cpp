@@ -601,6 +601,8 @@ private:
   // Only proven positive ranges have a dimension in the affine domain.
   llvm::DenseMap<ScalarId, std::optional<unsigned>> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
+  // A nested index can depend on outer loop bounds as well as its own.
+  size_t dynamicQubitIndices_ = 0;
   presburger::IntegerPolyhedron affineDomain{
       presburger::PresburgerSpace::getSetSpace()};
   std::vector<ProgramOutput> implicitOutputs;
@@ -5410,12 +5412,18 @@ private:
           provesUpperBound(*stopForm, signedMaximum() - *positiveStep);
       if (result.provenPositiveRange) {
         const auto expandedStart = expandAffineScalarValues(result.start);
-        const auto expandedStep = expandAffineScalarValues(result.step);
         const auto expandedStop = expandAffineScalarValues(result.stop);
-        assert(expandedStart && expandedStep && expandedStop &&
+        assert(expandedStart && expandedStop &&
                "proven affine ranges must have expandable expressions");
         result.start = *expandedStart;
-        result.step = *expandedStep;
+        // Preserve the proven constant even when its expression refers to
+        // an outer induction variable that cancels algebraically.
+        if (program.expressions[result.step].kind != ExpressionKind::Constant) {
+          result.step = addConstant({
+              .type = ScalarType::Int,
+              .value = static_cast<int64_t>(*positiveStep),
+          });
+        }
         result.stop = *expandedStop;
       }
     }
@@ -5453,10 +5461,12 @@ private:
     } else {
       activeInductions.try_emplace(scalar);
     }
+    const auto indicesBefore = dynamicQubitIndices_;
     const bool entryReachable = reachable;
     loopExits.emplace_back();
     const auto bodyResult =
         analyzeBody(loop.body, result.body, /*global=*/false);
+    result.indexesQubits = dynamicQubitIndices_ != indicesBefore;
     auto exits = std::move(loopExits.back());
     loopExits.pop_back();
     reachable = entryReachable;
@@ -6302,6 +6312,7 @@ private:
         result.index =
             static_cast<uint64_t>(std::get<int64_t>(expression.constant));
       } else {
+        ++dynamicQubitIndices_;
         result.provenIndex = index;
       }
       return result;

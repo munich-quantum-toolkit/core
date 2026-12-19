@@ -58,9 +58,13 @@ using namespace mlir::mqt;
 
 namespace mlir::qc {
 
+QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder)
+    : builder_(builder), location_(builder.getLoc()) {}
+
 QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder,
                                            ValueRange initialState, Value step)
-    : builder_(builder), location_(builder.getLoc()), step_(step) {
+    : LoopBuilder(builder) {
+  step_ = step;
   regionOp_ = scf::ExecuteRegionOp::create(builder_, location_,
                                            initialState.getTypes());
   auto& region = regionOp_.getRegion();
@@ -77,6 +81,22 @@ QCProgramBuilder::LoopBuilder::LoopBuilder(QCProgramBuilder& builder,
   builder_.setInsertionPointToEnd(entry);
   cf::BranchOp::create(builder_, location_, header_, initialState);
   builder_.setInsertionPointToEnd(header_);
+}
+
+QCProgramBuilder::LoopBuilder
+QCProgramBuilder::LoopBuilder::forBody(QCProgramBuilder& builder,
+                                       TypeRange stateTypes) {
+  LoopBuilder body(builder);
+  SmallVector<Type> types{builder.getI1Type()};
+  llvm::append_range(types, stateTypes);
+  body.regionOp_ = scf::ExecuteRegionOp::create(builder, types);
+  auto& region = body.regionOp_.getRegion();
+  body.header_ = builder.createBlock(&region);
+  body.decision_ = builder.createBlock(
+      &region, {}, types, SmallVector<Location>(types.size(), body.location_));
+  body.exit_ = body.decision_;
+  builder.setInsertionPointToEnd(body.header_);
+  return body;
 }
 
 ValueRange QCProgramBuilder::LoopBuilder::arguments() {
@@ -110,17 +130,19 @@ void QCProgramBuilder::LoopBuilder::branch(bool continuing, ValueRange state) {
 }
 
 FailureOr<SmallVector<Value>> QCProgramBuilder::LoopBuilder::finish() {
-  builder_.setInsertionPointToEnd(decision_);
-  auto continuing = decision_->getArgument(0);
-  SmallVector<Value> state(decision_->getArguments().drop_front());
-  if (step_) {
-    auto next =
-        arith::AddIOp::create(builder_, location_, state.front(), step_);
-    state.front() = arith::SelectOp::create(builder_, location_, continuing,
-                                            next, state.front());
+  if (decision_ != exit_) {
+    builder_.setInsertionPointToEnd(decision_);
+    auto continuing = decision_->getArgument(0);
+    SmallVector<Value> state(decision_->getArguments().drop_front());
+    if (step_) {
+      auto next =
+          arith::AddIOp::create(builder_, location_, state.front(), step_);
+      state.front() = arith::SelectOp::create(builder_, location_, continuing,
+                                              next, state.front());
+    }
+    cf::CondBranchOp::create(builder_, location_, continuing, header_, state,
+                             exit_, state);
   }
-  cf::CondBranchOp::create(builder_, location_, continuing, header_, state,
-                           exit_, state);
   builder_.setInsertionPointToEnd(exit_);
   scf::YieldOp::create(builder_, location_, exit_->getArguments());
   IRRewriter rewriter(builder_.getContext());
