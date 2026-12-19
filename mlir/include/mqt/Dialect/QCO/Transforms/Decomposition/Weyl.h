@@ -110,6 +110,14 @@ public:
   create(const Matrix4x4& unitaryMatrix, std::optional<double> fidelity,
          uint64_t seed = 2023);
 
+  /// Returns the coordinates that @ref create would report.
+  ///
+  /// Skips the single-qubit factors. A direct unitarity check replaces the
+  /// reconstruction check that needs them.
+  [[nodiscard]] static std::optional<std::array<double, 3>>
+  weylCoordinates(const Matrix4x4& unitaryMatrix,
+                  std::optional<double> fidelity, uint64_t seed = 2023);
+
   [[nodiscard]] Matrix4x4 getCanonicalMatrix() const {
     return getCanonicalMatrix(a_, b_, c_);
   }

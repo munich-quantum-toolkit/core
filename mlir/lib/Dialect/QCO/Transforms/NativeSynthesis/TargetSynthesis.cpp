@@ -700,12 +700,14 @@ std::optional<std::array<double, 3>> NativeCostAnalysis::coordinates(
     std::optional<decomposition::TwoQubitWeylDecomposition>* computed) {
   const auto hash = matrixHash(matrix);
   const auto compute = [&]() -> std::optional<Coordinates> {
-    const auto weyl = decomposition::TwoQubitWeylDecomposition::create(
-        matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed_);
-    if (computed != nullptr) {
-      *computed = weyl;
+    // Counting needs only the coordinates, not the local factors.
+    if (computed == nullptr) {
+      return decomposition::TwoQubitWeylDecomposition::weylCoordinates(
+          matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed_);
     }
-    return weyl ? std::optional{weyl->coordinates()} : std::nullopt;
+    *computed = decomposition::TwoQubitWeylDecomposition::create(
+        matrix, decomposition::WEYL_DEFAULT_FIDELITY, seed_);
+    return *computed ? std::optional{(*computed)->coordinates()} : std::nullopt;
   };
   if (shared_ != nullptr && shared_->seed_ == seed_ &&
       !shared_->slots_.empty()) {
