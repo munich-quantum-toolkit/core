@@ -286,6 +286,12 @@ JSON, compilation and export drop the entry-point global phase, which no
 measurement can observe. Compilation keeps phases in controlled operations and
 reusable gate definitions because they can affect relative phase.
 
+For straight-line circuits, compilation also removes diagonal gates such as `cz`
+and `rzz` when every affected qubit reaches a computational-basis measurement
+through only basis permutations. Gates such as `x` and `cx` can change the
+measured bits and stay in the circuit. A basis change such as `h` can make a
+phase observable and stops this simplification.
+
 ### Native single-qubit gates
 
 An unrestricted `rz` or `p` and either `sx` or its inverse `sxdg` form a

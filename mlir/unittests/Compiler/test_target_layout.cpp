@@ -225,11 +225,11 @@ TEST_F(CompilerPipelineTest, ElidesTensorBackedSwapsBeforeFusionAndRouting) {
              cx q[0], q[1]; cx q[1], q[0]; cx q[0], q[1];
              cx q[1], q[2]; cx q[2], q[1]; cx q[1], q[2];)qasm",
                       0U, "100"},
-           // A three-cycle followed by a CZ. Only the CZ must remain.
+           // A three-cycle followed by a CY. Only the CY must remain.
            // The inverse cycle would move the marked input to q[1].
            std::tuple{R"qasm(x q[0];
              cx q[0], q[1]; cx q[1], q[0]; cx q[2], q[1];
-             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1]; cz q[0], q[2];)qasm",
+             cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[1]; cy q[0], q[2];)qasm",
                       1U, "100"},
            std::tuple{R"qasm(x q[1];
              cx q[0], q[1]; rz(0.13) q[0];

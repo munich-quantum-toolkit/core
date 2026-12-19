@@ -41,6 +41,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
@@ -465,6 +466,7 @@ enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
 // Inspect after inlining and refresh control flow after folding.
 struct CircuitFeatures {
   bool simple = false;
+  bool measurement = false;
   bool multiControlledX = false;
   bool phase = false;
   bool branches = false;
@@ -804,6 +806,7 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
   auto result = entry.walk([&](Operation* op) {
     if (allowClassical && isa<qco::ResetOp, qco::DelayOp, qco::MeasureOp,
                               qco::BarrierOp, cbit::StoreOp>(op)) {
+      features.measurement |= isa<qco::MeasureOp>(op);
       features.delay |= isa<qco::DelayOp>(op);
       return WalkResult::advance();
     }
@@ -880,6 +883,46 @@ LogicalResult CompileForTargetPass::runCandidate(ModuleOp input,
   return qco::verifyLinearity(input);
 }
 
+/// A diagonal gate changes only phases if every output reaches a Z measurement
+/// through basis permutations. Keep the permutations since they change bits.
+static void removeReadoutPhases(Block& block) {
+  DenseSet<Value> measured;
+  IRRewriter rewriter(block.getParentOp()->getContext());
+  for (auto& op : llvm::make_early_inc_range(llvm::reverse(block))) {
+    if (auto measure = dyn_cast<qco::MeasureOp>(op)) {
+      measured.insert(measure.getQubitIn());
+      continue;
+    }
+    if (measured.empty() || op.getNumResults() == 0 ||
+        !op.getDiscardableAttrs().empty() ||
+        !llvm::all_of(op.getResults(), [&](Value v) {
+          return measured.contains(v) && v.hasOneUse();
+        })) {
+      continue;
+    }
+    auto ctrl = dyn_cast<qco::CtrlOp>(op);
+    auto* body = qco::getSingleTargetGate(ctrl);
+    if (body && !body->getDiscardableAttrs().empty()) {
+      continue;
+    }
+    const bool diagonal = qco::isDiagonalSingleQubitGate(&op) ||
+                          isa<qco::RZZOp>(op) ||
+                          qco::isDiagonalSingleQubitGate(body);
+    if (!diagonal && !isa<qco::XOp, qco::YOp, qco::SWAPOp>(op) &&
+        !qco::isControlledX(ctrl)) {
+      continue;
+    }
+    auto inputs = cast<qco::UnitaryOpInterface>(op).getInputQubits();
+    for (Value output : op.getResults()) {
+      measured.erase(output);
+    }
+    measured.insert(inputs.begin(), inputs.end());
+    if (diagonal) {
+      rewriter.replaceOp(&op, inputs);
+    }
+  }
+}
+
 void CompileForTargetPass::optimize(const CompilerTarget& target,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
@@ -905,6 +948,9 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       return features.branches && features.loops ? WalkResult::interrupt()
                                                  : WalkResult::advance();
     });
+  }
+  if (features.simple && features.measurement) {
+    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front());
   }
   auto& circuits = search.circuits;
   const bool explicitGraph =
