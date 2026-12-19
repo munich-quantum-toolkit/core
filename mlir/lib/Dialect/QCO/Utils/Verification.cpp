@@ -589,7 +589,7 @@ static LogicalResult alternate(Circuit& a, Circuit& b, Comparison& comparison) {
       return failure();
     }
     // Identical blocks cancel around a scalar, preserving its phase.
-    if (!dd::isIdentity(miter) || lhs.p != rhs.p || lhs.w != rhs.w) {
+    if (!miter.isTerminal() || lhs.p != rhs.p || lhs.w != rhs.w) {
       const auto adjoint = package.conjugateTranspose(rhs);
       auto next = forward
                       ? package.multiply(package.multiply(lhs, miter), adjoint)

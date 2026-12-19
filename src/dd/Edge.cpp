@@ -10,7 +10,9 @@
 
 #include "dd/Edge.hpp"
 
+#include "dd/CachedEdge.hpp"
 #include "dd/Complex.hpp"
+#include "dd/ComplexNumbers.hpp"
 #include "dd/DDDefinitions.hpp"
 #include "dd/Node.hpp"
 
@@ -243,6 +245,18 @@ Error traverseVector(const vEdge& edge, AmplitudeFunc f, const fp threshold) {
 //-----------------------------------------------------------------------------
 //                      \n Methods for matrix DDs \n
 //-----------------------------------------------------------------------------
+bool isIdentity(const mCachedEdge& edge, bool upToGlobalPhase) {
+  if (!edge.isTerminal() || edge.w.exactlyZero()) {
+    return false;
+  }
+  return upToGlobalPhase ? ComplexNumbers::approximatelyEquals(edge.w.mag(), 1.)
+                         : edge.w.exactlyOne();
+}
+
+bool isIdentity(const mEdge& edge, bool upToGlobalPhase) {
+  return isIdentity(mCachedEdge{edge.p, edge.w}, upToGlobalPhase);
+}
+
 Expected<std::complex<fp>> getValueByIndex(const mEdge& edge,
                                            const size_t numQubits,
                                            const size_t i, const size_t j) {

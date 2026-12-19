@@ -423,12 +423,12 @@ after measurement with probabilities that are squared magnitudes of the
 respective weights. MQT Core selects a maximum-magnitude edge (preferring the
 left edge when squared magnitudes agree within relative tolerance) and makes its
 normalized weight real and nonnegative. The incoming edge retains its complex
-phase. Normalization proceeds bottom-up; complex-number comparisons use the
-package tolerance. Recursive addition divides both operands by their largest
+phase. Normalization proceeds bottom-up. Complex-number comparisons use the
+global tolerance. Recursive addition divides both operands by their largest
 component before visiting child nodes and restores that scale on return. This
 keeps small basis-state amplitudes from being discarded before the normalized
 parent is reconstructed, while making the dominant component exactly one for
-subgraph sharing. The same rule applies to magnitude addition.
+subgraph sharing.
 
 Cached vector normalization projects nearly equal or opposite coefficients onto
 the corresponding balanced pair before dividing by their norm. For unit-norm
@@ -437,24 +437,23 @@ Euclidean norm, apart from roundoff. The incoming weight also compensates for
 reuse of a stored dominant weight. These steps limit amplification of small
 coefficient differences; they do not bound accumulated circuit error.
 
-Floating-point arithmetic makes this canonicity approximate. Each package stores
-every complex edge weight once. A part within the absolute tolerance of zero,
-one, or $1/\sqrt{2}$ in magnitude becomes exactly that value, and all packages
-share the weights whose parts are all such values. Every other weight reuses the
-nearest stored weight whose real and imaginary parts both lie within the
-tolerance, preferring the smaller real and then imaginary magnitude on a tie.
-The table stores the magnitudes of both parts and an edge encodes their signs,
-so equal weights share one entry, and negation and conjugation need no lookup.
-The exception is the weight of a matrix root, which keeps its exact value in a
-separate index; a root and an ordinary weight with the same value can therefore
-have different entries. The default tolerance is $2^{-42}$ (1024 times
-double-precision machine epsilon). The numeric index hashes square cells of the
-plane without rounding stored values. C++ callers can set a positive, normal
-global tolerance with {cpp-api:func}`dd::ComplexNumbers::setTolerance`. A
-smaller tolerance can reduce error amplification in small subproblems, but may
-also prevent sharing of nearly equal subgraphs. Neither tolerance choice
-guarantees polynomial DD size for a circuit. Set the tolerance before creating
-packages: changing it does not recanonicalize existing decision diagrams.
+Floating-point arithmetic makes this canonicity approximate. For vector weights,
+MQT Core rounds the magnitude of each real and imaginary part to $0$, $1$, or
+$1/\sqrt{2}$ whenever it lies within the absolute tolerance of that value. All
+packages share the weights whose parts are both such constants. For other
+weights, a package reuses the nearest stored pair of magnitudes if both parts
+match within tolerance. Rounded constants must match exactly. Ties favor the
+smaller real magnitude, then the smaller imaginary magnitude. An edge encodes
+both signs, so negation and conjugation need no lookup.
+
+The default tolerance is $2^{-42}$ (1024 times double-precision machine
+epsilon). The numeric index hashes square cells of the plane without rounding
+stored values. C++ callers can set a positive, normal global tolerance with
+{cpp-api:func}`dd::ComplexNumbers::setTolerance`. A smaller tolerance can reduce
+error amplification in small subproblems, but may also prevent sharing of nearly
+equal subgraphs. Neither tolerance choice guarantees polynomial DD size for a
+circuit. Set the tolerance before creating packages. Existing decision diagrams
+keep their stored weights.
 
 ````{admonition} Example _(Normalization of Decision Diagrams)_
 :class: tip
@@ -497,7 +496,7 @@ This representation has the following properties:
   number of qubits.
 - The worst-case size, for states without redundancy, is exponential in the
   number of qubits. More specifically, a maximally large decision diagram has
-  $1+2^1+2^2+\dots+2^{n-1} = 2^n-1$ nodes.
+  $1+2^1+2^2+\dots+2^{n-1} = 2^n-1$ nonterminal nodes.
 - To reduce visual clutter in illustrations of decision diagrams, edge weights
   are commonly not explicitly annotated, but their magnitude and phase are
   reflected in the thickness and the color of the respective edge. In addition,
@@ -557,12 +556,14 @@ the leftmost candidate when squared magnitudes agree within relative tolerance.
 It divides the outgoing weights by the selected weight and moves that factor to
 the incoming edge.
 
-The matrix's overall scale is stored on its root edge. It can be much smaller
-than the internal normalized weights: for example, the root of $H^{\otimes 128}$
-has weight $2^{-64}$. MQT Core retains such small root values using an exact
-index for their components, while still preferring nonzero special constants
-within tolerance. Internal coefficients use the ordinary numerical tolerance, so
-small local entries may still become zero.
+The root edge stores the matrix's overall scale. For example, the root of
+$H^{\otimes 128}$ has weight $2^{-64}$. MQT Core retains such small root values
+in a separate index. By default, root components within tolerance of $1$ or
+$1/\sqrt{2}$ in magnitude round to those constants. Internal coefficients use
+the same tolerance as vector weights, so small local entries may become zero.
+C++ callers can enable `DDPackageConfig::exactMatrixWeights` to preserve
+distinct matrix weights at the root and on internal edges. Arithmetic still
+rounds to double precision.
 
 Normalization removes a common power-of-two scale before computing squared
 magnitudes and divisions, then retains the original root weight. This avoids
@@ -607,7 +608,9 @@ structure:
 The two diagonal quadrants in {eq}`rxxmat` share the identity subdiagram. The
 two off-diagonal quadrants share the $X$ subdiagram. MQT Core also omits
 identity levels, so a DD stored in the package can have fewer nodes than this
-illustration.
+illustration. A matrix with only a terminal represents a scalar multiple of the
+identity. {py:meth}`~mqt.core.dd.MatrixDD.is_identity` ignores global phase by
+default, so it accepts $iI$ and rejects $2I$.
 ````
 
 Again, some interesting properties to point out:
@@ -616,7 +619,7 @@ Again, some interesting properties to point out:
   form of matrix decision diagrams right away, that is, without ever
   constructing the exponentially-sized, maximally-large diagram.
 - A maximally-large matrix decision diagram for $n$ qubits has
-  $\sum_{i=1}^n 4^{i-1} = \frac{(4^n -1)}{3}$ nodes.
+  $\sum_{i=1}^n 4^{i-1} = \frac{(4^n -1)}{3}$ nonterminal nodes.
 - Decision diagrams are not limited to local interactions. Even long-range
   interactions between arbitrary qubits typically produce compact
   representations as decision diagrams. For example, any two-qubit interaction
@@ -633,6 +636,11 @@ DD operations recursively split computations along the graph structure and cache
 shared subproblems. Their cost depends on the distinct subproblems visited and
 the size of the result, as described below. The examples use vectors; the same
 recursive approach extends to matrices.
+
+Use vectors with the same number of qubits for addition, inner products, and
+fidelity. An all-zero vector reduces to a single terminal. These operations
+accept that terminal at any width. The state $\ket{0}$ has amplitude one at
+index zero and retains its qubit.
 
 #### Kronecker Product
 
@@ -696,8 +704,12 @@ do not give a linear time bound.
 
 #### Matrix-Vector Multiplication
 
-Matrix-vector multiplication can be handled in a very similar fashion as
-addition. Standard matrix-vector multiplication can be expressed as
+In Python, {py:meth}`~mqt.core.dd.DDPackage.matrix_vector_multiply` requires a
+nonzero vector to cover every qubit the matrix acts on. In C++,
+`dd::Package::multiply` initializes missing higher qubits to $\ket{0}$. Omitted
+matrix levels act as the identity in both APIs.
+
+For one qubit, matrix-vector multiplication takes the form
 
 ```{math}
 :label: multiplication

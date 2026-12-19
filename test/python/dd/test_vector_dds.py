@@ -126,6 +126,25 @@ def test_operations_reject_other_package() -> None:
         package.matrix_vector_multiply(package.identity(), other)
 
 
+def test_vector_operation_widths() -> None:
+    """Reject mismatched widths while accepting zeros and implicit identity levels."""
+    package = DDPackage(3)
+    short = package.zero_state(1)
+    wide = package.computational_basis_state(3, [False, False, True])
+    for operation in (package.vector_add, package.inner_product, package.fidelity):
+        with pytest.raises(ValueError, match="same number of qubits"):
+            operation(short, wide)
+    x = package.single_qubit_gate(np.array([[0, 1], [1, 0]], dtype=np.complex128), 2)
+    with pytest.raises(ValueError, match="does not cover"):
+        package.matrix_vector_multiply(x, short)
+
+    zero = package.from_vector(np.zeros(8, dtype=np.complex128))
+    np.testing.assert_array_equal(package.vector_add(zero, wide).get_vector(), wide.get_vector())
+    assert package.inner_product(wide, zero) == package.fidelity(zero, wide) == 0
+    assert package.matrix_vector_multiply(x, zero).is_zero_terminal()
+    np.testing.assert_array_equal(package.matrix_vector_multiply(package.identity(), short).get_vector(), [1, 0])
+
+
 def test_results_own_references() -> None:
     """Keep results alive across collection until Python drops them."""
     package = DDPackage(2)
