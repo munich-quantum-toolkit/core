@@ -670,6 +670,7 @@ public:
   }
 
 private:
+  friend class TargetAttributeCache;
   struct Storage;
 
   explicit CompilerTarget(std::shared_ptr<const Storage> storage);
