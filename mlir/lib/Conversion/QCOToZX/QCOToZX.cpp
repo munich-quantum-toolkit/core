@@ -461,7 +461,10 @@ struct Circuit {
           !isa_and_present<qco::XOp, qco::ZOp>(gate)) {
         return op.emitError("expected a single controlled X or Z");
       }
-      auto& control = wire(ctrl.getInputControl(0));
+      auto& control = wires[position(ctrl.getInputControl(0))];
+      if (!control.node) {
+        return success(); // An untouched zero control disables the gate.
+      }
       auto& target = wire(ctrl.getInputTarget(0));
       const bool x = isa<qco::XOp>(gate);
       if (x) {
@@ -638,8 +641,9 @@ mlir::zx::detail::Lowering::lower(func::FuncOp function, CircuitWires& layout,
       builder.getDictionaryAttr({}), int64_t{0}, Attribute{})};
   builder.createBlock(&diagram->getBody());
   auto node = NodeType::get(context);
+  const bool transpose = readout && zeroInputs.empty();
   const auto port = [&](unsigned index, bool input) {
-    return input != static_cast<bool>(readout)
+    return input != transpose
                ? InputOp::create(builder, node, index).getNode()
                : OutputOp::create(builder, node, index).getNode();
   };

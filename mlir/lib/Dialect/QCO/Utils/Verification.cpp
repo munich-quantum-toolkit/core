@@ -91,6 +91,11 @@ static bool sameLabels(ArrayRef<DDReadoutBit> a, ArrayRef<DDReadoutBit> b) {
   });
 }
 
+// Two additional source indices encode the constants zero and one.
+static unsigned bitSource(const DDReadoutBit& bit, unsigned width) {
+  return bit.wire ? *bit.wire : width + static_cast<unsigned>(*bit.constant);
+}
+
 static LogicalResult markZeroInputs(func::FuncOp func, ArrayRef<size_t> inputs,
                                     llvm::SmallBitVector& zero) {
   for (auto wire : inputs) {
@@ -816,9 +821,6 @@ static VerificationResult offBlock(dd::MatrixDD matrix, const Circuit& a,
 static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   const auto n = static_cast<unsigned>(a.pending.size());
   const auto stride = n + 2;
-  const auto source = [n](const DDReadoutBit& bit) -> unsigned {
-    return bit.wire ? *bit.wire : n + static_cast<unsigned>(*bit.constant);
-  };
   llvm::IntEqClasses groups(2 * stride);
   SmallVector<unsigned> degree(size_t{2} * stride);
   SmallVector<std::pair<unsigned, size_t>> labels;
@@ -826,8 +828,8 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
     if (x.constant && x.constant == y.constant) {
       continue;
     }
-    const auto lhs = source(x);
-    const auto rhs = stride + source(y);
+    const auto lhs = bitSource(x, n);
+    const auto rhs = stride + bitSource(y, n);
     if (groups.findLeader(lhs) != groups.findLeader(rhs)) {
       groups.join(lhs, rhs);
       ++degree[lhs];
@@ -837,8 +839,8 @@ static auto outcomeLabels(const Circuit& a, const Circuit& b) {
   }
   // Place a copied bit near the less shared source to limit live wires.
   for (auto& [anchor, i] : labels) {
-    const auto lhs = source(a.outputs[i]);
-    const auto rhs = source(b.outputs[i]);
+    const auto lhs = bitSource(a.outputs[i], n);
+    const auto rhs = bitSource(b.outputs[i], n);
     anchor = lhs >= n || rhs >= n
                  ? std::min({n, lhs, rhs})
                  : std::min(std::pair{degree[lhs], lhs},
@@ -1358,14 +1360,18 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       return failure();
     }
     mask.workspace = a.hasWorkspace() || b.hasWorkspace();
+    mask.fixed = !options.zeroInputs.empty();
     mask.mismatch = !sameLabels(leftBits, rightBits);
     if (!mask.mismatch) {
       // Every data bit takes both values on unrestricted inputs.
       for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
-        if (l.wire && r.wire) {
-          mask.wires.emplace_back(*l.wire, *r.wire);
-        } else if (l.constant != r.constant) {
+        if (l.constant && r.constant) {
+          mask.mismatch |= l.constant != r.constant;
+        } else if (!mask.fixed && (!l.wire || !r.wire)) {
           mask.mismatch = true;
+        } else {
+          mask.wires.emplace_back(bitSource(l, a.inputs.size()),
+                                  bitSource(r, b.inputs.size()));
         }
       }
     }
@@ -1390,10 +1396,12 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   }
 
   auto verdict = overlap(*lhs, *rhs, readout ? &mask : nullptr);
-  // Unit overlap proves both maps clean by Cauchy-Schwarz. A smaller
-  // overlap may mean leakage, so check each norm before refuting.
-  if (verdict == Verdict::NotEquivalent &&
-      (a.hasWorkspace() || b.hasWorkspace())) {
+  // A unit overlap proves cleanup. Equality of restricted effects alone
+  // does not, so check the workspace even on a positive result.
+  const bool checkCleanup = verdict == Verdict::NotEquivalent ||
+                            (mask.fixed && verdict != Verdict::Unsupported);
+  if (checkCleanup && (a.hasWorkspace() || b.hasWorkspace()) &&
+      !limits.stop.stop_requested()) {
     for (auto map : {*lhs, saved.get()}) {
       if (!map) {
         break;
@@ -1481,11 +1489,8 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return VerificationResult{Verdict::Inconclusive};
   }
   if (exact) {
-    if (!unbound ||
-        (options.relation == Relation::TerminalProbabilities &&
-         !options.zeroInputs.empty()) ||
-        (options.tolerance != 0. &&
-         options.tolerance != VerificationOptions{}.tolerance)) {
+    if (!unbound || (options.tolerance != 0. &&
+                     options.tolerance != VerificationOptions{}.tolerance)) {
       return VerificationResult{Verdict::Unsupported};
     }
     return verifyZX(left, right, options, leftOrigins,

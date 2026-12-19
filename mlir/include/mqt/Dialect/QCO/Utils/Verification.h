@@ -31,8 +31,7 @@ namespace mlir::qco {
 /// ZX checks exact equality on the allowed quantum inputs for every real
 /// assignment of matching parameter IDs. A global phase can depend on the
 /// assignment. Explicit ZX also accepts concrete circuits. ZX requires no
-/// parameter bindings and the default tolerance or zero. Only coherent ZX
-/// checks accept inputs fixed to zero.
+/// parameter bindings and the default tolerance or zero.
 ///
 /// For numerical comparisons, Auto uses construction for workspace and
 /// small input domains. For larger coherent checks it prefers alternating. A

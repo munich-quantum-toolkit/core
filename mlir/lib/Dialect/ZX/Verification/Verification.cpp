@@ -29,6 +29,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -39,6 +40,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stop_token>
 #include <utility>
 
@@ -258,36 +260,48 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
 
 // A single strict trace bound refutes a universal claim. Try Clifford
 // assignments first, then π/4 to distinguish rotations by four times an angle.
-static bool refuteAtBinding(DiagramOp trace, int64_t target, int64_t& remaining,
+static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
+                            std::optional<int64_t> target, int64_t& remaining,
                             const std::stop_token& stop) {
-  if (trace.getSignature().empty() ||
-      llvm::none_of(trace.getBody().getOps<ZSpiderOp>(), [](auto spider) {
-        return !spider.getCoefficients().empty();
+  auto first = traces.front();
+  if (first.getSignature().empty() ||
+      llvm::none_of(traces, [](DiagramOp trace) {
+        return llvm::any_of(
+            trace.getBody().getOps<ZSpiderOp>(),
+            [](auto spider) { return !spider.getCoefficients().empty(); });
       })) {
     return false;
   }
-  auto empty = DictionaryAttr::get(trace.getContext());
   for (int64_t quarters : {4, 2, 1}) {
-    if (remaining == 0 || stop.stop_requested()) {
-      return false;
-    }
-    OwningOpRef<DiagramOp> sample(trace.clone());
-    // Global phase drops out of the magnitude. Keep exact radian offsets.
-    sample->setScalarCoefficientsAttr(empty);
-    for (auto spider : sample->getBody().getOps<ZSpiderOp>()) {
-      auto phase = spider.getPiQuarters() % 8;
-      for (auto term : spider.getCoefficients()) {
-        const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
-        phase = (phase + quarters * (coefficient % 8)) % 8;
+    auto power = target;
+    for (auto trace : traces) {
+      if (remaining == 0 || stop.stop_requested()) {
+        return false;
       }
-      spider.setPiQuarters(phase);
-      spider.setCoefficientsAttr(empty);
-    }
-    if (failed(detail::simplifyWithBudget(*sample, remaining))) {
-      return false;
-    }
-    if (traceTooSmall(*sample, target)) {
-      return true;
+      auto empty = DictionaryAttr::get(trace.getContext());
+      OwningOpRef<DiagramOp> sample(trace.clone());
+      // Global phase drops out of the magnitude. Keep exact radian offsets.
+      sample->setScalarCoefficientsAttr(empty);
+      for (auto spider : sample->getBody().getOps<ZSpiderOp>()) {
+        auto phase = spider.getPiQuarters() % 8;
+        for (auto term : spider.getCoefficients()) {
+          const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
+          phase = (phase + quarters * (coefficient % 8)) % 8;
+        }
+        spider.setPiQuarters(phase);
+        spider.setCoefficientsAttr(empty);
+      }
+      if (failed(detail::simplifyWithBudget(*sample, remaining))) {
+        return false;
+      }
+      if (sample->getBody().getOps().empty() && !target) {
+        if (power && *power != sample->getSqrt2Power()) {
+          return true;
+        }
+        power = sample->getSqrt2Power();
+      } else if (power && traceTooSmall(*sample, *power)) {
+        return true;
+      }
     }
   }
   return false;
@@ -354,6 +368,144 @@ VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
   return detail::verifyOverlap(*a, *b, left.getNumResults(), maxRewrites);
 }
 
+static Value attach(ImplicitLocOpBuilder& builder, Value port) {
+  auto z = ZSpiderOp::create(builder, port.getType(), int64_t{0},
+                             builder.getDictionaryAttr({}), Attribute{})
+               .getNode();
+  port.replaceAllUsesWith(z);
+  EdgeOp::create(builder, port, z, false);
+  return z;
+}
+
+// Keep one open bit per outcome label in the contraction A† Π_y A.
+// Its other indices are the row and column of the effect on the free inputs.
+static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
+                                      const detail::Readout& readout, bool left,
+                                      int64_t& remaining) {
+  OwningOpRef<DiagramOp> result(map.clone());
+  auto& body = result->getBody();
+  ImplicitLocOpBuilder builder(map.getLoc(), map.getContext());
+  builder.setInsertionPointToEnd(&body.front());
+  auto node = NodeType::get(map.getContext());
+  SmallVector<Value> outputs(width);
+  for (auto out : body.getOps<OutputOp>()) {
+    outputs[out.getIndex()] = out.getNode();
+  }
+  const auto freeInputs = llvm::range_size(body.getOps<InputOp>());
+  auto next = freeInputs;
+  for (auto [a, b] : readout.wires) {
+    auto wire = left ? a : b;
+    auto label = InputOp::create(builder, node, next++).getNode();
+    if (wire < width) {
+      auto z = attach(builder, outputs[wire]);
+      EdgeOp::create(builder, label, z, false);
+    } else {
+      // H applied to (|0> ± |1>)/√2 supplies the constant bit.
+      auto z = ZSpiderOp::create(builder, node, wire == width ? 0 : 4,
+                                 builder.getDictionaryAttr({}), Attribute{});
+      EdgeOp::create(builder, label, z.getNode(), true);
+      result->setSqrt2Power(result->getSqrt2Power() - 1);
+    }
+  }
+  if (failed(appendAdjoint(map, *result, width))) {
+    return {};
+  }
+  // Flatten the stack to a vector so its inner product joins all indices.
+  for (auto in : llvm::make_early_inc_range(body.getOps<InputOp>())) {
+    auto out = OutputOp::create(builder, node, freeInputs + in.getIndex());
+    in.getNode().replaceAllUsesWith(out.getNode());
+    in.erase();
+  }
+  if (failed(detail::simplifyWithBudget(*result, remaining))) {
+    return {};
+  }
+  return result;
+}
+
+// A common ordering certifies proportional effects even when their norms
+// depend on parameters. The effects of a clean map sum to the identity.
+static bool sameEffects(DiagramOp a, DiagramOp b) {
+  DenseMap<Value, Value> vertices;
+  const auto match = [&](ZSpiderOp x, ZSpiderOp y) {
+    vertices[x.getNode()] = y.getNode();
+    AngleSum difference;
+    return x.getPiQuarters() == y.getPiQuarters() &&
+           succeeded(difference.add(
+               {x.getCoefficients(), x.getRadianOffsetAttr()})) &&
+           succeeded(difference.add(
+               {y.getCoefficients(), y.getRadianOffsetAttr()}, -1)) &&
+           difference.empty();
+  };
+  if (!llvm::equal(a.getBody().getOps<ZSpiderOp>(),
+                   b.getBody().getOps<ZSpiderOp>(), match)) {
+    return false;
+  }
+  const auto same = [&](Value x, Value y) {
+    if (auto out = x.getDefiningOp<OutputOp>()) {
+      auto other = y.getDefiningOp<OutputOp>();
+      return other && out.getIndex() == other.getIndex();
+    }
+    return vertices.lookup(x) == y;
+  };
+  return llvm::equal(a.getBody().getOps<EdgeOp>(), b.getBody().getOps<EdgeOp>(),
+                     [&](EdgeOp x, EdgeOp y) {
+                       return x.getHadamard() == y.getHadamard() &&
+                              same(x.getLhs(), y.getLhs()) &&
+                              same(x.getRhs(), y.getRhs());
+                     });
+}
+
+static VerificationVerdict compareEffects(DiagramOp left, DiagramOp right,
+                                          size_t width,
+                                          const detail::Readout& readout,
+                                          int64_t& remaining,
+                                          const std::stop_token& stop) {
+  using enum VerificationVerdict;
+  auto a = effects(left, width, readout, true, remaining);
+  auto b = a && !stop.stop_requested()
+               ? effects(right, width, readout, false, remaining)
+               : nullptr;
+  if (!b) {
+    return Inconclusive;
+  }
+  if (sameEffects(*a, *b)) {
+    return Equivalent;
+  }
+  // The two squared norms and the inner product are real and nonnegative.
+  // They agree exactly when the two vectors coincide.
+  const auto size = llvm::range_size(a->getBody().getOps<OutputOp>());
+  std::optional<int64_t> power;
+  OwningOpRef<DiagramOp> leftNorm(a->clone()), rightNorm(b->clone());
+  SmallVector<DiagramOp, 3> residual;
+  for (auto [x, scalar] : {
+           std::pair{*a, *leftNorm},
+           std::pair{*b, *rightNorm},
+           std::pair{*a, *b},
+       }) {
+    if (stop.stop_requested() || failed(appendAdjoint(x, scalar, size)) ||
+        failed(detail::simplifyWithBudget(scalar, remaining))) {
+      return Inconclusive;
+    }
+    if (!scalar.getBody().getOps().empty()) {
+      residual.push_back(scalar);
+    } else if (power && *power != scalar.getSqrt2Power()) {
+      return NotEquivalent;
+    } else {
+      power = scalar.getSqrt2Power();
+    }
+  }
+  if (residual.empty()) {
+    return Equivalent;
+  }
+  if ((power &&
+       llvm::any_of(residual,
+                    [&](DiagramOp op) { return traceTooSmall(op, *power); })) ||
+      refuteAtBinding(residual, power, remaining, stop)) {
+    return NotEquivalent;
+  }
+  return Inconclusive;
+}
+
 // A plain edge or a shared Z spider already equates two basis bits.
 // Only constrain the other pairs and copy the graph if needed.
 static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
@@ -368,14 +520,6 @@ static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
   }
   ImplicitLocOpBuilder builder(map.getLoc(), map.getContext());
   builder.setInsertionPointToEnd(&body.front());
-  const auto attach = [&](Value port) {
-    auto z = ZSpiderOp::create(builder, port.getType(), int64_t{0},
-                               builder.getDictionaryAttr({}), Attribute{})
-                 .getNode();
-    port.replaceAllUsesWith(z);
-    EdgeOp::create(builder, port, z, false);
-    return z;
-  };
   OwningOpRef<DiagramOp> original;
   for (auto [a, b] : readout.wires) {
     auto [x, u] = incident(outputs[a]);
@@ -386,8 +530,8 @@ static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
     if (!original) {
       original = map.clone();
     }
-    auto out = attach(outputs[a]);
-    EdgeOp::create(builder, out, attach(inputs[b]), false);
+    auto out = attach(builder, outputs[a]);
+    EdgeOp::create(builder, out, attach(builder, inputs[b]), false);
   }
   if (!original && readout.workspace) {
     original = map.clone();
@@ -407,8 +551,11 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
     if (readout->mismatch) {
       return NotEquivalent;
     }
-    if (readout->wires.empty() && !readout->workspace) {
+    if (readout->wires.empty() && (!readout->workspace || readout->fixed)) {
       return Equivalent;
+    }
+    if (readout->fixed) {
+      return compareEffects(left, right, width, *readout, remaining, stop);
     }
   }
   const auto compose = [&](DiagramOp adjoint) {
