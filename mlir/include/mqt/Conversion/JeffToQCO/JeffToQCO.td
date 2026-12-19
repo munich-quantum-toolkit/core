@@ -31,8 +31,8 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     Work on either side of a view can remain in separate shared functions.
     Allocation sizes must be computable by the caller without side effects.
 
-    Moving a qubit to another slot or replacing it with a fresh qubit uses
-    a slice of length one. Fill each hole at its original offset with a slice
+    Moving a qubit to another slot uses a slice of length one. A fresh qubit
+    that replaces a discarded one becomes a reset of that qubit. Fill each hole at its original offset with a slice
     of the same length or release the remaining qubits.
     Multiple open slices require disjoint constant bounds.
 

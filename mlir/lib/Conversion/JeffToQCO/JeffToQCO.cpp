@@ -886,7 +886,40 @@ struct RegisterSlices {
   DenseMap<Value, Group> groups;
   SmallVector<Access> accesses;
 
-  void collect(Operation* op) {
+  /// A fresh qubit that refills the hole of a discarded one is a reset of
+  /// the discarded wire. This keeps the register a single allocation.
+  bool resetInPlace(jeff::QuregInsertIndexOp insert, AllocOp fresh,
+                    size_t first, IRRewriter& rewriter) {
+    const auto index = sliceConstant(insert.getIndex());
+    for (auto access : llvm::drop_begin(accesses, first)) {
+      auto source = dyn_cast<jeff::QuregExtractIndexOp>(access.op);
+      if (!source || (source.getIndex() != insert.getIndex() &&
+                      (!index || index != sliceConstant(source.getIndex())))) {
+        continue;
+      }
+      Value wire = source->getResult(1);
+      while (wire.hasOneUse()) {
+        auto gate = dyn_cast<WireOpInterface>(*wire.user_begin());
+        if (!gate) {
+          break;
+        }
+        wire = gate.getOutputForInput(wire);
+      }
+      auto* def = wire.getDefiningOp();
+      if (!wire.hasOneUse() || !isa<SinkOp>(*wire.user_begin()) || !def ||
+          def->getBlock() != fresh->getBlock() ||
+          !def->isBeforeInBlock(fresh)) {
+        return false;
+      }
+      rewriter.eraseOp(*wire.user_begin());
+      rewriter.setInsertionPoint(fresh);
+      rewriter.replaceOpWithNewOp<ResetOp>(fresh, wire);
+      return true;
+    }
+    return false;
+  }
+
+  void collect(Operation* op, IRRewriter& rewriter) {
     auto group = groups.lookup(op->getOperand(0));
     if (group.open == 0) {
       group.first = accesses.size();
@@ -905,7 +938,8 @@ struct RegisterSlices {
           accesses[from].useSlices = true;
           accesses[group.first].useSlices = true;
         }
-      } else if (wire.getDefiningOp<AllocOp>()) {
+      } else if (auto fresh = wire.getDefiningOp<AllocOp>();
+                 fresh && !resetInPlace(insert, fresh, group.first, rewriter)) {
         accesses[group.first].useSlices = true;
       }
     } else if (!isa<jeff::QuregExtractIndexOp>(op)) {
@@ -1466,7 +1500,7 @@ protected:
       }
       if (isa<jeff::QuregExtractSliceOp, jeff::QuregInsertSliceOp,
               jeff::QuregExtractIndexOp, jeff::QuregInsertIndexOp>(operation)) {
-        slices.collect(operation);
+        slices.collect(operation, rewriter);
       }
       hasRegisterLength |= isa<jeff::QuregLengthOp>(operation);
       if (isa<jeff::QuregAllocOp>(operation)) {

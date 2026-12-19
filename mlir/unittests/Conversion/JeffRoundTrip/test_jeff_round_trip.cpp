@@ -1658,6 +1658,47 @@ TEST_F(JeffRoundTripTest, MovesAndReplacesExtractedQubits) {
   EXPECT_TRUE(succeeded(pm.run(*copy)));
 }
 
+TEST_F(JeffRoundTripTest, RoundTripsReplacementAtRuntimePositionThroughQC) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %zero = arith.constant 0 : i32
+        %n = arith.constant 2 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %old = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %old : !jeff.qubit
+        %fresh = jeff.qubit_alloc : !jeff.qubit
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %fresh : !jeff.qubit
+        %s = jeff.qureg_insert_index(%i) %r %x : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %t, %q = jeff.qureg_extract_index(%zero) %s : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %bit = jeff.qubit_measure %q : i1
+        jeff.qureg_free %t : !jeff.qureg<?>
+        return %bit : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  program = deserialize(context.get(), serialize(*program));
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  for (int position : {0, 1}) {
+    qco::DDArgumentBindings args;
+    args[main.getArgument(0)] =
+        Builder(context.get()).getI32IntegerAttr(position);
+    auto counts = qco::sample(main, 1, 1, args);
+    ASSERT_TRUE(succeeded(counts));
+    EXPECT_EQ(counts->at(position == 0 ? "1" : "0"), 1);
+  }
+}
+
 TEST_F(JeffRoundTripTest, ResolvesBorrowedSliceLength) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
     module attributes {jeff.entrypoint = 0 : ui16} {

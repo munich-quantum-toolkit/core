@@ -203,6 +203,10 @@ can fill that hole with another qubit or slice of the same length. For example,
 you can exchange two qubits by extracting both and inserting them in reverse
 order, or discard an extracted qubit and insert a fresh one.
 
+A fresh qubit that replaces a discarded one becomes a reset of the discarded
+qubit, so the register keeps a single allocation. This requires the discarded
+qubit's last operation to precede the fresh allocation in the same block.
+
 MQT Core treats a moved qubit as a slice of length one. One open slice can use a
 runtime start and length. Reuse its start value for reinsertion. Multiple open
 slices require disjoint constant bounds. Fill the holes before other operations
