@@ -131,12 +131,57 @@ TEST_F(CombineControlledGatesTest, UsesCorrelatedControlsAfterReset) {
         });
     ASSERT_TRUE(moduleOp);
     ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
-    EXPECT_EQ(countControls(*moduleOp), opposite ? 2U : 3U);
+    // Opposite controls disable the body, so the copy and its inverse
+    // cancel across the intervening X.
+    EXPECT_EQ(countControls(*moduleOp), opposite ? 0U : 3U);
     moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
     auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
     ASSERT_TRUE(succeeded(counts));
     ASSERT_EQ(counts->size(), 1U);
     EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, PropagatesFlipsExposedByResetControls) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto one = b.x(b.reset(b.staticQubit(0)));
+    auto zero = b.reset(b.staticQubit(1));
+    auto enabled = b.cx(one, zero).second;
+    auto result = b.cx(enabled, b.staticQubit(2)).second;
+    return SmallVector<Value>{b.measure(result).second};
+  });
+  ASSERT_TRUE(moduleOp);
+  ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+  EXPECT_EQ(countControls(*moduleOp), 0U);
+  auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1");
+}
+
+TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
+  for (const bool observe : {false, true}) {
+    SCOPED_TRACE(observe);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto zero = b.reset(b.staticQubit(0));
+          auto [control, t] = b.cx(b.staticQubit(1), b.x(zero));
+          auto target = b.mcx({b.staticQubit(2), b.staticQubit(3)}, t).second;
+          Value readout = b.staticQubit(4);
+          if (observe) {
+            std::tie(target, readout) = b.cx(target, readout);
+          }
+          Value result = b.cx(control, b.x(target)).second;
+          return SmallVector<Value>{
+              b.measure(observe ? readout : result).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), observe ? 4U : 1U);
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, observe ? "1" : "0");
   }
 }
 

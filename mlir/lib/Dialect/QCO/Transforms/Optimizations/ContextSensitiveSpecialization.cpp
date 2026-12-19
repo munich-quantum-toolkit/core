@@ -48,6 +48,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <numbers>
 #include <optional>
 #include <utility>
@@ -455,7 +456,20 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
     bool inverted = false;
   };
   DenseMap<Value, BasisBit> copies;
-  for (auto& op : llvm::make_early_inc_range(block)) {
+  const auto forward = [&](Value input, Value output, bool control) {
+    const auto state = known.lookup(input);
+    if (state != State::Unknown) {
+      known.erase(input);
+      if (!control || state == State::Zero || state == State::One) {
+        known.try_emplace(output, state);
+      }
+    } else if (auto bit = copies.lookup(input); bit.source) {
+      copies.erase(input);
+      copies.try_emplace(output, bit);
+    }
+  };
+  for (auto it = block.begin(); it != block.end();) {
+    auto& op = *it++;
     if (fromReset && isa<ResetOp>(op)) {
       known.erase(op.getOperand(0));
       known.try_emplace(op.getResult(0), State::Zero);
@@ -482,9 +496,9 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
           if (!bit.source) {
             continue;
           }
-          auto [it, first] = required.try_emplace(bit.source, bit.inverted);
+          auto [entry, first] = required.try_emplace(bit.source, bit.inverted);
           if (!first) {
-            if (it->second == bit.inverted) {
+            if (entry->second == bit.inverted) {
               redundant.set(index);
             } else {
               disabled = true;
@@ -492,31 +506,44 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
           }
         }
       }
-      if ((disabled || redundant.any()) && target != nullptr &&
-          target->supports(ctrl)) {
-        for (auto [input, output] :
-             llvm::zip_equal(ctrl.getControlsIn(), ctrl.getControlsOut())) {
-          const auto state = known.lookup(input);
-          known.erase(input);
-          if (state == State::Zero || state == State::One) {
-            known.try_emplace(output, state);
-          }
+      if ((disabled || redundant.any()) &&
+          ctrl->getDiscardableAttrs().empty() &&
+          (target == nullptr || !target->supports(ctrl))) {
+        if (disabled && isSpeculatable(ctrl)) {
+          rewriter.replaceOp(ctrl, ctrl.getOperands());
+          continue;
         }
-      } else if (disabled && isSpeculatable(ctrl)) {
-        rewriter.replaceOp(ctrl, ctrl.getOperands());
-      } else if (redundant.any()) {
-        removeRedundantControls(ctrl, std::move(redundant), rewriter);
-      } else if (fromReset && isCX(ctrl)) {
+        if (redundant.any()) {
+          // A reduced control can expose another known flip, or a CX
+          // that copies a bit. Visit the replacement in wire order.
+          auto* prev = op.getPrevNode();
+          removeRedundantControls(ctrl, std::move(redundant), rewriter);
+          if (fromReset) {
+            it = prev ? std::next(prev->getIterator()) : block.begin();
+          }
+          continue;
+        }
+      }
+      if (!fromReset) {
+        continue;
+      }
+      if (isCX(ctrl) && !disabled && redundant.none()) {
         auto state = known.lookup(ctrl.getInputTarget(0));
         if (state == State::Zero || state == State::One) {
           auto bit = copies.lookup(ctrl.getInputControl(0));
           if (!bit.source) {
             bit.source = ctrl.getOutputControl(0);
+            copies.try_emplace(ctrl.getOutputControl(0), bit);
           }
-          copies.try_emplace(ctrl.getOutputControl(0), bit);
           bit.inverted ^= state == State::One;
           copies.try_emplace(ctrl.getOutputTarget(0), bit);
         }
+      }
+      // Controlled unitaries preserve computational basis values on
+      // their controls, including correlations with other wires.
+      for (auto [input, output] :
+           llvm::zip_equal(ctrl.getControlsIn(), ctrl.getControlsOut())) {
+        forward(input, output, /*control=*/true);
       }
       continue;
     }
@@ -525,14 +552,7 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       auto wires = op.getOperands().take_front(op.getNumResults());
       for (auto [i, input] : llvm::enumerate(wires)) {
         auto output = op.getResult(isa<SWAPOp>(op) ? 1U - i : i);
-        auto state = known.lookup(input);
-        if (state != State::Unknown) {
-          known.erase(input);
-          known.try_emplace(output, state);
-        } else if (auto bit = copies.lookup(input); bit.source) {
-          copies.erase(input);
-          copies.try_emplace(output, bit);
-        }
+        forward(input, output, /*control=*/false);
       }
       continue;
     }

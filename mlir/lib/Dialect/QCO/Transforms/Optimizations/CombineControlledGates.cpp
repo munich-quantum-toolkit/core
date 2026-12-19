@@ -286,6 +286,35 @@ static void rewriteToffolis(ArrayRef<std::pair<Toffoli*, unsigned>> reduced,
 
 static constexpr unsigned MAX_STEPS = 128;
 
+// On a common target, unconditional and controlled X gates add XOR
+// terms. Cancel the constant terms first so the Pauli pair scan can
+// see through the resulting unchanged controls.
+static void cancelTargetFlips(Block& block, IRRewriter& rewriter) {
+  for (auto last : llvm::make_early_inc_range(block.getOps<XOp>())) {
+    if (!last->getDiscardableAttrs().empty()) {
+      continue;
+    }
+    Value wire = last.getQubitIn();
+    for (unsigned step = 0; step < MAX_STEPS; ++step) {
+      auto* op = wire.getDefiningOp();
+      if (op == nullptr || op->getBlock() != &block ||
+          !op->getDiscardableAttrs().empty()) {
+        break;
+      }
+      if (auto first = dyn_cast<XOp>(op)) {
+        rewriter.replaceOp(last, last.getQubitIn());
+        rewriter.replaceOp(first, first.getQubitIn());
+        break;
+      }
+      auto ctrl = dyn_cast<CtrlOp>(op);
+      if (!isControlledX(ctrl) || ctrl.getOutputTarget(0) != wire) {
+        break;
+      }
+      wire = ctrl.getInputTarget(0);
+    }
+  }
+}
+
 // On control zero only the basis changes and phases act. A diagonal
 // remainder is harmless because it acts on the same bit in both circuits.
 static Value restoredControl(Operation* first, Value shared,
@@ -691,6 +720,7 @@ protected:
         if (uniform) {
           if (!block->getOps<ResetOp>().empty()) {
             simplifyResetControls(*block, rewriter, target);
+            cancelTargetFlips(*block, rewriter);
           }
           cancelMultiControlledPairs(*block, rewriter, target);
         }
