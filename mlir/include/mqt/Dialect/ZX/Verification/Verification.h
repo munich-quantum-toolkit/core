@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stop_token>
 #include <utility>
 
 namespace mlir::zx {
@@ -61,6 +62,7 @@ struct Readout {
 /// rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, int64_t& remaining,
-              const Readout* readout = nullptr);
+              const Readout* readout = nullptr,
+              const std::stop_token& stop = {});
 } // namespace detail
 } // namespace mlir::zx

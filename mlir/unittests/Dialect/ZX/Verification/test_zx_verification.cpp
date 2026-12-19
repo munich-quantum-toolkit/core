@@ -301,6 +301,36 @@ TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
   EXPECT_EQ(zx::verify(left, same, 10), Inconclusive);
 }
 
+TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, arith::ArithDialect>();
+  qco::QCOProgramBuilder b(&context);
+  b.initialize();
+  auto circuit = [&](StringRef name, double factor) {
+    auto f = b.createFunction(
+        name, TypeRange{qco::QubitType::get(&context), b.getF64Type()},
+        [&](ValueRange args) {
+          auto q = args[0];
+          if (factor != 0.) {
+            auto scale =
+                arith::ConstantOp::create(b, b.getF64FloatAttr(factor));
+            auto t = arith::MulFOp::create(b, scale, args[1]);
+            q = b.ry(t, b.rz(t, b.ry(t, q)));
+            q = b.rz(t, b.rx(t, q));
+          }
+          return SmallVector<Value>{q};
+        });
+    f.setArgAttr(1, "mqt.input_name", b.getStringAttr("theta"));
+    return f;
+  };
+  auto id = circuit("id", 0.);
+  // At θ = π/4 the five rotations by 4θ give -iX. At multiples of
+  // π/2 they differ from the identity only by a global phase.
+  EXPECT_EQ(zx::verify(id, circuit("four", 4.)), NotEquivalent);
+  // All π/4 samples match for 8θ, but θ = π/8 still gives -iX.
+  EXPECT_EQ(zx::verify(id, circuit("eight", 8.)), Inconclusive);
+}
+
 TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect>();

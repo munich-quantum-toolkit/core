@@ -121,9 +121,15 @@ global phase. If the graph reduces to a scalar of this magnitude, its phase
 distinguishes the two positive verdicts.
 
 Even when spiders remain, a strict upper bound on the trace magnitude for some
-parameter assignment refutes equivalence. If the bound is insufficient, the
-result is `Inconclusive`. The optional third argument limits successful rewrites
-across both stages and defaults to 100,000.
+parameter assignment refutes equivalence. If the symbolic bound is insufficient,
+the checker tries setting all parameters to $\pi$, then $\pi/2$ and finally
+$\pi/4$. These exact values can expose more simplifications in the remaining
+graph. Agreement at all three assignments leaves the result `Inconclusive`. For
+example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
+of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$.
+
+The optional third argument limits successful rewrites across simplification,
+trace closure and all parameter assignments. The default is 100,000.
 
 To inspect the product directly, call `mlir::zx::buildMiter(left, right)` on two
 ZX diagrams. The input counts, output counts and parameter sets must match. The

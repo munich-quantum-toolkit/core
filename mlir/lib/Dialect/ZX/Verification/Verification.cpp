@@ -38,6 +38,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stop_token>
 #include <utility>
 
 namespace mlir::zx {
@@ -202,6 +203,9 @@ static void closeTrace(DiagramOp miter, size_t width) {
 // Saturation for all bindings would require no relative phases or
 // interactions, leaving the graph empty after simplification.
 static bool traceTooSmall(DiagramOp miter, int64_t target) {
+  if (miter.getBody().getOps().empty()) {
+    return miter.getSqrt2Power() < target;
+  }
   auto spiders = miter.getBody().getOps<ZSpiderOp>();
   const auto count = static_cast<int64_t>(llvm::range_size(spiders));
   target -= 2 * count;
@@ -251,8 +255,46 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
   return false;
 }
 
+// A single strict trace bound refutes a universal claim. Try Clifford
+// assignments first, then π/4 to distinguish rotations by four times an angle.
+static bool refuteAtBinding(DiagramOp trace, int64_t target, int64_t& remaining,
+                            const std::stop_token& stop) {
+  if (trace.getSignature().empty() ||
+      llvm::none_of(trace.getBody().getOps<ZSpiderOp>(), [](auto spider) {
+        return !spider.getCoefficients().empty();
+      })) {
+    return false;
+  }
+  auto empty = DictionaryAttr::get(trace.getContext());
+  for (int64_t quarters : {4, 2, 1}) {
+    if (remaining == 0 || stop.stop_requested()) {
+      return false;
+    }
+    OwningOpRef<DiagramOp> sample(trace.clone());
+    // Global phase drops out of the magnitude. Keep exact radian offsets.
+    sample->setScalarCoefficientsAttr(empty);
+    for (auto spider : sample->getBody().getOps<ZSpiderOp>()) {
+      auto phase = spider.getPiQuarters() % 8;
+      for (auto term : spider.getCoefficients()) {
+        const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
+        phase = (phase + quarters * (coefficient % 8)) % 8;
+      }
+      spider.setPiQuarters(phase);
+      spider.setCoefficientsAttr(empty);
+    }
+    if (failed(detail::simplifyWithBudget(*sample, remaining))) {
+      return false;
+    }
+    if (traceTooSmall(*sample, target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static VerificationVerdict classify(DiagramOp miter, size_t width,
-                                    int64_t& remaining) {
+                                    int64_t& remaining,
+                                    const std::stop_token& stop) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
   size_t indirect = 0;
@@ -276,7 +318,11 @@ static VerificationVerdict classify(DiagramOp miter, size_t width,
     }
     target = 2 * static_cast<int64_t>(indirect);
     if (!body.getOps().empty()) {
-      return traceTooSmall(miter, target) ? NotEquivalent : Inconclusive;
+      if (traceTooSmall(miter, target) ||
+          refuteAtBinding(miter, target, remaining, stop)) {
+        return NotEquivalent;
+      }
+      return Inconclusive;
     }
   } else if (indirect != 0) {
     // Up to local Hadamards and a permutation this is a diagonal phase.
@@ -354,7 +400,8 @@ static OwningOpRef<DiagramOp> maskReadout(DiagramOp map, size_t width,
 
 VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
                                           size_t width, int64_t& remaining,
-                                          const Readout* readout) {
+                                          const Readout* readout,
+                                          const std::stop_token& stop) {
   if (!sameParameters(left.getSignature(), right.getSignature())) {
     return VerificationVerdict::Unsupported;
   }
@@ -385,6 +432,6 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       return VerificationVerdict::Inconclusive;
     }
   }
-  return classify(right, width, remaining);
+  return classify(right, width, remaining, stop);
 }
 } // namespace mlir::zx
