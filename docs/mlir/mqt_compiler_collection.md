@@ -217,20 +217,25 @@ all parameters to be bound.
 
 ## Select an output format
 
-With no target or an explicit `CompilerTarget`, omitting `output` preserves the
-input's program family:
+With no target, a `CompilerTarget`, or a gate-set environment that uses a
+non-Qiskit format, `compile_program` chooses the default output for each input.
+A sequence of strings or paths can contain different program formats. For
+example, a list of paths to a `.qasm` file and a QC `.mlir` file returns an
+`OpenQASMProgram` and a `QCProgram` in that order.
 
 | Input                                             | Default result         |
 | ------------------------------------------------- | ---------------------- |
 | Qiskit `QuantumCircuit`                           | `QuantumCircuit`       |
 | `QCProgram`, QC MLIR text, or QC `.mlir` file     | `QCProgram`            |
+| Quake `.qke` file                                 | `QCProgram`            |
 | `QCOProgram` or QCO `.mlir` file                  | Optimized `QCOProgram` |
 | `JeffProgram` or `.jeff` file                     | `JeffProgram`          |
 | `OpenQASMProgram`, OpenQASM text, or `.qasm` file | `OpenQASMProgram`      |
 
-A QDMI backend, device, registered device ID or `TargetEnvironment` defaults to
+A QDMI backend, device, registered device ID, or device environment defaults to
 a `CompiledProgram` containing the serialized program and its execution format.
-Other Qiskit backends and targets default to a `QuantumCircuit`.
+Other Qiskit backends, Qiskit targets, and environments that select the Qiskit
+format default to a `QuantumCircuit`.
 
 An explicit `output` selects the representation independently of the input
 family and target:

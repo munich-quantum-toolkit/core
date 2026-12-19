@@ -714,7 +714,6 @@ payloadForOutput(OutputFormat output) {
 [[nodiscard]] static nb::object compileSingleProgram(
     PythonInputTypes& types, const nb::handle program, const nb::handle target,
     const std::optional<mlir::TargetEnvironment>& targetEnvironment,
-    std::optional<mlir::TargetEnvironment>& outputEnvironment,
     std::optional<OutputFormat> output, bool copy,
     const std::string& qcoPipeline, mlir::CompilationOptions options,
     const bool ignoreInputLayout, const bool includeOutputLayout) {
@@ -747,32 +746,33 @@ payloadForOutput(OutputFormat output) {
     return compiledResult(std::move(compiled), program);
   }
 
+  // Strings or paths in one batch can select different output formats.
   const auto selected = output.value_or(input.format);
-  if (!target.is_none() && !outputEnvironment) {
-    auto payload = payloadForOutput(selected);
-    if (targetEnvironment) {
-      const auto& requested = targetEnvironment->payloadSpecification();
-      const auto targetOutput = requested.compilerOutput();
-      if (selected == OutputFormat::QC ||
-          selected == OutputFormat::QCOOptimized ||
-          selected == OutputFormat::Jeff ||
-          (selected != OutputFormat::Qiskit &&
-           targetOutput == static_cast<mlir::ProgramFormat>(selected))) {
-        payload = requested;
-      } else {
-        payload = payload.restrictCapabilities(requested);
-      }
-      outputEnvironment.emplace(targetEnvironment->target(),
-                                std::move(payload));
-    } else {
-      outputEnvironment.emplace(nb::cast<const mlir::CompilerTarget&>(target),
-                                std::move(payload));
-    }
-  }
-  // Device compilation composes input layouts; other pipelines clear them.
   const bool qiskitOutput =
       selected == OutputFormat::Qiskit || selected == OutputFormat::QPY;
-  if (qiskitOutput && !outputEnvironment) {
+  const bool useTargetPayload =
+      targetEnvironment &&
+      (selected == OutputFormat::QC || selected == OutputFormat::QCOOptimized ||
+       selected == OutputFormat::Jeff ||
+       (!qiskitOutput &&
+        targetEnvironment->payloadSpecification().compilerOutput() ==
+            static_cast<mlir::ProgramFormat>(selected)));
+  std::optional<mlir::TargetEnvironment> adapted;
+  const auto* outputEnvironment =
+      targetEnvironment ? &*targetEnvironment : nullptr;
+  if (!target.is_none() && !useTargetPayload) {
+    auto payload = payloadForOutput(selected);
+    if (targetEnvironment) {
+      payload = payload.restrictCapabilities(
+          targetEnvironment->payloadSpecification());
+    }
+    const auto& compilerTarget =
+        targetEnvironment ? targetEnvironment->target()
+                          : nb::cast<const mlir::CompilerTarget&>(target);
+    outputEnvironment = &adapted.emplace(compilerTarget, std::move(payload));
+  }
+  // Device compilation composes input layouts; other pipelines clear them.
+  if (qiskitOutput && outputEnvironment == nullptr) {
     std::visit(
         [](const auto& value) {
           if constexpr (std::is_base_of_v<
@@ -796,7 +796,7 @@ payloadForOutput(OutputFormat output) {
   // caller strips the target layout, check before losing wire identity.
   std::optional<mlir::QCOProgram> reference;
   if (options.verify && qiskitOutput &&
-      (!outputEnvironment || includeOutputLayout)) {
+      (outputEnvironment == nullptr || includeOutputLayout)) {
     reference = lowerToQCO(std::move(input.program));
     input.program = reference->copy();
     options.verify = false;
@@ -804,7 +804,7 @@ payloadForOutput(OutputFormat output) {
   auto compiled = [&] {
     const nb::gil_scoped_release release;
     auto result =
-        outputEnvironment
+        outputEnvironment != nullptr
             ? mlir::runDefaultPipeline(std::move(input.program), nativeOutput,
                                        *outputEnvironment, options)
             : mlir::runDefaultPipeline(std::move(input.program), nativeOutput,
@@ -941,17 +941,16 @@ payloadForOutput(OutputFormat output) {
     output = output.value_or(OutputFormat::Qiskit);
   }
 
-  std::optional<mlir::TargetEnvironment> outputEnvironment;
   if (!programs) {
-    return compileSingleProgram(
-        types, program, target, targetEnvironment, outputEnvironment, output,
-        copy, qcoPipeline, options, ignoreInputLayout, includeOutputLayout);
+    return compileSingleProgram(types, program, target, targetEnvironment,
+                                output, copy, qcoPipeline, options,
+                                ignoreInputLayout, includeOutputLayout);
   }
   nb::list_builder results(programs->size());
   for (const auto item : *programs) {
-    results.put(compileSingleProgram(
-        types, item, target, targetEnvironment, outputEnvironment, output, copy,
-        qcoPipeline, options, ignoreInputLayout, includeOutputLayout));
+    results.put(compileSingleProgram(types, item, target, targetEnvironment,
+                                     output, copy, qcoPipeline, options,
+                                     ignoreInputLayout, includeOutputLayout));
   }
   return results.commit();
 }
@@ -2754,10 +2753,10 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
 
   auto openQASMProgram = nb::class_<mlir::OpenQASMProgram>(
       m, "OpenQASMProgram",
-      "An immutable compiler program containing OpenQASM 3 source.");
+      "An immutable compiler program containing OpenQASM 2 or 3 source.");
   openQASMProgram
       .def_prop_ro("source", &mlir::OpenQASMProgram::source,
-                   "The emitted OpenQASM 3 source.")
+                   "The emitted OpenQASM 2 or 3 source.")
       .def(
           "write",
           [](const mlir::OpenQASMProgram& program,
@@ -2770,7 +2769,7 @@ The source is consumed even on failure. Set ``copy=True`` to preserve it.)pb");
           },
           "path"_a, "Write the emitted source to a file.")
       .def("__str__", &mlir::OpenQASMProgram::str,
-           "Return the emitted OpenQASM 3 source.");
+           "Return the emitted OpenQASM 2 or 3 source.");
 
   auto qirProgram = nb::class_<mlir::QIRProgram, mlir::Program>(
       m, "QIRProgram", R"pb(A compiler program lowered to QIR.
