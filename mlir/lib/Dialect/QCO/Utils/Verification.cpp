@@ -186,6 +186,16 @@ struct Circuit {
     return measured;
   }
 
+  // Simulation consumes the gate list. Share its DD roots with construction.
+  void copyGates(const Circuit& source) {
+    scale = source.scale;
+    pending.resize(source.pending.size());
+    gates = source.gates;
+    for (const auto& gate : gates) {
+      package.incRef(gate.matrix);
+    }
+  }
+
   void schedule() {
     remaining = gates.size();
     for (auto [i, gate] : llvm::enumerate(gates)) {
@@ -1082,7 +1092,8 @@ static LogicalResult fuse(Circuit& circuit, const std::stop_token& stop) {
 }
 
 static VerificationResult simulate(Circuit& a, Circuit& b,
-                                   Comparison& comparison) {
+                                   Comparison& comparison,
+                                   bool uniformOnly = false) {
   const auto& options = comparison.options;
   const auto& stop = options.limits.stop;
   if (options.maxSimulationSamples == 0) {
@@ -1127,7 +1138,7 @@ static VerificationResult simulate(Circuit& a, Circuit& b,
   // With one active wire, the only adjacent pair is already probed by |+>.
   constexpr std::array uniform{Basis::zero, Basis::one, Basis::plus};
   auto limit = options.maxSimulationSamples;
-  if (free.size() <= 1) {
+  if (uniformOnly || free.size() <= 1) {
     limit = std::min(limit, free.empty() ? size_t{1} : uniform.size());
   }
   std::mt19937_64 random(0);
@@ -1502,14 +1513,24 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   const auto check = [&](Checker& worker, Method method) {
     Comparison state{local, comparison.inputs, comparison.zero};
     state.uncertainty = comparison.uncertainty;
-    auto result = run(worker, method, state);
+    VerificationResult result{Verdict::Inconclusive};
+    // Try the uniform product inputs before building both projected maps.
+    if (method == Method::Construction && local.maxSimulationSamples != 0) {
+      Circuit leftProbe(*worker.package);
+      Circuit rightProbe(*worker.package);
+      leftProbe.copyGates(worker.left);
+      rightProbe.copyGates(worker.right);
+      result = simulate(leftProbe, rightProbe, state, true);
+    }
+    if (!decisive(result) && !stop.stop_requested()) {
+      result = run(worker, method, state);
+    }
     if (decisive(result)) {
       stop.request_stop();
     }
     return result;
   };
-  // Construction can exploit fixed inputs. For a full unitary, spend
-  // the extra worker on an early counterexample instead.
+  // With fixed inputs, construction only needs the selected columns.
   const auto second =
       comparison.zero.any() ? Method::Construction : Method::Simulation;
   auto task = std::async(std::launch::async,
