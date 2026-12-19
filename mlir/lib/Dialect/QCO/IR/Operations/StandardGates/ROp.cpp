@@ -14,9 +14,7 @@
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -24,7 +22,6 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
-#include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -83,14 +80,6 @@ struct MergeSubsequentR final : OpRewritePattern<ROp> {
 };
 
 } // namespace
-
-void ROp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubitIn,
-                const std::variant<double, Value>& theta,
-                const std::variant<double, Value>& phi) {
-  auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
-  auto phiOperand = variantToValue(odsBuilder, odsState.location, phi);
-  build(odsBuilder, odsState, qubitIn, thetaOperand, phiOperand);
-}
 
 void ROp::getOptimizationPatterns(RewritePatternSet& results,
                                   MLIRContext* context) {

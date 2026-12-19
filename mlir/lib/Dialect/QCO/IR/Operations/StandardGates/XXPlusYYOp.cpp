@@ -8,29 +8,13 @@
  * Licensed under the MIT License
  */
 
-#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
-#include "mlir/IR/OperationSupport.h"
-
 #include <cmath>
 #include <complex>
-#include <variant>
 
-using namespace mlir;
 using namespace mlir::qco;
-using namespace mlir::mqt;
-
-void XXPlusYYOp::build(OpBuilder& odsBuilder, OperationState& odsState,
-                       Value qubit0In, Value qubit1In,
-                       const std::variant<double, Value>& theta,
-                       const std::variant<double, Value>& beta) {
-  auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
-  auto betaOperand = variantToValue(odsBuilder, odsState.location, beta);
-  build(odsBuilder, odsState, qubit0In, qubit1In, thetaOperand, betaOperand);
-}
 
 Matrix4x4 XXPlusYYOp::unitaryMatrix(const double theta, const double beta) {
   using namespace std::complex_literals;
