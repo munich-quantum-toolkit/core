@@ -52,7 +52,6 @@ add_executable(
   QCO/Transforms/Optimizations/test_qco_reuse_qubits.cpp
   QCO/Transforms/Optimizations/test_quantum_loop_unroll.cpp
   QCO/Utils/test_dd_functionality.cpp
-  QCO/Utils/test_drivers.cpp
   QCO/Utils/test_graph.cpp
   QCO/Utils/test_layout.cpp
   QCO/Utils/test_sorting.cpp

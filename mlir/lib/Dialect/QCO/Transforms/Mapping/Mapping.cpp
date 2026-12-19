@@ -1118,7 +1118,7 @@ private:
 
     template <WireDirection Direction, RoutingMode Mode>
     void walk(RoutingState& state, const Environment& env, size_t limit) {
-      constexpr auto stride = WireTraversalTraits<Direction>::stride();
+      constexpr auto stride = Direction == WireDirection::Forward ? 1 : -1;
       const auto& layout = state.layout;
 
       const auto release = [&](QubitIndex q) {
