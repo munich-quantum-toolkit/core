@@ -184,6 +184,11 @@ probabilities without enumerating outcomes. The same bound holds for projected
 maps, so equality also proves that the workspace is clean. A smaller overlap
 requires the [cleanup checks](#clean-ancillas) above.
 
+If this comparison is inconclusive and each selected bit measures the same
+logical wire on both sides, the checker can reuse $M$. Proving that $M$ is the
+identity up to global phase also proves equality of the joint probabilities. A
+difference between the coherent maps alone cannot refute readout equivalence.
+
 ### Bounding the trace
 
 Each spider sums over two bit values. Each Hadamard edge contributes a sign and
