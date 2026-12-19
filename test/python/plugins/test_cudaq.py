@@ -46,7 +46,7 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
 
     from mqt.core import mlir
     from mqt.core.mlir._qdmi import Context  # ruff: ignore[import-private-name]
-    from mqt.core.qdmi import Job
+    from mqt.core.qdmi import CustomSessionParameter, Job
 
     monkeypatch.setattr(cudaq, "has_target", lambda _: False)
 
@@ -65,6 +65,10 @@ def test_cudaq_samples_specialized_quake(monkeypatch: pytest.MonkeyPatch) -> Non
         mz(qubits[0])
 
     try:
+        with pytest.raises(ValueError, match="Invalid argument"):
+            set_target(
+                "mqt.ddsim.default", session_parameters={"custom_parameters": {CustomSessionParameter.CUSTOM1: "0"}}
+            )
         assert set_target("mqt.ddsim.default") is not None
         # Rounding this half turn to float32 leaves almost a whole number of turns.
         angle = math.tau * 14_592_000 + math.pi
@@ -124,6 +128,9 @@ def test_cudaq_delegates_to_native_target() -> None:
         ),
         patch("mqt.core._qdmi_discovery.discover_qdmi_manifests", side_effect=lambda add: add(path)),
     ):
+        with pytest.raises(ValueError, match="native CUDA-Q"):
+            set_target("iqm.default", session_parameters={"request_timeout_ms": 100})
+        cudaq.set_target.assert_not_called()
         assert (
             set_target("iqm.default", program_format="iqm-json", job_custom1="base64_value;2\0tail", job_custom2="")
             is None
