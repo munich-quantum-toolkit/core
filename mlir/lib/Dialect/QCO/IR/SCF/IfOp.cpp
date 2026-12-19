@@ -310,57 +310,6 @@ LogicalResult IfOp::verify() {
   return success();
 }
 
-OpResult IfOp::getTiedResult(OpOperand* qubit) {
-  if (qubit->getOwner() != getOperation() || qubit->getOperandNumber() == 0) {
-    return {};
-  }
-  // Because the first operand is the if-condition, subtract one.
-  return getLinearResults()[qubit->getOperandNumber() - 1];
-}
-
-OpOperand* IfOp::getTiedQubit(OpResult result) {
-  if (result.getDefiningOp() != getOperation()) {
-    return nullptr;
-  }
-  const auto numClassicalResults = getClassicalResults().size();
-  if (result.getResultNumber() < numClassicalResults) {
-    return nullptr;
-  }
-  return &getQubitsMutable()[result.getResultNumber() - numClassicalResults];
-}
-
-BlockArgument IfOp::getTiedThenBlockArgument(OpOperand* qubit) {
-  if (qubit->getOwner() != getOperation() || qubit->getOperandNumber() == 0) {
-    return {};
-  }
-  // Because the first operand is the if-condition, subtract one.
-  return thenBlock()->getArguments()[qubit->getOperandNumber() - 1];
-}
-
-BlockArgument IfOp::getTiedElseBlockArgument(OpOperand* qubit) {
-  if (qubit->getOwner() != getOperation() || qubit->getOperandNumber() == 0) {
-    return {};
-  }
-  // Because the first operand is the if-condition, subtract one.
-  return elseBlock()->getArguments()[qubit->getOperandNumber() - 1];
-}
-
-OpOperand* IfOp::getTiedThenYieldedValue(BlockArgument bbArg) {
-  if (bbArg.getOwner() != thenBlock()) {
-    return nullptr;
-  }
-  return &thenYield().getTargetsMutable()[getClassicalResults().size() +
-                                          bbArg.getArgNumber()];
-}
-
-OpOperand* IfOp::getTiedElseYieldedValue(BlockArgument bbArg) {
-  if (bbArg.getOwner() != elseBlock()) {
-    return nullptr;
-  }
-  return &elseYield().getTargetsMutable()[getClassicalResults().size() +
-                                          bbArg.getArgNumber()];
-}
-
 IfOp IfOp::replaceWithAdditionalQubits(RewriterBase& rewriter,
                                        ValueRange addons) {
   if (addons.empty()) {

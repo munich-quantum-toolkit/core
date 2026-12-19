@@ -1517,30 +1517,6 @@ def IfOp
         /// Return the yield of the else-block.
         YieldOp elseYield();
 
-        /// Return the result that corresponds to the given qubit operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* qubit);
-
-        /// Return the qubit operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedQubit(OpResult result);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the then-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedThenBlockArgument(OpOperand* qubit);
-
-        /// Return the argument that corresponds to the given qubit operand
-        /// for the else-block, or "empty" BlockArgument on failure.
-        BlockArgument getTiedElseBlockArgument(OpOperand* qubit);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the then-block, or `nullptr` on failure.
-        OpOperand* getTiedThenYieldedValue(BlockArgument bbArg);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the else-block, or `nullptr` on failure.
-        OpOperand* getTiedElseYieldedValue(BlockArgument bbArg);
-
         /// Return the values populated when branching to the successor.
         ValueRange getSuccessorInputs(RegionSuccessor successor);
 
@@ -1677,30 +1653,6 @@ def IndexSwitchOp
 
         /// Return the default yield operation
         YieldOp getDefaultYield();
-
-        /// Return the result that corresponds to the given target operand,
-        /// or "empty" OpResult on failure.
-        OpResult getTiedResult(OpOperand* target);
-
-        /// Return the target operand that corresponds to the given result,
-        /// or `nullptr` on failure.
-        OpOperand* getTiedTarget(OpResult result);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the i-th case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedCaseBlockArgument(OpOperand* target, size_t i);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the i-th case, or `nullptr` on failure.
-        OpOperand* getTiedCaseYieldedValue(BlockArgument bbArg, size_t i);
-
-        /// Return the argument that corresponds to the given target operand
-        /// for the default case, or "empty" BlockArgument on failure.
-        BlockArgument getTiedDefaultBlockArgument(OpOperand* target);
-
-        /// Return the yielded value that corresponds to the given argument
-        /// for the default case, or `nullptr` on failure.
-        OpOperand* getTiedDefaultYieldedValue(BlockArgument bbArg);
 
         /// Return the values populated when branching to the successor.
         ValueRange getSuccessorInputs(RegionSuccessor successor);

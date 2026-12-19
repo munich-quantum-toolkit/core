@@ -243,62 +243,6 @@ LogicalResult IndexSwitchOp::verify() {
   return success();
 }
 
-OpResult IndexSwitchOp::getTiedResult(OpOperand* target) {
-  if (target->getOwner() != getOperation() || target->getOperandNumber() == 0) {
-    return {};
-  }
-  // Because the first operand is the index, subtract one.
-  return getLinearResults()[target->getOperandNumber() - 1];
-}
-
-OpOperand* IndexSwitchOp::getTiedTarget(OpResult result) {
-  if (result.getDefiningOp() != getOperation()) {
-    return nullptr;
-  }
-  const auto numClassicalResults = getClassicalResults().size();
-  if (result.getResultNumber() < numClassicalResults) {
-    return nullptr;
-  }
-  return &getTargetsMutable()[result.getResultNumber() - numClassicalResults];
-}
-
-BlockArgument IndexSwitchOp::getTiedCaseBlockArgument(OpOperand* target,
-                                                      size_t i) {
-  if (target->getOwner() != getOperation() || target->getOperandNumber() == 0 ||
-      i >= getNumCases()) {
-    return {};
-  }
-
-  return getCaseBlock(i)->getArgument(target->getOperandNumber() - 1);
-}
-
-OpOperand* IndexSwitchOp::getTiedCaseYieldedValue(BlockArgument bbArg,
-                                                  size_t i) {
-  if (i >= getNumCases() || bbArg.getOwner() != getCaseBlock(i)) {
-    return nullptr;
-  }
-
-  return &getCaseYield(i).getTargetsMutable()[getClassicalResults().size() +
-                                              bbArg.getArgNumber()];
-}
-
-BlockArgument IndexSwitchOp::getTiedDefaultBlockArgument(OpOperand* target) {
-  if (target->getOwner() != getOperation() || target->getOperandNumber() == 0) {
-    return {};
-  }
-
-  return getDefaultBlock()->getArgument(target->getOperandNumber() - 1);
-}
-
-OpOperand* IndexSwitchOp::getTiedDefaultYieldedValue(BlockArgument bbArg) {
-  if (bbArg.getOwner() != getDefaultBlock()) {
-    return nullptr;
-  }
-
-  return &getDefaultYield().getTargetsMutable()[getClassicalResults().size() +
-                                                bbArg.getArgNumber()];
-}
-
 IndexSwitchOp
 IndexSwitchOp::replaceWithAdditionalTargets(RewriterBase& rewriter,
                                             ValueRange addons) {

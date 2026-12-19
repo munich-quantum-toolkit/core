@@ -396,8 +396,7 @@ inline LogicalResult tryEliminateDeadGateValue(Value qubit,
               return newValue;
             })
             .Case<IfOp>([&](auto ifOp) {
-              auto* tiedQubit = ifOp.getTiedQubit(cast<OpResult>(qubit));
-              auto newValue = tiedQubit->get();
+              auto newValue = ifOp.getInputForOutput(qubit);
               rewriter.replaceAllUsesWith(ifOp.getLinearResults(),
                                           ifOp.getQubits());
               rewriter.eraseOp(ifOp);
