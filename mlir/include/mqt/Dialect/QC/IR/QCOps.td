@@ -10,6 +10,7 @@
 #define MLIR_DIALECT_QC_IR_QCOPS_TD
 
 include "mqt/Dialect/MQT/Utils/DelayUnit.td"
+include "mqt/Dialect/MQT/Utils/GateBuilders.td"
 include "mqt/Dialect/QC/IR/QCDialect.td"
 include "mqt/Dialect/QC/IR/QCInterfaces.td"
 include "mqt/Dialect/QC/IR/QCTypes.td"
@@ -194,7 +195,7 @@ def GPhaseOp
   let arguments = (ins Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` attr-dict";
 
-  let builders = [OpBuilder<(ins "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_GlobalPhaseBuilder];
 
   let hasVerifier = 1;
 }
@@ -380,8 +381,7 @@ def RXOp : QCOp<"rx", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
       Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def RYOp : QCOp<"ry", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
@@ -399,8 +399,7 @@ def RYOp : QCOp<"ry", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
       Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def RZOp : QCOp<"rz", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
@@ -418,8 +417,7 @@ def RZOp : QCOp<"rz", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
       Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def POp : QCOp<"p", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
@@ -437,8 +435,7 @@ def POp : QCOp<"p", traits = [UnitaryOpInterface, OneTargetOneParameter]> {
       Arg<F64, "the rotation angle theta in radians">:$theta);
   let assemblyFormat = "`(` $theta `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def ROp : QCOp<"r", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
@@ -458,9 +455,7 @@ def ROp : QCOp<"r", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
   let assemblyFormat =
       "`(` $theta `,` $phi `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi)>];
+  let builders = [MQT_OneQubitTwoParameterBuilder];
 }
 
 def U2Op : QCOp<"u2", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
@@ -480,9 +475,7 @@ def U2Op : QCOp<"u2", traits = [UnitaryOpInterface, OneTargetTwoParameter]> {
   let assemblyFormat =
       "`(` $phi `,` $lambda `)` $qubit_in attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
+  let builders = [MQT_OneQubitTwoParameterBuilder];
 }
 
 def UOp : QCOp<"u", traits = [UnitaryOpInterface, OneTargetThreeParameter]> {
@@ -503,10 +496,7 @@ def UOp : QCOp<"u", traits = [UnitaryOpInterface, OneTargetThreeParameter]> {
   let assemblyFormat = "`(` $theta `,` $phi `,` $lambda `)` $qubit_in "
                        "attr-dict `:` type($qubit_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
+  let builders = [MQT_OneQubitThreeParameterBuilder];
 }
 
 def SWAPOp
@@ -596,8 +586,7 @@ def RXXOp : QCOp<"rxx", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
   let assemblyFormat = "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` "
                        "type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RYYOp : QCOp<"ryy", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
@@ -617,8 +606,7 @@ def RYYOp : QCOp<"ryy", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
   let assemblyFormat = "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` "
                        "type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RZXOp : QCOp<"rzx", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
@@ -638,8 +626,7 @@ def RZXOp : QCOp<"rzx", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
   let assemblyFormat = "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` "
                        "type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RZZOp : QCOp<"rzz", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
@@ -659,8 +646,7 @@ def RZZOp : QCOp<"rzz", traits = [UnitaryOpInterface, TwoTargetOneParameter]> {
   let assemblyFormat = "`(` $theta `)` $qubit0_in `,` $qubit1_in attr-dict `:` "
                        "type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def XXPlusYYOp
@@ -682,9 +668,7 @@ def XXPlusYYOp
   let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
+  let builders = [MQT_TwoQubitTwoParameterBuilder];
 }
 
 def XXMinusYYOp : QCOp<"xx_minus_yy",
@@ -706,9 +690,7 @@ def XXMinusYYOp : QCOp<"xx_minus_yy",
   let assemblyFormat = "`(` $theta `,` $beta `)` $qubit0_in `,` $qubit1_in "
                        "attr-dict `:` type($qubit0_in) `,` type($qubit1_in)";
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
+  let builders = [MQT_TwoQubitTwoParameterBuilder];
 }
 
 def RCCXOp

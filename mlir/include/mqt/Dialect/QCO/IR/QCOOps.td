@@ -10,6 +10,7 @@
 #define MLIR_DIALECT_QCO_IR_QCOOPS_TD
 
 include "mqt/Dialect/MQT/Utils/DelayUnit.td"
+include "mqt/Dialect/MQT/Utils/GateBuilders.td"
 include "mqt/Dialect/QCO/IR/QCODialect.td"
 include "mqt/Dialect/QCO/IR/QCOInterfaces.td"
 include "mqt/Dialect/QCO/IR/QCOTypes.td"
@@ -229,7 +230,7 @@ def GPhaseOp
         [[nodiscard]] static Matrix1x1 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_GlobalPhaseBuilder];
 
   let hasVerifier = 1;
 }
@@ -519,8 +520,7 @@ def RXOp
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def RYOp
@@ -547,8 +547,7 @@ def RYOp
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def RZOp
@@ -575,8 +574,7 @@ def RZOp
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def POp
@@ -603,8 +601,7 @@ def POp
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_OneQubitOneParameterBuilder];
 }
 
 def ROp
@@ -633,9 +630,7 @@ def ROp
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double theta, double phi);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi)>];
+  let builders = [MQT_OneQubitTwoParameterBuilder];
 }
 
 def U2Op
@@ -664,9 +659,7 @@ def U2Op
         [[nodiscard]] static Matrix2x2 unitaryMatrix(double phi, double lambda);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
+  let builders = [MQT_OneQubitTwoParameterBuilder];
 }
 
 def UOp
@@ -697,10 +690,7 @@ def UOp
                                                      double lambda);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$phi,
-      "const std::variant<double, Value>&":$lambda)>];
+  let builders = [MQT_OneQubitThreeParameterBuilder];
 }
 
 def SWAPOp : QCOOp<"swap", traits = [UnitaryOpInterface, TwoTargetZeroParameter,
@@ -832,8 +822,7 @@ def RXXOp
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RYYOp
@@ -860,8 +849,7 @@ def RYYOp
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RZXOp
@@ -888,8 +876,7 @@ def RZXOp
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def RZZOp
@@ -916,8 +903,7 @@ def RZZOp
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta)>];
+  let builders = [MQT_TwoQubitOneParameterBuilder];
 }
 
 def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
@@ -944,9 +930,7 @@ def XXPlusYYOp : QCOOp<"xx_plus_yy", traits = [UnitaryOpInterface,
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
+  let builders = [MQT_TwoQubitTwoParameterBuilder];
 }
 
 def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
@@ -973,9 +957,7 @@ def XXMinusYYOp : QCOOp<"xx_minus_yy", traits = [UnitaryOpInterface,
         [[nodiscard]] static Matrix4x4 unitaryMatrix(double theta, double beta);
     }];
 
-  let builders = [OpBuilder<(ins "Value":$qubit0_in, "Value":$qubit1_in,
-      "const std::variant<double, Value>&":$theta,
-      "const std::variant<double, Value>&":$beta)>];
+  let builders = [MQT_TwoQubitTwoParameterBuilder];
 }
 
 def RCCXOp : QCOOp<"rccx", traits = [UnitaryOpInterface,

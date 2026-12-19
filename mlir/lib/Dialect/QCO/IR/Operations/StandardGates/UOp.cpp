@@ -14,15 +14,12 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include <cmath>
 #include <numbers>
-#include <variant>
 
 using namespace mlir;
 using namespace mlir::qco;
@@ -103,16 +100,6 @@ struct ReplaceUWithU2 final : OpRewritePattern<UOp> {
 };
 
 } // namespace
-
-void UOp::build(OpBuilder& odsBuilder, OperationState& odsState, Value qubitIn,
-                const std::variant<double, Value>& theta,
-                const std::variant<double, Value>& phi,
-                const std::variant<double, Value>& lambda) {
-  auto thetaOperand = variantToValue(odsBuilder, odsState.location, theta);
-  auto phiOperand = variantToValue(odsBuilder, odsState.location, phi);
-  auto lambdaOperand = variantToValue(odsBuilder, odsState.location, lambda);
-  build(odsBuilder, odsState, qubitIn, thetaOperand, phiOperand, lambdaOperand);
-}
 
 void UOp::getOptimizationPatterns(RewritePatternSet& results,
                                   MLIRContext* context) {
