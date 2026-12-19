@@ -1348,8 +1348,8 @@ verifyZX(func::FuncOp left, func::FuncOp right,
   auto remaining = zx::DEFAULT_MAX_REWRITES;
   const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
                            const zx::detail::Readout* labels = nullptr) {
-    auto result =
-        zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining, labels);
+    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining,
+                                            labels, limits.stop);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
   // Consume a graph without workspace when possible. Only two projected
