@@ -10,7 +10,6 @@
 
 #include "ModifierUtils.h"
 
-#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 
@@ -26,8 +25,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-
-#include <cstddef>
 
 namespace mlir::qco::detail {
 
@@ -98,62 +95,9 @@ LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
   return success();
 }
 
-SmallVector<size_t> getUsedQubitIndices(Block& body) {
-  SmallVector<size_t> used;
-  for (auto [index, arg, yielded] : llvm::enumerate(
-           body.getArguments(), body.getTerminator()->getOperands())) {
-    // A qubit that the body only yields back is not acted upon.
-    if (yielded != arg) {
-      used.push_back(index);
-    }
-  }
-  return used;
-}
-
-SmallVector<Value> restoreUnusedQubits(ValueRange inputs, ArrayRef<size_t> used,
-                                       ValueRange narrowedResults) {
-  SmallVector<Value> results(inputs);
-  for (auto [index, result] : llvm::zip_equal(used, narrowedResults)) {
-    results[index] = result;
-  }
-  return results;
-}
-
-LogicalResult
-dropUnusedQubits(Operation* modifierOp, Block& body, ValueRange qubits,
-                 function_ref<Operation*(ValueRange, ArrayRef<size_t>)> rebuild,
-                 RewriterBase& rewriter) {
-  const auto used = getUsedQubitIndices(body);
-  if (used.size() == qubits.size()) {
-    return failure();
-  }
-
-  const auto narrowedQubits = llvm::map_to_vector(
-      used, [&](const size_t index) { return qubits[index]; });
-  auto* narrowedModifier = rebuild(narrowedQubits, used);
-  rewriter.replaceOp(
-      modifierOp,
-      restoreUnusedQubits(qubits, used, narrowedModifier->getResults()));
-  return success();
-}
-
-SmallVector<Value> inlineNarrowedBody(Block& body, ValueRange qubits,
-                                      ArrayRef<size_t> used, ValueRange args,
-                                      RewriterBase& rewriter) {
-  SmallVector<Value> replacements(qubits);
-  for (auto [index, arg] : llvm::zip_equal(used, args)) {
-    replacements[index] = arg;
-  }
-
-  const auto yielded =
-      mqt::inlineBodyReturningYields(body, replacements, rewriter);
-  return llvm::map_to_vector(
-      used, [&](const size_t index) { return yielded[index]; });
-}
-
-void replacePermutedModifier(UnitaryOpInterface original,
-                             UnitaryOpInterface replacement,
-                             RewriterBase& rewriter) {
+void PatternOps::replacePermutedModifier(UnitaryOpInterface original,
+                                         UnitaryOpInterface replacement,
+                                         RewriterBase& rewriter) {
   DenseMap<Value, Value> outputs;
   for (auto [input, output] : llvm::zip_equal(replacement.getInputQubits(),
                                               replacement.getOutputQubits())) {

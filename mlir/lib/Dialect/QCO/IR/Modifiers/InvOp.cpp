@@ -28,98 +28,11 @@
 
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/ADT/SmallVectorExtras.h"
 
-#include <cassert>
-#include <cstddef>
 #include <optional>
 
 using namespace mlir;
 using namespace mlir::qco;
-
-namespace {
-
-/// Move nested control modifiers outside, i.e., `inv(ctrl(x)) → ctrl(inv(x))`.
-struct MoveCtrlOutsideInv final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    auto inner = mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody());
-    if (!inner) {
-      return failure();
-    }
-    auto innerCtrlOp = dyn_cast<CtrlOp>(inner.getOperation());
-    if (!innerCtrlOp) {
-      return failure();
-    }
-
-    // The rewrite hands the qubits of the modifier to the inner operation, so
-    // it must act on all of them.
-    if (innerCtrlOp.getNumQubits() != op.getNumQubits()) {
-      return failure();
-    }
-
-    // inv(ctrl(x)) == ctrl(inv(x)). The inner control's controls and targets
-    // are block arguments aliasing the inverse modifier's qubits. Pull the
-    // controls out to a new control modifier and wrap the inner body in an
-    // inverse modifier whose block arguments match the inner targets, so the
-    // inner body is reused verbatim.
-    auto outerQubits = op.getQubitsIn();
-    const auto controls =
-        llvm::map_to_vector(innerCtrlOp.getControlsIn(), [&](Value c) {
-          return mqt::getValueFromBlockArgument(c, outerQubits);
-        });
-    const auto targets =
-        llvm::map_to_vector(innerCtrlOp.getTargetsIn(), [&](Value t) {
-          return mqt::getValueFromBlockArgument(t, outerQubits);
-        });
-
-    mqt::hoistSupportingOpsBefore(*op.getBody(), innerCtrlOp, op, rewriter);
-
-    auto newCtrl =
-        CtrlOp::create(rewriter, op.getLoc(), controls, targets,
-                       [&](ValueRange targetArgs) -> SmallVector<Value> {
-                         auto innerInv = InvOp::create(
-                             rewriter, op.getLoc(), targetArgs,
-                             [&](ValueRange invArgs) -> SmallVector<Value> {
-                               return mqt::inlineBodyReturningYields(
-                                   *innerCtrlOp.getBody(), invArgs, rewriter);
-                             });
-                         return innerInv.getResults();
-                       });
-
-    // Each qubit output of the inverse modifier follows its input qubit to the
-    // corresponding output of the new control modifier.
-    qco::detail::replacePermutedModifier(op, newCtrl, rewriter);
-    return success();
-  }
-};
-
-/// Drop the qubits that the body does not use.
-struct DropUnusedInvQubits final : OpRewritePattern<InvOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(InvOp op,
-                                PatternRewriter& rewriter) const override {
-    auto* body = op.getBody();
-    auto qubits = op.getQubitsIn();
-    return qco::detail::dropUnusedQubits(
-        op, *body, qubits,
-        [&](ValueRange narrowedQubits, ArrayRef<size_t> used) -> Operation* {
-          auto newOp =
-              InvOp::create(rewriter, op.getLoc(), narrowedQubits,
-                            [&](ValueRange args) -> SmallVector<Value> {
-                              return qco::detail::inlineNarrowedBody(
-                                  *body, qubits, used, args, rewriter);
-                            });
-          return newOp;
-        },
-        rewriter);
-  }
-};
-
-} // namespace
 
 void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   ValueRange qubits,
@@ -149,7 +62,8 @@ LogicalResult InvOp::verifyRegions() {
 
 void InvOp::getLoweringPatterns(RewritePatternSet& results,
                                 MLIRContext* context) {
-  results.add<MoveCtrlOutsideInv, mqt::InvPowToNegPow<detail::PatternOps>,
+  results.add<mqt::MoveCtrlOutside<detail::PatternOps, InvOp>,
+              mqt::InvPowToNegPow<detail::PatternOps>,
               mqt::InlineSelfAdjoint<detail::PatternOps>,
               mqt::ReplaceWithKnownGates<detail::PatternOps>,
               mqt::CancelNestedInv<detail::PatternOps>>(context);
@@ -173,5 +87,5 @@ std::optional<DynamicMatrix> InvOp::getUnitaryMatrix() {
 void InvOp::getCanonicalizationPatterns(RewritePatternSet& results,
                                         MLIRContext* context) {
   results.add(mqt::eraseEmptyModifier<UnitaryOpInterface, InvOp>);
-  results.add<DropUnusedInvQubits>(context);
+  results.add<mqt::DropUnusedTargets<detail::PatternOps, InvOp>>(context);
 }
