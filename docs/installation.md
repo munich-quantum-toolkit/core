@@ -146,16 +146,17 @@ generation, compilation, simulation, and evaluation.
 
 The Python command discovers the same
 [provider packages](qdmi/index.md#connect-to-a-provider) as the SDK adapters.
-Choose one package and list the registered IDs without opening a device session.
+For a gate-based circuit, choose a provider and list its registered device IDs
+without opening a session.
 
 ```sh
 provider=amazon-braket-qdmi  # or ibm-qdmi or iqm-qdmi
 uvx --with "$provider" mqt-core compile --qdmi-list-devices
 ```
 
-Set `device_id` to an ID from the list for your provider. After configuring
-access, compile and submit through one device session. Remote jobs can incur
-charges.
+Set `device_id` to an ID from the list and
+[configure access](qdmi/configuration.md#provider-credentials). You can then
+compile and submit the circuit in one session. Remote jobs can incur charges.
 
 ```sh
 uvx --with "$provider" mqt-core run circuit.qasm --qdmi-device="$device_id" --shots=1024

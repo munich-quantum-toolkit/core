@@ -43,9 +43,10 @@ order, even if you measure only some of them or reverse the `mz` calls.
 
 ## Choose another device
 
-[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
-a registered ID. Examples include `"amazon.braket.sv1"` for Amazon Braket,
-`"ibm.berlin"` for IBM Quantum, and `"iqm.emerald"` for IQM Resonance.
+[Configure your provider](index.md#connect-to-a-provider) and choose a device
+that accepts gate-based circuits. For example, set `device_id` to
+`"amazon.braket.sv1"` for Amazon Braket, `"ibm.berlin"` for IBM Quantum, or
+`"iqm.emerald"` for IQM Resonance.
 
 Select the target before sampling. The kernel stays the same.
 

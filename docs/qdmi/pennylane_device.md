@@ -116,6 +116,116 @@ wires on a simulator with spare capacity, pass `wires=2, num_qubits=12`. Omit
 both to use the configured width. Set `max_workers=1` for serial sampling. See
 [session width](ddsim_device.md#session-width).
 
+## Choose another device
+
+[Configure your provider](index.md#connect-to-a-provider) and choose a device
+that accepts gate-based circuits. For example, set `device_id` to
+`"amazon.braket.sv1"` for Amazon Braket, `"ibm.berlin"` for IBM Quantum, or
+`"iqm.emerald"` for IQM Resonance.
+
+Replace the DDSIM device in the Bell example before defining the QNode. The
+decorator binds the QNode to the device when you define it.
+
+```python
+from mqt.core.plugins.pennylane import QDMIDevice
+
+device = QDMIDevice(device_id=device_id, wires=2)
+```
+
+If the provider also registers a plugin for your version of PennyLane, you can
+use `qp.device` with that plugin's name. The generic
+{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` only needs the QDMI
+registration.
+
+The device must describe its gates and topology, accept a
+[supported executable format](../mlir/target_compilation.md#choose-a-format),
+and return computational-basis samples or counts.
+
+### Set session and job parameters
+
+Pass [session settings](driver.md#set-session-parameters) in
+`session_parameters` when you create the device. For example, allow up to 30
+seconds for each request to the provider.
+
+```python
+device = QDMIDevice(
+    device_id=device_id,
+    wires=2,
+    session_parameters={"request_timeout_ms": 30_000},
+)
+```
+
+You can include connection settings such as `token` and `base_url` in the same
+dictionary. Use `job_parameters` for options that apply to each job. The
+available options depend on the provider.
+
+```python
+from mqt.core.qdmi import CustomJobParameter
+
+device = QDMIDevice(
+    device_id=device_id,
+    wires=2,
+    session_parameters={"request_timeout_ms": 30_000},
+    job_parameters={
+        CustomJobParameter.CUSTOM1: "device-specific job value",
+    },
+)
+```
+
+### Retry failed jobs
+
+Automatic retries are disabled (`max_retries=0`). To retry confirmed failed jobs
+up to three times, set the option when creating the device:
+
+```python
+device = qp.device("mqt.ddsim.default", wires=2, max_retries=3)
+```
+
+Retries create additional executions and can incur charges. Successful jobs are
+reused; errors that do not confirm job failure require
+[explicit recovery](#recovering-results-after-a-failure).
+
+### Reuse an open device
+
+If you already have a QDMI device, pass it directly to `QDMIDevice`. You set
+session parameters when you open the device.
+
+```python
+from mqt.core.plugins.pennylane import QDMIDevice
+from mqt.core.qdmi import builtin_driver
+
+device = QDMIDevice(
+    device=builtin_driver.open_device("mqt.ddsim.default"),
+)
+```
+
+## Run and track QNodes
+
+Ordinary QNodes accept arbitrary PennyLane wire labels. Compiled QNodes require
+contiguous integer labels starting at zero. Every execution requires finite
+shots: set them on the QNode or override them with `qp.set_shots`. Devices do
+not accept a `shots` argument or provide a default shot count.
+
+Ordinary QNode execution groups tapes and shot partitions with the same program
+format and shot count into native QDMI jobs. For devices that limit the size of
+a list, see [multi-program jobs](driver.md#multi-program-jobs). All jobs are
+submitted before waiting for results, which retain the input tape and
+shot-partition order. `submitted_jobs` counts QDMI jobs.
+
+Use `with qp.Tracker(device) as tracker:` to record accepted program executions
+(`executions`), requested shots, batches, and the number of tapes in each batch
+(`batch_len`). Shot-vector copies count as separate executions even when grouped
+in one native job. Tracking includes accepted jobs whose execution later fails.
+
+Keep the device alive while using compiled functions. They use its open QDMI
+session and job parameters; saved executables cannot restore that session in
+another process. Compiled calls are synchronous and do not use the Python
+tracker. Catalyst's `async_qnodes=True` schedules separate QNodes without
+combining them into one QDMI job. Concurrent calls require a provider that
+supports them on the shared session; see the
+[QDMI thread-safety requirements](driver.md#python-bindings). QDMI waits and
+result retrieval release the Python GIL.
+
 ## Program conversion
 
 PennyLane preprocesses ordinary QNode tapes by decomposing unsupported
@@ -214,110 +324,6 @@ with zeros. Use PennyLane's device preprocessing for decomposition, basis
 changes, and deferred measurements. The resulting
 {py:class}`~mqt.core.mlir.QCProgram` supports compiler transformations and
 export; {py:func}`~mqt.core.mlir.compile_program` prepares it for a QDMI target.
-
-## Choose another device
-
-[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
-a registered ID. Examples include `"amazon.braket.sv1"` for Amazon Braket,
-`"ibm.berlin"` for IBM Quantum, and `"iqm.emerald"` for IQM Resonance.
-
-Replace the DDSIM device in the Bell example before defining the QNode. The
-decorator binds the QNode to the device when you define it.
-
-```python
-from mqt.core.plugins.pennylane import QDMIDevice
-
-device = QDMIDevice(device_id=device_id, wires=2)
-```
-
-If the provider also registers a plugin for your version of PennyLane, you can
-use `qp.device` with that plugin's name. The generic
-{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` only needs the QDMI
-registration.
-
-The device must describe its gates and topology, accept a
-[supported executable format](../mlir/target_compilation.md#choose-a-format),
-and return computational-basis samples or counts.
-
-### Set session and job parameters
-
-Pass [session settings](driver.md#set-session-parameters) in
-`session_parameters` when you create the device. For example, allow up to 30
-seconds for each request to the provider.
-
-```python
-device = QDMIDevice(
-    device_id=device_id,
-    wires=2,
-    session_parameters={"request_timeout_ms": 30_000},
-)
-```
-
-You can include connection settings such as `token` and `base_url` in the same
-dictionary. Use `job_parameters` for options that apply to each job. The
-available options depend on the provider.
-
-```python
-from mqt.core.qdmi import CustomJobParameter
-
-device = QDMIDevice(
-    device_id=device_id,
-    wires=2,
-    session_parameters={"request_timeout_ms": 30_000},
-    job_parameters={
-        CustomJobParameter.CUSTOM1: "device-specific job value",
-    },
-)
-```
-
-Automatic retries are disabled (`max_retries=0`). To retry confirmed failed jobs
-up to three times, set the option when creating the device:
-
-```python
-device = qp.device("mqt.ddsim.default", wires=2, max_retries=3)
-```
-
-Retries create additional executions and can incur charges. Successful jobs are
-reused; errors that do not confirm job failure require
-[explicit recovery](#recovering-results-after-a-failure).
-
-An integration can return an already-open device. Pass that handle directly to
-the generic class. Do not repeat session parameters because the session already
-exists:
-
-```python
-from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import builtin_driver
-
-device = QDMIDevice(
-    device=builtin_driver.open_device("mqt.ddsim.default"),
-)
-```
-
-Ordinary QNodes accept arbitrary PennyLane wire labels. Compiled QNodes require
-contiguous integer labels starting at zero. Every execution requires finite
-shots: set them on the QNode or override them with `qp.set_shots`. Devices do
-not accept a `shots` argument or provide a default shot count.
-
-Ordinary QNode execution groups tapes and shot partitions with the same program
-format and shot count into native QDMI jobs. For devices that limit the size of
-a list, see [multi-program jobs](driver.md#multi-program-jobs). All jobs are
-submitted before waiting for results, which retain the input tape and
-shot-partition order. `submitted_jobs` counts QDMI jobs.
-
-Use `with qp.Tracker(device) as tracker:` to record accepted program executions
-(`executions`), requested shots, batches, and the number of tapes in each batch
-(`batch_len`). Shot-vector copies count as separate executions even when grouped
-in one native job. Tracking includes accepted jobs whose execution later fails.
-
-Keep the device alive while using compiled functions. They use its open QDMI
-session and job parameters; saved executables cannot restore that session in
-another process. Compiled calls are synchronous and do not use the Python
-tracker. Catalyst's `async_qnodes=True` schedules separate QNodes without
-combining them into one QDMI job. Concurrent calls require a provider that
-supports them on the shared session; see the
-[QDMI thread-safety requirements](driver.md#python-bindings). QDMI waits and
-result retrieval release the Python GIL.
 
 ## Supported gate-level scope
 

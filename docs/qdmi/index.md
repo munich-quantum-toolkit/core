@@ -22,18 +22,18 @@ hardware.
 
 ## Connect to a provider
 
-To run the same experiment elsewhere, install the provider package in the Python
-environment you use for your SDK. For example, choose one of the following
-packages and install it with `uv pip install`.
+Install the provider package in the Python environment where you run your
+program. Use `uv pip install` with the package name below. MQT Core discovers
+the devices when you start a new Python session.
 
 | Provider                                                                              | Package              | Example device ID   |
 | ------------------------------------------------------------------------------------- | -------------------- | ------------------- |
 | [Amazon Braket](https://github.com/munich-quantum-software/amazon-braket-qdmi-device) | `amazon-braket-qdmi` | `amazon.braket.sv1` |
 | [IBM Quantum](https://github.com/munich-quantum-software/ibm-qdmi-device)             | `ibm-qdmi`           | `ibm.berlin`        |
 | [IQM Resonance](https://github.com/iqm-finland/QDMI-on-IQM)                           | `iqm-qdmi`           | `iqm.emerald`       |
+| [Pasqal](https://github.com/munich-quantum-software/pasqal-qdmi-device)               | `pasqal-qdmi`        | `pasqal.emu-free`   |
 
-Start a fresh Python session and list the devices. This reads the installed
-packages' device definitions without contacting the providers.
+List the registered IDs without contacting the providers.
 
 ```python
 from mqt.core.qdmi import builtin_driver
@@ -41,23 +41,20 @@ from mqt.core.qdmi import builtin_driver
 print(builtin_driver.registered_device_ids())
 ```
 
-A registered ID tells you how to select a device. Your account determines
-whether you can use it. Configure access before opening the device.
+Before opening a device,
+[configure access to your provider](configuration.md#provider-credentials). Your
+account determines which devices you can use. Remote jobs can incur charges.
 
-- **Amazon Braket** uses the AWS SDK credential chain. Set `AWS_PROFILE` to
-  select a profile. Jobs on SV1 and on QPUs also need access to an S3 result
-  bucket. See the
-  [Braket configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html).
-- **IBM Quantum** requires your IBM Cloud API key in `IBM_QUANTUM_API_KEY` and
-  your instance's cloud resource name in `IBM_QUANTUM_INSTANCE_CRN`. Choose a
-  backend available to that instance, such as `ibm.berlin` or `ibm.aachen`.
-- **IQM Resonance** reads `IQM_TOKEN` or `IQM_TOKENS_FILE`. Both Emerald and its
-  mock device, `iqm.emerald.mock`, require authentication.
-
-Remote jobs can incur charges. Once you have chosen an ID, follow the steps for
-[Qiskit](qdmi_backend.md#choose-another-device),
-[PennyLane](pennylane_device.md#choose-another-device), or
-[CUDA-Q](cudaq.md#choose-another-device).
+- **Gate-based circuits.** To run the Bell experiment on Amazon Braket, IBM
+  Quantum, or IQM Resonance, choose a device in
+  [Qiskit](qdmi_backend.md#choose-another-device),
+  [PennyLane](pennylane_device.md#choose-another-device), or
+  [CUDA-Q](cudaq.md#choose-another-device).
+- **Pulse sequences.** Pasqal requires a Pulser sequence. MQT Core cannot
+  translate gate-based circuits into pulses. Run
+  `uv pip install "pasqal-qdmi[mqt-core,pulser]"` and follow the
+  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/stable/usage.html)
+  to build and submit a sequence.
 
 ## What QDMI standardizes
 
@@ -116,9 +113,7 @@ that interface maps to real services and hardware:
   describes capability and calibration queries, job handling, and Slurm
   integration for cloud and on-premise deployment.
 
-These integrations share the QDMI boundary while retaining provider-specific
-program formats, authentication, and scheduling constraints. See
-{doc}`configuration` to register an external device library with MQT Core.
+To register your own device library with MQT Core, see {doc}`configuration`.
 
 ```{toctree}
 :hidden:
