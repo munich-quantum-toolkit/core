@@ -64,7 +64,8 @@ add_executable(
   QTensor/IR/test_qtensor_pair_canonicalization.cpp
   QTensor/Transforms/test_qtensor_transforms.cpp
   QTensor/Utils/test_tensoriterator.cpp
-  ZX/IR/test_zx_ir.cpp)
+  ZX/IR/test_zx_ir.cpp
+  ZX/Transforms/test_zx_simplify.cpp)
 target_link_libraries(
   ${target_name}
   PRIVATE
@@ -110,6 +111,7 @@ target_link_libraries(
     MLIRTransforms
     MLIRVerificationTest
     MLIRZXDialect
+    MLIRZXTransforms
     MQT::CoreDD
     MQTCompilerPipeline
     MQTCompilerTarget)
