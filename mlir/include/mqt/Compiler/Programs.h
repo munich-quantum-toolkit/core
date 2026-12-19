@@ -26,7 +26,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -300,14 +299,6 @@ public:
   [[nodiscard]] LogicalResult
   bindParameters(const std::map<std::string, ParameterValue>& values);
 
-  /// Bind a scalar-only map under the same contract.
-  template <std::same_as<double> T = double>
-  [[nodiscard]] LogicalResult
-  bindParameters(const std::map<std::string, T>& values) {
-    return bindParameters(
-        std::map<std::string, ParameterValue>(values.begin(), values.end()));
-  }
-
   /// Fold classical values and remove structural scaffolding in place.
   ///
   /// Preserve supplied unitary gates. Use explicit quantum optimization passes
@@ -437,14 +428,6 @@ public:
   /// Bind scalar and array parameters under the same contract as QCProgram.
   [[nodiscard]] LogicalResult
   bindParameters(const std::map<std::string, ParameterValue>& values);
-
-  /// Bind a scalar-only map under the same contract as QCProgram.
-  template <std::same_as<double> T = double>
-  [[nodiscard]] LogicalResult
-  bindParameters(const std::map<std::string, T>& values) {
-    return bindParameters(
-        std::map<std::string, ParameterValue>(values.begin(), values.end()));
-  }
 
   /// Fold classical values and remove structural scaffolding in place.
   ///

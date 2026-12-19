@@ -35,7 +35,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -188,8 +187,7 @@ TEST(ParameterBinding, MixedArrayBindingPreservesRemainingInputs) {
 
   auto qco = std::move(*qc).intoQCO();
   ASSERT_TRUE(mlir::succeeded(qco));
-  const std::map<std::string, double> scalarValues{{"theta", 0.625}};
-  ASSERT_TRUE(mlir::succeeded(qco->bindParameters(scalarValues)));
+  ASSERT_TRUE(mlir::succeeded(qco->bindParameters({{"theta", 0.625}})));
   EXPECT_EQ(qco->parameters(), (std::vector<std::string>{"b"}));
   ASSERT_TRUE(
       mlir::succeeded(qco->bindParameters({{"b", std::vector<double>{-0.5}}})));
@@ -235,8 +233,7 @@ TEST(ParameterBinding, BindsNamedScalarsAndStaticRankOneF64Inputs) {
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
   EXPECT_EQ(qc->parameters(),
             (std::vector<std::string>{"scalar", "n", "array", "empty"}));
-  const std::map<std::string, double> values{{"scalar", 0.5}};
-  ASSERT_TRUE(mlir::succeeded(qc->bindParameters(values)));
+  ASSERT_TRUE(mlir::succeeded(qc->bindParameters({{"scalar", 0.5}})));
   EXPECT_EQ(qc->parameters(),
             (std::vector<std::string>{"n", "array", "empty"}));
   auto entry = mlir::mqt::getEntryPoint(qc->module());
