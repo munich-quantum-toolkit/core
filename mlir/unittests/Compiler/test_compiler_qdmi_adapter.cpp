@@ -237,18 +237,6 @@ TEST(CompilerQDMIAdapterTest, InfersDDSIMTargetFacts) {
   EXPECT_EQ(target.supportsOperation("barrier", 0, 0), false);
 }
 
-TEST(CompilerQDMIAdapterTest, ListsRegisteredDeviceIds) {
-  const auto deviceIds = llvm::cantFail(mlir::registeredQDMIDeviceIds());
-  EXPECT_TRUE(llvm::is_contained(deviceIds, "mqt.ddsim.default"));
-}
-
-TEST(CompilerQDMIAdapterTest, ConvertsUnknownDeviceFailureToError) {
-  auto target = mlir::compilerTargetFromDeviceId("mqt.unknown.device");
-  ASSERT_FALSE(target);
-  const auto message = llvm::toString(target.takeError());
-  EXPECT_NE(message.find("mqt.unknown.device"), std::string::npos);
-}
-
 TEST(CompilerQDMIAdapterTest, RetainsSparseOperationsWithoutChangingBasis) {
   const auto device = openScDevice("sparse-extra-sc.json");
   const auto target = llvm::cantFail(mlir::compilerTargetFromDevice(device));

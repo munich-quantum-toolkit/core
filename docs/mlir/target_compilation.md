@@ -1003,8 +1003,9 @@ int main() {
 }
 ```
 
-`compilerTargetFromDevice` and `compilerTargetFromDeviceId` provide hardware
-snapshots for staged compilation with a `TargetEnvironment`.
+Use `qdmi::Session::getDeviceIds()` to list the devices in a session. For staged
+compilation, pass an open device to `mlir::compilerTargetFromDevice` to snapshot
+its hardware capabilities for a `TargetEnvironment`.
 
 ## Qiskit export
 

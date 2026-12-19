@@ -1288,7 +1288,7 @@ exportQPY(mlir::QCProgram program) {
 // NOLINTNEXTLINE(misc-use-internal-linkage): module entry point.
 void registerMLIR(nb::module_& m) {
   m.doc() = "MQT Core MLIR compiler bindings.";
-  mlir::setConditionalQPYExporter(&exportQPY, &qpyAvailable);
+  mlir::setQPYExporter(&exportQPY, &qpyAvailable);
 
   nb::module_::import_("typing");
   const auto inputTypes = std::make_shared<PythonInputTypes>();

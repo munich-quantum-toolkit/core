@@ -25,8 +25,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <vector>
 
 namespace qdmi {
 class Device;
@@ -40,14 +38,11 @@ namespace mlir {
 /// must acquire the Python GIL itself.
 using QPYExporter = llvm::Expected<std::string> (*)(QCProgram);
 
-/// Install a QPY exporter or pass nullptr to remove it.
-void setQPYExporter(QPYExporter exporter);
-
-/// Install an exporter with a lazy availability check.
+/// Install a QPY exporter or pass `nullptr` to remove it.
 ///
-/// The check runs only when QPY is a candidate for output. Both callbacks
-/// must acquire the Python GIL themselves if they use Python.
-void setConditionalQPYExporter(QPYExporter exporter, bool (*available)());
+/// The optional availability check runs only when QPY is a candidate for
+/// output. Both callbacks must acquire the GIL themselves if they use Python.
+void setQPYExporter(QPYExporter exporter, bool (*available)() = nullptr);
 
 /// Return the installed exporter, or nullptr if QPY is unavailable.
 [[nodiscard]] QPYExporter getQPYExporter();
@@ -61,19 +56,6 @@ void setConditionalQPYExporter(QPYExporter exporter, bool (*available)());
 /// required synthesis basis and every emitted operation at its assigned sites.
 [[nodiscard]] llvm::Expected<CompilerTarget>
 compilerTargetFromDevice(const qdmi::Device& device);
-
-/// Open a QDMI device by stable ID and snapshot it as a compiler target.
-///
-/// The returned target owns all queried metadata. QDMI query errors are
-/// returned to the caller.
-[[nodiscard]] llvm::Expected<CompilerTarget>
-compilerTargetFromDeviceId(std::string_view deviceId);
-
-/// List the stable IDs visible to a fresh QDMI session.
-///
-/// QDMI session discovery errors are returned to the caller.
-[[nodiscard]] llvm::Expected<std::vector<std::string>>
-registeredQDMIDeviceIds();
 
 /// Compiler-supported capabilities of a QDMI program format.
 [[nodiscard]] llvm::Expected<PayloadSpecification>
