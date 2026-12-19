@@ -234,6 +234,9 @@ public:
   /// Requires a valid analysis.
   [[nodiscard]] const TargetEnvironment& environment() const noexcept;
 
+  /// Return the effective target or diagnose an absent or invalid environment.
+  [[nodiscard]] const CompilerTarget* requireTarget();
+
   /// Return the validation error, or an empty string for a valid analysis.
   [[nodiscard]] llvm::StringRef error() const noexcept;
 

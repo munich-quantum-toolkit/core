@@ -572,6 +572,14 @@ TargetEnvironmentAnalysis::environment() const noexcept {
   return *environment_;
 }
 
+const CompilerTarget* TargetEnvironmentAnalysis::requireTarget() {
+  if (!*this) {
+    moduleOp_.emitError() << "expected a valid mqt.target_env: " << error();
+    return nullptr;
+  }
+  return &environment().target();
+}
+
 llvm::StringRef TargetEnvironmentAnalysis::error() const noexcept {
   resolve();
   return error_;

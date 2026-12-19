@@ -125,32 +125,16 @@ bool selectCircuit(ModuleOp moduleOp,
 bool cancelCommutingPairs(
     ModuleOp moduleOp, const CompilerTarget::SynthesisBasis* basis = nullptr);
 
-/// Combine controls without changing target-native operations or their bodies.
-/// An empty output captures a competing grouping. A saved grouping keeps
-/// the original runs intact. The output must outlive the module pass.
+/// Combine controls using the attached target. An empty output captures a
+/// competing grouping. A saved grouping keeps the original runs intact.
+/// The output must outlive the module pass.
 [[nodiscard]] std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target,
-                             OwningOpRef<ModuleOp>* alternative = nullptr);
+createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative);
 
-/// Fuse single-qubit runs in the native basis without assigning physical sites.
+/// Decompose controls using the attached target and capture a competing
+/// pairing for routing. The output must outlive the pass.
 [[nodiscard]] std::unique_ptr<Pass>
-createFuseSingleQubitUnitaryRuns(const CompilerTarget& target);
-
-/// Fuse before placement only when both IR and native two-qubit counts shrink.
-///
-/// Native support is checked without assigning physical sites.
-[[nodiscard]] std::unique_ptr<Pass>
-createFuseTwoQubitGates(const CompilerTarget& target);
-
-/// Create multi-controlled decomposition for one compiler target.
-///
-/// Supported operations remain native on all-to-all targets and on static
-/// programs. Other operations use the target-independent decomposition.
-/// An empty output captures a competing pairing for routing. The output
-/// must outlive the pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlled(const CompilerTarget& target,
-                               OwningOpRef<ModuleOp>* alternative = nullptr);
+createDecomposeMultiControlledForRouting(OwningOpRef<ModuleOp>& alternative);
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///

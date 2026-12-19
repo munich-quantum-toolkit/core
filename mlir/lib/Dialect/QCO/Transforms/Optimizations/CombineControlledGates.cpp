@@ -575,24 +575,13 @@ struct CombineControlledGates final
     : impl::CombineControlledGatesBase<CombineControlledGates> {
   using Base::Base;
 
-  CombineControlledGates() = default;
-
-  CombineControlledGates(const CompilerTarget& target,
-                         OwningOpRef<ModuleOp>* alternative)
-      : target_(target), alternative_(alternative) {}
-
 protected:
   void runOnOperation() override {
-    const auto* target = target_ ? &*target_ : nullptr;
-    if (useTarget) {
-      const auto& environment = getAnalysis<TargetEnvironmentAnalysis>();
-      if (!environment) {
-        getOperation().emitError()
-            << "expected a valid mqt.target_env: " << environment.error();
-        signalPassFailure();
-        return;
-      }
-      target = &environment.environment().target();
+    const auto* target =
+        useTarget ? getAnalysis<TargetEnvironmentAnalysis>().requireTarget()
+                  : nullptr;
+    if (useTarget && target == nullptr) {
+      return signalPassFailure();
     }
     // Keep CCX if even one triple supports it before placement.
     const bool nativeToffoli =
@@ -615,7 +604,7 @@ protected:
       void notifyOperationErased(Operation*) override { changed = true; }
     } changes;
     IRRewriter rewriter(&getContext(), &changes);
-    const auto preserveRuns = [&] { return alternative_ && *alternative_; };
+    const auto preserveRuns = [&] { return alternative && *alternative; };
     llvm::SmallPtrSet<Operation*, 8> exposed;
     std::pair<TypeID, size_t> lastInverse;
     const auto combine = [&](CtrlOp op) {
@@ -641,7 +630,7 @@ protected:
           (target->supports(first) || target->supports(op))) {
         return;
       }
-      if (alternative_ && exposed.contains(op)) {
+      if (alternative && exposed.contains(op)) {
         auto next = dyn_cast<CtrlOp>(*op.getOutputControl(0).user_begin());
         if (!inverse || (next && next.getNumControls() == controls &&
                          llvm::equal(op.getResults(), next.getOperands()))) {
@@ -650,7 +639,7 @@ protected:
           auto* rhs = getSingleTargetGate(next);
           if (!preserveRuns() &&
               !(inverse && rhs && lhs->getName() == rhs->getName())) {
-            *alternative_ = getOperation().clone();
+            *alternative = getOperation().clone();
           }
           return;
         }
@@ -705,7 +694,7 @@ protected:
         if (auto ctrl = dyn_cast<CtrlOp>(op)) {
           combine(ctrl);
         } else if (!inGate && !preserveRuns()) {
-          simplifyInput(op, rewriter, alternative_ ? &exposed : nullptr);
+          simplifyInput(op, rewriter, alternative ? &exposed : nullptr);
         }
       }
     });
@@ -714,17 +703,18 @@ protected:
     }
   }
 
-private:
-  std::optional<CompilerTarget> target_;
-  OwningOpRef<ModuleOp>* alternative_ = nullptr;
+public:
+  OwningOpRef<ModuleOp>* alternative = nullptr;
 };
 
 } // namespace
 
 std::unique_ptr<Pass>
-createCombineControlledGates(const CompilerTarget& target,
-                             OwningOpRef<ModuleOp>* alternative) {
-  return std::make_unique<CombineControlledGates>(target, alternative);
+createCombineControlledGatesForRouting(OwningOpRef<ModuleOp>& alternative) {
+  auto pass = std::make_unique<CombineControlledGates>(
+      CombineControlledGatesOptions{.useTarget = true});
+  pass->alternative = &alternative;
+  return pass;
 }
 
 } // namespace mlir::qco

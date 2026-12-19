@@ -2024,30 +2024,20 @@ TEST_F(TargetSynthesisTest, PrePlacementFusionRequiresSmallerNativeCircuit) {
                                nativeSwap ? "swap" : "cx", 2, 0)),
                            valid(OperationCapability::create("rzz", 2, 1)),
                        })));
-    auto original = build([&](QCOProgramBuilder& builder) {
+    auto moduleOp = build([&](QCOProgramBuilder& builder) {
       auto [a, b] =
           builder.swap(builder.staticQubit(0), builder.staticQubit(1));
       std::tie(a, b) = nativeSwap ? builder.rzz(0.3, a, b) : builder.cx(a, b);
       return llvm::SmallVector<Value>{};
     });
-    ASSERT_TRUE(original);
-    for (const bool useEnvironment : {false, true}) {
-      SCOPED_TRACE(useEnvironment);
-      OwningOpRef<ModuleOp> moduleOp = original->clone();
-      if (useEnvironment) {
-        attachTestEnvironment(*moduleOp, target);
-      }
-      const auto before = printModule(*moduleOp);
-      ASSERT_TRUE(mlir::succeeded(runPass(
-          *moduleOp,
-          useEnvironment
-              ? mlir::qco::createFuseTwoQubitGates(
-                    mlir::qco::FuseTwoQubitGatesOptions{.useTarget = true})
-              : mlir::qco::createFuseTwoQubitGates(target))));
-      // Two native gates stay native; a SWAP plus CX also stays compact until
-      // placement, even though their individual native lowering costs more.
-      EXPECT_EQ(printModule(*moduleOp), before);
-    }
+    ASSERT_TRUE(moduleOp);
+    attachTestEnvironment(*moduleOp, target);
+    const auto before = printModule(*moduleOp);
+    ASSERT_TRUE(mlir::succeeded(runPass(
+        *moduleOp, mlir::qco::createFuseTwoQubitGates({.useTarget = true}))));
+    // Two native gates stay native; a SWAP plus CX also stays compact until
+    // placement, even though their individual native lowering costs more.
+    EXPECT_EQ(printModule(*moduleOp), before);
   }
 }
 
@@ -3207,8 +3197,9 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionResumesAfterSymbolicGate) {
                                                     context.get());
   ASSERT_TRUE(moduleOp);
   const auto target = makeUCxTarget();
-  ASSERT_TRUE(mlir::succeeded(
-      runPass(*moduleOp, mlir::qco::createFuseSingleQubitUnitaryRuns(target))));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *moduleOp, target,
+      mlir::qco::createFuseSingleQubitUnitaryRuns({.useTarget = true}))));
   ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
   ASSERT_EQ(countOps<UOp>(*moduleOp), 2U);
@@ -3237,23 +3228,18 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionPreservesNativeSymbolicRuns) {
                                                     context.get());
   ASSERT_TRUE(original);
   const auto target = makeUCxTarget();
-  for (const llvm::StringRef mode : {"generic", "target", "environment"}) {
-    SCOPED_TRACE(mode.str());
+  for (const bool useTarget : {false, true}) {
+    SCOPED_TRACE(useTarget);
     OwningOpRef<ModuleOp> moduleOp = original->clone();
     attachTestEnvironment(*moduleOp, target);
     const auto before = printModule(*moduleOp);
-    mlir::qco::FuseSingleQubitUnitaryRunsOptions options;
-    options.basis = "u";
-    options.useTarget = mode == "environment";
     ASSERT_TRUE(mlir::succeeded(
-        runPass(*moduleOp,
-                mode == "target"
-                    ? mlir::qco::createFuseSingleQubitUnitaryRuns(target)
-                    : mlir::qco::createFuseSingleQubitUnitaryRuns(options))));
+        runPass(*moduleOp, mlir::qco::createFuseSingleQubitUnitaryRuns(
+                               {.basis = "u", .useTarget = useTarget}))));
     ASSERT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
     ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
-    EXPECT_EQ(countOps<UOp>(*moduleOp), mode == "generic" ? 1U : 2U);
-    if (mode != "generic") {
+    EXPECT_EQ(countOps<UOp>(*moduleOp), useTarget ? 2U : 1U);
+    if (useTarget) {
       EXPECT_EQ(printModule(*moduleOp), before);
     }
   }
@@ -3287,9 +3273,9 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionComposesNativePhaseFactors) {
                                                function.getArgument(0));
       rotation.getThetaMutable().assign(theta.getResult());
       OwningOpRef<ModuleOp> actual = original->clone();
-      ASSERT_TRUE(mlir::succeeded(runPass(
-          *actual,
-          mlir::qco::createFuseSingleQubitUnitaryRuns(makeUCxTarget()))));
+      ASSERT_TRUE(mlir::succeeded(runTargetPass(
+          *actual, makeUCxTarget(),
+          mlir::qco::createFuseSingleQubitUnitaryRuns({.useTarget = true}))));
       EXPECT_EQ(countOps<UOp>(*actual), offset == 0. ? 1U : 2U);
       EXPECT_EQ(countOps<mlir::math::TanOp>(*actual), 0U);
       EXPECT_EQ(countOps<mlir::math::AtanOp>(*actual), 0U);
@@ -3320,9 +3306,9 @@ TEST_F(TargetSynthesisTest, SingleQubitFusionKeepsControlledPhaseFactors) {
   })mlir",
                                                     context.get());
   ASSERT_TRUE(moduleOp);
-  ASSERT_TRUE(mlir::succeeded(
-      runPass(*moduleOp,
-              mlir::qco::createFuseSingleQubitUnitaryRuns(makeUCxTarget()))));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *moduleOp, makeUCxTarget(),
+      mlir::qco::createFuseSingleQubitUnitaryRuns({.useTarget = true}))));
   EXPECT_EQ(countOps<UOp>(*moduleOp), 2U);
   EXPECT_TRUE(mlir::succeeded(mlir::verify(*moduleOp)));
   EXPECT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*moduleOp)));
