@@ -158,17 +158,23 @@ probabilities unchanged.
 from mqt.core.mlir import VerificationRelation
 
 readout = "bit[2] result; result = measure q;"
+symbolic_bell = (
+    'OPENQASM 3; include "stdgates.inc"; input float[64] theta; '
+    "qubit[2] q; h q[0]; cx q[0], q[1];"
+)
 result = verify(
-    bell + readout,
-    bell + "z q[0];" + readout,
+    symbolic_bell + readout,
+    symbolic_bell + "rz(theta) q[0];" + readout,
     relation=VerificationRelation.TERMINAL_PROBABILITIES,
 )
 assert result.verdict == VerificationVerdict.EQUIVALENT
 ```
 
 Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result. Readout
-equivalence says nothing about the remaining quantum state. Resets and
-measurement-dependent control give `UNSUPPORTED`.
+equivalence says nothing about the remaining quantum state.
+[Exact ZX readout](mlir/ZX.md#joint-terminal-readout) requires clean ancillas
+and free program inputs. Resets and measurement-dependent control give
+`UNSUPPORTED`.
 
 Inspect `result.verdict` explicitly. The tolerance applies to normalized
 Frobenius distance, which can hide a large error on one input. A sampled

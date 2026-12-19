@@ -84,6 +84,29 @@ static DDGate swapGate(ArrayRef<dd::Qubit> pair) {
   };
 }
 
+static bool sameLabels(ArrayRef<DDReadoutBit> a, ArrayRef<DDReadoutBit> b) {
+  return std::ranges::equal(a, b, [](const auto& x, const auto& y) {
+    return x.resultIndex == y.resultIndex && x.bitIndex == y.bitIndex &&
+           x.name == y.name;
+  });
+}
+
+static LogicalResult selectOutputs(func::FuncOp func,
+                                   SmallVectorImpl<DDReadoutBit>& outputs,
+                                   const VerificationOptions& options) {
+  if (!options.observedOutputs.empty()) {
+    llvm::SmallDenseSet<std::pair<size_t, size_t>> selected(
+        options.observedOutputs.begin(), options.observedOutputs.end());
+    llvm::erase_if(outputs, [&](const auto& bit) {
+      return !selected.contains({bit.resultIndex, bit.bitIndex});
+    });
+    if (outputs.size() != options.observedOutputs.size()) {
+      return func.emitError("expected distinct readout destinations in range");
+    }
+  }
+  return success();
+}
+
 namespace {
 // A recorded gate owns a DD root and a place on each wire it touches.
 struct Gate {
@@ -398,17 +421,9 @@ struct Comparison {
     }
 
     if (readout) {
-      if (!options.observedOutputs.empty()) {
-        llvm::SmallDenseSet<std::pair<size_t, size_t>> selected(
-            options.observedOutputs.begin(), options.observedOutputs.end());
-        llvm::erase_if(circuit.outputs, [&](const auto& bit) {
-          return !selected.contains({bit.resultIndex, bit.bitIndex});
-        });
-        if (circuit.outputs.size() != options.observedOutputs.size()) {
-          unfinished = failure();
-          return func.emitError(
-              "expected distinct readout destinations in range");
-        }
+      if (failed(selectOutputs(func, circuit.outputs, options))) {
+        unfinished = failure();
+        return failure();
       }
       for (auto& bit : circuit.outputs) {
         if (bit.wire) {
@@ -939,11 +954,7 @@ static void cancelPrefix(Circuit& a, Circuit& b) {
 static VerificationResult compareReadout(Circuit& a, Circuit& b,
                                          Comparison& comparison,
                                          func::FuncOp func) {
-  if (!std::ranges::equal(a.outputs, b.outputs,
-                          [](const auto& x, const auto& y) {
-                            return x.resultIndex == y.resultIndex &&
-                                   x.bitIndex == y.bitIndex && x.name == y.name;
-                          })) {
+  if (!sameLabels(a.outputs, b.outputs)) {
     return {Verdict::NotEquivalent};
   }
   const auto& options = comparison.options;
@@ -1199,7 +1210,8 @@ static VerificationResult run(Checker& checker, Method method,
 // Reuse the DD layout for program order, routed outputs and idle wires.
 static std::optional<Verdict> prepareZX(func::FuncOp func,
                                         zx::detail::CircuitWires& wires,
-                                        const DDVisitOptions& limits) {
+                                        const DDVisitOptions& limits,
+                                        bool readout) {
   if (!func.getBody().hasOneBlock()) {
     return Verdict::Unsupported;
   }
@@ -1243,7 +1255,7 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
       }
     }
   }
-  auto layout = resolveDDWireLayout(func, roots);
+  auto layout = resolveDDWireLayout(func, roots, readout);
   if (failed(layout)) {
     return Verdict::Unsupported;
   }
@@ -1252,40 +1264,92 @@ static std::optional<Verdict> prepareZX(func::FuncOp func,
   }
   llvm::append_range(
       wires.inputs, ArrayRef(layout->inputWires).take_front(layout->numInputs));
-  wires.outputs.assign(layout->outputWires.begin(), layout->outputWires.end());
+  wires.outputs.resize(layout->outputWires.size());
+  for (auto [i, wire] : llvm::enumerate(layout->outputWires)) {
+    wires.outputs[wire] = i;
+  }
   return std::nullopt;
 }
 
-static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
-                                   const DDVisitOptions& limits,
-                                   const DenseMap<Value, Value>& leftOrigins,
-                                   const DenseMap<Value, Value>& rightOrigins) {
+static FailureOr<VerificationResult>
+verifyZX(func::FuncOp left, func::FuncOp right,
+         const VerificationOptions& options,
+         const DenseMap<Value, Value>& leftOrigins,
+         const DenseMap<Value, Value>& rightOrigins) {
   zx::detail::CircuitWires a{leftOrigins};
   zx::detail::CircuitWires b{rightOrigins};
+  const auto& limits = options.limits;
+  const bool readout = options.relation == Relation::TerminalProbabilities;
   for (auto [func, wires] : {std::pair{left, &a}, std::pair{right, &b}}) {
-    if (auto error = prepareZX(func, *wires, limits)) {
-      return {*error};
+    if (auto error = prepareZX(func, *wires, limits, readout)) {
+      return VerificationResult{*error};
     }
   }
   if (a.inputs.size() != b.inputs.size()) {
-    return {Verdict::Unsupported};
+    return VerificationResult{Verdict::Unsupported};
   }
   zx::detail::Lowering visit{
       .maxSteps = limits.maxSteps,
       .maxCallDepth = limits.maxCallDepth,
       .stop = limits.stop,
   };
-  auto lhs = visit.lower(left, a);
-  auto rhs = lhs ? visit.lower(right, b) : nullptr;
+  const auto lower = [&](func::FuncOp func, zx::detail::CircuitWires& wires,
+                         SmallVectorImpl<DDReadoutBit>& bits) {
+    if (!readout) {
+      return visit.lower(func, wires);
+    }
+    OwningOpRef<zx::DiagramOp> graph;
+    auto walk = [&](ReadoutVisitor record) {
+      graph = visit.lower(func, wires, record);
+      return success(graph.get() != nullptr);
+    };
+    if (failed(resolveReadout(func, bits, walk))) {
+      return OwningOpRef<zx::DiagramOp>{};
+    }
+    // A measured workspace output is zero whenever the projection is clean.
+    for (auto& bit : bits) {
+      if (bit.wire && *bit.wire >= wires.inputs.size()) {
+        bit.wire.reset();
+        bit.constant = false;
+      }
+    }
+    return graph;
+  };
+  SmallVector<DDReadoutBit> leftBits, rightBits;
+  auto lhs = lower(left, a, leftBits);
+  auto rhs = lhs ? lower(right, b, rightBits) : nullptr;
   if (!rhs) {
-    return {visit.interrupted ? Verdict::Inconclusive : Verdict::Unsupported};
+    const auto reason =
+        visit.interrupted ? Verdict::Inconclusive : Verdict::Unsupported;
+    return VerificationResult{reason};
   }
   if (limits.stop.stop_requested()) {
-    return {Verdict::Inconclusive};
+    return VerificationResult{Verdict::Inconclusive};
+  }
+  zx::detail::Readout mask;
+  if (readout) {
+    if (failed(selectOutputs(left, leftBits, options)) ||
+        failed(selectOutputs(right, rightBits, options))) {
+      return failure();
+    }
+    mask.workspace = a.hasWorkspace() || b.hasWorkspace();
+    mask.mismatch = !sameLabels(leftBits, rightBits);
+    if (!mask.mismatch) {
+      // Every data bit takes both values on unrestricted inputs.
+      for (const auto& [l, r] : llvm::zip_equal(leftBits, rightBits)) {
+        if (l.wire && r.wire) {
+          mask.wires.emplace_back(*l.wire, *r.wire);
+        } else if (l.constant != r.constant) {
+          mask.mismatch = true;
+        }
+      }
+    }
   }
   auto remaining = zx::DEFAULT_MAX_REWRITES;
-  const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y) {
-    auto result = zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining);
+  const auto overlap = [&](zx::DiagramOp x, zx::DiagramOp y,
+                           const zx::detail::Readout* labels = nullptr) {
+    auto result =
+        zx::detail::verifyOverlap(x, y, a.inputs.size(), remaining, labels);
     return limits.stop.stop_requested() ? Verdict::Inconclusive : result;
   };
   // Consume a graph without workspace when possible. Only two projected
@@ -1295,9 +1359,12 @@ static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
     saved = rhs->clone();
   } else if (b.hasWorkspace()) {
     std::swap(lhs, rhs);
+    for (auto& [l, r] : mask.wires) {
+      std::swap(l, r);
+    }
   }
 
-  auto verdict = overlap(*lhs, *rhs);
+  auto verdict = overlap(*lhs, *rhs, readout ? &mask : nullptr);
   // Unit overlap proves both maps clean by Cauchy-Schwarz. A smaller
   // overlap may mean leakage, so check each norm before refuting.
   if (verdict == Verdict::NotEquivalent &&
@@ -1309,14 +1376,14 @@ static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
       OwningOpRef<zx::DiagramOp> copy(map.clone());
       auto clean = overlap(map, *copy);
       if (clean == Verdict::NotEquivalent) {
-        return {Verdict::Unsupported};
+        return VerificationResult{Verdict::Unsupported};
       }
       if (clean != Verdict::Equivalent) {
-        return {Verdict::Inconclusive};
+        return VerificationResult{Verdict::Inconclusive};
       }
     }
   }
-  return {verdict};
+  return VerificationResult{verdict};
 }
 
 FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
@@ -1390,12 +1457,11 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   }
   if (exact) {
     if (!unbound || !options.zeroInputs.empty() ||
-        options.relation != Relation::Coherent ||
         (options.tolerance != 0. &&
          options.tolerance != VerificationOptions{}.tolerance)) {
       return VerificationResult{Verdict::Unsupported};
     }
-    return verifyZX(left, right, options.limits, leftOrigins,
+    return verifyZX(left, right, options, leftOrigins,
                     lhs == rhs ? leftOrigins : rightOrigins);
   }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});

@@ -30,8 +30,9 @@ namespace mlir::qco {
 /// Auto selects ZX for named f64 inputs when neither side supplies bindings.
 /// ZX checks exact equality on all quantum inputs for every real assignment
 /// of matching parameter IDs. A global phase can depend on the assignment.
-/// Explicit ZX also accepts concrete circuits. It requires the coherent
-/// relation, no bindings or fixed inputs, and the default tolerance or zero.
+/// Explicit ZX also accepts concrete circuits. For both relations ZX requires
+/// free program inputs, no parameter bindings and the default tolerance or
+/// zero.
 ///
 /// For numerical comparisons, Auto uses construction for workspace and
 /// small input domains. For larger coherent checks it prefers alternating. A
@@ -116,8 +117,9 @@ struct SimulationCounterexample {
 /// Evidence for a program comparison.
 ///
 /// ZX reports only a verdict. NotEquivalent means that some real assignment
-/// distinguishes the programs even up to phase. Numerical results apply only
-/// to the supplied bindings.
+/// distinguishes the coherent maps even up to phase, the joint readout
+/// probabilities differ, or the selected output labels differ. Numerical
+/// results apply only to the supplied bindings.
 ///
 /// Coherent distance is ||A - B||_F / sqrt(d) for d allowed input columns. If
 /// this exceeds the tolerance plus the numerical guard, report the minimum over
@@ -151,9 +153,10 @@ struct VerificationResult {
 /// loop induction variable. Cancellation is checked during expansion and
 /// between proof stages.
 ///
-/// Each side can have its own workspace initialized to zero. Coherent checks
-/// require it to return to zero for every allowed input. ZX must establish
-/// this for every real parameter assignment. A violation gives Unsupported.
+/// Each side can have its own workspace initialized to zero. All coherent
+/// checks and ZX readout require it to return to zero for every allowed
+/// input and parameter assignment. Proven leakage gives Unsupported.
+/// Numerical terminal readout can discard dirty workspace.
 ///
 /// Terminal readout accepts only fully defined Boolean or CBit register
 /// results. Their identities include

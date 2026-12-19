@@ -23,6 +23,7 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -44,6 +45,13 @@ struct DDReadoutBit {
   std::optional<dd::Qubit> wire;
   std::optional<bool> constant;
 };
+
+using ReadoutVisitor = function_ref<LogicalResult(Operation&, int64_t)>;
+
+/// Resolve terminal measurements and register writes during a symbolic walk.
+LogicalResult resolveReadout(func::FuncOp func,
+                             SmallVectorImpl<DDReadoutBit>& outputs,
+                             function_ref<LogicalResult(ReadoutVisitor)> walk);
 
 /// Internal state for one gate visit. An optional initializer can consume the
 /// complete wire origins before the first gate, including for empty circuits.

@@ -2469,6 +2469,47 @@ static LogicalResult
 visitOutputBits(ValueRange outputs, const ClassicalEnv& classical,
                 function_ref<LogicalResult(const DDReadoutBit&, Value)> visit);
 
+static LogicalResult collectReadout(ValueRange returned,
+                                    const ClassicalEnv& classical,
+                                    SmallVectorImpl<DDReadoutBit>& outputs) {
+  return visitOutputBits(returned, classical,
+                         [&](const DDReadoutBit& bit, Value) {
+                           outputs.push_back(bit);
+                           return success();
+                         });
+}
+
+LogicalResult resolveReadout(func::FuncOp func,
+                             SmallVectorImpl<DDReadoutBit>& outputs,
+                             function_ref<LogicalResult(ReadoutVisitor)> walk) {
+  ClassicalEnv classical;
+  const auto visit = [&](Operation& op, int64_t index) {
+    if (auto measure = dyn_cast<MeasureOp>(op)) {
+      classical.deferredMeasurements[measure.getResult()] =
+          static_cast<dd::Qubit>(index);
+      return success();
+    }
+    if (auto alloc = dyn_cast<cbit::AllocOp>(op)) {
+      allocateRegister(alloc, classical, true);
+      return success();
+    }
+    if (auto write = dyn_cast<cbit::WriteOp>(op)) {
+      return writeRegister(write, classical);
+    }
+    auto store = dyn_cast<cbit::StoreOp>(op);
+    auto slot = store ? store.getIndex() : cast<cbit::LoadOp>(op).getIndex();
+    if (isa<BlockArgument>(slot)) {
+      bindInteger(slot, llvm::APInt(64, index), classical);
+    }
+    return store ? storeRegister(store, classical)
+                 : loadRegister(cast<cbit::LoadOp>(op), classical, true);
+  };
+  if (failed(walk(visit))) {
+    return failure();
+  }
+  return collectReadout(func.front().back().getOperands(), classical, outputs);
+}
+
 static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
                                            const DDArgumentBindings& bindings,
                                            const DDExecutionOptions& options,
@@ -2520,11 +2561,8 @@ static FailureOr<dd::MatrixDD> walkUnitary(func::FuncOp func, dd::Package* dd,
     return failure();
   }
   if (terminalReadout &&
-      failed(visitOutputBits(returned->getOperands(), prepared->classical,
-                             [&](const DDReadoutBit& bit, Value) {
-                               visit->readout->push_back(bit);
-                               return success();
-                             }))) {
+      failed(collectReadout(returned->getOperands(), prepared->classical,
+                            *visit->readout))) {
     return failure();
   }
   return state;

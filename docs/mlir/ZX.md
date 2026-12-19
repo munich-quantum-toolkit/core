@@ -77,8 +77,8 @@ layout, an extra circuit wire counts as a program input. When recompiling a
 compiler can preserve the input and output mapping.
 
 ZX requires all program inputs to be free. Bind parameters for fixed program
-inputs, terminal readout, branches or other control flow. Computing angles from
-an induction variable is outside the supported angle arithmetic.
+inputs, branches or other control flow. Computing angles from an induction
+variable is outside the supported angle arithmetic.
 
 ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
@@ -148,6 +148,35 @@ Before reporting a mismatch, ZX checks that each map with workspace satisfies
 $\operatorname{tr}(A^\dagger A)=d$ for every parameter assignment. Proven
 leakage gives `Unsupported`, even for identical programs. An unfinished proof
 gives `Inconclusive`.
+
+### Joint terminal readout
+
+Use `VerificationRelation.TERMINAL_PROBABILITIES` to compare the joint
+distribution of the selected bits for every input and parameter assignment. A
+final phase rotation leaves the distribution unchanged. Moving it before a
+Hadamard can change the probabilities.
+
+The checker matches returned bits by result position, register name and bit
+index. It follows measurements on physical wires through register stores and
+loads. Every returned bit must be defined, even when selecting a subset. A
+measured wire cannot feed a later gate. As for coherent ZX verification,
+ancillas must return to zero. Use numerical verification for dirty workspace or
+fixed program inputs.
+
+For clean maps $L$ and $R$, form $M = (R L^\dagger)^T$ by joining the input
+wires. Each entry connects a right output basis state to a left one. A plain
+edge between Z spiders keeps only entries whose corresponding measured bits
+agree. Applying all these constraints gives $N$. The checker compares
+
+$$
+\operatorname{tr}(M^\dagger N) = \|N\|_F^2 \leq \|M\|_F^2 \leq d
+$$
+
+with the input dimension $d$. Equality means that $R L^\dagger$ maps each joint
+outcome subspace to the corresponding one. This proves equality of the joint
+probabilities without enumerating outcomes. The same bound holds for projected
+maps, so equality also proves that the workspace is clean. A smaller overlap
+requires the [cleanup checks](#clean-ancillas) above.
 
 ### Bounding the trace
 

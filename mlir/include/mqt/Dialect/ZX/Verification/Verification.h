@@ -16,8 +16,11 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/OwningOpRef.h"
 
+#include "llvm/ADT/SmallVector.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace mlir::zx {
 inline constexpr int64_t DEFAULT_MAX_REWRITES = 100'000;
@@ -43,13 +46,21 @@ verify(func::FuncOp left, func::FuncOp right,
        int64_t maxRewrites = DEFAULT_MAX_REWRITES);
 
 namespace detail {
+/// Pairs of output wires that must carry the same classical bit.
+struct Readout {
+  SmallVector<std::pair<unsigned, unsigned>> wires;
+  bool mismatch = false;
+  bool workspace = false;
+};
+
 /// Test whether the normalized trace of L†R has unit magnitude.
 ///
 /// Both diagrams must represent contractions on the given number of program
-/// qubits. Consumes the right graph and charges the shared rewrite budget.
-[[nodiscard]] qco::VerificationVerdict verifyOverlap(DiagramOp left,
-                                                     DiagramOp right,
-                                                     size_t width,
-                                                     int64_t& remaining);
+/// qubits. For terminal readout, supply transposed maps and compare the
+/// joint projectors instead. Consumes the right graph and charges the shared
+/// rewrite budget.
+[[nodiscard]] qco::VerificationVerdict
+verifyOverlap(DiagramOp left, DiagramOp right, size_t width, int64_t& remaining,
+              const Readout* readout = nullptr);
 } // namespace detail
 } // namespace mlir::zx
