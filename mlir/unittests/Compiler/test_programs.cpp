@@ -73,6 +73,7 @@
 #include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -90,6 +91,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace mqt::test::compiler::programs {
@@ -478,9 +480,10 @@ h q;
   EXPECT_EQ(qcFromMLIR->str(), qcFromMLIR->copy().str());
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromMLIRString("not valid MLIR")).takeError()));
-  EXPECT_TRUE(llvm::errorToBool(
-      (QCProgram::fromMLIRFile(temporaryDirectory / "missing.mlir"))
-          .takeError()));
+  auto missing = QCProgram::fromMLIRFile(temporaryDirectory / "missing.mlir");
+  ASSERT_FALSE(missing);
+  EXPECT_TRUE(
+      StringRef(llvm::toString(missing.takeError())).contains("missing.mlir"));
   EXPECT_TRUE(llvm::errorToBool(
       (QCProgram::fromOpenQASMString("not valid OpenQASM")).takeError()));
   EXPECT_TRUE(llvm::errorToBool(
@@ -606,6 +609,12 @@ TEST_F(CompilerPipelineTest, ProgramImportsRecognizeQTensorOnlyModules) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
+  llvm::SourceMgr buffer;
+  buffer.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBufferCopy(source),
+                            llvm::SMLoc());
+  auto inferred = parseCompilerInput(buffer, context, InputFormat::MLIR);
+  ASSERT_TRUE(succeeded(inferred));
+  EXPECT_TRUE(std::holds_alternative<QCOProgram>(*inferred));
   EXPECT_TRUE(static_cast<bool>(QCOProgram::fromMLIRString(source)));
   EXPECT_TRUE(
       llvm::errorToBool((QCProgram::fromMLIRString(source)).takeError()));
