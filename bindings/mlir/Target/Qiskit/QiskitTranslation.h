@@ -434,7 +434,7 @@ public:
   block(size_t index) const = 0;
   [[nodiscard]] virtual std::vector<uint32_t> qubitMap() const = 0;
   [[nodiscard]] virtual std::vector<uint32_t> clbitMap() const = 0;
-  [[nodiscard]] virtual ClassicalTarget condition() const = 0;
+  [[nodiscard]] virtual Expression condition() const = 0;
   [[nodiscard]] virtual Loop loop() const = 0;
   [[nodiscard]] virtual ClassicalTarget switchTarget() const = 0;
   [[nodiscard]] virtual std::vector<SwitchCase> switchCases() const = 0;
