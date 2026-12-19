@@ -2178,10 +2178,17 @@ def test_wide_parameter_expression_respects_replay_size_without_mutation() -> No
     assert circuit.parameters == {theta}
 
 
+@pytest.mark.parametrize("register", [QuantumRegister(0, "q"), ClassicalRegister(0, "c")])
+def test_empty_register_import(register: QuantumRegister | ClassicalRegister) -> None:
+    """Diagnose an empty declaration before resolving the first register bit."""
+    with pytest.raises(RuntimeError, match="MQT Core does not support empty"):
+        QCProgram.from_qiskit(QuantumCircuit(register))
+
+
 @pytest.mark.parametrize("resource", ["quantum", "classical"])
 @pytest.mark.parametrize("layout", ["alias", "interleaved"])
 def test_noncanonical_register_membership(resource: str, layout: str) -> None:
-    """Resolve quantum views by circuit position and reject aliased classical storage."""
+    """Keep ordered views and resolve shared qubits and Clbits by circuit position."""
     bit_type = Qubit if resource == "quantum" else Clbit
     register_type = QuantumRegister if resource == "quantum" else ClassicalRegister
     bits = [bit_type() for _ in range(3)]
@@ -2192,26 +2199,155 @@ def test_noncanonical_register_membership(resource: str, layout: str) -> None:
         first = register_type(bits=[bits[2], bits[0]], name="first")
         second = register_type(bits=[bits[1]], name="second")
     circuit = QuantumCircuit()
+    if resource == "classical":
+        circuit.add_register(QuantumRegister(2, "q"))
     circuit.add_bits(bits)
     circuit.add_register(first)
     circuit.add_register(second)
     if resource == "quantum":
         circuit.x(first[1])
         circuit.cx(second[0], first[0])
-        imported = QCProgram.from_qiskit(circuit)
-        restored = QCProgram.from_mlir_str(imported.ir).to_qco().to_qc().to_qiskit()
-        assert restored.num_qubits == len(bits)
-        assert [reg.name for reg in restored.qregs] == ["first", "second"]
-        for original, returned in zip(circuit.qregs, restored.qregs, strict=True):
-            assert [restored.find_bit(q).index for q in returned] == [circuit.find_bit(q).index for q in original]
-        assert Operator(restored).equiv(Operator(circuit))
-        return
+    else:
+        circuit.x(0)
+        circuit.measure(0, first[1])
+        with circuit.if_test((second, 1) if layout == "alias" else (first, 2)):
+            circuit.x(1)
+        circuit.measure(1, second[-1])
 
-    with pytest.raises(
-        RuntimeError,
-        match=rf"disjoint {resource} register|loose {resource} bits before contiguous registers",
-    ):
-        QCProgram.from_qiskit(circuit)
+    imported = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(imported.ir).to_qco().to_qc().to_qiskit()
+    assert (restored.num_qubits, restored.num_clbits) == (circuit.num_qubits, circuit.num_clbits)
+    registers = restored.qregs if resource == "quantum" else restored.cregs
+    assert [reg.name for reg in registers] == ["first", "second"]
+    for original, returned in zip((first, second), registers, strict=True):
+        assert [restored.find_bit(b).index for b in returned] == [circuit.find_bit(b).index for b in original]
+    if resource == "quantum":
+        assert Operator(restored).equiv(Operator(circuit))
+    else:
+        expected = {"110" if layout == "alias" else "011": 1}
+        assert sample(imported, shots=1, seed=1) == expected
+        assert sample(restored, shots=1, seed=1) == expected
+        assert sample(imported.to_openqasm3(), shots=1, seed=1) == expected
+
+
+def test_classical_views_share_bits_and_leave_uncovered_bits_loose() -> None:
+    """Two names can refer to the same selection without claiming the other bits."""
+    circuit = QuantumCircuit(1)
+    circuit.add_bits([Clbit(), Clbit(), Clbit()])
+    for name in ("left", "right"):
+        circuit.add_register(ClassicalRegister(bits=circuit.clbits[::-2], name=name))
+    circuit.measure(0, 1)
+    restored = qpy.load(BytesIO(compile_program(circuit, output=OutputFormat.QPY)))[0]
+    assert restored.num_clbits == 3
+    assert [reg.name for reg in restored.cregs] == ["left", "right"]
+    assert all(list(reg) == restored.clbits[::-2] for reg in restored.cregs)
+    assert restored.data[0].clbits == (restored.clbits[1],)
+
+
+def test_ordered_registers_after_loose_clbits_keep_their_storage() -> None:
+    """A register that follows loose bits keeps its name and whole-register condition."""
+    circuit = QuantumCircuit(2)
+    circuit.add_bits([Clbit()])
+    control = ClassicalRegister(2, "control")
+    circuit.add_register(control)
+    circuit.x(0)
+    circuit.measure(0, control[1])
+    with circuit.if_test((control, 2)):
+        circuit.x(1)
+    circuit.measure(1, 0)
+
+    program = QCProgram.from_qiskit(circuit)
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qc().to_qiskit()
+    assert restored.num_clbits == 3
+    register = restored.cregs[-1]
+    assert register.name == "control"
+    assert [restored.find_bit(bit).index for bit in register] == [1, 2]
+    branch = next(item.operation for item in restored.data if item.operation.name == "if_else")
+    assert expr.structurally_equivalent(branch.condition, expr.equal(register, 2))
+    assert "bit[2] control;" in program.to_openqasm3().source
+    assert sample(restored, shots=1, seed=1) == {"101": 1}
+
+
+@pytest.mark.parametrize(
+    ("write", "expected"), [("copy", "011"), ("invert", "110"), ("indexed", "010"), ("literal", "100")]
+)
+def test_classical_view_store_snapshots_aliased_inputs(write: str, expected: str) -> None:
+    """Writing one member must not change the source or index of the same assignment."""
+    circuit = QuantumCircuit(1)
+    circuit.add_bits([Clbit(), Clbit(), Clbit()])
+    source = ClassicalRegister(bits=circuit.clbits[:2], name="source")
+    destination = ClassicalRegister(bits=circuit.clbits[1:], name="destination")
+    index = ClassicalRegister(bits=[destination[0]], name="index")
+    circuit.add_register(source, destination, index)
+    if write == "copy":
+        circuit.x(0)
+        circuit.measure(0, source[0])
+        circuit.store(destination, source)
+    elif write == "invert":
+        circuit.store(destination, expr.bit_not(source))
+    else:
+        circuit.store(
+            expr.index(destination, index if write == "indexed" else 1),
+            True,  # ruff: ignore[boolean-positional-value-in-call] Qiskit Store arguments are positional-only.
+        )
+
+    program = QCProgram.from_qiskit(circuit)
+    restored = program.to_qco().to_qc().to_qiskit()
+    assert restored.num_clbits == 3
+    if write == "copy":
+        assert restored.num_vars == 0
+    if write == "invert":
+        assert restored.num_vars <= 1  # Share the packed expression across destination bits.
+    assert sample(restored, shots=1, seed=1) == {expected: 1}
+
+
+@pytest.mark.parametrize(("width", "destination"), [(64, 1), (4096, 0)])
+def test_register_copy_reuses_one_bit_for_disjoint_cycles(width: int, destination: int) -> None:
+    """Bound scratch space even when a packed reversal would exceed the expression limit."""
+    circuit = QuantumCircuit(1, width)
+    reverse = ClassicalRegister(bits=circuit.clbits[::-1], name="reverse")
+    circuit.add_register(reverse)
+    circuit.x(0)
+    circuit.measure(0, 0)
+    circuit.store(circuit.cregs[destination], circuit.cregs[1 - destination])
+    restored = QCProgram.from_qiskit(circuit).to_qco().to_qc().to_qiskit()
+    assert restored.num_vars <= 1
+    assert sample(restored, shots=1, seed=1) == {"1" + "0" * (width - 1): 1}
+
+
+def test_index_uses_saved_shift_after_register_overwrite() -> None:
+    """An indexed read and a comparison must see the same saved value."""
+    circuit = QuantumCircuit(0, 2)
+    reg = circuit.cregs[0]
+    circuit.store(reg, 2)
+    saved = circuit.add_var("saved", expr.shift_right(reg, 1))
+    circuit.store(reg, 0)
+    circuit.store(reg[0], expr.index(saved, 0))
+    circuit.store(reg[1], expr.equal(saved, 1))
+    assert sample(QCProgram.from_qiskit(circuit).to_qiskit(), shots=1, seed=1) == {"11": 1}
+
+
+def test_classical_view_across_returned_allocations() -> None:
+    """Resolve views in output order without shifting named register references."""
+    program = QCProgram.from_mlir_str("""module {
+  func.func @main() -> (!cbit.reg<2>, !cbit.reg<1>) attributes {mqt.entry_point} {
+    %a = cbit.alloc(#cbit.init<zero>) {mqt.register_name = "a", mqt.register_views = [
+      #mqt.register_view<"cross", [0] at [0] of 2>]} : !cbit.reg<1>
+    %b = cbit.alloc(#cbit.init<zero>) {mqt.register_views = [
+      #mqt.register_view<"cross", [1] at [1] of 2>,
+      #mqt.register_view<"both", [0, 1]>]} : !cbit.reg<2>
+    %one = arith.constant 1 : i2
+    cbit.write %one, %b : i2, !cbit.reg<2>
+    return %b, %a : !cbit.reg<2>, !cbit.reg<1>
+  }
+}""")
+    restored = program.to_qco().to_qc().to_qiskit()
+    assert [(reg.name, [restored.find_bit(b).index for b in reg]) for reg in restored.cregs] == [
+        ("a", [2]),
+        ("cross", [2, 1]),
+        ("both", [0, 1]),
+    ]
+    assert expr.structurally_equivalent(restored.data[0].operation.lvalue, expr.lift(restored.cregs[2]))
 
 
 def test_register_view_across_allocations() -> None:

@@ -71,11 +71,12 @@ struct RegisterReference {
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
 
-/// Return the leading loose bits, flattening noncanonical quantum views.
-[[nodiscard]] uint32_t
+/// Return the loose prefix length, or nullopt if registers must be views.
+[[nodiscard]] std::optional<uint32_t>
 validateRegisterLayout(const std::vector<Register>& registers, uint32_t total,
                        std::string_view kind);
 
+inline constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_DEPTH = 64U;
 /// Allow expanded synthesis expressions while bounding import and export work.
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_NODES = 32768U;
@@ -448,9 +449,9 @@ public:
   CircuitWriter& operator=(CircuitWriter&&) = delete;
   virtual ~CircuitWriter() = default;
 
-  virtual void addQuantumRegister(std::string_view name, uint32_t size) = 0;
-  virtual void addQuantumView(const Register& view) = 0;
-  virtual void addClassicalRegister(std::string_view name, uint32_t size) = 0;
+  /// Allocate a register or name an ordered view of existing bits.
+  virtual void addRegister(llvm::StringRef name, uint32_t size,
+                           llvm::ArrayRef<uint32_t> bits, bool classical) = 0;
   virtual void declareVariable(ClassicalVariable variable) = 0;
   virtual void setGlobalPhase(const Parameter& phase) = 0;
   virtual void setLayout(const mlir::mqt::QubitLayout& layout) = 0;
@@ -502,7 +503,7 @@ public:
   [[nodiscard]] virtual mlir::PayloadSpecification
   payloadSpecification(nb::handle target) const = 0;
   [[nodiscard]] virtual std::unique_ptr<CircuitWriter>
-  createCircuit(uint32_t looseQubits,
+  createCircuit(uint32_t looseQubits, uint32_t looseClbits = 0,
                 const mlir::CompilerTarget* target = nullptr) const = 0;
   virtual void registerNativeGate(std::string_view symbol,
                                   std::string_view name) = 0;

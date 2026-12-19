@@ -68,8 +68,9 @@ def MQTDialect : Dialect {
     `mqt.register_name` records the source-level name of a quantum or classical
     register declaration, including local reference buffers created during
     conversion. Exporters use it for register names and QIR result labels.
-    `mqt.register_views` describes named selections of qubits without allocating
-    storage. Each fixed-size register can contribute once per view.
+    `mqt.register_views` describes named selections of qubits or classical bits
+    without allocating storage. Each fixed-size register can contribute once
+    per view. All contributions to a view must have the same kind of bit.
     The first occurrence of each name determines the view declaration order.
     Compaction discards contributions on resized registers. Exporters omit
     views with missing positions.
@@ -146,9 +147,10 @@ class MQTOptionalUInt64Parameter
 }
 
 def RegisterViewAttr : MQTAttr<"RegisterView", "register_view"> {
-  let summary = "A named selection of qubits in register order";
+  let summary =
+      "A named selection of qubits or classical bits in register order";
   let description = [{
-    `#mqt.register_view<"pair", [2, 0]>` names the third and first qubits of
+    `#mqt.register_view<"pair", [2, 0]>` names the third and first slots of
     the backing register, in that order. For a view spanning allocations,
     `#mqt.register_view<"pair", [2] at [1] of 2>` fills position one of the
     pair from slot two. Another allocation supplies position zero. Each slot

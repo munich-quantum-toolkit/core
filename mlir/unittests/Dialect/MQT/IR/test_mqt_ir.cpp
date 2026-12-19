@@ -1277,10 +1277,41 @@ TEST_F(MQTIRTest, VerifiesRegisterViews) {
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [1] of 2>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0] of 3>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0, 1] of 2>)"));
+  EXPECT_FALSE(withViews(
+      R"(#mqt.register_view<"a", [0] at [0] of 2>, #mqt.register_view<"a", [1] at [1] of 2>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [1, 1]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [2]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", []>)"));
+  EXPECT_FALSE(withViews(""));
   EXPECT_FALSE(withViews(R"("z")"));
+}
+
+TEST_F(MQTIRTest, ClassicalViewsCheckSlotsAndResourceKinds) {
+  const auto withPart = [&](const std::string& part) {
+    return parse(
+        "module { func.func @main() { "
+        "%a = cbit.alloc(#cbit.init<zero>) {mqt.register_views = ["
+        "#mqt.register_view<\"pair\", [1] at [0] of 2>]} : !cbit.reg<2> "
+        "%b = memref.alloc() {mqt.register_views = [" +
+        part + " return } }");
+  };
+  auto program = withPart(
+      R"(#mqt.register_view<"pair", [0] at [1] of 2>]} : memref<1xi1>)");
+  ASSERT_TRUE(program);
+  EXPECT_TRUE(roundTrip(*program));
+  EXPECT_FALSE(withPart(
+      R"(#mqt.register_view<"pair", [0] at [1] of 2>]} : memref<1x!qc.qubit>)"));
+  EXPECT_FALSE(withPart(
+      R"(#mqt.register_view<"pair", [1] at [1] of 2>]} : memref<1xi1>)"));
+  EXPECT_FALSE(parse(R"mlir(
+    module {
+      func.func @dynamic(%size: index) {
+        %reg = memref.alloc(%size) {mqt.register_views = [
+          #mqt.register_view<"first", [0]>]} : memref<?xi1>
+        return
+      }
+    }
+  )mlir"));
 }
 
 TEST_F(MQTIRTest, RejectsDuplicateProgramNames) {

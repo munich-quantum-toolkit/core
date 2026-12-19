@@ -83,21 +83,23 @@ void validateRegisterName(const llvm::StringRef name, llvm::StringSet<>& names,
   }
 }
 
-uint32_t validateRegisterLayout(const std::vector<Register>& registers,
-                                const uint32_t total,
-                                const std::string_view kind) {
+std::optional<uint32_t>
+validateRegisterLayout(const std::vector<Register>& registers,
+                       const uint32_t total, const std::string_view kind) {
   llvm::StringSet<> names;
+  uint32_t loose = total;
+  uint64_t expected = total;
+  bool canonical = true;
   for (const auto& reg : registers) {
     validateRegisterName(reg.name, names, kind);
     if (reg.bits.empty()) {
-      throw std::runtime_error("Qiskit does not support empty " +
+      throw std::runtime_error("MQT Core does not support empty " +
                                std::string(kind) + " registers");
     }
-  }
-  const auto loose = registers.empty() ? total : registers.front().bits.front();
-  uint64_t expected = loose;
-  bool canonical = true;
-  for (const auto& reg : registers) {
+    if (loose == total) {
+      loose = reg.bits.front();
+      expected = loose;
+    }
     for (const auto bit : reg.bits) {
       if (bit >= total) {
         throw std::runtime_error("Qiskit register bit is out of bounds");
@@ -106,16 +108,7 @@ uint32_t validateRegisterLayout(const std::vector<Register>& registers,
       ++expected;
     }
   }
-  if (!canonical || expected != total) {
-    // Operations address circuit positions. Overlapping or interleaved
-    // quantum registers are views, so allocate the underlying wires once.
-    if (kind == "quantum") {
-      return total;
-    }
-    throw std::runtime_error("Qiskit circuit translation requires loose "
-                             "classical bits before contiguous registers");
-  }
-  return loose;
+  return canonical && expected == total ? std::optional(loose) : std::nullopt;
 }
 
 } // namespace mqt::bindings::qiskit
