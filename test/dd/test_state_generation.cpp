@@ -47,63 +47,7 @@ void expectStateVectorNear(const CVec& a, const CVec& b, double delta = 1e-6) {
 }
 }; // namespace
 
-//-----------------------------------------------------------------------------
-//                      \n make VectorDDs \n
-//-----------------------------------------------------------------------------
-
-TEST(StateGenerationTest, MakeZero) {
-
-  // Test: Produce valid zero state.
-  // Expect: Properly increase and decrease the ref counts.
-
-  constexpr std::size_t nq = 6;
-  constexpr std::size_t len = 1ULL << nq;
-
-  CVec vec(len);
-  vec[0] = {1., 0};
-
-  auto dd = value(Package::create(nq));
-  auto const zero = value(makeZeroState(nq, *dd));
-
-  EXPECT_EQ(value(dd::getVector(zero)), vec);
-
-  dd->decRef(zero);
-  dd->garbageCollect(true);
-
-  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
-}
-
-TEST(StateGenerationTest, MakeBasis) {
-
-  // Test: Produce valid basis state.
-  // Expect: |1011⟩ = [0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0]^T
-  // Expect: Properly increase and decrease the ref counts.
-
-  constexpr std::size_t nq = 4;
-  constexpr std::size_t len = 1ULL << nq;
-
-  const std::vector<bool> state{true, false, true, true};
-
-  CVec vec(len);
-  vec[13] = {1., 0};
-
-  auto dd = value(Package::create(nq));
-  auto const basis = value(makeBasisState(nq, state, *dd));
-
-  EXPECT_EQ(value(dd::getVector(basis)), vec);
-
-  dd->decRef(basis);
-  dd->garbageCollect(true);
-
-  EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
-}
-
-TEST(StateGenerationTest, MakeBasisDifficult) {
-
-  // Test: Produce valid basis state.
-  // Expect: |+⟩|-⟩|R⟩|L⟩ = (1/4)[1 1 -1 -1 i i -i -i -i -i i i 1 1 -1 -1]^T
-  // Expect: Properly increase and decrease the ref counts.
-
+TEST(StateGenerationTest, ProductBasisPreservesRelativePhase) {
   constexpr std::size_t nq = 4;
 
   const std::vector<BasisStates> state{
@@ -131,11 +75,6 @@ TEST(StateGenerationTest, MakeBasisDifficult) {
 }
 
 TEST(StateGenerationTest, MakeGHZ) {
-
-  // Test: Produce valid GHZ state.
-  // Expect: 1/sqrt(2)(|0000⟩ + |1111⟩)
-  // Expect: Properly increase and decrease the ref counts.
-
   constexpr std::size_t nq = 4;
   constexpr std::size_t len = 1ULL << nq;
 
@@ -144,6 +83,7 @@ TEST(StateGenerationTest, MakeGHZ) {
   vec[len - 1] = {SQRT2_2, 0};
 
   auto dd = value(Package::create(nq));
+  EXPECT_EQ(value(makeGHZState(0, *dd)), vEdge::one());
   auto const ghz = value(makeGHZState(nq, *dd));
 
   expectStateVectorNear(value(dd::getVector(ghz)), vec);
@@ -154,25 +94,7 @@ TEST(StateGenerationTest, MakeGHZ) {
   EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
 }
 
-TEST(StateGenerationTest, MakeGHZZeroQubits) {
-
-  // Test: Produce valid GHZ state for zero qubits.
-  // Expect: vEdge::one()
-
-  constexpr std::size_t nq = 1;
-
-  auto dd = value(Package::create(nq));
-  auto const ghz = value(makeGHZState(0, *dd));
-
-  EXPECT_EQ(ghz, vEdge::one());
-}
-
 TEST(StateGenerationTest, MakeW) {
-
-  // Test: Produce valid W state.
-  // Expect: 1/sqrt(3)(|001⟩ + |010⟩ + |100⟩)
-  // Expect: Properly increase and decrease the ref counts.
-
   constexpr std::size_t nq = 3;
 
   const CVec vec{
@@ -187,6 +109,7 @@ TEST(StateGenerationTest, MakeW) {
   };
 
   auto dd = value(Package::create(nq));
+  EXPECT_EQ(value(makeWState(0, *dd)), vEdge::one());
   auto const w = value(makeWState(nq, *dd));
 
   expectStateVectorNear(value(dd::getVector(w)), vec);
@@ -195,19 +118,6 @@ TEST(StateGenerationTest, MakeW) {
   dd->garbageCollect(true);
 
   EXPECT_EQ(PackageInternals::vUniqueTable(*dd).getNumEntries(), 0);
-}
-
-TEST(StateGenerationTest, MakeWZeroQubits) {
-
-  // Test: Produce valid W state for zero qubits.
-  // Expect: vEdge::one()
-
-  constexpr std::size_t nq = 1;
-
-  auto dd = value(Package::create(nq));
-  auto const w = value(makeWState(0, *dd));
-
-  EXPECT_EQ(w, vEdge::one());
 }
 
 TEST(StateGenerationTest, FromVectorScalar) {
@@ -259,67 +169,29 @@ TEST(StateGenerationTest, SmallVectorPreservesRelativePhase) {
   EXPECT_NEAR(output[1].imag() / input[1].imag(), 1., 1e-14);
 }
 
-TEST(StateGenerationTest, MakeZeroInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  EXPECT_EQ(errorCode([&] { return makeZeroState(nq + 1, *dd); }),
+TEST(StateGenerationTest, RejectsInvalidStateDimensions) {
+  auto dd = value(Package::create(2));
+  EXPECT_EQ(errorCode([&] { return makeZeroState(3, *dd); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] {
+              return makeBasisState(3, std::vector<BasisStates>(3), *dd);
+            }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return makeGHZState(3, *dd); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return makeWState(3, *dd); }),
+            std::errc::invalid_argument);
+  EXPECT_EQ(errorCode([&] { return makeStateFromVector(CVec(3), *dd); }),
             std::errc::invalid_argument);
 }
 
-TEST(StateGenerationTest, MakeBasisInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-  // Test: Invalid size for `state` vector.
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  const std::vector<BasisStates> state{BasisStates::one};
-
-  EXPECT_EQ(errorCode([&] { return makeBasisState(nq + 1, state, *dd); }),
-            std::errc::invalid_argument);
-  EXPECT_EQ(errorCode([&] { return makeBasisState(nq, state, *dd); }),
-            std::errc::invalid_argument);
-}
-
-TEST(StateGenerationTest, MakeGHZInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  EXPECT_EQ(errorCode([&] { return makeGHZState(nq + 1, *dd); }),
-            std::errc::invalid_argument);
-}
-
-TEST(StateGenerationTest, MakeWInvalidArguments) {
+TEST(StateGenerationTest, RejectsWAmplitudeAtTolerance) {
   auto dd = value(Package::create(4));
-  EXPECT_EQ(errorCode([&] { return makeWState(5, *dd); }),
-            std::errc::invalid_argument);
   const auto tolerance = ComplexNumbers::tolerance();
   const llvm::scope_exit restore(
       [&] { value(ComplexNumbers::setTolerance(tolerance)); });
   value(ComplexNumbers::setTolerance(0.5));
   EXPECT_EQ(errorCode([&] { return makeWState(4, *dd); }),
-            std::errc::invalid_argument);
-}
-
-TEST(StateGenerationTest, FromVectorInvalidArguments) {
-
-  // Test: Misconfigured package (# of qubits).
-  // Test: Invalid length of state vector.
-
-  constexpr std::size_t nq = 2;
-
-  auto dd = value(Package::create(nq));
-  EXPECT_EQ(errorCode([&] { return makeStateFromVector(CVec(5), *dd); }),
-            std::errc::invalid_argument);
-  EXPECT_EQ(errorCode([&] { return makeStateFromVector(CVec(3), *dd); }),
             std::errc::invalid_argument);
 }
 
@@ -331,8 +203,6 @@ TEST(StateGenerationTest, VectorConstructionChecksCapacity) {
   auto oneQubitOwner = value(Package::create(1));
   auto& oneQubit = *oneQubitOwner;
   EXPECT_EQ(errorCode([&] { return makeStateFromVector(CVec(4), oneQubit); }),
-            std::errc::invalid_argument);
-  EXPECT_EQ(errorCode([&] { return makeStateFromVector(CVec(8), oneQubit); }),
             std::errc::invalid_argument);
   bool read = false;
   const auto entry = [&read](size_t) {
@@ -390,17 +260,31 @@ TEST(StateGenerationTest, BasisConstructionUsesRequestedPrefix) {
       BasisStates::one, BasisStates::zero,
   };
   for (const size_t width : {0U, 1U, 4U}) {
+    SCOPED_TRACE(width);
     const auto binary = value(makeBasisState(width, bits, package));
     const auto product = value(makeBasisState(width, basis, package));
     const auto zero = value(makeZeroState(width, package));
     EXPECT_EQ(binary, product);
-    EXPECT_EQ(value(dd::getValueByIndex(binary, 13U & ((1U << width) - 1U))),
-              1.);
-    EXPECT_EQ(value(dd::getValueByIndex(zero, 0)), 1.);
-    package.decRef(binary);
     package.decRef(product);
+    package.garbageCollect(true);
+
+    CVec expected(1U << width);
+    expected[0] = 1.;
+    EXPECT_EQ(value(getVector(zero)), expected);
+    expected[0] = 0.;
+    expected[13U & (expected.size() - 1U)] = 1.;
+    EXPECT_EQ(value(getVector(binary)), expected);
+
+    package.decRef(binary);
     package.decRef(zero);
+    package.garbageCollect(true);
+    EXPECT_EQ(PackageInternals::vUniqueTable(package).getNumEntries(), 0);
   }
+  EXPECT_EQ(errorCode([&] {
+              return makeBasisState(
+                  2, std::vector<BasisStates>{BasisStates::one}, package);
+            }),
+            std::errc::invalid_argument);
   EXPECT_EQ(errorCode([&] {
               return makeBasisState(2, std::vector<bool>{true}, package);
             }),
