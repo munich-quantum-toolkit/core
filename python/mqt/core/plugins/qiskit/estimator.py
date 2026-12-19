@@ -34,7 +34,9 @@ from mqt.core.plugins.qiskit.job import PrimitiveJob
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from qiskit.primitives import BasePrimitiveJob, PrimitiveResult
     from qiskit.primitives.containers import EstimatorPubLike
+    from qiskit.providers import JobStatus
 
 __all__ = ["DDEstimator"]
 
@@ -77,7 +79,9 @@ class DDEstimator(BaseEstimatorV2):
         return self._default_precision
 
     @override
-    def run(self, pubs: Iterable[EstimatorPubLike], *, precision: float | None = None) -> PrimitiveJob[PubResult]:
+    def run(
+        self, pubs: Iterable[EstimatorPubLike], *, precision: float | None = None
+    ) -> BasePrimitiveJob[PrimitiveResult[PubResult], JobStatus]:
         """Evaluate PUBs using their broadcast observable and binding shapes.
 
         PUB precision overrides run precision, which overrides the default.
@@ -100,7 +104,7 @@ class DDEstimator(BaseEstimatorV2):
             if not np.all(np.isfinite(pub.parameter_values.as_array())):
                 msg = "parameter values must be finite"
                 raise ValueError(msg)
-        return PrimitiveJob(map(self._run_pub, coerced_pubs))
+        return PrimitiveJob(lambda: map(self._run_pub, coerced_pubs))
 
     @staticmethod
     def _run_pub(pub: EstimatorPub) -> PubResult:

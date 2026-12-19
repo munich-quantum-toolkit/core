@@ -17,14 +17,13 @@ __lazy_modules__ = {
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
-    "mqt.core.plugins.qiskit._sampler",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
+    "mqt.core.plugins.qiskit.sampler",
     "mqt.core.qdmi.builtin_driver",
     "numbers",
     "qiskit.circuit",
     "qiskit.primitives",
-    "qiskit.primitives.backend_sampler_v2",
 }
 
 from numbers import Integral
@@ -32,7 +31,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from qiskit.circuit import Parameter, QuantumCircuit
 from qiskit.primitives import BackendEstimatorV2
-from qiskit.primitives.backend_sampler_v2 import Options as SamplerOptions
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
@@ -40,7 +38,6 @@ from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
-from mqt.core.plugins.qiskit._sampler import QDMISampler
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
     TranslationError,
@@ -48,6 +45,7 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
+from mqt.core.plugins.qiskit.sampler import QDMISampler
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
@@ -172,7 +170,7 @@ class QDMIBackend(BackendV2):
         Returns:
             A sampler that executes on this backend.
         """
-        return QDMISampler(self, SamplerOptions(**options))
+        return QDMISampler(self, **options)
 
     def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> BackendEstimatorV2:
         """Construct Qiskit's native estimator with typed keyword options.

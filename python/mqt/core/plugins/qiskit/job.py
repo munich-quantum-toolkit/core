@@ -41,7 +41,7 @@ from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionE
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.qiskit.backend import QDMIBackend
@@ -66,9 +66,9 @@ def _workers(_pid: int) -> ThreadPoolExecutor:
 class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
     """Run a V2 primitive asynchronously and retain its result or failure."""
 
-    def __init__(self, results: Iterable[_Pub]) -> None:
+    def __init__(self, evaluate: Callable[[], Iterable[_Pub]]) -> None:
         super().__init__(str(uuid4()))
-        self._future = _workers(getpid()).submit(PrimitiveResult, results, metadata={"version": 2})
+        self._future = _workers(getpid()).submit(lambda: PrimitiveResult(evaluate(), metadata={"version": 2}))
 
     @override
     def result(self) -> PrimitiveResult[_Pub]:
@@ -84,6 +84,7 @@ class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
 
     @override
     def done(self) -> bool:
+        # Qiskit reserves done() for success. Future.done() includes cancellation and failure.
         return self.status() == JobStatus.DONE
 
     @override
@@ -315,7 +316,7 @@ class QDMIJob(JobV1):
             raise JobError(str(exc)) from exc
         except Exception as exc:
             if self._memory:
-                exc.add_note("memory=True and BackendSamplerV2 require valid QDMI SHOTS results.")
+                exc.add_note("memory=True and QDMISampler require valid QDMI SHOTS results.")
             raise
         return ExperimentResult(shots=self._shots, success=True, data=ExperimentResultData(**data), header=header)
 

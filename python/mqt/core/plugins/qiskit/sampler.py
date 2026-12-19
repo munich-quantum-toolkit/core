@@ -10,37 +10,65 @@
 
 from __future__ import annotations
 
-__lazy_modules__ = {"mqt.core.plugins.qiskit.job", "numpy", "qiskit.primitives.containers", "warnings"}
+__lazy_modules__ = {
+    "mqt.core.plugins.qiskit.job",
+    "numpy",
+    "qiskit.primitives.backend_sampler_v2",
+    "qiskit.primitives.containers",
+    "warnings",
+}
 
 import warnings
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 from qiskit.primitives import BaseSamplerV2, BitArray, DataBin, SamplerPubResult
+from qiskit.primitives.backend_sampler_v2 import Options
 from qiskit.primitives.containers import SamplerPub
 from typing_extensions import override
 
 from mqt.core.plugins.qiskit.job import PrimitiveJob
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Iterator
+    from collections.abc import Collection, Iterable
+    from typing import Unpack
 
-    from qiskit.primitives.backend_sampler_v2 import Options
+    from qiskit.primitives import BasePrimitiveJob, PrimitiveResult
     from qiskit.primitives.containers import SamplerPubLike
+    from qiskit.providers import JobStatus
 
     from mqt.core.plugins.qiskit.backend import QDMIBackend
+    from mqt.core.typing import QiskitSamplerOptions
 
 
-@dataclass(frozen=True, eq=False)
+__all__ = ["QDMISampler"]
+
+
+def __dir__() -> list[str]:
+    return __all__
+
+
 class QDMISampler(BaseSamplerV2):
-    """Project joint QDMI samples onto each register's ordered circuit bits."""
+    """Sample native circuits and return each register's bits in declaration order.
 
-    backend: QDMIBackend
-    options: Options
+    Each register reads the same shots, including registers that share bits.
+    A PUB's shot count overrides the run default.
+
+    Args:
+        backend: QDMI backend that supplies individual shots.
+        **options: Qiskit sampler options ``default_shots``, ``seed_simulator``
+            and ``run_options`` for the backend.
+    """
+
+    def __init__(self, backend: QDMIBackend, **options: Unpack[QiskitSamplerOptions]) -> None:
+        """Configure sampling on a QDMI backend."""
+        self.backend = backend
+        self.options = Options(**options)
 
     @override
-    def run(self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None) -> PrimitiveJob[SamplerPubResult]:
+    def run(
+        self, pubs: Iterable[SamplerPubLike], *, shots: int | None = None
+    ) -> BasePrimitiveJob[PrimitiveResult[SamplerPubResult], JobStatus]:
         """Submit one batch per shot count.
 
         Returns:
@@ -54,14 +82,13 @@ class QDMISampler(BaseSamplerV2):
                 warnings.warn(f"PUB {i} has no output classical registers and will have empty data.", stacklevel=2)
             groups.setdefault(pub.shots or default, {})[i] = pub
 
-        def sample() -> Iterator[SamplerPubResult]:
+        def sample() -> Iterable[SamplerPubResult]:
             results: dict[int, SamplerPubResult] = {}
             for count, group in groups.items():
                 results.update(zip(group, self._batch(group.values(), count), strict=True))
-            for i in range(len(results)):
-                yield results[i]
+            return (results[i] for i in range(len(results)))
 
-        return PrimitiveJob(sample())
+        return PrimitiveJob(sample)
 
     def _batch(self, pubs: Collection[SamplerPub], shots: int) -> list[SamplerPubResult]:
         # Keep a single submission for all parameter bindings with this shot count.

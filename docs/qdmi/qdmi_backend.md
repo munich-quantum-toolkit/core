@@ -128,7 +128,7 @@ up to three times and can incur additional charges. Successful results are
 reused. Use `backend.set_options(...)` to change defaults for subsequent runs
 and primitives.
 
-## Job Handling
+## Track jobs
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
 counts, optional shot memory, and the circuit's name and metadata. The adapter
@@ -169,11 +169,11 @@ cancellation.
 
 ## Qiskit Primitives
 
-`backend.sampler()` implements Qiskit's `BaseSamplerV2` with `BackendSamplerV2`
-options. It and `DDEstimator` return asynchronous `BasePrimitiveJob` instances.
-`backend.estimator()` returns Qiskit's `BackendEstimatorV2`. Both factories
-support PUB broadcasting. The Bell circuit above already uses DDSIM's native
-gates.
+Use `backend.sampler()` to collect individual shots and `backend.estimator()` to
+estimate observables. The factories return
+{py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler` and Qiskit's
+{py:class}`~qiskit.primitives.BackendEstimatorV2`. Both support PUB
+broadcasting. The Bell circuit above already uses DDSIM's native gates.
 
 ```{code-cell} ipython3
 from qiskit.quantum_info import SparsePauliOp
@@ -188,12 +188,28 @@ estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
 print(f"Sampled ZZ expectation: {estimate.data.evs}")
 ```
 
-Use `backend.sampler()` for registers that overlap, skip bits or change bit
-order. It selects each register's bits from the same shots in the order of the
-register declaration. If `a` contains bits 0 and 1 and `b` contains bits 1 and
-2, the backend shot `010` gives `10` in `a` and `01` in `b`. Loose bits remain
-available through `backend.run(..., memory=True)`. Constructing Qiskit's
-`BackendSamplerV2` directly assumes contiguous register slices.
+You can also construct the sampler directly with the same options. Try measuring
+a single set bit into two registers that share it. The bit occupies position 1
+in `a` and position 0 in `b`.
+
+```{code-cell} ipython3
+from qiskit.circuit import ClassicalRegister, Clbit
+from mqt.core.plugins.qiskit import QDMISampler
+
+shared = QuantumCircuit(1)
+shared.add_bits([Clbit() for _ in range(3)])
+shared.add_register(ClassicalRegister(bits=shared.clbits[:2], name="a"))
+shared.add_register(ClassicalRegister(bits=shared.clbits[1:], name="b"))
+shared.x(0)
+shared.measure(0, 1)
+data = QDMISampler(backend, default_shots=4).run([shared]).result()[0].data
+print(data.a.get_counts(), data.b.get_counts())
+```
+
+All four shots give `10` in `a` and `01` in `b`. Both registers read the same
+shots in declaration order. Qiskit's generic `BackendSamplerV2` assumes
+contiguous register slices. Use `backend.run(..., memory=True)` to read all bits
+in circuit order, including loose bits.
 
 Estimator also needs the basis rotations and measurements generated for its
 observables. Apply the circuit's layout to logical observables after routing.
@@ -278,4 +294,6 @@ mapping keyed by `CustomJobParameter`. Invalid options raise
 - {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider`
 - {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend`
 - {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob`
+- {py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler`
+- {py:class}`~mqt.core.plugins.qiskit.estimator.DDEstimator`
 - {py:mod}`~mqt.core.plugins.qiskit.exceptions`

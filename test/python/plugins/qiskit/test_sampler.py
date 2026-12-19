@@ -19,6 +19,8 @@ from qiskit.circuit import ClassicalRegister, Clbit, Parameter
 from qiskit.primitives import BackendSamplerV2, BasePrimitiveJob, BaseSamplerV2, PrimitiveJob
 from qiskit.primitives.containers import SamplerPub
 
+from mqt.core.plugins.qiskit import QDMISampler
+
 if TYPE_CHECKING:
     from mqt.core.plugins.qiskit import QDMIBackend
 
@@ -57,7 +59,7 @@ def test_sampler_run_parameterized_circuit(sampler: BaseSamplerV2) -> None:
 def test_sampler_shot_defaults(ddsim_backend: QDMIBackend) -> None:
     """Use the backend and default shots from construction unless a run overrides them."""
     sampler = ddsim_backend.sampler(default_shots=37, run_options={})
-    assert isinstance(sampler, BaseSamplerV2)
+    assert isinstance(sampler, QDMISampler)
     assert sampler.backend is ddsim_backend
     assert sampler.options.run_options == {}
 
@@ -118,7 +120,7 @@ def test_sampler_groups_shots_without_private_hooks(
     circuit = QuantumCircuit(1, 1)
     circuit.measure(0, 0)
     pubs = (circuit, SamplerPub(circuit, shots=3), circuit)
-    job = ddsim_backend.sampler().run(iter(pubs), shots=2)
+    job = QDMISampler(ddsim_backend, default_shots=2).run(iter(pubs))
     assert isinstance(job, BasePrimitiveJob)
     result = job.result()
     assert job.done()
