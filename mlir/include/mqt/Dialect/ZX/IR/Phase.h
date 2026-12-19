@@ -16,6 +16,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <cstdint>
 
@@ -31,7 +32,8 @@ struct Angle {
 
 /// Accumulate exact angles in the units of a spider or diagram scalar.
 class AngleSum {
-  llvm::SmallDenseMap<StringAttr, int64_t> terms_;
+  // IDs can come from independent MLIR contexts.
+  llvm::SmallDenseMap<llvm::StringRef, int64_t> terms_;
   llvm::APInt radians_;
 
 public:
