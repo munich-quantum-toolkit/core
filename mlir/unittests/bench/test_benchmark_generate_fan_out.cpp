@@ -14,7 +14,6 @@
 #include "dd/StateGeneration.hpp"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/bench/Generate.h"
 
@@ -25,6 +24,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
+#include <array>
 #include <cstddef>
 #include <utility>
 
@@ -47,23 +47,24 @@ TEST(GenerateProgramTest, FanOutMatchesSequentialPhasesAndCleansAncillas) {
     auto expected = llvm::cantFail(dd::makeZeroState(2U * controls, package));
     const auto target = static_cast<dd::Qubit>(controls);
     expected = package.applyOperation(
-        llvm::cantFail(mlir::qco::makeGateDD(
-            package, mlir::qco::HOp::getUnitaryMatrix(), {target})),
+        llvm::cantFail(package.makeGateDD(
+            mlir::qco::HOp::getUnitaryMatrix().entries(), std::array{target})),
         expected);
     for (dd::Qubit control = 0; control < target; ++control) {
       expected = package.applyOperation(
-          llvm::cantFail(mlir::qco::makeGateDD(
-              package, mlir::qco::HOp::getUnitaryMatrix(), {control})),
+          llvm::cantFail(
+              package.makeGateDD(mlir::qco::HOp::getUnitaryMatrix().entries(),
+                                 std::array{control})),
           expected);
       expected = package.applyOperation(
           llvm::cantFail(
-              mlir::qco::makeGateDD(package, mlir::qco::SOp::getUnitaryMatrix(),
-                                    {target}, {{control}})),
+              package.makeGateDD(mlir::qco::SOp::getUnitaryMatrix().entries(),
+                                 std::array{target}, {{control}})),
           expected);
     }
     expected = package.applyOperation(
-        llvm::cantFail(mlir::qco::makeGateDD(
-            package, mlir::qco::HOp::getUnitaryMatrix(), {target})),
+        llvm::cantFail(package.makeGateDD(
+            mlir::qco::HOp::getUnitaryMatrix().entries(), std::array{target})),
         expected);
     EXPECT_NEAR(package.fidelity(*state, expected), 1., 1e-10);
     package.decRef(expected);

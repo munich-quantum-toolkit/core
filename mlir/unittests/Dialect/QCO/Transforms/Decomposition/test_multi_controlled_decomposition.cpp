@@ -23,7 +23,6 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -621,14 +620,17 @@ static dd::MatrixDD ancillaFamilyReference(dd::Package& package,
   }
   if (family == AncillaFamily::Swap) {
     return llvm::cantFail(
-        makeGateDD(package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k - 1), static_cast<dd::Qubit>(k)},
-                   makeControls(k - 1)));
+        package.makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                           std::array<dd::Qubit, 2>{
+                               static_cast<dd::Qubit>(k - 1),
+                               static_cast<dd::Qubit>(k),
+                           },
+                           makeControls(k - 1)));
   }
   if (family == AncillaFamily::SXdg) {
-    return llvm::cantFail(
-        makeGateDD(package, DynamicMatrix{SXdgOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k)}, makeControls(k)));
+    return llvm::cantFail(package.makeGateDD(
+        SXdgOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 1>{static_cast<dd::Qubit>(k)}, makeControls(k)));
   }
   if (family == AncillaFamily::Phase || family == AncillaFamily::PhasePi) {
     return makeControlledGateDD(
@@ -1956,10 +1958,13 @@ TEST_F(MultiControlledDecompositionTest, AncillaWideFallbackPhasesAndCounts) {
       EXPECT_EQ(countEffectiveCxOps(*moduleOp), cost + (swap ? 2 : 0));
       auto package = llvm::cantFail(dd::Package::create(k + 1));
       auto reference =
-          swap ? llvm::cantFail(makeGateDD(
-                     *package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {static_cast<dd::Qubit>(k), static_cast<dd::Qubit>(k - 1)},
-                     makeControls(k - 1)))
+          swap ? llvm::cantFail(
+                     package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                                         std::array<dd::Qubit, 2>{
+                                             static_cast<dd::Qubit>(k),
+                                             static_cast<dd::Qubit>(k - 1),
+                                         },
+                                         makeControls(k - 1)))
                : makeControlledGateDD(*package, k,
                                       pauliMatrix(ControlledPauli::Z), k);
       package->incRef(reference);
@@ -2061,9 +2066,9 @@ TEST_F(MultiControlledDecompositionTest, AncillaFreeSwapReorderedWires) {
     for (size_t i = 1; i < k; ++i) {
       controls.emplace(static_cast<dd::Qubit>(i));
     }
-    auto expected = llvm::cantFail(
-        makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                   {static_cast<dd::Qubit>(k), 0}, controls));
+    auto expected = llvm::cantFail(package->makeGateDD(
+        SWAPOp::getUnitaryMatrix().entries(),
+        std::array<dd::Qubit, 2>{static_cast<dd::Qubit>(k), 0}, controls));
     // Full operator comparison, without discarding a global phase.
     EXPECT_EQ(*actual, expected);
     package->decRef(*actual);
@@ -2114,12 +2119,12 @@ TEST_F(MultiControlledDecompositionTest, ControlledSwapRespectsMinQubits) {
       const auto actual = buildFunctionality(funcOp, *package);
       ASSERT_TRUE(succeeded(actual));
       const auto expected = llvm::cantFail(
-          makeGateDD(*package, DynamicMatrix{SWAPOp::getUnitaryMatrix()},
-                     {
-                         static_cast<dd::Qubit>(numControls),
-                         static_cast<dd::Qubit>(numControls + 1),
-                     },
-                     makeControls(numControls)));
+          package->makeGateDD(SWAPOp::getUnitaryMatrix().entries(),
+                              std::array<dd::Qubit, 2>{
+                                  static_cast<dd::Qubit>(numControls),
+                                  static_cast<dd::Qubit>(numControls + 1),
+                              },
+                              makeControls(numControls)));
       EXPECT_EQ(*actual, expected);
       package->decRef(*actual);
     }
@@ -2175,8 +2180,12 @@ TEST_F(MultiControlledDecompositionTest,
         const auto actual = buildFunctionality(funcOp, *package, bindings);
         ASSERT_TRUE(succeeded(actual));
         const auto expected = llvm::cantFail(
-            makeGateDD(*package, DynamicMatrix{matrix(-theta)},
-                       {0, static_cast<dd::Qubit>(numControls + 1)}, controls));
+            package->makeGateDD(matrix(-theta).entries(),
+                                std::array<dd::Qubit, 2>{
+                                    0,
+                                    static_cast<dd::Qubit>(numControls + 1),
+                                },
+                                controls));
         EXPECT_EQ(*actual, expected);
         package->decRef(*actual);
       }
@@ -2228,9 +2237,9 @@ TEST_F(MultiControlledDecompositionTest,
       const auto actual = buildFunctionality(
           *moduleOp->getOps<func::FuncOp>().begin(), *package);
       ASSERT_TRUE(succeeded(actual));
-      const auto expected =
-          llvm::cantFail(makeGateDD(*package, DynamicMatrix{matrix(0.73)},
-                                    {0, 1}, dd::Controls{dd::Control{2}}));
+      const auto expected = llvm::cantFail(package->makeGateDD(
+          matrix(0.73).entries(), std::array<dd::Qubit, 2>{0, 1},
+          dd::Controls{dd::Control{2}}));
       EXPECT_EQ(*actual, expected);
       package->decRef(*actual);
     }

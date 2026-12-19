@@ -28,7 +28,6 @@
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
-#include "mqt/Dialect/QCO/Utils/DDAdapter.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
@@ -399,8 +398,8 @@ buildStandardGateDD(dd::Package& package, ArrayRef<double> parameters,
   }
   std::array<double, NumParams> values{};
   std::copy_n(parameters.begin(), NumParams, values.begin());
-  return makeGateDD(package, getStandardGateMatrix<GateOp>(values), targets,
-                    controls);
+  return package.makeGateDD(getStandardGateMatrix<GateOp>(values).entries(),
+                            targets, controls);
 }
 
 /// `std::nullopt` if @p unitary is not a standard gate; failure if its unitary
@@ -498,7 +497,7 @@ static LogicalResult applyUnitaryMatrix(UnitaryOpInterface unitary,
       return failure();
     }
   } else {
-    auto matrix = makeGateDD(*walk.dd, local, wires);
+    auto matrix = walk.dd->makeGateDD(local.entries(), wires);
     if (!matrix) {
       return op->emitError(llvm::toString(matrix.takeError()));
     }
@@ -513,7 +512,7 @@ llvm::Expected<dd::MatrixDD> DDGate::getDD(dd::Package& package) const {
     return llvm::createStringError("gate controls overlap");
   }
   return build != nullptr ? build(package, parameters, targets, sparse)
-                          : makeGateDD(package, matrix, targets, sparse);
+                          : package.makeGateDD(matrix, targets, sparse);
 }
 
 template <typename StateDD>
