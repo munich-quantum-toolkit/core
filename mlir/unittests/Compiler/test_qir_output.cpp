@@ -1273,6 +1273,8 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
     if (m) { b[0] = 0.5; }
     output array[bool, 1] c;
     c[0] = false;
+    output array[int[8], 1] d;
+    d[0] = -1;
   )qasm");
   MQT_ASSERT_SUCCESS(qc);
   auto compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
@@ -1320,6 +1322,8 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
              "DOUBLE\t0.5",
              "ARRAY\t1",
              "BOOL\tfalse",
+             "ARRAY\t1",
+             "INT\t-1",
          }) {
       const auto pos = remaining.find("OUTPUT\t");
       ASSERT_NE(pos, StringRef::npos) << recorded;
@@ -1332,18 +1336,40 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
   EXPECT_FALSE(remaining.contains("OUTPUT\t"));
 }
 
-TEST_F(CompilerPipelineTest, RejectsUnsupportedArrayRecordings) {
-  for (const auto* body : {
-           "output array[int, 0] a;",
-           "output array[int[8], 1] a; a[0] = -1;",
-       }) {
-    SCOPED_TRACE(body);
-    auto qc =
-        QCProgram::fromOpenQASMString(std::string("OPENQASM 3.0; ") + body);
-    MQT_ASSERT_SUCCESS(qc);
-    EXPECT_TRUE(failed(qc->copy().intoQIR(QIRProfile::Adaptive)));
-    EXPECT_TRUE(failed(std::move(*qc).intoQIR(QIRProfile::Base)));
-  }
+TEST_F(CompilerPipelineTest, RecordsImmutableArrayValues) {
+  auto qc = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> (tensor<2xi32>, tensor<1xi1>, tensor<?xf64>) attributes {mqt.entry_point} {
+      %a = arith.constant dense<[-1, 7]> : tensor<2xi32>
+      %q = qc.alloc : !qc.qubit
+      qc.x %q : !qc.qubit
+      %b = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
+      %bits = tensor.from_elements %b : tensor<1xi1>
+      %n = arith.constant 2 : index
+      %f = arith.constant 0.25 : f64
+      %repeated = tensor.splat %f[%n] : tensor<?xf64>
+      return %a, %bits, %repeated : tensor<2xi32>, tensor<1xi1>, tensor<?xf64>
+    }
+  })mlir"));
+  EXPECT_TRUE(failed(qc.copy().intoQIR(QIRProfile::Base)));
+  auto ir =
+      value(value(std::move(qc).intoQIR(QIRProfile::Adaptive)).intoLLVMIR());
+  std::string recorded;
+  llvm::raw_string_ostream sink(recorded);
+  auto session = value(::qir::JitSession::create(
+      ir, "arrays", ::qir::Execution::Sampling, 42, &sink));
+  ASSERT_EQ(value(session->run()), 0);
+  EXPECT_NE(recorded.find("INT\t-1\t"), std::string::npos);
+  EXPECT_NE(recorded.find("INT\t7\t"), std::string::npos);
+  EXPECT_NE(recorded.find("BOOL\ttrue\t"), std::string::npos);
+  EXPECT_NE(recorded.find("DOUBLE\t0.25\t"), std::string::npos);
+}
+
+TEST_F(CompilerPipelineTest, RejectsEmptyArrayRecordings) {
+  auto qc = value(
+      QCProgram::fromOpenQASMString("OPENQASM 3.0; output array[int, 0] a;"));
+  EXPECT_TRUE(failed(qc.copy().intoQIR(QIRProfile::Adaptive)));
+  EXPECT_TRUE(failed(std::move(qc).intoQIR(QIRProfile::Base)));
 }
 
 TEST_F(CompilerPipelineTest, ConstantArrayInitializationPreservesValues) {

@@ -348,12 +348,14 @@ Explicit QC and QCO returns are program data. Programs without results use a
 void QC or QCO entry function. Use OpenQASM or jeff interchange for other scalar
 output types.
 
-Adaptive Profile can record owned array snapshots with one to seven static
-dimensions, 1 to 100,000 elements, and element type `i1`, `i64`, or `f64`. Each
+Adaptive Profile can record constant arrays, arrays built from individual
+values, splats, and owned array snapshots. The shape must be known at compile
+time, with one to seven dimensions and 1 to 100,000 elements. The scalar rules
+above also apply to array elements, including sign extension to `i64`. Each
 dimension produces an array record, with Boolean, integer, or double values in
 row-major order. Angles are doubles in radians. An empty array record cannot
 convey its element type or trailing dimensions, so conversion rejects empty
-arrays. Base Profile rejects all array snapshots.
+arrays. Base Profile rejects array outputs.
 
 [Capture the QIR output stream](#retrieve-the-qir-output-stream-through-qdmi)
 to read the shape and numeric values. Binary counts include only measurement and
