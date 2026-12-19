@@ -4011,27 +4011,26 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
              std::tuple{"rzx", 1U, true},
              std::tuple{"rzz", 1U, true},
          }) {
+      const std::string_view name = entangler;
       // Cover each input with CZ and each native entangler with RZZ.
       // CRX/sqrt-iSWAP retains the numerical reconstruction regression.
-      const bool phaseCase = gate == "p" && !fixed &&
-                             (std::string_view(entangler) == "cx" ||
-                              std::string_view(entangler) == "rxx" ||
-                              std::string_view(entangler) == "sqrt_iswap");
-      if (gate != "rzz" && std::string_view(entangler) != "cz" &&
-          !(gate == "rx" && std::string_view(entangler) == "sqrt_iswap") &&
-          !phaseCase) {
+      const bool phaseCase =
+          gate == "p" && !fixed &&
+          (name == "cx" || name == "rxx" || name == "sqrt_iswap");
+      const bool bounded = !fixed && (name == "rzz" || name == "ryy");
+      if (!bounded && gate != "rzz" && name != "cz" &&
+          !(gate == "rx" && name == "sqrt_iswap") && !phaseCase) {
         continue;
       }
       SCOPED_TRACE(entangler);
       SCOPED_TRACE(fixed);
       const bool equatorial =
-          gate == "p" && std::string_view(entangler) == "cz";
-      const auto fixedAngle = std::string_view(entangler) == "cp"
-                                  ? std::numbers::pi
-                                  : std::numbers::pi / 2.;
+          (gate == "p" && name == "cz") ||
+          (bounded && name == "rzz" && gate != "p" && gate != "rz");
+      const auto fixedAngle =
+          name == "cp" ? std::numbers::pi : std::numbers::pi / 2.;
       std::vector<std::optional<OperationCapability::ParameterBounds>> bounds;
-      if (!fixed && (std::string_view(entangler) == "rzz" ||
-                     std::string_view(entangler) == "ryy")) {
+      if (bounded) {
         bounds.emplace_back(std::pair{0., std::numbers::pi / 2.});
       }
       const auto target = valid(Target::create(
@@ -4076,9 +4075,12 @@ TEST_F(TargetSynthesisTest, RuntimePauliRotationsShareNativeSynthesisAndCosts) {
         localCount += static_cast<size_t>(operation.isSingleQubit());
       }
       EXPECT_EQ(entanglerCount, expectedEntanglers);
-      if (gate == "rzz" && (std::string_view(entangler) == "cx" ||
-                            std::string_view(entangler) == "cz")) {
-        EXPECT_LE(localCount, std::string_view(entangler) == "cx" ? 1U : 3U);
+      if (bounded && name == "rzz") {
+        const auto pulses = controlled ? 5U : 6U;
+        EXPECT_LE(localCount, equatorial ? pulses : 4U);
+      }
+      if (gate == "rzz" && (name == "cx" || name == "cz")) {
+        EXPECT_LE(localCount, name == "cx" ? 1U : 3U);
       }
       for (const double angle : {
                0.0,
