@@ -59,9 +59,14 @@ def SimplifyQuantum : Pass<"simplify-quantum"> {
     For RX, RY and RZ after a CX in a QCO entry function, the pass follows
     the signed Pauli generator back through up to 128 gates on the affected
     wires in one block. It can merge constant rotations across Clifford gates
-    and commuting rotations. It looks for a CX pair that can cancel or a
-    repeated term inside a network of overlapping rotations. It leaves
-    isolated two-wire parities to network synthesis.
+    and commuting rotations. It cancels local inverses and looks for a CX
+    pair that can cancel or a repeated term inside a network of overlapping
+    rotations. It leaves isolated two-wire parities to network synthesis.
+    In the same bounded search, single-qubit and two-qubit Pauli rotations
+    with runtime angles cancel when their signed generators and angles
+    describe inverse operations. The pass recognizes a shared SSA angle
+    and its exact negation. Two P gates with the same angle and opposite
+    generators leave a global phase equal to that angle.
     Generated arithmetic is folded.
     Rotation elimination uses an absolute parameter tolerance of
     1e-15, not a circuit error bound. With a target environment on the enclosing

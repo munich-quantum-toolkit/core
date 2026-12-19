@@ -21,6 +21,7 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
+#include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
@@ -271,18 +272,51 @@ static bool exposesPair(Operation* rotation) {
   return wire == after.getInputQubit(other);
 }
 
+static bool isNegation(Value value, Value other) {
+  if (auto neg = value.getDefiningOp<arith::NegFOp>()) {
+    return neg.getOperand() == other;
+  }
+  if (auto mul = value.getDefiningOp<arith::MulFOp>()) {
+    return (mul.getLhs() == other && valueToDouble(mul.getRhs()) == -1.) ||
+           (mul.getRhs() == other && valueToDouble(mul.getLhs()) == -1.);
+  }
+  return false;
+}
+
 /// Pull a rotation's signed Pauli generator back along the affected wires.
-static LogicalResult pullRotation(Operation* rotation, Value wire,
+static LogicalResult pullRotation(Operation* rotation,
                                   PatternRewriter& rewriter) {
   using namespace qco;
+  auto angle = rotation->getOperands().back();
+  const bool symbolic = !valueToDouble(angle);
+  if (!symbolic && (!isa<RXOp, RYOp, RZOp>(rotation) ||
+                    !rotation->getOperand(0).getDefiningOp<CtrlOp>())) {
+    return failure();
+  }
+  if (symbolic && isa<BlockArgument>(angle) && angle.hasOneUse()) {
+    return failure();
+  }
   // Write the generator as i^phase X^x Z^z, with all X factors first.
   struct Pauli {
     bool x = false;
     bool z = false;
     bool operator==(const Pauli&) const = default;
+
+    [[nodiscard]] bool anticommutes(Pauli other) const {
+      return (x && other.z) != (z && other.x);
+    }
+
+    [[nodiscard]] unsigned phase() const { return x && z ? 1U : 0U; }
   };
-  const auto generator = [](Operation* op) {
-    return Pauli{.x = !isa<RZOp, ZOp>(op), .z = !isa<RXOp, XOp>(op)};
+  const auto generator = [](Operation* op, unsigned index = 0) -> Pauli {
+    if (index >= op->getNumResults()) {
+      return {};
+    }
+    if (isa<RZXOp>(op)) {
+      return {.x = index == 1, .z = index == 0};
+    }
+    const auto axis = getCommutingAxis(op);
+    return {.x = axis != PauliAxis::Z, .z = axis != PauliAxis::X};
   };
   struct Pending {
     Operation* op;
@@ -298,15 +332,14 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
     if (interior) {
       return true;
     }
-    // A zero sum removes both rotations. Otherwise only the later one
-    // disappears. Leave isolated two-wire parities to network synthesis.
+    // Cancel local inverses before Clifford synthesis can change their
+    // basis. Leave isolated two-wire parities to network synthesis.
     if (std::abs(sum) <= PARAMETER_COMPARISON_TOLERANCE) {
-      return exposesPair(rotation) || exposesPair(earlier);
+      return !spread || exposesPair(rotation) || exposesPair(earlier);
     }
     return exposesPair(rotation) &&
            (!spread || (shared && exposesPair(earlier)));
   };
-  unsigned phase = isa<RYOp>(rotation) ? 1U : 0U;
   SmallVector<Pending> pending;
   // Visit the latest producer first so both outputs of a CX are known.
   const auto push = [&](Value value, Pauli axis) {
@@ -330,6 +363,13 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
 
   // Bound work per rotation independently of circuit width and depth.
   const auto initial = generator(rotation);
+  const auto second = generator(rotation, 1);
+  unsigned phase = initial.phase() + second.phase();
+  if (rotation->getNumResults() == 2 &&
+      !push(rotation->getOperand(1), second)) {
+    return failure();
+  }
+  auto wire = rotation->getOperand(0);
   auto axis = initial;
   for (size_t step = 0; step < 128 && push(wire, axis); ++step) {
     auto [op, a, b] = pending.pop_back_val();
@@ -341,6 +381,33 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
       b.x = b.x != a.x;
       a.z = a.z != b.z;
       if (!push(op->getOperand(1), b)) {
+        return failure();
+      }
+    } else if (symbolic && isSingleAngleRotation(op)) {
+      const auto firstAxis = generator(op);
+      const auto secondAxis = generator(op, 1);
+      // Two local anticommutations cancel on a Pauli product.
+      if (a.anticommutes(firstAxis) != b.anticommutes(secondAxis)) {
+        return failure();
+      }
+      if (pending.empty() && a == firstAxis && b == secondAxis &&
+          isa<POp>(op) == isa<POp>(rotation)) {
+        auto earlier = op->getOperands().back();
+        const bool reversed = ((phase - a.phase() - b.phase()) & 2U) != 0;
+        if (reversed
+                ? angle == earlier
+                : isNegation(angle, earlier) || isNegation(earlier, angle)) {
+          // P(t) = exp(i t/2) RZ(t). Equal P angles with opposite
+          // generators cancel the rotations and retain the full phase.
+          if (reversed && isa<POp>(rotation)) {
+            GPhaseOp::create(rewriter, rotation->getLoc(), angle);
+          }
+          rewriter.replaceOp(rotation, rotation->getOperands().drop_back());
+          rewriter.replaceOp(op, op->getOperands().drop_back());
+          return success();
+        }
+      }
+      if (op->getNumResults() == 2 && !push(op->getOperand(1), b)) {
         return failure();
       }
     } else if (isa<RXOp, RYOp, RZOp>(op)) {
@@ -390,13 +457,10 @@ static LogicalResult pullRotation(Operation* rotation, Value wire,
 template <typename Gate>
 static LogicalResult mergeCommutingRotations(Gate rotation,
                                              PatternRewriter& rewriter) {
-  using namespace qco;
-  Value input = rotation.getQubitIn();
-  if (!input.getDefiningOp<CtrlOp>() ||
-      !isEntryPoint(rotation->getParentOp())) {
+  if (!isEntryPoint(rotation->getParentOp())) {
     return failure();
   }
-  return pullRotation(rotation, input, rewriter);
+  return pullRotation(rotation, rewriter);
 }
 
 namespace {
@@ -437,6 +501,11 @@ protected:
       patterns.add(mergeCommutingRotations<qco::RXOp>);
       patterns.add(mergeCommutingRotations<qco::RYOp>);
       patterns.add(mergeCommutingRotations<qco::RZOp>);
+      patterns.add(mergeCommutingRotations<qco::RXXOp>);
+      patterns.add(mergeCommutingRotations<qco::RYYOp>);
+      patterns.add(mergeCommutingRotations<qco::RZXOp>);
+      patterns.add(mergeCommutingRotations<qco::RZZOp>);
+      patterns.add(mergeCommutingRotations<qco::POp>);
       qco::SOp::getOptimizationPatterns(patterns, &getContext());
       qco::SWAPOp::getOptimizationPatterns(patterns, &getContext());
       qco::SXOp::getOptimizationPatterns(patterns, &getContext());
