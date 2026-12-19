@@ -47,19 +47,21 @@ verify(func::FuncOp left, func::FuncOp right,
        int64_t maxRewrites = DEFAULT_MAX_REWRITES);
 
 namespace detail {
-/// Pairs of output wires that must carry the same classical bit.
+/// Pairs of sources for each selected bit. After the program wires,
+/// the next two indices denote the constants zero and one.
 struct Readout {
   SmallVector<std::pair<unsigned, unsigned>> wires;
   bool mismatch = false;
   bool workspace = false;
+  bool fixed = false;
 };
 
 /// Test whether the normalized trace of L†R has unit magnitude.
 ///
 /// Both maps must be contractions with the same free inputs and `width`
-/// program outputs. For terminal readout, supply transposed square maps
-/// and compare the joint projectors instead. Consumes the right graph and
-/// charges the shared rewrite budget.
+/// program outputs. Transpose the maps only for readout on unrestricted
+/// inputs. With fixed inputs, compare joint effects on the free inputs.
+/// Consumes the right graph and charges the shared rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, int64_t& remaining,
               const Readout* readout = nullptr,

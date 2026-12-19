@@ -655,6 +655,26 @@ TEST(CompilerVerification, ChecksAlignedReadoutUpToGlobalPhase) {
         Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, ChecksSymbolicReadoutOnFixedInputs) {
+  const std::string gates =
+      "input float[64] a; qubit q; bit c; h q; p(a) q; h q; ";
+  auto source = fromQASM(gates + "c = measure q;");
+  ASSERT_TRUE(succeeded(source));
+  // A final phase preserves Pr(0) = cos²(a/2). X changes it to sin²(a/2).
+  for (const auto& [gate, expected] : {
+           std::pair{"p(a) q;", Verdict::Equivalent},
+           std::pair{"x q;", Verdict::NotEquivalent},
+       }) {
+    auto other = fromQASM(gates + gate + " c = measure q;");
+    ASSERT_TRUE(succeeded(other));
+    auto result =
+        verify(*source, *other, {.zeroInputs = {0}, .relation = READOUT});
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, expected);
+    EXPECT_FALSE(result->distance);
+  }
+}
+
 TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
   // The unwritten bit starts at zero. The routed program measures its
   // workspace into that bit instead.
@@ -677,11 +697,21 @@ TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
     auto moduleOp = other->module();
     moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                       layout.toAttr(moduleOp.getContext()));
-    auto result =
-        verify(*direct, *other, {.method = Method::ZX, .relation = READOUT});
+    qco::VerificationOptions options{.method = Method::ZX, .relation = READOUT};
+    auto result = verify(*direct, *other, options);
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, verdict);
     EXPECT_FALSE(result->distance);
+    options.zeroInputs = {0};
+    result = verify(*direct, *other, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, verdict);
+    if (verdict == Verdict::Unsupported) {
+      // Both projected maps vanish. Matching them does not prove cleanup.
+      result = verify(*other, *other, options);
+      ASSERT_TRUE(succeeded(result));
+      EXPECT_EQ(result->verdict, Verdict::Unsupported);
+    }
   }
 }
 
@@ -726,24 +756,45 @@ TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
   ASSERT_TRUE(succeeded(bell));
   ASSERT_TRUE(succeeded(product));
   qco::VerificationOptions options{.zeroInputs = {0, 1}, .relation = READOUT};
-  auto result = verify(*bell, *product, options);
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
-  ASSERT_TRUE(result->distance);
-  // Four joint probabilities differ by 1/4 each.
-  EXPECT_NEAR(*result->distance, std::sqrt(0.125), 1e-14);
-  for (size_t i : {0U, 1U}) {
-    options.observedOutputs = {{0, i}};
-    result = verify(*bell, *product, options);
-    ASSERT_TRUE(succeeded(result));
-    EXPECT_EQ(result->verdict, Verdict::Equivalent);
-  }
-  for (auto method : {Method::Alternating, Method::Simulation, Method::ZX}) {
+  for (auto method : {Method::Auto, Method::ZX}) {
     options.method = method;
-    result = verify(*bell, *product, options);
+    options.observedOutputs.clear();
+    auto result = verify(*bell, *product, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+    if (method == Method::Auto) {
+      ASSERT_TRUE(result->distance);
+      // Four joint probabilities differ by 1/4 each.
+      EXPECT_NEAR(*result->distance, std::sqrt(0.125), 1e-14);
+    }
+    for (size_t i : {0U, 1U}) {
+      options.observedOutputs = {{0, i}};
+      result = verify(*bell, *product, options);
+      ASSERT_TRUE(succeeded(result));
+      EXPECT_EQ(result->verdict, Verdict::Equivalent);
+    }
+  }
+  for (auto method : {Method::Alternating, Method::Simulation}) {
+    options.method = method;
+    auto result = verify(*bell, *product, options);
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::Unsupported);
   }
+}
+
+TEST(CompilerVerification, MatchesFixedControlToConstantBit) {
+  auto idle = fromQASM("qubit[10] q; bit[10] c; c = measure q;");
+  // The untouched control disables all nine gates. The unwritten bit is zero.
+  auto copied =
+      fromQASM("qubit[10] q; bit[10] c; "
+               "for int i in [1:9] { cx q[0], q[i]; c[i] = measure q[i]; }");
+  ASSERT_TRUE(succeeded(idle));
+  ASSERT_TRUE(succeeded(copied));
+  auto result =
+      verify(*idle, *copied,
+             {.zeroInputs = {0}, .method = Method::ZX, .relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
 }
 
 TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
@@ -755,6 +806,10 @@ TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
   // An output Z preserves probabilities. X after H preserves them on |0>
   // but flips the deterministic readout of |+>.
   auto result = verify(*a, *b, {.zeroInputs = {0}, .relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  result = verify(
+      *a, *b, {.zeroInputs = {0}, .method = Method::ZX, .relation = READOUT});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
   result = verify(*a, *b, {.relation = READOUT});

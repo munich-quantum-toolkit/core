@@ -172,8 +172,8 @@ assert result.verdict == VerificationVerdict.EQUIVALENT
 
 Use `observed_outputs=[(0, 1)]` to check only bit 1 of the first result. Readout
 equivalence says nothing about the remaining quantum state.
-[Exact ZX readout](mlir/ZX.md#joint-terminal-readout) requires clean ancillas
-and free program inputs. Resets and measurement-dependent control give
+[Exact ZX readout](mlir/ZX.md#joint-terminal-readout) accepts `zero_inputs` and
+requires clean ancillas. Resets and measurement-dependent control give
 `UNSUPPORTED`.
 
 Inspect `result.verdict` explicitly. The tolerance applies to normalized

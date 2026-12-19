@@ -76,15 +76,14 @@ layout, an extra circuit wire counts as a program input. When recompiling a
 [mapped Qiskit circuit](qiskit.md#transpiler-layouts), supply a target so the
 compiler can preserve the input and output mapping.
 
-For coherent verification, use `zero_inputs` to initialize selected program
-qubits to zero. Their outputs remain observable and need not return to zero. For
+Use `zero_inputs` to initialize selected program qubits to zero. The proof
+covers every state of the remaining inputs and every real assignment of the
+parameters. Coherent verification still compares every program output. For
 example, fixing a CNOT control to zero makes the gate act as the identity, but
-applying X to that control changes the output. The proof covers every state of
-the remaining inputs and every real assignment of the parameters.
+applying X to that control changes the output.
 
-ZX readout requires all program inputs to be free. Bind parameters for branches
-or other control flow. Computing angles from an induction variable is outside
-the supported angle arithmetic.
+Bind parameters for branches or other control flow. Computing angles from an
+induction variable is outside the supported angle arithmetic.
 
 ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
@@ -172,13 +171,32 @@ The checker matches returned bits by result position, register name and bit
 index. It follows measurements on physical wires through register stores and
 loads. Every returned bit must be defined, even when selecting a subset. A
 measured wire cannot feed a later gate. As for coherent ZX verification,
-ancillas must return to zero. Use numerical verification for dirty workspace or
-fixed program inputs.
+ancillas must return to zero. Use numerical verification for dirty workspace.
 
-For clean maps $L$ and $R$, form $M = (R L^\dagger)^T$ by joining the input
-wires. Each entry connects a right output basis state to a left one. A plain
-edge between Z spiders keeps only entries whose corresponding measured bits
-agree. Applying all these constraints gives $N$. The checker compares
+With fixed inputs, two programs can agree on each bit separately and disagree on
+the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
+measuring two independent $|+\rangle$ states gives all four outcomes.
+
+For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
+that report $y$. ZX keeps one open wire per selected bit in $A^\dagger \Pi_y A$.
+This represents the entire collection of effects as one vector $E$, without
+enumerating outcomes. The other indices are the row and column on the free
+inputs. Two vectors $E$ and $F$ agree exactly when
+
+$$
+\langle E,E\rangle = \langle E,F\rangle = \langle F,F\rangle.
+$$
+
+These inner products are real and nonnegative. Their common value may depend on
+the parameters. A direct match of the simplified graphs up to a scalar also
+suffices because each collection of effects sums to the identity. Both proofs
+require a separate [cleanup check](#clean-ancillas) for any workspace.
+
+With all inputs free, ZX uses a single comparison. For maps $L$ and $R$, form
+$M = (R L^\dagger)^T$ by joining the input wires. Each entry connects a right
+output basis state to a left one. A plain edge between Z spiders keeps only
+entries whose corresponding measured bits agree. Applying all these constraints
+gives $N$. The checker compares
 
 $$
 \operatorname{tr}(M^\dagger N) = \|N\|_F^2 \leq \|M\|_F^2 \leq d
