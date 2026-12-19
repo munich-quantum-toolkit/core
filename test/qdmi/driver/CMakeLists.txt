@@ -52,7 +52,7 @@ if(TARGET MQT::CoreQDMIDriver)
       RUNTIME_OUTPUT_DIRECTORY
       "${CMAKE_CURRENT_BINARY_DIR}/device")
 
-  # These cases inspect and modify the process-wide device registry.
+  # Some cases need the first discovery or library load in the process.
   package_add_test(${TARGET_NAME} mqt-core-qdmi-driver-testing ISOLATED test_driver.cpp)
   target_link_libraries(${TARGET_NAME} PRIVATE MQT::CoreQDMI)
   target_include_directories(${TARGET_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/src/qdmi/driver)
@@ -138,9 +138,6 @@ if(TARGET MQT::CoreQDMIDriver)
       "MQT_CORE_QDMI_TEST_CONFIG_FILE=\"${config_file}\""
       "MQT_CORE_QDMI_METADATA_MANIFEST=\"${metadata_manifest_file}\""
       "MQT_CORE_QDMI_SESSION_DEVICE=\"$<TARGET_FILE_DIR:${TARGET_NAME}>/$<TARGET_FILE_NAME:mqt-core-qdmi-session-device>\""
-      "MQT_CORE_QDMI_CUSTOM_SC_FILE=\"${custom_sc_file}\""
-      "MQT_CORE_QDMI_DEFAULT_SC_FILE=\"${PROJECT_SOURCE_DIR}/json/sc/mqt-core-qdmi-sc-device.json\""
-      "MQT_CORE_QDMI_SC_LIBRARY=\"$<TARGET_FILE:MQT::CoreQDMIScDevice>\""
       "TEST_DEVICE_LIBRARIES=std::array{ ${test_device_libraries} }")
 
   mqt_copy_qdmi_runtime(${TARGET_NAME})

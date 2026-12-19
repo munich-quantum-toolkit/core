@@ -21,7 +21,6 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/Twine.h"
@@ -42,7 +41,6 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #ifdef _WIN32
 #include "qdmi/common/DeviceConfiguration.hpp"
@@ -170,7 +168,7 @@ struct DeviceAPICache {
 };
 
 [[nodiscard]] DeviceAPICache& deviceAPICache() {
-  // Match Driver::get(): APIs must outlive sessions in global destructors.
+  // APIs must outlive sessions in global destructors.
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
   static auto* cache = new DeviceAPICache();
   return *cache;
@@ -725,276 +723,49 @@ Error DeviceSessionConfig::validate(const llvm::Twine& path) const {
   return Error::success();
 }
 
-namespace {
-Error validateDefinition(const DeviceDefinition& definition) {
-  if (auto error = detail::validateDeviceId(definition.id)) {
-    return error;
-  }
-  if (auto error =
-          validatePath(definition.library, "Device definition library")) {
-    return error;
-  }
-  if (definition.prefix.empty() ||
-      definition.prefix.find('\0') != std::string::npos) {
-    return qdmi::makeError(
-        QDMI_ERROR_INVALIDARGUMENT,
-        "Device definition prefix must not be empty or contain null bytes");
-  }
-  return definition.session.validate();
-}
-} // namespace
-
-Driver& Driver::get() {
-  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  static auto* instance = new Driver();
-  return *instance;
-}
-
-Error Driver::initialize() {
-  if (initialized_) {
-    return Error::success();
-  }
-  const llvm::scope_exit rollback([&] {
-    if (!initialized_) {
-      detail::rollbackDeviceManifestFreeze();
-    }
-  });
-  auto result = detail::DeviceRegistry::discover();
-  if (!result) {
-    return result.takeError();
-  }
-  auto const& registry = (*result);
-  for (const auto& definition : registry.definitions()) {
-    if (auto error = validateDefinition(definition)) {
-      return error;
-    }
-  }
-  for (const auto& id : registry.disabledIds()) {
-    disabledDeviceIds_.insert(id);
-  }
-  for (const auto& definition : registry.definitions()) {
-    const auto entry = definitions_.try_emplace(definition.id).first;
-    entry->second.definition = definition;
-    registrationOrder_.push_back(&entry->second);
-    clientDefinitionIds_.push_back(entry->getKey());
-  }
-  initialized_ = true;
-  return Error::success();
-}
-
-Error Driver::registerDevice(DeviceDefinition definition, const bool replace) {
-  if (auto error = validateDefinition(definition)) {
-    return error;
-  }
-  std::unique_lock lock(stateMutex_);
-  if (auto error = initialize()) {
-    return error;
-  }
-  if (disabledDeviceIds_.contains(definition.id)) {
-    if (!replace) {
-      return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                             "QDMI device ID '" + definition.id +
-                                 "' is disabled by configuration");
-    }
-    disabledDeviceIds_.erase(definition.id);
-  }
-  auto [entry, inserted] = definitions_.try_emplace(definition.id);
-  auto& record = entry->second;
-  if (inserted) {
-    record.definition = std::move(definition);
-    registrationOrder_.push_back(&record);
-    return Error::success();
-  }
-  if (!replace) {
-    return qdmi::makeError(QDMI_ERROR_INVALIDARGUMENT,
-                           "QDMI device ID '" + definition.id +
-                               "' is already registered");
-  }
-  stateChanged_.wait(lock, [&record] { return !record.opening; });
-  if (record.device) {
-    return qdmi::makeError(QDMI_ERROR_BADSTATE,
-                           "Cannot replace opened QDMI device ID '" +
-                               definition.id + "'");
-  }
-  record.definition = std::move(definition);
-  return Error::success();
-}
-
-Expected<bool> Driver::registerDeviceIfAbsent(DeviceDefinition definition) {
-  if (auto error = validateDefinition(definition)) {
-    return error;
-  }
-  const auto lock = std::scoped_lock(stateMutex_);
-  if (auto error = initialize()) {
-    return error;
-  }
-  if (disabledDeviceIds_.contains(definition.id)) {
-    return false;
-  }
-  auto [entry, inserted] = definitions_.try_emplace(definition.id);
-  if (inserted) {
-    entry->second.definition = std::move(definition);
-    registrationOrder_.push_back(&entry->second);
-  }
-  return inserted;
-}
-
-Expected<std::vector<std::string>> Driver::registeredDeviceIds() {
-  const auto lock = std::scoped_lock(stateMutex_);
-  if (auto error = initialize()) {
-    return error;
-  }
-  std::vector<std::string> ids;
-  ids.reserve(registrationOrder_.size());
-  for (const auto* entry : registrationOrder_) {
-    ids.push_back(entry->definition.id);
-  }
-  return ids;
-}
-
-Expected<QDMI_Device> Driver::open(const std::string_view id) {
-  RegistryEntry* record = nullptr;
-  {
-    std::unique_lock lock(stateMutex_);
-    if (auto error = initialize()) {
-      return error;
-    }
-    if (disabledDeviceIds_.contains(id)) {
-      return qdmi::makeError(QDMI_ERROR_PERMISSIONDENIED,
-                             "QDMI device ID '" + llvm::Twine(id) +
-                                 "' is disabled by configuration");
-    }
-    const auto entry = definitions_.find(id);
-    if (entry == definitions_.end()) {
-      return qdmi::makeError(QDMI_ERROR_NOTFOUND, "Unknown QDMI device ID '" +
-                                                      llvm::Twine(id) + "'");
-    }
-    record = &entry->second;
-    stateChanged_.wait(lock, [record] { return !record->opening; });
-    if (record->device) {
-      return record->device.get();
-    }
-    record->opening = true;
-  }
-  const llvm::scope_exit finish([&] {
-    {
-      const auto lock = std::scoped_lock(stateMutex_);
-      record->opening = false;
-    }
-    stateChanged_.notify_all();
-  });
-  // Replacement waits for opening; other insertions keep this entry stable.
-  const auto& definition = record->definition;
-  auto filename = detail::pathToString(definition.library);
-  if (!filename) {
-    return filename.takeError();
-  }
-  auto library = loadDeviceAPI(*filename, definition.prefix);
-  if (!library) {
-    return library.takeError();
-  }
-  auto candidate = QDMI_Device_impl_d::create(**library, definition.session,
-                                              nullptr, definition.id);
-  if (!candidate) {
-    return candidate.takeError();
-  }
-  const auto lock = std::scoped_lock(stateMutex_);
-  record->device = std::move(*candidate);
-  return record->device.get();
-}
-
 Expected<std::unique_ptr<QDMI_Device_impl_d>>
-Driver::openFresh(const std::string_view id,
-                  const DeviceSessionConfig& overrides) {
-  DeviceDefinition definition;
-  {
-    const std::scoped_lock lock(stateMutex_);
-    if (auto error = initialize()) {
+DeviceDefinition::open(const DeviceSessionConfig* overrides) const {
+  using OpenMode = QDMI_Device_impl_d::OpenMode;
+  auto mode = OpenMode::Catalog;
+  auto config = session;
+  if (overrides != nullptr) {
+    config.applyOverrides(*overrides);
+    if (auto error = config.validate()) {
       return error;
     }
-    if (disabledDeviceIds_.contains(id)) {
-      return qdmi::makeError(QDMI_ERROR_PERMISSIONDENIED,
-                             "QDMI device ID '" + std::string(id) +
-                                 "' is disabled by configuration");
-    }
-    const auto registered = definitions_.find(id);
-    if (registered == definitions_.end()) {
-      return qdmi::makeError(QDMI_ERROR_NOTFOUND, "Unknown QDMI device ID '" +
-                                                      std::string(id) + "'");
-    }
-    definition = registered->second.definition;
+    mode = overrides->backend ? OpenMode::FreshWithBackend : OpenMode::Fresh;
   }
-  definition.session.applyOverrides(overrides);
-  if (auto error = definition.session.validate()) {
-    return error;
-  }
-  auto filename = detail::pathToString(definition.library);
+  auto filename = detail::pathToString(library);
   if (!filename) {
     return filename.takeError();
   }
-  auto library = loadDeviceAPI(*filename, definition.prefix);
-  if (!library) {
-    return library.takeError();
+  auto api = loadDeviceAPI(*filename, prefix);
+  if (!api) {
+    return api.takeError();
   }
-  using OpenMode = QDMI_Device_impl_d::OpenMode;
-  return QDMI_Device_impl_d::create(
-      **library, definition.session, nullptr, std::move(definition.id),
-      overrides.backend ? OpenMode::FreshWithBackend : OpenMode::Fresh);
+  return QDMI_Device_impl_d::create(**api, config, nullptr, id, mode);
 }
 
-void Driver::materializeClientCatalog() {
-  std::call_once(clientCatalogOnce_, [this] {
-    llvm::SmallVector<QDMI_Device> clientDevices;
-    clientDevices.reserve(clientDefinitionIds_.size());
-    for (const auto& id : clientDefinitionIds_) {
-      auto result = open(id);
-      if (result) {
-        clientDevices.emplace_back(*result);
-      } else {
+namespace {
+struct ClientCatalog {
+  llvm::SmallVector<std::unique_ptr<QDMI_Device_impl_d>> owned;
+  llvm::SmallVector<QDMI_Device> devices;
+
+  explicit ClientCatalog(const detail::DeviceRegistry& registry) {
+    for (const auto& definition : registry.definitions()) {
+      auto device = definition.open();
+      if (!device) {
         qdmi::diagnostics::warn("Skipping configured QDMI device '{0}': {1}",
-                                id, llvm::toString(result.takeError()));
+                                definition.id,
+                                llvm::toString(device.takeError()));
+        continue;
       }
-    }
-    clientDevices_ = std::move(clientDevices);
-  });
-}
-
-int Driver::sessionAlloc(QDMI_Session* session) {
-  if (session == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  *session = nullptr;
-  {
-    const std::scoped_lock lock(stateMutex_);
-    const auto status = qdmi::toStatus(initialize());
-    if (status != QDMI_SUCCESS) {
-      return status;
+      devices.push_back(device->get());
+      owned.push_back(std::move(*device));
     }
   }
-  materializeClientCatalog();
-  // Ownership passes to QDMI_session_free through the C handle.
-  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  *session = new (std::nothrow) QDMI_Session_impl_d(clientDevices_);
-  return *session != nullptr ? QDMI_SUCCESS : QDMI_ERROR_OUTOFMEM;
-}
-
-int Driver::sessionAllocForDevice(const std::string_view id,
-                                  const DeviceSessionConfig& config,
-                                  QDMI_Session* const session) {
-  if (id.empty() || session == nullptr) {
-    return QDMI_ERROR_INVALIDARGUMENT;
-  }
-  *session = nullptr;
-  auto device = openFresh(id, config);
-  if (!device) {
-    return qdmi::toStatus(device.takeError());
-  }
-  // Ownership passes to QDMI_session_free through the C handle.
-  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  *session = new (std::nothrow) QDMI_Session_impl_d(std::move(*device));
-  return *session != nullptr ? QDMI_SUCCESS : QDMI_ERROR_OUTOFMEM;
-}
-
+};
+} // namespace
 } // namespace qdmi
 
 uint32_t QDMI_driver_get_client_abi_version() {
@@ -1022,22 +793,23 @@ extern "C" QDMI_DRIVER_EXPORT int MQT_CORE_QDMI_driver_registered_device_ids_v1(
     return QDMI_ERROR_INVALIDARGUMENT;
   }
 
-  auto idsValue = qdmi::Driver::get().registeredDeviceIds();
-  if (!idsValue) {
-    return qdmi::toStatus(idsValue.takeError());
+  auto registry = qdmi::detail::DeviceRegistry::get();
+  if (!registry) {
+    return qdmi::toStatus(registry.takeError());
   }
+  const auto& definitions = registry->definitions();
   size_t required = 0;
-  for (const auto& id : *idsValue) {
-    required += id.size() + 1;
+  for (const auto& definition : definitions) {
+    required += definition.id.size() + 1;
   }
-  return qdmi::writeResult<char>(required, size, ids, sizeRet,
-                                 [&](std::span<char> output) {
-                                   auto next = output.begin();
-                                   for (const auto& id : *idsValue) {
-                                     next = std::ranges::copy(id, next).out;
-                                     *next++ = '\0';
-                                   }
-                                 });
+  return qdmi::writeResult<char>(
+      required, size, ids, sizeRet, [&](std::span<char> output) {
+        auto next = output.begin();
+        for (const auto& definition : definitions) {
+          next = std::ranges::copy(definition.id, next).out;
+          *next++ = '\0';
+        }
+      });
 }
 
 extern "C" QDMI_DRIVER_EXPORT int
@@ -1059,7 +831,32 @@ MQT_CORE_QDMI_driver_session_alloc_for_device_v1(
     return status;
   }
 
-  return qdmi::Driver::get().sessionAllocForDevice(deviceId, config, session);
+  auto registry = qdmi::detail::DeviceRegistry::get();
+  if (!registry) {
+    return qdmi::toStatus(registry.takeError());
+  }
+  const std::string_view id(deviceId);
+  if (std::ranges::binary_search(registry->disabledIds(), id)) {
+    return qdmi::toStatus(qdmi::makeError(
+        QDMI_ERROR_PERMISSIONDENIED, "QDMI device ID '" + llvm::Twine(id) +
+                                         "' is disabled by configuration"));
+  }
+  const auto& definitions = registry->definitions();
+  const auto definition = std::ranges::lower_bound(definitions, id, {},
+                                                   &qdmi::DeviceDefinition::id);
+  if (definition == definitions.end() || definition->id != id) {
+    return qdmi::toStatus(
+        qdmi::makeError(QDMI_ERROR_NOTFOUND,
+                        "Unknown QDMI device ID '" + llvm::Twine(id) + "'"));
+  }
+  auto device = definition->open(&config);
+  if (!device) {
+    return qdmi::toStatus(device.takeError());
+  }
+  // Ownership passes to QDMI_session_free through the C handle.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  *session = new (std::nothrow) QDMI_Session_impl_d(std::move(*device));
+  return *session != nullptr ? QDMI_SUCCESS : QDMI_ERROR_OUTOFMEM;
 }
 // NOLINTEND(readability-identifier-naming)
 
@@ -1069,7 +866,16 @@ int QDMI_session_alloc(QDMI_Session* session) {
   }
   *session = nullptr;
 
-  return qdmi::Driver::get().sessionAlloc(session);
+  auto registry = qdmi::detail::DeviceRegistry::get();
+  if (!registry) {
+    return qdmi::toStatus(registry.takeError());
+  }
+  // Sessions borrow the same handles, including during global destruction.
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  static const auto* const CATALOG = new qdmi::ClientCatalog(*registry);
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
+  *session = new (std::nothrow) QDMI_Session_impl_d(CATALOG->devices);
+  return *session != nullptr ? QDMI_SUCCESS : QDMI_ERROR_OUTOFMEM;
 }
 
 int QDMI_session_init(QDMI_Session session) {
