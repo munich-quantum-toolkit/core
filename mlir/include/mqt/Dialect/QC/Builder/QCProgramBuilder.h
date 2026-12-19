@@ -85,18 +85,23 @@ public:
   public:
     LoopBuilder(QCProgramBuilder& builder, ValueRange initialState,
                 Value step = {});
+    /// Build just the body of a structured loop. Each path yields a
+    /// continuation flag followed by the updated state.
+    static LoopBuilder forBody(QCProgramBuilder& builder, TypeRange stateTypes);
     ValueRange arguments();
     void enterBody(Value condition, ValueRange state);
     void branch(bool continuing, ValueRange state);
     FailureOr<SmallVector<Value>> finish();
 
   private:
+    explicit LoopBuilder(QCProgramBuilder& builder);
+
     OpBuilder& builder_;
     Location location_;
     scf::ExecuteRegionOp regionOp_;
-    Block* header_;
-    Block* decision_;
-    Block* exit_;
+    Block* header_ = nullptr;
+    Block* decision_ = nullptr;
+    Block* exit_ = nullptr;
     Value step_;
   };
 

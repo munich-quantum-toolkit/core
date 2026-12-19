@@ -140,14 +140,115 @@ bit[2] c = measure q;
   EXPECT_TRUE(mlir::succeeded(adaptiveQIR));
 }
 
-static void expectOneAfterReimport(const OpenQASMProgram& output) {
+static void expectSampleAfterReimport(const OpenQASMProgram& output,
+                                      const char* expected = "1") {
   auto restored = QCProgram::fromOpenQASMString(output.source());
   MQT_ASSERT_SUCCESS(restored);
   auto qco = std::move(*restored).intoQCO();
   MQT_ASSERT_SUCCESS(qco);
   auto counts = qco::sample(mlir::mqt::getEntryPoint(qco->module()), 1, 42);
   MQT_ASSERT_SUCCESS(counts);
-  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{"1", 1}}));
+  EXPECT_EQ(*counts, (std::map<std::string, size_t>{{expected, 1}}));
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3PreservesIndexedLoopControl) {
+  constexpr auto nested = R"qasm(
+    int count = 0;
+    for int i in [-2:-1] {
+      if (i == -2) { continue; }
+      for int j in [-3:2:i] {
+        count += 1;
+        if (j == -1) { break; }
+        x q[j + 3];
+      }
+    }
+    if (count == 2) { x q[1]; }
+  )qasm";
+  for (const auto& [loop, expected] : {
+           std::pair{"for int i in [0:2] { if (i == 1) { break; } x q[i]; }",
+                     "001"},
+           std::pair{"for int i in [0:2] { if (i == 1) { continue; } x q[i]; }",
+                     "101"},
+           std::pair{nested, "011"},
+       }) {
+    SCOPED_TRACE(loop);
+    auto program = QCProgram::fromOpenQASMString(
+        std::string("OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; "
+                    "output bit[3] c; ") +
+        loop + " c = measure q;");
+    MQT_ASSERT_SUCCESS(program);
+    auto direct = program->copy().intoOpenQASM3();
+    MQT_ASSERT_SUCCESS(direct);
+    expectSampleAfterReimport(*direct, expected);
+    auto compiled =
+        runDefaultPipeline(std::move(*program), ProgramFormat::OpenQASM3);
+    MQT_ASSERT_SUCCESS(compiled);
+    expectSampleAfterReimport(std::get<OpenQASMProgram>(*compiled), expected);
+  }
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3ChecksBranchLimitsForIndexedBreak) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit[3] q;
+    x q[1];
+    for int i in [-2:0] {
+      bit hit = measure q[-i];
+      x q[-i];
+      if (hit) { break; }
+    }
+    output bit[3] c;
+    c = measure q;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  for (const bool unitaryOnly : {false, true}) {
+    ProgramCapability branch{.id = "forward-branching"};
+    if (unitaryOnly) {
+      branch.constraints.push_back({.id = "unitary-only-branches", .value = 1});
+    }
+    const auto payload = llvm::cantFail(
+        PayloadSpecification::create({.id = "openqasm", .version = "3.1"},
+                                     {{.id = "counted-iteration"}, branch}));
+    auto copy = program->copy();
+    attachTargetEnvironment(copy.module(), {target, payload});
+    auto output = std::move(copy).intoOpenQASM3();
+    ASSERT_EQ(succeeded(output), !unitaryOnly);
+    if (succeeded(output)) {
+      expectSampleAfterReimport(*output, "100");
+    }
+  }
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3PreservesWhileConditionEffects) {
+  // The condition applies X three times, including the final failed test.
+  auto program = QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %q = qc.alloc : !qc.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %result = scf.while (%i = %zero) : (index) -> index {
+        qc.x %q : !qc.qubit
+        %condition = arith.cmpi slt, %i, %two : index
+        scf.condition(%condition) %i : index
+      } do {
+      ^bb0(%i: index):
+        %next = arith.addi %i, %one overflow<nsw> : index
+        scf.yield %next : index
+      }
+      %m = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
+      return %m : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  auto output = std::move(*program).intoOpenQASM3();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMExportPreservesConditionalArrayAngles) {
@@ -164,7 +265,7 @@ TEST_F(CompilerPipelineTest, OpenQASMExportPreservesConditionalArrayAngles) {
   MQT_ASSERT_SUCCESS(program);
   auto exported = std::move(*program).intoOpenQASM3();
   ASSERT_TRUE(succeeded(exported));
-  expectOneAfterReimport(*exported);
+  expectSampleAfterReimport(*exported);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASM2UnrollsLoopsWithBoundCallArguments) {
@@ -197,7 +298,7 @@ TEST_F(CompilerPipelineTest, OpenQASM2UnrollsLoopsWithBoundCallArguments) {
   MQT_ASSERT_SUCCESS(compiled);
 
   for (const auto* output : {&*direct, &std::get<OpenQASMProgram>(*compiled)}) {
-    expectOneAfterReimport(*output);
+    expectSampleAfterReimport(*output);
   }
 }
 
@@ -224,7 +325,7 @@ TEST_F(CompilerPipelineTest, OpenQASM3ExportsMemoryWrittenByHelper) {
   MQT_ASSERT_SUCCESS(program);
   auto output = std::move(*program).intoOpenQASM3();
   MQT_ASSERT_SUCCESS(output);
-  expectOneAfterReimport(*output);
+  expectSampleAfterReimport(*output);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASM3FoldsAnglesWithReturnedStorage) {
@@ -248,7 +349,7 @@ TEST_F(CompilerPipelineTest, OpenQASM3FoldsAnglesWithReturnedStorage) {
   MQT_ASSERT_SUCCESS(program);
   auto output = std::move(*program).intoOpenQASM3();
   MQT_ASSERT_SUCCESS(output);
-  expectOneAfterReimport(*output);
+  expectSampleAfterReimport(*output);
 }
 
 TEST_F(CompilerPipelineTest, FoldsDeadOperationsWithReturnedStorage) {
@@ -276,7 +377,7 @@ TEST_F(CompilerPipelineTest, FoldsDeadOperationsWithReturnedStorage) {
     MQT_ASSERT_SUCCESS(program->copy().intoQIR(QIRProfile::Adaptive));
     auto output = std::move(*program).intoOpenQASM3();
     MQT_ASSERT_SUCCESS(output);
-    expectOneAfterReimport(*output);
+    expectSampleAfterReimport(*output);
   }
 }
 
