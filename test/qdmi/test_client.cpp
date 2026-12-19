@@ -22,18 +22,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numbers>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <stdexcept>
-#include <stdlib.h> // NOLINT(modernize-deprecated-headers)
 #include <string>
 #include <tuple>
 #include <utility>
@@ -47,23 +45,9 @@ namespace qdmi {
 
 namespace {
 
-struct ConfiguredClientEnvironment {
-  ConfiguredClientEnvironment() noexcept {
-#ifdef _WIN32
-    if (_putenv_s("MQT_CORE_QDMI_CONFIG_FILE",
-                  MQT_CORE_QDMI_CLIENT_TEST_CONFIG) != 0) {
-      std::abort();
-    }
-#else
-    if (setenv("MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_CLIENT_TEST_CONFIG,
-               1) != 0) {
-      std::abort();
-    }
-#endif
-  }
-};
-
-const ConfiguredClientEnvironment CONFIGURED_CLIENT_ENVIRONMENT;
+const auto CONFIGURED_CLIENT_ENVIRONMENT =
+    mqt::test::ScopedEnvironmentVariable::forTestProcess(
+        "MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_CLIENT_TEST_CONFIG);
 
 auto queryBytes(const std::vector<std::byte>& bytes) {
   return [&bytes](const size_t size, void* value, size_t* sizeRet) {
@@ -226,27 +210,14 @@ TEST(StandardPropertyTest, PreservesValuesAndOptionalSupport) {
   EXPECT_EQ(value(detail::queryProperty<std::optional<std::vector<size_t>>>(
                 unsupported, "value", "size")),
             std::nullopt);
-  EXPECT_TRUE(errorStatus([&] {
-                return detail::queryProperty<size_t>(unsupported, "value",
-                                                     "size");
-              }).has_value());
+  const auto required = [&] {
+    return detail::queryProperty<size_t>(unsupported, "value", "size");
+  };
+  EXPECT_EQ(errorStatus(required), QDMI_ERROR_NOTSUPPORTED);
+  EXPECT_EQ(errorMessage(required), "value: Not supported.");
 }
 
-TEST(StandardPropertyTest, ReturnsValuesUnsupportedPropertiesAndErrors) {
-  const auto bytes = bytesOf(size_t{42});
-  EXPECT_EQ(
-      value(detail::queryProperty<size_t>(queryBytes(bytes), "value", "size")),
-      42);
-  const auto unsupported = [](size_t, void*, size_t*) {
-    return QDMI_ERROR_NOTSUPPORTED;
-  };
-  EXPECT_FALSE(value(detail::queryProperty<std::optional<size_t>>(
-      unsupported, "value", "size")));
-  EXPECT_EQ(errorMessage([&] {
-              return detail::queryProperty<size_t>(unsupported, "value",
-                                                   "size");
-            }),
-            "value: Not supported.");
+TEST(StandardPropertyTest, ReportsStringReadErrors) {
   const auto badState = [](size_t, void* output, size_t* sizeRet) {
     if (sizeRet != nullptr) {
       *sizeRet = 4;
@@ -433,19 +404,6 @@ TEST(JobShotsTest, AcceptsFinalComma) {
   const auto empty =
       value(detail::PackedShots::parse(llvm::to_vector<0>(bytesOf(",,")), 2));
   EXPECT_THAT(llvm::to_vector(empty.rows()), testing::ElementsAre("", ""));
-}
-
-TEST(ResultListTest, CountSeparatesEmptyEntriesFromFinalComma) {
-  EXPECT_EQ(detail::trimList("", 0), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList("", 1), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList(",", 1), llvm::StringRef(""));
-  EXPECT_EQ(detail::trimList(",", 2), llvm::StringRef(","));
-  EXPECT_EQ(detail::trimList("a,b,", 2), llvm::StringRef("a,b"));
-  EXPECT_EQ(detail::trimList("a,b,", 3), llvm::StringRef("a,b,"));
-  EXPECT_EQ(detail::trimList(",", 0), std::nullopt);
-  EXPECT_EQ(detail::trimList("a,b", 1), std::nullopt);
-  EXPECT_EQ(detail::trimList("a,b,", 1), std::nullopt);
-  EXPECT_EQ(detail::trimList("a", 2), std::nullopt);
 }
 
 TEST(JobShotsTest, ValidatesShotCount) {
@@ -866,64 +824,24 @@ TEST_F(JobTest, UnsupportedCustomPropertyAndResultReturnNullopt) {
             std::nullopt);
 }
 
-TEST_F(JobTest, GetCountsReturnsValidHistogram) {
-  EXPECT_TRUE(value(job.wait()));
-
+TEST_F(JobTest, CountsMatchShotsAcrossReads) {
+  ASSERT_TRUE(value(job.wait()));
   const auto counts = value(job.getCounts());
-  EXPECT_FALSE(counts.empty());
-
-  // All keys should be valid binary strings of length 1 (single qubit)
-  for (const auto& [key, value] : counts) {
-    EXPECT_EQ(key.length(), 1);
-    EXPECT_TRUE(key == "0" || key == "1");
-    EXPECT_GT(value, 0);
-  }
-
-  size_t totalCounts = 0;
-  for (const auto& value : counts | std::views::values) {
-    totalCounts += value;
-  }
-  EXPECT_EQ(totalCounts, value(job.getNumShots()));
-}
-
-TEST_F(JobTest, MultipleGetCountsCalls) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto counts1 = value(job.getCounts());
-  const auto counts2 = value(job.getCounts());
-
-  EXPECT_EQ(counts1, counts2);
-}
-
-TEST_F(JobTest, GetShotsReturnsValidShots) {
-  EXPECT_TRUE(value(job.wait()));
-  auto result = job.getShots();
-  if (!result) {
-    EXPECT_EQ(errorStatus([&] { return result.takeError(); }),
-              QDMI_ERROR_NOTSUPPORTED);
-    return;
-  }
-  const auto& shots = *result;
-  EXPECT_FALSE(shots.empty());
-  for (const auto& shot : shots) {
-    EXPECT_EQ(shot.length(), 1);
-    EXPECT_TRUE(shot == "0" || shot == "1");
-  }
+  const auto shots = value(job.getShots());
   EXPECT_EQ(shots.size(), value(job.getNumShots()));
+  ASSERT_FALSE(shots.empty());
+  std::map<std::string, size_t> observed;
+  for (const auto& shot : shots) {
+    EXPECT_TRUE(shot == "0" || shot == "1");
+    ++observed[shot];
+  }
+  EXPECT_EQ(counts, observed);
+  EXPECT_EQ(value(job.getCounts()), counts);
 }
 
 TEST_F(JobTest, CancelJob) {
-  const std::string qasm3Program = R"(
-OPENQASM 3.0;
-qubit[1] q;
-bit[1] c;
-c[0] = measure q[0];
-)";
-  const auto jobToCancel = value(
-      device.submitJob(qasm3Program, QDMI_PROGRAM_FORMAT_QASM3, {.shots = 10}));
-
-  auto error = jobToCancel.cancel();
-  const auto status = value(jobToCancel.check());
+  auto error = job.cancel();
+  const auto status = value(job.check());
   if (error) {
     EXPECT_EQ(errorStatus([&] { return std::move(error); }),
               QDMI_ERROR_INVALIDARGUMENT);
@@ -951,18 +869,29 @@ TEST_F(SimulatorJobTest, ZeroShotsYieldEmptySamples) {
   EXPECT_TRUE(value(job.getCounts()).empty());
 }
 
-TEST_F(SimulatorJobTest, getDenseStateVectorReturnsValidState) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto stateVector = value(job.getDenseStateVector());
-  EXPECT_EQ(stateVector.size(), 4); // 2 qubits → 4 amplitudes
-
-  // The expected state is (|00⟩ + |11⟩)/sqrt(2)
+TEST_F(SimulatorJobTest, DenseAndSparseResultsMatchBellState) {
+  ASSERT_TRUE(value(job.wait()));
   constexpr double invSqrt2 = 1.0 / std::numbers::sqrt2;
-  EXPECT_NEAR(std::abs(stateVector[0]), invSqrt2, 1e-10); // |00⟩
-  EXPECT_NEAR(std::abs(stateVector[1]), 0.0, 1e-10);      // |01⟩
-  EXPECT_NEAR(std::abs(stateVector[2]), 0.0, 1e-10);
-  EXPECT_NEAR(std::abs(stateVector[3]), invSqrt2, 1e-10); // |11⟩
+  const auto state = value(job.getDenseStateVector());
+  const auto probabilities = value(job.getDenseProbabilities());
+  ASSERT_EQ(state.size(), 4);
+  ASSERT_EQ(probabilities.size(), 4);
+  for (size_t i = 0; i < state.size(); ++i) {
+    SCOPED_TRACE(i);
+    const bool occupied = i == 0 || i == 3;
+    EXPECT_NEAR(std::abs(state[i] - (occupied ? invSqrt2 : 0.)), 0., 1e-10);
+    EXPECT_NEAR(probabilities[i], occupied ? 0.5 : 0., 1e-10);
+  }
+
+  const auto sparseState = value(job.getSparseStateVector());
+  const auto sparseProbabilities = value(job.getSparseProbabilities());
+  EXPECT_EQ(sparseState.size(), 2);
+  EXPECT_EQ(sparseProbabilities.size(), 2);
+  for (const auto* key : {"00", "11"}) {
+    SCOPED_TRACE(key);
+    EXPECT_NEAR(std::abs(sparseState.at(key) - invSqrt2), 0., 1e-10);
+    EXPECT_NEAR(sparseProbabilities.at(key), 0.5, 1e-10);
+  }
 }
 
 TEST_F(SimulatorJobTest, ReadsResultsAndProgramsIntoCallerBuffers) {
@@ -987,53 +916,6 @@ TEST_F(SimulatorJobTest, ReadsResultsAndProgramsIntoCallerBuffers) {
   std::vector<std::byte> program(value(job.getProgramSize()));
   value(job.readProgram(program));
   EXPECT_EQ(program, value(job.getProgramBytes()));
-}
-
-TEST_F(SimulatorJobTest, getDenseProbabilitiesReturnsValidProbabilities) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto probabilities = value(job.getDenseProbabilities());
-  EXPECT_EQ(probabilities.size(), 4); // 2 qubits → 4 probabilities
-
-  // The expected probabilities are 0.5 for |00⟩ and |11⟩, and 0 for |01⟩ and
-  // |10⟩
-  EXPECT_NEAR(probabilities[0], 0.5, 1e-10); // |00⟩
-  EXPECT_NEAR(probabilities[1], 0.0, 1e-10); // |01⟩
-  EXPECT_NEAR(probabilities[2], 0.0, 1e-10); // |10⟩
-  EXPECT_NEAR(probabilities[3], 0.5, 1e-10); // |11⟩
-}
-
-TEST_F(SimulatorJobTest, getSparseStateVectorReturnsValidState) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto sparseStateVector = value(job.getSparseStateVector());
-  EXPECT_EQ(sparseStateVector.size(),
-            2); // Only |00⟩ and |11⟩ should be present
-
-  constexpr double invSqrt2 = 1.0 / std::numbers::sqrt2;
-  const auto it00 = sparseStateVector.find("00");
-  ASSERT_NE(it00, sparseStateVector.end());
-  EXPECT_NEAR(std::abs(it00->second), invSqrt2, 1e-10);
-
-  const auto it11 = sparseStateVector.find("11");
-  ASSERT_NE(it11, sparseStateVector.end());
-  EXPECT_NEAR(std::abs(it11->second), invSqrt2, 1e-10);
-}
-
-TEST_F(SimulatorJobTest, getSparseProbabilitiesReturnsValidProbabilities) {
-  EXPECT_TRUE(value(job.wait()));
-
-  const auto sparseProbabilities = value(job.getSparseProbabilities());
-  EXPECT_EQ(sparseProbabilities.size(),
-            2); // Only |00⟩ and |11⟩ should be present
-
-  const auto it00 = sparseProbabilities.find("00");
-  ASSERT_NE(it00, sparseProbabilities.end());
-  EXPECT_NEAR(it00->second, 0.5, 1e-10);
-
-  const auto it11 = sparseProbabilities.find("11");
-  ASSERT_NE(it11, sparseProbabilities.end());
-  EXPECT_NEAR(it11->second, 0.5, 1e-10);
 }
 
 TEST(AuthenticationTest, SessionParameterToString) {

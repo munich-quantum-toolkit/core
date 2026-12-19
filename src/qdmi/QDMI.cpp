@@ -18,6 +18,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Error.h"
@@ -183,9 +184,12 @@ Expected<std::map<std::string, T>> getSparseResult(
     return qdmi::makeError(QDMI_ERROR_FATAL, std::string(mismatch));
   }
   std::map<std::string, T> result;
-  size_t index = 0;
-  for (const auto key : llvm::split(*list, ',')) {
-    result.insert_or_assign(result.end(), key.str(), (*values)[index++]);
+  // An empty key string represents zero or one entry, depending on the values.
+  auto remaining = *list;
+  for (const auto& value : *values) {
+    const auto [key, rest] = remaining.split(',');
+    result.insert_or_assign(result.end(), key.str(), value);
+    remaining = rest;
   }
   return result;
 }
