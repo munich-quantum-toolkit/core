@@ -378,7 +378,27 @@ Composite bodies or unused modifier targets retain ``ctrl``, ``inv``, or
 
 Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
 visited once, without expanding calls. Region terminators
-such as ``scf.yield`` are excluded.)pb");
+such as ``scf.yield`` are excluded.)pb")
+      .def(
+          "depth",
+          [](const T& program) {
+            requireValid(program);
+            return program.depth();
+          },
+          R"pb(Compute the depth of the entry-point circuit.
+
+Gates, measurements, resets, and delays add one layer. A measurement also waits
+for earlier writes to the bits it is stored to. Barriers align their qubits
+without adding a layer. A gate modifier adds exactly one layer over its qubits,
+regardless of the depth of its body. A gate waits until its classical operands,
+such as angles derived from measurement results, are ready. A later write to a
+bit does not delay a value that was read from it before. A bit copy adds no
+layer.
+
+Returns ``None`` for loops, calls, conditionals and other control flow, qubits
+without a known register slot, qubit stores at unknown slots, classical
+operands read from a ``memref``, and measurement results stored to a
+``memref``.)pb");
 }
 
 template <class ProgramType>
@@ -2217,7 +2237,10 @@ excludes nested modules.)pb")
               "See :meth:`QCProgram.control_flow_counts`.")
       .def_ro("operation_counts", &mlir::QuantumProgramInfo::operationCounts,
               "Full module operation histogram.\n\n"
-              "See :meth:`Program.operation_counts`.");
+              "See :meth:`Program.operation_counts`.")
+      .def_ro("depth", &mlir::QuantumProgramInfo::depth,
+              "Depth of the program, or ``None`` if unsupported.\n\n"
+              "See :meth:`QCProgram.depth`.");
 
   auto qcProgram = nb::class_<mlir::QCProgram, mlir::Program>(
       m, "QCProgram", nb::pooled(), R"pb(A compiler program in the QC dialect.

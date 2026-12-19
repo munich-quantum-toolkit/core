@@ -89,6 +89,8 @@ struct QuantumProgramInfo {
   std::map<std::string, size_t> controlFlowCounts;
   /// All operations in the module, as in Program::operationCounts().
   std::map<std::string, size_t> operationCounts;
+  /// Circuit depth, as in QCProgram::depth().
+  std::optional<size_t> depth;
 };
 
 /// Cached resource and gate inspection for QC and QCO module passes.
@@ -378,6 +380,22 @@ public:
   /// Uses the rules of numGates().
   [[nodiscard]] size_t numTwoQubitGates() const;
 
+  /// Compute the depth of the entry-point circuit.
+  ///
+  /// Gates, measurements, resets, and delays add one layer. A measurement
+  /// also waits for earlier writes to the bits it is stored to. Barriers align
+  /// their qubits without adding a layer. A gate modifier adds exactly one
+  /// layer over its qubits, regardless of the depth of its body. A gate waits
+  /// until its classical operands, such as angles derived from measurement
+  /// results, are ready. A later write to a bit does not delay a value that was
+  /// read from it before. A bit copy adds no layer.
+  ///
+  /// Returns `std::nullopt` for loops, calls, conditionals and other control
+  /// flow, qubits without a known register slot, qubit stores at unknown
+  /// slots, classical operands read from a `memref`, and measurement results
+  /// stored to a `memref`.
+  [[nodiscard]] std::optional<size_t> depth() const;
+
   /// Count entry-point gates by name.
   ///
   /// Uses the rules of numGates(). Controls on a single primitive gate add a
@@ -546,6 +564,11 @@ public:
   ///
   /// Uses the rules of QCProgram::numTwoQubitGates().
   [[nodiscard]] size_t numTwoQubitGates() const;
+
+  /// Compute the circuit depth of the entry point.
+  ///
+  /// Uses the rules of QCProgram::depth().
+  [[nodiscard]] std::optional<size_t> depth() const;
 
   /// Count entry-point gates by name.
   ///

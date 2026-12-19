@@ -957,6 +957,13 @@ class QuantumProgramInfo:
         See :meth:`Program.operation_counts`.
         """
 
+    @property
+    def depth(self) -> int | None:
+        """Depth of the program, or ``None`` if unsupported.
+
+        See :meth:`QCProgram.depth`.
+        """
+
 class QCProgram(Program):
     """A compiler program in the QC dialect.
 
@@ -1168,6 +1175,23 @@ class QCProgram(Program):
         such as ``scf.yield`` are excluded.
         """
 
+    def depth(self) -> int | None:
+        """Compute the depth of the entry-point circuit.
+
+        Gates, measurements, resets, and delays add one layer. A measurement also waits
+        for earlier writes to the bits it is stored to. Barriers align their qubits
+        without adding a layer. A gate modifier adds exactly one layer over its qubits,
+        regardless of the depth of its body. A gate waits until its classical operands,
+        such as angles derived from measurement results, are ready. A later write to a
+        bit does not delay a value that was read from it before. A bit copy adds no
+        layer.
+
+        Returns ``None`` for loops, calls, conditionals and other control flow, qubits
+        without a known register slot, qubit stores at unknown slots, classical
+        operands read from a ``memref``, and measurement results stored to a
+        ``memref``.
+        """
+
     @property
     def parameters(self) -> list[str]:
         """Bindable input names in argument order. If no input is named, use current argument positions (arg0, arg1, etc.)."""
@@ -1369,6 +1393,23 @@ class QCOProgram(Program):
         Keys are full MLIR names such as ``scf.for`` and ``qco.if``. Every region is
         visited once, without expanding calls. Region terminators
         such as ``scf.yield`` are excluded.
+        """
+
+    def depth(self) -> int | None:
+        """Compute the depth of the entry-point circuit.
+
+        Gates, measurements, resets, and delays add one layer. A measurement also waits
+        for earlier writes to the bits it is stored to. Barriers align their qubits
+        without adding a layer. A gate modifier adds exactly one layer over its qubits,
+        regardless of the depth of its body. A gate waits until its classical operands,
+        such as angles derived from measurement results, are ready. A later write to a
+        bit does not delay a value that was read from it before. A bit copy adds no
+        layer.
+
+        Returns ``None`` for loops, calls, conditionals and other control flow, qubits
+        without a known register slot, qubit stores at unknown slots, classical
+        operands read from a ``memref``, and measurement results stored to a
+        ``memref``.
         """
 
     @property
