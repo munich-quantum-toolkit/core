@@ -12,6 +12,7 @@ add_executable(
   CBitToMemRef/test_cbit_to_memref.cpp
   JeffRoundTrip/test_jeff_round_trip.cpp
   QCOToQC/test_qco_to_qc.cpp
+  QCOToZX/test_qco_to_zx.cpp
   QCQCORoundTrip/test_qc_qco_round_trip.cpp
   QCToQCO/test_qc_to_qco.cpp
   QCToQIR/test_qc_to_qir_adaptive.cpp
@@ -42,6 +43,7 @@ target_link_libraries(
     MLIRQCOPrograms
     MLIRQCOToJeff
     MLIRQCOToQC
+    MLIRQCOToZX
     MLIRQCOpenQASMTranslation
     MLIRQCProgramBuilder
     MLIRQCPrograms
