@@ -750,17 +750,6 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y) {
     if (y.isTerminal()) {
       return {x.p, rWeight};
     }
-  } else if (y.isTerminal() || x.p->v > y.p->v) {
-    // Materialize missing zero qubits before looking up the product. The
-    // operand nodes must determine the result width, even across cache hits.
-    // Keep the incoming weight out of normalization until the matrix scales it.
-    vEdge padded{.p = y.p, .w = Complex::one()};
-    for (auto q = y.minWidth(); q <= x.p->v; ++q) {
-      padded =
-          makeDDNode(static_cast<Qubit>(q), std::array{padded, vEdge::zero()});
-    }
-    padded.w = y.w;
-    return multiply2(x, padded);
   }
 
   auto& computeTable = getMultiplicationComputeTable<Node>();

@@ -31,6 +31,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
 #include <array>
@@ -711,6 +712,7 @@ public:
   ///
   /// @param operation Matrix operation to apply
   /// @pre The input owns a reference in this package.
+  /// @pre A nonzero vector must cover every qubit the operation acts on.
   /// @param e Vector to apply the operation to
   /// @return The appropriately reference-counted result.
   VectorDD applyOperation(const MatrixDD& operation, const VectorDD& e);
@@ -729,8 +731,8 @@ public:
 
   /// Multiplies two decision diagrams.
   ///
-  /// If the matrix acts on higher qubits than the vector contains,
-  /// those qubits start in |0⟩.
+  /// @pre A nonzero vector must cover every qubit the matrix acts on.
+  /// Violating this precondition is a fatal error.
   ///
   /// @tparam LeftOperandNode The type of the left operand node.
   /// @tparam RightOperandNode The type of the right operand node.
@@ -743,6 +745,11 @@ public:
              (IsVector<RightOperandNode> || IsMatrix<RightOperandNode>)
   Edge<RightOperandNode> multiply(const Edge<LeftOperandNode>& x,
                                   const Edge<RightOperandNode>& y) {
+    if constexpr (IsVector<RightOperandNode>) {
+      if (!y.isZeroTerminal() && x.minWidth() > y.minWidth()) {
+        llvm::report_fatal_error("Matrix acts on a qubit outside the vector.");
+      }
+    }
     return cn.lookup(multiply2(x, y));
   }
 
