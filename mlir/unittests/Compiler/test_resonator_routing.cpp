@@ -258,7 +258,8 @@ TEST_P(ResonatorRouting,
       target, llvm::cantFail(
                   PayloadSpecification::create({.id = "iqm-json"}, {}, true)));
   auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(scenario.source)), environment);
+      llvm::cantFail(QCProgram::fromOpenQASMString(scenario.source)),
+      environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto value = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
@@ -397,8 +398,8 @@ TEST(ResonatorRouting, PreservesNativeCZSpellingWithVirtualConnections) {
         starTarget(scenario, true, "controlled_phase"),
         llvm::cantFail(
             PayloadSpecification::forProgramFormat(ProgramFormat::OpenQASM3)));
-    auto result =
-        runDefaultPipeline(CompilerInput(OpenQASMProgram(source)), environment);
+    auto result = runDefaultPipeline(
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)), environment);
     ASSERT_TRUE(static_cast<bool>(result))
         << llvm::toString(result.takeError());
     const StringRef qasm = std::get<OpenQASMProgram>(*result).source();
@@ -413,7 +414,7 @@ TEST(ResonatorRouting, RawAdaptiveQIRSchedulesReadoutAfterMoves) {
       llvm::cantFail(
           PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive)));
   auto output = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(EARLY_MEASUREMENT_SOURCE)),
+      llvm::cantFail(QCProgram::fromOpenQASMString(EARLY_MEASUREMENT_SOURCE)),
       ProgramFormat::QIRAdaptive, environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   auto ir = std::move(std::get<QIRProgram>(*output)).intoLLVMIR();
@@ -546,8 +547,9 @@ TEST(ResonatorPlacement, RejectsDisjointGateAndReadoutSites) {
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::forProgramFormat(
                   ProgramFormat::QIRAdaptive)));
-  auto output = runDefaultPipeline(CompilerInput(OpenQASMProgram(BELL_SOURCE)),
-                                   ProgramFormat::QIRAdaptive, environment);
+  auto output = runDefaultPipeline(
+      llvm::cantFail(QCProgram::fromOpenQASMString(BELL_SOURCE)),
+      ProgramFormat::QIRAdaptive, environment);
   ASSERT_FALSE(static_cast<bool>(output));
   EXPECT_TRUE(
       llvm::StringRef(llvm::toString(output.takeError()))
@@ -590,7 +592,7 @@ TEST(ResonatorPlacement, KeepsLargestConnectedComponentAndDropsOversizedGates) {
         target, llvm::cantFail(
                     PayloadSpecification::create({.id = "qasm3"}, {}, true)));
     auto output = runDefaultPipeline(
-        CompilerInput(OpenQASMProgram(
+        llvm::cantFail(QCProgram::fromOpenQASMString(
             "OPENQASM 3; include \"stdgates.inc\"; "
             "qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;")),
         ProgramFormat::QC, environment);

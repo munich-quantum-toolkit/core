@@ -76,7 +76,6 @@ TEST(IQMJSONPipelineTest, CompilesInputFormatsForAnExplicitTarget) {
   inputs.emplace_back(std::move(*qc));
   inputs.emplace_back(std::move(*qco));
   inputs.emplace_back(std::move(*jeff));
-  inputs.emplace_back(OpenQASMProgram(source.str()));
   for (auto& input : inputs) {
     SCOPED_TRACE(input.index());
     auto output = runDefaultPipeline(std::move(input), makeIQMEnvironment());
@@ -106,11 +105,11 @@ TEST(IQMJSONPipelineTest, DiscardsPhaseForTheRequestedIQMOutput) {
   const TargetEnvironment environment(
       target, llvm::cantFail(PayloadSpecification::forProgramFormat(
                   ProgramFormat::OpenQASM3)));
-  auto output =
-      runDefaultPipeline(OpenQASMProgram("OPENQASM 3; qubit q; bit b; "
-                                         "gphase(0.25); r(0.2, 0.1) q; "
-                                         "b = measure q;"),
-                         ProgramFormat::IQMJSON, environment);
+  auto output = runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(
+                                       "OPENQASM 3; qubit q; bit b; "
+                                       "gphase(0.25); r(0.2, 0.1) q; "
+                                       "b = measure q;")),
+                                   ProgramFormat::IQMJSON, environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
@@ -153,7 +152,8 @@ TEST(IQMJSONPipelineTest, PreservesReversedStoresToDistinctOutputRegisters) {
 }
 
 TEST(IQMJSONPipelineTest, UnrollsLoopsAndSynthesizesIQMBasis) {
-  auto output = runDefaultPipeline(CompilerInput(OpenQASMProgram(R"qasm(
+  auto output =
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
     OPENQASM 3.0;
     include "stdgates.inc";
     qubit[2] q;
@@ -162,7 +162,7 @@ TEST(IQMJSONPipelineTest, UnrollsLoopsAndSynthesizesIQMBasis) {
     cx q[0], q[1];
     result = measure q;
   )qasm")),
-                                   makeIQMEnvironment());
+                         makeIQMEnvironment());
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));
@@ -219,7 +219,8 @@ TEST(IQMJSONPipelineTest, DelaysIndependentReadoutUntilRoutedGatesFinish) {
       })));
   const TargetEnvironment environment(
       target, makeIQMEnvironment().payloadSpecification());
-  auto output = runDefaultPipeline(CompilerInput(OpenQASMProgram(R"qasm(
+  auto output =
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(R"qasm(
     OPENQASM 3.0;
     include "stdgates.inc";
     qubit[3] q;
@@ -231,7 +232,7 @@ TEST(IQMJSONPipelineTest, DelaysIndependentReadoutUntilRoutedGatesFinish) {
     a_0 = measure q[1];
     a[0] = measure q[2];
   )qasm")),
-                                   environment);
+                         environment);
   ASSERT_TRUE(static_cast<bool>(output)) << llvm::toString(output.takeError());
   const auto circuit = llvm::cantFail(
       llvm::json::parse(std::get<IQMJSONProgram>(*output).source()));

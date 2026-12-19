@@ -1580,8 +1580,9 @@ TEST(MergeSingleQubitRotations, CancelsAcrossTheWholeRun) {
   for (int i = 0; i < 10; ++i) {
     source += "z $2; cx $2,$3;";
   }
-  auto result = value(runDefaultPipeline(OpenQASMProgram(std::move(source)),
-                                         ProgramFormat::QCOOptimized));
+  auto result =
+      value(runDefaultPipeline(value(QCProgram::fromOpenQASMString(source)),
+                               ProgramFormat::QCOOptimized));
   const auto& program = std::get<QCOProgram>(result);
   EXPECT_EQ(program.numSingleQubitGates(), 0U);
   EXPECT_EQ(program.numTwoQubitGates(), 1U);
@@ -1611,7 +1612,7 @@ TEST(MergeSingleQubitRotations, SharesRepeatedAngleSums) {
 }
 
 TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
-  OpenQASMProgram input(R"(
+  auto input = value(QCProgram::fromOpenQASMString(R"(
     OPENQASM 3; include "stdgates.inc";
     input float a;
     rz(a) $0;
@@ -1624,7 +1625,7 @@ TEST(MergeSingleQubitRotations, PreservesAdjacentFusionAndOpenQASMExport) {
     cx $1, $2;
     rz(0.31) $1;
     rx(0.4) $2;
-  )");
+  )"));
   auto result =
       value(runDefaultPipeline(std::move(input), ProgramFormat::OpenQASM3));
   auto program = value(QCProgram::fromOpenQASMString(

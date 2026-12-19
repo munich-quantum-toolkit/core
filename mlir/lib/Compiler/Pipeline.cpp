@@ -65,7 +65,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -591,18 +590,7 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   const bool fromJeff = std::holds_alternative<JeffProgram>(program);
   const bool openQASMOutput =
       output == ProgramFormat::OpenQASM2 || output == ProgramFormat::OpenQASM3;
-  auto storage = std::visit(
-      // Every program branch forwards the consumed value.
-      // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-      []<typename T>(T&& value) -> ProgramAccess::Storage {
-        if constexpr (std::is_base_of_v<Program, std::remove_cvref_t<T>>) {
-          return ProgramAccess::release(std::forward<T>(value));
-        } else {
-          llvm_unreachable(
-              "OpenQASM inputs are imported before running passes");
-        }
-      },
-      std::move(program));
+  auto storage = std::visit(ProgramAccess::release, std::move(program));
   auto moduleOp = *storage.mod;
   std::optional<llvm::ThreadPoolTaskGroup> cleanup;
   // Target compilation composes input layouts. Untargeted optimization
@@ -742,42 +730,6 @@ runDefaultPipelineImpl(CompilerInput program, ProgramFormat output,
   return exported;
 }
 
-static llvm::Error importOpenQASM(CompilerInput& program) {
-  if (auto* source = std::get_if<OpenQASMProgram>(&program)) {
-    auto qc = QCProgram::fromOpenQASMString(source->source());
-    if (!qc) {
-      return qc.takeError();
-    }
-    program = std::move(*qc);
-  }
-  return llvm::Error::success();
-}
-
-static std::shared_ptr<MLIRContext> contextOf(const CompilerInput& program) {
-  return std::visit(
-      [](const auto& value) -> std::shared_ptr<MLIRContext> {
-        if constexpr (std::is_base_of_v<Program,
-                                        std::remove_cvref_t<decltype(value)>>) {
-          return value.context();
-        } else {
-          llvm_unreachable("OpenQASM inputs must be imported first");
-        }
-      },
-      program);
-}
-
-llvm::Error
-withActionTrace(CompilerInput& program, const CompilationOptions& options,
-                function_ref<llvm::Error(const CompilationOptions&)> run) {
-  if (!options.traceFile) {
-    return run(options);
-  }
-  if (auto error = importOpenQASM(program)) {
-    return error;
-  }
-  return ::withActionTrace(*contextOf(program), options, run);
-}
-
 static Expected<CompilerProgram>
 runNativePipeline(CompilerInput program, ProgramFormat output,
                   const TargetEnvironment* environment,
@@ -793,8 +745,7 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
                              "explicit native IQM operations");
   }
   if (output == ProgramFormat::QCImport &&
-      !std::holds_alternative<QCProgram>(program) &&
-      !std::holds_alternative<OpenQASMProgram>(program)) {
+      !std::holds_alternative<QCProgram>(program)) {
     return createStringError(
         std::errc::invalid_argument,
         "QCImport output is only available for QC or OpenQASM input");
@@ -819,14 +770,11 @@ runNativePipeline(CompilerInput program, ProgramFormat output,
       return std::move(error);
     }
   }
+  const auto context = std::visit(&Program::context, program);
   return withActionTrace<CompilerProgram>(
-      program, options,
+      *context, options,
       [&](const CompilationOptions& pipelineOptions)
           -> Expected<CompilerProgram> {
-        if (auto error = importOpenQASM(program)) {
-          return std::move(error);
-        }
-        const auto context = contextOf(program);
         CompilerDiagnostics diagnostics(context.get());
         auto result =
             runDefaultPipelineImpl(std::move(program), output, environment,

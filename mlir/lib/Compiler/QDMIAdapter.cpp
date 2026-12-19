@@ -65,6 +65,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using llvm::createStringError;
@@ -1052,8 +1053,9 @@ CompiledProgram::compile(CompilerInput program,
     return createStringError(std::errc::invalid_argument,
                              "Executable programs require a device target");
   }
+  const auto context = std::visit(&Program::context, program);
   return withActionTrace<CompiledProgram>(
-      program, options,
+      *context, options,
       [&](const CompilationOptions& stepOptions) -> Expected<CompiledProgram> {
         auto native = runDefaultPipeline(std::move(program), ProgramFormat::QC,
                                          environment, stepOptions);

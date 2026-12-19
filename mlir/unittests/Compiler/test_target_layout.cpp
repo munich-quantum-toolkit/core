@@ -2011,9 +2011,9 @@ TEST_F(CompilerPipelineTest, RestrictedNativeExtraDoesNotBlockDecomposition) {
             llvm::cantFail(Capability::create("measure", 1, 0)),
         })));
     auto result = runDefaultPipeline(
-        CompilerInput{OpenQASMProgram(
+        llvm::cantFail(QCProgram::fromOpenQASMString(
             "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-            "h q[0]; rccx q[2], q[1], q[0]; c = measure q;")},
+            "h q[0]; rccx q[2], q[1], q[0]; c = measure q;")),
         TargetEnvironment(target,
                           llvm::cantFail(PayloadSpecification::forProgramFormat(
                               ProgramFormat::OpenQASM3))));
@@ -2331,7 +2331,7 @@ TEST_F(CompilerPipelineTest, IndexedPlacementRetainsTargetAndPayloadChecks) {
   for (const auto format :
        {ProgramFormat::QIRAdaptive, ProgramFormat::OpenQASM3}) {
     auto result = runDefaultPipeline(
-        CompilerInput{OpenQASMProgram(source)},
+        llvm::cantFail(QCProgram::fromOpenQASMString(source)),
         TargetEnvironment(
             target,
             llvm::cantFail(PayloadSpecification::forProgramFormat(format))));
