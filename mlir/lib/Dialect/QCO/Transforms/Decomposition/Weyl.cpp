@@ -90,50 +90,49 @@ static constexpr Matrix4x4 CANONICAL_CONTROLLED_Z =
 const TwoQubitBasisDecomposer&
 cachedNativeBasisDecomposer(const CompilerTarget::GateKind entangler) {
   using GateKind = CompilerTarget::GateKind;
+  const auto create = [](const Matrix4x4& matrix) {
+    const auto decomposer = TwoQubitBasisDecomposer::create(matrix);
+    if (!decomposer) {
+      llvm::reportFatalInternalError("invalid native synthesis basis");
+    }
+    return *decomposer;
+  };
   switch (entangler) {
   case GateKind::RXX: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(
-            RXXOp::unitaryMatrix(std::numbers::pi / 2.0), 1.0);
+    static const auto DECOMPOSER =
+        create(RXXOp::unitaryMatrix(std::numbers::pi / 2.0));
     return DECOMPOSER;
   }
   case GateKind::RYY: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(
-            RYYOp::unitaryMatrix(std::numbers::pi / 2.0), 1.0);
+    static const auto DECOMPOSER =
+        create(RYYOp::unitaryMatrix(std::numbers::pi / 2.0));
     return DECOMPOSER;
   }
   case GateKind::RZX: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(
-            RZXOp::unitaryMatrix(std::numbers::pi / 2.0), 1.0);
+    static const auto DECOMPOSER =
+        create(RZXOp::unitaryMatrix(std::numbers::pi / 2.0));
     return DECOMPOSER;
   }
   case GateKind::RZZ: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(
-            RZZOp::unitaryMatrix(std::numbers::pi / 2.0), 1.0);
+    static const auto DECOMPOSER =
+        create(RZZOp::unitaryMatrix(std::numbers::pi / 2.0));
     return DECOMPOSER;
   }
   case GateKind::ISWAP: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(iSWAPOp::getUnitaryMatrix(), 1.0);
+    static const auto DECOMPOSER = create(iSWAPOp::getUnitaryMatrix());
     return DECOMPOSER;
   }
   case GateKind::CP:
   case GateKind::CZ: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(CANONICAL_CONTROLLED_Z, 1.0);
+    static const auto DECOMPOSER = create(CANONICAL_CONTROLLED_Z);
     return DECOMPOSER;
   }
   case GateKind::CX: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(CANONICAL_CONTROLLED_X, 1.0);
+    static const auto DECOMPOSER = create(CANONICAL_CONTROLLED_X);
     return DECOMPOSER;
   }
   case GateKind::ECR: {
-    static const TwoQubitBasisDecomposer DECOMPOSER =
-        TwoQubitBasisDecomposer::create(ECROp::getUnitaryMatrix(), 1.0);
+    static const auto DECOMPOSER = create(ECROp::getUnitaryMatrix());
     return DECOMPOSER;
   }
   default:
@@ -1044,8 +1043,7 @@ decomposeUnitary2QWeyl(const TwoQubitWeylDecomposition& target,
   if (entangler.gate == CompilerTarget::GateKind::SQRTISWAP) {
     return decomposeSqrtISwap(target, seed);
   }
-  return cachedNativeBasisDecomposer(entangler.gate)
-      .twoQubitDecompose(target, std::nullopt);
+  return cachedNativeBasisDecomposer(entangler.gate).twoQubitDecompose(target);
 }
 
 uint8_t countUnitary2QWeyl(std::array<double, 3> coordinates,

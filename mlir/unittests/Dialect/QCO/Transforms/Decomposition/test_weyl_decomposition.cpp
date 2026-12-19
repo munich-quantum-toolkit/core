@@ -333,7 +333,7 @@ TEST(WeylDecompositionStandalone, NearUnitaryNonconvergenceReturnsFailure) {
   EXPECT_FALSE(TwoQubitWeylDecomposition::create(target, std::nullopt));
   EXPECT_FALSE(
       TwoQubitWeylDecomposition::create(target, WEYL_DEFAULT_FIDELITY));
-  EXPECT_FALSE(decomposeTwoQubitWithBasis(target, TWO_QUBIT_CONTROLLED_X01));
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(target));
   for (const auto entangler : {
            CompilerTarget::Entangler{.gate = CompilerTarget::GateKind::CX},
            CompilerTarget::Entangler{
@@ -378,16 +378,12 @@ INSTANTIATE_TEST_SUITE_P(TwoQubitMatrices, WeylDecompositionTest,
 INSTANTIATE_TEST_SUITE_P(SpecializedMatrices, WeylDecompositionTest,
                          specializedMatrixCases());
 
-TEST_P(BasisDecomposerTest, ReconstructsWithinRequestedFidelity) {
-  for (const double fidelity : {1.0, WEYL_DEFAULT_FIDELITY}) {
-    const auto decomposer =
-        TwoQubitBasisDecomposer::create(basisMatrix, fidelity);
-    const auto decomposed =
-        decomposer.twoQubitDecompose(*targetDecomposition, std::nullopt);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrix)
-                    .isApprox(target, WEYL_TOLERANCE));
-  }
+TEST_P(BasisDecomposerTest, ReconstructsTarget) {
+  const auto decomposer = TwoQubitBasisDecomposer::create(basisMatrix);
+  ASSERT_TRUE(decomposer);
+  const auto decomposed = decomposer->twoQubitDecompose(*targetDecomposition);
+  EXPECT_TRUE(
+      unitaryMatrix(decomposed, basisMatrix).isApprox(target, WEYL_TOLERANCE));
 }
 
 TEST(BasisDecomposerTest, Random) {
@@ -397,9 +393,11 @@ TEST(BasisDecomposerTest, Random) {
       TWO_QUBIT_CONTROLLED_X10,
   };
   const std::array decomposers{
-      TwoQubitBasisDecomposer::create(basisMatrices[0], 1.0),
-      TwoQubitBasisDecomposer::create(basisMatrices[1], 1.0),
+      TwoQubitBasisDecomposer::create(basisMatrices[0]),
+      TwoQubitBasisDecomposer::create(basisMatrices[1]),
   };
+  ASSERT_TRUE(decomposers[0]);
+  ASSERT_TRUE(decomposers[1]);
   std::uniform_int_distribution<std::size_t> distBasisGate{0, 1};
 
   for (int i = 0; i < 2000; ++i) {
@@ -408,123 +406,41 @@ TEST(BasisDecomposerTest, Random) {
         originalMatrix, std::optional<double>{1.0});
     ASSERT_TRUE(targetDecomposition.has_value());
     const auto basis = distBasisGate(rng);
-    const auto decomposed = decomposers[basis].twoQubitDecompose(
-        *targetDecomposition, std::nullopt);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_TRUE(unitaryMatrix(*decomposed, basisMatrices[basis])
+    const auto decomposed =
+        decomposers[basis]->twoQubitDecompose(*targetDecomposition);
+    EXPECT_TRUE(unitaryMatrix(decomposed, basisMatrices[basis])
                     .isApprox(originalMatrix, WEYL_TOLERANCE));
   }
 }
 
-TEST(BasisDecomposerNumBasisTest, PrefersZeroBasisUsesForIdentityTarget) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const Matrix4x4 target = Matrix4x4::identity();
-  for (double fidelity : {0.0, 1.0}) {
-    const auto decomposer = TwoQubitBasisDecomposer::create(basis, fidelity);
-    const auto decomposed = decomposer.decomposeTarget(target);
-    ASSERT_TRUE(decomposed.has_value());
-    EXPECT_EQ(decomposed->numBasisUses, 0);
-    EXPECT_TRUE(
-        unitaryMatrix(*decomposed, basis).isApprox(target, WEYL_TOLERANCE));
-  }
+TEST(BasisDecomposerTest, RejectsNonSuperControlledBases) {
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(
+      RZZOp::unitaryMatrix(std::numbers::pi / 2. - 1e-9)));
+  EXPECT_FALSE(TwoQubitBasisDecomposer::create(
+      TwoQubitWeylDecomposition::getCanonicalMatrix(std::numbers::pi / 4., .2,
+                                                    .1)));
 }
 
 TEST(BasisDecomposerTest, PreservesResolvableAnglesAtUnitFidelity) {
   constexpr double delta = 1e-8;
   const auto& basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto decomposer = TwoQubitBasisDecomposer::create(basis, 1.);
+  const auto decomposer = TwoQubitBasisDecomposer::create(basis);
+  ASSERT_TRUE(decomposer);
   for (const auto& [target, count] : {
+           std::pair{Matrix4x4::identity(), 0U},
+           std::pair{basis, 1U},
            std::pair{RZZOp::unitaryMatrix(delta), 2U},
            std::pair{RZZOp::unitaryMatrix(std::numbers::pi / 2. - delta), 2U},
            std::pair{
                TwoQubitWeylDecomposition::getCanonicalMatrix(.4, .2, -delta),
                3U},
        }) {
-    const auto exact = decomposer.decomposeTarget(target);
-    ASSERT_TRUE(exact);
-    EXPECT_EQ(exact->numBasisUses, count);
-    EXPECT_TRUE(unitaryMatrix(*exact, basis).isApprox(target, WEYL_TOLERANCE));
-  }
-  const auto approximate = TwoQubitBasisDecomposer::create(basis, .99)
-                               .decomposeTarget(RZZOp::unitaryMatrix(delta));
-  ASSERT_TRUE(approximate);
-  EXPECT_EQ(approximate->numBasisUses, 0U);
-}
-
-TEST(BasisDecomposerTest, CachedDecomposerMatchesOneShotAcrossTargets) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto cachedDecomposer = TwoQubitBasisDecomposer::create(basis, 1.0);
-  const mlir::SmallVector<Matrix4x4, 3> targets{
-      Matrix4x4::identity(),
-      TWO_QUBIT_CONTROLLED_X01,
-      Matrix4x4::kron(RXOp::unitaryMatrix(0.2), RYOp::unitaryMatrix(0.3)) *
-          TwoQubitWeylDecomposition::getCanonicalMatrix(0.1, 0.2, 0.3) *
-          Matrix4x4::kron(RZOp::unitaryMatrix(0.1), Matrix2x2::identity()),
-  };
-  for (const Matrix4x4& target : targets) {
-    const auto oneShot = decomposeTwoQubitWithBasis(target, basis);
-    const auto cached = cachedDecomposer.decomposeTarget(target);
-    ASSERT_TRUE(oneShot.has_value());
-    ASSERT_TRUE(cached.has_value());
-    EXPECT_TRUE(
-        unitaryMatrix(*oneShot, basis).isApprox(target, WEYL_TOLERANCE));
-    EXPECT_TRUE(unitaryMatrix(*cached, basis).isApprox(target, WEYL_TOLERANCE));
-    EXPECT_EQ(cached->numBasisUses, oneShot->numBasisUses);
-    EXPECT_EQ(cached->singleQubitFactors.size(),
-              oneShot->singleQubitFactors.size());
-  }
-}
-
-TEST(BasisDecomposerTest, SelectsSupportedCountsForNonSuperControlledBases) {
-  for (const auto& [basis, fidelity] : {
-           std::pair{RZZOp::unitaryMatrix(0.5), 0.97},
-           std::pair{RZZOp::unitaryMatrix(std::numbers::pi / 2. - 1e-9), .99},
-           std::pair{
-               TwoQubitWeylDecomposition::getCanonicalMatrix(0.25, 0.24, 0.23),
-               0.9},
-       }) {
-    for (const double basisFidelity : {0., fidelity, 1.}) {
-      SCOPED_TRACE(basisFidelity);
-      const auto decomposer =
-          TwoQubitBasisDecomposer::create(basis, basisFidelity);
-      const auto automatic = decomposer.decomposeTarget(basis);
-      ASSERT_TRUE(automatic);
-      const uint8_t expectedCount = basisFidelity == 0. ? 0 : 1;
-      EXPECT_EQ(automatic->numBasisUses, expectedCount);
-      const auto forced = decomposer.decomposeTarget(basis, expectedCount);
-      ASSERT_TRUE(forced);
-      const auto reconstructed = unitaryMatrix(*automatic, basis);
-      EXPECT_TRUE(reconstructed.isApprox(unitaryMatrix(*forced, basis),
-                                         WEYL_TOLERANCE));
-      if (expectedCount == 1) {
-        EXPECT_TRUE(reconstructed.isApprox(basis, WEYL_TOLERANCE));
-      }
-      for (const uint8_t count : {2, 3, 4}) {
-        EXPECT_FALSE(decomposer.decomposeTarget(basis, count));
-      }
-    }
-  }
-}
-
-TEST(BasisDecomposerForcedCountTest, ReconstructsWithEverySupportedCount) {
-  const Matrix4x4 basis = TWO_QUBIT_CONTROLLED_X01;
-  const auto decomposer = TwoQubitBasisDecomposer::create(basis, 1.0);
-  for (const uint8_t count : {0, 1, 2, 3, 4}) {
-    SCOPED_TRACE(count);
-    const auto target = count == 0 ? Matrix4x4::identity() : basis;
-    const auto weyl = TwoQubitWeylDecomposition::create(target, 1.0);
+    const auto weyl = TwoQubitWeylDecomposition::create(target, 1.);
     ASSERT_TRUE(weyl);
-    const auto decomposed = decomposer.twoQubitDecompose(*weyl, count);
-    if (count == 4) {
-      EXPECT_FALSE(decomposed);
-      continue;
-    }
-    ASSERT_TRUE(decomposed);
-    EXPECT_EQ(decomposed->numBasisUses, count);
-    EXPECT_EQ(decomposed->singleQubitFactors.size(),
-              singleQubitFactorCount(count));
-    EXPECT_TRUE(
-        unitaryMatrix(*decomposed, basis).isApprox(target, WEYL_TOLERANCE));
+    const auto exact = decomposer->twoQubitDecompose(*weyl);
+    EXPECT_EQ(exact.numBasisUses, count);
+    EXPECT_EQ(exact.singleQubitFactors.size(), singleQubitFactorCount(count));
+    EXPECT_TRUE(unitaryMatrix(exact, basis).isApprox(target, WEYL_TOLERANCE));
   }
 }
 

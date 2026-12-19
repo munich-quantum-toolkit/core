@@ -206,46 +206,18 @@ unitaryMatrix(const TwoQubitNativeDecomposition& decomposition,
 ///       indicating that they have been altered from the originals.
 class TwoQubitBasisDecomposer {
 public:
-  /// Precomputes basis-gate data for repeated target decompositions.
-  ///
-  /// Creation performs a full Weyl decomposition of @p basisMatrix and
-  /// precomputes the single-qubit templates used by @ref twoQubitDecompose.
-  /// Reuse one instance for many targets that share the same entangler
-  /// (e.g. CX) via @ref decomposeTarget.
-  [[nodiscard]] static TwoQubitBasisDecomposer
-  create(const Matrix4x4& basisMatrix, double basisFidelity);
+  /// Precomputes the single-qubit templates for a super-controlled basis
+  /// (Weyl coordinates π/4, b, 0). Returns `std::nullopt` if decomposition
+  /// fails or the gate does not have this form.
+  [[nodiscard]] static std::optional<TwoQubitBasisDecomposer>
+  create(const Matrix4x4& basisMatrix);
 
-  /// Decomposes a target Weyl decomposition into single-qubit factors and
-  /// basis-gate uses.
-  ///
-  /// @param targetDecomposition Weyl decomposition of the target unitary.
-  /// @param numBasisGateUses Requested number of basis-gate applications in
-  /// `{0, 1, 2, 3}`. Pass `std::nullopt` to pick the count that maximizes
-  /// the average gate fidelity weighted by `basisFidelity` per use. Counts
-  /// `{0, 1, 2, 3}` are supported for a super-controlled basis and `{0, 1}`
-  /// otherwise.
-  /// @return A native decomposition on success, or `std::nullopt` when the
-  /// requested count is unsupported (e.g. more than one basis gate for a
-  /// non-super-controlled basis, or a value outside `{0, 1, 2, 3}`).
-  [[nodiscard]] std::optional<TwoQubitNativeDecomposition>
-  twoQubitDecompose(const TwoQubitWeylDecomposition& targetDecomposition,
-                    std::optional<std::uint8_t> numBasisGateUses) const;
+  /// Synthesizes the target Weyl factors with the fewest basis gates.
+  [[nodiscard]] TwoQubitNativeDecomposition
+  twoQubitDecompose(const TwoQubitWeylDecomposition& target) const;
 
-  /// Selects the supported count that maximizes fidelity, as in @ref
-  /// twoQubitDecompose.
-  ///
-  /// Coordinates must come from a successful Weyl decomposition.
+  /// Counts the basis gates needed for the given Weyl coordinates.
   [[nodiscard]] uint8_t numBasisGates(std::array<double, 3> coordinates) const;
-
-  /// Decomposes @p targetUnitary using this cached basis decomposer.
-  ///
-  /// Only the target undergoes Weyl decomposition; basis precomputation from
-  /// @ref create is reused. Returns `std::nullopt` if the target's numerical
-  /// decomposition fails or the requested basis-gate count is unsupported.
-  [[nodiscard]] std::optional<TwoQubitNativeDecomposition>
-  decomposeTarget(const Matrix4x4& targetUnitary,
-                  std::optional<std::uint8_t> numBasisGateUses = std::nullopt,
-                  uint64_t seed = 2023) const;
 
   /// Emit RXX(x) RYY(y) RZZ(z), conjugated by local Clifford frames, with three
   /// applications of a super-controlled fixed basis gate.
@@ -334,27 +306,13 @@ private:
 
   TwoQubitBasisDecomposer() = default;
 
-  double basisFidelity{};
   TwoQubitWeylDecomposition basisWeyl;
-  bool isSuperControlled{};
   SmbPrecomputed smb{};
 };
 
 /// Cached templates for a native fixed gate or a Pauli rotation at pi/2.
 [[nodiscard]] const TwoQubitBasisDecomposer&
 cachedNativeBasisDecomposer(CompilerTarget::GateKind entangler);
-
-/// Decomposes a target two-qubit unitary using the given basis gate.
-///
-/// Builds a fresh basis decomposer per call. For a fixed basis gate decomposed
-/// many times, prefer caching `TwoQubitBasisDecomposer::create(basisMatrix,
-/// basisFidelity)` and calling `TwoQubitBasisDecomposer::decomposeTarget` for
-/// each target.
-[[nodiscard]] std::optional<TwoQubitNativeDecomposition>
-decomposeTwoQubitWithBasis(
-    const Matrix4x4& target, const Matrix4x4& basisMatrix,
-    double basisFidelity = 1.0,
-    std::optional<std::uint8_t> numBasisUses = std::nullopt);
 
 /// Result of two-qubit synthesis, including its accumulated phase.
 struct SynthesizedUnitary2Q {
