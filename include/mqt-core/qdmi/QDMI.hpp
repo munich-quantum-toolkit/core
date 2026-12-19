@@ -1059,18 +1059,18 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_NAME
   [[nodiscard]] llvm::Expected<std::string>
-  getName(const std::vector<Site>& sites = {},
-          const std::vector<double>& params = {}) const;
+  getName(std::span<const Site> sites = {},
+          std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_QUBITSNUM
   [[nodiscard]] llvm::Expected<std::optional<size_t>>
-  getQubitsNum(const std::vector<Site>& sites = {},
-               const std::vector<double>& params = {}) const;
+  getQubitsNum(std::span<const Site> sites = {},
+               std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_PARAMETERSNUM
   [[nodiscard]] llvm::Expected<size_t>
-  getParametersNum(const std::vector<Site>& sites = {},
-                   const std::vector<double>& params = {}) const;
+  getParametersNum(std::span<const Site> sites = {},
+                   std::span<const double> params = {}) const;
 
   /// Each alternative gives one inclusive (lower, upper) range per parameter,
   /// in parameter order.
@@ -1083,28 +1083,28 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_DURATION
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getDuration(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getDuration(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_FIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getFidelity(const std::vector<Site>& sites = {},
-              const std::vector<double>& params = {}) const;
+  getFidelity(std::span<const Site> sites = {},
+              std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_INTERACTIONRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getInteractionRadius(const std::vector<Site>& sites = {},
-                       const std::vector<double>& params = {}) const;
+  getInteractionRadius(std::span<const Site> sites = {},
+                       std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_BLOCKINGRADIUS
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getBlockingRadius(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getBlockingRadius(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_IDLINGFIDELITY
   [[nodiscard]] llvm::Expected<std::optional<double>>
-  getIdlingFidelity(const std::vector<Site>& sites = {},
-                    const std::vector<double>& params = {}) const;
+  getIdlingFidelity(std::span<const Site> sites = {},
+                    std::span<const double> params = {}) const;
 
   /// @see QDMI_OPERATION_PROPERTY_ISAPPLICABLEEVERYWHERE
   [[nodiscard]] llvm::Expected<std::optional<bool>>
@@ -1137,8 +1137,8 @@ public:
 
   /// @see QDMI_OPERATION_PROPERTY_MEANSHUTTLINGSPEED
   [[nodiscard]] llvm::Expected<std::optional<uint64_t>>
-  getMeanShuttlingSpeed(const std::vector<Site>& sites = {},
-                        const std::vector<double>& params = {}) const;
+  getMeanShuttlingSpeed(std::span<const Site> sites = {},
+                        std::span<const double> params = {}) const;
 
   /// Queries an implementation-defined custom operation property.
   ///
@@ -1152,8 +1152,8 @@ public:
   template <custom_property_value T>
   [[nodiscard]] llvm::Expected<std::optional<T>>
   queryCustomProperty(const CustomProperty property,
-                      const std::vector<Site>& sites = {},
-                      const std::vector<double>& params = {}) const {
+                      std::span<const Site> sites = {},
+                      std::span<const double> params = {}) const {
     auto qdmiPropertyResult =
         detail::customProperty(property, QDMI_OPERATION_PROPERTY_CUSTOM1);
     if (!qdmiPropertyResult) {
@@ -1182,9 +1182,8 @@ private:
   /// Query an operation property.
   template <typename T>
   [[nodiscard]] llvm::Expected<T>
-  queryProperty(const QDMI_Operation_Property prop,
-                const std::vector<Site>& sites,
-                const std::vector<double>& params) const {
+  queryProperty(const QDMI_Operation_Property prop, std::span<const Site> sites,
+                std::span<const double> params) const {
     return detail::queryProperty<T>(propertyQuery(prop, sites, params),
                                     llvm::Twine("Querying ") +
                                         qdmi::toString(prop));

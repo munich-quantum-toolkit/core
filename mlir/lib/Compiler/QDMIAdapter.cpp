@@ -198,8 +198,8 @@ struct OperationProperties {
 
 [[nodiscard]] static Expected<OperationCalibration>
 snapshotOperationCalibration(const qdmi::Operation& operation,
-                             const std::vector<qdmi::Site>& sites,
-                             const std::vector<double>& parameters) {
+                             ArrayRef<qdmi::Site> sites,
+                             ArrayRef<double> parameters) {
   auto duration = operation.getDuration(sites, parameters);
   if (!duration) {
     return duration.takeError();
@@ -216,7 +216,7 @@ snapshotOperationProperties(const qdmi::Operation& operation,
                             const OperationApplicability& applicability,
                             ArrayRef<qdmi::Site> deviceSites,
                             SiteIndices& indices, bool includeCalibration,
-                            const std::vector<double>& parameters) {
+                            ArrayRef<double> parameters) {
   OperationProperties result;
   if (includeCalibration) {
     auto defaults = snapshotOperationCalibration(operation, {}, parameters);
@@ -244,16 +244,14 @@ snapshotOperationProperties(const qdmi::Operation& operation,
   }
   bool retainTuples = !applicability.everywhere;
   result.placements.reserve(flattenedSites.size() / arity);
-  std::vector<qdmi::Site> sites;
   SmallVector<CompilerTarget::SiteId, 2> siteIds;
   siteIds.reserve(arity);
   for (size_t offset = 0; offset < flattenedSites.size(); offset += arity) {
     const auto locus = flattenedSites.slice(offset, arity);
     OperationCalibration overrides;
     if (includeCalibration) {
-      sites.assign(locus.begin(), locus.end());
       auto calibration =
-          snapshotOperationCalibration(operation, sites, parameters);
+          snapshotOperationCalibration(operation, locus, parameters);
       if (!calibration) {
         return calibration.takeError();
       }

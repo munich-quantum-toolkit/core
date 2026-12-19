@@ -1337,8 +1337,8 @@ TEST(DeviceRegistrationTest,
   const auto firstOperations = value(first.getOperations());
   ASSERT_EQ(firstOperations.size(), 1);
   EXPECT_EQ(value(firstOperations[0].getName()), "r");
-  EXPECT_EQ(value(firstOperations[0].getDuration({firstSites[0]})), 7);
-  EXPECT_EQ(value(firstOperations[0].getFidelity({firstSites[0]})), 0.8);
+  EXPECT_EQ(value(firstOperations[0].getDuration(firstSites)), 7);
+  EXPECT_EQ(value(firstOperations[0].getFidelity(firstSites)), 0.8);
   EXPECT_EQ(value(second.getName()), "SC runtime two");
   EXPECT_EQ(value(second.getQubitsNum()), 2);
   const auto secondCouplingMap = value(second.getCouplingMap());

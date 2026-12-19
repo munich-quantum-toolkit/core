@@ -867,24 +867,27 @@ when the custom slot is unsupported.)pb");
       "An operation represents a quantum operation that can be performed on a "
       "quantum device.");
 
-  operation.def("name", bindResult(&qdmi::Operation::getName),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the name of the operation.");
+  const auto bindPlacementProperty = [&](const char* name, auto getter,
+                                         const char* doc) {
+    operation.def(
+        name,
+        [getter](const qdmi::Operation& self,
+                 const std::vector<qdmi::Site>& sites,
+                 const std::vector<double>& params) {
+          return bindings::invoke(getter, self, sites, params);
+        },
+        nb::call_guard<nb::gil_scoped_release>(),
+        "sites"_a.sig("...") = std::vector<qdmi::Site>{},
+        "params"_a.sig("...") = std::vector<double>{}, doc);
+  };
+  bindPlacementProperty("name", &qdmi::Operation::getName,
+                        "Returns the name of the operation.");
 
-  operation.def("qubits_num", bindResult(&qdmi::Operation::getQubitsNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of qubits the operation acts on.");
+  bindPlacementProperty("qubits_num", &qdmi::Operation::getQubitsNum,
+                        "Returns the number of qubits the operation acts on.");
 
-  operation.def("parameters_num",
-                bindResult(&qdmi::Operation::getParametersNum),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the number of parameters the operation has.");
+  bindPlacementProperty("parameters_num", &qdmi::Operation::getParametersNum,
+                        "Returns the number of parameters the operation has.");
 
   operation.def("parameter_domain",
                 bindResult(&qdmi::Operation::getParameterDomain),
@@ -892,38 +895,21 @@ when the custom slot is unsupported.)pb");
                 "Return the operation's parameter domain. An empty list means "
                 "its numeric parameters are unrestricted.");
 
-  operation.def("duration", bindResult(&qdmi::Operation::getDuration),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the duration of the operation.");
+  bindPlacementProperty("duration", &qdmi::Operation::getDuration,
+                        "Returns the duration of the operation.");
 
-  operation.def("fidelity", bindResult(&qdmi::Operation::getFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the fidelity of the operation.");
+  bindPlacementProperty("fidelity", &qdmi::Operation::getFidelity,
+                        "Returns the fidelity of the operation.");
 
-  operation.def("interaction_radius",
-                bindResult(&qdmi::Operation::getInteractionRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the interaction radius of the operation.");
+  bindPlacementProperty("interaction_radius",
+                        &qdmi::Operation::getInteractionRadius,
+                        "Returns the interaction radius of the operation.");
 
-  operation.def("blocking_radius",
-                bindResult(&qdmi::Operation::getBlockingRadius),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the blocking radius of the operation.");
+  bindPlacementProperty("blocking_radius", &qdmi::Operation::getBlockingRadius,
+                        "Returns the blocking radius of the operation.");
 
-  operation.def("idling_fidelity",
-                bindResult(&qdmi::Operation::getIdlingFidelity),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the idling fidelity of the operation.");
+  bindPlacementProperty("idling_fidelity", &qdmi::Operation::getIdlingFidelity,
+                        "Returns the idling fidelity of the operation.");
 
   operation.def("is_applicable_everywhere",
                 bindResult(&qdmi::Operation::isApplicableEverywhere),
@@ -950,12 +936,9 @@ when the custom slot is unsupported.)pb");
                 "Returns the list of site pairs the local 2-qubit operation "
                 "can be performed on.");
 
-  operation.def("mean_shuttling_speed",
-                bindResult(&qdmi::Operation::getMeanShuttlingSpeed),
-                nb::call_guard<nb::gil_scoped_release>(),
-                "sites"_a.sig("...") = std::vector<qdmi::Site>{},
-                "params"_a.sig("...") = std::vector<double>{},
-                "Returns the mean shuttling speed of the operation.");
+  bindPlacementProperty("mean_shuttling_speed",
+                        &qdmi::Operation::getMeanShuttlingSpeed,
+                        "Returns the mean shuttling speed of the operation.");
 
   operation.def(
       "query_custom_property",
