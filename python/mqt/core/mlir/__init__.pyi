@@ -1546,11 +1546,11 @@ class IQMJSONProgram:
         """Write the IQM JSON source to a file."""
 
 class OpenQASMProgram:
-    """An immutable compiler program containing OpenQASM 3 source."""
+    """An immutable compiler program containing OpenQASM 2 or 3 source."""
 
     @property
     def source(self) -> str:
-        """The emitted OpenQASM 3 source."""
+        """The emitted OpenQASM 2 or 3 source."""
 
     def write(self, path: str | bytes | os.PathLike[str | bytes]) -> None:
         """Write the emitted source to a file."""
@@ -2009,7 +2009,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> QCProgram | JeffProgram | OpenQASMProgram: ...
+) -> QCProgram | QCOProgram | JeffProgram | OpenQASMProgram: ...
 @overload
 def compile_program(
     program: _CompilerInput,
@@ -2017,7 +2017,7 @@ def compile_program(
     target: _CompilerTarget | None = None,
     output: OutputFormat,
     **kwargs: Unpack[_CompileOptions],
-) -> _CompilerOutput: ...
+) -> _CompilerOutput | bytes: ...
 @overload
 def compile_program(
     program: Sequence[_CompilerInputT],
@@ -2153,7 +2153,7 @@ def compile_program(
     target: CompilerTarget | None = None,
     output: None = None,
     **kwargs: Unpack[_CompileOptions],
-) -> list[QCProgram | JeffProgram | OpenQASMProgram]: ...
+) -> list[QCProgram | QCOProgram | JeffProgram | OpenQASMProgram]: ...
 @overload
 def compile_program(
     program: Sequence[_CompilerInputT],
@@ -2161,7 +2161,7 @@ def compile_program(
     target: _CompilerTarget | None = None,
     output: OutputFormat,
     **kwargs: Unpack[_CompileOptions],
-) -> list[_CompilerOutput]:
+) -> list[_CompilerOutput | bytes]:
     """Compile a program or a homogeneous sequence for a gate set or hardware target.
 
     Pass one program to compile it, or a list or tuple of programs of the same
