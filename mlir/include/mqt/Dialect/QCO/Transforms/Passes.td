@@ -992,6 +992,12 @@ def DecomposeMultiControlled
     still use target-independent decomposition before routing. The default
     ignores attached target metadata.
 
+    For targets with a two-qubit synthesis basis, the pass also recognizes
+    Toffoli ladders that compute a conjunction on clean scratch qubits, apply
+    Z and undo the computation. It groups controls connected by CNOT gates and
+    computes two partial conjunctions in parallel around a single CZ. The
+    two halves use balanced trees or sweep inward on a line.
+
     | Family | Width (qubits) | Decomposition |
     | ------ | -------------- | ------------- |
     | X/Z | 3 | Elementary CCX/CCZ; `rccx` when `min-qubits` is at most 3 |

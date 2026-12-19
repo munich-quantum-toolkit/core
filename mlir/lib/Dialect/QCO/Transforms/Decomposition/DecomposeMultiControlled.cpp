@@ -25,8 +25,10 @@
 #include "mqt/Support/Pauli.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h" // IWYU pragma: keep (Passes.h.inc)
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
@@ -44,6 +46,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -1622,6 +1625,188 @@ static bool isWithinTargetNativeUnitary(UnitaryOpInterface op,
 
 namespace {
 
+/// Group data wires connected by surrounding CX gates.
+///
+/// Number wires in program order so that ties do not depend on SSA addresses.
+struct InteractionOrder {
+  DenseMap<Value, unsigned> number;
+  llvm::IntEqClasses groups;
+
+  explicit InteractionOrder(Block& block) {
+    unsigned next = 0;
+    for (auto op : block.getOps<WireOpInterface>()) {
+      for (auto [input, output] :
+           llvm::zip_equal(op.getInputQubits(), op.getOutputQubits())) {
+        const auto [it, added] = number.try_emplace(input, next);
+        if (added) {
+          groups.grow(++next);
+        }
+        const auto id = it->second;
+        number.try_emplace(output, id);
+      }
+      if (auto ctrl = dyn_cast<CtrlOp>(op.getOperation()); isCX(ctrl)) {
+        groups.join(number.lookup(ctrl.getInputControl(0)),
+                    number.lookup(ctrl.getInputTarget(0)));
+      }
+    }
+    groups.compress();
+  }
+
+  [[nodiscard]] auto key(Value wire) const {
+    const auto id = number.lookup(wire);
+    return std::pair{groups[id], id};
+  }
+};
+
+/// Match a conjunction on clean scratch wires, a Z and its uncomputation.
+///
+/// Only the sign of the all-ones input changes. This leaves us free to
+/// reorder and regroup the controls.
+struct PhaseLadder {
+  struct Wire {
+    Value input;
+    Value output;
+  };
+
+  SmallVector<Wire> leaves, scratch;
+  SmallVector<std::pair<CtrlOp, CtrlOp>> steps;
+
+  static bool isPlainCCX(CtrlOp op) {
+    return isControlledX(op) && op.getNumControls() == 2 &&
+           op->getDiscardableAttrs().empty() &&
+           llvm::all_of(*op.getBody(), [](Operation& bodyOp) {
+             return bodyOp.getDiscardableAttrs().empty();
+           });
+  }
+
+  bool read(ZOp phase) {
+    if (!phase->getDiscardableAttrs().empty()) {
+      return false;
+    }
+    auto* before = phase->getPrevNode();
+    auto* after = phase->getNextNode();
+    Wire carry{phase.getQubitIn(), phase.getQubitOut()};
+    const DenseSet<Value> restored;
+    while (before && after) {
+      auto compute = dyn_cast<CtrlOp>(before);
+      auto undo = dyn_cast<CtrlOp>(after);
+      if (!isPlainCCX(compute) || !isPlainCCX(undo) ||
+          !carry.output.hasOneUse() ||
+          !llvm::all_of(compute.getResults(),
+                        [](Value v) { return v.hasOneUse(); }) ||
+          compute.getOutputTarget(0) != carry.input ||
+          undo.getInputTarget(0) != carry.output ||
+          !llvm::equal(compute.getControlsOut(), undo.getControlsIn()) ||
+          !ancillaState(compute.getInputTarget(0), std::nullopt, restored)
+               .value_or(false)) {
+        break;
+      }
+      steps.emplace_back(compute, undo);
+      scratch.push_back({compute.getInputTarget(0), undo.getOutputTarget(0)});
+      before = before->getPrevNode();
+      after = after->getNextNode();
+      // Either control can be the preceding carry. Each other control
+      // passes directly to the matching inverse, with no intervening use.
+      const auto i =
+          before && compute.getInputControl(1).getDefiningOp() == before ? 1U
+                                                                         : 0U;
+      carry = {compute.getInputControl(i), undo.getOutputControl(i)};
+      leaves.push_back(
+          {compute.getInputControl(1 - i), undo.getOutputControl(1 - i)});
+    }
+    if (steps.size() < 3) {
+      return false;
+    }
+    leaves.push_back(carry);
+    return true;
+  }
+
+  void lower(ZOp phase, const InteractionOrder& order, bool sweep,
+             PatternRewriter& rewriter) {
+    llvm::sort(leaves, [&](const Wire& a, const Wire& b) {
+      return order.key(a.input) < order.key(b.input);
+    });
+    std::ranges::reverse(scratch);
+    const auto n = leaves.size();
+    if (sweep) {
+      std::ranges::reverse(MutableArrayRef<Wire>(leaves).drop_front(n / 2));
+    }
+    SmallVector<Value> wires;
+    for (auto w : leaves) {
+      wires.push_back(w.input);
+    }
+    for (auto w : scratch) {
+      wires.push_back(w.input);
+    }
+    rewriter.setInsertionPoint(phase);
+    const auto loc = phase.getLoc();
+    GateEmitter emit(rewriter, loc, wires);
+    SmallVector<std::array<size_t, 3>> gates;
+    const auto combine = [&](size_t a, size_t b) {
+      const size_t t = n + gates.size();
+      gates.push_back({a, b, t});
+      emit.emitRCCX(a, b, t);
+      return t;
+    };
+    // Sweep towards the middle on paths. Elsewhere independent halves
+    // of a balanced tree can execute at the same time.
+    const auto reduce = [&](auto&& self, size_t begin, size_t end) -> size_t {
+      if (sweep || end - begin == 1) {
+        size_t result = begin;
+        for (size_t j = begin + 1; j < end; ++j) {
+          result = combine(result, j);
+        }
+        return result;
+      }
+      const auto mid = begin + (end - begin) / 2;
+      const auto left = self(self, begin, mid);
+      return combine(left, self(self, mid, end));
+    };
+    const auto a = reduce(reduce, 0, n / 2);
+    const auto b = reduce(reduce, n / 2, n);
+    auto cz = CtrlOp::create(rewriter, loc, wires[a], wires[b], [&](Value arg) {
+      return ZOp::create(rewriter, loc, arg).getQubitOut();
+    });
+    wires[a] = cz.getOutputControl(0);
+    wires[b] = cz.getOutputTarget(0);
+    // Relative phases cancel because CZ does not change any basis bit.
+    for (auto [x, y, t] : llvm::reverse(gates)) {
+      emit.emitRCCX(x, y, t);
+    }
+
+    for (auto [index, wire] : llvm::enumerate(leaves)) {
+      rewriter.replaceAllUsesWith(wire.output, wires[index]);
+    }
+    for (auto [index, wire] : llvm::enumerate(scratch)) {
+      rewriter.replaceAllUsesWith(wire.output, wires[n + index]);
+    }
+    for (auto step : llvm::reverse(steps)) {
+      rewriter.eraseOp(step.second);
+    }
+    rewriter.eraseOp(phase);
+    for (auto step : steps) {
+      rewriter.eraseOp(step.first);
+    }
+  }
+};
+
+static void reshapePhaseLadders(Block& block, const CompilerTarget& target,
+                                bool sweep, PatternRewriter& rewriter) {
+  std::optional<InteractionOrder> order;
+  // Process back to front so replacements never invalidate input labels.
+  SmallVector<ZOp> phases(block.getOps<ZOp>());
+  for (auto phase : llvm::reverse(phases)) {
+    PhaseLadder ladder;
+    if (!ladder.read(phase) || target.supports(ladder.steps.front().first)) {
+      continue;
+    }
+    if (!order) {
+      order.emplace(block);
+    }
+    ladder.lower(phase, *order, sweep, rewriter);
+  }
+}
+
 /// Track basis values through diagonal gates and nested reversible updates.
 class ToffoliPairs {
   enum class Kind : uint8_t { Standard, Drop, Correction, Relative, Cancel };
@@ -2195,6 +2380,18 @@ protected:
     auto* sites = traceStaticSites ? &staticSites : nullptr;
     // Borrowing on fixed sites could add edges that cannot be routed.
     if (planControls && fits && !(routed && hasStatic)) {
+      PatternRewriter rewriter(&getContext());
+      if (target && !hasStatic && minQubits == 3 && minControls <= 2) {
+        if (const auto basis = target->synthesisBasis();
+            basis && basis->entangler) {
+          const bool sweep = routed && target->maxDegree() <= 2;
+          for (auto func : getOperation().getOps<func::FuncOp>()) {
+            for (auto& block : func.getBody()) {
+              reshapePhaseLadders(block, *target, sweep, rewriter);
+            }
+          }
+        }
+      }
       SmallVector<CtrlOp> candidates;
       const bool compare = alternative_ != nullptr && !*alternative_;
       ToffoliPairs pairs(alternative_ == nullptr), products(true);
@@ -2222,7 +2419,6 @@ protected:
           candidates.push_back(op);
         }
       });
-      PatternRewriter rewriter(&getContext());
       rewriter.setListener(sites);
       // Keep the ordinary routing search intact when products expose a
       // different pairing.

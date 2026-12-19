@@ -17,6 +17,7 @@
 #include "mqt/Compiler/Target.h"
 #include "mqt/Compiler/TargetCompilation.h"
 #include "mqt/Compiler/TargetEnvironment.h"
+#include "mqt/Compiler/Verification.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
@@ -27,6 +28,7 @@
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
+#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QIR/Utils/QIRProfile.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
@@ -518,6 +520,62 @@ static void checkNativeCircuit(StringRef source,
     ASSERT_TRUE(succeeded(program->bindParameters({{name, -0.37}})));
   }
   checkPlacedUnitary(expected.module(), program->module(), *layout);
+}
+
+TEST_F(CompilerPipelineTest, BalanceCleanPhaseLadders) {
+  using Capability = CompilerTarget::OperationCapability;
+  for (const bool line : {false, true}) {
+    SCOPED_TRACE(line);
+    const TargetEnvironment environment(
+        llvm::cantFail(CompilerTarget::create(
+            7,
+            line ? CompilerTarget::Connectivity::fromCouplings(
+                       {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}})
+                 : CompilerTarget::Connectivity::allToAll(),
+            CompilerTarget::NativeOperations::fromOperations({
+                llvm::cantFail(Capability::create("u", 1, 3)),
+                llvm::cantFail(Capability::create("cz", 2, 0)),
+                llvm::cantFail(Capability::create("gphase", 0, 1)),
+            }))),
+        makePayloadSpecification());
+    for (const auto& [dirty, mismatch] :
+         {std::pair{false, false}, std::pair{true, false},
+          std::pair{false, true}}) {
+      SCOPED_TRACE(dirty);
+      SCOPED_TRACE(mismatch);
+      // The carry alternates between the first and second control.
+      auto qc = QCProgram::fromOpenQASMString(
+          std::string(R"qasm(OPENQASM 3.0; include "stdgates.inc";
+            qubit[7] q;
+            h q[0]; h q[1]; h q[2]; h q[3];
+            reset q[4]; reset q[5]; reset q[6];
+          )qasm") +
+          (dirty ? "x q[5];" : "") + R"qasm(
+            ccx q[1],q[0],q[4]; ccx q[2],q[4],q[5]; ccx q[5],q[3],q[6];
+            z q[6];
+            ccx q[5],q[3],q[6]; ccx q[2],q[4],q[5];
+          )qasm" +
+          (mismatch ? "ccx q[1],q[3],q[4];" : "ccx q[1],q[0],q[4];"));
+      MQT_ASSERT_SUCCESS(qc);
+      auto program = std::move(*qc).intoQCO();
+      MQT_ASSERT_SUCCESS(program);
+      // Fold the initial resets before checking the clean-input subspace.
+      ASSERT_TRUE(succeeded(program->runPassPipeline("canonicalize")));
+      auto expected = program->copy();
+      ASSERT_TRUE(
+          succeeded(program->compileForTarget(environment, {.seed = 42})));
+      if (!line && !dirty && !mismatch) {
+        // Two independent pairs of relative-phase Toffolis around one CZ.
+        EXPECT_LE(program->numTwoQubitGates(), 13U);
+        EXPECT_LE(nativeDepth(program->module(), true), 7U);
+      }
+      auto result = verify(expected, *program,
+                           {.zeroInputs = {4, 5, 6},
+                            .method = qco::VerificationMethod::Construction});
+      ASSERT_TRUE(succeeded(result));
+      EXPECT_EQ(result->verdict, qco::VerificationVerdict::Equivalent);
+    }
+  }
 }
 
 TEST_F(CompilerPipelineTest, ShareDiagonalParities) {
