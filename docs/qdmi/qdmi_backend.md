@@ -179,18 +179,20 @@ and primitives.
 ## Track jobs
 
 `job.status()` returns Qiskit's job status. `job.result()` waits and returns
-counts, optional shot memory, and the original circuit/register metadata. The
-adapter checks widths, binary digits, and shot totals. When shot memory is
-requested for a circuit with classical bits, the adapter derives counts from the
-individual samples. A circuit with no classical bits returns empty counts and,
-when requested, an empty memory list.
+counts, optional shot memory, and the circuit's name and metadata. The adapter
+checks widths, binary digits, and shot totals. When shot memory is requested for
+a circuit with classical bits, the adapter derives counts from the individual
+samples. A circuit with no classical bits returns empty counts and, when
+requested, an empty memory list.
 
 Results use Qiskit's classical-bit order (`clbits[0]` on the right), preserving
-leading zeros and correlations across registers. Classical registers must
-partition `circuit.clbits` in register order; loose, aliased, and reordered bits
-are rejected. Compiled programs retain a result layout that maps measured site
-results to the input circuit's classical bits; see
-[terminal readout](../mlir/target_compilation.md#terminal-readout-and-results).
+leading zeros and correlations across registers. When concatenating the
+registers gives exactly `circuit.clbits`, spaces separate registers in counts
+and memory. Otherwise, each shot is a single bit string with one position per
+circuit bit. This includes loose bits and counts each shared bit once. Compiled
+programs retain a
+[result layout](../mlir/target_compilation.md#terminal-readout-and-results) that
+maps measured site results to the input circuit's classical bits.
 
 ### Recovering a failed batch
 
@@ -215,9 +217,11 @@ cancellation.
 
 ## Use Qiskit primitives
 
-The factories return Qiskit's `BackendSamplerV2` and `BackendEstimatorV2` with
-Qiskit's own options and PUB broadcasting. The Bell circuit above already uses
-DDSIM's native gates:
+Use `backend.sampler()` to collect individual shots and `backend.estimator()` to
+estimate observables. The factories return
+{py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler` and
+{py:class}`~mqt.core.plugins.qiskit.estimator.QDMIEstimator`. Both support PUB
+broadcasting. The Bell circuit above already uses DDSIM's native gates.
 
 ```{code-cell} ipython3
 from qiskit.quantum_info import SparsePauliOp
@@ -232,10 +236,38 @@ estimate = estimator.run([(circuit, SparsePauliOp("ZZ"))]).result()[0]
 print(f"Sampled ZZ expectation: {estimate.data.evs}")
 ```
 
-Estimator also needs the basis rotations and measurements generated for its
-observables. Apply the circuit's layout to logical observables after routing.
-Sampler requires QDMI `SHOTS`; counts-only execution and sampled Estimator
-require `HIST_KEYS` / `HIST_VALUES`. DDSIM supports both.
+You can also construct the sampler directly with the same options. Try measuring
+a single set bit into two registers that share it. The bit occupies position 1
+in `a` and position 0 in `b`.
+
+```{code-cell} ipython3
+from qiskit.circuit import ClassicalRegister, Clbit
+from mqt.core.plugins.qiskit import QDMISampler
+
+shared = QuantumCircuit(1)
+shared.add_bits([Clbit() for _ in range(3)])
+shared.add_register(ClassicalRegister(bits=shared.clbits[:2], name="a"))
+shared.add_register(ClassicalRegister(bits=shared.clbits[1:], name="b"))
+shared.x(0)
+shared.measure(0, 1)
+data = QDMISampler(backend, default_shots=4).run([shared]).result()[0].data
+print(data.a.get_counts(), data.b.get_counts())
+```
+
+All four shots give `10` in `a` and `01` in `b`. Both registers read the same
+shots in declaration order. Qiskit's generic `BackendSamplerV2` assumes
+contiguous register slices. Use `backend.run(..., memory=True)` to read all bits
+in circuit order, including loose bits.
+
+By default, the estimator measures qubit-wise commuting Pauli terms together. It
+reads only the bits it appends. Use `backend.estimator()` for shared, reordered,
+or loose bits. Qiskit's generic `BackendEstimatorV2` can read the wrong bits
+when the counts have no register separators.
+
+The backend must support the basis rotations and measurements. Apply the
+circuit's layout to logical observables after routing. Sampler requires QDMI
+`SHOTS`; counts-only execution and sampled Estimator require `HIST_KEYS` /
+`HIST_VALUES`. DDSIM supports both.
 
 ### Exact local expectations
 
@@ -315,4 +347,7 @@ mapping keyed by `CustomJobParameter`. Invalid options raise
 - {py:class}`~mqt.core.plugins.qiskit.provider.QDMIProvider`
 - {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend`
 - {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob`
+- {py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler`
+- {py:class}`~mqt.core.plugins.qiskit.estimator.QDMIEstimator`
+- {py:class}`~mqt.core.plugins.qiskit.estimator.DDEstimator`
 - {py:mod}`~mqt.core.plugins.qiskit.exceptions`

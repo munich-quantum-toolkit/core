@@ -6,14 +6,12 @@
 #
 # Licensed under the MIT License
 
-"""QDMI Qiskit Job implementation.
-
-Provides a Qiskit JobV1-compatible wrapper for QDMI job execution and results.
-"""
+"""Qiskit jobs for V2 primitives and QDMI backend execution."""
 
 from __future__ import annotations
 
 __lazy_modules__ = {
+    "concurrent.futures",
     "datetime",
     "mqt.core.mlir._qiskit",
     "mqt.core.plugins.qdmi_batch",
@@ -21,11 +19,17 @@ __lazy_modules__ = {
     "mqt.core.qdmi",
     "qiskit.result",
     "qiskit.result.models",
+    "uuid",
 }
 
 import datetime as dt
-from typing import TYPE_CHECKING, Any
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from os import getpid
+from typing import TYPE_CHECKING, Any, TypeVar
+from uuid import uuid4
 
+from qiskit.primitives import BasePrimitiveJob, PrimitiveResult, PubResult
 from qiskit.providers import JobError, JobStatus, JobV1
 from qiskit.result import Result
 from qiskit.result.models import ExperimentResult, ExperimentResultData
@@ -37,7 +41,7 @@ from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionE
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.qiskit.backend import QDMIBackend
@@ -48,6 +52,75 @@ __all__ = ["QDMIJob"]
 
 def __dir__() -> list[str]:
     return __all__
+
+
+_Input = TypeVar("_Input")
+_Pub = TypeVar("_Pub", bound=PubResult)
+
+
+@lru_cache(maxsize=1)
+def _workers(_pid: int) -> ThreadPoolExecutor:
+    # A fork inherits the executor's queue but none of its worker threads.
+    return ThreadPoolExecutor(thread_name_prefix="mqt-primitive")
+
+
+class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
+    """Run a V2 primitive asynchronously and retain its result or failure."""
+
+    def __init__(self, evaluate: Callable[[], Iterable[_Pub]]) -> None:
+        super().__init__(str(uuid4()))
+        self._future = _workers(getpid()).submit(lambda: PrimitiveResult(evaluate(), metadata={"version": 2}))
+
+    @override
+    def result(self) -> PrimitiveResult[_Pub]:
+        return self._future.result()
+
+    @override
+    def status(self) -> JobStatus:
+        if not self.in_final_state():
+            return JobStatus.RUNNING if self.running() else JobStatus.QUEUED
+        if self.cancelled():
+            return JobStatus.CANCELLED
+        return JobStatus.ERROR if self._future.exception() is not None else JobStatus.DONE
+
+    @override
+    def done(self) -> bool:
+        # Qiskit reserves done() for success. Future.done() includes cancellation and failure.
+        return self.status() == JobStatus.DONE
+
+    @override
+    def running(self) -> bool:
+        return self._future.running()
+
+    @override
+    def cancelled(self) -> bool:
+        return self._future.cancelled()
+
+    @override
+    def in_final_state(self) -> bool:
+        return self._future.done()
+
+    @override
+    def cancel(self) -> bool:
+        return self._future.cancel()
+
+
+def batch_job(
+    groups: dict[int, dict[int, _Input]], execute: Callable[[Collection[_Input], int], Iterable[_Pub]]
+) -> PrimitiveJob[_Pub]:
+    """Run one batch per shot count.
+
+    Returns:
+        A job with results in the original PUB order.
+    """
+
+    def evaluate() -> Iterable[_Pub]:
+        results: dict[int, _Pub] = {}
+        for shots, group in groups.items():
+            results.update(zip(group, execute(group.values(), shots), strict=True))
+        return (results[i] for i in range(len(results)))
+
+    return PrimitiveJob(evaluate)
 
 
 class QDMIJob(JobV1):
@@ -97,9 +170,6 @@ class QDMIJob(JobV1):
         if job_parameters is not None or reservation_id is not None:
             self._context = self._context.with_parameters(job_parameters, reservation_id=reservation_id)
         for program in self._programs:
-            if getattr(program, "_qiskit_header", {}) is None:
-                msg = "Classical registers must partition circuit.clbits in register order for Qiskit results."
-                raise JobError(msg)
             if program.result_width is None:
                 msg = "Qiskit results require Boolean or classical-bit outputs."
                 raise JobError(msg)
@@ -265,7 +335,7 @@ class QDMIJob(JobV1):
             raise JobError(str(exc)) from exc
         except Exception as exc:
             if self._memory:
-                exc.add_note("memory=True and BackendSamplerV2 require valid QDMI SHOTS results.")
+                exc.add_note("memory=True and QDMISampler require valid QDMI SHOTS results.")
             raise
         return ExperimentResult(shots=self._shots, success=True, data=ExperimentResultData(**data), header=header)
 

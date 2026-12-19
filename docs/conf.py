@@ -193,7 +193,7 @@ nitpick_ignore_regex = [
     ("py:class", r"ParametersType"),
     ("py:class", r"pennylane2\.core\.(qscript\.)?QuantumScript(OrBatch)?"),
     ("py:class", r"pennylane2\.typing\.(Result|ResultBatch)"),
-    ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
+    ("py:class", r"qiskit\.primitives\.containers\.(?:Estimator|Sampler)PubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),
     ("py:attr", r"capabilities"),

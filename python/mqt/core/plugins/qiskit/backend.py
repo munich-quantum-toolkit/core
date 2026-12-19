@@ -17,19 +17,19 @@ __lazy_modules__ = {
     "mqt.core.mlir",
     "mqt.core.mlir._qdmi",
     "mqt.core.mlir._qiskit",
+    "mqt.core.plugins.qiskit.estimator",
     "mqt.core.plugins.qiskit.exceptions",
     "mqt.core.plugins.qiskit.job",
+    "mqt.core.plugins.qiskit.sampler",
     "mqt.core.qdmi.builtin_driver",
     "numbers",
     "qiskit.circuit",
-    "qiskit.primitives",
 }
 
 from numbers import Integral
 from typing import TYPE_CHECKING, Any, cast
 
 from qiskit.circuit import Parameter, QuantumCircuit
-from qiskit.primitives import BackendEstimatorV2, BackendSamplerV2
 from qiskit.providers import BackendV2, Options
 from typing_extensions import override
 
@@ -37,6 +37,7 @@ from mqt.core import ddsim
 from mqt.core.mlir import CompiledProgram, CompilerTarget, compile_program, serialize_program
 from mqt.core.mlir._qdmi import Context
 from mqt.core.mlir._qiskit import backend_target
+from mqt.core.plugins.qiskit.estimator import QDMIEstimator
 from mqt.core.plugins.qiskit.exceptions import (
     CircuitValidationError,
     TranslationError,
@@ -44,6 +45,7 @@ from mqt.core.plugins.qiskit.exceptions import (
     UnsupportedOperationError,
 )
 from mqt.core.plugins.qiskit.job import QDMIJob
+from mqt.core.plugins.qiskit.sampler import QDMISampler
 from mqt.core.qdmi.builtin_driver import open_device
 
 if TYPE_CHECKING:
@@ -162,21 +164,21 @@ class QDMIBackend(BackendV2):
         """Stable QDMI device ID, if known."""
         return self._device_id
 
-    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> BackendSamplerV2:
-        """Construct Qiskit's native sampler with typed keyword options.
+    def sampler(self, **options: Unpack[QiskitSamplerOptions]) -> QDMISampler:
+        """Construct a Qiskit sampler that reads each register in its declared bit order.
 
         Returns:
             A sampler that executes on this backend.
         """
-        return BackendSamplerV2(backend=self, options=dict(options))
+        return QDMISampler(self, **options)
 
-    def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> BackendEstimatorV2:
-        """Construct Qiskit's native estimator with typed keyword options.
+    def estimator(self, **options: Unpack[QiskitEstimatorOptions]) -> QDMIEstimator:
+        """Construct a sampled estimator that reads only its own measurement bits.
 
         Returns:
             An estimator that executes on this backend.
         """
-        return BackendEstimatorV2(backend=self, options=dict(options))
+        return QDMIEstimator(self, **options)
 
     @property
     @override

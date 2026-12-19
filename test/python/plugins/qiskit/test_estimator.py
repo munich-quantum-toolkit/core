@@ -6,18 +6,17 @@
 #
 # Licensed under the MIT License
 
-"""Tests for BackendEstimatorV2."""
+"""Tests for QDMIEstimator."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
-from qiskit.circuit import Parameter
-from qiskit.primitives import BackendEstimatorV2
+from qiskit.circuit import ClassicalRegister, Clbit, Parameter
 from qiskit.quantum_info import SparsePauliOp
 
-from mqt.core.plugins.qiskit import QDMIBackend
+from mqt.core.plugins.qiskit import QDMIBackend, QDMIEstimator
 from mqt.core.qdmi import open_ddsim_device
 
 
@@ -32,7 +31,7 @@ def backend() -> QDMIBackend:
 
 
 @pytest.fixture
-def estimator(backend: QDMIBackend) -> BackendEstimatorV2:
+def estimator(backend: QDMIBackend) -> QDMIEstimator:
     """Create a fresh estimator for each test.
 
     Returns:
@@ -41,7 +40,7 @@ def estimator(backend: QDMIBackend) -> BackendEstimatorV2:
     return backend.estimator(default_precision=0.25)
 
 
-def test_estimator_exact_expectations(estimator: BackendEstimatorV2) -> None:
+def test_estimator_exact_expectations(estimator: QDMIEstimator) -> None:
     """Deterministic expectation values survive basis changes, broadcasting, and parameter binding."""
     bell = QuantumCircuit(2)
     bell.h(0)
@@ -61,18 +60,33 @@ def test_estimator_exact_expectations(estimator: BackendEstimatorV2) -> None:
     np.testing.assert_allclose(result[1].data["evs"], [1, -1])
 
 
+def test_estimator_shared_registers(backend: QDMIBackend) -> None:
+    """Only the appended measurements contribute to parity, even after feedback."""
+    circuit = QuantumCircuit(2)
+    circuit.add_bits([Clbit() for _ in range(3)])
+    circuit.add_register(ClassicalRegister(bits=circuit.clbits[:2], name="a"))
+    circuit.add_register(ClassicalRegister(bits=circuit.clbits[1:], name="b"))
+    circuit.x(0)
+    circuit.measure(0, 1)
+    with circuit.if_test((circuit.cregs[1], 1)):
+        circuit.x(1)
+    terms = ["IZ", "ZI", "ZZ"]  # spellchecker:disable-line
+    result = QDMIEstimator(backend).run([(circuit, terms)], precision=0.5).result()[0]
+    np.testing.assert_equal(result.data["evs"], [-1, -1, 1])
+
+
 def test_backend_constructs_estimator(backend: QDMIBackend) -> None:
     """A backend constructs an estimator that retains its identity and defaults."""
     estimator = backend.estimator(default_precision=0.125)
     qc = QuantumCircuit(1)
     op = SparsePauliOp("Z")
 
-    assert isinstance(estimator, BackendEstimatorV2)
+    assert isinstance(estimator, QDMIEstimator)
     assert estimator.backend is backend
     assert estimator.run([(qc, op)]).result()[0].metadata["shots"] == 64
 
 
-def test_estimator_feedback_ensemble(estimator: BackendEstimatorV2) -> None:
+def test_estimator_feedback_ensemble(estimator: QDMIEstimator) -> None:
     """Feedback produces a classical ensemble with zero target-Z mean."""
     circuit = QuantumCircuit(2, 1)
     circuit.h(0)

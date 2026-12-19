@@ -125,11 +125,11 @@ def test_memory_order_registers_and_correlations(
     qc.add_register(ClassicalRegister(1, "a"), ClassicalRegister(2, "b"))
     qc.metadata = {"experiment": "joint"}
     qc.measure(range(3), range(3))
-    samples = ["101", "000", "011", "100"]
-    job = backend.run(qc, shots=4, memory=True)
+    samples = ["101", "000", "011", "100", "000", "101", "100", "011", "101"]
+    job = backend.run(qc, shots=len(samples), memory=True)
     jobs[0].get_shots.side_effect = lambda _program_index=0: samples
     result = job.result()
-    assert result.get_memory() == ["10 1", "00 0", "01 1", "10 0"]
+    assert result.get_memory() == ["10 1", "00 0", "01 1", "10 0", "00 0", "10 1", "10 0", "01 1", "10 1"]
     assert result.get_counts() == Counter(result.get_memory())
     assert result.results is not None
     assert result.results[0].to_dict()["header"]["metadata"] == qc.metadata
@@ -142,14 +142,20 @@ def test_memory_order_registers_and_correlations(
         return handle
 
     monkeypatch.setattr(backend, "run", run)
-    pub = backend.sampler().run([qc], shots=4).result()[0]
-    assert pub.metadata == {"shots": 4, "circuit_metadata": qc.metadata}
-    assert pub.data["a"].get_bitstrings() == ["1", "0", "1", "0"]
-    assert pub.data["b"].get_bitstrings() == ["10", "00", "01", "10"]
+    pub = backend.sampler().run([qc], shots=len(samples)).result()[0]
+    assert pub.metadata == {"shots": len(samples), "circuit_metadata": qc.metadata}
+    assert pub.data["a"].get_bitstrings() == ["1", "0", "1", "0", "0", "1", "0", "1", "1"]
+    assert pub.data["b"].get_bitstrings() == ["10", "00", "01", "10", "00", "10", "10", "01", "10"]
     joint = pub.join_data()
     assert isinstance(joint, BitArray)
     assert joint.get_bitstrings() == samples
-    assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011"]
+    assert joint.postselect([0], [1]).get_bitstrings() == ["101", "011", "101", "011", "101"]
+
+    qc.add_register(ClassicalRegister(bits=[qc.clbits[2], qc.clbits[0]], name="cross"))
+    shared = backend.sampler().run([qc], shots=len(samples)).result()[0]
+    assert shared.data["a"].get_bitstrings() == pub.data["a"].get_bitstrings()
+    assert shared.data["b"].get_bitstrings() == pub.data["b"].get_bitstrings()
+    assert shared.data["cross"].get_bitstrings() == ["11", "00", "10", "01", "00", "11", "01", "10", "11"]
 
 
 def test_result_header_snapshot(recording_backend: RecordingBackend) -> None:
@@ -424,7 +430,7 @@ def test_sampler_batching_and_mixed_shots(recording_backend: RecordingBackend) -
 def test_estimator_grouping_and_uncertainty(
     recording_backend: RecordingBackend, expected_jobs: int, *, grouping: bool
 ) -> None:
-    """Qiskit owns commuting groups, duplicate terms, identity, precision, and standard errors."""
+    """Group commuting terms and reuse duplicate terms across observables."""
     backend, jobs, events = recording_backend
     qc = QuantumCircuit(2)
     qc.metadata = {"experiment": "observable"}
@@ -440,20 +446,48 @@ def test_estimator_grouping_and_uncertainty(
     assert result[0].metadata == {"target_precision": 0.5, "shots": 4, "circuit_metadata": qc.metadata}
 
 
-def test_reject_nonpartitioned_classical_bits(recording_backend: RecordingBackend) -> None:
-    """Reject register layouts that native result headers cannot represent faithfully."""
-    backend, jobs, _ = recording_backend
+@pytest.mark.parametrize("memory", [False, True])
+def test_nonpartitioned_classical_bits(ddsim_backend: QDMIBackend, *, memory: bool) -> None:
+    """Keep one slot per circuit bit for shared registers and compiled loose bits."""
+    qc = QuantumCircuit(2, name="shared", metadata={"source": "original"})
+    qc.add_bits([Clbit(), Clbit(), Clbit()])
+    qc.add_register(ClassicalRegister(bits=qc.clbits[:2], name="a"))
+    qc.add_register(ClassicalRegister(bits=qc.clbits[1:], name="b"))
+    qc.x(0)
+    qc.measure([0, 1], [1, 0])
+    loose = QuantumCircuit(1, name="loose")
+    loose.add_bits([Clbit(), Clbit()])
+    loose.x(0)
+    loose.measure(0, 1)
+    compiled = ddsim_backend.compile(loose)
+    assert isinstance(compiled, CompiledProgram)
+    result = ddsim_backend.run([qc, compiled], shots=4, memory=memory).result()
+    assert result.get_counts("shared") == {"010": 4}
+    assert result.get_counts("loose") == {"10": 4}
+    assert result.results is not None
+    assert result.results[0].header == {
+        "name": "shared",
+        "memory_slots": 3,
+        "creg_sizes": [],
+        "metadata": qc.metadata,
+    }
+    if memory:
+        assert result.get_memory("shared") == ["010"] * 4
+        assert result.get_memory("loose") == ["10"] * 4
+
+
+def test_reversed_register_preserves_circuit_and_register_order(ddsim_backend: QDMIBackend) -> None:
+    """Raw memory follows circuit positions and sampled register bits follow membership."""
     qc = QuantumCircuit(1)
     qc.add_bits([Clbit(), Clbit()])
     qc.add_register(ClassicalRegister(bits=qc.clbits[::-1], name="reversed"))
-    with pytest.raises(JobError, match="partition"):
-        backend.run(qc, memory=True)
-    loose = QuantumCircuit(1)
-    loose.add_bits([Clbit()])
-    compiled = backend.compile(loose)
-    with pytest.raises(JobError, match="partition"):
-        backend.run(compiled, memory=True)
-    assert not jobs
+    qc.x(0)
+    qc.measure(0, 0)
+    raw = ddsim_backend.run(qc, shots=1, memory=True).result()
+    assert raw.get_counts() == {"01": 1}
+    assert raw.get_memory() == ["01"]
+    sampled = ddsim_backend.sampler().run([qc], shots=1).result()[0]
+    assert sampled.data["reversed"].get_bitstrings() == ["10"]
 
 
 def test_estimator_mixed_precision(recording_backend: RecordingBackend) -> None:
@@ -467,7 +501,7 @@ def test_estimator_mixed_precision(recording_backend: RecordingBackend) -> None:
 
 
 def test_estimator_nonzero_uncertainty(recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Native coefficient-weighted standard errors are not replaced by custom statistics."""
+    """Combine individual standard errors with the absolute Pauli coefficients."""
     backend, jobs, _ = recording_backend
     original_run = backend.run
 
