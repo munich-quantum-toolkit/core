@@ -479,8 +479,16 @@ TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
   analysisManager.invalidate(preserved);
   ASSERT_TRUE(
       analysisManager.getCachedAnalysis<mlir::TargetEnvironmentAnalysis>());
-  // A fresh pass pipeline can also use the target. An explicit reconstruction
-  // from the same attribute must create an independent snapshot.
+  const auto routing = valid(Target::create(2, Connectivity::allToAll(),
+                                            NativeOperations::unrestricted()));
+  (*moduleOp)->setAttr(
+      mlir::mqt::TargetEnvAttr::name,
+      attribute.withRoutingTarget(routing.materialize(*context)));
+  const mlir::TargetEnvironmentAnalysis staged(*moduleOp);
+  ASSERT_TRUE(staged);
+  EXPECT_TRUE(staged.environment().target().sharesSnapshot(routing));
+
+  (*moduleOp)->setAttr(mlir::mqt::TargetEnvAttr::name, attribute);
   const mlir::TargetEnvironmentAnalysis fresh(*moduleOp);
   ASSERT_TRUE(fresh);
   EXPECT_TRUE(fresh.environment().target().sharesSnapshot(target));

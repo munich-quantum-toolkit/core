@@ -411,9 +411,7 @@ TargetEnvironment::TargetEnvironment(const CompilerTarget& target,
                                      PayloadSpecification payload)
     : target_(target), payloadSpecification_(std::move(payload)) {}
 
-// Program copies share an MLIR context. Remember its last materialized target
-// without keeping the device snapshot alive or sharing attributes across
-// contexts.
+// Program copies share attributes. Keep only weak references to live devices.
 class TargetAttributeCache final
     : public DialectInterface::Base<TargetAttributeCache> {
 public:
@@ -422,31 +420,41 @@ public:
   mqt::CompilationTargetAttr materialize(const CompilerTarget& target) {
     {
       const std::scoped_lock lock(mutex_);
-      if (snapshot_.lock() == target.storage_) {
-        return attribute_;
+      for (const auto& [snapshot, attribute] : entries_) {
+        if (snapshot.lock() == target.storage_) {
+          return attribute;
+        }
       }
     }
-    auto attribute = target.materialize(*getContext());
+    auto attribute = target.buildAttribute(*getContext());
     const std::scoped_lock lock(mutex_);
-    snapshot_ = target.storage_;
-    attribute_ = attribute;
+    llvm::erase_if(entries_, [&](const Entry& entry) {
+      auto snapshot = entry.snapshot.lock();
+      return !snapshot || snapshot == target.storage_;
+    });
+    entries_.emplace_back(target.storage_, attribute);
     return attribute;
   }
 
   std::optional<CompilerTarget> lookup(mqt::CompilationTargetAttr attribute) {
     const std::scoped_lock lock(mutex_);
-    if (attribute_ == attribute) {
-      if (auto snapshot = snapshot_.lock()) {
-        return CompilerTarget(std::move(snapshot));
+    for (const auto& [snapshot, cached] : entries_) {
+      if (cached == attribute) {
+        if (auto storage = snapshot.lock()) {
+          return CompilerTarget(std::move(storage));
+        }
       }
     }
     return std::nullopt;
   }
 
 private:
+  struct Entry {
+    std::weak_ptr<const CompilerTarget::Storage> snapshot;
+    mqt::CompilationTargetAttr attribute;
+  };
   std::mutex mutex_;
-  std::weak_ptr<const CompilerTarget::Storage> snapshot_;
-  mqt::CompilationTargetAttr attribute_;
+  SmallVector<Entry, 2> entries_;
 };
 
 void registerTargetAttributeCache(DialectRegistry& registry) {
@@ -503,12 +511,15 @@ bool TargetEnvironment::dropsGlobalPhases() const {
          !target_.supportsOperation("gphase", 0, 1);
 }
 
-mqt::TargetEnvAttr TargetEnvironment::materialize(MLIRContext& context) const {
+mqt::CompilationTargetAttr
+CompilerTarget::materialize(MLIRContext& context) const {
   auto* cache = context.getOrLoadDialect<mqt::MQTDialect>()
                     ->getRegisteredInterface<TargetAttributeCache>();
-  auto target = cache != nullptr ? cache->materialize(target_)
-                                 : target_.materialize(context);
-  return mqt::TargetEnvAttr::get(&context, target,
+  return cache != nullptr ? cache->materialize(*this) : buildAttribute(context);
+}
+
+mqt::TargetEnvAttr TargetEnvironment::materialize(MLIRContext& context) const {
+  return mqt::TargetEnvAttr::get(&context, target_.materialize(context),
                                  payloadSpecification_.materialize(context));
 }
 

@@ -31,6 +31,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/CheckedArithmetic.h"
@@ -607,7 +608,8 @@ struct CompilerTarget::Storage {
     return std::ranges::binary_search(couplings, Coupling{std::minmax(a, b)});
   }
   [[nodiscard]] bool permitsPlacement(ArrayRef<SiteId> placement) const;
-  void computeDistances(size_t source, MutableArrayRef<size_t> row) const;
+  /// Fill shortest distances and return whether every vertex was reached.
+  bool computeDistances(size_t source, MutableArrayRef<size_t> row) const;
 
   [[nodiscard]] bool supportsOperation(
       StringRef name, size_t arity, std::optional<size_t> numParameters,
@@ -674,11 +676,15 @@ CompilerTarget::Storage::Storage(
       nativeOperationsKind(targetNativeOperationsKind),
       operations(std::move(targetOperations)) {}
 
-void CompilerTarget::Storage::computeDistances(
+bool CompilerTarget::Storage::computeDistances(
     size_t source, MutableArrayRef<size_t> row) const {
   row[source] = 0;
   SmallVector<size_t> worklist{source};
+  worklist.reserve(row.size());
   for (size_t cursor = 0; cursor < worklist.size(); ++cursor) {
+    if (worklist.size() == row.size()) {
+      return true;
+    }
     const auto vertex = worklist[cursor];
     for (const auto neighbour : adjacency[vertex]) {
       if (row[neighbour] != std::numeric_limits<size_t>::max()) {
@@ -688,6 +694,7 @@ void CompilerTarget::Storage::computeDistances(
       worklist.emplace_back(neighbour);
     }
   }
+  return false;
 }
 
 bool CompilerTarget::Storage::permitsPlacement(
@@ -704,8 +711,10 @@ bool CompilerTarget::Storage::permitsPlacement(
 }
 
 static void sortCouplings(SmallVectorImpl<CompilerTarget::Coupling>& edges) {
-  std::ranges::sort(edges);
-  edges.erase(std::ranges::unique(edges).begin(), edges.end());
+  if (!llvm::is_sorted(edges)) {
+    llvm::sort(edges);
+  }
+  edges.erase(llvm::unique(edges), edges.end());
 }
 
 llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
@@ -753,8 +762,12 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
       adjacency[sourceVertex].emplace_back(targetVertex);
       adjacency[targetVertex].emplace_back(sourceVertex);
     }
+    // Sorted couplings already visit neighbours in site ID order.
+    const bool ordered = llvm::is_sorted(siteIds);
     for (auto& neighbours : adjacency) {
-      std::ranges::sort(neighbours);
+      if (!ordered) {
+        llvm::sort(neighbours);
+      }
       maximumDegree = std::max(maximumDegree, neighbours.size());
     }
 
@@ -764,8 +777,7 @@ llvm::Error CompilerTarget::Storage::initialize(bool deviceConstraints) {
     }
     constexpr auto unreachable = std::numeric_limits<size_t>::max();
     SmallVector<size_t> row(sites.size(), unreachable);
-    computeDistances(0, row);
-    if (llvm::is_contained(row, unreachable)) {
+    if (!computeDistances(0, row)) {
       return invalidTarget("Compiler target topology must be connected");
     }
   } else {
@@ -1931,24 +1943,19 @@ CompilerTarget::entanglerCandidates() const noexcept {
 }
 
 mqt::CompilationTargetAttr
-CompilerTarget::materialize(MLIRContext& context) const {
+CompilerTarget::buildAttribute(MLIRContext& context) const {
   Builder builder(&context);
 
-  StringAttr nameAttr;
-  if (const auto targetName = name()) {
-    nameAttr = builder.getStringAttr(*targetName);
-  }
-
-  SmallVector<mqt::SiteAttr> siteAttrs;
-  siteAttrs.reserve(sites().size());
-  for (const auto& site : sites()) {
-    StringAttr siteNameAttr;
-    if (const auto siteName = site.name()) {
-      siteNameAttr = builder.getStringAttr(*siteName);
-    }
-    siteAttrs.emplace_back(mqt::SiteAttr::get(&context, site.id(), siteNameAttr,
-                                              site.t1(), site.t2()));
-  }
+  const auto stringAttr = [&](std::optional<StringRef> value) {
+    return value ? builder.getStringAttr(*value) : StringAttr{};
+  };
+  const auto floatAttr = [&](std::optional<double> value) {
+    return value ? builder.getF64FloatAttr(*value) : FloatAttr{};
+  };
+  const auto siteAttrs = llvm::map_to_vector(sites(), [&](const Site& site) {
+    return mqt::SiteAttr::get(&context, site.id(), stringAttr(site.name()),
+                              site.t1(), site.t2());
+  });
 
   mqt::DurationUnitAttr durationUnitAttr;
   if (const auto& unit = durationUnit()) {
@@ -1957,31 +1964,21 @@ CompilerTarget::materialize(MLIRContext& context) const {
         builder.getF64FloatAttr(unit->scaleFactor()));
   }
 
-  SmallVector<mqt::CouplingAttr> couplingAttrs;
-  couplingAttrs.reserve(couplings().size());
-  for (const auto& [source, target] : couplings()) {
-    couplingAttrs.emplace_back(
-        mqt::CouplingAttr::get(&context, source, target));
-  }
+  const auto couplingAttrs =
+      llvm::map_to_vector(couplings(), [&](const Coupling& edge) {
+        return mqt::CouplingAttr::get(&context, edge.first, edge.second);
+      });
 
   SmallVector<mqt::NativeOperationAttr> operationAttrs;
   operationAttrs.reserve(operations().size());
   for (const auto& operation : operations()) {
-    SmallVector<mqt::SiteTupleAttr> siteTupleAttrs;
-    siteTupleAttrs.reserve(operation.siteTuples().size());
-    for (const auto& siteTuple : operation.siteTuples()) {
-      FloatAttr fidelityAttr;
-      if (const auto fidelity = siteTuple.fidelity()) {
-        fidelityAttr = builder.getF64FloatAttr(*fidelity);
-      }
-      siteTupleAttrs.emplace_back(mqt::SiteTupleAttr::get(
-          &context, siteTuple.sites(), siteTuple.duration(), fidelityAttr));
-    }
+    const auto siteTupleAttrs = llvm::map_to_vector(
+        operation.siteTuples(), [&](const SiteTuple& tuple) {
+          return mqt::SiteTupleAttr::get(&context, tuple.sites(),
+                                         tuple.duration(),
+                                         floatAttr(tuple.fidelity()));
+        });
 
-    FloatAttr fidelityAttr;
-    if (const auto fidelity = operation.fidelity()) {
-      fidelityAttr = builder.getF64FloatAttr(*fidelity);
-    }
     const auto arityKind =
         operation.arity().kind() == OperationCapability::Arity::Kind::Fixed
             ? mqt::OperationArityKind::Fixed
@@ -2011,7 +2008,7 @@ CompilerTarget::materialize(MLIRContext& context) const {
     operationAttrs.emplace_back(mqt::NativeOperationAttr::get(
         &context, builder.getStringAttr(operation.name()), arityAttr,
         operation.numParameters(), siteTupleAttrs, operation.duration(),
-        fidelityAttr, fixedParameters,
+        floatAttr(operation.fidelity()), fixedParameters,
         operation.canonicalName() != canonicalOperationName(operation.name())
             ? builder.getStringAttr(operation.canonicalName())
             : StringAttr{},
@@ -2026,7 +2023,7 @@ CompilerTarget::materialize(MLIRContext& context) const {
           ? mqt::NativeOperationsKind::Unrestricted
           : mqt::NativeOperationsKind::Explicit;
   return mqt::CompilationTargetAttr::get(
-      &context, nameAttr, siteAttrs, durationUnitAttr, connectivity,
+      &context, stringAttr(name()), siteAttrs, durationUnitAttr, connectivity,
       couplingAttrs, nativeOperations, operationAttrs,
       hasDeviceConstraints() ? UnitAttr{} : builder.getUnitAttr());
 }
