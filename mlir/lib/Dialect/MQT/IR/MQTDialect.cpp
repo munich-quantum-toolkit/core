@@ -455,6 +455,9 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
   }
 
   // Only the first named register checks uniqueness across the entry block.
+  if (attribute.getName() == views && operation->hasAttr(registerName)) {
+    return success();
+  }
   for (auto* prev = operation->getPrevNode(); prev != nullptr;
        prev = prev->getPrevNode()) {
     if (prev->hasAttr(registerName) || prev->hasAttr(views)) {
@@ -471,11 +474,12 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
   struct Parts {
     uint64_t width;
     bool classical;
-    DenseSet<int64_t> positions;
+    Operation* lastAllocation = nullptr;
+    llvm::SmallDenseSet<int64_t> positions;
   };
-  DenseMap<StringAttr, Parts> parts;
-  for (auto* candidate = operation; candidate != nullptr;
-       candidate = candidate->getNextNode()) {
+  llvm::SmallDenseMap<StringAttr, Parts, 4> parts;
+  for (auto& op : function.getFunctionBody().front()) {
+    auto* candidate = &op;
     if (auto name = candidate->getAttrOfType<StringAttr>(registerName);
         name && !names.insert(name).second) {
       return candidate->emitError()
@@ -505,7 +509,6 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
     } else {
       return candidate->emitError("expected views of a fixed-size register");
     }
-    llvm::SmallDenseSet<StringAttr> localNames;
     for (auto entry : list) {
       auto view = dyn_cast<RegisterViewAttr>(entry);
       if (!view || view.getSlots().empty() ||
@@ -514,15 +517,15 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
         return candidate->emitError("expected a non-empty named register view");
       }
       auto name = view.getName();
-      const auto width = view.getWidth();
-      const bool continuation = width && parts.contains(name);
-      if (!localNames.insert(name).second ||
-          (!continuation && !names.insert(name).second)) {
-        return candidate->emitError()
-               << "duplicate program name '" << name.getValue() << "'";
-      }
-      if (width) {
-        auto& part = parts.try_emplace(name, *width, classical).first->second;
+      if (auto width = view.getWidth()) {
+        auto [it, inserted] = parts.try_emplace(name, *width, classical);
+        auto& part = it->second;
+        if ((inserted && !names.insert(name).second) ||
+            part.lastAllocation == candidate) {
+          return candidate->emitError()
+                 << "duplicate program name '" << name.getValue() << "'";
+        }
+        part.lastAllocation = candidate;
         if (part.classical != classical) {
           return candidate->emitError(
               "a register view cannot mix qubits and classical bits");
@@ -538,8 +541,17 @@ verifyRegisterNames(Operation* operation, const NamedAttribute attribute) {
                 "register view positions must be distinct and in bounds");
           }
         }
+      } else {
+        if (!names.insert(name).second) {
+          return candidate->emitError()
+                 << "duplicate program name '" << name.getValue() << "'";
+        }
+        if (!view.getPositions().empty()) {
+          return candidate->emitError("inconsistent register view dimensions");
+        }
       }
       llvm::SmallDenseSet<int64_t> seen;
+      seen.reserve(view.getSlots().size());
       for (auto slot : view.getSlots()) {
         if (slot < 0 || slot >= size || !seen.insert(slot).second) {
           return candidate->emitError(

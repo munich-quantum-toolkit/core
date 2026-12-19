@@ -82,7 +82,6 @@ static_assert(QISKIT_VERSION_MAJOR == 2,
               "Qiskit translation supports major version 2");
 
 constexpr size_t MAX_EXPRESSION_DEPTH = 64U;
-constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 constexpr size_t MAX_ANNOTATED_OPERATION_DEPTH = 64U;
 
 // Preserve literal array bounds so nanobind can intern attribute names.
@@ -2275,13 +2274,14 @@ struct OutputParameters {
 
 class NativeCircuitWriter final : public CircuitWriter {
 public:
-  NativeCircuitWriter(uint32_t looseQubits, SharedPythonTypes python,
+  NativeCircuitWriter(uint32_t looseQubits, uint32_t looseClbits,
+                      SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
                       std::shared_ptr<NativeGateRegistry> gates,
                       const mlir::CompilerTarget* target)
-      : NativeCircuitWriter(qk_circuit_new(looseQubits, 0), std::move(python),
-                            std::move(parameters), std::move(gates), {},
-                            target) {}
+      : NativeCircuitWriter(qk_circuit_new(looseQubits, looseClbits),
+                            std::move(python), std::move(parameters),
+                            std::move(gates), {}, target) {}
 
   NativeCircuitWriter(QkCircuit* circuit, SharedPythonTypes python,
                       std::shared_ptr<OutputParameters> parameters,
@@ -2311,40 +2311,29 @@ public:
         python_, parameters_, gates_, variables_, target_);
   }
 
-  void addQuantumRegister(std::string_view name, uint32_t size) override {
-    auto* reg = qk_quantum_register_new(size, std::string(name).c_str());
-    qk_circuit_add_quantum_register(circuit_, reg);
-    qk_quantum_register_free(reg);
-  }
-
-  void addQuantumView(const Register& view) override {
-    auto reg = python_->circuit.attr("QuantumRegister")(
-        nb::arg("name") = view.name, nb::arg("bits") = pythonQubits(view.bits));
-    pythonCircuit_.attr("add_register")(reg);
-  }
-
-  void addClassicalRegister(std::string_view name, uint32_t size) override {
-    if (name.empty()) {
-      nb::list bits;
-      for (uint32_t i = 0; i < size; ++i) {
-        bits.append(python_->clbit());
+  void addRegister(llvm::StringRef name, uint32_t size,
+                   llvm::ArrayRef<uint32_t> bits, bool classical) override {
+    if (!bits.empty()) {
+      nb::list_builder members(bits.size());
+      const nb::object wires =
+          pythonCircuit_.attr(classical ? "clbits" : "qubits");
+      for (auto bit : bits) {
+        members.put(wires[bit]);
       }
-      pythonCircuit_.attr("add_bits")(bits);
-      return;
+      const nb::object type = classical
+                                  ? python_->classicalRegister
+                                  : python_->circuit.attr("QuantumRegister");
+      pythonCircuit_.attr("add_register")(type(
+          nb::arg("name") = name.str(), nb::arg("bits") = members.commit()));
+    } else if (classical) {
+      auto* reg = qk_classical_register_new(size, name.str().c_str());
+      qk_circuit_add_classical_register(circuit_, reg);
+      qk_classical_register_free(reg);
+    } else {
+      auto* reg = qk_quantum_register_new(size, name.str().c_str());
+      qk_circuit_add_quantum_register(circuit_, reg);
+      qk_quantum_register_free(reg);
     }
-    auto* reg = qk_classical_register_new(size, std::string(name).c_str());
-    qk_circuit_add_classical_register(circuit_, reg);
-    qk_classical_register_free(reg);
-  }
-
-  void addClassicalView(const Register& view) override {
-    nb::list bits;
-    const nb::object clbits = pythonCircuit_.attr("clbits");
-    for (auto index : view.bits) {
-      bits.append(clbits[index]);
-    }
-    pythonCircuit_.attr("add_register")(python_->classicalRegister(
-        nb::arg("name") = view.name, nb::arg("bits") = bits));
   }
 
   void setGlobalPhase(const Parameter& phase) override {
@@ -3182,11 +3171,11 @@ public:
   }
 
   [[nodiscard]] std::unique_ptr<CircuitWriter>
-  createCircuit(const uint32_t looseQubits,
+  createCircuit(const uint32_t looseQubits, uint32_t looseClbits,
                 const mlir::CompilerTarget* target) const override {
     return std::make_unique<NativeCircuitWriter>(
-        looseQubits, python_, std::make_shared<OutputParameters>(), gates_,
-        target);
+        looseQubits, looseClbits, python_, std::make_shared<OutputParameters>(),
+        gates_, target);
   }
 
   void registerNativeGate(std::string_view symbol,

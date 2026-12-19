@@ -2268,7 +2268,9 @@ def test_ordered_registers_after_loose_clbits_keep_their_storage() -> None:
     assert sample(restored, shots=1, seed=1) == {"101": 1}
 
 
-@pytest.mark.parametrize(("write", "expected"), [("copy", "011"), ("indexed", "010"), ("literal", "100")])
+@pytest.mark.parametrize(
+    ("write", "expected"), [("copy", "011"), ("invert", "110"), ("indexed", "010"), ("literal", "100")]
+)
 def test_classical_view_store_snapshots_aliased_inputs(write: str, expected: str) -> None:
     """Writing one member must not change the source or index of the same assignment."""
     circuit = QuantumCircuit(1)
@@ -2281,6 +2283,8 @@ def test_classical_view_store_snapshots_aliased_inputs(write: str, expected: str
         circuit.x(0)
         circuit.measure(0, source[0])
         circuit.store(destination, source)
+    elif write == "invert":
+        circuit.store(destination, expr.bit_not(source))
     else:
         circuit.store(
             expr.index(destination, index if write == "indexed" else 1),
@@ -2290,7 +2294,37 @@ def test_classical_view_store_snapshots_aliased_inputs(write: str, expected: str
     program = QCProgram.from_qiskit(circuit)
     restored = program.to_qco().to_qc().to_qiskit()
     assert restored.num_clbits == 3
+    if write == "copy":
+        assert restored.num_vars == 0
+    if write == "invert":
+        assert restored.num_vars <= 1  # Share the packed expression across destination bits.
     assert sample(restored, shots=1, seed=1) == {expected: 1}
+
+
+@pytest.mark.parametrize(("width", "destination"), [(64, 1), (4096, 0)])
+def test_register_copy_reuses_one_bit_for_disjoint_cycles(width: int, destination: int) -> None:
+    """Bound scratch space even when a packed reversal would exceed the expression limit."""
+    circuit = QuantumCircuit(1, width)
+    reverse = ClassicalRegister(bits=circuit.clbits[::-1], name="reverse")
+    circuit.add_register(reverse)
+    circuit.x(0)
+    circuit.measure(0, 0)
+    circuit.store(circuit.cregs[destination], circuit.cregs[1 - destination])
+    restored = QCProgram.from_qiskit(circuit).to_qco().to_qc().to_qiskit()
+    assert restored.num_vars <= 1
+    assert sample(restored, shots=1, seed=1) == {"1" + "0" * (width - 1): 1}
+
+
+def test_index_uses_saved_shift_after_register_overwrite() -> None:
+    """An indexed read and a comparison must see the same saved value."""
+    circuit = QuantumCircuit(0, 2)
+    reg = circuit.cregs[0]
+    circuit.store(reg, 2)
+    saved = circuit.add_var("saved", expr.shift_right(reg, 1))
+    circuit.store(reg, 0)
+    circuit.store(reg[0], expr.index(saved, 0))
+    circuit.store(reg[1], expr.equal(saved, 1))
+    assert sample(QCProgram.from_qiskit(circuit).to_qiskit(), shots=1, seed=1) == {"11": 1}
 
 
 def test_classical_view_across_returned_allocations() -> None:
