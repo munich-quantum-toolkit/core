@@ -146,15 +146,14 @@ def ZSpiderOp : ZXOp<"z", [HasParent<"DiagramOp">]> {
     A bare `zx.z` has zero phase. For example,
     `zx.z(pi/4 + theta - 2*phi) half_rad 0.25` adds 0.125 radians to the
     indicated symbolic phase. Use multiples of π/8 and half-integer
-    parameter coefficients. The alternate input spelling `rad` uses whole
-    radians. Each phase may mention each parameter and π once.
-    Omitted terms have coefficient zero.
+    parameter coefficients. Each phase may mention each parameter and π
+    once. Omitted terms have coefficient zero.
   }];
 
   let arguments = (ins SI64Attr:$pi_eighths, DictionaryAttr:$coefficients,
       OptionalAttr<ZX_RadianOffset>:$radian_offset);
   let assemblyFormat = [{
-    `` custom<Phase>($pi_eighths, $coefficients, "false") custom<SpiderOffset>($radian_offset) attr-dict
+    `` custom<Phase>($pi_eighths, $coefficients, "false") (`half_rad` $radian_offset^)? attr-dict
   }];
 }
 
