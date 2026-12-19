@@ -1580,18 +1580,6 @@ static bool reducesNativeCost(const FusableTwoQubitRun& run, size_t fusedCost,
   return false;
 }
 
-static void replaceRun(IRRewriter& rewriter, const FusableTwoQubitRun& run,
-                       const decomposition::TwoQubitNativeDecomposition& native,
-                       const CompilerTarget::SynthesisBasis& basis,
-                       bool reverseEntangler = false,
-                       function_ref<Value(double)> constant = nullptr) {
-  auto [a, b] = emitFactors(rewriter, run.ops.front(), native, basis,
-                            reverseEntangler, nullptr, constant);
-  rewriter.replaceAllUsesWith(run.tailA, a);
-  rewriter.replaceAllUsesWith(run.tailB, b);
-  eraseFusableRun(rewriter, run);
-}
-
 /// Fuses a constant run only when resynthesis reduces its two-qubit cost.
 ///
 /// Without a target, the original operation count is a conservative bound.
@@ -1641,7 +1629,10 @@ static bool fuseTwoQubitGateRun(IRRewriter& rewriter, UnitaryOpInterface head,
     return false;
   }
 
-  replaceRun(rewriter, run, *native, basis, reverseEntangler);
+  auto [a, b] = emitFactors(rewriter, head, *native, basis, reverseEntangler);
+  rewriter.replaceAllUsesWith(run.tailA, a);
+  rewriter.replaceAllUsesWith(run.tailB, b);
+  eraseFusableRun(rewriter, run);
   return true;
 }
 
@@ -2237,13 +2228,16 @@ static void pairBlocks(ModuleOp moduleOp, const CompilerTarget& target,
   for (auto gate : deletions) {
     emission.rewriter.replaceOp(gate, gate.getInputQubits());
   }
-  // Cancellation may have erased cached angle literals.
-  emission.angles.clear();
   for (const auto& [index, selection, native] : replacements) {
+    const auto& run = runs[index];
     emission.needsOrientation = true;
     basis.entangler = selection.entangler;
-    replaceRun(emission.rewriter, runs[index], native, basis, selection.reverse,
-               emission.constant(runs[index].tailA.getLoc()));
+    auto [a, b] = emitFactors(emission.rewriter, run.ops.front(), native, basis,
+                              selection.reverse, nullptr,
+                              emission.constant(run.tailA.getLoc()));
+    emission.rewriter.replaceAllUsesWith(run.tailA, a);
+    emission.rewriter.replaceAllUsesWith(run.tailB, b);
+    eraseFusableRun(emission.rewriter, run);
   }
 }
 
