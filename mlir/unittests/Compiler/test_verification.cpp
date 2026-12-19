@@ -199,6 +199,40 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   EXPECT_EQ(check(), Verdict::NotEquivalent);
 }
 
+TEST(CompilerVerification, PreservesWrappedRotationsAndTheirScalar) {
+  auto program = fromQASM(R"(
+    input float[64] a; input float[64] b; qubit[2] q;
+    rz(a) q[0]; rz(b) q[0];
+    h q[1]; p(a) q[1]; h q[1];
+  )");
+  ASSERT_TRUE(succeeded(program));
+  auto optimized = program->copy();
+  ASSERT_TRUE(succeeded(optimized.runPassPipeline("mqt-qco-default")));
+  auto result = verify(*program, optimized);
+  ASSERT_TRUE(succeeded(result));
+  // H P(a) H = exp(ia/2) RX(a). Dropping the scalar would change the verdict.
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, RequiresTheFullPeriodAtEachUse) {
+  const std::string decl = "input float[64] a; qubit q; ";
+  auto source = fromQASM(decl + "gphase(a); rz(a) q;");
+  ASSERT_TRUE(succeeded(source));
+  const auto check = [&](const std::string& gates, Verdict expected) {
+    auto other = fromQASM(decl + gates);
+    ASSERT_TRUE(succeeded(other));
+    auto result = verify(*source, *other);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, expected) << gates;
+  };
+  // A 2π shift preserves a global phase but flips the sign of RZ.
+  check("gphase(2.*arctan(tan(a/2.))); rz(a) q;", Verdict::Equivalent);
+  check("gphase(a); rz(2.*arctan(tan(a/2.))) q;", Verdict::Unsupported);
+  check("gphase(arctan(tan(a))); rz(a) q;", Verdict::Unsupported);
+  check("gphase(a); rz(4.*tan(a/4.)) q;", Verdict::Unsupported);
+  check("gphase(a); rz(4.*arctan(a/4.)) q;", Verdict::Unsupported);
+}
+
 TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
   const std::string decl = "input float[64] a; ";
   auto direct = fromQASM(decl + "qubit q; rz(a) q;");

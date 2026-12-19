@@ -61,9 +61,19 @@ All `f64` arguments, including unused ones, declare real parameters. An
 reserved prefix `mqt:`. Otherwise `mqt.input_name` supplies the identity. Finite
 `f64` constants denote their exact values in radians. Addition, subtraction,
 negation and multiplication by integral `f64` literals in the signed 64-bit
-range use exact real arithmetic. This interpretation does not model rounding
-after each floating-point operation. Conversion fails if a required phase
-coefficient or radian offset exceeds the [dialect's bounds](ZX.md).
+range use exact real arithmetic. The conversion does not round intermediate
+results to `f64`.
+
+The compiler can fuse two rotations by adding their reduced quarter angles. For
+example, with $r(x) = \arctan(\tan(x/4))$, the angle $4(r(a) + r(b))$ agrees
+with $a + b$ modulo $4\pi$. This preserves the rotation including its global
+phase. At a tangent pole, either limiting value gives the same rotation.
+
+The conversion tracks the period through `atan(tan(x))`, division by two or four
+and multiplication by $\pm 1/2$. At a gate, all divisions must cancel and the
+angle must be known modulo $4\pi$. A global phase can use half units because its
+period is $2\pi$. Other nonlinear expressions, unresolved fractions and values
+outside the [dialect's bounds](ZX.md) fail conversion.
 
 ## `jeff` Conversions
 

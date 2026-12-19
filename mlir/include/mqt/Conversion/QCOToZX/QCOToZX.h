@@ -41,6 +41,9 @@ namespace mlir::zx {
 /// reserved for encoded IDs. Literals denote their exact binary64 values.
 /// Addition, subtraction, negation and scaling by integer literals have
 /// ideal real semantics, without intermediate floating-point rounding.
+/// Reduced angles atan(tan(x)), division by two or four and scaling by
+/// ±1/2 require a representable result modulo 4π at each gate or 2π at
+/// each global phase.
 ///
 /// Leaves the function unchanged. Emits a diagnostic and returns null for
 /// invalid IR, unsupported operations, overflow or exhausted visit limits.
