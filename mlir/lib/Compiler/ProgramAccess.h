@@ -39,8 +39,4 @@ struct ProgramAccess {
   }
 };
 
-/// Count entry-point gates, optionally collecting their histogram.
-[[nodiscard]] QuantumProgramInfo countGates(ModuleOp moduleOp,
-                                            bool withNames = false);
-
 } // namespace mlir

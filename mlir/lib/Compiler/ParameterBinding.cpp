@@ -80,10 +80,10 @@ forEachParameter(func::FuncOp entry,
   }
 }
 
-static std::vector<std::string> parameterNames(ModuleOp moduleOp) {
+std::vector<std::string> QuantumProgram::parameters() const {
   std::vector<std::string> names;
   forEachParameter(
-      mqt::getEntryPoint(moduleOp),
+      mqt::getEntryPoint(mod()),
       [&](StringRef name, BlockArgument) { names.emplace_back(name); });
   return names;
 }
@@ -225,12 +225,7 @@ static LogicalResult bind(ModuleOp moduleOp,
   }));
   return pm.run(entry);
 }
-std::vector<std::string> QCProgram::parameters() const {
-  return parameterNames(mod());
-}
-std::vector<std::string> QCOProgram::parameters() const {
-  return parameterNames(mod());
-}
+
 LogicalResult
 QCProgram::bindParameters(const std::map<std::string, ParameterValue>& values) {
   return bind(mod(), values);
