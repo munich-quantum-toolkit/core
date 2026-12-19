@@ -60,11 +60,21 @@ def discover_qdmi_manifests(add_manifest: Callable[[Path], None]) -> None:
 
     for entry in entries:
         try:
-            for path in _manifest_paths(entry):
-                add_manifest(path)
+            paths = _manifest_paths(entry)
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
             warnings.warn(
                 f"Skipping QDMI manifest entry point {entry.name!r}: {error}",
                 RuntimeWarning,
                 stacklevel=2,
             )
+            continue
+
+        for path in paths:
+            try:
+                add_manifest(path)
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] Keep other devices discoverable if registration fails.
+                warnings.warn(
+                    f"Skipping QDMI manifest {path.name!r} from entry point {entry.name!r}: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )

@@ -77,7 +77,7 @@ def test_skips_failed_entry_point_enumeration(monkeypatch: pytest.MonkeyPatch) -
     ("files", "name", "value"),
     [
         (None, "device.qdmi.json", "vendor.device"),
-        (["../device.qdmi.json"], "device.qdmi.json", "vendor.device"),
+        (["vendor/device/../device.qdmi.json"], "device.qdmi.json", "vendor.device"),
         (["other/device.qdmi.json"], "device.qdmi.json", "vendor.device"),
         (["vendor/device/data/device.qdmi.json"], "device.qdmi.json", "vendor/device"),
     ],

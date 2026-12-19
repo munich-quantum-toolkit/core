@@ -90,11 +90,13 @@ Use {py:func}`mqt.core.qdmi.builtin_driver.registered_device_ids` to list
 enabled configured IDs without loading device libraries or contacting devices.
 Register manifests before the first enumeration or device opening.
 
-The Python `mqt-core` command forwards installed providers' advertised manifests
-to the native executable without importing provider modules. Its
-`compile --qdmi-list-devices` command enumerates these IDs without contacting
-the devices. `run source.qasm --qdmi-device=<id>` opens only the selected device
-and shares its session between compilation and submission. See the
+The Python `mqt-core` command discovers installed providers' advertised
+manifests without importing provider modules. Use
+`mqt-core compile --qdmi-list-devices` to list their IDs without contacting the
+devices. The launcher forwards manifest paths to the native `run` and `simulate`
+commands, which stop if a manifest fails to register.
+`mqt-core run source.qasm --qdmi-device=<id>` opens only the selected device and
+shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
 
 ### Set session parameters
