@@ -14,9 +14,11 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <semaphore>
+#include <stop_token>
 #include <string_view>
 #include <system_error>
 
@@ -33,10 +35,20 @@ public:
   [[nodiscard]] size_t limit() const { return limit_; }
 
   /// Wait for a first worker unless some are `held`, then add idle workers up
-  /// to `requested`. Return the number of workers now held.
-  [[nodiscard]] size_t reserve(size_t requested, size_t held = 0) {
+  /// to `requested`. Return the number of workers now held, or zero if
+  /// cancelled while waiting for the first worker.
+  [[nodiscard]] size_t reserve(size_t requested, size_t held = 0,
+                               const std::stop_token& stop = {}) {
     if (held == 0) {
-      slots_.acquire();
+      if (stop.stop_possible()) {
+        while (!slots_.try_acquire_for(std::chrono::milliseconds(1))) {
+          if (stop.stop_requested()) {
+            return 0;
+          }
+        }
+      } else {
+        slots_.acquire();
+      }
       held = 1;
     }
     while (held < requested && slots_.try_acquire()) {

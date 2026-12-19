@@ -31,7 +31,8 @@ class SinkOp;
 /// exactly one use. Static indices are unique. In a module, static qubits
 /// belong in the entry block of the `mqt.entry_point` function. Functions and
 /// structured control flow return quantum arguments in order.
-/// In SSA regions, an extracted slot stays unavailable until reinsertion.
+/// In SSA regions, an extracted slot stays unavailable until the qubit is
+/// reinserted into its original slot.
 /// Registers crossing function or structured region boundaries must be
 /// complete. Checks compare constant indices and dynamic SSA identity;
 /// disjointness of other index values is a program precondition.

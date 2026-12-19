@@ -75,19 +75,14 @@ static uint64_t parseContext(const char* kwargs) {
   return id;
 }
 
-Context::Context(const qdmi::Device& device,
-                 runtime::CustomJobParameters parameters,
+Context::Context(const qdmi::Device& device, qdmi::JobParameters parameters,
                  std::optional<QDMI_Program_Format> programFormat,
-                 mlir::CompilationOptions options, std::optional<uint32_t> seed)
+                 mlir::CompilationOptions options)
     : runtime::Context(
           device,
           unwrap(mlir::targetEnvironmentFromDevice(device, programFormat)),
           std::move(parameters)),
-      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {
-  if (seed) {
-    nextSeed_.emplace(*seed);
-  }
-}
+      qubits_(unwrap(device.getQubitsNum())), options_(std::move(options)) {}
 
 std::optional<uint32_t> Context::reserveSeeds(size_t count) {
   return nextSeed_
@@ -96,12 +91,16 @@ std::optional<uint32_t> Context::reserveSeeds(size_t count) {
              : std::nullopt;
 }
 
-std::shared_ptr<Context> Context::create(
-    const qdmi::Device& device, runtime::CustomJobParameters parameters,
-    std::optional<QDMI_Program_Format> programFormat,
-    mlir::CompilationOptions options, std::optional<uint32_t> seed) {
+std::shared_ptr<Context>
+Context::create(const qdmi::Device& device, qdmi::JobParameters parameters,
+                std::optional<QDMI_Program_Format> programFormat,
+                mlir::CompilationOptions options) {
+  const auto seed = parameters.seed;
   auto context = std::shared_ptr<Context>(new Context(
-      device, std::move(parameters), programFormat, std::move(options), seed));
+      device, std::move(parameters), programFormat, std::move(options)));
+  if (seed) {
+    context->nextSeed_.emplace(*seed);
+  }
   auto& entries = registry();
   const std::scoped_lock lock(entries.mutex);
   require(entries.next < UINT64_MAX - 1, "QDMI context ID space exhausted.");

@@ -14,9 +14,6 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 
@@ -35,18 +32,7 @@ void registerMultiplexer(const nb::module_& m) {
 
   auto multiplexer = nb::class_<bench::Multiplexer>(
       m, "Multiplexer", "A validated quantum multiplexer benchmark.");
-  multiplexer
-      .def("__init__", benchmarkInit(&bench::Multiplexer::create), "options"_a)
-      .def_prop_ro("options", &bench::Multiplexer::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::Multiplexer::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&bench::Multiplexer::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::Multiplexer::evaluate),
-           "counts"_a, "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(multiplexer);
   registerBenchmarkIO(multiplexer,
                       &bench::multiplexerFromInstanceSpecificationJSON,
                       &bench::multiplexerFromManifestJSON);

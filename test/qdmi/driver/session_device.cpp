@@ -43,6 +43,7 @@ struct QDMI_Device_Job_impl_d {
   bool retrieved = false;
   bool submitted = false;
   std::string id = "session-job";
+  std::string reservationId;
   QDMI_Program_Format format = QDMI_PROGRAM_FORMAT_MAX;
   std::array<std::vector<std::byte>, 5> customParameters;
   size_t shots = 0U;
@@ -499,6 +500,17 @@ extern "C" int TEST_SESSION_QDMI_device_job_set_parameter(
   if (job->retrieved || job->submitted) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (parameter == QDMI_DEVICE_JOB_PARAMETER_RESERVATIONID) {
+    if (value == nullptr) {
+      return QDMI_SUCCESS;
+    }
+    const std::string_view id(static_cast<const char*>(value), size);
+    if (id.size() < 2 || id.find('\0') != id.size() - 1) {
+      return QDMI_ERROR_INVALIDARGUMENT;
+    }
+    job->reservationId = id.substr(0, id.size() - 1);
+    return QDMI_SUCCESS;
+  }
   if (parameter >= QDMI_DEVICE_JOB_PARAMETER_CUSTOM1 &&
       parameter <= QDMI_DEVICE_JOB_PARAMETER_CUSTOM5) {
     if (value == nullptr || size == 0) {
@@ -587,6 +599,11 @@ extern "C" int TEST_SESSION_QDMI_device_job_query_property(
   }
   if (prop == QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION) {
     return QDMI_ERROR_NOTSUPPORTED;
+  }
+  if (prop == QDMI_DEVICE_JOB_PROPERTY_RESERVATIONID) {
+    return job->reservationId.empty()
+               ? QDMI_ERROR_BADSTATE
+               : queryString(job->reservationId, size, value, sizeRet);
   }
   if (prop == QDMI_DEVICE_JOB_PROPERTY_ID) {
     return queryString(job->id, size, value, sizeRet);

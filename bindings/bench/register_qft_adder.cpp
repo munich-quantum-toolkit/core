@@ -14,10 +14,8 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/optional.h"    // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/optional.h" // NOLINT(misc-include-cleaner)
+#include "nanobind/stl/string.h"   // NOLINT(misc-include-cleaner)
 
 #include <string>
 
@@ -65,20 +63,10 @@ All strings are big-endian, and leading zeros determine the operand width.
 Register addends may contain ``+`` for independent :math:`|+\rangle` qubits.
 The accumulator and constant addends must be binary. The circuit follows
 Draper's register addition and its constant-input Fourier specialization.)pb");
-  qftAdder.def("__init__", benchmarkInit(&bench::QFTAdder::create), "options"_a)
-      .def_prop_ro("options", &bench::QFTAdder::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::QFTAdder::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def_prop_ro(
-          "expected_result", &bench::QFTAdder::expectedResult,
-          "The unique logical outcome, or ``None`` for a superposed addend.")
-      .def("probability", benchmarkOutcome(&bench::QFTAdder::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::QFTAdder::evaluate), "counts"_a,
-           "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(qftAdder);
+  qftAdder.def_prop_ro(
+      "expected_result", &bench::QFTAdder::expectedResult,
+      "The unique logical outcome, or ``None`` for a superposed addend.");
   registerBenchmarkIO(qftAdder, &bench::qftAdderFromInstanceSpecificationJSON,
                       &bench::qftAdderFromManifestJSON);
 }

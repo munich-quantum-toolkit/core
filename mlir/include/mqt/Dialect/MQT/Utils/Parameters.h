@@ -28,6 +28,9 @@
 
 namespace mlir::mqt {
 
+/// A scalar f64 expression that can be folded after parameter binding.
+[[nodiscard]] bool isScalarArithmetic(Operation* op);
+
 /// Check the duration of a QC or QCO delay in @p unit.
 [[nodiscard]] LogicalResult
 verifyDelayDuration(Operation* op, Attribute duration, DelayUnit unit);

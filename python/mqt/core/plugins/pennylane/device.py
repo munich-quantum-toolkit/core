@@ -26,6 +26,9 @@ __lazy_modules__ = {
     "pennylane.devices.preprocess",
     "pennylane.tape",
     "pennylane.wires",
+    "pennylane2",
+    "pennylane2.devices.preprocess",
+    "pennylane2.wires",
     "warnings",
 }
 
@@ -36,18 +39,13 @@ from numbers import Integral
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pennylane as qp
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from pennylane.devices import Device, ExecutionConfig
-from pennylane.devices.preprocess import device_resolve_dynamic_wires
-from pennylane.tape import QuantumScript
-from pennylane.transforms.core import Transform
-from pennylane.wires import Wires
 from typing_extensions import override
 
 from mqt.core import UntestedVersionWarning, ddsim, mlir
 from mqt.core.mlir._pennylane import Context
+from mqt.core.plugins.pennylane import _USE_PENNYLANE2
 from mqt.core.plugins.pennylane.exceptions import PennyLaneConfigurationError as ConfigurationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneTranslationError as TranslationError
 from mqt.core.plugins.pennylane.exceptions import PennyLaneValidationError as ValidationError
@@ -55,12 +53,27 @@ from mqt.core.plugins.pennylane.job import PennyLaneJob
 from mqt.core.qdmi.builtin_driver import open_device
 from mqt.core.typing import QDMISessionParameters
 
+if TYPE_CHECKING or _USE_PENNYLANE2:
+    import pennylane2 as qp
+    from pennylane2.core import QuantumScript, Transform
+    from pennylane2.devices import Device
+    from pennylane2.devices.preprocess import device_resolve_dynamic_wires
+    from pennylane2.wires import Wires
+else:
+    import pennylane as qp
+    from pennylane.devices import Device
+    from pennylane.devices.preprocess import device_resolve_dynamic_wires
+    from pennylane.tape import QuantumScript
+    from pennylane.transforms.core import Transform
+    from pennylane.wires import Wires
+
 if TYPE_CHECKING:
     from collections.abc import Hashable, Sequence
 
-    from pennylane.measurements import Shots
-    from pennylane.tape import QuantumScriptOrBatch
-    from pennylane.typing import PostprocessingFn, Result, ResultBatch
+    from pennylane2.core.qscript import QuantumScriptOrBatch
+    from pennylane2.core.shots import Shots
+    from pennylane2.devices import ExecutionConfig
+    from pennylane2.typing import PostprocessingFn, Result, ResultBatch
 
     from mqt.core.mlir import CompilationOptions, CompiledProgram
     from mqt.core.qdmi import Device as QDMIDeviceHandle
@@ -121,6 +134,7 @@ class QDMIDevice(Device):
         device: An already-open QDMI device.
         session_parameters: Device-session parameters for the MQT Core QDMI driver.
         job_parameters: Provider-specific QDMI job parameter values.
+        reservation_id: Existing provider reservation for all jobs on this device.
         seed: Optional unsigned 32-bit base seed. Each program, including each shot-vector copy,
             advances the device stream across eager and compiled calls.
         max_retries: Maximum automatic replacements per failed entry; disabled by default.
@@ -139,13 +153,13 @@ class QDMIDevice(Device):
             PennyLaneConfigurationError: If Catalyst uses an unsupported device ABI.
         """
         installed = Version(version("pennylane-catalyst"))
-        supported = SpecifierSet(">=0.15,<1")
+        supported = SpecifierSet(">=0.16.0b3,<1" if _USE_PENNYLANE2 else ">=0.15,<0.16")
         if not supported.contains(installed, prereleases=True):
             msg = f"Catalyst {installed} has an unsupported device ABI; requires {supported}."
             raise ConfigurationError(msg)
-        if installed.release[:2] > (0, 15) and not QDMIDevice._warned_catalyst_version:
+        if installed.release[:2] > (0, 16) and not QDMIDevice._warned_catalyst_version:
             warnings.warn(
-                f"pennylane-catalyst {installed} is newer than the tested device interface 0.15.0. "
+                f"pennylane-catalyst {installed} is newer than the tested device interface 0.16. "
                 "MQT Core will try it, but an interface change can crash the process. "
                 "Report problems at https://github.com/munich-quantum-toolkit/core/issues.",
                 UntestedVersionWarning,
@@ -162,6 +176,7 @@ class QDMIDevice(Device):
         device: QDMIDeviceHandle | None = None,
         session_parameters: QDMISessionParameters | None = None,
         job_parameters: QDMIJobParameters | None = None,
+        reservation_id: str | None = None,
         seed: int | None = None,
         max_retries: int = 0,
         program_format: ProgramFormat | None = None,
@@ -218,6 +233,7 @@ class QDMIDevice(Device):
                 program_format=program_format,
                 options=compile_options,
                 seed=seed,
+                reservation_id=reservation_id,
                 custom_parameters=job_parameters,
             )
         except (RuntimeError, TypeError, ValueError) as exc:

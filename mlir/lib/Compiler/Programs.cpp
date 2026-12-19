@@ -26,9 +26,12 @@
 #include "Diagnostics.h"
 
 #include "capnp/common.h"
+#include "capnp/serialize.h"
+#include "jeff.capnp.h"
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/Translation/Deserialize.hpp"
 #include "kj/array.h"
+#include "kj/exception.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -75,6 +78,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 using llvm::Error;
 using llvm::Expected;
@@ -477,6 +481,21 @@ QCOProgram QCOProgram::copy() const { return QCOProgram(cloneStorage()); }
 // JeffProgram
 //===----------------------------------------------------------------------===//
 
+/// Check the wire version before jeff-mlir reads the function bodies.
+static OwningOpRef<ModuleOp> deserializeJeff(MLIRContext* context,
+                                             ::jeff::Module::Reader module) {
+  if (module.getVersion() != ::jeff::SCHEMA_VERSION_MAJOR ||
+      module.getVersionMinor() != ::jeff::SCHEMA_VERSION_MINOR) {
+    emitError(UnknownLoc::get(context))
+        << "unsupported jeff version " << module.getVersion() << "."
+        << module.getVersionMinor() << "." << module.getVersionPatch()
+        << ", expected " << ::jeff::SCHEMA_VERSION_MAJOR << "."
+        << ::jeff::SCHEMA_VERSION_MINOR << ".x";
+    return {};
+  }
+  return deserialize(context, module);
+}
+
 /// Deserialize a binary `jeff` module, reporting failures as diagnostics.
 [[nodiscard]] static OwningOpRef<ModuleOp>
 deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
@@ -488,9 +507,14 @@ deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
   // Cap'n Proto reads word-aligned data.
   auto words = kj::heapArray<capnp::word>(bytes.size() / sizeof(capnp::word));
   std::memcpy(words.begin(), bytes.data(), bytes.size());
-  auto mod = deserialize(context, words.asPtr());
-  if (!mod) {
-    emitError(UnknownLoc::get(context), "failed to deserialize jeff bytes");
+  OwningOpRef<ModuleOp> mod;
+  auto exception = kj::runCatchingExceptions([&] {
+    capnp::FlatArrayMessageReader reader(words);
+    mod = deserializeJeff(context, reader.getRoot<::jeff::Module>());
+  });
+  KJ_IF_MAYBE (error, exception) {
+    emitError(UnknownLoc::get(context)) << "failed to deserialize jeff bytes: "
+                                        << error->getDescription().cStr();
   }
   return mod;
 }
@@ -498,7 +522,7 @@ deserializeJeff(MLIRContext* context, std::span<const std::byte> bytes) {
 Expected<JeffProgram> JeffProgram::fromMessage(::jeff::Module::Reader module) {
   auto context = createCompilerContext();
   CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserialize(context.get(), module);
+  auto mod = deserializeJeff(context.get(), module);
   if (!mod) {
     return diagnostics.takeError();
   }
@@ -516,15 +540,11 @@ Expected<JeffProgram> JeffProgram::fromBytes(std::span<const std::byte> bytes) {
 }
 
 Expected<JeffProgram> JeffProgram::fromFile(const std::filesystem::path& path) {
-  auto context = createCompilerContext();
-  CompilerDiagnostics diagnostics(context.get());
-  auto mod = deserializeFromFile(context.get(), path.string());
-  if (!mod) {
-    emitError(UnknownLoc::get(context.get()))
-        << "failed to deserialize jeff file '" << path.string() << "'";
-    return diagnostics.takeError();
+  auto input = loadCompilerInput(path, InputFormat::Jeff);
+  if (!input) {
+    return input.takeError();
   }
-  return JeffProgram({.context = context, .mod = std::move(mod)});
+  return std::get<JeffProgram>(std::move(*input));
 }
 
 //===----------------------------------------------------------------------===//

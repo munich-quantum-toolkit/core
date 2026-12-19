@@ -108,6 +108,48 @@ using namespace mlir::qir;
               supported.format(), std::move(capabilities)))};
 }
 
+TEST_F(CompilerPipelineTest, RecordsBoundScalarsAcrossJeff) {
+  auto original = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main(%n: i3, %value: f64, %bit: i1) -> (i3, f64, i32, i32) attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %result = scf.for %i = %zero to %two step %one iter_args(%v = %n) -> i3 {
+        %delta = arith.extui %bit : i1 to i3
+        %next = arith.addi %v, %delta : i3
+        scf.yield %next : i3
+      }
+      %s = arith.extsi %n : i3 to i32
+      %u = arith.extui %n : i3 to i32
+      return %result, %value, %s, %u : i3, f64, i32, i32
+    }
+  })mlir"));
+  for (const bool roundTrip : {false, true}) {
+    auto qc = original.copy();
+    if (roundTrip) {
+      auto jeff = value(value(std::move(qc).intoQCO()).intoJeff());
+      auto restored = value(JeffProgram::fromBytes(jeff.toBytes()));
+      qc = value(value(std::move(restored).intoQCO()).intoQC());
+    }
+    if (!roundTrip) {
+      EXPECT_TRUE(failed(qc.bindParameters({{"arg0", 4}})));
+    }
+    ASSERT_TRUE(succeeded(
+        qc.bindParameters({{"arg0", -3}, {"arg1", 0.25}, {"arg2", 1}})));
+    auto qir = value(std::move(qc).intoQIR(QIRProfile::Adaptive));
+    auto ir = value(std::move(qir).intoLLVMIR());
+    std::string recorded;
+    llvm::raw_string_ostream sink(recorded);
+    auto session = value(::qir::JitSession::create(
+        ir, "scalars", ::qir::Execution::Sampling, 42, &sink));
+    ASSERT_EQ(value(session->run()), 0);
+    EXPECT_NE(recorded.find("INT\t-1\t"), std::string::npos);
+    EXPECT_NE(recorded.find("INT\t-3\t"), std::string::npos);
+    EXPECT_NE(recorded.find("INT\t5\t"), std::string::npos);
+    EXPECT_NE(recorded.find("DOUBLE\t0.25\t"), std::string::npos);
+  }
+}
+
 TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     def flip(bit b) -> bit { return !b; }
@@ -154,6 +196,50 @@ TEST_F(CompilerPipelineTest, ScalarSubroutinesMapToQIRAndJeff) {
     ASSERT_TRUE(mlir::succeeded(llvmIR));
     auto session = value(::qir::JitSession::create(
         *llvmIR, "scalar-subroutines", ::qir::Execution::Sampling, 42));
+    std::vector<std::string> samples;
+    ASSERT_EQ(value(session->sample(1, samples)), 0);
+    EXPECT_EQ(samples, (std::vector<std::string>{"1"}));
+  }
+}
+
+TEST_F(CompilerPipelineTest, AdaptiveQIRBorrowsQuantumRegisters) {
+  auto qc = QCProgram::fromMLIRString(R"mlir(module {
+    func.func private @flip(%r: memref<?x!qc.qubit>, %i: index) -> i1 {
+      %wire = memref.load %r[%i] : memref<?x!qc.qubit>
+      qc.x %wire : !qc.qubit
+      %b = qc.measure %wire : !qc.qubit -> i1
+      return %b : i1
+    }
+    func.func private @twice(%r: memref<?x!qc.qubit>, %i: index) {
+      %first = func.call @flip(%r, %i) : (memref<?x!qc.qubit>, index) -> i1
+      %second = func.call @flip(%r, %i) : (memref<?x!qc.qubit>, index) -> i1
+      return
+    }
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %two = arith.constant 2 : index
+      %one = arith.constant 1 : index
+      %r = memref.alloc(%two) : memref<?x!qc.qubit>
+      func.call @twice(%r, %one) : (memref<?x!qc.qubit>, index) -> ()
+      func.call @twice(%r, %one) : (memref<?x!qc.qubit>, index) -> ()
+      %first = func.call @flip(%r, %one) : (memref<?x!qc.qubit>, index) -> i1
+      %second = func.call @flip(%r, %one) : (memref<?x!qc.qubit>, index) -> i1
+      %bit = arith.xori %first, %second : i1
+      memref.dealloc %r : memref<?x!qc.qubit>
+      return %bit : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(qc);
+  auto direct = value(qc->copy().intoQIR(QIRProfile::Adaptive));
+  ASSERT_TRUE(direct.module().lookupSymbol<LLVM::LLVMFuncOp>("flip"));
+  ASSERT_TRUE(succeeded(runWithPassManager(qc->module(), addAdaptiveQIRInliner,
+                                           "failed to inline adaptive calls")));
+  EXPECT_TRUE(qc->module().lookupSymbol<func::FuncOp>("flip"));
+  EXPECT_TRUE(qc->module().lookupSymbol<func::FuncOp>("twice"));
+  auto prepared = value(std::move(*qc).intoQIR(QIRProfile::Adaptive));
+  for (auto* qir : {&direct, &prepared}) {
+    const auto ir = value(std::move(*qir).intoLLVMIR());
+    auto session = value(::qir::JitSession::create(
+        ir, "borrowed-register", ::qir::Execution::Sampling, 42));
     std::vector<std::string> samples;
     ASSERT_EQ(value(session->sample(1, samples)), 0);
     EXPECT_EQ(samples, (std::vector<std::string>{"1"}));
@@ -306,13 +392,21 @@ result = measure q;
   }
 }
 
-TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
-  for (const auto& [body, conditional] : {
-           std::pair{"out[1] = measure q[0];", false},
-           std::pair{"for int i in [0:1] { out[i] = measure q[1-i]; }", false},
-           std::pair{"h q[1]; bit take = measure q[1]; "
-                     "if (take) { out[1] = measure q[0]; }",
-                     true},
+TEST_F(CompilerPipelineTest,
+       InitializesObservableBitsAcrossAdaptiveQIRPipelines) {
+  for (const auto& [body, expected, needsZero] : {
+           std::tuple{"out[1] = measure q[0];", std::set<std::string>{"010"},
+                      true},
+           std::tuple{"for int i in [0:1] { out[i] = measure q[1-i]; }",
+                      std::set<std::string>{"010"}, true},
+           std::tuple{"h q[1]; bit take = measure q[1]; "
+                      "if (take) { out[1] = measure q[0]; }",
+                      std::set<std::string>{"000", "010"}, true},
+           std::tuple{"for int i in [0:2] { out[i] = measure q[0]; }",
+                      std::set<std::string>{"111"}, false},
+           std::tuple{"for int i in [0:2] { if (out[i]) { x q[0]; } "
+                      "out[i] = measure q[0]; }",
+                      std::set<std::string>{"111"}, true},
        }) {
     SCOPED_TRACE(body);
     auto qc = QCProgram::fromOpenQASMString(
@@ -328,16 +422,13 @@ TEST_F(CompilerPipelineTest, PreservesUnwrittenBitsAcrossAdaptiveQIRPipelines) {
     for (auto* qir : {&*direct, &std::get<QIRProgram>(*compiled)}) {
       auto ir = std::move(*qir).intoLLVMIR();
       ASSERT_TRUE(succeeded(ir));
-      EXPECT_NE(ir->find("call void @__quantum__rt__bool_record_output"),
-                std::string::npos);
+      EXPECT_EQ(StringRef(*ir).contains(
+                    "call void @__quantum__rt__bool_record_output"),
+                needsZero);
       auto session = value(::qir::JitSession::create(
           *ir, "unwritten-bits", ::qir::Execution::Sampling, 42));
       std::vector<std::string> samples;
       ASSERT_EQ(value(session->sample(32, samples)), 0);
-      std::set<std::string> expected{"010"};
-      if (conditional) {
-        expected.emplace("000");
-      }
       EXPECT_EQ(std::set<std::string>(samples.begin(), samples.end()),
                 expected);
     }
@@ -1108,6 +1199,59 @@ TEST_F(CompilerPipelineTest, ClassicalArraysSurviveQCQCOAndQIR) {
   }
 }
 
+TEST_F(CompilerPipelineTest, ReclaimsLoopLocalRegisterStorage) {
+  auto qc = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %end = arith.constant 3 : index
+      %init = arith.constant false
+      %res = scf.for %i = %one to %end step %one iter_args(%acc = %init) -> i1 {
+        %array = memref.alloc(%i) : memref<?x!qc.qubit>
+        %slot = memref.load %array[%zero] : memref<?x!qc.qubit>
+        qc.x %slot : !qc.qubit
+        %q = qc.alloc : !qc.qubit
+        qc.swap %slot, %q : !qc.qubit, !qc.qubit
+        %v = qc.measure %q : !qc.qubit -> i1
+        qc.dealloc %q : !qc.qubit
+        memref.dealloc %array : memref<?x!qc.qubit>
+        %r = arith.xori %acc, %v : i1
+        scf.yield %r : i1
+      }
+      %data = scf.if %res -> memref<1xi1> {
+        %a = memref.alloca() : memref<1xi1>
+        memref.store %res, %a[%zero] : memref<1xi1>
+        scf.yield %a : memref<1xi1>
+      } else {
+        %local = memref.alloc() : memref<1x!qc.qubit>
+        %q = memref.load %local[%zero] : memref<1x!qc.qubit>
+        %bit = qc.measure %q : !qc.qubit -> i1
+        %b = memref.alloca() : memref<1xi1>
+        memref.store %bit, %b[%zero] : memref<1xi1>
+        memref.dealloc %local : memref<1x!qc.qubit>
+        scf.yield %b : memref<1xi1>
+      }
+      %result = memref.load %data[%zero] : memref<1xi1>
+      return %result : i1
+    }
+  })mlir"));
+  auto qir = value(std::move(qc).intoQIR(QIRProfile::Adaptive));
+  LLVM::StackRestoreOp restore;
+  // Only the loop can reclaim its stack. The branch yields a live buffer.
+  qir.module().walk([&](LLVM::StackRestoreOp op) {
+    EXPECT_FALSE(restore);
+    restore = op;
+  });
+  ASSERT_TRUE(restore);
+  EXPECT_TRUE(restore.getPtr().getDefiningOp<LLVM::StackSaveOp>());
+  auto ir = value(std::move(qir).intoLLVMIR());
+  auto session = value(
+      ::qir::JitSession::create(ir, "loop", ::qir::Execution::Sampling, 42));
+  std::vector<std::string> samples;
+  ASSERT_EQ(value(session->sample(1, samples)), 0);
+  EXPECT_EQ(samples, (std::vector<std::string>{"0"}));
+}
+
 TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
   auto qc = QCProgram::fromOpenQASMString(R"qasm(OPENQASM 3.0;
     include "stdgates.inc";
@@ -1129,6 +1273,8 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
     if (m) { b[0] = 0.5; }
     output array[bool, 1] c;
     c[0] = false;
+    output array[int[8], 1] d;
+    d[0] = -1;
   )qasm");
   MQT_ASSERT_SUCCESS(qc);
   auto compiled = runDefaultPipeline(CompilerInput{std::move(*qc)},
@@ -1176,6 +1322,8 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
              "DOUBLE\t0.5",
              "ARRAY\t1",
              "BOOL\tfalse",
+             "ARRAY\t1",
+             "INT\t-1",
          }) {
       const auto pos = remaining.find("OUTPUT\t");
       ASSERT_NE(pos, StringRef::npos) << recorded;
@@ -1188,18 +1336,40 @@ TEST_F(CompilerPipelineTest, RecordsScalarAndArrayOutputsInOrder) {
   EXPECT_FALSE(remaining.contains("OUTPUT\t"));
 }
 
-TEST_F(CompilerPipelineTest, RejectsUnsupportedArrayRecordings) {
-  for (const auto* body : {
-           "output array[int, 0] a;",
-           "output array[int[8], 1] a; a[0] = -1;",
-       }) {
-    SCOPED_TRACE(body);
-    auto qc =
-        QCProgram::fromOpenQASMString(std::string("OPENQASM 3.0; ") + body);
-    MQT_ASSERT_SUCCESS(qc);
-    EXPECT_TRUE(failed(qc->copy().intoQIR(QIRProfile::Adaptive)));
-    EXPECT_TRUE(failed(std::move(*qc).intoQIR(QIRProfile::Base)));
-  }
+TEST_F(CompilerPipelineTest, RecordsImmutableArrayValues) {
+  auto qc = value(QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> (tensor<2xi32>, tensor<1xi1>, tensor<?xf64>) attributes {mqt.entry_point} {
+      %a = arith.constant dense<[-1, 7]> : tensor<2xi32>
+      %q = qc.alloc : !qc.qubit
+      qc.x %q : !qc.qubit
+      %b = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
+      %bits = tensor.from_elements %b : tensor<1xi1>
+      %n = arith.constant 2 : index
+      %f = arith.constant 0.25 : f64
+      %repeated = tensor.splat %f[%n] : tensor<?xf64>
+      return %a, %bits, %repeated : tensor<2xi32>, tensor<1xi1>, tensor<?xf64>
+    }
+  })mlir"));
+  EXPECT_TRUE(failed(qc.copy().intoQIR(QIRProfile::Base)));
+  auto ir =
+      value(value(std::move(qc).intoQIR(QIRProfile::Adaptive)).intoLLVMIR());
+  std::string recorded;
+  llvm::raw_string_ostream sink(recorded);
+  auto session = value(::qir::JitSession::create(
+      ir, "arrays", ::qir::Execution::Sampling, 42, &sink));
+  ASSERT_EQ(value(session->run()), 0);
+  EXPECT_NE(recorded.find("INT\t-1\t"), std::string::npos);
+  EXPECT_NE(recorded.find("INT\t7\t"), std::string::npos);
+  EXPECT_NE(recorded.find("BOOL\ttrue\t"), std::string::npos);
+  EXPECT_NE(recorded.find("DOUBLE\t0.25\t"), std::string::npos);
+}
+
+TEST_F(CompilerPipelineTest, RejectsEmptyArrayRecordings) {
+  auto qc = value(
+      QCProgram::fromOpenQASMString("OPENQASM 3.0; output array[int, 0] a;"));
+  EXPECT_TRUE(failed(qc.copy().intoQIR(QIRProfile::Adaptive)));
+  EXPECT_TRUE(failed(std::move(qc).intoQIR(QIRProfile::Base)));
 }
 
 TEST_F(CompilerPipelineTest, ConstantArrayInitializationPreservesValues) {
@@ -1441,8 +1611,16 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
     auto index =
         arith::IndexCastUIOp::create(builder, builder.getIndexType(), first);
     builder.storeClassicalBit(corrected, bits, index.getResult());
-    auto input =
-        QCProgram::fromModule(context, builder.finalize({bits, first}));
+    auto measured = builder.allocClassicalBitRegister(2);
+    auto local = builder.allocClassicalBitRegister(2);
+    builder.scfFor(0, 2, 1,
+                   [&](Value i) { builder.measure(qubit, measured, i); });
+    SmallVector<Value> outputs{bits, first, measured};
+    for (auto choice : {first, last}) {
+      auto selected = arith::SelectOp::create(builder, choice, measured, local);
+      outputs.push_back(builder.loadClassicalBit(selected, 0));
+    }
+    auto input = QCProgram::fromModule(context, builder.finalize(outputs));
     MQT_ASSERT_SUCCESS(input);
     const auto supported = llvm::cantFail(
         PayloadSpecification::forProgramFormat(ProgramFormat::QIRAdaptive));
@@ -1496,7 +1674,8 @@ TEST_F(CompilerPipelineTest, WritableResultsRequireConfirmedTargetSupport) {
         *ir, "computed-output", ::qir::Execution::Sampling, 17, &sink));
     std::vector<std::string> shots;
     ASSERT_EQ(value(session->sample(8, shots)), 0);
-    EXPECT_EQ(shots, std::vector<std::string>(8, "1100"));
+    // The loop writes 11. The two choices read local (0) then measured (1).
+    EXPECT_EQ(shots, std::vector<std::string>(8, "11001101"));
     if (support == "confirmed") {
       EXPECT_NE(sinkText.find("OUTPUT\tRESULT_ARRAY\t110"), std::string::npos);
     }

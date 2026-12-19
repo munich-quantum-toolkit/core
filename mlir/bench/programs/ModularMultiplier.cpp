@@ -12,9 +12,9 @@
 
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 
+#include "Bitstring.h"
 #include "ModularArithmetic.h"
 #include "Programs.h"
-#include "QFTUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Value.h"

@@ -19,8 +19,8 @@
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
 #include "mqt/Support/Passes.h"
 
-#include "ExactUnitaryTest.h"
 #include "TestCaseUtils.h"
+#include "VerificationTest.h"
 #include "qco_programs.h"
 
 #include "gtest/gtest.h"

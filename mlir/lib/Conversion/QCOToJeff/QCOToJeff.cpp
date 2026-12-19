@@ -24,13 +24,13 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/IntegerExpressions.h"
+#include "mqt/Support/Passes.h"
 
 #include "jeff/Conversion/NativeToJeff/NativeToJeff.h"
 #include "jeff/IR/JeffDialect.h"
 #include "jeff/IR/JeffOps.h"
 #include "jeff/Translation/Metadata.hpp"
 
-#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -69,7 +69,6 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/FoldUtils.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 
@@ -939,6 +938,12 @@ static Value castInteger(OpBuilder& builder, Location loc, Value value,
   if (sourceType.getWidth() < targetType.getWidth()) {
     if (signExtend) {
       result = jeff::IntExtSOp::create(builder, loc, targetType, result);
+    } else if (sourceWidth == 1) {
+      // Express a Boolean as 0 or 1 for readers without unsigned extension.
+      auto one = integerConstant(builder, loc, targetType, APInt(1, 1));
+      auto zero = integerConstant(builder, loc, targetType, APInt(1, 0));
+      return jeff::IntSelectOp::create(builder, loc, targetType, value, one,
+                                       zero);
     } else {
       result = jeff::IntExtUOp::create(builder, loc, targetType, result);
     }
@@ -1092,7 +1097,8 @@ struct ConvertIntegerExpression final : ConversionPattern {
       return success();
     }
     if (getTypeConverter()->isLegal(op) &&
-        !isa<arith::CmpIOp, arith::ShRUIOp, arith::ShRSIOp>(op)) {
+        !isa<arith::CmpIOp, arith::ExtUIOp, arith::ShRUIOp, arith::ShRSIOp>(
+            op)) {
       return failure();
     }
     if (isa<arith::SIToFPOp>(op)) {
@@ -1458,6 +1464,36 @@ public:
 
 } // namespace
 
+/// Keep internal arithmetic at its original width across the jeff entry ABI.
+static void promoteEntryIntegers(func::FuncOp entry,
+                                 const TypeConverter& converter) {
+  const auto promoted = [&](Type type) -> Type {
+    return isa<IntegerType>(type) && !converter.isLegal(type)
+               ? converter.convertType(type)
+               : Type{};
+  };
+  auto& block = entry.front();
+  auto builder = OpBuilder::atBlockBegin(&block);
+  for (auto arg : block.getArguments()) {
+    auto type = arg.getType();
+    if (auto wide = promoted(type)) {
+      arg.setType(wide);
+      auto trunc = arith::TruncIOp::create(builder, arg.getLoc(), type, arg);
+      arg.replaceAllUsesExcept(trunc, trunc);
+    }
+  }
+  auto* ret = block.getTerminator();
+  builder.setInsertionPoint(ret);
+  for (auto& result : ret->getOpOperands()) {
+    if (auto wide = promoted(result.get().getType())) {
+      result.set(
+          arith::ExtSIOp::create(builder, ret->getLoc(), wide, result.get()));
+    }
+  }
+  entry.setType(FunctionType::get(entry.getContext(), block.getArgumentTypes(),
+                                  ret->getOperandTypes()));
+}
+
 /// Nested controls combine into one binary gate during lowering.
 static bool needsControlDecomposition(CtrlOp op) {
   if (op.getNumQubits() <= MAX_JEFF_CONTROLS) {
@@ -1549,24 +1585,10 @@ protected:
       return llvm::any_of(function.getArgumentTypes(),
                           llvm::IsaPred<MemRefType>);
     };
-    if (llvm::any_of(moduleOp.getOps<func::FuncOp>(), borrowsArray)) {
-      const InlinerConfig config;
-      Inliner inliner(
-          moduleOp, getAnalysis<CallGraph>(), *this, getAnalysisManager(),
-          [](Pass& pass, OpPassManager& pipeline, Operation* operation) {
-            return cast<QCOToJeff>(pass).runPipeline(pipeline, operation);
-          },
-          config,
-          [&](const Inliner::ResolvedCall& call) {
-            // jeff arrays have value semantics. Inline just the borrows.
-            auto target = dyn_cast<func::FuncOp>(
-                call.targetNode->getCallableRegion()->getParentOp());
-            return target && borrowsArray(target);
-          });
-      if (failed(inliner.doInlining())) {
-        signalPassFailure();
-        return;
-      }
+    // jeff arrays have value semantics.
+    if (failed(inlineHelpers(moduleOp, *this, getAnalysisManager(),
+                             borrowsArray))) {
+      return signalPassFailure();
     }
 
     if (hasArrays) {
@@ -1749,6 +1771,7 @@ protected:
       }
       if (mqt::isEntryPoint(function)) {
         entryPointName = function.getSymName();
+        promoteEntryIntegers(function, typeConverter);
         mqt::removeEntryPoint(function);
       } else if (borrowsArray(function)) {
         function.emitError("jeff cannot preserve borrowed array helper "
@@ -1824,6 +1847,7 @@ protected:
             typeConverter, context, &state);
     patterns
         .add<ConvertRegisterOp<qtensor::AllocOp, jeff::QuregAllocOp>,
+             ConvertRegisterOp<qtensor::FromElementsOp, jeff::QuregCreateOp>,
              ConvertRegisterOp<qtensor::ExtractOp, jeff::QuregExtractIndexOp>,
              ConvertRegisterOp<qtensor::SplitOp, jeff::QuregSplitOp>,
              ConvertRegisterOp<qtensor::JoinOp, jeff::QuregJoinOp>,

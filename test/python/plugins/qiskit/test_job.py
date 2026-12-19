@@ -346,7 +346,15 @@ def test_preparation_interruption_clears_last_job(
 
 @pytest.mark.parametrize(
     "options",
-    [{"shots": 1.5}, {"shots": True}, {"memory": 1}, {"max_retries": True}, {"unknown": None}, {"seed_simulator": 0}],
+    [
+        {"shots": 1.5},
+        {"shots": True},
+        {"memory": 1},
+        {"max_retries": True},
+        {"unknown": None},
+        {"seed_simulator": 0},
+        {"reservation_id": "reserved"},
+    ],
 )
 def test_invalid_options(recording_backend: RecordingBackend, options: dict[str, object]) -> None:
     """Reject ineffective or lossy options before submission."""

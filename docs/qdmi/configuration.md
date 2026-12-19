@@ -92,6 +92,12 @@ on a device that supports the QDMI request timeout. In Python, pass
 `request_timeout_ms` to `builtin_driver.open_device` or in the SDK integration's
 session parameters. Omitting it preserves the device default.
 
+With the standard CUDA-Q wheel, you can pass session settings to the Python
+endpoint through {py:func}`mqt.core.plugins.cudaq.set_target`. For example,
+`set_target(device_id, session_parameters={"request_timeout_ms": 30_000})`
+allows 30 seconds per request. If CUDA-Q has a native QDMI target, configure the
+session in the device manifest instead.
+
 `device-config` selects exactly one device configuration source:
 
 ```json

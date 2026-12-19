@@ -37,6 +37,12 @@
 
 namespace mlir::mqt {
 
+bool isScalarArithmetic(Operation* op) {
+  return op->getNumResults() == 1 && op->getResult(0).getType().isF64() &&
+         isa_and_present<arith::ArithDialect, math::MathDialect>(
+             op->getDialect());
+}
+
 LogicalResult verifyDelayDuration(Operation* op, Attribute value,
                                   DelayUnit unit) {
   if (unit == DelayUnit::dt) {

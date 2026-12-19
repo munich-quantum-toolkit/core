@@ -48,15 +48,15 @@ class Grover:
     def output(self) -> mqt.core.bench.Output:
         """The logical output register."""
 
-    @property
-    def qubits(self) -> int:
-        """The number of search qubits."""
-
     def probability(self, outcome: str) -> float:
         """Return the ideal probability of an outcome."""
 
     def evaluate(self, counts: Mapping[str, int]) -> mqt.core.bench.Evaluation:
         """Compare sampled counts with the ideal distribution."""
+
+    @property
+    def qubits(self) -> int:
+        """The number of search qubits."""
 
     def generate(self) -> mqt.core.mlir.QCProgram:
         """Generate the benchmark as a QC program."""

@@ -16,7 +16,9 @@ add_mlir_library(
   ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Support
   LINK_LIBS
   PRIVATE
+  MLIRAnalysis
   MLIRDebug
+  MLIRFuncDialect
   PUBLIC
   MLIRSupport
   MLIRIR

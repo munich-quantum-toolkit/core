@@ -198,12 +198,35 @@ TEST_F(CNTest, GrowthPreservesEntriesAndCollectionFlags) {
   EXPECT_EQ(ut.garbageCollect(true), 1U);
 }
 
+TEST_F(CNTest, ExactRootsSurviveGrowthApartFromNearbyWeights) {
+  const auto neighbor = std::nextafter(-2., -3.);
+  const auto root = ut.lookupRoot(neighbor, 0.25);
+  root.mark();
+  const auto initial = ut.getStats().numBuckets;
+  for (size_t i = 0; i < FilteredBucket<ComplexEntry>::MAX_LOAD * initial;
+       ++i) {
+    static_cast<void>(ut.lookupRoot(static_cast<fp>(i), 0.25));
+  }
+  ASSERT_GT(ut.getStats().numBuckets, initial);
+  EXPECT_EQ(ut.lookupRoot(neighbor, 0.25), root);
+  const auto ordinary = cn.lookup(-2., 0.25);
+  ordinary.mark();
+  const auto before = ut.getStats().numEntries;
+  EXPECT_EQ(ut.garbageCollect(true), before - 2U);
+  EXPECT_EQ(cn.lookup(neighbor, 0.25), ordinary);
+  EXPECT_EQ(ut.lookupRoot(neighbor, 0.25), root);
+  EXPECT_NE(ut.lookupRoot(-2., 0.25), root);
+  EXPECT_EQ(ut.garbageCollect(true), 3U);
+}
+
 TEST_F(CNTest, ClearDiscardsMarkedEntries) {
   cn.lookup(0.25).mark();
+  ut.lookupRoot(0.25, 0.).mark();
   ut.clear();
   EXPECT_EQ(ut.getStats().numEntries, 0U);
   EXPECT_EQ(cn.lookup(4.).real(), 4.);
-  EXPECT_EQ(ut.garbageCollect(true), 1U);
+  EXPECT_EQ(ut.lookupRoot(0.25, 0.).real(), 0.25);
+  EXPECT_EQ(ut.garbageCollect(true), 2U);
   EXPECT_EQ(ut.getStats().numEntries, 0U);
 }
 

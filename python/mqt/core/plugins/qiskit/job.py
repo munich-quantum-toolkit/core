@@ -65,6 +65,7 @@ class QDMIJob(JobV1):
         max_retries: Lifetime replacement limit per confirmed failed entry;
             disabled by default. Cancelled or uncertain jobs are never retried.
         job_parameters: Custom submission parameters retained for replacements.
+        reservation_id: Provider reservation retained for every submission and retry.
         seed: Base seed for the ordered programs in this job.
     """
 
@@ -78,6 +79,7 @@ class QDMIJob(JobV1):
         max_retries: int = 0,
         job_parameters: QDMIJobParameters | None = None,
         seed: int | None = None,
+        reservation_id: str | None = None,
     ) -> None:
         """Prepare compiled programs without submitting or querying remote jobs.
 
@@ -92,8 +94,8 @@ class QDMIJob(JobV1):
         self._backend: QDMIBackend = backend
         self._programs = tuple(programs)
         self._context = backend._context  # ruff:ignore[private-member-access] Shared native execution context.
-        if job_parameters is not None:
-            self._context = self._context.with_parameters(job_parameters)
+        if job_parameters is not None or reservation_id is not None:
+            self._context = self._context.with_parameters(job_parameters, reservation_id=reservation_id)
         for program in self._programs:
             if program.result_width is None:
                 msg = "Qiskit results require Boolean or classical-bit outputs."

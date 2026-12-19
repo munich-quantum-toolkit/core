@@ -98,6 +98,16 @@ parseOutputFormat(const StringRef format) {
       .Default(std::nullopt);
 }
 
+static llvm::cl::opt<bool> verifyCompilation(
+    "verify",
+    llvm::cl::desc(
+        "Require equivalence after optimization or target compilation."),
+    llvm::cl::init(false));
+
+static llvm::cl::opt<double> verificationTolerance(
+    "verification-tolerance",
+    llvm::cl::desc("Override the accepted normalized distance for --verify."));
+
 static llvm::cl::opt<bool> enableDecomposeMultiControlled(
     "decompose-multi-controlled",
     llvm::cl::desc(
@@ -349,6 +359,10 @@ int mqtCoreRunCompiler(int argc, char** argv) {
       return llvm::createStringError(
           "--mapping-trials must be greater than zero.");
     }
+    if (!verifyCompilation && verificationTolerance.getNumOccurrences() != 0) {
+      return llvm::createStringError(
+          "--verification-tolerance requires --verify.");
+    }
     const CompilationOptions options{
         .seed = compilationSeedOption.getNumOccurrences() == 0
                     ? std::nullopt
@@ -362,9 +376,20 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                 .lookahead = mappingLookahead,
                 .searchMemoryLimit = mappingSearchMemoryLimit,
             },
+        .verify = verifyCompilation,
+        .verificationTolerance =
+            verificationTolerance.getNumOccurrences() == 0
+                ? std::nullopt
+                : std::optional<double>{verificationTolerance.getValue()},
     };
 
     const bool isolated = runIsolatedPipeline || runReproducer;
+    if (verifyCompilation &&
+        (isolated || enableDecomposeMultiControlled || qdmiListDevices)) {
+      return llvm::createStringError(
+          "--verify requires default compilation or a custom QCO optimization "
+          "pipeline and cannot be combined with --decompose-multi-controlled.");
+    }
     if (isolated &&
         ((runIsolatedPipeline && runReproducer) ||
          (runIsolatedPipeline && passPipeline.getNumOccurrences() == 0) ||

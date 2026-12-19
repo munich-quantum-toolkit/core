@@ -50,7 +50,7 @@ using namespace mlir;
 TEST(GenerateProgramTest, BoundsLargestQuantumQFTAdderPayload) {
   auto program = generate(llvm::cantFail(QFTAdder::create({
       .addend = std::string(QFTAdderOptions::MAX_QUBITS, '+'),
-      .accumulator = std::string(QFTAdderOptions::MAX_QUBITS - 1, '0') + "1",
+      .accumulator = test::alternatingBits(QFTAdderOptions::MAX_QUBITS),
   })));
   ASSERT_TRUE(mlir::succeeded(program));
   EXPECT_LT(program->str().size(), 8192U);

@@ -302,14 +302,17 @@ analyzeWires(Operation* root, DenseMap<Value, Value>& origins,
       auto extract =
           origin(insert.getScalar()).getDefiningOp<qtensor::ExtractOp>();
       auto tensor = origin(insert.getDest());
-      if (extract && mayHaveSSADominance(*insert->getParentRegion()) &&
-          origin(extract.getTensor()) == tensor) {
+      if (extract && mayHaveSSADominance(*insert->getParentRegion())) {
         const auto source = getConstantIntValue(extract.getIndex());
         const auto dest = getConstantIntValue(insert.getIndex());
-        auto it = extractedSlots.find(tensor);
         // Unknown index equality is a program precondition.
-        if (it != extractedSlots.end() &&
-            (!source || !dest || *source == *dest)) {
+        if (origin(extract.getTensor()) != tensor ||
+            (source && dest && *source != *dest)) {
+          insert.emitOpError("must restore the extracted qubit to its original "
+                             "register slot");
+          return WalkResult::interrupt();
+        }
+        if (auto it = extractedSlots.find(tensor); it != extractedSlots.end()) {
           auto& slots = it->second;
           if (source) {
             slots.constants.erase(*source);

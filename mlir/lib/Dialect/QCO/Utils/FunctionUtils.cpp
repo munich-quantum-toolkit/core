@@ -15,7 +15,9 @@
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/SymbolTable.h"
@@ -26,6 +28,57 @@
 
 using namespace mlir;
 using namespace mlir::qco;
+
+Value RegisterLengths::length(OpBuilder& rewriter, Value value, Location loc,
+                              function_ref<Value(BlockArgument)> borrowed) {
+  value = source(value);
+  if (auto size = lengths.lookup(value)) {
+    return size;
+  }
+  auto type = cast<ShapedType>(value.getType());
+  if (type.hasStaticShape()) {
+    return arith::ConstantIndexOp::create(rewriter, loc, type.getDimSize(0));
+  }
+  if (auto elements = value.getDefiningOp<qtensor::FromElementsOp>()) {
+    return arith::ConstantIndexOp::create(rewriter, loc,
+                                          elements.getNumOperands());
+  }
+  if (auto alloc = value.getDefiningOp<qtensor::AllocOp>()) {
+    return alloc.getSize();
+  }
+  if (auto alloc = value.getDefiningOp<memref::AllocOp>()) {
+    return alloc.getDynamicSizes().front();
+  }
+  // Materialize a view length at its definition so it dominates all accesses.
+  OpBuilder::InsertionGuard guard(rewriter);
+  if (auto split = value.getDefiningOp<qtensor::SplitOp>()) {
+    if (value == split.getLeft()) {
+      return split.getIndex();
+    }
+    rewriter.setInsertionPoint(split);
+    auto n = length(rewriter, split->getOperand(0), loc, borrowed);
+    if (!n) {
+      return {};
+    }
+    return lengths[value] =
+               rewriter.createOrFold<arith::SubIOp>(loc, n, split.getIndex());
+  }
+  if (auto join = value.getDefiningOp<qtensor::JoinOp>()) {
+    rewriter.setInsertionPoint(join);
+    auto left = length(rewriter, join->getOperand(0), loc, borrowed);
+    auto right = length(rewriter, join->getOperand(1), loc, borrowed);
+    if (!left || !right) {
+      return {};
+    }
+    return lengths[value] =
+               rewriter.createOrFold<arith::AddIOp>(loc, left, right);
+  }
+  auto arg = dyn_cast<BlockArgument>(value);
+  if (!arg || !borrowed) {
+    return {};
+  }
+  return lengths[value] = borrowed(arg);
+}
 
 SmallVector<unsigned> mlir::qco::getQuantumArgumentIndices(TypeRange types) {
   SmallVector<unsigned> arguments;

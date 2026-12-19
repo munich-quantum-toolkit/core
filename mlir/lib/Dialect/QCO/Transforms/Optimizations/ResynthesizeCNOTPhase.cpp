@@ -21,6 +21,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/RegionKindInterface.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
@@ -309,13 +310,21 @@ createCandidates(ModuleOp moduleOp, unsigned maxQubits, unsigned maxGates,
       failed(verifyLinearity(moduleOp))) {
     return {};
   }
-  SmallVector<OwningOpRef<ModuleOp>> candidates;
-  candidates.emplace_back(moduleOp.clone());
-  if (earlyCancellation && cancelCommutingPairs(*candidates.front())) {
-    candidates.insert(candidates.begin(), moduleOp.clone());
+  // Keep the phase candidate first to preserve the order of tied results.
+  SmallVector<OwningOpRef<ModuleOp>> candidates(earlyCancellation ? 2 : 1);
+  parallelFor(moduleOp.getContext(), 0, candidates.size(), [&](size_t i) {
+    auto& candidate = candidates[i];
+    candidate = moduleOp.clone();
+    if (i == 0) {
+      optimizeBlock(mqt::getEntryPoint(*candidate).front(), maxQubits,
+                    maxGates);
+    } else if (!cancelCommutingPairs(*candidate)) {
+      candidate = {};
+    }
+  });
+  if (!candidates.back()) {
+    candidates.pop_back();
   }
-  optimizeBlock(mqt::getEntryPoint(*candidates.front()).front(), maxQubits,
-                maxGates);
   return candidates;
 }
 

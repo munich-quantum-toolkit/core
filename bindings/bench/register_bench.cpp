@@ -20,6 +20,7 @@ namespace nb = nanobind;
 
 // forward declarations
 void registerBV(const nb::module_& m);
+void registerDJ(const nb::module_& m);
 void registerFanOut(const nb::module_& m);
 void registerGHZ(const nb::module_& m);
 void registerGrover(const nb::module_& m);
@@ -33,8 +34,10 @@ void registerQFT(const nb::module_& m);
 void registerQFTAdder(const nb::module_& m);
 void registerQPE(const nb::module_& m);
 void registerRepeatUntilSuccess(const nb::module_& m);
+void registerRippleCarryAdder(const nb::module_& m);
 void registerRouting(const nb::module_& m);
 void registerShor(nb::module_& m);
+void registerSimon(const nb::module_& m);
 void registerTeleportation(const nb::module_& m);
 void registerWState(const nb::module_& m);
 
@@ -64,6 +67,9 @@ void registerBench(nb::module_& m) {
   const nb::module_ bv = m.def_submodule(
       "bv", "Bernstein--Vazirani benchmark instances and options.");
   registerBV(bv);
+
+  registerDJ(
+      m.def_submodule("dj", "Deutsch--Jozsa benchmark instances and options."));
 
   const nb::module_ fanOut = m.def_submodule(
       "fan_out", "Quantum fan-out benchmark instances and options.");
@@ -120,12 +126,20 @@ void registerBench(nb::module_& m) {
       "repeat_until_success", "Repeat-until-success benchmark instance.");
   registerRepeatUntilSuccess(repeatUntilSuccess);
 
+  const nb::module_ rippleCarryAdder =
+      m.def_submodule("ripple_carry_adder",
+                      "Ripple-carry adder benchmark instances and options.");
+  registerRippleCarryAdder(rippleCarryAdder);
+
   registerRouting(
       m.def_submodule("routing", "Routing benchmarks and reference routes."));
 
   nb::module_ shor =
       m.def_submodule("shor", "Shor benchmark instances and options.");
   registerShor(shor);
+
+  registerSimon(
+      m.def_submodule("simon", "Simon benchmark instances and options."));
 
   const nb::module_ teleportation = m.def_submodule(
       "teleportation", "Quantum teleportation benchmark instance.");

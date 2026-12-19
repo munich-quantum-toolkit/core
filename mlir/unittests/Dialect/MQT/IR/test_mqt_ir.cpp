@@ -1277,6 +1277,8 @@ TEST_F(MQTIRTest, VerifiesRegisterViews) {
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [1] of 2>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0] of 3>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"z", [0] at [0, 1] of 2>)"));
+  EXPECT_FALSE(withViews(
+      R"(#mqt.register_view<"a", [0] at [0] of 2>, #mqt.register_view<"a", [1] at [1] of 2>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [1, 1]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", [2]>)"));
   EXPECT_FALSE(withViews(R"(#mqt.register_view<"a", []>)"));

@@ -18,9 +18,24 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace mlir::qco {
+/// Compute lengths of split and joined registers before or after conversion
+/// to references. A caller supplies the lengths of borrowed arguments.
+struct RegisterLengths {
+  DenseMap<Value, Value> lengths;
+  DenseMap<Value, Value> origins;
+  [[nodiscard]] Value source(Value v) const {
+    auto root = origins.lookup(v);
+    return root ? root : v;
+  }
+  [[nodiscard]] Value
+  length(OpBuilder& builder, Value reg, Location loc,
+         function_ref<Value(BlockArgument)> borrowed = nullptr);
+};
+
 /// Positions of scalar qubits and qubit tensors in argument order.
 [[nodiscard]] SmallVector<unsigned> getQuantumArgumentIndices(TypeRange types);
 

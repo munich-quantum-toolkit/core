@@ -490,7 +490,7 @@ class Batch(Generic[_Owner, _Result]):
             assert handle is not None
             try:
                 handle.cancel()
-            except Exception as exc:  # ruff:ignore[blind-except] Attempt the remaining explicit cancellations.
+            except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception] Attempt the remaining explicit cancellations.
                 for index, position in group:
                     self.record_failure(index, FailureStage.CANCELLATION, exc, position)
                 success = False

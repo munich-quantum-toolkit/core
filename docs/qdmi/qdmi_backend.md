@@ -110,6 +110,11 @@ backend exposes `seed_simulator` in `backend.options` when the device supports
 the QDMI seed parameter. Passing `None` clears a seed configured with
 `set_options` for that run.
 
+On devices with reservation support, use
+`backend.run(circuit, reservation_id=...)` or set a default with
+`backend.set_options(reservation_id=...)`. The same reservation applies to all
+parts of a batch and to retries.
+
 Pass a list of circuits to submit a batch. Equal-format, equal-shot circuits use
 a native program list when the device supports it. The backend validates the
 whole batch before submission and returns results in input order. For devices
@@ -261,7 +266,7 @@ provider can use its direct submission helper here, as DDSIM does with
 `_job_parameters = staticmethod(ddsim.job_parameters)`. The helper returns a
 mapping keyed by `CustomJobParameter`. Invalid options raise
 `CircuitValidationError` before submission. The backend handles `shots`,
-`memory`, `seed_simulator`, and `max_retries` itself.
+`memory`, `seed_simulator`, `reservation_id`, and `max_retries` itself.
 
 `backend.set_options(...)` also sets defaults for primitives. Sampler accepts
 `run_options={...}`; Estimator uses backend defaults.

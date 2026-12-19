@@ -21,13 +21,12 @@
 #include <cstdint>
 #include <limits>
 #include <utility>
+#include <vector>
 
 namespace dd {
 
 ComplexTable::ComplexTable(const size_t initialGCLim)
-    : initialGCLimit(initialGCLim) {
-  stats.numBuckets = exactRoots.bucket_count();
-}
+    : initialGCLimit(initialGCLim) {}
 
 fp ComplexTable::cell(const fp val) const noexcept {
   assert(val >= 0.);
@@ -70,12 +69,18 @@ Complex ComplexTable::lookupImpl(const fp re, const fp im, const fp eps) {
                            tags);
   }
   if constexpr (RootWeight) {
-    const auto [it, inserted] = exactRoots.insert(Root{{absRe, absIm}});
-    if (inserted) {
-      ++stats.numEntries;
-      stats.numBuckets = table.size() + exactRoots.bucket_count();
+    if (!roots) {
+      roots.emplace(true);
+      stats.numBuckets += roots->buckets.size();
     }
-    return Complex::tagged(&it->entry, tags);
+    const auto key = cellHash(absRe, absIm);
+    for (auto* entry = roots->first(key); entry != nullptr;
+         entry = entry->next()) {
+      if (entry->re == absRe && entry->im == absIm) {
+        return Complex::tagged(entry, tags);
+      }
+    }
+    return Complex::tagged(insert(*roots, absRe, absIm, key), tags);
   }
   return Complex::tagged(
       findOrInsert(absRe, absIm, classRe != DYNAMIC, classIm != DYNAMIC), tags);
@@ -99,6 +104,7 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
     updateTolerance();
   }
   const auto eps = ComplexNumbers::tolerance();
+  auto& index = *cells;
   const auto tolRe = exactRe ? 0. : eps;
   const auto tolIm = exactIm ? 0. : eps;
   ComplexEntry* best = nullptr;
@@ -106,11 +112,8 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
   // An entry within tolerance lies in a scanned cell and is in the bucket of
   // that cell, so a bucket without the cell's fingerprint can be skipped.
   const auto scan = [&](const std::uint64_t hash) {
-    const auto& head = bucket(hash);
-    if (!head.mayContain(Bucket::filterBit(hash))) {
-      return;
-    }
-    for (auto* entry = head.head(); entry != nullptr; entry = entry->next()) {
+    for (auto* entry = index.first(hash); entry != nullptr;
+         entry = entry->next()) {
       const auto dRe = entry->re == re ? 0. : std::abs(entry->re - re);
       const auto dIm = entry->im == im ? 0. : std::abs(entry->im - im);
       if (dRe > tolRe || dIm > tolIm) {
@@ -156,30 +159,22 @@ ComplexEntry* ComplexTable::findOrInsert(const fp re, const fp im,
   if (best != nullptr) {
     return best;
   }
-  if (stats.numEntries - exactRoots.size() >= Bucket::MAX_LOAD * table.size() &&
-      table.size() < MAX_BUCKETS) {
-    rehash(2 * table.size());
-  }
-  auto* entry = memoryManager.get<ComplexEntry>();
-  *entry = ComplexEntry{re, im};
-  ++stats.numEntries;
-  link(*entry, hash);
-  return entry;
+  return insert(index, re, im, hash);
 }
 
-void ComplexTable::rehash(const std::size_t size) {
-  Table next(size);
-  table.swap(next);
+void ComplexTable::rehash(Index& index, const size_t size) {
+  std::vector<Bucket> next(size);
+  stats.numBuckets += size - index.buckets.size();
+  index.buckets.swap(next);
   for (const auto& head : next) {
     for (auto* p = head.head(); p != nullptr;) {
       auto* saved = p->next();
-      const auto hash = cellHash(*p);
+      const auto key = entryHash(*p, index.exact);
       // Keep the mark, which growth must preserve.
-      p->setNext(bucket(hash).push(p, Bucket::filterBit(hash)));
+      p->setNext(index.bucket(key).push(p, Bucket::filterBit(key)));
       p = saved;
     }
   }
-  stats.numBuckets = table.size() + exactRoots.bucket_count();
 }
 
 void ComplexTable::updateTolerance() {
@@ -191,11 +186,12 @@ void ComplexTable::updateTolerance() {
   const auto width = std::ldexp(
       1., std::min(exponent, std::numeric_limits<fp>::max_exponent - 1));
   inverseWidth = 1. / width;
-  if (std::exchange(cellWidth, width) != width &&
-      memoryManager.getStats().numUsed != 0U) {
-    rehash(table.size());
-  } else if (table.empty()) {
-    rehash(NBUCKET);
+  if (std::exchange(cellWidth, width) != width && cells &&
+      cells->memory.getStats().numUsed != 0U) {
+    rehash(*cells, cells->buckets.size());
+  } else if (!cells) {
+    cells.emplace(false);
+    stats.numBuckets += NBUCKET;
   }
   indexedTolerance = ComplexNumbers::tolerance();
 }
@@ -210,24 +206,23 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
   }
 
   const auto before = stats.numEntries;
-  std::erase_if(exactRoots, [](const Root& root) {
-    if (!ComplexEntry::isMarked(&root.entry)) {
+  // Rebuild both indexes in storage order instead of unlinking dead entries.
+  const auto sweep = [this](Index& index) {
+    if (index.memory.getStats().numUsed == 0U) {
+      return std::size_t{0};
+    }
+    std::ranges::fill(index.buckets, Bucket{});
+    index.memory.sweep<ComplexEntry>([&](ComplexEntry& entry) {
+      if (!ComplexEntry::isMarked(&entry)) {
+        return false;
+      }
+      index.link(entry, entryHash(entry, index.exact));
       return true;
-    }
-    ComplexEntry::unmark(&root.entry);
-    return false;
-  });
-  // Survivors are few after most collections, so rebuilding the buckets from a
-  // linear walk over memory beats unlinking dead entries chain by chain.
-  std::ranges::fill(table, Bucket{});
-  memoryManager.sweep<ComplexEntry>([&](ComplexEntry& entry) {
-    if (!ComplexEntry::isMarked(&entry)) {
-      return false;
-    }
-    link(entry, cellHash(entry));
-    return true;
-  });
-  stats.numEntries = memoryManager.getStats().numUsed + exactRoots.size();
+    });
+    return index.memory.getStats().numUsed;
+  };
+  stats.numEntries =
+      (cells ? sweep(*cells) : 0U) + (roots ? sweep(*roots) : 0U);
 
   // Leave room for a quarter of the surviving weights to amortize the
   // next sweep. Small diagrams get at least the initial allowance.
@@ -236,9 +231,14 @@ std::size_t ComplexTable::garbageCollect(const bool force) noexcept {
 }
 
 void ComplexTable::clear() noexcept {
-  memoryManager.reset();
-  exactRoots.clear();
-  std::ranges::fill(table, Bucket{});
+  const auto reset = [](auto& index) {
+    if (index) {
+      index->memory.reset();
+      std::ranges::fill(index->buckets, Bucket{});
+    }
+  };
+  reset(cells);
+  reset(roots);
   gcLimit = initialGCLimit;
   stats.numEntries = 0U;
 }

@@ -108,9 +108,10 @@ designations when every eligible value is an output. See {doc}`OpenQASM` and
 
 Use {py:func}`~mqt.core.mlir.serialize_program` for an already-native Qiskit
 circuit or `QCProgram`. It serializes without synthesis, routing, or quantum
-optimization. Physical site IDs must exist on the target. The payload exporter
-rejects operations, parameter values, and ordered placements that the device
-does not advertise, with the same checks for a Qiskit circuit and a `QCProgram`.
+optimization. Physical site IDs must exist on the target. The device must
+support each emitted operation, its parameter values and its ordered placement.
+For CZ, QIR and IQM JSON keep the requested order if the device supports it.
+Otherwise they try the same two sites in reverse order.
 
 For programs whose qubits already name physical sites, serialization arranges
 final measurements in ascending site order in one register. The program can
@@ -211,6 +212,11 @@ mapped = compile_program(bell_qasm, target=target, output=OutputFormat.QC)
 Each operation capability describes a gate's qubit and parameter counts, the
 ordered sites on which it can act, and any parameter restrictions or calibration
 values. Represent alternative implementations as separate capabilities.
+
+For a target with timing metadata, `target.duration_unit.seconds` gives the
+length of one device tick in seconds, including the scale factor. It accepts all
+QDMI SI symbols from `qs` to `Qs` and returns `None` if a tick has no
+representable physical duration.
 
 Physical site IDs can start above zero or have gaps. For sites 1, 2, and 5,
 {py:attr}`~mqt.core.mlir.CompilerTarget.num_sites` is 3 and
@@ -415,8 +421,10 @@ ownership can require physical SWAPs.
 On targets with a common entangler, the compiler recognizes an RZ between a tree
 of CNOTs and its inverse. The tree can be a chain, a star or a branching
 computation. The compiler follows the qubit wires, so gates on other qubits can
-appear between the CNOTs. For a Y factor, the compiler recognizes either SX or
-S† followed by H before the tree, with the inverse gates after it.
+appear between the CNOTs. The compiler recognizes SX or S† followed by H for a Y
+factor, with the inverse gates after the tree. It also recognizes matching
+inverse quarter turns about X or Y. For example, RX(π/2) before the tree and
+RX(−π/2) after it give Y. The same angles about Y give −X.
 
 Successive Pauli rotations can share part of this computation even when their
 axes change. For example, the same CNOT reduces both ZZ and ZY to rotations on
@@ -631,6 +639,13 @@ pairs reported for two-qubit operations when the target provides them. Each
 assignment narrows the possible sites for neighboring qubits. The mapper tries
 forced assignments first. A complete placement can avoid routing trials.
 
+Some circuits collect a parity with CNOTs, use it and undo the CNOTs in reverse
+order. When no site has enough neighbors, target compilation can collect the
+same parity along a tree. The other wires must pass directly from each CNOT to
+its inverse, with no other two-qubit interactions. The mapper places the rest of
+the circuit first and uses the tree only if every interaction fits on an
+adjacent pair. The same rule works with all CNOTs reversed.
+
 A few conflicting pairs can prevent placement of an entire circuit. For example,
 adding a diagonal to a square creates triangles that cannot fit a square grid.
 The mapper can leave conflicting pairs to the router and place the rest. It can
@@ -691,12 +706,10 @@ SWAP can reduce the count if it fuses with a neighboring gate. For straight-line
 circuits the compiler carries distinct routes within the same two-SWAP margin
 through native synthesis, since cleanup can reverse their estimated order.
 
-When an interaction spans more than two hops in the winning placement, the
-mapper can try one additional forward route. It orders active wires and device
-sites with Cuthill–McKee and pairs the wires with the first sites in that order.
-This can move a wire to a spare site. The mapper tries the route only if it
-shortens the longest interaction and reduces the sum of squared distances
-weighted by interaction frequency. The same ranking applies to this route.
+For straight-line circuits the mapper also tries a forward route from a compact
+placement. It orders active wires and hardware sites with Cuthill–McKee and maps
+the wires to the first sites in that order. This can move a wire to a spare
+site. The same native cost and depth estimates rank this route with the others.
 
 By default, the trial limit is the number of logical CPUs available to LLVM,
 with a minimum of eight. Duplicate starting layouts are discarded. Set

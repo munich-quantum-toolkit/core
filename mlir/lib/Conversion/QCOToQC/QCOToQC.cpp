@@ -23,12 +23,14 @@
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 
+#include "mlir/Analysis/CallGraph.h"
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/IR/ValueBoundsOpInterfaceImpl.h"
-#include "mlir/Dialect/Func/Extensions/InlinerExtension.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/IR/ValueBoundsOpInterfaceImpl.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -37,6 +39,7 @@
 #include "mlir/IR/BuiltinTypeInterfaces.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OperationSupport.h"
@@ -52,6 +55,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/Passes.h"
+#include "mlir/Transforms/RegionUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/BitVector.h"
@@ -59,7 +63,9 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -111,7 +117,7 @@ verifyTensorSlot(qtensor::InsertOp insert,
   }
   auto source = extract.getIndex();
   auto dest = insert.getIndex();
-  if (!isEqualConstantIntOrValue(source, dest) &&
+  if (!mqt::sameIndexComputation(source, dest) &&
       !ValueBoundsConstraintSet::compare(source, ValueBoundsConstraintSet::EQ,
                                          dest)) {
     return insert.emitOpError(
@@ -136,9 +142,9 @@ checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
     const auto type = function.getArgumentTypes()[argument];
     if (auto tensor = dyn_cast<RankedTensorType>(type)) {
       if (!function.isPrivate() || tensor.getRank() != 1 ||
-          !tensor.hasStaticShape() || tensor.getEncoding()) {
+          tensor.getEncoding()) {
         return function.emitOpError(
-            "borrowed registers require private functions and fixed-size "
+            "borrowed registers require private functions and "
             "rank-one tensors without encoding");
       }
       if (!function.isDeclaration() &&
@@ -195,27 +201,19 @@ static LogicalResult checkUnconvertedOp(Operation* op) {
 
 /// Check ownership and positional wire correspondence before changing any
 /// types.
-static LogicalResult verifyConversionInput(ModuleOp moduleOp,
-                                           AllocationMode& mode, bool& hasJoin,
-                                           bool& inlineBorrows) {
+static LogicalResult
+verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
   DenseMap<Value, Value> origins;
   if (failed(qco::verifyLinearity(moduleOp, origins))) {
     return failure();
   }
 
-  llvm::SmallDenseSet<Value> runtimeViews;
-  auto isRuntime = [&](Value v) {
-    return runtimeViews.contains(origins.lookup(v)) || runtimeViews.contains(v);
-  };
   qco::TensorLifetimeAnalysis lifetimes;
-  SmallVector<qtensor::FromElementsOp> buffers;
-  const auto checkRegister = [&](Value tensor) -> LogicalResult {
-    if (!lifetimes.isComplete(tensor)) {
-      return tensor.getDefiningOp()->emitOpError(
-          "QCO-to-QC requires all dynamic tensor slots to be restored before "
-          "region exit or deallocation");
-    }
-    return success();
+  SmallVector<Value> registers;
+  DenseMap<Value, SmallVector<std::pair<qco::SinkOp, Value>>> discarded;
+  const auto origin = [&](Value v) {
+    auto root = origins.lookup(v);
+    return root ? root : v;
   };
   auto result = moduleOp.walk([&](Operation* op) -> WalkResult {
     if (isa<qco::StaticOp, qco::AllocOp, qtensor::AllocOp>(op)) {
@@ -227,6 +225,14 @@ static LogicalResult verifyConversionInput(ModuleOp moduleOp,
             "in QCO program");
       }
       mode = requested;
+    }
+    if (auto sink = dyn_cast<qco::SinkOp>(op)) {
+      if (auto extract =
+              origin(op->getOperand(0)).getDefiningOp<qtensor::ExtractOp>()) {
+        discarded[origin(extract.getTensor())].emplace_back(sink,
+                                                            extract.getIndex());
+      }
+      return WalkResult::advance();
     }
     if (isa_and_nonnull<qco::QCODialect>(op->getDialect())) {
       if (auto call = dyn_cast<qco::CallOp>(op)) {
@@ -243,23 +249,11 @@ static LogicalResult verifyConversionInput(ModuleOp moduleOp,
     if (auto function = dyn_cast<func::FuncOp>(op)) {
       return checkFunction(function, lifetimes);
     }
-    if (auto split = dyn_cast<qtensor::SplitOp>(op)) {
-      if (!getConstantIntValue(split.getIndex()) ||
-          isRuntime(split.getTensor())) {
-        runtimeViews.insert(split.getLeft());
-        runtimeViews.insert(split.getRight());
-      }
-      return WalkResult::advance();
-    }
-    if (auto join = dyn_cast<qtensor::JoinOp>(op)) {
-      hasJoin = true;
-      if (isRuntime(join.getLeft()) || isRuntime(join.getRight())) {
-        runtimeViews.insert(join.getResult());
-      }
+    if (isa<qtensor::SplitOp, qtensor::JoinOp>(op)) {
+      hasJoin |= isa<qtensor::JoinOp>(op);
       return WalkResult::advance();
     }
     if (auto call = dyn_cast<func::CallOp>(op)) {
-      inlineBorrows |= llvm::any_of(call.getOperands(), isRuntime);
       if (auto attrs = call.getResAttrsAttr()) {
         const auto count =
             qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
@@ -275,13 +269,27 @@ static LogicalResult verifyConversionInput(ModuleOp moduleOp,
     if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
       return verifyTensorSlot(insert, origins);
     }
-    if (auto buffer = dyn_cast<qtensor::FromElementsOp>(op)) {
-      buffers.push_back(buffer);
-    } else if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
-      return checkRegister(alloc.getResult());
-    } else if (!isa<qtensor::ExtractOp, qtensor::DeallocOp, func::ReturnOp,
-                    scf::ForOp, scf::WhileOp, scf::ConditionOp, scf::YieldOp>(
-                   op)) {
+    if (isa<qtensor::FromElementsOp, qtensor::AllocOp>(op)) {
+      registers.push_back(op->getResult(0));
+    } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
+      // QC releases an owned register as a unit. Restore discarded wires
+      // only if they ended in this block before their register.
+      auto tensor = release.getTensor();
+      auto it = discarded.find(origin(tensor));
+      if (it != discarded.end() && mode != AllocationMode::Static) {
+        OpBuilder builder(op);
+        for (auto [sink, index] : it->second) {
+          if (sink->getBlock() == op->getBlock()) {
+            tensor = qtensor::InsertOp::create(
+                builder, sink.getLoc(), sink->getOperand(0), tensor, index);
+            sink.erase();
+          }
+        }
+        release.getTensorMutable().set(tensor);
+        discarded.erase(it);
+      }
+    } else if (!isa<qtensor::ExtractOp, func::ReturnOp, scf::ForOp,
+                    scf::WhileOp, scf::ConditionOp, scf::YieldOp>(op)) {
       return checkUnconvertedOp(op);
     }
     return WalkResult::advance();
@@ -295,13 +303,11 @@ static LogicalResult verifyConversionInput(ModuleOp moduleOp,
   if (mqt::preservesProgramQubits(moduleOp)) {
     mode = AllocationMode::Program;
   }
-  for (auto buffer : buffers) {
-    if (mode != AllocationMode::Program) {
-      return buffer.emitOpError("QCO-to-QC requires placed qubits or owned "
-                                "program qubits in tensors of existing qubits");
-    }
-    if (failed(checkRegister(buffer.getResult()))) {
-      return failure();
+  for (auto reg : registers) {
+    if (!lifetimes.isComplete(reg)) {
+      return reg.getDefiningOp()->emitOpError(
+          "QCO-to-QC requires all dynamic tensor slots to be restored before "
+          "region exit or deallocation");
     }
   }
   return success();
@@ -435,12 +441,13 @@ static LogicalResult lowerTensorRelease(qtensor::DeallocOp op, Value storage,
                                         IRRewriter& rewriter) {
   rewriter.setInsertionPoint(op);
 
-  if (mode == AllocationMode::Dynamic ||
-      storage.getDefiningOp<memref::AllocOp>()) {
+  if (storage.getDefiningOp<memref::AllocOp>()) {
     memref::DeallocOp::create(rewriter, op.getLoc(), storage);
     return success();
   }
-  if (mode == AllocationMode::Program) {
+  // Stack buffers group individually owned qubits. Placed sites have no
+  // release.
+  if (mode != AllocationMode::Static) {
     auto type = cast<MemRefType>(storage.getType());
     if (!type.hasStaticShape()) {
       return op.emitError("program qubit storage requires a fixed extent");
@@ -538,51 +545,18 @@ static void lowerBranch(Operation* op, IRRewriter& rewriter) {
   rewriter.replaceOp(op, results);
 }
 
+static Value binaryIndex(Value index, int64_t& low, int64_t& high);
+
 namespace {
 
 /// Keep the view graph symbolic. Visit only ancestors of an access, merging
 /// paths at each split before following the shared prefix.
-struct ViewIndices {
-  DenseMap<Value, Value> lengths;
+struct ViewIndices : qco::RegisterLengths {
   DenseMap<Operation*, size_t> order;
   struct Slot {
     Value index;
     Value selected;
   };
-
-  // Views are resolved after loop arguments and call results have become
-  // references. Use the allocation operand for runtime-sized registers.
-  Value length(OpBuilder& rewriter, Value value, Location loc) {
-    if (auto size = lengths.lookup(value)) {
-      return size;
-    }
-    auto type = cast<ShapedType>(value.getType());
-    if (type.hasStaticShape()) {
-      return arith::ConstantIndexOp::create(rewriter, loc, type.getDimSize(0));
-    }
-    if (auto alloc = value.getDefiningOp<qtensor::AllocOp>()) {
-      return alloc.getSize();
-    }
-    if (auto alloc = value.getDefiningOp<memref::AllocOp>()) {
-      return alloc.getDynamicSizes().front();
-    }
-    return memref::DimOp::create(rewriter, loc, value, 0).getResult();
-  }
-
-  void add(OpBuilder& rewriter, Operation* op) {
-    order.try_emplace(op, order.size());
-    auto loc = op->getLoc();
-    auto size = length(rewriter, op->getOperand(0), loc);
-    auto rhs = op->getOperand(1);
-    if (isa<qtensor::SplitOp>(op)) {
-      lengths[op->getResult(0)] = rhs;
-      lengths[op->getResult(1)] =
-          rewriter.createOrFold<arith::SubIOp>(loc, size, rhs);
-    } else {
-      lengths[op->getResult(0)] = rewriter.createOrFold<arith::AddIOp>(
-          loc, size, length(rewriter, rhs, loc));
-    }
-  }
 
   auto resolve(OpBuilder& rewriter, Location loc, Value view, Value index) {
     llvm::SmallMapVector<Value, Slot, 4> slots;
@@ -668,6 +642,7 @@ struct Lowering {
   SmallVector<qtensor::DeallocOp> releases;
   SmallVector<Operation*> views;
   ViewIndices indices;
+  bool specialized = false;
 
   void lowerAccess(memref::LoadOp access) {
     auto loc = access.getLoc();
@@ -675,6 +650,14 @@ struct Lowering {
                                  access.getIndices().front());
     if (slots.size() == 1) {
       auto [storage, slot] = slots.front();
+      // One bit can determine a whole chain of composed views.
+      int64_t low = 0;
+      int64_t high = 0;
+      if (auto bit = binaryIndex(slot.index, low, high)) {
+        auto yes = arith::ConstantIndexOp::create(rewriter, loc, high);
+        auto no = arith::ConstantIndexOp::create(rewriter, loc, low);
+        slot.index = rewriter.createOrFold<arith::SelectOp>(loc, bit, yes, no);
+      }
       access->setOperands({storage, slot.index});
       return;
     }
@@ -705,14 +688,195 @@ struct Lowering {
     rewriter.replaceOp(access, first.getResults());
   }
 
-  LogicalResult lowerViews() {
+  // Borrow the underlying storage, passing cuts as ordinary index arguments.
+  // Cache by the view graph, never by SSA identity or runtime position.
+  LogicalResult borrowViews(ModuleOp moduleOp) {
+    auto isView = [](Operation* op) {
+      return isa_and_present<qtensor::SplitOp, qtensor::JoinOp>(op);
+    };
+    SmallVector<func::CallOp> pending;
+    auto enqueue = [&](func::CallOp call) {
+      if (llvm::any_of(call.getOperands(),
+                       [&](Value v) { return isView(v.getDefiningOp()); })) {
+        pending.push_back(call);
+      }
+    };
+    moduleOp.walk(enqueue);
+    if (pending.empty()) {
+      return success();
+    }
+    DenseSet<Operation*> recursive;
+    const CallGraph graph(moduleOp);
+    for (auto scc = llvm::scc_begin(&graph); !scc.isAtEnd(); ++scc) {
+      if (scc.hasCycle()) {
+        for (auto* node : *scc) {
+          if (!node->isExternal()) {
+            recursive.insert(node->getCallableRegion()->getParentOp());
+          }
+        }
+      }
+    }
+    using Layout =
+        std::tuple<Operation*, SmallVector<unsigned>, SmallVector<Type>>;
+    DenseMap<Layout, func::FuncOp> specializations;
+    BackwardSliceOptions options;
+    options.omitBlockArguments = options.inclusive = true;
+    options.filter = isView;
+    while (!pending.empty()) {
+      auto call = pending.pop_back_val();
+      llvm::SetVector<Operation*> plan;
+      for (Value input : call.getOperands()) {
+        if (auto* op = input.getDefiningOp();
+            isView(op) && failed(getBackwardSlice(op, &plan, options))) {
+          return call.emitOpError("cannot trace borrowed view");
+        }
+      }
+      if (llvm::all_of(plan, [](Operation* op) {
+            auto split = dyn_cast<qtensor::SplitOp>(op);
+            return (!split || getConstantIntValue(split.getIndex())) &&
+                   llvm::all_of(op->getResultTypes(), [](Type type) {
+                     return cast<ShapedType>(type).hasStaticShape();
+                   });
+          })) {
+        continue;
+      }
+      auto callee = symbols.lookupNearestSymbolFrom<func::FuncOp>(
+          call, call.getCalleeAttr());
+      if (!callee || callee.isDeclaration() || recursive.contains(callee)) {
+        return call.emitOpError(
+            "dynamic views require a defined, nonrecursive helper");
+      }
+      // Number the values of this straight-line plan in definition order.
+      DenseMap<Value, unsigned> values;
+      SmallVector<Value> captures;
+      SmallVector<unsigned> layout;
+      SmallVector<Type> types;
+      for (auto* view : plan) {
+        layout.push_back(view->getNumResults());
+        for (Value v : view->getOperands()) {
+          if (values.try_emplace(v, values.size()).second) {
+            captures.push_back(v);
+            types.push_back(v.getType());
+          }
+          layout.push_back(values.lookup(v));
+        }
+        // Intermediate static extents determine which slot a join selects.
+        for (Value v : view->getResults()) {
+          values.try_emplace(v, values.size());
+          types.push_back(v.getType());
+        }
+      }
+      llvm::BitVector replace(call.getNumOperands());
+      SmallVector<Value> args;
+      for (auto [i, v] : llvm::enumerate(call.getOperands())) {
+        if (isView(v.getDefiningOp())) {
+          if (auto attrs = callee.getArgAttrDict(i);
+              call.getArgAttrsAttr() || (attrs && !attrs.empty())) {
+            return call.emitOpError(
+                "cannot distribute argument attributes across a view");
+          }
+          replace.set(i);
+          layout.push_back(values.lookup(v) + 1);
+        } else {
+          args.push_back(v);
+          layout.push_back(0);
+        }
+      }
+      llvm::append_range(args, captures);
+      auto& target =
+          specializations[{callee, std::move(layout), std::move(types)}];
+      if (!target) {
+        specialized = true;
+        target = callee.clone();
+        symbols.getSymbolTable(moduleOp).insert(target);
+        IRMapping mapping;
+        for (auto value : captures) {
+          auto next = target.getNumArguments();
+          if (failed(target.insertArgument(next, value.getType(), {},
+                                           call.getLoc()))) {
+            return failure();
+          }
+          mapping.map(value, target.getArgument(next));
+        }
+        rewriter.setInsertionPointToStart(&target.front());
+        for (auto* view : plan) {
+          rewriter.clone(*view, mapping);
+        }
+        for (auto i : replace.set_bits()) {
+          target.getArgument(i).replaceAllUsesWith(
+              mapping.lookup(call.getOperand(i)));
+        }
+        replace.resize(target.getNumArguments());
+        if (failed(target.eraseArguments(replace))) {
+          return failure();
+        }
+        target.walk([&](Operation* op) {
+          if (isView(op)) {
+            views.push_back(op);
+          } else if (auto release = dyn_cast<qtensor::DeallocOp>(op)) {
+            releases.push_back(release);
+          } else if (auto nested = dyn_cast<func::CallOp>(op)) {
+            enqueue(nested);
+          }
+        });
+      }
+      call.setCallee(target.getSymName());
+      call->setOperands(args);
+    }
+    return success();
+  }
+
+  LogicalResult lowerViews(ModuleOp moduleOp) {
     llvm::MapVector<Value, qtensor::DeallocOp> ends;
     for (auto release : releases) {
       ends[release->getOperand(0)] = release;
     }
+    // Only joins need the extent of their left operand. Borrow that length
+    // alongside the register, up to the call site that owns it.
+    std::optional<SymbolUserMap> users;
+    auto length = [&](auto&& self, Value v) -> Value {
+      return indices.length(
+          rewriter, v, v.getLoc(), [&](BlockArgument arg) -> Value {
+            auto function =
+                dyn_cast<func::FuncOp>(arg.getOwner()->getParentOp());
+            if (!function || !function.isPrivate()) {
+              return {};
+            }
+            auto pos = function.getNumArguments();
+            if (failed(function.insertArgument(pos, rewriter.getIndexType(), {},
+                                               arg.getLoc()))) {
+              return {};
+            }
+            if (!users) {
+              users.emplace(symbols, moduleOp);
+            }
+            auto size = function.getArgument(pos);
+            indices.lengths[arg] = size;
+            for (auto* user : users->getUsers(function)) {
+              auto call = dyn_cast<func::CallOp>(user);
+              if (!call || call.getArgAttrsAttr()) {
+                return {};
+              }
+              OpBuilder::InsertionGuard guard(rewriter);
+              rewriter.setInsertionPoint(call);
+              auto n = self(self, call.getOperand(arg.getArgNumber()));
+              if (!n) {
+                return {};
+              }
+              call->insertOperands(pos, n);
+            }
+            return size;
+          });
+    };
     for (auto* view : views) {
-      rewriter.setInsertionPoint(view);
-      indices.add(rewriter, view);
+      indices.order.try_emplace(view, indices.order.size());
+      if (auto join = dyn_cast<qtensor::JoinOp>(view)) {
+        rewriter.setInsertionPoint(view);
+        if (!length(length, join->getOperand(0))) {
+          return view->emitOpError(
+              "cannot determine length of borrowed register");
+        }
+      }
     }
     // Propagate loads and lifetime ends backwards through the view graph.
     // Both halves borrow the same allocation until the last half is released.
@@ -738,8 +902,11 @@ struct Lowering {
           if (auto access = dyn_cast<memref::LoadOp>(user)) {
             lowerAccess(access);
           } else if (isa<func::CallOp>(user)) {
-            // Borrowed function arguments have fixed extents.
             auto type = cast<MemRefType>(referenceType(result.getType()));
+            if (!type.hasStaticShape()) {
+              return user->emitOpError(
+                  "borrowing a split or joined view requires a fixed extent");
+            }
             auto buffer = memref::AllocaOp::create(rewriter, loc, type);
             for (int64_t i = 0; i < type.getDimSize(0); ++i) {
               Value index = arith::ConstantIndexOp::create(rewriter, loc, i);
@@ -772,6 +939,9 @@ struct Lowering {
     }
     for (auto* view : llvm::reverse(views)) {
       rewriter.eraseOp(view);
+    }
+    if (!views.empty()) {
+      std::ignore = runRegionDCE(rewriter, moduleOp->getRegions());
     }
     return success();
   }
@@ -910,6 +1080,15 @@ static auto registerGroups(Block& block) {
   llvm::EquivalenceClasses<Value> groups;
   SmallVector<std::pair<Value, Operation*>> ops;
   for (auto& op : block) {
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+      auto args = qco::getQuantumArgumentIndices(call.getOperandTypes());
+      for (auto [i, result] :
+           llvm::zip_equal(args, call.getResults().take_back(args.size()))) {
+        if (isa<RankedTensorType>(result.getType())) {
+          groups.unionSets(call.getOperand(i), result);
+        }
+      }
+    }
     if (!isa<qtensor::AllocOp, qtensor::ExtractOp, qtensor::InsertOp,
              qtensor::JoinOp, qtensor::SplitOp, qtensor::DeallocOp>(op)) {
       continue;
@@ -951,7 +1130,11 @@ static LogicalResult packJoinedRegisters(ArrayRef<Operation*> ops) {
       set.push_back(alloc);
     }
   }
-  if (set.size() < 2 || !llvm::any_of(ops, hasRuntimeIndex)) {
+  if (set.size() < 2 || !llvm::any_of(ops, [](Operation* op) {
+        return hasRuntimeIndex(op) ||
+               (isa<qtensor::JoinOp>(op) &&
+                !cast<ShapedType>(op->getResult(0).getType()).hasStaticShape());
+      })) {
     return success();
   }
   IRRewriter rewriter(set.front().getContext());
@@ -995,8 +1178,8 @@ struct QCOToQC final : impl::QCOToQCBase<QCOToQC> {
 
   void getDependentDialects(DialectRegistry& registry) const override {
     QCOToQCBase::getDependentDialects(registry);
-    func::registerInlinerExtension(registry);
     arith::registerValueBoundsOpInterfaceExternalModels(registry);
+    scf::registerValueBoundsOpInterfaceExternalModels(registry);
   }
 
 protected:
@@ -1004,8 +1187,7 @@ protected:
     auto moduleOp = getOperation();
     auto mode = AllocationMode::Unset;
     bool hasJoin = false;
-    bool inlineBorrows = false;
-    if (failed(verifyConversionInput(moduleOp, mode, hasJoin, inlineBorrows))) {
+    if (failed(verifyConversionInput(moduleOp, mode, hasJoin))) {
       return signalPassFailure();
     }
 
@@ -1013,24 +1195,13 @@ protected:
                               moduleOp, std::numeric_limits<size_t>::max()))) {
       return signalPassFailure();
     }
-    if (!scalarizeViews && mode == AllocationMode::Dynamic) {
-      // A reference buffer loses the relationship between independently
-      // indexed slots. Resolve runtime permutations inside borrowed helpers.
-      if (inlineBorrows) {
-        OpPassManager pm(ModuleOp::getOperationName());
-        pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
-        if (failed(runPipeline(pm, moduleOp))) {
-          return signalPassFailure();
-        }
-      }
-      if (hasJoin) {
-        for (auto func : moduleOp.getOps<func::FuncOp>()) {
-          for (auto& block : func) {
-            auto sets = registerGroups(block);
-            for (auto& group : llvm::make_second_range(sets)) {
-              if (failed(packJoinedRegisters(group))) {
-                return signalPassFailure();
-              }
+    if (!scalarizeViews && mode == AllocationMode::Dynamic && hasJoin) {
+      for (auto func : moduleOp.getOps<func::FuncOp>()) {
+        for (auto& block : func) {
+          auto sets = registerGroups(block);
+          for (auto& group : llvm::make_second_range(sets)) {
+            if (failed(packJoinedRegisters(group))) {
+              return signalPassFailure();
             }
           }
         }
@@ -1046,8 +1217,17 @@ protected:
     for (auto function : lowering.functions) {
       lowerFunction(function);
     }
-    if (failed(lowering.lowerViews())) {
+    const bool hasViews = !lowering.views.empty();
+    if ((hasViews && failed(lowering.borrowViews(moduleOp))) ||
+        failed(lowering.lowerViews(moduleOp))) {
       return signalPassFailure();
+    }
+    if (lowering.specialized) {
+      OpPassManager pm(ModuleOp::getOperationName());
+      pm.addPass(createSymbolDCEPass());
+      if (failed(runPipeline(pm, moduleOp))) {
+        return signalPassFailure();
+      }
     }
   }
 };
@@ -1070,6 +1250,12 @@ static Value binaryIndex(Value index, int64_t& low, int64_t& high) {
     }
     bit = *it;
   }
+  // Classical branches can encode the same choice as arith.select.
+  auto choice = bit;
+  auto branch = choice.getDefiningOp<scf::IfOp>();
+  if (branch) {
+    bit = branch.getCondition();
+  }
   if (!bit.getType().isInteger(1)) {
     return {};
   }
@@ -1077,6 +1263,15 @@ static Value binaryIndex(Value index, int64_t& low, int64_t& high) {
     DenseMap<Value, Attribute> cache{
         {bit, BoolAttr::get(index.getContext(), outcome)},
     };
+    if (branch) {
+      auto yield = outcome ? branch.thenYield() : branch.elseYield();
+      auto literal = mqt::getLiteral(
+          yield.getOperand(cast<OpResult>(choice).getResultNumber()));
+      if (!literal) {
+        return {};
+      }
+      cache[choice] = literal;
+    }
     auto result = dyn_cast_if_present<IntegerAttr>(
         mqt::valueToConstantAttr(index, cache));
     if (!result) {
@@ -1171,7 +1366,7 @@ static LogicalResult resolveGroup(ArrayRef<Operation*> ops, size_t capacity,
               "static placement requires local register storage");
         }
       }
-      indices.add(rewriter, op);
+      indices.order.try_emplace(op, indices.order.size());
     } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
       auto slots = indices.resolve(rewriter, loc, extract.getTensor(),
                                    extract.getIndex());

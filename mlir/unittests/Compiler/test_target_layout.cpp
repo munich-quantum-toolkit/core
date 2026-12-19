@@ -34,8 +34,8 @@
 #include "mqt/Support/RandomSeed.h"
 
 #include "CompilerPipelineTest.h"
-#include "ExactUnitaryTest.h"
 #include "Support/IRVerification.h"
+#include "VerificationTest.h"
 #include "qasm_programs.h"
 #include "qco_programs.h"
 #include "support/TestSupport.hpp"
@@ -59,6 +59,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
@@ -672,7 +673,7 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
               llvm::cantFail(Capability::create("gphase", 0, 1)),
           }))),
       makePayloadSpecification());
-  // The parity trees span calls. Inlining makes the three rotations visible
+  // The parity trees span calls. Inlining makes the rotations visible
   // together before simplification cancels the intervening basis changes.
   constexpr auto prefix = R"qasm(OPENQASM 3; include "stdgates.inc";
     gate parity(t) a, b, c, d {
@@ -681,6 +682,13 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
     qubit[4] q;
   )qasm";
   for (const auto& [rotations, limit] : {
+           // RX and RY expose Y and -X. Share the two unchanged Z factors.
+           std::pair{R"qasm(
+             rx(pi/2) q[0]; ry(pi/2) q[3];
+             parity(-0.61) q[0],q[1],q[2],q[3];
+             rx(-pi/2) q[0]; ry(-pi/2) q[3];
+           )qasm",
+                     6U},
            // Sharing saves six CZs on the line.
            std::pair{R"qasm(
              h q[1]; h q[3]; parity(0.37) q[0],q[1],q[2],q[3]; h q[1]; h q[3];
@@ -695,21 +703,10 @@ TEST_F(CompilerPipelineTest, ChoosePauliRotationsAfterRouting) {
                      12U},
        }) {
     SCOPED_TRACE(rotations);
-    auto qc = QCProgram::fromOpenQASMString(
+    checkNativeCircuit(
         std::string(prefix) + rotations +
-        "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];");
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    ASSERT_TRUE(succeeded(program));
-    auto expected = program->copy();
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment)));
-    EXPECT_LE(program->numTwoQubitGates(), limit);
-    auto layout = mlir::mqt::QubitLayout::fromAttr(
-        program->module()->getAttr("mqt.layout"),
-        [&] { return program->module().emitError(); });
-    ASSERT_TRUE(succeeded(layout));
-    ASSERT_EQ(layout->initial.size(), 4U);
-    checkPlacedUnitary(expected.module(), program->module(), *layout);
+            "h q[0]; h q[3]; parity(0.19) q[0],q[1],q[2],q[3]; h q[0]; h q[3];",
+        environment, {}, limit, limit);
   }
 }
 
@@ -1021,6 +1018,44 @@ static CompilerTarget cliffordTarget(StringRef mode) {
       })));
 }
 
+static TargetEnvironment
+cliffordEnvironment(size_t width, ArrayRef<CompilerTarget::Coupling> edges) {
+  return {llvm::cantFail(CompilerTarget::create(
+              width, CompilerTarget::Connectivity::fromCouplings(edges),
+              CompilerTarget::NativeOperations::fromOperations(
+                  cliffordTarget("all-to-all").operations()))),
+          makePayloadSpecification()};
+}
+
+TEST_F(CompilerPipelineTest, CompareRoutesAcrossFeedback) {
+  // The fixed window on a refined layout wins only after native synthesis.
+  auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
+    include "stdgates.inc";
+    qubit[4] q; output bit flag; output bit[4] m;
+    x q[1]; h q[0]; flag = measure q[0];
+    if (flag) {
+      cx q[1], q[3]; cx q[1], q[0]; cx q[1], q[2];
+    } else {
+      cx q[0], q[2]; cx q[2], q[1]; cx q[0], q[3];
+    }
+    cx q[1], q[3]; cx q[1], q[2]; cx q[2], q[0];
+    cx q[1], q[0]; cx q[2], q[3]; m = measure q;
+  )");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(succeeded(program->compileForTarget(
+      cliffordEnvironment(4, {{0, 1}, {1, 2}, {2, 3}}),
+      {.seed = 42, .mapping = {.trials = 8}})));
+  EXPECT_LE(program->numTwoQubitGates(), 19U);
+  auto counts =
+      qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
+  ASSERT_TRUE(succeeded(counts));
+  EXPECT_EQ(counts->size(), 2U);
+  EXPECT_TRUE(counts->contains("01100"));
+  EXPECT_TRUE(counts->contains("00111"));
+}
+
 TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
@@ -1054,6 +1089,13 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
              cx q[1], q[2]; h q[1]; cx q[0], q[1]; cx q[2], q[1];
              cx q[3], q[2]; cx q[2], q[1];)qasm",
                5U,
+           },
+           // Folding the repeated controls before using their product
+           // destroys the cheaper pairing across the middle Toffoli.
+           Example{
+               "ccx q[0], q[1], q[2]; x q[1]; ccx q[0], q[1], q[2]; x q[1]; "
+               "ccx q[0], q[2], q[3]; x q[1]; ccx q[0], q[1], q[2];",
+               16U,
            },
            // Clifford followed by phase synthesis exposes a two-edge path.
            Example{
@@ -1121,13 +1163,8 @@ TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {
 }
 
 TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(6,
-                             CompilerTarget::Connectivity::fromCouplings(
-                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}}),
-                             CompilerTarget::NativeOperations::fromOperations(
-                                 cliffordTarget("all-to-all").operations())));
-  const TargetEnvironment environment(target, makePayloadSpecification());
+  const auto environment =
+      cliffordEnvironment(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}});
   const CompilationOptions options{
       .seed = 11,
       .mapping = {.trials = 1, .iterations = 0},
@@ -1144,35 +1181,31 @@ TEST_F(CompilerPipelineTest, RouteCNOTFanInAndFanOutOnLine) {
            std::pair{"cx q[0], q[1]; h q[1]; cx q[0], q[5]; cx q[1], q[5]; "
                      "cx q[2], q[5]; cx q[3], q[5]; cx q[4], q[5];",
                      9U},
+           // The innermost two edges fix the end of the line.
+           std::pair{"cx q[0], q[5]; cx q[1], q[5]; cx q[2], q[5]; "
+                     "rz(0.61) q[5]; cx q[5], q[4]; cx q[4], q[3]; "
+                     "cx q[2], q[5]; cx q[1], q[5]; cx q[0], q[5];",
+                     8U},
+           // Reverse the CNOTs and leave the angle unbound.
+           std::pair{
+               "input float[64] theta; cx q[5], q[0]; cx q[5], q[1]; "
+               "cx q[5], q[2]; cx q[5], q[3]; cx q[5], q[4]; rx(theta) q[5]; "
+               "cx q[5], q[4]; cx q[5], q[3]; cx q[5], q[2]; "
+               "cx q[5], q[1]; cx q[5], q[0];",
+               10U},
        }) {
     SCOPED_TRACE(gates);
-    auto qc = QCProgram::fromOpenQASMString(
+    checkNativeCircuit(
         std::string(
             R"qasm(OPENQASM 3.0; include "stdgates.inc"; qubit[6] q;)qasm") +
-        gates);
-    MQT_ASSERT_SUCCESS(qc);
-    auto program = std::move(*qc).intoQCO();
-    MQT_ASSERT_SUCCESS(program);
-    auto expected = program->copy();
-    ASSERT_TRUE(succeeded(program->compileForTarget(environment, options)));
-    EXPECT_LE(program->numTwoQubitGates(), budget);
-    auto layout = mlir::mqt::QubitLayout::fromAttr(
-        program->module()->getAttr("mqt.layout"),
-        [&] { return program->module().emitError(); });
-    ASSERT_TRUE(succeeded(layout));
-    ASSERT_EQ(layout->initial.size(), 6U);
-    checkPlacedUnitary(expected.module(), program->module(), *layout);
+            gates,
+        environment, options, budget, budget);
   }
 }
 
 TEST_F(CompilerPipelineTest, BalanceDiagonalDepthOnRing) {
-  const auto target = llvm::cantFail(
-      CompilerTarget::create(5,
-                             CompilerTarget::Connectivity::fromCouplings(
-                                 {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}}),
-                             CompilerTarget::NativeOperations::fromOperations(
-                                 cliffordTarget("all-to-all").operations())));
-  const TargetEnvironment environment(target, makePayloadSpecification());
+  const auto environment =
+      cliffordEnvironment(5, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 0}});
   const CompilationOptions options{.seed = 95, .mapping = {.trials = 8}};
   const auto check = [&](StringRef gates, size_t maxGates, size_t maxDepth) {
     checkNativeCircuit(

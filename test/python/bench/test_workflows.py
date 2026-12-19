@@ -16,6 +16,7 @@ import pytest
 
 from mqt.core.bench import (
     bv,
+    dj,
     fan_out,
     ghz,
     grover,
@@ -28,6 +29,8 @@ from mqt.core.bench import (
     qft_adder,
     qpe,
     repeat_until_success,
+    ripple_carry_adder,
+    simon,
     teleportation,
     w_state,
 )
@@ -35,6 +38,7 @@ from mqt.core.mlir import JeffProgram, sample
 
 ReferenceBenchmark = (
     bv.BV
+    | dj.DJ
     | fan_out.FanOut
     | ghz.GHZ
     | grover.Grover
@@ -47,6 +51,8 @@ ReferenceBenchmark = (
     | qft_adder.QFTAdder
     | qpe.QPE
     | repeat_until_success.RepeatUntilSuccess
+    | ripple_carry_adder.RippleCarryAdder
+    | simon.Simon
     | teleportation.Teleportation
     | w_state.WState
 )
@@ -56,8 +62,11 @@ ReferenceBenchmark = (
     "benchmark",
     [
         pytest.param(bv.BV(bv.Options(hidden_bitstring="101", method=bv.Method.DYNAMIC)), id="bv"),
+        pytest.param(dj.DJ(dj.Options(mask="110", offset=True)), id="dj"),
         pytest.param(fan_out.FanOut(fan_out.Options(controls=2)), id="fan-out"),
-        pytest.param(ghz.GHZ(ghz.Options(qubits=3, topology=ghz.Topology.STAR, basis=ghz.Basis.X)), id="ghz"),
+        pytest.param(
+            ghz.GHZ(ghz.Options(qubits=5, topology=ghz.Topology.MEASUREMENT_BASED, basis=ghz.Basis.X)), id="ghz"
+        ),
         pytest.param(grover.Grover(grover.Options(marked_bitstring="10")), id="grover"),
         pytest.param(
             grover_weak_measurement.Grover(grover_weak_measurement.Options(marked_bitstring="10")),
@@ -82,6 +91,15 @@ ReferenceBenchmark = (
         ),
         pytest.param(qpe.QPE(qpe.Options(precision=2, phase=Fraction(1, 8), method=qpe.Method.ITERATIVE)), id="qpe"),
         pytest.param(repeat_until_success.RepeatUntilSuccess(), id="repeat-until-success"),
+        pytest.param(
+            ripple_carry_adder.RippleCarryAdder(
+                ripple_carry_adder.Options(
+                    addend="101011", accumulator="010101", method=ripple_carry_adder.Method.VBE, carry_in=True
+                )
+            ),
+            id="ripple-carry-adder",
+        ),
+        pytest.param(simon.Simon(simon.Options(hidden_bitstring="011")), id="simon"),
         pytest.param(teleportation.Teleportation(), id="teleportation"),
         pytest.param(w_state.WState(w_state.Options(qubits=3)), id="w-state"),
     ],

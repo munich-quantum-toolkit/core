@@ -683,7 +683,7 @@ def test_resonator_compilation_uses_native_device_snapshot(monkeypatch: pytest.M
         ],
     }
     device = open_builtin_device("mqt.sc.default", device_config=json.dumps(config))
-    assert not device.supports_seed()
+    assert not device.job_parameter_support().seed
     environment = TargetEnvironment(
         CompilerTarget.from_device(device), PayloadSpecification.from_program_format(ProgramFormat.IQM_JSON)
     )
