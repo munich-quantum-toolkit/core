@@ -32,9 +32,6 @@
 #include <utility>
 
 namespace mlir::zx {
-constexpr int64_t PHASE_PERIOD = 8;
-constexpr int64_t SCALAR_PHASE_PERIOD = 16;
-constexpr int64_t PI = 4;
 // This cap bounds local complementation to 28 new H edges and pivoting to
 // 64. The pivot edge itself is excluded from the count at each endpoint.
 constexpr size_t MAX_ELIMINATION_DEGREE = 8;
@@ -47,7 +44,7 @@ static int64_t constantPhase(ZSpiderOp spider) {
   if (spider.getRadianOffsetAttr() || !spider.getCoefficients().empty()) {
     return -1;
   }
-  return llvm::mod(spider.getPiQuarters(), PHASE_PERIOD);
+  return llvm::mod(spider.getPiEighths(), PHASE_PERIOD);
 }
 
 static LogicalResult adjustScalar(Operation* anchor, int64_t delta,
@@ -63,16 +60,16 @@ static LogicalResult adjustScalar(Operation* anchor, int64_t delta,
   diagram.setSqrt2Power(power);
   if (phaseShift != 0) {
     diagram.setScalarPiEighths(
-        (diagram.getScalarPiEighths() % SCALAR_PHASE_PERIOD + phaseShift) %
-        SCALAR_PHASE_PERIOD);
+        (diagram.getScalarPiEighths() % PHASE_PERIOD + phaseShift) %
+        PHASE_PERIOD);
   }
   return success();
 }
 
 static void shiftPhase(ZSpiderOp spider, int64_t shift) {
   if (shift != 0) {
-    spider.setPiQuarters((spider.getPiQuarters() % PHASE_PERIOD + shift) %
-                         PHASE_PERIOD);
+    spider.setPiEighths((spider.getPiEighths() % PHASE_PERIOD + shift) %
+                        PHASE_PERIOD);
   }
 }
 
@@ -113,8 +110,8 @@ static Angle angle(ZSpiderOp spider) {
   return {spider.getCoefficients(), spider.getRadianOffsetAttr()};
 }
 
-static void setPhase(ZSpiderOp spider, int64_t quarters, Angle phase) {
-  spider.setPiQuarters(quarters % PHASE_PERIOD);
+static void setPhase(ZSpiderOp spider, int64_t eighths, Angle phase) {
+  spider.setPiEighths(eighths % PHASE_PERIOD);
   spider.setCoefficientsAttr(phase.terms);
   spider.setRadianOffsetAttr(phase.radians);
 }
@@ -151,7 +148,7 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
       if (failed(adjustScalar(edge, -1))) {
         return failure();
       }
-      shiftPhase(lhs, PI);
+      shiftPhase(lhs, PI_PHASE);
     }
     rewriter.eraseOp(edge);
     return success();
@@ -179,18 +176,18 @@ static LogicalResult simplifyEdge(EdgeOp edge, IRRewriter& rewriter) {
   if (left != lhs.getNode().user_end()) {
     std::swap(lhs, rhs);
   }
-  const auto quarters =
-      lhs.getPiQuarters() % PHASE_PERIOD + rhs.getPiQuarters() % PHASE_PERIOD;
+  const auto eighths =
+      lhs.getPiEighths() % PHASE_PERIOD + rhs.getPiEighths() % PHASE_PERIOD;
   if (constantPhase(lhs) >= 0) {
-    rhs.setPiQuarters(quarters % PHASE_PERIOD);
+    rhs.setPiEighths(eighths % PHASE_PERIOD);
   } else if (constantPhase(rhs) >= 0) {
-    setPhase(rhs, quarters, angle(lhs));
+    setPhase(rhs, eighths, angle(lhs));
   } else {
     AngleSum phase;
     if (failed(phase.add(angle(lhs))) || failed(phase.add(angle(rhs)))) {
       return failure();
     }
-    setPhase(rhs, quarters, phase.get(rewriter));
+    setPhase(rhs, eighths, phase.get(rewriter));
   }
   rewriter.eraseOp(edge);
   rewriter.replaceOp(lhs, rhs.getNode());
@@ -211,32 +208,29 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
   auto original = angle(flipped);
   AngleSum phase;
   AngleSum scalar;
-  // Scalar units are half spider units. Add twice so cancellation can
-  // keep the result representable even when doubling alone overflows.
   if (failed(phase.add(angle(survivor))) || failed(phase.add(original, -1)) ||
       failed(scalar.add({
           diagram.getScalarCoefficients(),
           diagram.getScalarRadianOffsetAttr(),
       })) ||
-      failed(scalar.add(original)) || failed(scalar.add(original))) {
+      failed(scalar.add(original))) {
     return failure();
   }
 
-  const auto quarters = flipped.getPiQuarters() % PHASE_PERIOD;
+  const auto eighths = flipped.getPiEighths() % PHASE_PERIOD;
   eraseSpider(rewriter, center);
   rewriter.replaceOp(flipped, survivor.getNode());
   auto updated = scalar.get(rewriter);
   diagram.setScalarPiEighths(
-      (diagram.getScalarPiEighths() % SCALAR_PHASE_PERIOD + 2 * quarters) %
-      SCALAR_PHASE_PERIOD);
+      (diagram.getScalarPiEighths() % PHASE_PERIOD + eighths) % PHASE_PERIOD);
   diagram.setScalarCoefficientsAttr(updated.terms);
   diagram.setScalarRadianOffsetAttr(updated.radians);
-  setPhase(survivor, survivor.getPiQuarters() % PHASE_PERIOD - quarters,
+  setPhase(survivor, survivor.getPiEighths() % PHASE_PERIOD - eighths,
            phase.get(rewriter));
   // An edge to the survivor becomes an H loop. Its sign cancels the
   // shift below, leaving the normalization to the loop rule.
   for (auto target : *targets) {
-    shiftPhase(target.getDefiningOp<ZSpiderOp>(), PI);
+    shiftPhase(target.getDefiningOp<ZSpiderOp>(), PI_PHASE);
   }
   return success();
 }
@@ -248,14 +242,14 @@ static LogicalResult complement(ZSpiderOp spider, int64_t phase,
     return failure();
   }
   const auto degree = static_cast<int64_t>(neighbors->size());
-  const int64_t sign = phase == 2 ? 1 : -1;
+  const int64_t sign = phase == 4 ? 1 : -1;
   // The center contributes sqrt(2) exp(±i pi/4). Account for the d
   // removed and d(d-1)/2 new normalized H edges (arXiv:2403.10964).
   if (failed(adjustScalar(spider, (degree - 1) * (degree - 2) / 2, 2 * sign))) {
     return failure();
   }
   for (auto [index, lhs] : llvm::enumerate(*neighbors)) {
-    shiftPhase(lhs.getDefiningOp<ZSpiderOp>(), -2 * sign);
+    shiftPhase(lhs.getDefiningOp<ZSpiderOp>(), -4 * sign);
     for (auto rhs : ArrayRef(*neighbors).drop_front(index + 1)) {
       EdgeOp::create(rewriter, spider.getLoc(), lhs, rhs, true);
     }
@@ -279,7 +273,7 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
     const auto rhsPhase = constantPhase(rhs);
     // A zero-phase leaf fixes the other bit to zero. Its phase drops
     // out of the pivot formula (p = 0), even when symbolic.
-    if (rhsPhase != 0 && rhsPhase != PI &&
+    if (rhsPhase != 0 && rhsPhase != PI_PHASE &&
         !(lhsPhase == 0 && node.hasOneUse())) {
       continue;
     }
@@ -296,8 +290,9 @@ static LogicalResult pivot(ZSpiderOp lhs, int64_t lhsPhase,
     const auto q = static_cast<int64_t>(right->size());
     // The two labels sum to 2*(-1)^((L+lhsPi)*(R+rhsPi)) for neighbor
     // parities L and R. A shared neighbor contributes a self-loop.
-    if (failed(adjustScalar(edge, (p - 1) * (q - 1),
-                            lhsPhase == PI && rhsPhase == PI ? 2 * PI : 0))) {
+    if (failed(adjustScalar(
+            edge, (p - 1) * (q - 1),
+            lhsPhase == PI_PHASE && rhsPhase == PI_PHASE ? PI_PHASE : 0))) {
       continue;
     }
     for (auto neighbor : *left) {
@@ -372,10 +367,10 @@ static LogicalResult reduceParity(ZSpiderOp center, IRRewriter& rewriter) {
 static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter) {
   auto node = spider.getNode();
   const auto phase = constantPhase(spider);
-  if (phase == 2 || phase == 6) {
+  if (phase == 4 || phase == 12) {
     return complement(spider, phase, rewriter);
   }
-  if (phase != 0 && phase != PI) {
+  if (phase != 0 && phase != PI_PHASE) {
     return failure();
   }
   if (phase == 0 && node.use_empty()) {
@@ -398,8 +393,8 @@ static LogicalResult simplifySpider(ZSpiderOp spider, IRRewriter& rewriter) {
     }
     auto left = lhs.getDefiningOp<ZSpiderOp>();
     auto right = rhs.getDefiningOp<ZSpiderOp>();
-    if (phase == PI && a.getHadamard() && b.getHadamard() && left && right &&
-        left != right) {
+    if (phase == PI_PHASE && a.getHadamard() && b.getHadamard() && left &&
+        right && left != right) {
       if (succeeded(substitute(spider, a, left, right, rewriter)) ||
           succeeded(substitute(spider, b, right, left, rewriter))) {
         return success();

@@ -179,9 +179,9 @@ TEST(ZXSimplify, ResumesAfterExhaustionAndRetriesOverflow) {
   context.loadDialect<zx::ZXDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
     zx.diagram params ["theta"] {
-      %a = zx.z(9223372036854775807*theta)
-      %b = zx.z(theta)
-      %c = zx.z(-9223372036854775808*theta)
+      %a = zx.z(9223372036854775807*theta/2)
+      %b = zx.z(theta/2)
+      %c = zx.z(-9223372036854775808*theta/2)
       zx.edge %a - %b
       zx.edge %b - %c
     }

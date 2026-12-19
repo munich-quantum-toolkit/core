@@ -88,7 +88,7 @@ TEST(QCOToZX, PreservesOrderedAmplitudesIncludingTheScalar) {
     for (auto z : body.getOps<zx::ZSpiderOp>()) {
       if (bit(z.getNode()) != 0) {
         amplitude *=
-            std::polar(1., pi * static_cast<double>(z.getPiQuarters()) / 4);
+            std::polar(1., pi * static_cast<double>(z.getPiEighths()) / 8);
       }
     }
     unsigned index = 0;
@@ -144,11 +144,11 @@ TEST(QCOToZX, FusesNamedPhasesWithoutRounding) {
   auto spiders = diagram->getBody().getOps<zx::ZSpiderOp>();
   ASSERT_TRUE(llvm::hasSingleElement(spiders));
   auto z = *spiders.begin();
-  EXPECT_EQ(z.getPiQuarters(), 1);
+  EXPECT_EQ(z.getPiEighths(), 2);
   Builder builder(&context);
   const auto terms = z.getCoefficients();
-  EXPECT_EQ(terms.get("theta"), builder.getI64IntegerAttr(1));
-  EXPECT_EQ(terms.get("mqt:11"), builder.getI64IntegerAttr(-2));
+  EXPECT_EQ(terms.get("theta"), builder.getI64IntegerAttr(2));
+  EXPECT_EQ(terms.get("mqt:11"), builder.getI64IntegerAttr(-4));
   const auto scalar = diagram->getScalarCoefficients();
   EXPECT_EQ(scalar.get("theta"), builder.getI64IntegerAttr(1));
   EXPECT_EQ(scalar.get("mqt:11"), builder.getI64IntegerAttr(2));
@@ -157,7 +157,7 @@ TEST(QCOToZX, FusesNamedPhasesWithoutRounding) {
   auto sum = llvm::APInt::getOneBitSet(2176, 1074);
   sum.setBit(1020);
   auto type = builder.getIntegerType(2176);
-  EXPECT_EQ(z.getRadianOffsetAttr(), builder.getIntegerAttr(type, sum));
+  EXPECT_EQ(z.getRadianOffsetAttr(), builder.getIntegerAttr(type, sum.shl(1)));
   EXPECT_EQ(diagram->getScalarRadianOffsetAttr(),
             builder.getIntegerAttr(type, -sum));
 }
@@ -185,7 +185,7 @@ TEST(QCOToZX, KeepsSeparateSpidersWhenOnlyTheirSumOverflows) {
   auto n = Builder(&context).getI64IntegerAttr(static_cast<int64_t>(0x1p62));
   EXPECT_EQ(diagram->getScalarCoefficients().get("x"), n);
   auto spiders = diagram->getBody().getOps<zx::ZSpiderOp>();
-  ASSERT_EQ(llvm::range_size(spiders), 2U);
+  ASSERT_EQ(llvm::range_size(spiders), 4U);
   for (auto z : spiders) {
     EXPECT_EQ(z.getCoefficients().get("x"), n);
   }

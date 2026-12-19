@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 
+#include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 
 #include "mlir/Dialect/Utils/IndexingUtils.h"
@@ -67,7 +68,7 @@ void OutputOp::getAsmResultNames(
   setNameFn(getNode(), "out");
 }
 
-// Spiders use pi/4 and whole parameters. The scalar uses half these units.
+// Spiders and the scalar use the same phase units.
 static ParseResult parsePhase(OpAsmParser& parser, IntegerAttr& constant,
                               DictionaryAttr& coefficients, bool scalar) {
   auto& builder = parser.getBuilder();
@@ -105,8 +106,7 @@ static ParseResult parsePhase(OpAsmParser& parser, IntegerAttr& constant,
           parser.parseDecimalInteger(denominator)) {
         return failure();
       }
-      const int64_t scale = scalar ? 2 : 1;
-      const auto units = isPi ? 4 * scale : scale;
+      const int64_t units = isPi ? 8 : 2;
       if (!factor.isSignedIntN(64) || denominator <= 0) {
         return parser.emitError(
             loc, "expected an i64 numerator and a positive denominator");
@@ -180,19 +180,56 @@ static void printPhase(OpAsmPrinter& printer, Operation*, IntegerAttr constant,
     }
   };
   if (const auto pi = constant.getSInt(); pi != 0) {
-    emit(pi, scalar ? 8 : 4);
+    emit(pi, 8);
   }
   // Print additions before subtractions, in dictionary order within each group.
   for (bool negative : {false, true}) {
     for (auto term : coefficients) {
       const auto value = cast<IntegerAttr>(term.getValue()).getInt();
       if ((value < 0) == negative) {
-        emit(value, scalar ? 2 : 1, term.getName().getValue());
+        emit(value, 2, term.getName().getValue());
       }
     }
   }
   if (!first) {
     printer << ')';
+  }
+}
+
+static ParseResult parseSpiderOffset(OpAsmParser& parser, Attribute& offset) {
+  if (succeeded(parser.parseOptionalKeyword("half_rad"))) {
+    return parser.parseAttribute(offset);
+  }
+  if (failed(parser.parseOptionalKeyword("rad"))) {
+    return success();
+  }
+  if (failed(parser.parseAttribute(offset))) {
+    return failure();
+  }
+  // Normalize whole-radian literals to the common half-radian unit.
+  const auto literal = dyn_cast<FloatAttr>(offset);
+  const auto exact = dyn_cast<IntegerAttr>(offset);
+  if ((literal && literal.getType().isF64() &&
+       literal.getValue().isFiniteNonZero()) ||
+      (exact && exact.getType().isInteger(2176) &&
+       !exact.getValue().isZero())) {
+    AngleSum sum;
+    if (failed(
+            sum.add({parser.getBuilder().getDictionaryAttr({}), offset}, 2))) {
+      return parser.emitError(parser.getCurrentLocation(),
+                              "phase offset overflow");
+    }
+    offset = sum.get(parser.getBuilder()).radians;
+  }
+  // The verifier diagnoses an invalid literal or integer attribute.
+  return success();
+}
+
+static void printSpiderOffset(OpAsmPrinter& printer, Operation*,
+                              Attribute offset) {
+  if (offset) {
+    printer << " half_rad ";
+    printer.printAttribute(offset);
   }
 }
 

@@ -189,7 +189,7 @@ struct Wire {
       return;
     }
     auto angle = phase.get(builder);
-    auto next = ZSpiderOp::create(builder, node.getType(), quarters,
+    auto next = ZSpiderOp::create(builder, node.getType(), 2 * quarters,
                                   angle.terms, angle.radians);
     EdgeOp::create(builder, node, next.getNode(), hadamard);
     node = next.getNode();
@@ -204,10 +204,16 @@ struct Wire {
   }
 
   void append(ImplicitLocOpBuilder& builder, int64_t pi, Angle angle = {}) {
-    if (angle.terms && failed(phase.add(angle))) {
+    if (angle.terms && failed(phase.add(angle, 2))) {
       flush(builder);
-      [[maybe_unused]] auto added = phase.add(angle);
-      assert(succeeded(added));
+      if (failed(phase.add(angle, 2))) {
+        // A whole-angle coefficient can require two half-unit spiders.
+        [[maybe_unused]] auto added = phase.add(angle);
+        assert(succeeded(added));
+        flush(builder);
+        added = phase.add(angle);
+        assert(succeeded(added));
+      }
     }
     quarters = (quarters + pi) % 8;
   }
