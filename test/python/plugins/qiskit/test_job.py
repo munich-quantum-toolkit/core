@@ -430,7 +430,7 @@ def test_sampler_batching_and_mixed_shots(recording_backend: RecordingBackend) -
 def test_estimator_grouping_and_uncertainty(
     recording_backend: RecordingBackend, expected_jobs: int, *, grouping: bool
 ) -> None:
-    """Qiskit owns commuting groups, duplicate terms, identity, precision, and standard errors."""
+    """Group commuting terms and reuse duplicate terms across observables."""
     backend, jobs, events = recording_backend
     qc = QuantumCircuit(2)
     qc.metadata = {"experiment": "observable"}
@@ -501,7 +501,7 @@ def test_estimator_mixed_precision(recording_backend: RecordingBackend) -> None:
 
 
 def test_estimator_nonzero_uncertainty(recording_backend: RecordingBackend, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Native coefficient-weighted standard errors are not replaced by custom statistics."""
+    """Combine individual standard errors with the absolute Pauli coefficients."""
     backend, jobs, _ = recording_backend
     original_run = backend.run
 

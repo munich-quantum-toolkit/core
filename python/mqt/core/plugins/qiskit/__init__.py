@@ -39,7 +39,7 @@ __all__ = [
 
 if TYPE_CHECKING or HAS_QISKIT:
     from mqt.core.plugins.qiskit.backend import DDSIMBackend, QDMIBackend
-    from mqt.core.plugins.qiskit.estimator import DDEstimator
+    from mqt.core.plugins.qiskit.estimator import DDEstimator, QDMIEstimator
     from mqt.core.plugins.qiskit.exceptions import (
         CircuitValidationError,
         JobExecutionError,
@@ -59,6 +59,7 @@ if TYPE_CHECKING or HAS_QISKIT:
         "JobExecutionError",
         "JobSubmissionError",
         "QDMIBackend",
+        "QDMIEstimator",
         "QDMIJob",
         "QDMIProvider",
         "QDMIQiskitError",

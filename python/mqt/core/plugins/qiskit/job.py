@@ -41,7 +41,7 @@ from mqt.core.plugins.qiskit.exceptions import JobExecutionError, JobSubmissionE
 from mqt.core.qdmi import Job as QDMIJobHandle
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.qiskit.backend import QDMIBackend
@@ -54,6 +54,7 @@ def __dir__() -> list[str]:
     return __all__
 
 
+_Input = TypeVar("_Input")
 _Pub = TypeVar("_Pub", bound=PubResult)
 
 
@@ -102,6 +103,24 @@ class PrimitiveJob(BasePrimitiveJob[PrimitiveResult[_Pub], JobStatus]):
     @override
     def cancel(self) -> bool:
         return self._future.cancel()
+
+
+def batch_job(
+    groups: dict[int, dict[int, _Input]], execute: Callable[[Collection[_Input], int], Iterable[_Pub]]
+) -> PrimitiveJob[_Pub]:
+    """Run one batch per shot count.
+
+    Returns:
+        A job with results in the original PUB order.
+    """
+
+    def evaluate() -> Iterable[_Pub]:
+        results: dict[int, _Pub] = {}
+        for shots, group in groups.items():
+            results.update(zip(group, execute(group.values(), shots), strict=True))
+        return (results[i] for i in range(len(results)))
+
+    return PrimitiveJob(evaluate)
 
 
 class QDMIJob(JobV1):

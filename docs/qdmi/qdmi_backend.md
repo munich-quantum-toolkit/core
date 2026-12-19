@@ -171,8 +171,8 @@ cancellation.
 
 Use `backend.sampler()` to collect individual shots and `backend.estimator()` to
 estimate observables. The factories return
-{py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler` and Qiskit's
-{py:class}`~qiskit.primitives.BackendEstimatorV2`. Both support PUB
+{py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler` and
+{py:class}`~mqt.core.plugins.qiskit.estimator.QDMIEstimator`. Both support PUB
 broadcasting. The Bell circuit above already uses DDSIM's native gates.
 
 ```{code-cell} ipython3
@@ -211,10 +211,15 @@ shots in declaration order. Qiskit's generic `BackendSamplerV2` assumes
 contiguous register slices. Use `backend.run(..., memory=True)` to read all bits
 in circuit order, including loose bits.
 
-Estimator also needs the basis rotations and measurements generated for its
-observables. Apply the circuit's layout to logical observables after routing.
-Sampler requires QDMI `SHOTS`; counts-only execution and sampled Estimator
-require `HIST_KEYS` / `HIST_VALUES`. DDSIM supports both.
+By default, the estimator measures qubit-wise commuting Pauli terms together. It
+reads only the bits it appends. Use `backend.estimator()` for shared, reordered,
+or loose bits. Qiskit's generic `BackendEstimatorV2` can read the wrong bits
+when the counts have no register separators.
+
+The backend must support the basis rotations and measurements. Apply the
+circuit's layout to logical observables after routing. Sampler requires QDMI
+`SHOTS`; counts-only execution and sampled Estimator require `HIST_KEYS` /
+`HIST_VALUES`. DDSIM supports both.
 
 ### Exact local expectations
 
@@ -295,5 +300,6 @@ mapping keyed by `CustomJobParameter`. Invalid options raise
 - {py:class}`~mqt.core.plugins.qiskit.backend.QDMIBackend`
 - {py:class}`~mqt.core.plugins.qiskit.job.QDMIJob`
 - {py:class}`~mqt.core.plugins.qiskit.sampler.QDMISampler`
+- {py:class}`~mqt.core.plugins.qiskit.estimator.QDMIEstimator`
 - {py:class}`~mqt.core.plugins.qiskit.estimator.DDEstimator`
 - {py:mod}`~mqt.core.plugins.qiskit.exceptions`

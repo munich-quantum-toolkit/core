@@ -27,7 +27,7 @@ from qiskit.primitives.backend_sampler_v2 import Options
 from qiskit.primitives.containers import SamplerPub
 from typing_extensions import override
 
-from mqt.core.plugins.qiskit.job import PrimitiveJob
+from mqt.core.plugins.qiskit.job import batch_job
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable
@@ -82,13 +82,7 @@ class QDMISampler(BaseSamplerV2):
                 warnings.warn(f"PUB {i} has no output classical registers and will have empty data.", stacklevel=2)
             groups.setdefault(pub.shots or default, {})[i] = pub
 
-        def sample() -> Iterable[SamplerPubResult]:
-            results: dict[int, SamplerPubResult] = {}
-            for count, group in groups.items():
-                results.update(zip(group, self._batch(group.values(), count), strict=True))
-            return (results[i] for i in range(len(results)))
-
-        return PrimitiveJob(sample)
+        return batch_job(groups, self._batch)
 
     def _batch(self, pubs: Collection[SamplerPub], shots: int) -> list[SamplerPubResult]:
         # Keep a single submission for all parameter bindings with this shot count.
