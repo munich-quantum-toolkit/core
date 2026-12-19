@@ -82,42 +82,10 @@ public:
     static constexpr size_t getNumTargets() { return T; }
     static size_t getNumControls() { return 0; }
 
-    Value getInputQubit(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have qubits");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Qubit index out of bounds");
-      }
-      return this->getOperation()->getOperand(i);
-    }
     OperandRange getInputQubits() {
       return this->getOperation()->getOperands().slice(0, T);
     }
-    Value getOutputQubit(size_t i) {
-      if constexpr (T == 0) {
-        llvm::reportFatalUsageError("Operation does not have qubits");
-      }
-      if (i >= T) {
-        llvm::reportFatalUsageError("Qubit index out of bounds");
-      }
-      return this->getOperation()->getResult(i);
-    }
     ResultRange getOutputQubits() { return this->getOperation()->getResults(); }
-
-    Value getInputTarget(const size_t i) { return getInputQubit(i); }
-    OperandRange getInputTargets() { return getInputQubits(); }
-    Value getOutputTarget(const size_t i) { return getOutputQubit(i); }
-    ResultRange getOutputTargets() { return getOutputQubits(); }
-
-    static Value getInputControl([[maybe_unused]] size_t i) {
-      llvm::reportFatalUsageError("Operation does not have controls");
-    }
-    static OperandRange getInputControls() { return {nullptr, 0}; }
-    static Value getOutputControl([[maybe_unused]] size_t i) {
-      llvm::reportFatalUsageError("Operation does not have controls");
-    }
-    static ResultRange getOutputControls() { return {nullptr, 0}; }
 
     static constexpr size_t getNumParams() { return P; }
 
@@ -129,27 +97,6 @@ public:
     }
     OperandRange getParameters() {
       return this->getOperation()->getOperands().slice(T, P);
-    }
-
-    Value getInputForOutput(Value output) {
-      const auto& op = this->getOperation();
-      for (size_t i = 0; i < T; ++i) {
-        if (output == op->getResult(i)) {
-          return op->getOperand(i);
-        }
-      }
-      llvm::reportFatalUsageError(
-          "Given qubit is not an output of the operation");
-    }
-    Value getOutputForInput(Value input) {
-      const auto& op = this->getOperation();
-      for (size_t i = 0; i < T; ++i) {
-        if (input == op->getOperand(i)) {
-          return op->getResult(i);
-        }
-      }
-      llvm::reportFatalUsageError(
-          "Given qubit is not an input of the operation");
     }
 
     [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() {

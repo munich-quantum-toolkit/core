@@ -29,10 +29,8 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cmath>
 #include <cstddef>
@@ -130,37 +128,6 @@ struct DropUnusedPowQubits final : OpRewritePattern<PowOp> {
 
 std::optional<double> PowOp::getExponentValue() {
   return mlir::mqt::valueToDouble(getExponent());
-}
-
-Value PowOp::getInputQubit(const size_t i) {
-  if (i >= getNumTargets()) {
-    llvm::reportFatalUsageError("Qubit index out of bounds");
-  }
-  return getQubitsIn()[i];
-}
-
-Value PowOp::getOutputQubit(const size_t i) {
-  if (i >= getNumTargets()) {
-    llvm::reportFatalUsageError("Qubit index out of bounds");
-  }
-  return getQubitsOut()[i];
-}
-
-Value PowOp::getInputForOutput(Value output) {
-  if (auto result = dyn_cast<OpResult>(output);
-      result && result.getOwner() == getOperation()) {
-    return getInputQubit(result.getResultNumber());
-  }
-  llvm::reportFatalUsageError("Given qubit is not an output of the operation");
-}
-
-Value PowOp::getOutputForInput(Value input) {
-  for (auto [in, out] : llvm::zip_equal(getInputQubits(), getOutputQubits())) {
-    if (in == input) {
-      return out;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an input of the operation");
 }
 
 void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,

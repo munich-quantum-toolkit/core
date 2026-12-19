@@ -19,9 +19,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <complex>
 #include <cstdint>
@@ -42,26 +40,6 @@ LogicalResult UnitaryOp::verify() {
   }
   return mqt::verifyDenseUnitaryMatrix(getOperation(), getMatrix(),
                                        getQubitsIn());
-}
-
-Value UnitaryOp::getInputForOutput(Value output) {
-  for (auto [input, candidate] :
-       llvm::zip_equal(getQubitsIn(), getQubitsOut())) {
-    if (candidate == output) {
-      return input;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an output of UnitaryOp");
-}
-
-Value UnitaryOp::getOutputForInput(Value input) {
-  for (auto [candidate, output] :
-       llvm::zip_equal(getQubitsIn(), getQubitsOut())) {
-    if (candidate == input) {
-      return output;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an input of UnitaryOp");
 }
 
 DynamicMatrix UnitaryOp::getUnitaryMatrix() {

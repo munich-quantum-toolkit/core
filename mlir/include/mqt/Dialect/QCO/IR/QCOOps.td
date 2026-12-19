@@ -105,16 +105,8 @@ def StaticOp : QCOOp<"static", [Pure]> {
 class SingleQubitWireOp<string mnemonic, list<Trait> traits = []>
     : QCOOp<mnemonic, !listconcat([WireOpInterface], traits)> {
   let extraClassDeclaration = [{
-    Value getInputQubit(size_t i) { return getInputQubits()[i]; }
     OperandRange getInputQubits() { return getOperation()->getOperands(); }
-    Value getOutputQubit(size_t i) { return getOutputQubits()[i]; }
     ResultRange getOutputQubits() { return getOperation()->getResults().take_front(1); }
-    Value getInputForOutput(Value output) {
-      return output == getQubitOut() ? getQubitIn() : Value{};
-    }
-    Value getOutputForInput(Value input) {
-      return input == getQubitIn() ? getQubitOut() : Value{};
-    }
   }];
 }
 
@@ -1041,20 +1033,8 @@ def UnitaryOp
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i) { return getInputTarget(i); }
         OperandRange getInputQubits() { return getQubitsIn(); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputQubit(size_t i) { return getOutputTarget(i); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getInputTarget(size_t i) { return getQubitsIn()[i]; }
-        Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("UnitaryOp cannot be controlled directly"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("UnitaryOp cannot be controlled directly"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         static size_t getNumParams() { return 0; }
         static Value getParameter(size_t i) { llvm::reportFatalUsageError("UnitaryOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
@@ -1093,20 +1073,8 @@ def BarrierOp
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i) { return getInputTarget(i); }
         OperandRange getInputQubits() { return getQubitsIn(); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputQubit(size_t i) { return getOutputTarget(i); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getInputTarget(size_t i) { return getQubitsIn()[i]; }
-        Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("BarrierOp cannot be controlled"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("BarrierOp cannot be controlled"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         static size_t getNumParams() { return 0; }
         static Value getParameter(size_t i) { llvm::reportFatalUsageError("BarrierOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
@@ -1158,24 +1126,8 @@ def CallOp
     size_t getNumQubits() { return getQubitsOut().size(); }
     size_t getNumTargets() { return getNumQubits(); }
     static size_t getNumControls() { return 0; }
-    Value getInputQubit(size_t i) { return getInputTarget(i); }
     OperandRange getInputQubits();
-    Value getOutputQubit(size_t i) { return getOutputTarget(i); }
     ResultRange getOutputQubits() { return getQubitsOut(); }
-    Value getInputTarget(size_t i) { return getInputQubits()[i]; }
-    OperandRange getInputTargets() { return getInputQubits(); }
-    Value getOutputTarget(size_t i) { return getQubitsOut()[i]; }
-    ResultRange getOutputTargets() { return getQubitsOut(); }
-    static Value getInputControl(size_t i) {
-      llvm::reportFatalUsageError("CallOp does not have controls");
-    }
-    static OperandRange getInputControls() { return {nullptr, 0}; }
-    static Value getOutputControl(size_t i) {
-      llvm::reportFatalUsageError("CallOp does not have controls");
-    }
-    static ResultRange getOutputControls() { return {nullptr, 0}; }
-    Value getInputForOutput(Value output);
-    Value getOutputForInput(Value input);
     size_t getNumParams();
     Value getParameter(size_t i) { return getParameters()[i]; }
     OperandRange getParameters();
@@ -1292,19 +1244,11 @@ def CtrlOp
         size_t getNumTargets() { return getTargetsIn().size(); }
         size_t getNumControls() { return getControlsIn().size(); }
         OperandRange getInputQubits() { return getOperands(); }
-        Value getInputQubit(size_t i) { return getInputQubits()[i]; }
         OperandRange getInputTargets() { return getTargetsIn(); }
         ResultRange getOutputQubits() { return getResults(); }
-        Value getOutputQubit(size_t i) { return getOutputQubits()[i]; }
-        Value getInputTarget(size_t i) { return getInputTargets()[i]; }
-        Value getOutputTarget(size_t i) { return getOutputTargets()[i]; }
-        Value getInputControl(size_t i) { return getInputControls()[i]; }
         OperandRange getInputControls() { return getControlsIn(); }
-        Value getOutputControl(size_t i) { return getOutputControls()[i]; }
         ResultRange getOutputTargets() { return getTargetsOut(); }
         ResultRange getOutputControls() { return getControlsOut(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         size_t getNumParams() { return 0; }
         Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
@@ -1375,19 +1319,7 @@ def InvOp
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
         OperandRange getInputQubits() { return getQubitsIn(); }
-        Value getInputQubit(size_t i) { return getQubitsIn()[i]; }
-        OperandRange getInputTargets() { return getInputQubits(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
-        Value getOutputQubit(size_t i) { return getQubitsOut()[i]; }
-        Value getInputTarget(size_t i) { return getInputQubit(i); }
-        Value getOutputTarget(size_t i) { return getOutputQubit(i); }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("InvOp does not have controls"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("InvOp does not have controls"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         size_t getNumParams() { return 0; }
         Value getParameter(size_t i) { llvm::reportFatalUsageError("InvOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
@@ -1460,20 +1392,8 @@ def PowOp
         size_t getNumQubits() { return getNumTargets(); }
         size_t getNumTargets() { return getQubitsIn().size(); }
         static size_t getNumControls() { return 0; }
-        Value getInputQubit(size_t i);
         OperandRange getInputQubits() { return getQubitsIn(); }
-        Value getOutputQubit(size_t i);
         ResultRange getOutputQubits() { return getResults(); }
-        Value getInputTarget(size_t i) { return getInputQubit(i); }
-        OperandRange getInputTargets() { return getInputQubits(); }
-        Value getOutputTarget(size_t i) { return getOutputQubit(i); }
-        ResultRange getOutputTargets() { return getOutputQubits(); }
-        static Value getInputControl(size_t i) { llvm::reportFatalUsageError("Operation does not have controls"); }
-        static OperandRange getInputControls() { return {nullptr, 0}; }
-        static Value getOutputControl(size_t i) { llvm::reportFatalUsageError("Operation does not have controls"); }
-        static ResultRange getOutputControls() { return {nullptr, 0}; }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
         static size_t getNumParams() { return 1; }
         Value getParameter(size_t i) {
           if (i != 0) {
@@ -1596,12 +1516,8 @@ def IfOp
            CArg<"function_ref<Value(Value)>", "nullptr">:$elseBuilder)>];
 
   let extraClassDeclaration = [{
-        Value getInputQubit(size_t i) { return getQubits()[i]; }
         OperandRange getInputQubits() { return getQubits(); }
-        Value getOutputQubit(size_t i) { return getLinearResults()[i]; }
         ResultRange getOutputQubits() { return getLinearResults(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
 
         /// Return the then-block.
         Block *thenBlock() {
@@ -1762,12 +1678,8 @@ def IndexSwitchOp
            "function_ref<Value(Value)>":$defaultBuilder)>];
 
   let extraClassDeclaration = [{
-        Value getInputQubit(size_t i) { return getTargets()[i]; }
         OperandRange getInputQubits() { return getTargets(); }
-        Value getOutputQubit(size_t i) { return getLinearResults()[i]; }
         ResultRange getOutputQubits() { return getLinearResults(); }
-        Value getInputForOutput(Value output);
-        Value getOutputForInput(Value input);
 
         /// Return the number of case regions
         size_t getNumCases();

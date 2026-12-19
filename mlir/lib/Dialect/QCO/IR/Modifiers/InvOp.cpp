@@ -26,11 +26,9 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallVectorExtras.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cassert>
 #include <cstddef>
@@ -122,23 +120,6 @@ struct DropUnusedInvQubits final : OpRewritePattern<InvOp> {
 };
 
 } // namespace
-
-Value InvOp::getInputForOutput(Value output) {
-  if (auto result = dyn_cast<OpResult>(output);
-      result && result.getOwner() == getOperation()) {
-    return getInputQubit(result.getResultNumber());
-  }
-  llvm::reportFatalUsageError("Given qubit is not an output of the operation");
-}
-
-Value InvOp::getOutputForInput(Value input) {
-  for (auto [in, out] : llvm::zip_equal(getInputQubits(), getOutputQubits())) {
-    if (in == input) {
-      return out;
-    }
-  }
-  llvm::reportFatalUsageError("Given qubit is not an input of the operation");
-}
 
 void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   ValueRange qubits,

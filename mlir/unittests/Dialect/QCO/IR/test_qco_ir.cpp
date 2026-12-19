@@ -3915,6 +3915,12 @@ static void checkCtrlTwoStructure(ModuleOp moduleOp) {
   SmallVector<CtrlOp> modifiers;
   moduleOp.walk([&](CtrlOp op) { modifiers.push_back(op); });
   ASSERT_EQ(modifiers.size(), 2);
+  for (auto op : modifiers) {
+    EXPECT_EQ(op.getInputControl(0), op.getControlsIn().front());
+    EXPECT_EQ(op.getOutputControl(0), op.getControlsOut().front());
+    EXPECT_EQ(op.getInputTarget(0), op.getTargetsIn().front());
+    EXPECT_EQ(op.getOutputTarget(0), op.getTargetsOut().front());
+  }
   EXPECT_EQ(modifiers[0].getNumTargets(), 1);
   EXPECT_EQ(modifiers[1].getNumTargets(), 2);
   EXPECT_TRUE(mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
