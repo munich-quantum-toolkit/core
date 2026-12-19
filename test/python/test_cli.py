@@ -315,14 +315,19 @@ def test_run_installed_provider(script_runner: ScriptRunner, tmp_path: Path, mon
     metadata.mkdir()
     (metadata / "METADATA").write_text("Name: cli-provider\nVersion: 1.0\n")
     (metadata / "entry_points.txt").write_text("[mqt.core.qdmi.manifests]\ncli = cli_provider\n")
-    (metadata / "RECORD").write_text("cli_provider/device.qdmi.json,,\n")
+    (provider / "broken.qdmi.json").write_text("{")
+    record = metadata / "RECORD"
+    device_record = "cli_provider/device.qdmi.json,,\n"
+    record.write_text("cli_provider/broken.qdmi.json,,\n" + device_record)
     monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
     output = tmp_path / "listing.qpy"
     output.write_bytes(b"existing")
     result = script_runner.run(["mqt-core", "compile", "--emit=qpy", "-o", str(output), "--qdmi-list-devices=true"])
     assert result.success
+    assert "Skipping QDMI manifest" in result.stderr
     assert "cli.test.device" in result.stdout
     assert output.read_bytes() == b"existing"
+    record.write_text(device_record)
     source = tmp_path / "bell.qasm"
     source.write_text('OPENQASM 3; include "stdgates.inc"; qubit[2] q; bit[2] c; h q[0]; cx q[0],q[1]; c=measure q;')
     compiled = tmp_path / "bell.bc"

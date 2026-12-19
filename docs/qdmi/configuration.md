@@ -200,11 +200,11 @@ Python distributions advertise the module containing their device manifests:
 ```
 
 The entry-point name identifies the device implementation. Its value is a module
-path, not a function to import. MQT Core reads the distribution's installed file
-list and registers the `*.qdmi.json` files below that module. Discovery imports
-no device modules and loads no device libraries. Invalid entries emit a warning
-and are skipped. Installed manifests form the lowest-precedence configuration
-layer.
+path. MQT Core reads the distribution's installed file list and registers the
+`*.qdmi.json` files below that module without importing it or loading device
+libraries. The Python API and `mqt-core compile` warn about invalid entries and
+continue with the other manifests, including those from the same package.
+Installed manifests form the lowest-precedence configuration layer.
 
 Applications can register a manifest explicitly when a missing or invalid file
 must stop startup:
