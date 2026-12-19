@@ -18,7 +18,7 @@ target_link_libraries(
     MLIRQCDialect
     MLIRQCODialect
     MLIRQTensorDialect
-    MLIRQTensorUtils
+    MLIRQCOUtils
     MLIRSCFDialect
     MLIRSideEffectInterfaces
     MLIRSupport

@@ -103,7 +103,6 @@ target_link_libraries(
     MLIRQIRUtils
     MLIRQTensorDialect
     MLIRQTensorTransforms
-    MLIRQTensorUtils
     MLIRSCFDialect
     MLIRSupport
     MLIRSupportMQT

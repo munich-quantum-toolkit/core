@@ -14,8 +14,8 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/Utils/WireIterator.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
-#include "mqt/Dialect/QTensor/Utils/TensorIterator.h"
 
 #include "ControlledGates.h"
 
@@ -216,14 +216,14 @@ private:
 
     // Slot contents can change across a region or call, even if the tensor
     // itself is forwarded. Only traverse the straight-line accesses.
-    qtensor::TensorIterator cursor(extract.getTensor());
+    WireIterator cursor(extract.getTensor());
     if (isa_and_nonnull<qtensor::AllocOp>(*cursor)) {
-      return cursor.tensor();
+      return cursor.value();
     }
     while (isa_and_nonnull<qtensor::ExtractOp, qtensor::InsertOp>(*cursor)) {
       --cursor;
     }
-    auto root = cursor.tensor();
+    auto root = cursor.value();
 
     // Index the complete linear chain once, including subsequent extracts.
     auto fromElements = root.getDefiningOp<qtensor::FromElementsOp>();
