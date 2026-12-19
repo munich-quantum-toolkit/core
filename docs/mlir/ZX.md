@@ -178,10 +178,12 @@ the joint distribution. For example, a Bell pair yields only 00 or 11, whereas
 measuring two independent $|+\rangle$ states gives all four outcomes.
 
 For each program map $A$ and outcome $y$, let $\Pi_y$ select the output rows
-that report $y$. ZX keeps one open wire per selected bit in $A^\dagger \Pi_y A$.
-This represents the entire collection of effects as one vector $E$, without
-enumerating outcomes. The other indices are the row and column on the free
-inputs. Two vectors $E$ and $F$ agree exactly when
+that report $y$. ZX keeps one open wire in $A^\dagger \Pi_y A$ for each selected
+bit that adds a constraint. For example, if both programs copy one measurement
+to several destinations, one wire suffices for all those copies. This represents
+the entire collection of effects as one vector $E$, without enumerating
+outcomes. The other indices are the row and column on the free inputs. Two
+vectors $E$ and $F$ agree exactly when
 
 $$
 \langle E,E\rangle = \langle E,F\rangle = \langle F,F\rangle.
