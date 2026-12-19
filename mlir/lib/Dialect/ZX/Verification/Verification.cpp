@@ -32,6 +32,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MathExtras.h"
@@ -292,9 +293,9 @@ static bool refuteAtBinding(DiagramOp trace, int64_t target, int64_t& remaining,
   return false;
 }
 
-static VerificationVerdict classify(DiagramOp miter, size_t width,
-                                    int64_t& remaining,
-                                    const std::stop_token& stop) {
+static VerificationVerdict
+classify(DiagramOp miter, size_t width, int64_t& remaining,
+         function_ref<VerificationVerdict(int64_t)> residual = {}) {
   using enum VerificationVerdict;
   auto& body = miter.getBody();
   size_t indirect = 0;
@@ -318,11 +319,7 @@ static VerificationVerdict classify(DiagramOp miter, size_t width,
     }
     target = 2 * static_cast<int64_t>(indirect);
     if (!body.getOps().empty()) {
-      if (traceTooSmall(miter, target) ||
-          refuteAtBinding(miter, target, remaining, stop)) {
-        return NotEquivalent;
-      }
-      return Inconclusive;
+      return residual ? residual(target) : Inconclusive;
     }
   } else if (indirect != 0) {
     // Up to local Hadamards and a permutation this is a diagonal phase.
@@ -402,15 +399,16 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
                                           size_t width, int64_t& remaining,
                                           const Readout* readout,
                                           const std::stop_token& stop) {
+  using enum VerificationVerdict;
   if (!sameParameters(left.getSignature(), right.getSignature())) {
-    return VerificationVerdict::Unsupported;
+    return Unsupported;
   }
   if (readout != nullptr) {
     if (readout->mismatch) {
-      return VerificationVerdict::NotEquivalent;
+      return NotEquivalent;
     }
     if (readout->wires.empty() && !readout->workspace) {
-      return VerificationVerdict::Equivalent;
+      return Equivalent;
     }
   }
   const auto compose = [&](DiagramOp adjoint) {
@@ -418,20 +416,40 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
            succeeded(detail::simplifyWithBudget(right, remaining));
   };
   if (!compose(left)) {
-    return VerificationVerdict::Inconclusive;
+    return Inconclusive;
   }
+  OwningOpRef<DiagramOp> original;
   if (readout != nullptr) {
     // M = (R L†)^T. The overlap with its mask is the squared Frobenius
     // norm inside equal-outcome blocks. It reaches 2^width exactly when
     // both maps are clean and all joint effects agree.
-    auto original = maskReadout(right, width, *readout);
+    original = maskReadout(right, width, *readout);
     if (!original) {
-      return VerificationVerdict::Equivalent;
+      return Equivalent;
     }
     if (!compose(*original)) {
-      return VerificationVerdict::Inconclusive;
+      return Inconclusive;
     }
   }
-  return classify(right, width, remaining, stop);
+  return classify(right, width, remaining, [&](int64_t target) {
+    if (traceTooSmall(right, target)) {
+      return NotEquivalent;
+    }
+    // A scalar identity suffices for aligned labels. A coherent difference
+    // need not affect the measured probabilities.
+    if (original && remaining > 0 && !stop.stop_requested() &&
+        llvm::all_of(readout->wires, [](const auto& pair) {
+          return pair.first == pair.second;
+        })) {
+      auto verdict = classify(*original, width, remaining);
+      if (verdict == Equivalent || verdict == EquivalentUpToGlobalPhase) {
+        return Equivalent;
+      }
+    }
+    if (refuteAtBinding(right, target, remaining, stop)) {
+      return NotEquivalent;
+    }
+    return Inconclusive;
+  });
 }
 } // namespace mlir::zx

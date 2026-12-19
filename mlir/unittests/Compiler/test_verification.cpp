@@ -623,6 +623,26 @@ TEST(CompilerVerification, ChecksSymbolicReadoutByDestination) {
   EXPECT_EQ(check("c = measure q; x q[0];"), Verdict::Unsupported);
 }
 
+TEST(CompilerVerification, ChecksAlignedReadoutUpToGlobalPhase) {
+  const std::string gates =
+      "input float[64] a; qubit[5] q; bit[5] c; ry(a) q; "
+      "cx q[3], q[4]; cx q[2], q[3]; cx q[1], q[2]; cx q[0], q[1]; ry(a) q; ";
+  auto source = fromQASM(gates + "c = measure q;");
+  ASSERT_TRUE(succeeded(source));
+  const auto check = [&](const std::string& tail, Verdict expected) {
+    auto other = fromQASM(gates + tail);
+    ASSERT_TRUE(succeeded(other));
+    auto result = verify(*source, *other, {.relation = READOUT});
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, expected);
+  };
+  check("gphase(a); c = measure q;", Verdict::Equivalent);
+  // At a = 0 the CNOT chain can produce any basis string.
+  check("c[1] = measure q[0]; c[0] = measure q[1]; "
+        "for int i in [2:4] { c[i] = measure q[i]; }",
+        Verdict::NotEquivalent);
+}
+
 TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
   // The unwritten bit starts at zero. The routed program measures its
   // workspace into that bit instead.
