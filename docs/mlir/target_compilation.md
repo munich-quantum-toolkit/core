@@ -108,9 +108,10 @@ designations when every eligible value is an output. See {doc}`OpenQASM` and
 
 Use {py:func}`~mqt.core.mlir.serialize_program` for an already-native Qiskit
 circuit or `QCProgram`. It serializes without synthesis, routing, or quantum
-optimization. Physical site IDs must exist on the target. The payload exporter
-rejects operations, parameter values, and ordered placements that the device
-does not advertise, with the same checks for a Qiskit circuit and a `QCProgram`.
+optimization. Physical site IDs must exist on the target. The device must
+support each emitted operation, its parameter values and its ordered placement.
+For CZ, QIR and IQM JSON keep the requested order if the device supports it.
+Otherwise they try the same two sites in reverse order.
 
 For programs whose qubits already name physical sites, serialization arranges
 final measurements in ascending site order in one register. The program can
@@ -577,8 +578,8 @@ both plans independently. It skips native synthesis of the alternative only when
 a single route from the original plan beats every competing route by the same
 rule. If the alternative contains an unscored route or a replay without a
 separate estimate, the compiler synthesizes both plans. It also tries the
-alternative if the preferred route fails during synthesis. Native cleanup can
-still change the ranking.
+alternative if the preferred detached route fails during synthesis. Native
+cleanup can still change the ranking.
 
 After native synthesis and cleanup, the compiler compares all surviving circuits
 by two-qubit count, then two-qubit depth, total wire depth and total gate count.

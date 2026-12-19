@@ -19,11 +19,31 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
+namespace dd {
+class WorkerBudget;
+} // namespace dd
+
 namespace mlir::qco {
+
+/// Shared worker slots for DD sampling and verification.
+dd::WorkerBudget& workerBudget();
+
+/// A returned Boolean or register element with a concrete terminal source.
+struct DDReadoutBit {
+  size_t resultIndex;
+  size_t bitIndex;
+  /// Absent for a scalar, empty for an unnamed register.
+  std::optional<StringRef> name;
+  std::optional<dd::Qubit> wire;
+  std::optional<bool> constant;
+};
 
 /// Internal state for one gate visit. An optional initializer can consume the
 /// complete wire origins before the first gate, including for empty circuits.
@@ -34,9 +54,16 @@ struct GateWalk {
   std::vector<DDWireRoot> roots;
   size_t steps = 0;
   bool interrupted = false;
+  /// Opt into terminal readout and receive the returned classical bits.
+  SmallVectorImpl<DDReadoutBit>* readout = nullptr;
 
   LogicalResult step(Operation* op);
   LogicalResult run(func::FuncOp func, const DDArgumentBindings& bindings);
 };
+
+/// Resolve wire positions for a coherent or terminal-readout execution.
+FailureOr<DDWireLayout> resolveDDWireLayout(func::FuncOp func,
+                                            ArrayRef<DDWireRoot> roots,
+                                            bool terminalReadout);
 
 } // namespace mlir::qco

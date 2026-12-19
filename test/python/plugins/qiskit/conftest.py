@@ -124,9 +124,12 @@ def mock_device_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
             self.environment = TargetEnvironment.from_device(device)
             self.parameters: QDMIJobParameters | None = None
 
-        def with_parameters(self, custom_parameters: QDMIJobParameters) -> FakeContext:
+        def with_parameters(
+            self, custom_parameters: QDMIJobParameters | None, *, reservation_id: str | None = None
+        ) -> FakeContext:
             context = copy(self)
-            context.parameters = dict(custom_parameters)
+            assert reservation_id is None
+            context.parameters = dict(custom_parameters or {})
             return context
 
         def prepare(self, programs: tuple[CompiledProgram, ...]) -> dict[ProgramFormat, TargetEnvironment]:

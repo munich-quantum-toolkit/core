@@ -23,7 +23,6 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Region.h"
-#include "mlir/IR/Threading.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
 #include "mlir/Support/LLVM.h"
@@ -31,7 +30,6 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
 #include <compare>
@@ -149,7 +147,7 @@ struct Dependencies {
 } // namespace
 
 static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
-  auto entry = mqt::getEntryPoint(moduleOp);
+  auto entry = moduleOp ? mqt::getEntryPoint(moduleOp) : nullptr;
   Dependencies dependencies;
   if (!entry || !entry.getBody().hasOneBlock() ||
       !dependencies.scan(entry.front())) {
@@ -161,18 +159,15 @@ static std::optional<CircuitCost> circuitCost(ModuleOp moduleOp) {
 bool preferCliffordRewrite(ModuleOp original, ModuleOp rewritten,
                            ArrayRef<OwningOpRef<ModuleOp>> variants,
                            size_t width) {
-  SmallVector<std::optional<CircuitCost>, 4> costs(variants.size() + 2);
-  parallelFor(original.getContext(), 0, costs.size(), [&](size_t i) {
-    if (i < 2) {
-      costs[i] = circuitCost(i == 0 ? rewritten : original);
-    } else if (variants[i - 2]) {
-      costs[i] = circuitCost(*variants[i - 2]);
-    }
-  });
-  const auto& best = costs.front();
-  return best && llvm::all_of(llvm::drop_begin(costs), [&](const auto& other) {
-           return other && other->twoQubitGates > best->twoQubitGates + width &&
-                  other->twoQubitDepth > best->twoQubitDepth;
+  const auto best = circuitCost(rewritten);
+  const auto beats = [&](ModuleOp other) {
+    const auto cost = circuitCost(other);
+    return cost && cost->twoQubitGates > best->twoQubitGates + width &&
+           cost->twoQubitDepth > best->twoQubitDepth;
+  };
+  return best && beats(original) &&
+         llvm::all_of(variants, [&](const auto& variant) {
+           return beats(variant.get());
          });
 }
 
@@ -192,30 +187,23 @@ bool selectCircuit(ModuleOp moduleOp,
   if (candidates.empty()) {
     return false;
   }
-  // Score in parallel and break ties in input order.
-  SmallVector<std::optional<CircuitCost>, 4> costs(1 + candidates.size());
-  parallelFor(moduleOp.getContext(), 0, costs.size(), [&](size_t i) {
-    if (i == 0) {
-      costs[i] = circuitCost(moduleOp);
-    } else if (const auto& candidate = candidates[i - 1]) {
-      costs[i] = circuitCost(*candidate);
-    }
-  });
-  if (!costs.front()) {
+  auto best = circuitCost(moduleOp);
+  if (!best) {
     return false;
   }
-  size_t best = 0;
-  for (size_t i = 1; i < costs.size(); ++i) {
-    if (costs[i] && *costs[i] < *costs[best] &&
-        (!preserveDepth || costs[i]->depth <= costs.front()->depth)) {
-      best = i;
+  const auto depth = best->depth;
+  ModuleOp winner;
+  for (const auto& candidate : candidates) {
+    const auto cost = circuitCost(candidate.get());
+    if (cost && *cost < *best && (!preserveDepth || cost->depth <= depth)) {
+      best = cost;
+      winner = *candidate;
     }
   }
-  if (best == 0) {
+  if (!winner) {
     return false;
   }
-  // Retire the former body with the other discarded circuits.
-  exchangeCircuits(moduleOp, *candidates[best - 1]);
+  exchangeCircuits(moduleOp, winner);
   return true;
 }
 

@@ -44,11 +44,9 @@ namespace mqt::catalyst {
 class Context : public runtime::Context {
 public:
   static std::shared_ptr<Context>
-  create(const qdmi::Device& device,
-         runtime::CustomJobParameters parameters = {},
+  create(const qdmi::Device& device, qdmi::JobParameters parameters = {},
          std::optional<QDMI_Program_Format> programFormat = std::nullopt,
-         mlir::CompilationOptions options = {},
-         std::optional<uint32_t> seed = std::nullopt);
+         mlir::CompilationOptions options = {});
   ~Context() override;
   /// Reserve consecutive program seeds across submissions from this device.
   [[nodiscard]] std::optional<uint32_t> reserveSeeds(size_t count);
@@ -61,11 +59,9 @@ public:
          std::optional<uint32_t> seed) const;
 
 private:
-  explicit Context(const qdmi::Device& device,
-                   runtime::CustomJobParameters parameters,
+  explicit Context(const qdmi::Device& device, qdmi::JobParameters parameters,
                    std::optional<QDMI_Program_Format> programFormat,
-                   mlir::CompilationOptions options,
-                   std::optional<uint32_t> seed);
+                   mlir::CompilationOptions options);
   size_t qubits_;
   mlir::CompilationOptions options_;
   std::optional<std::atomic<uint32_t>> nextSeed_;

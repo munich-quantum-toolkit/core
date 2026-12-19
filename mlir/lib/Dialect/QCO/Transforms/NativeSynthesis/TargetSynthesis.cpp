@@ -19,6 +19,7 @@
 #include "mqt/Dialect/MQT/Utils/Angles.h"
 #include "mqt/Dialect/MQT/Utils/ConstantFolding.h"
 #include "mqt/Dialect/MQT/Utils/Modifiers.h"
+#include "mqt/Dialect/MQT/Utils/Parameters.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -1331,7 +1332,7 @@ struct NativeEmission {
   bool hasSwaps;
   bool needsOrientation = false;
   Block* block = nullptr;
-  DenseMap<uint64_t, Value> angles;
+  DenseMap<uint64_t, Value> angles{0};
 
   auto constant(Location loc) {
     return [this, loc](double value) { return angle(loc, value); };
@@ -1872,10 +1873,9 @@ fuseGateRuns(IRRewriter& rewriter, ModuleOp moduleOp,
 
 /// Share constants and fold structural operations on straight-line circuits.
 ///
-/// Linear wires and register writes cannot be common subexpressions. Leave
-/// classical computations and control flow to the general cleanup passes.
-static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
-                         bool* needsComposition = nullptr) {
+/// Fold constant angles before synthesis. Expressions that survive synthesis
+/// still need common subexpression elimination.
+static bool cleanupWires(ModuleOp moduleOp, bool* needsComposition = nullptr) {
   auto* context = moduleOp.getContext();
   OperationFolder folder(context);
   SmallVector<Operation*> worklist;
@@ -1893,9 +1893,12 @@ static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
     } else if (!isa<UnitaryOpInterface, StaticOp, AllocOp, SinkOp, MeasureOp,
                     ResetOp, DelayOp, YieldOp, cbit::AllocOp, cbit::StoreOp,
                     cbit::WriteOp, func::ReturnOp>(op)) {
-      wiresOnly = false;
-    } else if (beforeSynthesis) {
-      if (needsComposition != nullptr && !*needsComposition) {
+      wiresOnly = needsComposition && mqt::isScalarArithmetic(op);
+      if (wiresOnly) {
+        (void)folder.tryToFold(op);
+      }
+    } else if (needsComposition) {
+      if (!*needsComposition) {
         if (auto unitary = dyn_cast<UnitaryOpInterface>(op)) {
           *needsComposition =
               isa<ROp, PowOp>(op) ||
@@ -1917,8 +1920,8 @@ static bool cleanupWires(ModuleOp moduleOp, bool beforeSynthesis,
       }
     }
     // After synthesis, finish sharing literals across branch boundaries.
-    return beforeSynthesis && !wiresOnly ? WalkResult::interrupt()
-                                         : WalkResult::advance();
+    return needsComposition && !wiresOnly ? WalkResult::interrupt()
+                                          : WalkResult::advance();
   });
   if (!wiresOnly || worklist.empty()) {
     return wiresOnly;
@@ -2068,8 +2071,7 @@ protected:
     ModuleOp moduleOp = getOperation();
     bool needsComposition = false;
     const bool wiresOnly =
-        cleanup_ &&
-        cleanupWires(moduleOp, /*beforeSynthesis=*/true, &needsComposition);
+        cleanup_ && cleanupWires(moduleOp, &needsComposition);
     if (cleanup_ && !wiresOnly) {
       OpPassManager pm(ModuleOp::getOperationName());
       pm.addPass(createCanonicalizerPass(CanonicalizerPassOptions{
@@ -2303,7 +2305,7 @@ protected:
     }
     if (!cleanup_) {
       listener.foldLiterals(moduleOp);
-    } else if (!cleanupWires(moduleOp, /*beforeSynthesis=*/false)) {
+    } else if (!cleanupWires(moduleOp)) {
       DominanceInfo dominance;
       eliminateCommonSubExpressions(rewriter, dominance, moduleOp);
     }

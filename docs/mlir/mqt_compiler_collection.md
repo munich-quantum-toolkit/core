@@ -179,9 +179,9 @@ For gate dependencies, MLIR provides `getForwardSlice` and `getBackwardSlice` in
 
 ## Bind program parameters
 
-QC and QCO programs expose named f64 scalar and fixed-length, one-dimensional
-array inputs through `parameters`. Use `bind_parameters` to bind all or some
-inputs in place, or use `copy=True` to return an independent bound program:
+QC and QCO programs expose Boolean, integer, and double inputs and fixed-length
+arrays of doubles through `parameters`. Use `bind_parameters` to bind all or
+some inputs in place, or use `copy=True` to return an independent bound program:
 
 ```{code-cell} ipython3
 from qiskit import QuantumCircuit
@@ -202,6 +202,12 @@ QCO transformations. Partial binding preserves unbound inputs and their source
 identities. For an array input, pass a sequence or NumPy array, for example
 `program.bind_parameters({"angles": [0.1, 0.2]})`. Each array must have the
 expected length and contain only finite values.
+
+If any input has an `mqt.input_name`, only named inputs are bindable. Otherwise
+`parameters` uses current argument positions such as `arg0` and `arg1`, even
+when inputs have other attributes. Read `parameters` again after partial
+binding. Pass 0 or 1 for `i1` and a signed integer in range for wider integers
+up to 64 bits.
 
 Input validation leaves the program unchanged on failure. Binding folds
 expressions using the supplied values and preserves remaining inputs, including
@@ -276,6 +282,46 @@ The default QCO pipeline shares CNOT-phase computations when this saves CNOTs
 without increasing wire depth. The explicit `resynthesize-cnot-phase` pass also
 optimizes nested blocks and can increase depth. Target compilation compares
 [native circuits](target_compilation.md#cnot-phase-resynthesis) after lowering.
+
+## Verify compilation
+
+Pass `--verify` to `mqt-core compile` or enable verification in
+{py:class}`~mqt.core.mlir.CompilationOptions`. Compilation then fails if the
+verifier finds a mismatch, cannot support the program, or cannot decide the
+comparison. Verification is off by default.
+
+```{code-cell} ipython3
+from mqt.core.mlir import CompilationOptions
+
+checked = compile_program(
+    bell_qasm, output=OutputFormat.OPENQASM3, options=CompilationOptions(verify=True)
+)
+print(checked.source)
+```
+
+The check starts at the marked QCO entry before optimization. Bind classical
+parameters first. It compares all quantum inputs, allowing a global phase. For
+terminal readout it compares the joint probabilities of all returned bits.
+Resets and measurement-dependent control are unsupported. To allow numerical
+synthesis error, set `verification_tolerance` or `--verification-tolerance` with
+`--verify`. The default normalized distance tolerance is `1e-10`. See
+[verification semantics](../dd_package.md#verify-a-compiled-program) for limits
+and the standalone API.
+
+The compiler checks one endpoint per program.
+
+- Default untargeted QC and OpenQASM compilation re-imports the output when
+  optimization preserves every input slot in order.
+- Python re-imports a returned Qiskit circuit or explicit QPY bytes unless the
+  caller strips the target layout. A missing input or lost output label at
+  re-import can make verification fail.
+- Other paths check optimized or routed QCO while the compiler still knows the
+  source wire identities. This includes compacted native inputs, jeff, QIR, IQM
+  JSON, CLI QPY and device payloads. The check then excludes final lowering and
+  serialization.
+
+Raw `QC_IMPORT` and `QCO` outputs stop before optimization and cannot request
+verification.
 
 ## Emit OpenQASM
 
@@ -529,9 +575,9 @@ qubit after its last use in a call, even when its release appears later. The
 helper and its callees must use only the qubits passed to them.
 
 To inline helpers that retain local scratch, use
-{code}`quantum-ipo,inline,symbol-dce`. Mapping and QIR lowering require
-allocations in the entry block. Scratch inside a loop must reach that block, for
-example through loop unrolling, before those stages.
+{code}`quantum-ipo,inline,symbol-dce`. Mapping and Base QIR require allocations
+in the entry block. Adaptive QIR can keep local scratch when the target supports
+dynamic qubit management.
 
 For ordinary calls and named gate calls ({code}`qco.call`), the pipeline
 specializes helpers for exact constant angles and, at forward calls, known qubit

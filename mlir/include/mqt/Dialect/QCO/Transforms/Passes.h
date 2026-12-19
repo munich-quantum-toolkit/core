@@ -36,6 +36,10 @@ class Operation;
 
 namespace mlir::qco {
 
+/// Normalize private helpers to positional borrows by moving fresh storage
+/// and returned views to the caller.
+[[nodiscard]] LogicalResult normalizeQuantumReturns(ModuleOp moduleOp);
+
 #define GEN_PASS_DECL
 #include "mqt/Dialect/QCO/Transforms/Passes.h.inc" // IWYU pragma: export
 
@@ -65,7 +69,7 @@ void sharePauliRotations(ModuleOp moduleOp);
 /// Logical alternatives and rotation plans awaiting target lowering.
 struct RoutingCandidates {
   SmallVector<OwningOpRef<ModuleOp>> logical, diagonal;
-  OwningOpRef<ModuleOp> pauli, connected, regroup, toffoli;
+  OwningOpRef<ModuleOp> pauli, connected, controls;
   bool direct = false;
 };
 
@@ -121,18 +125,12 @@ bool selectCircuit(ModuleOp moduleOp,
 bool cancelCommutingPairs(
     ModuleOp moduleOp, const CompilerTarget::SynthesisBasis* basis = nullptr);
 
-/// Keep existing runs or save a competing grouping for native comparison.
-///
-/// The optional output must outlive the module pass.
-struct ControlGrouping {
-  OwningOpRef<ModuleOp>* alternative = nullptr;
-  bool preserveRuns = false;
-};
-
 /// Combine controls without changing target-native operations or their bodies.
+/// An empty output captures a competing grouping. A saved grouping keeps
+/// the original runs intact. The output must outlive the module pass.
 [[nodiscard]] std::unique_ptr<Pass>
 createCombineControlledGates(const CompilerTarget& target,
-                             ControlGrouping grouping = {});
+                             OwningOpRef<ModuleOp>* alternative = nullptr);
 
 /// Fuse single-qubit runs in the native basis without assigning physical sites.
 [[nodiscard]] std::unique_ptr<Pass>
@@ -148,15 +146,11 @@ createFuseTwoQubitGates(const CompilerTarget& target);
 ///
 /// Supported operations remain native on all-to-all targets and on static
 /// programs. Other operations use the target-independent decomposition.
+/// An empty output captures a competing pairing for routing. The output
+/// must outlive the pass.
 [[nodiscard]] std::unique_ptr<Pass>
 createDecomposeMultiControlled(const CompilerTarget& target,
-                               uint64_t minQubits = 3);
-
-/// Keep the original pairing for routing and save a distinct alternative.
-/// The output must outlive the pass.
-[[nodiscard]] std::unique_ptr<Pass>
-createDecomposeMultiControlledForRouting(const CompilerTarget& target,
-                                         RoutingCandidates& circuits);
+                               OwningOpRef<ModuleOp>* alternative = nullptr);
 
 /// Normalize placed QCO, synthesize native gates, and verify target support.
 ///

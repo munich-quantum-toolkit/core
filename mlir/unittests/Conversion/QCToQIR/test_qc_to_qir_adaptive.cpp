@@ -41,7 +41,6 @@
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
@@ -321,7 +320,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
       %condition = arith.constant false
       scf.if %condition {
         %q = qc.alloc : !qc.qubit
-        qc.dealloc %q : !qc.qubit
+        qc.x %q : !qc.qubit
       }
       return
     }
@@ -330,7 +329,7 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   ASSERT_TRUE(module);
   ASSERT_TRUE(succeeded(verify(*module)));
   ASSERT_EQ(context.getLoadedDialect<mlir::mqt::MQTDialect>(), nullptr);
-  expectConversionFailure(*module, "dynamic quantum allocations must be",
+  expectConversionFailure(*module, "must be released in the block",
                           runQCToQIRAdaptiveConversionSimple);
   EXPECT_TRUE(module->lookupSymbol<func::FuncOp>("main"));
 }
@@ -901,8 +900,7 @@ TEST_F(QCToQIRAdaptiveNativeTest, RejectsUnpreparedClassicalArrayHelpers) {
   }
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest,
-       RejectsMixedClassicalRegisterRepresentations) {
+TEST_F(QCToQIRAdaptiveNativeTest, MergesReturnedAndLocalRegisters) {
   for (const auto* forwarding : {
            R"mlir(%selected = scf.if %true -> (!cbit.reg<1>) {
              scf.yield %returned : !cbit.reg<1>
@@ -925,12 +923,12 @@ TEST_F(QCToQIRAdaptiveNativeTest,
         %local = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
     )mlir" + std::string(forwarding) +
                                R"mlir(
+        cbit.write %true, %selected : i1, !cbit.reg<1>
         %bit = cbit.load %selected[%c0] : !cbit.reg<1>
         %whole = cbit.read %selected : !cbit.reg<1> -> i1
         %matches_read = cbit.read %selected : !cbit.reg<1> -> i1
         %matches_rhs = arith.constant 0 : i1
         %matches = arith.cmpi eq, %matches_read, %matches_rhs : i1
-        cbit.write %true, %selected : i1, !cbit.reg<1>
         %combined = arith.xori %bit, %whole : i1
         %result = arith.xori %combined, %matches : i1
         func.call @consume(%result) : (i1) -> ()
@@ -942,18 +940,12 @@ TEST_F(QCToQIRAdaptiveNativeTest,
     ASSERT_TRUE(module);
     ASSERT_TRUE(succeeded(verify(*module)));
 
-    size_t mixedRepresentationDiagnostics = 0;
-    const ScopedDiagnosticHandler handler(
-        &context, [&](Diagnostic& diagnostic) {
-          mixedRepresentationDiagnostics +=
-              StringRef(diagnostic.str())
-                  .contains("adaptive QIR conversion cannot merge returned and "
-                            "local CBit "
-                            "registers");
-          return success();
-        });
-    EXPECT_TRUE(failed(runQCToQIRAdaptiveConversionSimple(*module)));
-    EXPECT_EQ(mixedRepresentationDiagnostics, 4);
+    ASSERT_TRUE(succeeded(runQCToQIRAdaptiveConversionSimple(*module)));
+    EXPECT_TRUE(succeeded(verify(*module)));
+    EXPECT_TRUE(module->lookupSymbol<LLVM::LLVMFuncOp>(
+        mlir::qir::QIR_BOOL_RECORD_OUTPUT));
+    EXPECT_FALSE(
+        module->lookupSymbol<LLVM::LLVMFuncOp>(mlir::qir::QIR_READ_RESULT));
   }
 }
 
@@ -1045,35 +1037,25 @@ TEST_F(QCToQIRAdaptiveNativeTest,
   }
 }
 
-TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalResources) {
-  for (const auto* body : {
-           R"mlir(%zero = arith.constant 0 : index
-             %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
-             %bit = cbit.load %reg[%zero] : !cbit.reg<1>)mlir",
-           R"mlir(%bit = qc.measure %q : !qc.qubit -> i1)mlir",
-       }) {
-    SCOPED_TRACE(body);
-    const std::string source = R"mlir(module {
-      func.func private @helper(%q: !qc.qubit) -> i1 attributes {no_inline} {
-    )mlir" + std::string(body) +
-                               R"mlir(
-        return %bit : i1
-      }
-      func.func @main() attributes {mqt.entry_point} {
-        %q = qc.static 0 : !qc.qubit
-        %bit = func.call @helper(%q) : (!qc.qubit) -> i1
-        return
-      }
-    })mlir";
-    auto module = parseSourceString<ModuleOp>(source, &context);
-    ASSERT_TRUE(module);
-    expectConversionFailure(*module,
-                            "QIR conversion requires measurements and "
-                            "CBit allocations in the "
-                            "entry function",
-                            runQCToQIRAdaptiveConversionSimple);
-    EXPECT_TRUE(succeeded(verify(*module)));
-  }
+TEST_F(QCToQIRAdaptiveNativeTest, RejectsHelperLocalClassicalRegisters) {
+  auto module = parseSourceString<ModuleOp>(R"mlir(module {
+    func.func private @helper() -> i1 attributes {no_inline} {
+      %zero = arith.constant 0 : index
+      %reg = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+      %bit = cbit.load %reg[%zero] : !cbit.reg<1>
+      return %bit : i1
+    }
+    func.func @main() attributes {mqt.entry_point} {
+      %bit = func.call @helper() : () -> i1
+      return
+    }
+  })mlir",
+                                            &context);
+  ASSERT_TRUE(module);
+  expectConversionFailure(
+      *module, "QIR conversion requires CBit allocations in the entry function",
+      runQCToQIRAdaptiveConversionSimple);
+  EXPECT_TRUE(succeeded(verify(*module)));
 }
 
 TEST_F(QCToQIRAdaptiveNativeTest, RejectsSelectedRegisterOutput) {

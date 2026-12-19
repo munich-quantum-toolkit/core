@@ -32,10 +32,13 @@ inline constexpr double DENSE_UNITARY_TOLERANCE = 1e-10;
 /// Maximum matrix arity accepted by the deterministic unitarity verifier.
 inline constexpr size_t MAX_DENSE_UNITARY_QUBITS = 8;
 
-/// Check the entries of U^dagger U against the identity for a resolved
-/// row-major square matrix of the given dimension.
-[[nodiscard]] bool isDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
-                                  size_t dimension);
+/// Check a row-major matrix and return the largest absolute entry of U†U - I.
+///
+/// Fails for invalid dimensions, non-finite inner products or deviations
+/// above DENSE_UNITARY_TOLERANCE.
+[[nodiscard]] FailureOr<double>
+checkDenseUnitary(llvm::ArrayRef<std::complex<double>> values,
+                  size_t dimension);
 
 /// Verify the common dense-matrix contract of QC and QCO unitary operations.
 [[nodiscard]] LogicalResult verifyDenseUnitaryMatrix(Operation* operation,

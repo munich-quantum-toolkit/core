@@ -20,7 +20,7 @@ def QCToQCO : Pass<"qc-to-qco", "mlir::ModuleOp"> {
     function's entry block. Control flow with block successors is unsupported.
 
     Functions that borrow qubits or registers must have a single outer block.
-    Private helpers may borrow fixed-size rank-one qubit memrefs with identity
+    Private helpers may borrow rank-one qubit memrefs with identity
     layout and default memory space. These become qubit tensors. Each updated
     qubit or register argument becomes an additional result in argument order.
     A register passed as a tensor to a call or region must be complete.

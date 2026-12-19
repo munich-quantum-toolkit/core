@@ -1,0 +1,20 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#pragma once
+
+#include "mlir/IR/Dialect.h"
+#include "mlir/IR/Types.h"
+
+// Dialect and type declarations generated from TableGen.
+#include "mqt/Dialect/ZX/IR/ZXOpsDialect.h.inc" // IWYU pragma: export
+
+#define GET_TYPEDEF_CLASSES
+#include "mqt/Dialect/ZX/IR/ZXOpsTypes.h.inc" // IWYU pragma: export

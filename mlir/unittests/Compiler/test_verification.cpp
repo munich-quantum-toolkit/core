@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "dd/DDDefinitions.hpp"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Compiler/Verification.h"
@@ -26,38 +27,56 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/Support/Error.h"
+
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <stop_token>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace mqt::test::compiler {
+
+static mlir::FailureOr<mlir::QCOProgram> fromQASM(const std::string& body) {
+  auto qc = llvm::cantFail(mlir::QCProgram::fromOpenQASMString(
+      "OPENQASM 3.0; include \"stdgates.inc\"; " + body));
+  return std::move(qc).intoQCO();
+}
+
 namespace {
 using namespace mlir;
 using Verdict = qco::VerificationVerdict;
+using Method = qco::VerificationMethod;
 
-TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
+class CoherentVerification : public testing::TestWithParam<Method> {};
+
+INSTANTIATE_TEST_SUITE_P(Methods, CoherentVerification,
+                         testing::Values(Method::Construction,
+                                         Method::Alternating));
+
+TEST_P(CoherentVerification, ChecksCompilationAndDetectsReversedOutputs) {
   auto qc = QCProgram::fromOpenQASMString(R"(
     OPENQASM 3.0; include "stdgates.inc";
     qubit[3] q;
     x q[0]; h q[2]; cx q[0], q[1]; cx q[1], q[2]; cx q[2], q[0];
   )");
   MQT_ASSERT_SUCCESS(qc);
-  auto original = std::move(*qc).intoQCO();
-  ASSERT_TRUE(succeeded(original));
-  auto compiled = original->copy();
-  ASSERT_TRUE(succeeded(compiled.compileForTarget(TargetEnvironment(
-      makeSparseUCZTarget(false), makePayloadSpecification()))));
-  const auto before = compiled.str();
-  auto result = verify(*original, compiled);
+  auto compiled = qc->copy().intoQCO();
+  ASSERT_TRUE(succeeded(compiled));
+  ASSERT_TRUE(succeeded(compiled->compileForTarget(
+      TargetEnvironment(makeSparseUCZTarget(false), makePayloadSpecification()),
+      {.verify = true})));
+  const auto before = compiled->str();
+  auto result = verify(*qc, *compiled, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   // The target provides U and CZ, with no global-phase instruction.
   EXPECT_TRUE(result->verdict == Verdict::Equivalent ||
               result->verdict == Verdict::EquivalentUpToGlobalPhase);
-  EXPECT_EQ(compiled.str(), before);
+  EXPECT_EQ(compiled->str(), before);
 
-  auto moduleOp = compiled.module();
+  auto moduleOp = compiled->module();
   auto layout = mlir::mqt::QubitLayout::fromAttr(
       moduleOp->getAttr(mlir::mqt::kLayoutAttr),
       [&] { return moduleOp.emitError(); });
@@ -68,7 +87,7 @@ TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
   std::swap(layout->routing->front(), layout->routing->back());
   moduleOp->setAttr(mlir::mqt::kLayoutAttr,
                     layout->toAttr(moduleOp.getContext()));
-  result = verify(*original, compiled);
+  result = verify(*compiled, *qc, {.method = GetParam()});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
@@ -76,7 +95,7 @@ TEST(CompilerVerification, ChecksCompilationAndDetectsReversedOutputs) {
   EXPECT_NEAR(*result->distance, 1., 1e-12);
 }
 
-TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
+TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   auto program = QCOProgram::fromMLIRString(R"(
     module {
       func.func @main() attributes {mqt.entry_point} { return }
@@ -92,7 +111,7 @@ TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   MQT_ASSERT_SUCCESS(program);
   auto identity = program->module().lookupSymbol<func::FuncOp>("identity");
   auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
-  auto missing = qco::verify(identity, rotate);
+  auto missing = qco::verify(identity, rotate, {.method = GetParam()});
   ASSERT_TRUE(succeeded(missing));
   EXPECT_EQ(missing->verdict, Verdict::Unsupported);
   Builder builder(program->context().get());
@@ -107,7 +126,7 @@ TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
           {rotate.getArgument(1), builder.getF64FloatAttr(angle)},
           {rotate.getArgument(2), builder.getF64FloatAttr(phase)},
       };
-      const auto result = qco::verify(identity, rotate, {},
+      const auto result = qco::verify(identity, rotate, {.method = GetParam()},
                                       qco::DDArgumentBindings{}, bindings);
       ASSERT_TRUE(succeeded(result));
       EXPECT_EQ(result->verdict, phase != 0. && expected == Verdict::Equivalent
@@ -117,6 +136,101 @@ TEST(CompilerVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
       EXPECT_NEAR(*result->distance, 2. * std::sin(angle / 4.), 1e-15);
     }
   }
+}
+
+TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
+  const std::string layers = "for int i in [0:3] { h q; }";
+  auto a = fromQASM("qubit[8] q; " + layers);
+  auto b = fromQASM("qubit[8] q; gphase(0.5); z q[0]; " + layers);
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  EXPECT_TRUE(failed(verify(*a, *b, {.workers = 0})));
+  for (size_t workers : {1U, 2U}) {
+    qco::VerificationOptions options{.workers = workers};
+    auto result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    ASSERT_EQ(result->verdict, Verdict::NotEquivalent);
+    if (result->counterexample) {
+      ASSERT_EQ(result->counterexample->input.size(), 8);
+      EXPECT_EQ(result->counterexample->input.front(), dd::BasisStates::plus);
+    } else {
+      ASSERT_TRUE(result->distance);
+      EXPECT_NEAR(*result->distance, std::sqrt(2.), 1e-12);
+    }
+
+    // On |0> the Z has no effect, but the scalar phase must survive.
+    options.zeroInputs = {0};
+    result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::EquivalentUpToGlobalPhase);
+  }
+}
+
+TEST(CompilerVerification, SimulationResolvesRelativePhaseOnActiveInputs) {
+  auto a = fromQASM("qubit[80] q; gphase(0.5); h q;");
+  auto b = fromQASM("qubit[80] q; rz(1e-8) q[79]; h q;");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  qco::VerificationOptions options{
+      .method = Method::Simulation,
+      .maxSimulationSamples = 2,
+  };
+  // The common H layer leaves just one active wire. The basis outputs
+  // agree up to phase. A superposition exposes the relative phase.
+  auto result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  EXPECT_FALSE(result->counterexample);
+  options.maxSimulationSamples = 3;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(result->distance);
+  ASSERT_TRUE(result->counterexample);
+  const auto& witness = *result->counterexample;
+  ASSERT_EQ(witness.input.size(), 80);
+  EXPECT_EQ(witness.input[79], dd::BasisStates::plus);
+  EXPECT_NEAR(witness.lowerBound, 5e-9 / std::sqrt(2.), 1e-14);
+
+  options.tolerance = witness.lowerBound;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+}
+
+TEST(CompilerVerification, SimulationBoundsLocalizedPhaseErrors) {
+  auto a = fromQASM("qubit[3] q;");
+  auto b = fromQASM("qubit[3] q; h q[2]; ccx q[0], q[1], q[2]; h q[2];");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  // CCZ changes only |111>. The all-plus probe gives a bound of 1/4.
+  // An edge incident on |111> gives orthogonal outputs and a bound of 1/2.
+  qco::VerificationOptions options{
+      .tolerance = 0.35,
+      .method = Method::Simulation,
+      .maxSimulationSamples = 3,
+  };
+  auto result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  ++options.maxSimulationSamples;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  ASSERT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->counterexample);
+  EXPECT_NEAR(result->counterexample->lowerBound, 0.5, 1e-14);
+
+  // The full distance is 2 / sqrt(8). A large error on a particular
+  // input cannot refute a larger whole-program tolerance.
+  options.tolerance = 0.75;
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  options.tolerance = 1e-10;
+  options.zeroInputs = {0};
+  result = verify(*a, *b, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
 TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
@@ -154,13 +268,25 @@ TEST(CompilerVerification, RequiresCleanWorkspaceForEveryAllowedInput) {
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Equivalent);
 
+  // Neither an identity miter nor samples certify clean workspace.
+  for (auto method : {Method::Alternating, Method::Simulation}) {
+    result = qco::verify(entry, entry, {.method = method}, bindings, bindings);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  }
+
   bindings[entry.getArgument(0)] = builder.getIndexAttr(1);
   result = qco::verify(entry, entry, {}, bindings, bindings);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Unsupported);
-  result = qco::verify(entry, identity, {.zeroInputs = {0}}, bindings);
-  ASSERT_TRUE(succeeded(result));
-  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  // A single allowed input is exhaustive, including workspace.
+  for (auto method : {Method::Construction, Method::Simulation}) {
+    result = qco::verify(entry, identity, {.zeroInputs = {0}, .method = method},
+                         bindings);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Equivalent);
+    EXPECT_EQ(result->distance, 0.);
+  }
   result = qco::verify(entry, identity, {.limits = {.maxSteps = 2}}, bindings);
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
@@ -199,11 +325,43 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
   EXPECT_EQ(result->verdict, Verdict::Inconclusive);
 }
 
-TEST(CompilerVerification, RejectsNonunitaryResolvedPower) {
+TEST(CompilerVerification, AlternatingProjectsAtTheInput) {
+  auto left = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[2] q; x q[0];
+  )");
+  auto right = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0; include "stdgates.inc";
+    qubit[2] q;
+    ry(1.979e-10) q[1]; cx q[0], q[1]; ry(4e-13) q[1]; x q[0];
+  )");
+  MQT_ASSERT_SUCCESS(left);
+  MQT_ASSERT_SUCCESS(right);
+  // The control is off at the input, on at the output. The two rotations
+  // give distance 2 sin(1.983e-10 / 4), just inside the uncertainty band.
+  // Dropping the small one without charging it would report equivalence.
+  qco::VerificationOptions options{
+      .zeroInputs = {0},
+      .method = Method::Alternating,
+  };
+  auto result = verify(*left, *right, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, 9.915e-11, 3e-13);
+
+  options.zeroInputs.clear();
+  result = verify(*left, *right, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, 1., 1e-12);
+}
+
+TEST(CompilerVerification, AccountsForUnitarityOfResolvedPowers) {
   auto program = QCOProgram::fromMLIRString(R"(
-    module { func.func @main() attributes {mqt.entry_point} {
-      %q = qco.alloc : !qco.qubit
-      %n = arith.constant 32.0 : f64
+    module { func.func @main(%n: f64) attributes {mqt.entry_point} {
+      %q = qco.static 7 : !qco.qubit
       %r = qco.pow(%n) (%a = %q) {
         %b = qco.unitary dense<[[(1.00000000002, 0.0), (0.0, 0.0)],
                                 [(0.0, 0.0), (1.0, 0.0)]]>
@@ -214,7 +372,181 @@ TEST(CompilerVerification, RejectsNonunitaryResolvedPower) {
       return
     } })");
   MQT_ASSERT_SUCCESS(program);
-  const auto result = verify(*program, *program);
+  auto entry = mlir::mqt::getEntryPoint(program->module());
+  Builder builder(program->context().get());
+  const auto power = [&](double n) {
+    return qco::DDArgumentBindings{
+        {entry.getArgument(0), builder.getF64FloatAttr(n)},
+    };
+  };
+  auto result = qco::verify(entry, entry, {}, power(32.), power(32.));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Unsupported);
+
+  // Both powers pass separately. Their RMS distance is 6e-11 / sqrt(2),
+  // but using the adjoint as the inverse would give 2e-11 / sqrt(2).
+  qco::VerificationOptions options{.tolerance = 3e-11};
+  result = qco::verify(entry, entry, options, power(1.), power(-2.));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  options.method = Method::Alternating;
+  result = qco::verify(entry, entry, options, power(1.), power(-2.));
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Inconclusive);
+}
+
+constexpr auto READOUT = qco::VerificationRelation::TerminalProbabilities;
+
+TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
+  auto original = fromQASM("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
+                           "q[1], q[2]; c = measure q;");
+  ASSERT_TRUE(succeeded(original));
+  auto compiled = original->copy();
+  ASSERT_TRUE(succeeded(compiled.compileForTarget(
+      TargetEnvironment(makeSparseUCZTarget(true), makePayloadSpecification()),
+      {.verify = true})));
+  qco::VerificationOptions options{
+      .method = Method::Alternating,
+      .relation = READOUT,
+  };
+  auto result = verify(*original, compiled, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+
+  auto swapped = fromQASM(
+      "qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx q[1], q[2]; "
+      "c[2] = measure q[0]; c[1] = measure q[1]; c[0] = measure q[2];");
+  ASSERT_TRUE(succeeded(swapped));
+  result = verify(*original, *swapped, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, std::sqrt(0.5), 1e-14);
+
+  options.observedOutputs = {{0, 1}};
+  result = verify(*original, *swapped, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  options.observedOutputs.emplace_back(0, 1);
+  EXPECT_TRUE(failed(verify(*original, *swapped, options)));
+}
+
+TEST(CompilerVerification, DistinguishesCorrelationsWithUniformMarginals) {
+  auto bell =
+      fromQASM("qubit[2] q; bit[2] c; h q[0]; cx q[0], q[1]; c = measure q;");
+  auto product = fromQASM("qubit[2] q; bit[2] c; h q; c = measure q;");
+  ASSERT_TRUE(succeeded(bell));
+  ASSERT_TRUE(succeeded(product));
+  qco::VerificationOptions options{.zeroInputs = {0, 1}, .relation = READOUT};
+  auto result = verify(*bell, *product, options);
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->distance);
+  // Four joint probabilities differ by 1/4 each.
+  EXPECT_NEAR(*result->distance, std::sqrt(0.125), 1e-14);
+  for (size_t i : {0U, 1U}) {
+    options.observedOutputs = {{0, i}};
+    result = verify(*bell, *product, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  }
+  for (auto method : {Method::Alternating, Method::Simulation}) {
+    options.method = method;
+    result = verify(*bell, *product, options);
+    ASSERT_TRUE(succeeded(result));
+    EXPECT_EQ(result->verdict, Verdict::Unsupported);
+  }
+}
+
+TEST(CompilerVerification, ComparesWideReadoutOnEveryFreeInput) {
+  auto a = fromQASM("qubit[64] q; bit[64] c; h q; c = measure q;");
+  auto b =
+      fromQASM("qubit[64] q; bit[64] c; h q; z q[1]; x q[0]; c = measure q;");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  // An output Z preserves probabilities. X after H preserves them on |0>
+  // but flips the deterministic readout of |+>.
+  auto result = verify(*a, *b, {.zeroInputs = {0}, .relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+  result = verify(*a, *b, {.relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_EQ(result->distance, 1.);
+}
+
+TEST(CompilerVerification, TracesTerminalCopiesAndDiscardsWorkspace) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module attributes {mqt.layout = {initial = array<i64: 0, 1>, input_count = 1 : i64}} {
+      func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+        %q = qco.alloc : !qco.qubit
+        %w = qco.alloc : !qco.qubit
+        %dirty = qco.x %w : !qco.qubit
+        %bit, %out = func.call @read(%q) : (!qco.qubit) -> (i1, !qco.qubit)
+        qco.sink %dirty : !qco.qubit
+        qco.sink %out : !qco.qubit
+        return %bit, %bit : i1, i1
+      }
+      func.func private @read(%q: !qco.qubit) -> (i1, !qco.qubit) {
+        %out, %bit = qco.measure %q : !qco.qubit
+        return %bit, %out : i1, !qco.qubit
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto other = QCOProgram::fromMLIRString(R"(
+    module { func.func @main() -> (i1, i1) attributes {mqt.entry_point} {
+      %a = qco.static 0 : !qco.qubit
+      %b, %bit = qco.measure %a : !qco.qubit
+      qco.sink %b : !qco.qubit
+      %zero = arith.constant false
+      return %bit, %zero : i1, i1
+    } })");
+  MQT_ASSERT_SUCCESS(other);
+  auto result = verify(*program, *other, {.relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  ASSERT_TRUE(result->distance);
+  EXPECT_NEAR(*result->distance, std::sqrt(0.5), 1e-14);
+  result = verify(*program, *other, {.zeroInputs = {0}, .relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::Equivalent);
+}
+
+TEST(CompilerVerification, DistinguishesBooleanAndUnnamedRegisterResults) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() -> !cbit.reg<1> attributes {mqt.entry_point} {
+        %out = cbit.alloc(#cbit.init<zero>) : !cbit.reg<1>
+        return %out : !cbit.reg<1>
+      }
+      func.func private @scalar() -> i1 {
+        %zero = arith.constant false
+        return %zero : i1
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto moduleOp = program->module();
+  auto result = qco::verify(mlir::mqt::getEntryPoint(moduleOp),
+                            moduleOp.lookupSymbol<func::FuncOp>("scalar"),
+                            {.relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(result->distance);
+}
+
+TEST(CompilerVerification, RejectsFeedForwardAndPreservesOutputNames) {
+  auto a = fromQASM("qubit q; bit c; c = measure q;");
+  auto b = fromQASM("qubit q; bit d; d = measure q;");
+  auto branch =
+      fromQASM("qubit[2] q; bit c; c = measure q[0]; if (c) { x q[1]; }");
+  ASSERT_TRUE(succeeded(a));
+  ASSERT_TRUE(succeeded(b));
+  ASSERT_TRUE(succeeded(branch));
+  auto result = verify(*a, *b, {.relation = READOUT});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(result->distance);
+  result = verify(*branch, *branch, {.relation = READOUT});
   ASSERT_TRUE(succeeded(result));
   EXPECT_EQ(result->verdict, Verdict::Unsupported);
 }

@@ -51,6 +51,8 @@ struct JobParameters {
   std::optional<size_t> shots;
   /// Base seed for reproducible simulator execution.
   std::optional<uint32_t> seed;
+  /// Provider reservation for all programs in the job.
+  std::optional<std::string> reservationId;
   /// The values of the custom job parameters `CUSTOM1` to `CUSTOM5`.
   std::array<std::optional<CustomJobParameter>, 5> custom{};
 };

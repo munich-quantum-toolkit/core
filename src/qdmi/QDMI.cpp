@@ -1137,6 +1137,20 @@ Expected<Job> Device::createJob(const JobParameters& parameters) const {
       return error;
     }
   }
+  if (const auto& id = parameters.reservationId) {
+    if (id->empty() || id->find('\0') != std::string::npos) {
+      return qdmi::makeError(
+          QDMI_ERROR_INVALIDARGUMENT,
+          "Reservation ID must not be empty or contain null bytes");
+    }
+    if (auto error =
+            qdmi::checkError(api().job_set_parameter(
+                                 jobWrapper, QDMI_JOB_PARAMETER_RESERVATIONID,
+                                 id->size() + 1, id->c_str()),
+                             "Setting reservation ID")) {
+      return error;
+    }
+  }
   // Devices check program support against the configured shot count.
   if (const auto& shots = parameters.shots) {
     const auto result = api().job_set_parameter(
@@ -1199,27 +1213,41 @@ Expected<bool> Device::supportsJob(const QDMI_Program_Format format,
   return true;
 }
 
-Expected<bool> Device::supportsSeed() const {
+Expected<JobParameterSupport> Device::getJobParameterSupport() const {
   QDMI_Job job = nullptr;
-  auto result = api().device_create_job(device_, &job);
-  if (result == QDMI_SUCCESS) {
-    const Job probe{job, session_};
-    result =
-        api().job_set_parameter(probe, QDMI_JOB_PARAMETER_SEED, 0, nullptr);
-    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
-    if (result == QDMI_ERROR_INVALIDARGUMENT) {
-      return false;
-    }
-  }
-  if (result == QDMI_ERROR_NOTSUPPORTED ||
-      result == QDMI_ERROR_PERMISSIONDENIED) {
-    return false;
+  const auto status = api().device_create_job(device_, &job);
+  if (status == QDMI_ERROR_NOTSUPPORTED ||
+      status == QDMI_ERROR_PERMISSIONDENIED) {
+    return JobParameterSupport{};
   }
   if (auto error =
-          qdmi::checkError(result, "Checking simulator seed support")) {
+          qdmi::checkError(status, "Creating job to probe parameters")) {
     return error;
   }
-  return true;
+  const Job probe{job, session_};
+  const auto supports = [&](QDMI_Job_Parameter parameter) -> Expected<bool> {
+    const auto result = api().job_set_parameter(probe, parameter, 0, nullptr);
+    // TODO(#2367): Drop the pre-1.4.1 unknown-enum fallback with QDMI 1.5.0.
+    if (result == QDMI_ERROR_INVALIDARGUMENT ||
+        result == QDMI_ERROR_NOTSUPPORTED ||
+        result == QDMI_ERROR_PERMISSIONDENIED) {
+      return false;
+    }
+    if (auto error =
+            qdmi::checkError(result, "Checking job parameter support")) {
+      return error;
+    }
+    return true;
+  };
+  auto seed = supports(QDMI_JOB_PARAMETER_SEED);
+  if (!seed) {
+    return seed.takeError();
+  }
+  auto reservationId = supports(QDMI_JOB_PARAMETER_RESERVATIONID);
+  if (!reservationId) {
+    return reservationId.takeError();
+  }
+  return JobParameterSupport{.seed = *seed, .reservationId = *reservationId};
 }
 
 Expected<Job> Device::retrieveJobById(const std::string_view jobId) const {
@@ -1376,6 +1404,15 @@ Expected<uint32_t> Job::getSeed() const {
     return error;
   }
   return seed;
+}
+
+Expected<std::string> Job::getReservationId() const {
+  return detail::queryProperty<std::string>(
+      [this](const size_t size, void* value, size_t* sizeRet) {
+        return api().job_query_property(
+            job_.get(), QDMI_JOB_PROPERTY_RESERVATIONID, size, value, sizeRet);
+      },
+      "Querying reservation ID", "Querying reservation ID size");
 }
 
 Expected<size_t> Job::getNumPrograms() const {

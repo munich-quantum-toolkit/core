@@ -480,6 +480,24 @@ TEST_F(CompilerPipelineTest, JeffRejectsMutableClassicalHelperArguments) {
   EXPECT_FALSE(qco->isValid());
 }
 
+TEST_F(CompilerPipelineTest, ChecksJeffVersionBeforeReadingFunctions) {
+  capnp::MallocMessageBuilder message;
+  auto root = message.initRoot<::jeff::Module>();
+  root.setVersionMinor(1);
+  auto words = capnp::messageToFlatArray(message);
+  auto bytes = std::as_bytes(std::span(words.begin(), words.size()));
+  EXPECT_NE(llvm::toString(JeffProgram::fromBytes(bytes).takeError())
+                .find("unsupported jeff version 0.1.0"),
+            std::string::npos);
+  root.setVersion(1);
+  root.setVersionMinor(3);
+  EXPECT_NE(llvm::toString(JeffProgram::fromMessage(root).takeError())
+                .find("unsupported jeff version 1.3.0"),
+            std::string::npos);
+  EXPECT_TRUE(
+      llvm::errorToBool(JeffProgram::fromBytes(bytes.first(8)).takeError()));
+}
+
 TEST_F(CompilerPipelineTest, RejectsJeffModuleWithoutFunctions) {
   capnp::MallocMessageBuilder message;
   message.initRoot<::jeff::Module>().setVersionMinor(3);
@@ -561,6 +579,10 @@ TEST_F(CompilerPipelineTest, JeffProgramsRoundTripThroughSegmentedMessages) {
     capnp::SegmentArrayMessageReader reader(segments);
     fromSegments = llvm::cantFail(
         JeffProgram::fromMessage(reader.getRoot<::jeff::Module>()));
+    auto root = message.getRoot<::jeff::Module>();
+    root.setVersionPatch(7);
+    auto patched = JeffProgram::fromMessage(root);
+    MQT_ASSERT_SUCCESS(patched);
   }
   ASSERT_TRUE(fromRoot.has_value());
   ASSERT_TRUE(fromSegments.has_value());

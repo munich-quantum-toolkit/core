@@ -61,11 +61,13 @@ from mqt.core.mlir import (
     ProgramCapability,
     QCProgram,
     TargetEnvironment,
+    VerificationVerdict,
     compile_program,
     sample,
     serialize_program,
     simulate,
     submit_program,
+    verify,
 )
 from mqt.core.qdmi import ProgramFormat, open_ddsim_device
 
@@ -4969,6 +4971,27 @@ def test_list_range_normalization_preserves_exact_parameter_limits(values: list[
     assert QCProgram.from_qiskit(program.to_qiskit()).is_valid
 
 
+@pytest.mark.parametrize("routed", [False, True])
+def test_verify_serialized_circuit(monkeypatch: pytest.MonkeyPatch, *, routed: bool) -> None:
+    """Check the emitted bytes, including errors introduced after lowering."""
+    source = QuantumCircuit(2)
+    source.x(0)
+    source.cx(0, 1)
+    target = Target.from_configuration(basis_gates=["rz", "sx", "x", "cx"], num_qubits=2) if routed else None
+    dump = qpy.dump
+
+    def corrupt(circuit: QuantumCircuit, buffer: BytesIO, *, version: int) -> None:
+        changed = circuit.copy()
+        changed.rz(2e-6, 0)
+        dump(changed, buffer, version=version)
+
+    monkeypatch.setattr(qpy, "dump", corrupt)
+    with pytest.raises(RuntimeError, match="compilation verification failed: not equivalent"):
+        compile_program(source, target=target, output=OutputFormat.QPY, options=CompilationOptions(verify=True))
+    approximate = CompilationOptions(verify=True, verification_tolerance=1e-5)
+    assert isinstance(compile_program(source, target=target, output=OutputFormat.QPY, options=approximate), bytes)
+
+
 def test_layout_output_order_round_trip() -> None:
     """A nonidentity Qiskit output order contributes to the final map."""
     virtual = QuantumRegister(3, "source")
@@ -5016,12 +5039,12 @@ def test_transform_clears_layout() -> None:
 
 def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     """Keep actual transpiler output, including added workspace and routing."""
-    circuit = QuantumCircuit(3)
-    circuit.h(0)
-    circuit.cx(0, 2)
-    circuit.cx(0, 1)
+    original = QuantumCircuit(3)
+    original.h(0)
+    original.cx(0, 2)
+    original.cx(0, 1)
     circuit = transpile(
-        circuit,
+        original,
         coupling_map=[[0, 1], [1, 0], [1, 2], [2, 1], [2, 3], [3, 2]],
         initial_layout=[0, 1, 3],
         optimization_level=0,
@@ -5030,6 +5053,7 @@ def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     assert circuit.layout is not None
     assert circuit.layout.final_layout is not None
     assert circuit.num_qubits > 3
+    assert verify(original, circuit).verdict == VerificationVerdict.EQUIVALENT
     program = QCProgram.from_qiskit(circuit).to_qco().to_qc()
     restored = QCProgram.from_mlir_str(program.ir).to_qiskit()
     assert restored.layout is not None
@@ -5038,6 +5062,8 @@ def test_transpiler_added_ancillas_and_routing_round_trip() -> None:
     assert restored.layout.routing_permutation() == circuit.layout.routing_permutation()
     np.testing.assert_allclose(Operator(restored).data, Operator(circuit).data)
     np.testing.assert_allclose(Operator.from_circuit(restored).data, Operator.from_circuit(circuit).data)
+    restored.x(restored.layout.final_index_layout()[0])
+    assert verify(original, restored).verdict == VerificationVerdict.NOT_EQUIVALENT
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -5115,7 +5141,7 @@ def test_native_mapping_exports_full_qiskit_layout(*, routed: bool, basis: str, 
     payload = compile_program(
         circuit,
         target=TargetEnvironment(target, PayloadSpecification.from_program_format(ProgramFormat.QPY)),
-        options=None,
+        options=CompilationOptions(verify=True),
     )
     assert isinstance(payload, CompiledProgram)
     assert isinstance(payload.payload, bytes)

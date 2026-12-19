@@ -214,7 +214,7 @@ TEST(ParameterBinding, MixedArrayBindingPreservesRemainingInputs) {
   EXPECT_TRUE(mlir::succeeded(std::move(*restored).intoOpenQASM3()));
 }
 
-TEST(ParameterBinding, OnlyNamedScalarsAndStaticRankOneF64InputsAreBindable) {
+TEST(ParameterBinding, BindsNamedScalarsAndStaticRankOneF64Inputs) {
   auto qc = mlir::QCProgram::fromMLIRString(R"(
     module {
       func.func @main(%scalar: f64 {mqt.input_name = "scalar"},
@@ -234,16 +234,17 @@ TEST(ParameterBinding, OnlyNamedScalarsAndStaticRankOneF64InputsAreBindable) {
   )");
   ASSERT_TRUE(static_cast<bool>(qc)) << llvm::toString(qc.takeError());
   EXPECT_EQ(qc->parameters(),
-            (std::vector<std::string>{"scalar", "array", "empty"}));
+            (std::vector<std::string>{"scalar", "n", "array", "empty"}));
   const std::map<std::string, double> values{{"scalar", 0.5}};
   ASSERT_TRUE(mlir::succeeded(qc->bindParameters(values)));
-  EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"array", "empty"}));
+  EXPECT_EQ(qc->parameters(),
+            (std::vector<std::string>{"n", "array", "empty"}));
   auto entry = mlir::mqt::getEntryPoint(qc->module());
   EXPECT_TRUE(entry.getArgument(0).getType().isInteger(64));
   EXPECT_EQ(
       entry.getArgAttrOfType<mlir::IntegerAttr>(1, "mqt.input_id").getInt(), 9);
-  ASSERT_TRUE(
-      mlir::succeeded(qc->bindParameters({{"empty", std::vector<double>{}}})));
+  ASSERT_TRUE(mlir::succeeded(qc->bindParameters(
+      {{"empty", std::vector<double>{}}, {"n", INT64_MIN}})));
   EXPECT_EQ(qc->parameters(), (std::vector<std::string>{"array"}));
   EXPECT_TRUE(mlir::succeeded(mlir::verify(qc->module())));
 }

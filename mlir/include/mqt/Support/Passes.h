@@ -20,15 +20,26 @@
 #include <cstdint>
 
 namespace mlir {
+class AnalysisManager;
 class MLIRContext;
+class Pass;
 class ModuleOp;
 class OpPassManager;
 class PassManager;
 class TargetEnvironment;
+namespace func {
+class FuncOp;
+} // namespace func
 namespace mqt {
 class PayloadSpecAttr;
 } // namespace mqt
 } // namespace mlir
+
+/// Inline helpers whose signatures or bodies require legalization.
+[[nodiscard]] mlir::LogicalResult
+inlineHelpers(mlir::ModuleOp moduleOp, mlir::Pass& pass,
+              mlir::AnalysisManager analyses,
+              mlir::function_ref<bool(mlir::func::FuncOp)> needsInlining);
 
 /// Run a pass pipeline on valid IR and verify its output.
 ///
@@ -73,6 +84,9 @@ void registerMQTCompilerPasses();
 
 /// Populate the default QCO optimization pipeline.
 void populateDefaultQCOOptimizationPipeline(mlir::OpPassManager& pm);
+
+/// Inline before QCO optimization and after conversion to QC for adaptive QIR.
+void addAdaptiveQIRInliner(mlir::OpPassManager& pm);
 
 /// Prepare QC functions, modifiers, and classical expressions for QIR.
 ///

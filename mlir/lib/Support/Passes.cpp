@@ -12,10 +12,13 @@
 
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Conversion/CBitToMemRef/CBitToMemRef.h"
+#include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -23,10 +26,14 @@
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
 #include "mqt/Support/RandomSeed.h"
 
+#include "mlir/Analysis/CallGraph.h"
 #include "mlir/Debug/ExecutionContext.h"
 #include "mlir/Debug/Observers/ActionProfiler.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OpDefinition.h"
@@ -35,12 +42,14 @@
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/Timing.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -58,6 +67,23 @@
 #include <system_error>
 
 using namespace mlir;
+
+LogicalResult inlineHelpers(ModuleOp moduleOp, Pass& pass,
+                            AnalysisManager analyses,
+                            function_ref<bool(func::FuncOp)> needsInlining) {
+  if (llvm::none_of(moduleOp.getOps<func::FuncOp>(), needsInlining)) {
+    return success();
+  }
+  const auto canInline = [&](const Inliner::ResolvedCall& call) {
+    auto target = dyn_cast<func::FuncOp>(
+        call.targetNode->getCallableRegion()->getParentOp());
+    return target && needsInlining(target);
+  };
+  const InlinerConfig config;
+  Inliner inliner(moduleOp, analyses.getAnalysis<CallGraph>(), pass, analyses,
+                  /*runPipelineHelper=*/{}, config, canInline);
+  return inliner.doInlining();
+}
 
 LogicalResult
 runWithPassManager(ModuleOp mod,
@@ -77,6 +103,36 @@ runWithPassManager(ModuleOp mod,
 }
 
 namespace {
+struct InlinerForAdaptiveQIR final
+    : PassWrapper<InlinerForAdaptiveQIR, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(InlinerForAdaptiveQIR)
+  [[nodiscard]] StringRef getArgument() const override {
+    return "inline-adaptive-calls";
+  }
+
+protected:
+  void runOnOperation() override {
+    const auto needsInlining = [](func::FuncOp f) {
+      const auto unsupported = [](Type type) {
+        auto reg = dyn_cast<MemRefType>(type);
+        return isa<cbit::RegisterType>(type) ||
+               (reg && !isa<qc::QubitType>(reg.getElementType()));
+      };
+      return f.isPrivate() &&
+             (mqt::isUnitaryFunction(f) ||
+              llvm::any_of(f.getArgumentTypes(), unsupported) ||
+              llvm::any_of(f.getResultTypes(), unsupported) ||
+              f.walk([](cbit::AllocOp) {
+                 return WalkResult::interrupt();
+               }).wasInterrupted());
+    };
+    if (failed(inlineHelpers(getOperation(), *this, getAnalysisManager(),
+                             needsInlining))) {
+      signalPassFailure();
+    }
+  }
+};
+
 // SCCP revisits callers as facts about a callee change. On long chains of
 // calls that carry only qubits there are no classical facts to propagate.
 struct PropagateCallConstants final
@@ -126,6 +182,7 @@ void registerMQTCompilerPasses() {
   static const auto REGISTERED = [] {
     registerTransformsPasses();
     PassRegistration<PropagateCallConstants>();
+    PassRegistration<InlinerForAdaptiveQIR>();
     registerConvertCBitToMemRef();
     qco::registerCombineControlledGates();
     qco::registerDecomposeMultiControlled();
@@ -219,12 +276,21 @@ void populateDefaultQCOOptimizationPipeline(OpPassManager& pm) {
   pm.addPass(mqt::createRemoveUnusedQubits());
 }
 
+void addAdaptiveQIRInliner(OpPassManager& pm) {
+  pm.addPass(std::make_unique<InlinerForAdaptiveQIR>());
+}
+
 void populateQIRPreparationPipeline(OpPassManager& pm,
                                     mqt::PayloadSpecAttr payload) {
-  pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  const bool base = payload.getFormat().getProfile() == mqt::QIR_BASE_PROFILE;
+  if (base) {
+    pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
+  } else {
+    addAdaptiveQIRInliner(pm);
+  }
   // Compiled input has normalized phases; QCToQIR normalizes exposed ones.
   pm.addPass(mqt::createUnrollModifiers());
-  if (payload.getFormat().getProfile() == mqt::QIR_BASE_PROFILE) {
+  if (base) {
     qco::UnrollLoopsForPayloadOptions options;
     llvm::raw_string_ostream stream(options.payloadSpec);
     stream << payload;

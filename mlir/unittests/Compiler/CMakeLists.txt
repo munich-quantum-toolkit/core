@@ -38,7 +38,7 @@ target_link_libraries(
     MQTCoreTestSupport
     GTest::gtest_main
     MQT::CoreQIRJIT
-    MLIRExactUnitaryTest
+    MLIRVerificationTest
     MQTCompilerQDMIAdapter
     MQTCompilerTarget
     MQTCompilerPipeline

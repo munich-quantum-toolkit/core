@@ -63,6 +63,9 @@ target_sources(
     FILES ${MQT_MLIR_SOURCE_INCLUDE_DIR}/mqt/Compiler/QDMIAdapter.h)
 
 # Build the compiler program model and OpenQASM-to-QCO path
+# Reading a Cap'n Proto root can throw before jeff-mlir sees the message.
+set(LLVM_REQUIRES_EH ON)
+set(LLVM_REQUIRES_RTTI ON)
 add_mlir_library(
   MQTCompilerPrograms
   EXCLUDE_FROM_LIBMLIR
@@ -109,6 +112,8 @@ add_mlir_library(
   MLIRTransforms)
 
 mqt_mlir_target_use_project_options(MQTCompilerPrograms)
+unset(LLVM_REQUIRES_RTTI)
+unset(LLVM_REQUIRES_EH)
 
 target_sources(
   MQTCompilerPrograms
@@ -149,6 +154,7 @@ add_mlir_library(
   MLIRJeffToQCO
   MQTCompilerPrograms
   MQTCompilerTarget
+  MQTCompilerVerification
   MQT::MLIRSupport)
 
 mqt_mlir_target_use_project_options(MQTCompilerPipeline)

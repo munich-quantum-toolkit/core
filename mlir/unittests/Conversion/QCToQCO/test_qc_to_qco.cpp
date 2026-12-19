@@ -2888,11 +2888,6 @@ TEST_F(QCToQCORegressionTest, RejectsBorrowedRegisterAliasingBeforeRewriting) {
         }
       })mlir",
       R"mlir(module {
-        func.func private @helper(%reg: memref<?x!qc.qubit>) {
-          return
-        }
-      })mlir",
-      R"mlir(module {
         func.func private @helper(%reg: memref<2x!qc.qubit, "device">) {
           return
         }

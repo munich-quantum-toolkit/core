@@ -10,11 +10,13 @@
 
 #include "mqt/Conversion/JeffToQCO/JeffToQCO.h"
 #include "mqt/Conversion/QCOToJeff/QCOToJeff.h"
+#include "mqt/Conversion/QCOToQC/QCOToQC.h"
 #include "mqt/Conversion/QCToQCO/QCToQCO.h"
 #include "mqt/Dialect/CBit/IR/CBitDialect.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -23,6 +25,7 @@
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Support/Passes.h"
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
@@ -839,6 +842,33 @@ TEST_F(JeffRoundTripTest, RoundTripsSwapAtBinaryControlLimit) {
   }
 }
 
+TEST_F(JeffRoundTripTest, PreservesControlledXZWireOrder) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> (i1, i1, i1) {
+        %x = jeff.qubit_alloc : !jeff.qubit
+        %z = jeff.qubit_alloc : !jeff.qubit
+        %c = jeff.qubit_alloc : !jeff.qubit
+        %one = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %c : !jeff.qubit
+        %pi = jeff.float_const64(3.141592653589793) : f64
+        %a:2, %b = jeff.ppr(%pi, [1, 3]) {is_adjoint = false, num_ctrls = 1 : i8, power = 1 : i8} %x, %z ctrls(%one) : !jeff.qubit, !jeff.qubit ctrls !jeff.qubit
+        %r = jeff.qubit_measure %a#0 : i1
+        %s = jeff.qubit_measure %a#1 : i1
+        %t = jeff.qubit_measure %b : i1
+        return %r, %s, %t : i1, i1, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto histogram =
+      qco::sample(program->lookupSymbol<func::FuncOp>("main"), 16, 17);
+  ASSERT_TRUE(succeeded(histogram));
+  EXPECT_EQ(histogram->at("101"), 16);
+  EXPECT_TRUE(succeeded(convertQCOToJeff(*program)));
+}
+
 TEST_F(JeffRoundTripTest, KeepsWideCustomAndPauliProductGatesCompact) {
   auto program = qco::QCOProgramBuilder::build(
       context.get(), [](qco::QCOProgramBuilder& builder) {
@@ -1547,11 +1577,371 @@ TEST(JeffRoundTripRegressionTest, CapturesHelperArgumentsInLoop) {
   EXPECT_EQ(histogram->at("1"), 16);
 }
 
+TEST_F(JeffRoundTripTest, ReordersRegisterSlicesAndReleasesLastMeasurement) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %i = jeff.int_const32(0) : i32
+        %j = jeff.int_const32(1) : i32
+        %a = jeff.qubit_alloc : !jeff.qubit
+        %b = jeff.qubit_alloc : !jeff.qubit
+        %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
+        %reg = jeff.qureg_create %x, %b : !jeff.qureg<2>
+        %r, %tail = jeff.qureg_extract_slice(%j, %j) %reg : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %s, %head = jeff.qureg_extract_slice(%i, %j) %r : (!jeff.qureg<2>, i32, i32) -> (!jeff.qureg<2>, !jeff.qureg<?>)
+        %t = jeff.qureg_insert_slice(%j) %s %head : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %u = jeff.qureg_insert_slice(%i) %t %tail : (!jeff.qureg<2>, i32, !jeff.qureg<?>) -> !jeff.qureg<2>
+        %v, %q = jeff.qureg_extract_index(%j) %u : (!jeff.qureg<2>, i32) -> (!jeff.qureg<2>, !jeff.qubit)
+        %bit = jeff.qubit_measure %q : i1
+        jeff.qureg_free %v : !jeff.qureg<2>
+        return %bit : i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  auto overlap = OwningOpRef<ModuleOp>(program->clone());
+  auto cuts = overlap->lookupSymbol<func::FuncOp>("main")
+                  .getOps<mlir::jeff::QuregExtractSliceOp>();
+  auto first = *cuts.begin();
+  auto second = *std::next(cuts.begin());
+  second.getStartMutable().set(first.getStart());
+  EXPECT_TRUE(failed(convertJeffToQCO(*overlap)));
+
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto copy = OwningOpRef<ModuleOp>(program->clone());
+  ASSERT_TRUE(succeeded(convertQCOToJeff(*copy)));
+  ASSERT_TRUE(deserialize(context.get(), serialize(*copy)));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  EXPECT_EQ(llvm::range_size(main.getOps<qc::DeallocOp>()), 2U);
+}
+
+TEST_F(JeffRoundTripTest, ResolvesBorrowedSliceLength) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%n: i32, %start: i32, %width: i32) -> i32 {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r, %part = jeff.qureg_extract_slice(%start, %width) %reg : (!jeff.qureg<?>, i32, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %s, %len = func.call @length(%part) : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        %out = jeff.qureg_insert_slice(%start) %r %s : (!jeff.qureg<?>, i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %len : i32
+      }
+      func.func @length(%r: !jeff.qureg<?>) -> (!jeff.qureg<?>, i32) {
+        %s, %n = jeff.qureg_length %r : (!jeff.qureg<?>) -> (!jeff.qureg<?>, i32)
+        return %s, %n : !jeff.qureg<?>, i32
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = program->lookupSymbol<func::FuncOp>("main");
+  auto call = *main.getOps<func::CallOp>().begin();
+  ASSERT_EQ(call.getNumOperands(), 2U);
+  auto width = call.getOperand(1).getDefiningOp<arith::IndexCastOp>();
+  ASSERT_TRUE(width);
+  EXPECT_EQ(width.getIn(), main.getArgument(2));
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+}
+
+TEST_F(JeffRoundTripTest, BorrowsRegisterAllocatedByHelper) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %n = arith.constant 2 : i32
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %reg, %wire = func.call @fresh(%n, %q) : (i32, !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %wire : !jeff.qubit
+        %out, %bit = func.call @read(%reg, %i) : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, i1)
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %bit : i1
+      }
+      func.func @fresh(%n: i32, %q: !jeff.qubit) -> (!jeff.qureg<?>, !jeff.qubit) {
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %wire = jeff.qubit_reset %q : !jeff.qubit
+        return %reg, %wire : !jeff.qureg<?>, !jeff.qubit
+      }
+      func.func @read(%reg: !jeff.qureg<?>, %i: i32) -> (!jeff.qureg<?>, i1) {
+        %rest, %q = jeff.qureg_extract_index(%i) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %out = jeff.qureg_insert_index(%i) %rest %wire : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out, %bit : !jeff.qureg<?>, i1
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  PassManager pm(context.get());
+  pm.addPass(createJeffToQCO());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  ASSERT_TRUE(succeeded(pm.run(*program)));
+  auto fresh = program->lookupSymbol<func::FuncOp>("fresh");
+  ASSERT_TRUE(fresh);
+  ASSERT_EQ(fresh.getNumArguments(), 3U);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(fresh.getArgument(1).getType()));
+  auto read = program->lookupSymbol<func::FuncOp>("read");
+  ASSERT_TRUE(read);
+  EXPECT_TRUE(isa<mlir::jeff::QuregType>(read.getArgument(0).getType()));
+}
+
+TEST_F(JeffRoundTripTest, BorrowsReturnedAllocationsAcrossSharedCalls) {
+  for (bool measure : {false, true}) {
+    SCOPED_TRACE(measure);
+    const std::string source =
+        R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() -> i1 {
+        %q = func.call @outer() : () -> !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        return %bit : i1
+      }
+      func.func @outer() -> !jeff.qubit {
+        %a = func.call @pair() : () -> !jeff.qubit
+        %b = func.call @pair() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @pair() -> !jeff.qubit {
+        %a = func.call @new() : () -> !jeff.qubit
+        %b = func.call @new() : () -> !jeff.qubit
+        jeff.qubit_free %a : !jeff.qubit
+        return %b : !jeff.qubit
+      }
+      func.func @new() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+    )mlir" +
+        std::string(measure ? R"mlir(
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        return %wire : !jeff.qubit)mlir"
+                            : "return %q : !jeff.qubit") +
+        R"mlir(
+      }
+    })mlir";
+    auto program = parseSourceString<ModuleOp>(source, context.get());
+    ASSERT_TRUE(program);
+    ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+    ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+    auto main = mlir::mqt::getEntryPoint(*program);
+    EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qco::AllocOp>()));
+    if (measure) {
+      auto leaf = program->lookupSymbol<func::FuncOp>("new");
+      ASSERT_TRUE(leaf);
+      EXPECT_EQ(leaf.getNumArguments(), 1U);
+      EXPECT_TRUE(llvm::hasSingleElement(leaf.getOps<qco::MeasureOp>()));
+      EXPECT_EQ(llvm::range_size(program->getOps<func::FuncOp>()), 4U);
+    } else {
+      EXPECT_TRUE(llvm::hasSingleElement(program->getOps<func::FuncOp>()));
+    }
+  }
+}
+
+TEST_F(JeffRoundTripTest, RejectsUnrepresentableReturnedStorage) {
+  const auto rejects = [&](const std::string& helper, const char* message) {
+    auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        jeff.qureg_free %r : !jeff.qureg<?>
+        return
+      }
+    )mlir" + helper + "}",
+                                               context.get());
+    ASSERT_TRUE(program);
+    std::string diagnostics;
+    ScopedDiagnosticHandler handler(context.get(), [&](Diagnostic& diagnostic) {
+      diagnostics += diagnostic.str();
+      return success();
+    });
+    EXPECT_TRUE(failed(convertJeffToQCO(*program)));
+    EXPECT_NE(diagnostics.find(message), std::string::npos) << diagnostics;
+  };
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %bit = jeff.qubit_measure %q : i1
+        %one = arith.constant 1 : i32
+        %two = arith.constant 2 : i32
+        %size = jeff.int_select %bit, %one, %two : i32, i32 -> i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "computable by the caller");
+  rejects(R"mlir(
+      func.func @fresh() -> (!jeff.qureg<?> {test.resource}) {
+        %size = arith.constant 2 : i32
+        %r = jeff.qureg_alloc(%size) : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "cannot redistribute attributes");
+  rejects(R"mlir(
+      func.func @fresh() -> !jeff.qureg<?> {
+        %r = func.call @fresh() : () -> !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+    )mlir",
+          "nonrecursive helper");
+}
+
+TEST_F(JeffRoundTripTest, SharesHelpersAcrossDynamicRegisterViews) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%i: i32) -> i1 {
+        %first = func.call @suffix(%i) : (i32) -> !jeff.qureg<?>
+        %second = func.call @suffix(%i) : (i32) -> !jeff.qureg<?>
+        %a = func.call @mark(%first) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @mark(%second) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %a : !jeff.qureg<?>
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %b : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %wire, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %out = jeff.qureg_insert_index(%zero) %rest %wire : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        jeff.qureg_free %out : !jeff.qureg<?>
+        return %bit : i1
+      }
+      func.func @suffix(%cut: i32) -> !jeff.qureg<?> {
+        %n = arith.constant 3 : i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %l, %r = jeff.qureg_split(%cut) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %zero = arith.constant 0 : i32
+        %a, %b = jeff.qureg_split(%zero) %l : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        jeff.qureg_free %a : !jeff.qureg<?>
+        jeff.qureg_free %b : !jeff.qureg<?>
+        return %r : !jeff.qureg<?>
+      }
+      func.func @mark(%reg: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out = jeff.qureg_insert_index(%zero) %rest %one : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  EXPECT_FALSE(program->lookupSymbol("suffix"));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::SplitOp>()), 4U);
+  PassManager lower(context.get());
+  lower.addPass(createQCOToQC());
+  ASSERT_TRUE(succeeded(lower.run(*program)));
+  auto calls = main.getOps<func::CallOp>();
+  ASSERT_EQ(llvm::range_size(calls), 2U);
+  EXPECT_EQ((*calls.begin()).getCallee(),
+            (*std::next(calls.begin())).getCallee());
+  EXPECT_EQ(llvm::range_size(program->getOps<func::FuncOp>()), 2U);
+  PassManager restore(context.get());
+  restore.addPass(createQCToQCO());
+  restore.addPass(createQCOToJeff());
+  EXPECT_TRUE(succeeded(restore.run(*program)));
+}
+
+TEST_F(JeffRoundTripTest, ComposesReturnedViewsBeforeReplayingCalls) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main(%cut: i32) {
+        %n = arith.constant 2 : i32
+        %left = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %right = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %r = jeff.qureg_join %left %right : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %v = func.call @cancel(%cut, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %a = func.call @twice(%cut, %v) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @twice(%cut, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qureg_free %b : !jeff.qureg<?>
+        return
+      }
+      func.func @cancel(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a = func.call @exchange(%i, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @exchange(%i, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @exchange(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a, %tail = jeff.qureg_split(%i) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %b, %c = jeff.qureg_split(%i) %tail : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %ac = jeff.qureg_join %a %c : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %out = jeff.qureg_join %b %ac : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+      func.func @twice(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %a = func.call @rotate(%i, %r) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        %b = func.call @rotate(%i, %a) : (i32, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @rotate(%i: i32, %r: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %l, %h = jeff.qureg_split(%i) %r : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %v = jeff.qureg_join %h %l : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        return %v : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::SplitOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<qtensor::JoinOp>()), 2U);
+  EXPECT_TRUE(main.getOps<func::CallOp>().empty());
+}
+
+TEST_F(JeffRoundTripTest, PreservesWorkOnBothSidesOfAView) {
+  auto program = parseSourceString<ModuleOp>(R"mlir(
+    module attributes {jeff.entrypoint = 0 : ui16} {
+      func.func @main() {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %reg = func.call @rotate(%q) : (!jeff.qubit) -> !jeff.qureg<?>
+        jeff.qureg_free %reg : !jeff.qureg<?>
+        return
+      }
+      func.func @rotate(%q: !jeff.qubit) -> !jeff.qureg<?> {
+        %n = arith.constant 3 : i32
+        %one = arith.constant 1 : i32
+        %w, %bit = jeff.qubit_measure_nd %q : !jeff.qubit, i1
+        %cut = jeff.int_select %bit, %one, %n : i32, i32 -> i32
+        %reg = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %a = func.call @mark(%reg) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        %l, %r = jeff.qureg_split(%cut) %a : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qureg<?>)
+        %rot = jeff.qureg_join %r %l : (!jeff.qureg<?>, !jeff.qureg<?>) -> !jeff.qureg<?>
+        jeff.qubit_free %w : !jeff.qubit
+        %b = func.call @mark(%rot) : (!jeff.qureg<?>) -> !jeff.qureg<?>
+        return %b : !jeff.qureg<?>
+      }
+      func.func @mark(%reg: !jeff.qureg<?>) -> !jeff.qureg<?> {
+        %zero = arith.constant 0 : i32
+        %rest, %q = jeff.qureg_extract_index(%zero) %reg : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %one = jeff.x {num_ctrls = 0 : i8, is_adjoint = false, power = 1 : i8} %q : !jeff.qubit
+        %out = jeff.qureg_insert_index(%zero) %rest %one : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        return %out : !jeff.qureg<?>
+      }
+    })mlir",
+                                             context.get());
+  ASSERT_TRUE(program);
+  ASSERT_TRUE(succeeded(convertJeffToQCO(*program)));
+  ASSERT_TRUE(succeeded(qco::verifyLinearity(*program)));
+  auto main = mlir::mqt::getEntryPoint(*program);
+  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::JoinOp>()));
+  EXPECT_EQ(llvm::range_size(main.getOps<func::CallOp>()), 2U);
+  PassManager pm(context.get());
+  pm.addPass(createQCOToQC());
+  pm.addPass(createQCToQCO());
+  pm.addPass(createQCOToJeff());
+  EXPECT_TRUE(succeeded(pm.run(*program)));
+}
+
 TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
   auto program = parseSourceString<ModuleOp>(R"mlir(
-    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read"]} {
+    module attributes {jeff.entrypoint = 0 : ui16, jeff.strings = ["main", "read", "fresh", "alloc"]} {
       func.func @main() -> tensor<1xi1> {
-        %q = jeff.qubit_alloc : !jeff.qubit
+        %q = func.call @fresh() : () -> !jeff.qubit
         %wire, %bit = func.call @read(%q) {
           res_attrs = [{tag = "wire"}, {tag = "bit"}]
         } : (!jeff.qubit) -> (!jeff.qubit, i1)
@@ -1572,6 +1962,17 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
         %out, %bit = jeff.qubit_measure_nd %one : !jeff.qubit, i1
         return %out, %bit : !jeff.qubit, i1
       }
+      func.func @fresh() -> !jeff.qubit {
+        %ancilla = func.call @alloc() : () -> !jeff.qubit
+        %q = func.call @alloc() : () -> !jeff.qubit
+        jeff.qubit_free %ancilla : !jeff.qubit
+        return %q : !jeff.qubit
+      }
+      func.func @alloc() -> !jeff.qubit {
+        %q = jeff.qubit_alloc : !jeff.qubit
+        %zero = jeff.qubit_reset %q : !jeff.qubit
+        return %zero : !jeff.qubit
+      }
     })mlir",
                                              context.get());
   ASSERT_TRUE(program);
@@ -1582,8 +1983,11 @@ TEST_F(JeffRoundTripTest, FeedsHelperMeasurementIntoDefaultBranch) {
   EXPECT_TRUE(helper.getResultAttr(0, "test.bit"));
   EXPECT_TRUE(helper.getResultAttr(1, "test.wire"));
   auto main = program->lookupSymbol<func::FuncOp>("main");
-  auto call = *main.getOps<func::CallOp>().begin();
-  auto attrs = call.getResAttrsAttr();
+  auto calls = main.getOps<func::CallOp>();
+  auto read = llvm::find_if(
+      calls, [](func::CallOp call) { return call.getCallee() == "read"; });
+  ASSERT_NE(read, calls.end());
+  auto attrs = (*read).getResAttrsAttr();
   ASSERT_TRUE(attrs);
   EXPECT_EQ(cast<DictionaryAttr>(attrs[0]).get("tag"),
             StringAttr::get(context.get(), "bit"));
@@ -1621,12 +2025,13 @@ TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   context.loadDialect<qco::QCODialect, arith::ArithDialect, func::FuncDialect,
                       mlir::jeff::JeffDialect>();
   auto program = parseSourceString<ModuleOp>(R"mlir(module {
-    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1) attributes {mqt.entry_point} {
+    func.func @main(%lhs: index, %rhs: index, %n: i32, %m: i32) -> (i1, i1, i32) attributes {mqt.entry_point} {
       %q = qco.alloc : !qco.qubit
       %result = arith.cmpi slt, %lhs, %rhs : index
       %greater = arith.cmpi sgt, %n, %m : i32
+      %flag = arith.extui %greater : i1 to i32
       qco.sink %q : !qco.qubit
-      return %result, %greater : i1, i1
+      return %result, %greater, %flag : i1, i1, i32
     }
   })mlir",
                                              &context);
@@ -1640,6 +2045,9 @@ TEST(JeffRoundTripRegressionTest, PreservesSignedComparisons) {
   EXPECT_EQ(cmp.getOp(), mlir::jeff::IntComparisonOperation::_ltS);
   EXPECT_EQ(cmp.getA(), main.getArgument(3));
   EXPECT_EQ(cmp.getB(), main.getArgument(2));
+  auto flag = ret.getOperand(2).getDefiningOp<mlir::jeff::IntSelectOp>();
+  ASSERT_TRUE(flag);
+  EXPECT_EQ(flag.getCondition(), ret.getOperand(1));
 }
 
 TEST(JeffRoundTripRegressionTest, PreservesPromotedSignedOrdering) {

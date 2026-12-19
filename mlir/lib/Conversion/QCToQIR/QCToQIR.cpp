@@ -30,6 +30,7 @@
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -37,6 +38,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
@@ -109,7 +111,7 @@ static bool collectStaticElements(memref::AllocOp alloc,
 /// while state extraction retains them. It also avoids emitting a store per
 /// element of a runtime-indexed register.
 static void
-prepareAdaptiveResources(Block& entry, LoweringState& state,
+prepareAdaptiveResources(ModuleOp moduleOp, Block& entry, LoweringState& state,
                          const std::optional<PayloadSpecification>& payload) {
   const auto permits = [&](StringRef id) {
     return !payload ||
@@ -128,13 +130,13 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
   bool released = false;
   bool preferDynamic = false;
   bool hasRegisters = false;
-  entry.walk([&](Operation* op) {
+  moduleOp.walk([&](Operation* op) {
     if (auto alloc = dyn_cast<memref::AllocOp>(op);
         alloc && isa<qc::QubitType>(alloc.getType().getElementType()) &&
         alloc.getType().getRank() == 1) {
       hasRegisters = true;
       preferDynamic |= released;
-      if (!alloc.getType().hasStaticShape()) {
+      if (op->getBlock() != &entry || !alloc.getType().hasStaticShape()) {
         state.dynamicQubits = true;
         return WalkResult::interrupt();
       }
@@ -146,6 +148,10 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
         preferDynamic = true;
       }
     } else if (isa<qc::AllocOp>(op)) {
+      if (op->getBlock() != &entry) {
+        state.dynamicQubits = true;
+        return WalkResult::interrupt();
+      }
       preferDynamic |= released;
     } else if (auto free = dyn_cast<memref::DeallocOp>(op)) {
       released |=
@@ -156,7 +162,7 @@ prepareAdaptiveResources(Block& entry, LoweringState& state,
     return WalkResult::advance();
   });
   if (state.dynamicQubits) {
-    // A runtime-sized allocation retains the full register layout.
+    // Scoped allocations need fresh qubits on every execution.
     state.registerQubits.clear();
   } else if (preferDynamic && supports21 &&
              permits("qir.dynamic-qubit-management") &&
@@ -575,20 +581,10 @@ struct ConvertQCMeasureOp final : StatefulOpConversionPattern<MeasureOp> {
                   ConversionPatternRewriter& rewriter) const override {
     auto& state = getState();
     const bool base = state.profile == QIRProfile::Base;
-
     auto returnedResult = state.measuredResults.find(op);
     auto result = resolveRegisterMeasurement(state, op, rewriter);
     if (!result) {
-      if (base || returnedResult != state.measuredResults.end()) {
-        result = getResultPtr(state, op.getOperation(), rewriter);
-      } else {
-        // Non-output results are read into SSA values before the next measure.
-        if (!state.scratchResult) {
-          state.scratchResult =
-              getResultPtr(state, op.getOperation(), rewriter);
-        }
-        result = state.scratchResult;
-      }
+      result = getResultPtr(state, op.getOperation(), rewriter);
     }
 
     if (returnedResult != state.measuredResults.end()) {
@@ -912,6 +908,37 @@ static LogicalResult lowerStructuredControlFlow(ModuleOp moduleOp,
     }
   });
   PatternRewriter rewriter(moduleOp.getContext());
+  // Scoped registers are released in their allocating block. Reclaim their
+  // pointer arrays together before SCF lowering splits that block.
+  moduleOp.walk([&](Block* block) {
+    if (block->isEntryBlock() && isa<func::FuncOp>(block->getParentOp())) {
+      return;
+    }
+    for (auto alloc : block->getOps<memref::AllocOp>()) {
+      if (!isa<qc::QubitType>(alloc.getType().getElementType())) {
+        continue;
+      }
+      // Outside an automatic allocation scope, other stack allocations can
+      // outlive this block. Leave their lifetime to the enclosing scope.
+      if (!isa<scf::ForOp>(block->getParentOp()) &&
+          block
+              ->walk([](Operation* op) {
+                return isa<memref::AllocaOp, cbit::AllocOp, LLVM::AllocaOp>(op)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
+              .wasInterrupted()) {
+        return;
+      }
+      rewriter.setInsertionPoint(alloc);
+      auto saved = LLVM::StackSaveOp::create(
+          rewriter, alloc.getLoc(),
+          LLVM::LLVMPointerType::get(alloc.getContext()));
+      rewriter.setInsertionPoint(block->getTerminator());
+      LLVM::StackRestoreOp::create(rewriter, alloc.getLoc(), saved);
+      break;
+    }
+  });
   for (auto* op : ops) {
     rewriter.setInsertionPoint(op);
     if (failed(applicator.matchAndRewrite(op, rewriter))) {
@@ -971,7 +998,8 @@ private:
     MLIRContext* ctx = &getContext();
     auto moduleOp = getOperation();
     const bool adaptive = profile == QIRProfile::Adaptive;
-    if (failed(mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
+    if (failed(adaptive ? mqt::verifyQuantumAllocations(moduleOp)
+                        : mqt::verifyEntryBlockQuantumAllocations(moduleOp)) ||
         failed(qc::verifyQuantumReleaseOrder(moduleOp))) {
       return failure();
     }
@@ -1017,9 +1045,11 @@ private:
     ConversionTarget target(*ctx);
     QCToQIRTypeConverter typeConverter(ctx);
     target.addLegalDialect<LLVM::LLVMDialect>();
+    target.addLegalDialect<tensor::TensorDialect,
+                           bufferization::BufferizationDialect>();
 
     if (adaptive) {
-      prepareAdaptiveResources(entryPoint.front(), state, *payload);
+      prepareAdaptiveResources(moduleOp, entryPoint.front(), state, *payload);
       RewritePatternSet patterns(ctx);
       cbit::populateCBitDecompositionPatterns(patterns);
       walkAndApplyPatterns(moduleOp,
@@ -1063,12 +1093,10 @@ private:
       // Defer classical memory and index types to final MemRef-to-LLVM
       // lowering.
       target.addDynamicallyLegalDialect<memref::MemRefDialect>(
-          [&](Operation* op) {
-            return llvm::all_of(
+          [](Operation* op) {
+            return llvm::none_of(
                 llvm::concat<Type>(op->getOperandTypes(), op->getResultTypes()),
-                [&](Type type) {
-                  return !isa<MemRefType>(type) || typeConverter.isLegal(type);
-                });
+                isQubitRegister);
           });
       populateQCToQIRPatterns(patterns, typeConverter, ctx, state);
       populatePatterns(patterns, typeConverter, ctx, state);

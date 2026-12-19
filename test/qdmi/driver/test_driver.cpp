@@ -1400,6 +1400,35 @@ TEST(DeviceRegistrationTest, FreshOpenCreatesDistinctSessions) {
               testing::StartsWith("base=legacy-override;"));
 }
 
+TEST(DeviceRegistrationTest, ReservationAppliesToAllPrograms) {
+  registerSessionTestDevice();
+  const auto device =
+      value(qdmi::Session::openDevice("test.session-overrides"));
+  const auto support = value(device.getJobParameterSupport());
+  EXPECT_FALSE(support.seed);
+  EXPECT_TRUE(support.reservationId);
+  const std::array<std::string, 2> programs{"first", "second"};
+  const auto job = value(device.tryPrepareJob(
+      programs, QDMI_PROGRAM_FORMAT_QASM3, {.reservationId = "provider-42"}));
+  ASSERT_TRUE(job.has_value());
+  constexpr auto param = QDMI_JOB_PARAMETER_RESERVATIONID;
+  EXPECT_EQ(QDMI_job_set_parameter(*job, param, 0, nullptr), QDMI_SUCCESS);
+  EXPECT_EQ(value(job->getReservationId()), "provider-42");
+  constexpr auto malformed = std::to_array("a\0b");
+  EXPECT_EQ(
+      QDMI_job_set_parameter(*job, param, malformed.size(), malformed.data()),
+      QDMI_ERROR_INVALIDARGUMENT);
+  value(job->submit());
+  EXPECT_EQ(value(job->getNumPrograms()), programs.size());
+  EXPECT_EQ(value(job->getReservationId()), "provider-42");
+  EXPECT_EQ(errorStatus([&] {
+              return device.trySubmitJob(
+                  "program", QDMI_PROGRAM_FORMAT_QASM3,
+                  {.reservationId = std::string{"a\0b", 3}});
+            }),
+            QDMI_ERROR_INVALIDARGUMENT);
+}
+
 TEST(DeviceRegistrationTest, CustomJobParametersPreserveNativeRepresentations) {
   registerSessionTestDevice();
   const auto device =

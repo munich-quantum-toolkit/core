@@ -606,6 +606,12 @@ static_assert(!std::is_copy_assignable<Session>());
 static_assert(std::is_move_constructible<Session>());
 static_assert(std::is_move_assignable<Session>());
 
+/// Optional job parameters accepted in the current device session.
+struct JobParameterSupport {
+  bool seed = false;
+  bool reservationId = false;
+};
+
 /// Class representing a quantum device.
 ///
 /// This class provides methods to query properties of the device,
@@ -816,13 +822,11 @@ public:
   supportsJob(QDMI_Program_Format format, size_t count,
               const JobParameters& parameters = {}) const;
 
-  /// Checks whether jobs in this session accept a simulator seed.
-  ///
-  /// Creates a temporary job to probe the parameter without submitting it.
-  /// @return false if seeding is unsupported or jobs cannot be configured in
-  /// this session.
+  /// Probe optional job parameters on one temporary, unsubmitted job.
+  /// A session that cannot configure jobs reports neither capability.
   /// @see QDMI_job_set_parameter
-  [[nodiscard]] llvm::Expected<bool> supportsSeed() const;
+  [[nodiscard]] llvm::Expected<JobParameterSupport>
+  getJobParameterSupport() const;
 
   /// Retrieves an existing job by its device-provided ID.
   ///
@@ -950,6 +954,10 @@ public:
 
   /// Returns the explicit base seed of the job.
   [[nodiscard]] llvm::Expected<uint32_t> getSeed() const;
+
+  /// Returns the effective reservation ID, including any provider default.
+  /// @see QDMI_JOB_PROPERTY_RESERVATIONID
+  [[nodiscard]] llvm::Expected<std::string> getReservationId() const;
 
   /// Returns the number of programs in input order.
   [[nodiscard]] llvm::Expected<size_t> getNumPrograms() const;

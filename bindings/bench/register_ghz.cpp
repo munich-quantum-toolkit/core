@@ -14,9 +14,6 @@
 #include "register_benchmark.hpp"
 
 #include "nanobind/nanobind.h"
-#include "nanobind/stl/map.h"         // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string.h"      // NOLINT(misc-include-cleaner)
-#include "nanobind/stl/string_view.h" // NOLINT(misc-include-cleaner)
 
 #include <cstddef>
 
@@ -30,7 +27,8 @@ void registerGHZ(const nb::module_& m) {
   nb::enum_<bench::GHZTopology>(m, "Topology",
                                 "Entangling topology for GHZ preparation.")
       .value("LINEAR", bench::GHZTopology::Linear)
-      .value("STAR", bench::GHZTopology::Star);
+      .value("STAR", bench::GHZTopology::Star)
+      .value("MEASUREMENT_BASED", bench::GHZTopology::MeasurementBased);
   nb::enum_<bench::GHZBasis>(m, "Basis",
                              "Measurement basis for GHZ verification.")
       .value("Z", bench::GHZBasis::Z)
@@ -46,17 +44,7 @@ void registerGHZ(const nb::module_& m) {
       .def_ro("basis", &bench::GHZOptions::basis, "The measurement basis.");
 
   auto ghz = nb::class_<bench::GHZ>(m, "GHZ", "A validated GHZ benchmark.");
-  ghz.def("__init__", benchmarkInit(&bench::GHZ::create), "options"_a)
-      .def_prop_ro("options", &bench::GHZ::options,
-                   nb::rv_policy::reference_internal,
-                   "The resolved benchmark parameters.")
-      .def_prop_ro("output", &bench::GHZ::output,
-                   nb::rv_policy::reference_internal,
-                   "The logical output register.")
-      .def("probability", benchmarkOutcome(&bench::GHZ::probability),
-           "outcome"_a, "Return the ideal probability of an outcome.")
-      .def("evaluate", benchmarkMethod(&bench::GHZ::evaluate), "counts"_a,
-           "Compare sampled counts with the ideal distribution.");
+  registerBenchmarkAPI(ghz);
   registerBenchmarkIO(ghz, &bench::ghzFromInstanceSpecificationJSON,
                       &bench::ghzFromManifestJSON);
 }

@@ -99,6 +99,7 @@ intersphinx_mapping = {
     "numpy": ("https://numpy.org/doc/stable/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit", None),
     "pennylane": ("https://docs.pennylane.ai/en/stable/", None),
+    "pennylane2": ("https://docs.pennylane.ai/en/latest/", None),
     "mqt": ("https://mqt.readthedocs.io/stable", None),
     "ddsim": ("https://mqt.readthedocs.io/projects/ddsim/stable", None),
     "qmap": ("https://mqt.readthedocs.io/projects/qmap/stable", None),
@@ -129,7 +130,7 @@ nb_mime_priority_overrides = [("llms-markdown", "text/plain", 0)]
 class CDAStyle(UnsrtStyle):
     """Custom style for including PDF links."""
 
-    def format_url(self, _e: Entry) -> HRef:  # ruff:ignore[no-self-use]
+    def format_url(self, _e: Entry) -> HRef:  # ruff:ignore[unused-self]
         """Format URL field as a link to the PDF.
 
         Returns:
@@ -180,7 +181,7 @@ napoleon_numpy_docstring = False
 nitpick_ignore_regex = [
     ("py:(class|obj)", r"_(?:Owner|Result)"),
     # Compiler signature aliases are private stub types, not runtime classes.
-    ("py:class", r"_(CompilerInput|CompilerInputT|CompilerTarget|CompilerOutput|CompileOptions|ProgramT|SourceT)"),
+    ("py:class", r"_(CompilerInputT?|CompilerTarget|CompilerOutput|CompileOptions|VerifyOptions|ProgramT|SourceT)"),
     ("py:(class|obj)", r"_TargetResult(?:T_co)?"),
     ("py:class", r"qiskit\.result\.models\.ExperimentResult"),
     ("py:class", r"cudaq\._experimental\.CustomTarget"),
@@ -190,8 +191,8 @@ nitpick_ignore_regex = [
     ),
     ("py:class", r"Ellipsis"),
     ("py:class", r"ParametersType"),
-    ("py:class", r"pennylane\.tape\.QuantumScriptOrBatch"),
-    ("py:class", r"pennylane\.typing\.(Result|ResultBatch)"),
+    ("py:class", r"pennylane2\.core\.(qscript\.)?QuantumScript(OrBatch)?"),
+    ("py:class", r"pennylane2\.typing\.(Result|ResultBatch)"),
     ("py:class", r"qiskit\.primitives\.containers\.EstimatorPubLike"),
     # PennyLane inherits these unqualified references without exporting their targets.
     ("py:class", r"DeviceCapabilities"),

@@ -19,6 +19,8 @@ __lazy_modules__ = {
     "numpy",
     "pennylane",
     "pennylane.measurements",
+    "pennylane2",
+    "pennylane2.measurements",
 }
 
 from contextlib import contextmanager
@@ -26,22 +28,28 @@ from time import monotonic
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
-from pennylane import math
-from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
 
 from mqt.core.mlir._pennylane import samples
 from mqt.core.mlir._qdmi import Readout
+from mqt.core.plugins.pennylane import _USE_PENNYLANE2
 from mqt.core.plugins.pennylane.exceptions import PennyLaneExecutionError
 from mqt.core.plugins.qdmi_batch import Batch, BatchEntry, JobAttempt
 from mqt.core.qdmi import Job
 
+if TYPE_CHECKING or _USE_PENNYLANE2:
+    from pennylane2 import math
+    from pennylane2.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
+else:
+    from pennylane import math
+    from pennylane.measurements import CountsMP, ExpectationMP, ProbabilityMP, VarianceMP
+
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Sequence
 
-    from pennylane.measurements import SampleMeasurement
-    from pennylane.tape import QuantumScript
-    from pennylane.typing import Result, ResultBatch
-    from pennylane.wires import Wires
+    from pennylane2.core.measurements import SampleMeasurement
+    from pennylane2.core.qscript import QuantumScript
+    from pennylane2.typing import Result, ResultBatch
+    from pennylane2.wires import Wires
 
     from mqt.core.mlir import CompiledProgram
     from mqt.core.plugins.pennylane.device import QDMIDevice
@@ -153,7 +161,7 @@ class PennyLaneJob:
     def _counts(measurement: CountsMP, wires: Wires, counts: dict[str, int]) -> object:
         if not measurement.all_outcomes and measurement.obs is None and measurement.eigvals() is None:
             return counts
-        # PennyLane needs explicit wires to include unobserved outcomes.
+        # PennyLane 2.0.0b1 loses the wire order without explicit wires (PennyLaneAI/pennylane#10677).
         processor = measurement if measurement.wires else CountsMP(wires=wires, all_outcomes=measurement.all_outcomes)
         return processor.process_counts(counts, wires)
 
