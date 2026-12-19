@@ -215,319 +215,162 @@ std::string conditionalFormat(const Complex& a, const bool formatAsPolar) {
   return result;
 }
 namespace {
-template <class Node>
-raw_ostream& header(const Edge<Node>& e, raw_ostream& os, bool edgeLabels,
-                    bool formatAsPolar) {
-  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
-  os << "root [label=\"\",shape=point,style=invis]\n";
-  os << "t [label=<<font "
-        "point-size=\"20\">1</"
-        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
-  os << "root->" << (e.isTerminal() ? "t" : "0");
-  os << "[penwidth=\"" << thicknessFromMagnitude(e.w) << "\",tooltip=\""
-     << conditionalFormat(e.w, formatAsPolar) << "\"";
-  if (!e.w.exactlyOne()) {
-    os << ",style=dashed";
-  }
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;"
-       << conditionalFormat(e.w, formatAsPolar) << "</font>>";
-  }
-
-  os << "]\n";
-
-  return os;
-}
-template <class Node>
-raw_ostream& coloredHeader(const Edge<Node>& e, raw_ostream& os,
-                           bool edgeLabels, bool formatAsPolar = true) {
-  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
-  os << "root [label=\"\",shape=point,style=invis]\n";
-  os << "t [label=<<font "
-        "point-size=\"20\">1</"
-        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
-
-  const auto mag = thicknessFromMagnitude(e.w);
-  const auto color = colorFromPhase(e.w);
-  os << "root->" << (e.isTerminal() ? "t" : "0");
-  os << "[penwidth=\"" << mag << "\",tooltip=\""
-     << conditionalFormat(e.w, formatAsPolar) << "\",color=\"" << color << "\"";
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;"
-       << conditionalFormat(e.w, formatAsPolar) << "</font>>";
-  }
-  os << "]\n";
-  return os;
-}
-template <class Node>
-raw_ostream& memoryHeader(const Edge<Node>& e, raw_ostream& os,
-                          bool edgeLabels) {
-  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n";
-  os << "root [label=\"\",shape=point,style=invis]\n";
-  os << "t [label=<<font "
-        "point-size=\"20\">1</"
-        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n";
-
-  os << "root->" << (e.isTerminal() ? "t" : "0");
-  return memoryAttributes(os, e.w, edgeLabels);
+llvm::StringRef zeroMarker(bool zero) {
+  return zero ? "&nbsp;0 " : R"(<font color="white">&nbsp;0 </font>)";
 }
 
-raw_ostream& modernNode(const mEdge& e, const size_t nodeId, raw_ostream& os,
-                        const bool formatAsPolar) {
+void modernNode(const mEdge& e, size_t nodeId, raw_ostream& os,
+                bool formatAsPolar) {
   os << nodeId << "[label=<";
   os << R"(<font point-size="10"><table border="1" cellspacing="0" cellpadding="2" style="rounded">)";
-  os << R"(<tr><td colspan="2" rowspan="2" port="0" href="javascript:;" border="0" tooltip=")"
-     << conditionalFormat(e.p->e[0].w, formatAsPolar) << "\">"
-     << (e.p->e[0].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : "<font color=\"white\">&nbsp;0 </font>")
-     << R"(</td><td sides="R"></td><td sides="L"></td>)"
-     << R"(<td colspan="2" rowspan="2" port="1" href="javascript:;" border="0" tooltip=")"
-     << conditionalFormat(e.p->e[1].w, formatAsPolar) << "\">"
-     << (e.p->e[1].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : "<font color=\"white\">&nbsp;0 </font>")
-     << R"(</td></tr>)";
-  os << R"(<tr><td sides="R"></td><td sides="L"></td></tr>)";
+  const auto port = [&](size_t i) {
+    const auto& weight = e.p->e[i].w;
+    os << R"(<td colspan="2" rowspan="2" port=")" << i
+       << R"(" href="javascript:;" border="0" tooltip=")"
+       << conditionalFormat(weight, formatAsPolar) << "\">"
+       << zeroMarker(weight.approximatelyZero()) << "</td>";
+  };
+  const auto row = [&](size_t first) {
+    os << "<tr>";
+    port(first);
+    os << R"(<td sides="R"></td><td sides="L"></td>)";
+    port(first + 1);
+    os << R"(</tr><tr><td sides="R"></td><td sides="L"></td></tr>)";
+  };
+  row(0);
   os << R"(<tr><td colspan="2" sides="B"></td><td colspan="2" rowspan="2" border="0"><font point-size="24">q<sub><font point-size="16">)"
-     << static_cast<std::size_t>(e.p->v)
+     << static_cast<size_t>(e.p->v)
      << R"(</font></sub></font></td><td colspan="2" sides="B"></td></tr>)";
   os << R"(<tr><td sides="T" colspan="2"></td><td sides="T" colspan="2"></td></tr>)";
-  os << R"(<tr><td colspan="2" rowspan="2" port="2" href="javascript:;" border="0" tooltip=")"
-     << conditionalFormat(e.p->e[2].w, formatAsPolar) << "\">"
-     << (e.p->e[2].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : "<font color=\"white\">&nbsp;0 </font>")
-     << R"(</td><td sides="R"></td><td sides="L"></td>)"
-     << R"(<td colspan="2" rowspan="2" port="3" href="javascript:;" border="0" tooltip=")"
-     << conditionalFormat(e.p->e[3].w, formatAsPolar) << "\">"
-     << (e.p->e[3].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : "<font color=\"white\">&nbsp;0 </font>")
-     << "</td></tr>";
-  os << R"(<tr><td sides="R"></td><td sides="L"></td></tr>)";
-  os << "</table></font>>,tooltip=\"q" << static_cast<std::size_t>(e.p->v)
+  row(2);
+  os << "</table></font>>,tooltip=\"q" << static_cast<size_t>(e.p->v)
      << "\"]\n";
-  return os;
 }
-raw_ostream& modernNode(const vEdge& e, const size_t nodeId, raw_ostream& os,
-                        const bool formatAsPolar) {
+
+void modernNode(const vEdge& e, size_t nodeId, raw_ostream& os,
+                bool formatAsPolar) {
   os << nodeId << "[label=<";
   os << R"(<font point-size="8"><table border="1" cellspacing="0" cellpadding="0" style="rounded">)";
   os << R"(<tr><td colspan="2" border="0" cellpadding="1"><font point-size="20">q<sub><font point-size="12">)"
-     << static_cast<std::size_t>(e.p->v)
-     << R"(</font></sub></font></td></tr><tr>)";
-  os << R"(<td height="6" width="14" port="0" tooltip=")"
-     << conditionalFormat(e.p->e[0].w, formatAsPolar)
-     << R"(" href="javascript:;" sides="RT">)"
-     << (e.p->e[0].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : R"(<font color="white">&nbsp;0 </font>)")
-     << "</td>";
-  os << R"(<td height="6" width="14" port="1" tooltip=")"
-     << conditionalFormat(e.p->e[1].w, formatAsPolar)
-     << R"(" href="javascript:;" sides="LT">)"
-     << (e.p->e[1].w.approximatelyZero()
-             ? "&nbsp;0 "
-             : R"(<font color="white">&nbsp;0 </font>)")
-     << "</td>";
-  os << "</tr></table></font>>,tooltip=\"q" << static_cast<std::size_t>(e.p->v)
+     << static_cast<size_t>(e.p->v) << R"(</font></sub></font></td></tr><tr>)";
+  for (size_t i = 0; i < e.p->e.size(); ++i) {
+    const auto& weight = e.p->e[i].w;
+    os << R"(<td height="6" width="14" port=")" << i << R"(" tooltip=")"
+       << conditionalFormat(weight, formatAsPolar)
+       << R"(" href="javascript:;" sides=")" << (i == 0 ? "RT" : "LT") << "\">"
+       << zeroMarker(weight.approximatelyZero()) << "</td>";
+  }
+  os << "</tr></table></font>>,tooltip=\"q" << static_cast<size_t>(e.p->v)
      << "\"]\n";
-  return os;
 }
-raw_ostream& classicNode(const mEdge& e, const size_t nodeId, raw_ostream& os,
-                         const bool formatAsPolar) {
-  os << nodeId << "[shape=circle, width=0.53, fixedsize=true, label=<";
-  os << R"(<font point-size="6"><table border="0" cellspacing="0" cellpadding="0">)";
-  os << R"(<tr><td colspan="4"><font point-size="18">q<sub><font point-size="10">)"
-     << static_cast<std::size_t>(e.p->v)
-     << R"(</font></sub></font></td></tr><tr>)";
-  os << R"(<td port="0" tooltip=")"
-     << conditionalFormat(e.p->e[0].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[0].w.approximatelyZero()) {
-    os << R"(<font point-size="8">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << "<td></td><td></td>";
-  os << R"(<td port="3" tooltip=")"
-     << conditionalFormat(e.p->e[3].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[3].w.approximatelyZero()) {
-    os << R"(<font point-size="8">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << "</tr><tr><td></td>";
-  os << R"(<td port="1" tooltip=")"
-     << conditionalFormat(e.p->e[1].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[1].w.approximatelyZero()) {
-    os << R"(<font point-size="8">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << R"(<td port="2" tooltip=")"
-     << conditionalFormat(e.p->e[2].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[2].w.approximatelyZero()) {
-    os << R"(<font point-size="8">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << "<td></td></tr></table></font>>,tooltip=\"q"
-     << static_cast<std::size_t>(e.p->v) << "\"]\n";
-  return os;
-}
-raw_ostream& classicNode(const vEdge& e, const size_t nodeId, raw_ostream& os,
-                         const bool formatAsPolar) {
-  os << nodeId << "[shape=circle, width=0.46, fixedsize=true, label=<";
-  os << R"(<font point-size="6"><table border="0" cellspacing="0" cellpadding="0">)";
-  os << R"(<tr><td colspan="2"><font point-size="18">q<sub><font point-size="10">)"
-     << static_cast<std::size_t>(e.p->v)
-     << R"(</font></sub></font></td></tr><tr>)";
-  os << R"(<td port="0" tooltip=")"
-     << conditionalFormat(e.p->e[0].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[0].w.approximatelyZero()) {
-    os << R"(<font point-size="10">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << R"(<td port="1" tooltip=")"
-     << conditionalFormat(e.p->e[1].w, formatAsPolar)
-     << R"(" href="javascript:;">)";
-  if (e.p->e[1].w.approximatelyZero()) {
-    os << R"(<font point-size="10">&nbsp;0 </font>)";
-  } else {
-    os << R"(<font color="white">&nbsp;0 </font>)";
-  }
-  os << "</td>";
-  os << "</tr></table></font>>,tooltip=\"q" << static_cast<std::size_t>(e.p->v)
-     << "\"]\n";
-  return os;
-}
+
 template <class Node>
-raw_ostream& memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
-  constexpr std::size_t n = std::tuple_size_v<decltype(e.p->e)>;
+void classicNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os,
+                 bool formatAsPolar) {
+  os << nodeId << "[shape=circle, width=" << (IsVector<Node> ? "0.46" : "0.53")
+     << ", fixedsize=true, label=<";
+  os << R"(<font point-size="6"><table border="0" cellspacing="0" cellpadding="0">)";
+  os << R"(<tr><td colspan=")" << e.p->e.size()
+     << R"("><font point-size="18">q<sub><font point-size="10">)"
+     << static_cast<size_t>(e.p->v) << R"(</font></sub></font></td></tr><tr>)";
+  const auto port = [&](size_t i) {
+    const auto& weight = e.p->e[i].w;
+    os << R"(<td port=")" << i << R"(" tooltip=")"
+       << conditionalFormat(weight, formatAsPolar)
+       << R"(" href="javascript:;">)";
+    if (weight.approximatelyZero()) {
+      os << R"(<font point-size=")" << (IsVector<Node> ? 10 : 8)
+         << R"(">&nbsp;0 </font>)";
+    } else {
+      os << R"(<font color="white">&nbsp;0 </font>)";
+    }
+    os << "</td>";
+  };
+  port(0);
+  if constexpr (IsVector<Node>) {
+    port(1);
+  } else {
+    os << "<td></td><td></td>";
+    port(3);
+    os << "</tr><tr><td></td>";
+    port(1);
+    port(2);
+    os << "<td></td>";
+  }
+  os << "</tr></table></font>>,tooltip=\"q" << static_cast<size_t>(e.p->v)
+     << "\"]\n";
+}
+
+template <class Node>
+void memoryNode(const Edge<Node>& e, size_t nodeId, raw_ostream& os) {
+  const auto n = e.p->e.size();
   os << nodeId << "[label=<";
   os << R"(<font point-size="10"><table border="1" cellspacing="0" cellpadding="2" style="rounded">)";
   os << R"(<tr><td colspan=")" << n << R"(" border="1" sides="B">)"
-     << llvm::format_hex_no_prefix(reinterpret_cast<std::uintptr_t>(e.p), 1)
+     << llvm::format_hex_no_prefix(reinterpret_cast<uintptr_t>(e.p), 1)
      << "</td></tr>";
   os << "<tr>";
-  for (std::size_t i = 0; i < n; ++i) {
+  for (size_t i = 0; i < n; ++i) {
     os << "<td port=\"" << i << R"(" href="javascript:;" border="0" tooltip=")"
        << e.p->e[i].w.toString(false, 4) << "\">";
-    if (e.p->e[i].isZeroTerminal()) {
-      os << "&nbsp;0 "
-            "";
-    } else {
-      os << "<font color=\"white\">&nbsp;0 </font>";
-    }
-    os << "</td>";
+    os << zeroMarker(e.p->e[i].isZeroTerminal()) << "</td>";
   }
   os << "</tr>";
   os << "</table></font>>,tooltip=\""
-     << llvm::format_hex_no_prefix(reinterpret_cast<std::uintptr_t>(e.p), 1)
+     << llvm::format_hex_no_prefix(reinterpret_cast<uintptr_t>(e.p), 1)
      << "\"]\n";
-  return os;
 }
 
-template <class Node>
-raw_ostream& memoryEdge(const Edge<Node>& to, size_t fromId, size_t toId,
-                        std::uint16_t idx, raw_ostream& os, bool edgeLabels) {
-  os << fromId << ":" << idx << ":s->";
-  if (to.isTerminal()) {
-    os << "t";
-  } else {
-    os << toId;
-  }
-
-  return memoryAttributes(os, to.w, edgeLabels);
-}
-
-template <class Node>
-raw_ostream& renderEdge(const Edge<Node>& to, const size_t fromId,
-                        const size_t toId, const std::uint16_t idx,
-                        raw_ostream& os, const bool colored,
-                        const bool edgeLabels, const bool classic,
-                        const bool formatAsPolar) {
-  os << fromId << ":" << idx << ":";
-  if constexpr (IsVector<Node>) {
-    os << (idx == 0 ? "sw" : "se");
-  } else if (classic) {
-    if (idx == 0) {
-      os << "sw";
-    } else if (idx == 1 || idx == 2) {
-      os << "s";
-    } else {
-      os << "se";
-    }
-  } else {
-    if (idx == 0) {
-      os << "sw";
-    } else if (idx == 1) {
-      os << "se";
-    } else {
-      os << 's';
-    }
-  }
-  os << "->";
-  if (to.isTerminal()) {
-    os << "t";
-  } else {
-    os << toId;
-  }
-
-  const auto mag = thicknessFromMagnitude(to.w);
-  os << "[penwidth=\"" << mag << "\",tooltip=\""
-     << conditionalFormat(to.w, formatAsPolar) << "\"";
-  if (colored) {
-    os << " color=\"" << colorFromPhase(to.w) << "\"";
-  } else if (!to.w.exactlyOne()) {
-    os << ",style=dashed";
-  }
-  if (edgeLabels) {
-    os << ",label=<<font point-size=\"8\">&nbsp;"
-       << conditionalFormat(to.w, formatAsPolar) << "</font>>";
-  }
-  os << "]\n";
-
-  return os;
-}
 } // namespace
 
 template <class Node>
 void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
            bool classic, bool memory, bool formatAsPolar) {
-  // header, root and terminal declaration
+  const auto writeEdge = [&](const Edge<Node>& target, size_t id, bool root) {
+    os << "->";
+    if (target.isTerminal()) {
+      os << "t";
+    } else {
+      os << id;
+    }
 
-  if (memory) {
-    memoryHeader(e, os, edgeLabels);
-  } else if (colored) {
-    coloredHeader(e, os, edgeLabels, formatAsPolar);
-  } else {
-    header(e, os, edgeLabels, formatAsPolar);
-  }
+    const auto& weight = target.w;
+    if (memory) {
+      memoryAttributes(os, weight, edgeLabels);
+      return;
+    }
+    const auto label = conditionalFormat(weight, formatAsPolar);
+    os << "[penwidth=\"" << thicknessFromMagnitude(weight) << "\",tooltip=\""
+       << label << "\"";
+    if (colored) {
+      os << (root ? ',' : ' ') << "color=\"" << colorFromPhase(weight) << "\"";
+    } else if (!weight.exactlyOne()) {
+      os << ",style=dashed";
+    }
+    if (edgeLabels) {
+      os << ",label=<<font point-size=\"8\">&nbsp;" << label << "</font>>";
+    }
+    os << "]\n";
+  };
+
+  os << "digraph \"DD\" {graph[];node[shape=plain];edge[arrowhead=none]\n"
+        "root [label=\"\",shape=point,style=invis]\n"
+        "t [label=<<font "
+        "point-size=\"20\">1</"
+        "font>>,shape=box,tooltip=\"1\",width=0.3,height=0.3]\n"
+        "root";
+  writeEdge(e, 0, /*root=*/true);
 
   // Assign IDs on discovery, independent of allocation addresses.
   std::unordered_map<const Node*, size_t> nodes{{e.p, 0}};
   std::queue<const Edge<Node>*> q;
   q.push(&e);
 
-  // bfs until finished
+  const size_t rightPort = classic && !IsVector<Node> ? 3 : 1;
   while (!q.empty()) {
     auto node = q.front();
     q.pop();
 
-    // base case
     if (node->isTerminal()) {
       continue;
     }
@@ -544,12 +387,10 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
       modernNode(*node, nodeId, os, formatAsPolar);
     }
 
-    // iterate over edges in reverse to guarantee correct processing order
-    for (auto i = static_cast<std::int16_t>(node->p->e.size() - 1); i >= 0;
-         --i) {
-      const auto& edge = node->p->e[static_cast<std::size_t>(i)];
+    // Visit ports in reverse to preserve the node numbering.
+    for (size_t i = node->p->e.size(); i-- > 0;) {
+      const auto& edge = node->p->e[i];
       if ((!memory && edge.w.approximatelyZero()) || edge.w.exactlyZero()) {
-        // potentially add zero stubs here
         continue;
       }
 
@@ -562,13 +403,15 @@ void toDot(const Edge<Node>& e, raw_ostream& os, bool colored, bool edgeLabels,
         }
       }
 
-      if (memory) {
-        memoryEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
-                   edgeLabels);
+      os << nodeId << ":" << i << ":";
+      if (!memory && i == 0) {
+        os << "sw";
+      } else if (!memory && i == rightPort) {
+        os << "se";
       } else {
-        renderEdge(edge, nodeId, childId, static_cast<std::uint16_t>(i), os,
-                   colored, edgeLabels, classic, formatAsPolar);
+        os << "s";
       }
+      writeEdge(edge, childId, /*root=*/false);
     }
   }
   os << "}\n";
