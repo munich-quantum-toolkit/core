@@ -135,9 +135,9 @@ static LogicalResult appendAdjoint(DiagramOp left, DiagramOp right,
       return failure();
     }
     auto angle = negative.get(builder);
-    auto adjoint =
-        ZSpiderOp::create(builder, node, -(spider.getPiQuarters() % 8),
-                          angle.terms, angle.radians);
+    auto adjoint = ZSpiderOp::create(builder, node,
+                                     -(spider.getPiEighths() % PHASE_PERIOD),
+                                     angle.terms, angle.radians);
     spiders[spider.getNode()] = adjoint.getNode();
   }
   // Only spiders can have multiple uses. Create each new output when
@@ -237,7 +237,7 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
     auto node = z.getNode();
     if (reserved.contains(node) ||
         (!z.getRadianOffsetAttr() && z.getCoefficients().empty() &&
-         z.getPiQuarters() % 2 == 0)) {
+         z.getPiEighths() % (PI_PHASE / 2) == 0)) {
       continue;
     }
     Value pivot;
@@ -283,12 +283,13 @@ static bool refuteAtBinding(ArrayRef<DiagramOp> traces,
       // Global phase drops out of the magnitude. Keep exact radian offsets.
       sample->setScalarCoefficientsAttr(empty);
       for (auto spider : sample->getBody().getOps<ZSpiderOp>()) {
-        auto phase = spider.getPiQuarters() % 8;
+        auto phase = spider.getPiEighths() % PHASE_PERIOD;
         for (auto term : spider.getCoefficients()) {
           const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
-          phase = (phase + quarters * (coefficient % 8)) % 8;
+          phase =
+              (phase + quarters * (coefficient % PHASE_PERIOD)) % PHASE_PERIOD;
         }
-        spider.setPiQuarters(phase);
+        spider.setPiEighths(phase);
         spider.setCoefficientsAttr(empty);
       }
       if (failed(detail::simplifyWithBudget(*sample, remaining))) {
@@ -401,7 +402,7 @@ static OwningOpRef<DiagramOp> effects(DiagramOp map, size_t width,
       EdgeOp::create(builder, label, z, false);
     } else {
       // H applied to (|0> ± |1>)/√2 supplies the constant bit.
-      auto z = ZSpiderOp::create(builder, node, wire == width ? 0 : 4,
+      auto z = ZSpiderOp::create(builder, node, wire == width ? 0 : PI_PHASE,
                                  builder.getDictionaryAttr({}), Attribute{});
       EdgeOp::create(builder, label, z.getNode(), true);
       result->setSqrt2Power(result->getSqrt2Power() - 1);
@@ -429,7 +430,7 @@ static bool sameEffects(DiagramOp a, DiagramOp b) {
   const auto match = [&](ZSpiderOp x, ZSpiderOp y) {
     vertices[x.getNode()] = y.getNode();
     AngleSum difference;
-    return x.getPiQuarters() == y.getPiQuarters() &&
+    return x.getPiEighths() == y.getPiEighths() &&
            succeeded(difference.add(
                {x.getCoefficients(), x.getRadianOffsetAttr()})) &&
            succeeded(difference.add(

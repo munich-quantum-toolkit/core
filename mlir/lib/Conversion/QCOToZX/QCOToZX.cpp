@@ -49,9 +49,11 @@
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -180,21 +182,21 @@ namespace {
 struct Wire {
   Value node;
   bool hadamard = false;
-  int64_t quarters = 0;
+  int64_t eighths = 0;
   AngleSum phase;
 
   void flush(ImplicitLocOpBuilder& builder, bool needSpider = false) {
-    if (quarters == 0 && phase.empty() &&
+    if (eighths == 0 && phase.empty() &&
         (!needSpider || (!hadamard && node.getDefiningOp<ZSpiderOp>()))) {
       return;
     }
     auto angle = phase.get(builder);
-    auto next = ZSpiderOp::create(builder, node.getType(), quarters,
-                                  angle.terms, angle.radians);
+    auto next = ZSpiderOp::create(builder, node.getType(), eighths, angle.terms,
+                                  angle.radians);
     EdgeOp::create(builder, node, next.getNode(), hadamard);
     node = next.getNode();
     hadamard = false;
-    quarters = 0;
+    eighths = 0;
     phase = AngleSum();
   }
 
@@ -203,20 +205,38 @@ struct Wire {
     hadamard = !hadamard;
   }
 
-  void append(ImplicitLocOpBuilder& builder, int64_t pi, Angle angle = {}) {
-    if (angle.terms && failed(phase.add(angle))) {
-      flush(builder);
-      [[maybe_unused]] auto added = phase.add(angle);
-      assert(succeeded(added));
-    }
-    quarters = (quarters + pi) % 8;
-  }
+  void append(int64_t pi) { eighths = (eighths + pi) % PHASE_PERIOD; }
 
-  void x(ImplicitLocOpBuilder& builder, int64_t pi, Angle angle = {}) {
-    h(builder);
-    append(builder, pi, angle);
-    h(builder);
+  LogicalResult append(ImplicitLocOpBuilder& builder, int64_t pi, Angle angle,
+                       int64_t factor) {
+    if (angle.terms && failed(phase.add(angle, factor))) {
+      flush(builder);
+      if (failed(phase.add(angle, factor))) {
+        // A whole-angle coefficient can require two half-unit spiders.
+        if (std::abs(factor) != 2 || failed(phase.add(angle, factor / 2))) {
+          return failure();
+        }
+        flush(builder);
+        if (failed(phase.add(angle, factor / 2))) {
+          return failure();
+        }
+      }
+    }
+    append(pi);
+    return success();
   }
+};
+
+enum class PrimitiveKind : uint8_t { H, Z, X, CX, CZ, Swap, Global, CRX };
+
+struct Primitive {
+  PrimitiveKind kind;
+  Wire* first = nullptr;
+  Wire* second = nullptr;
+  int64_t pi = 0;
+  Angle angle{};
+  int64_t factor = 2;
+  bool unconditional = false;
 };
 
 struct Circuit {
@@ -267,6 +287,528 @@ struct Circuit {
   }
 
   Wire& wire(Value value) { return wire(position(value)); }
+
+  void entangle(Wire& control, Wire& target, bool x) {
+    if (x) {
+      target.h(builder);
+    }
+    control.flush(builder, true);
+    target.flush(builder, true);
+    EdgeOp::create(builder, control.node, target.node, true);
+    ++sqrt2Power;
+    target.hadamard = x;
+  }
+
+  void cx(Wire& control, Wire& target) { entangle(control, target, true); }
+
+  static auto rccx(Wire* a, Wire* b, Wire* t) {
+    using enum PrimitiveKind;
+    return std::array{
+        Primitive{H, t},     Primitive{Z, t, nullptr, 2},
+        Primitive{CX, b, t}, Primitive{Z, t, nullptr, -2},
+        Primitive{CX, a, t}, Primitive{Z, t, nullptr, 2},
+        Primitive{CX, b, t}, Primitive{Z, t, nullptr, -2},
+        Primitive{H, t},
+    };
+  }
+
+  void project(Wire& scratch) {
+    scratch.flush(builder);
+    auto end = zero();
+    EdgeOp::create(builder, scratch.node, end, !scratch.hadamard);
+  }
+
+  // Rccx is self-adjoint. The relative phase of computing the conjunction
+  // cancels on uncomputation, as the body preserves its control.
+  LogicalResult conjunction(ArrayRef<Wire*> controls, Operation& owner,
+                            function_ref<LogicalResult(Wire*)> body) {
+    if (controls.size() < 2) {
+      return body(controls.empty() ? nullptr : controls.front());
+    }
+    if (remaining < controls.size() - 1 || budget.stop.stop_requested()) {
+      return interrupt(&owner);
+    }
+    remaining -= controls.size() - 1;
+    SmallVector<Wire> scratch(controls.size() - 1);
+    auto* a = controls.front();
+    for (auto [i, t] : llvm::enumerate(scratch)) {
+      t.node = zero();
+      t.hadamard = true;
+      for (auto gate : rccx(a, controls[i + 1], &t)) {
+        if (failed(emitPrimitive(gate, nullptr, false, owner))) {
+          return failure();
+        }
+      }
+      a = &t;
+    }
+    if (failed(body(a))) {
+      return failure();
+    }
+    for (size_t i = scratch.size(); i-- > 0;) {
+      a = i == 0 ? controls.front() : &scratch[i - 1];
+      for (auto gate : rccx(a, controls[i + 1], &scratch[i])) {
+        if (failed(emitPrimitive(gate, nullptr, false, owner))) {
+          return failure();
+        }
+      }
+      project(scratch[i]);
+    }
+    return success();
+  }
+
+  LogicalResult parity(ArrayRef<Wire*> bits, int64_t pi, Angle angle = {},
+                       int64_t factor = 1) {
+    AngleSum phase;
+    if (angle.terms && failed(phase.add(angle, factor))) {
+      return failure();
+    }
+    const auto value = phase.get(builder);
+    auto type = NodeType::get(builder.getContext());
+    auto center = ZSpiderOp::create(builder, type, int64_t{0},
+                                    builder.getDictionaryAttr({}), Attribute{});
+    auto spider =
+        ZSpiderOp::create(builder, type, pi, value.terms, value.radians);
+    for (auto* wire : bits) {
+      wire->flush(builder, true);
+      EdgeOp::create(builder, center.getNode(), wire->node, true);
+    }
+    EdgeOp::create(builder, center.getNode(), spider.getNode(), true);
+    // The H star sums to an even-parity constraint scaled by sqrt(2)^(1-n).
+    sqrt2Power += static_cast<int64_t>(bits.size()) - 1;
+    return success();
+  }
+
+  LogicalResult ccz(Wire& a, Wire& b, Wire& target, bool x) {
+    if (x) {
+      target.h(builder);
+    }
+    // 4abt = a + b + t - (a xor b) - (a xor t) - (b xor t)
+    //        + (a xor b xor t).
+    a.append(2);
+    b.append(2);
+    target.append(2);
+    if (failed(parity({&a, &b}, -2)) || failed(parity({&a, &target}, -2)) ||
+        failed(parity({&b, &target}, -2)) ||
+        failed(parity({&a, &b, &target}, 2))) {
+      return failure();
+    }
+    if (x) {
+      target.h(builder);
+    }
+    return success();
+  }
+
+  LogicalResult phase(Wire& target, Wire* control, int64_t pi, Angle angle = {},
+                      int64_t factor = 2) {
+    if (control == nullptr) {
+      return target.append(builder, pi, angle, factor);
+    }
+    if (!angle.radians && (!angle.terms || angle.terms.empty())) {
+      if (pi % PHASE_PERIOD == 0) {
+        return success();
+      }
+      if (std::abs(pi % PHASE_PERIOD) == PI_PHASE) {
+        entangle(*control, target, false);
+        return success();
+      }
+    }
+    assert(pi % 2 == 0 && factor % 2 == 0);
+    // 2ct = c + t - (c xor t).
+    if (failed(control->append(builder, pi / 2, angle, factor / 2)) ||
+        failed(target.append(builder, pi / 2, angle, factor / 2))) {
+      return failure();
+    }
+    return parity({control, &target}, -pi / 2, angle, -factor / 2);
+  }
+
+  LogicalResult xPhase(Wire& target, Wire* control, int64_t pi,
+                       Angle angle = {}, int64_t factor = 2) {
+    if (control != nullptr && !angle.radians &&
+        (!angle.terms || angle.terms.empty()) &&
+        std::abs(pi % PHASE_PERIOD) == PI_PHASE) {
+      cx(*control, target);
+      return success();
+    }
+    target.h(builder);
+    auto result = phase(target, control, pi, angle, factor);
+    target.h(builder);
+    return result;
+  }
+
+  LogicalResult emitPrimitive(Primitive gate, Wire* control, bool inverse,
+                              Operation& owner) {
+    using enum PrimitiveKind;
+    if (inverse) {
+      gate.pi = -gate.pi;
+      gate.factor = -gate.factor;
+    }
+    switch (gate.kind) {
+    case H: {
+      if (control == nullptr) {
+        gate.first->h(builder);
+        return success();
+      }
+      // H = RY(pi/4) Z RY(-pi/4); the scalar phases cancel.
+      auto& t = *gate.first;
+      const auto rotate = [&](int64_t pi) {
+        t.append(-4);
+        t.h(builder);
+        t.append(pi);
+        t.h(builder);
+        t.append(4);
+      };
+      rotate(-2);
+      entangle(*control, t, false);
+      rotate(2);
+      return success();
+    }
+    case Z:
+      return phase(*gate.first, control, gate.pi, gate.angle, gate.factor);
+    case X:
+      return xPhase(*gate.first, control, gate.pi, gate.angle, gate.factor);
+    case Global:
+      if (control != nullptr) {
+        return control->append(builder, gate.pi, gate.angle, gate.factor);
+      }
+      eighths = (eighths + gate.pi) % PHASE_PERIOD;
+      for (int64_t n = 0; n < std::abs(gate.factor); ++n) {
+        if (gate.angle.terms &&
+            failed(scalar.add(gate.angle, gate.factor < 0 ? -1 : 1))) {
+          return failure();
+        }
+      }
+      return success();
+    case Swap:
+      if (control == nullptr) {
+        std::swap(*gate.first, *gate.second);
+        return success();
+      }
+      cx(*gate.second, *gate.first);
+      if (failed(ccz(*control, *gate.first, *gate.second, true))) {
+        return failure();
+      }
+      cx(*gate.second, *gate.first);
+      return success();
+    case CX:
+    case CZ:
+      if (control != nullptr) {
+        return ccz(*control, *gate.first, *gate.second, gate.kind == CX);
+      }
+      entangle(*gate.first, *gate.second, gate.kind == CX);
+      return success();
+    case CRX: {
+      SmallVector<Wire*, 2> conditions{gate.first};
+      if (control != nullptr) {
+        conditions.push_back(control);
+      }
+      return conjunction(conditions, owner, [&](Wire* condition) {
+        if (failed(condition->append(builder, -gate.pi / 2, gate.angle,
+                                     -gate.factor / 2))) {
+          return failure();
+        }
+        return xPhase(*gate.second, condition, gate.pi, gate.angle,
+                      gate.factor);
+      });
+    }
+    }
+    llvm_unreachable("unknown ZX primitive");
+  }
+
+  LogicalResult standard(qco::UnitaryOpInterface gate, Wire* control,
+                         bool inverse) {
+    using enum PrimitiveKind;
+    Operation& op = *gate.getOperation();
+    if (isa<qco::BarrierOp, qco::IdOp>(op)) {
+      return success();
+    }
+    if (control == nullptr && isa<qco::SWAPOp>(op)) {
+      // Exchange pending states, including an unmaterialized zero input.
+      std::swap(wires[position(gate.getInputTarget(0))],
+                wires[position(gate.getInputTarget(1))]);
+      return success();
+    }
+    SmallVector<Angle, 3> params;
+    for (auto parameter : gate.getParameters()) {
+      const auto angle = angles.lookup(parameter);
+      if (angle.denominator != 1 &&
+          (!isa<qco::GPhaseOp>(op) || angle.denominator != 2)) {
+        return op.emitError("expected a gate angle modulo 4π");
+      }
+      params.push_back(angle.numerator);
+    }
+    SmallVector<Primitive, 16> primitives;
+    const auto basis = [&](Primitive p) {
+      // A matched change of basis and its inverse preserve the identity
+      // branch of a controlled operation.
+      p.unconditional = true;
+      primitives.push_back(p);
+    };
+    if (isa<qco::GPhaseOp>(op)) {
+      primitives.push_back({
+          Global,
+          nullptr,
+          nullptr,
+          0,
+          params[0],
+          2 / angles.lookup(gate.getParameter(0)).denominator,
+      });
+    } else if (gate.getNumTargets() == 1) {
+      auto* w = &wire(gate.getInputTarget(0));
+      auto z = [&](int64_t pi, Angle angle = {}, int64_t factor = 2) {
+        primitives.push_back({Z, w, nullptr, pi, angle, factor});
+      };
+      auto x = [&](int64_t pi, Angle angle = {}, int64_t factor = 2) {
+        primitives.push_back({X, w, nullptr, pi, angle, factor});
+      };
+      if (isa<qco::HOp>(op)) {
+        primitives.push_back({H, w});
+      } else if (isa<qco::YOp>(op)) {
+        z(PI_PHASE);
+        x(PI_PHASE);
+        primitives.push_back({Global, nullptr, nullptr, 4});
+      } else if (isa<qco::XOp, qco::SXOp, qco::SXdgOp>(op)) {
+        x(isa<qco::XOp>(op) ? PI_PHASE : isa<qco::SXOp>(op) ? 4 : -4);
+      } else if (isa<qco::ZOp, qco::SOp, qco::SdgOp, qco::TOp, qco::TdgOp>(
+                     op)) {
+        z(isa<qco::ZOp>(op)     ? PI_PHASE
+          : isa<qco::SOp>(op)   ? 4
+          : isa<qco::SdgOp>(op) ? -4
+          : isa<qco::TOp>(op)   ? 2
+                                : -2);
+      } else if (isa<qco::POp>(op)) {
+        z(0, params[0]);
+      } else if (isa<qco::U2Op>(op)) {
+        z(PI_PHASE, params[1]);
+        primitives.push_back({H, w});
+        z(0, params[0]);
+      } else if (isa<qco::RXOp, qco::RYOp, qco::RZOp, qco::ROp, qco::UOp>(op)) {
+        primitives.push_back({Global, nullptr, nullptr, 0, params[0], -1});
+        if (isa<qco::UOp>(op)) {
+          z(-4, params[2]);
+          x(0, params[0]);
+          z(4, params[1]);
+        } else if (isa<qco::ROp>(op)) {
+          basis({Z, w, nullptr, 0, params[1], -2});
+          x(0, params[0]);
+          basis({Z, w, nullptr, 0, params[1]});
+        } else if (isa<qco::RYOp>(op)) {
+          basis({Z, w, nullptr, -4});
+          x(0, params[0]);
+          basis({Z, w, nullptr, 4});
+        } else if (isa<qco::RXOp>(op)) {
+          x(0, params[0]);
+        } else {
+          z(0, params[0]);
+        }
+      } else {
+        return op.emitError("unsupported QCO gate");
+      }
+    } else if (gate.getNumTargets() == 2) {
+      auto* a = &wire(gate.getInputTarget(0));
+      auto* b = &wire(gate.getInputTarget(1));
+      if (isa<qco::SWAPOp>(op)) {
+        primitives.push_back({Swap, a, b});
+      } else if (isa<qco::iSWAPOp>(op)) {
+        primitives.append(
+            {{Swap, a, b}, {Z, a, nullptr, 4}, {Z, b, nullptr, 4}, {CZ, a, b}});
+      } else if (isa<qco::DCXOp>(op)) {
+        primitives.append({{CX, a, b}, {CX, b, a}});
+      } else if (isa<qco::RXXOp, qco::RYYOp, qco::RZXOp, qco::RZZOp,
+                     qco::ECROp>(op)) {
+        const bool yy = isa<qco::RYYOp>(op);
+        const bool xx = isa<qco::RXXOp>(op);
+        const bool zz = isa<qco::RZZOp>(op);
+        const bool ecr = isa<qco::ECROp>(op);
+        if (yy) {
+          basis({Z, a, nullptr, -4});
+          basis({Z, b, nullptr, -4});
+        }
+        if (yy || xx) {
+          basis({H, a});
+        }
+        if (!zz) {
+          basis({H, b});
+        }
+        basis({CX, a, b});
+        if (ecr) {
+          primitives.append(
+              {{Global, nullptr, nullptr, -2}, {Z, b, nullptr, 4}});
+        } else {
+          primitives.append({
+              {Global, nullptr, nullptr, 0, params[0], -1},
+              {Z, b, nullptr, 0, params[0]},
+          });
+        }
+        basis({CX, a, b});
+        if (!zz) {
+          basis({H, b});
+        }
+        if (yy || xx) {
+          basis({H, a});
+        }
+        if (yy) {
+          basis({Z, b, nullptr, 4});
+          basis({Z, a, nullptr, 4});
+        }
+        if (ecr) {
+          primitives.push_back({X, a, nullptr, PI_PHASE});
+        }
+      } else if (isa<qco::XXPlusYYOp, qco::XXMinusYYOp>(op)) {
+        const bool minus = isa<qco::XXMinusYYOp>(op);
+        basis({Z, a, nullptr, 0, params[1], minus ? -2 : 2});
+        basis({CX, a, b});
+        if (minus) {
+          basis({X, b, nullptr, PI_PHASE});
+        }
+        primitives.push_back({CRX, b, a, 0, params[0]});
+        if (minus) {
+          basis({X, b, nullptr, PI_PHASE});
+        }
+        basis({CX, a, b});
+        basis({Z, a, nullptr, 0, params[1], minus ? 2 : -2});
+      } else {
+        return op.emitError("unsupported QCO gate");
+      }
+    } else if (isa<qco::RCCXOp>(op)) {
+      auto* a = &wire(gate.getInputTarget(0));
+      auto* b = &wire(gate.getInputTarget(1));
+      auto* t = &wire(gate.getInputTarget(2));
+      llvm::append_range(primitives, rccx(a, b, t));
+    } else {
+      return op.emitError("unsupported QCO gate");
+    }
+    const auto emit = [&](Primitive p) {
+      return failed(
+          emitPrimitive(p, p.unconditional ? nullptr : control, inverse, op));
+    };
+    if (inverse ? llvm::any_of(llvm::reverse(primitives), emit)
+                : llvm::any_of(primitives, emit)) {
+      return op.emitError("phase overflow while lowering gate");
+    }
+    return success();
+  }
+
+  LogicalResult unitary(qco::UnitaryOpInterface gate, Wire* control = nullptr,
+                        bool inverse = false, size_t depth = 0,
+                        bool apply = true) {
+    Operation& op = *gate.getOperation();
+    if (!isa<qco::CtrlOp, qco::InvOp, qco::PowOp>(op)) {
+      return apply ? standard(gate, control, inverse) : success();
+    }
+    if (depth >= budget.maxCallDepth) {
+      return interrupt(&op);
+    }
+    // A validated single controlled Pauli has no classical side effects.
+    // Avoid materializing inactive controls initialized to zero.
+    if (auto ctrl = dyn_cast<qco::CtrlOp>(op); apply && ctrl) {
+      if (auto* inner = qco::getSingleTargetGate(ctrl);
+          isa_and_present<qco::XOp, qco::ZOp>(inner)) {
+        const auto inactive =
+            llvm::any_of(ctrl.getInputControls(), [&](Value input) {
+              return !wires[position(input)].node;
+            });
+        const auto count =
+            ctrl.getNumControls() + static_cast<size_t>(control != nullptr);
+        if (inactive || (count != 0 && count <= 2)) {
+          if (remaining == 0 || budget.stop.stop_requested()) {
+            return interrupt(&op);
+          }
+          --remaining;
+          if (inactive) {
+            return success();
+          }
+          const bool x = isa<qco::XOp>(inner);
+          auto& target = wire(ctrl.getInputTarget(0));
+          auto& first =
+              control != nullptr ? *control : wire(ctrl.getInputControl(0));
+          if (count == 1) {
+            entangle(first, target, x);
+            return success();
+          }
+          return ccz(first,
+                     wire(ctrl.getInputControl(control != nullptr ? 0 : 1)),
+                     target, x);
+        }
+      }
+    }
+    auto& region = op.getRegion(0).front();
+    for (auto [arg, target] :
+         llvm::zip_equal(region.getArguments(), gate.getInputTargets())) {
+      layout.positions[arg] = position(target);
+    }
+    SmallVector<qco::UnitaryOpInterface> body;
+    for (auto& nested : region.without_terminator()) {
+      if (remaining == 0 || budget.stop.stop_requested()) {
+        return interrupt(&nested);
+      }
+      --remaining;
+      if (auto inner = dyn_cast<qco::UnitaryOpInterface>(nested)) {
+        body.push_back(inner);
+        for (auto output : inner.getOutputQubits()) {
+          layout.positions[output] = position(inner.getInputForOutput(output));
+        }
+      } else if (failed(lowerAngle(nested, builder, angles))) {
+        return failure();
+      }
+    }
+    uint64_t repetitions = 1;
+    if (auto power = dyn_cast<qco::PowOp>(op)) {
+      auto literal =
+          power.getExponent().getDefiningOp<arith::ConstantFloatOp>();
+      if (!literal) {
+        return op.emitError("expected a literal integral power");
+      }
+      const double exponent = literal.value().convertToDouble();
+      if (std::trunc(exponent) != exponent) {
+        return op.emitError("expected an integral power");
+      }
+      if (std::abs(exponent) >= 0x1p64 ||
+          std::abs(exponent) > static_cast<double>(remaining)) {
+        return interrupt(&op);
+      }
+      repetitions = static_cast<uint64_t>(std::abs(exponent));
+      inverse = inverse != (exponent < 0);
+    } else if (isa<qco::InvOp>(op)) {
+      inverse = !inverse;
+    }
+    // QCO evaluates classical expressions even inside a zeroth power.
+    if (!apply || repetitions == 0) {
+      for (auto inner : body) {
+        if (failed(unitary(inner, nullptr, false, depth + 1, false))) {
+          return failure();
+        }
+      }
+      return success();
+    }
+    SmallVector<Wire*> controls;
+    if (control != nullptr) {
+      controls.push_back(control);
+    }
+    for (auto input : gate.getInputControls()) {
+      controls.push_back(&wire(input));
+    }
+    return conjunction(controls, op, [&](Wire* condition) {
+      const auto emit = [&](qco::UnitaryOpInterface inner) {
+        builder.setLoc(inner.getLoc());
+        return failed(unitary(inner, condition, inverse, depth + 1));
+      };
+      for (uint64_t i = 0; i < repetitions; ++i) {
+        // Count each extra body visit, including an empty repetition.
+        if (i != 0) {
+          const auto steps = region.getOperations().size();
+          if (remaining < steps || budget.stop.stop_requested()) {
+            return interrupt(&op);
+          }
+          remaining -= steps;
+        }
+        if (inverse ? llvm::any_of(llvm::reverse(body), emit)
+                    : llvm::any_of(body, emit)) {
+          return failure();
+        }
+      }
+      return success();
+    });
+  }
 
   LogicalResult interrupt(Operation* op) {
     budget.interrupted = true;
@@ -447,120 +989,13 @@ struct Circuit {
         }
       }
     }
-    if (isa<qco::BarrierOp, qco::IdOp>(op)) {
+    if (isa<qco::DelayOp>(op)) {
       return success();
     }
-    if (auto swap = dyn_cast<qco::SWAPOp>(op)) {
-      std::swap(wires[position(swap.getInputTarget(0))],
-                wires[position(swap.getInputTarget(1))]);
-      return success();
+    if (auto gate = dyn_cast<qco::UnitaryOpInterface>(op)) {
+      return unitary(gate);
     }
-    if (auto ctrl = dyn_cast<qco::CtrlOp>(op)) {
-      auto* gate = qco::getSingleTargetGate(ctrl);
-      if (ctrl.getNumControls() != 1 ||
-          !isa_and_present<qco::XOp, qco::ZOp>(gate)) {
-        return op.emitError("expected a single controlled X or Z");
-      }
-      auto& control = wires[position(ctrl.getInputControl(0))];
-      if (!control.node) {
-        return success(); // An untouched zero control disables the gate.
-      }
-      auto& target = wire(ctrl.getInputTarget(0));
-      const bool x = isa<qco::XOp>(gate);
-      if (x) {
-        target.h(builder);
-      }
-      control.flush(builder, true);
-      target.flush(builder, true);
-      EdgeOp::create(builder, control.node, target.node, true);
-      // The normalized Hadamard edge contributes (-1)^(ab) / sqrt(2).
-      ++sqrt2Power;
-      target.hadamard = x;
-      return success();
-    }
-    if (auto phase = dyn_cast<qco::GPhaseOp>(op)) {
-      // The scalar stores half units. Adding twice permits cancellation
-      // even when twice the angle alone would overflow.
-      const auto angle = angles.lookup(phase.getTheta());
-      if (angle.denominator > 2) {
-        return op.emitError("expected a global phase modulo 2π");
-      }
-      if (failed(scalar.add(angle.numerator)) ||
-          (angle.denominator == 1 && failed(scalar.add(angle.numerator)))) {
-        return op.emitError("scalar phase overflow");
-      }
-      return success();
-    }
-    auto gate = dyn_cast<qco::UnitaryOpInterface>(op);
-    if (!gate) {
-      return lowerAngle(op, builder, angles);
-    }
-    if (gate.getNumTargets() != 1 || gate.getNumControls() != 0) {
-      return op.emitError("unsupported QCO gate");
-    }
-    auto& w = wire(gate.getInputTarget(0));
-    if (isa<qco::HOp>(op)) {
-      w.h(builder);
-    } else if (isa<qco::YOp>(op)) {
-      // Y = i X Z.
-      w.append(builder, 4);
-      w.x(builder, 4);
-      eighths = (eighths + 4) % 16;
-    } else if (isa<qco::XOp, qco::SXOp, qco::SXdgOp>(op)) {
-      w.x(builder, isa<qco::XOp>(op) ? 4 : isa<qco::SXOp>(op) ? 2 : -2);
-    } else if (isa<qco::ZOp>(op)) {
-      w.append(builder, 4);
-    } else if (isa<qco::SOp, qco::SdgOp>(op)) {
-      w.append(builder, isa<qco::SOp>(op) ? 2 : -2);
-    } else if (isa<qco::TOp, qco::TdgOp>(op)) {
-      w.append(builder, isa<qco::TOp>(op) ? 1 : -1);
-    } else if (isa<qco::POp, qco::RZOp, qco::RXOp, qco::RYOp, qco::UOp,
-                   qco::U2Op, qco::ROp>(op)) {
-      SmallVector<Angle, 3> params;
-      for (auto parameter : gate.getParameters()) {
-        const auto angle = angles.lookup(parameter);
-        if (angle.denominator != 1) {
-          return op.emitError("expected a gate angle modulo 4π");
-        }
-        params.push_back(angle.numerator);
-      }
-      if (isa<qco::U2Op>(op)) {
-        // U2(phi, lambda) = P(phi) H Z P(lambda).
-        w.append(builder, 4, params[1]);
-        w.h(builder);
-        w.append(builder, 0, params[0]);
-        return success();
-      }
-      auto theta = params[0];
-      if (!isa<qco::POp>(op) && failed(scalar.add(theta, -1))) {
-        return op.emitError("scalar phase overflow");
-      }
-      if (isa<qco::UOp>(op)) {
-        // U = P(phi) RY(theta) P(lambda), RY = S RX(theta) S†.
-        w.append(builder, -2, params[2]);
-        w.x(builder, 0, theta);
-        w.append(builder, 2, params[1]);
-      } else if (isa<qco::ROp>(op)) {
-        AngleSum negative;
-        if (failed(negative.add(params[1], -1))) {
-          return op.emitError("phase overflow");
-        }
-        w.append(builder, 0, negative.get(builder));
-        w.x(builder, 0, theta);
-        w.append(builder, 0, params[1]);
-      } else if (isa<qco::RYOp>(op)) {
-        w.append(builder, -2);
-        w.x(builder, 0, theta);
-        w.append(builder, 2);
-      } else if (isa<qco::RXOp>(op)) {
-        w.x(builder, 0, theta);
-      } else {
-        w.append(builder, 0, theta);
-      }
-    } else {
-      return op.emitError("unsupported QCO gate");
-    }
-    return success();
+    return lowerAngle(op, builder, angles);
   }
 };
 

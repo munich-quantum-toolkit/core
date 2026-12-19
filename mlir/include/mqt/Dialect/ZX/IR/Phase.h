@@ -24,6 +24,9 @@ namespace mlir {
 class Builder;
 namespace zx {
 
+inline constexpr int64_t PI_PHASE = 8;
+inline constexpr int64_t PHASE_PERIOD = 2 * PI_PHASE;
+
 /// The parameter and literal parts of a ZX phase, excluding multiples of pi.
 struct Angle {
   DictionaryAttr terms;

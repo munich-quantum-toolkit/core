@@ -97,7 +97,7 @@ def DiagramOp : ZXOp<"diagram", [GraphRegionNoTerminator, IsolatedFromAbove,
     coefficients, so a rotation can contribute half its angle exactly.
     The scalar angle and `sqrt2_pow` default to zero.
 
-    Both `rad` and `half_rad` take a finite, nonzero binary64 literal.
+    The `half_rad` offset takes a finite, nonzero binary64 literal.
     The stored bits specify an exact number of radians, distinct from
     an ideal multiple of π. Omit a zero offset. When a folded sum cannot
     be represented by one binary64 value, the exact fallback is a signed
@@ -144,16 +144,17 @@ def ZSpiderOp : ZXOp<"z", [HasParent<"DiagramOp">]> {
     without incident edges contributes the scalar `1 + exp(i * angle)`.
 
     A bare `zx.z` has zero phase. For example,
-    `zx.z(pi/4 + theta - 2*phi) rad 0.125` adds 0.125 radians to the
-    indicated symbolic phase. Use multiples of π/4 and integer parameter
-    coefficients. Each phase may mention each parameter and π once.
+    `zx.z(pi/4 + theta - 2*phi) half_rad 0.25` adds 0.125 radians to the
+    indicated symbolic phase. Use multiples of π/8 and half-integer
+    parameter coefficients. The alternate input spelling `rad` uses whole
+    radians. Each phase may mention each parameter and π once.
     Omitted terms have coefficient zero.
   }];
 
-  let arguments = (ins SI64Attr:$pi_quarters, DictionaryAttr:$coefficients,
+  let arguments = (ins SI64Attr:$pi_eighths, DictionaryAttr:$coefficients,
       OptionalAttr<ZX_RadianOffset>:$radian_offset);
   let assemblyFormat = [{
-    `` custom<Phase>($pi_quarters, $coefficients, "false") (`rad` $radian_offset^)? attr-dict
+    `` custom<Phase>($pi_eighths, $coefficients, "false") custom<SpiderOffset>($radian_offset) attr-dict
   }];
 }
 

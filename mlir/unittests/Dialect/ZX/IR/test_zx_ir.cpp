@@ -48,12 +48,12 @@ TEST(ZXIR, GraphConnectivitySurvivesRoundTripAndGenericCleanup) {
       zx.edge %extra - %b
       zx.edge %in - %a
       %a = zx.z(pi/4 + theta - 2*phi)
-      %b = zx.z(theta - 2*phi + 2*pi/8)
+      %b = zx.z(theta/2 - 2*phi + pi/8)
       zx.edge %a - H - %b
       zx.edge %a - H - %b
       zx.edge %b - %out
       %out = zx.output 0
-      %isolated = zx.z("pi" + "true" - 9223372036854775808*"mqt:1") rad -0.5
+      %isolated = zx.z("pi" + "true" - 9223372036854775808*"mqt:1"/2) rad -0.5
     }
   )mlir";
   auto moduleOp = parseSourceString<ModuleOp>(source, &context);
@@ -63,8 +63,8 @@ TEST(ZXIR, GraphConnectivitySurvivesRoundTripAndGenericCleanup) {
   EXPECT_EQ(
       diagram.getScalarCoefficients().getAs<IntegerAttr>("theta").getInt(), -1);
   auto spider = *diagram.getBody().getOps<zx::ZSpiderOp>().begin();
-  EXPECT_EQ(spider.getPiQuarters(), 1);
-  EXPECT_EQ(spider.getCoefficients().getAs<IntegerAttr>("phi").getInt(), -2);
+  EXPECT_EQ(spider.getPiEighths(), 2);
+  EXPECT_EQ(spider.getCoefficients().getAs<IntegerAttr>("phi").getInt(), -4);
 
   // The scalar of two rotations needs the exact sum 1 + 2^-54 before halving.
   auto sum = llvm::APInt::getOneBitSet(2176, 1074);
@@ -103,14 +103,14 @@ TEST(ZXIR, RejectsInvalidGraphContracts) {
   reject("zx.diagram { %s = zx.z(a) }", "undeclared parameter");
   reject("zx.diagram { %s = zx.z(a - a) }", "duplicate parameter");
   reject("zx.diagram { %s = zx.z(pi + pi) }", "duplicate pi");
-  reject("zx.diagram { %s = zx.z(a/2) }", "not representable");
-  reject("zx.diagram { %s = zx.z(pi/8) }", "not representable");
+  reject("zx.diagram { %s = zx.z(a/4) }", "not representable");
+  reject("zx.diagram { %s = zx.z(pi/16) }", "not representable");
   reject("zx.diagram phase(1152921504606846976*pi) {}", "not representable");
   reject("zx.diagram { %s = zx.z rad 0.0 }", "finite and nonzero");
   reject("zx.diagram half_rad 0x7FF0000000000000 {}", "finite and nonzero");
   reject("zx.diagram half_rad 0 : i2176 {}", "nonzero");
   reject(R"mlir(zx.diagram params ["a"] {
-    %s = "zx.z"() <{pi_quarters = 0 : si64, coefficients = {a = "bad"}}> : () -> !zx.node
+    %s = "zx.z"() <{pi_eighths = 0 : si64, coefficients = {a = "bad"}}> : () -> !zx.node
   })mlir",
          "nonzero i64 coefficients");
   reject("zx.diagram { %i = zx.input 0 zx.edge %i - %i }", "exactly one wire");
