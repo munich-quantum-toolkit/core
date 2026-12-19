@@ -36,7 +36,14 @@ def CombineControlledGates
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
-    from any controlled body. Barriers and unknown states stop propagation.
+    from any controlled body.
+
+    A CX into a known zero or one establishes equal or opposite bits on the
+    two wires, even when the control is in superposition. If both wires
+    control a later operation, one equal control suffices and opposite
+    controls disable the body. Diagonal single-qubit gates preserve this
+    relation, X and Y invert it, and SWAP moves it between wires.
+    Barriers and unsupported operations stop propagation on affected wires.
 
     Cancels matching multi-controlled Paulis when the intervening operations
     preserve Z on the controls and the Pauli axis on the target. Control order

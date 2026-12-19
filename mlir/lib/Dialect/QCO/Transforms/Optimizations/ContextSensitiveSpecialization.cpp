@@ -422,16 +422,16 @@ struct Callee {
 
 } // namespace
 
-// Keep the body and its eager classical computations when controls are on.
-static void removeEnabledControls(CtrlOp ctrl, llvm::SmallBitVector enabled,
-                                  IRRewriter& rewriter) {
+// Keep the body and its eager classical computations when dropping controls.
+static void removeRedundantControls(CtrlOp ctrl, llvm::SmallBitVector redundant,
+                                    IRRewriter& rewriter) {
   rewriter.setInsertionPoint(ctrl);
-  if (enabled.all()) {
+  if (redundant.all()) {
     mqt::inlineModifierBody(ctrl, *ctrl.getBody(), ctrl.getTargetsIn(),
                             rewriter, ctrl.getControlsIn());
     return;
   }
-  auto kept = enabled.flip().set_bits();
+  auto kept = redundant.flip().set_bits();
   SmallVector<Value> outputs(ctrl.getControlsIn());
   auto controls = llvm::map_to_vector(kept, [&](auto i) { return outputs[i]; });
   auto reduced =
@@ -448,27 +448,51 @@ static void removeEnabledControls(CtrlOp ctrl, llvm::SmallBitVector enabled,
 static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
                           IRRewriter& rewriter, bool fromReset = false,
                           const CompilerTarget* target = nullptr) {
+  // Two wires can agree or disagree on every computational basis component
+  // even when neither wire has a definite value.
+  struct BasisBit {
+    Value source;
+    bool inverted = false;
+  };
+  DenseMap<Value, BasisBit> copies;
   for (auto& op : llvm::make_early_inc_range(block)) {
     if (fromReset && isa<ResetOp>(op)) {
       known.erase(op.getOperand(0));
       known.try_emplace(op.getResult(0), State::Zero);
       continue;
     }
-    if (known.empty()) {
+    if (known.empty() && copies.empty()) {
       continue;
     }
     if (auto ctrl = dyn_cast<CtrlOp>(op)) {
-      llvm::SmallBitVector enabled(ctrl.getNumControls());
+      llvm::SmallBitVector redundant(ctrl.getNumControls());
       bool disabled = false;
       for (auto [index, control] : llvm::enumerate(ctrl.getControlsIn())) {
         auto state = known.lookup(control);
         if (state == State::Zero) {
           disabled = true;
         } else if (state == State::One) {
-          enabled.set(index);
+          redundant.set(index);
         }
       }
-      if ((disabled || enabled.any()) && target != nullptr &&
+      if (!copies.empty() && ctrl.getNumControls() > 1) {
+        llvm::SmallDenseMap<Value, bool, 4> required;
+        for (auto [index, control] : llvm::enumerate(ctrl.getControlsIn())) {
+          auto bit = copies.lookup(control);
+          if (!bit.source) {
+            continue;
+          }
+          auto [it, first] = required.try_emplace(bit.source, bit.inverted);
+          if (!first) {
+            if (it->second == bit.inverted) {
+              redundant.set(index);
+            } else {
+              disabled = true;
+            }
+          }
+        }
+      }
+      if ((disabled || redundant.any()) && target != nullptr &&
           target->supports(ctrl)) {
         for (auto [input, output] :
              llvm::zip_equal(ctrl.getControlsIn(), ctrl.getControlsOut())) {
@@ -480,8 +504,19 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
         }
       } else if (disabled && isSpeculatable(ctrl)) {
         rewriter.replaceOp(ctrl, ctrl.getOperands());
-      } else if (enabled.any()) {
-        removeEnabledControls(ctrl, std::move(enabled), rewriter);
+      } else if (redundant.any()) {
+        removeRedundantControls(ctrl, std::move(redundant), rewriter);
+      } else if (fromReset && isCX(ctrl)) {
+        auto state = known.lookup(ctrl.getInputTarget(0));
+        if (state == State::Zero || state == State::One) {
+          auto bit = copies.lookup(ctrl.getInputControl(0));
+          if (!bit.source) {
+            bit.source = ctrl.getOutputControl(0);
+          }
+          copies.try_emplace(ctrl.getOutputControl(0), bit);
+          bit.inverted ^= state == State::One;
+          copies.try_emplace(ctrl.getOutputTarget(0), bit);
+        }
       }
       continue;
     }
@@ -489,10 +524,14 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
         (fromReset && getLiteralRotationAngle(&op) == 0.)) {
       auto wires = op.getOperands().take_front(op.getNumResults());
       for (auto [i, input] : llvm::enumerate(wires)) {
+        auto output = op.getResult(isa<SWAPOp>(op) ? 1U - i : i);
         auto state = known.lookup(input);
         if (state != State::Unknown) {
           known.erase(input);
-          known.try_emplace(op.getResult(isa<SWAPOp>(op) ? 1U - i : i), state);
+          known.try_emplace(output, state);
+        } else if (auto bit = copies.lookup(input); bit.source) {
+          copies.erase(input);
+          copies.try_emplace(output, bit);
         }
       }
       continue;
@@ -501,6 +540,15 @@ static void simplifyBlock(Block& block, DenseMap<Value, State>& known,
       continue;
     }
     auto input = op.getOperand(0);
+    if (auto bit = copies.lookup(input); bit.source) {
+      copies.erase(input);
+      const bool flip = isa<XOp, YOp>(op);
+      if (flip || isDiagonalSingleQubitGate(&op)) {
+        bit.inverted ^= flip;
+        copies.try_emplace(op.getResult(0), bit);
+      }
+      continue;
+    }
     auto state = known.lookup(input);
     if (state == State::Unknown) {
       continue;
