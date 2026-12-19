@@ -217,29 +217,53 @@ export; {py:func}`~mqt.core.mlir.compile_program` prepares it for a QDMI target.
 
 ## Choose another device
 
-A provider can register a PennyLane device under its QDMI ID. In that case, pass
-the ID to `qp.device` as you did for DDSIM. If the provider only registers a
-QDMI device, look up its ID with the {doc}`QDMI driver <driver>` and pass it to
-{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` directly.
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+a registered ID. Examples include `"amazon.braket.sv1"` for Amazon Braket,
+`"ibm.berlin"` for IBM Quantum, and `"iqm.emerald"` for IQM Resonance.
+
+Replace the DDSIM device in the Bell example before defining the QNode. The
+decorator binds the QNode to the device when you define it.
+
+```python
+from mqt.core.plugins.pennylane import QDMIDevice
+
+device = QDMIDevice(device_id=device_id, wires=2)
+```
+
+If the provider also registers a plugin for your version of PennyLane, you can
+use `qp.device` with that plugin's name. The generic
+{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` only needs the QDMI
+registration.
 
 The device must describe its gates and topology, accept a
 [supported executable format](../mlir/target_compilation.md#choose-a-format),
 and return computational-basis samples or counts.
 
+### Set session and job parameters
+
+Pass [session settings](driver.md#set-session-parameters) in
+`session_parameters` when you create the device. On devices that support
+timeouts, this example allows 30 seconds per request.
+
 ```python
-import pennylane2 as qp
-
-from mqt.core.plugins.pennylane import QDMIDevice
-from mqt.core.qdmi import CustomJobParameter
-
-device_id = "stable ID reported by the QDMI driver"
 device = QDMIDevice(
     device_id=device_id,
-    wires=["a", "b", "c", "d"],
-    session_parameters={
-        "token": "...",
-        "base_url": "https://device.example",
-    },
+    wires=2,
+    session_parameters={"request_timeout_ms": 30_000},
+)
+```
+
+You can include connection settings such as `token` and `base_url` in the same
+dictionary. Use `job_parameters` for options that apply to each job. The
+available options depend on the provider.
+
+```python
+from mqt.core.qdmi import CustomJobParameter
+
+device = QDMIDevice(
+    device_id=device_id,
+    wires=2,
+    session_parameters={"request_timeout_ms": 30_000},
     job_parameters={
         CustomJobParameter.CUSTOM1: "device-specific job value",
     },

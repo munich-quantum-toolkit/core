@@ -65,8 +65,39 @@ all 65,535 sites. See {doc}`ddsim_device` for session configuration.
 
 ## Choose another device
 
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+a registered ID. Examples include `"amazon.braket.sv1"` for Amazon Braket,
+`"ibm.berlin"` for IBM Quantum, and `"iqm.emerald"` for IQM Resonance.
+
+Compile the original circuit for the new backend. Leave out the DDSIM sampling
+seed unless the device supports it.
+
+```python
+from mqt.core.plugins.qiskit import QDMIBackend
+
+backend = QDMIBackend.from_device_id(device_id)
+native = backend.compile(qc)
+job = backend.run(native, shots=1000)
+print(job.result().get_counts())
+```
+
+### Set session and job parameters
+
+Pass [session settings](driver.md#set-session-parameters) as keyword arguments
+when you open the backend. On devices that support timeouts, this example allows
+30 seconds per request.
+
+```python
+backend = QDMIBackend.from_device_id(device_id, request_timeout_ms=30_000)
+```
+
+Pass [device-specific job parameters](#device-specific-execution-options) to
+`backend.run` when you submit the circuit.
+
+### Discover backends
+
 Use `QDMIProvider` to list the backends you can open without passing credentials
-explicitly.
+explicitly. Unlike listing registered IDs, this opens device sessions.
 
 ```{code-cell} ipython3
 from mqt.core.plugins.qiskit import QDMIProvider

@@ -97,16 +97,34 @@ the devices. `run source.qasm --qdmi-device=<id>` opens only the selected device
 and shares its session between compilation and submission. See the
 [CLI guide](../installation.md#run-on-a-qdmi-device).
 
-Use the same device ID with any of the SDK adapters.
+### Set session parameters
 
-- In {doc}`Qiskit <qdmi_backend>`, call `QDMIBackend.from_device_id(device_id)`.
-- In {doc}`PennyLane <pennylane_device>`, use `QDMIDevice(device_id=device_id)`
-  or a registered plugin such as `qp.device("mqt.ddsim.default", wires=4)`.
-- In {doc}`CUDA-Q <cudaq>`, call `set_target(device_id)`.
+Once you have [configured your provider](index.md#connect-to-a-provider), you
+can override individual settings when you open a device. All three SDK adapters
+accept the same {py:class}`~mqt.core.typing.QDMISessionParameters`. For devices
+that support timeouts, the following setting allows up to 30 seconds for each
+request. It does not limit how long the job can run.
 
-For Qiskit and PennyLane, {py:class}`mqt.core.typing.QDMISessionParameters`
-describes the session parameters you can override. To use another driver, pass
-an already-open `Device` to `QDMIBackend` or `QDMIDevice`.
+```python
+settings = {"request_timeout_ms": 30_000}
+```
+
+Pass these settings when you select the device in your SDK.
+
+- {doc}`Qiskit <qdmi_backend>` —
+  `QDMIBackend.from_device_id(device_id, **settings)`
+- {doc}`PennyLane <pennylane_device>` —
+  `QDMIDevice(device_id=device_id, session_parameters=settings)`
+- {doc}`CUDA-Q <cudaq>` (standard wheel) —
+  `set_target(device_id, session_parameters=settings)`
+
+If CUDA-Q includes the
+[native QDMI target](cudaq.md#use-the-native-qdmi-target), set the session
+parameters in the [device manifest](configuration.md#device-definitions)
+instead.
+
+If you already have an open `Device`, you can pass it to `QDMIBackend` or
+`QDMIDevice`. CUDA-Q requires a registered ID.
 
 Use `custom_parameters` with {py:class}`mqt.core.qdmi.CustomSessionParameter`
 keys to select provider-defined session parameters. For example, open a

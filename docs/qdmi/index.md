@@ -20,10 +20,44 @@ hardware.
 - {doc}`CUDA-Q <cudaq>` — Sample a kernel with the Python wheel or use the
   native QDMI target from Python or C++.
 
-To try another device, install its provider package and
-[list the registered device IDs](driver.md#opening-configured-devices).
-The ID tells MQT Core which device to open. The operations you can run and the
-results you can request depend on the device.
+## Connect to a provider
+
+To run the same experiment elsewhere, install the provider package in the Python
+environment you use for your SDK. For example, choose one of the following
+packages and install it with `uv pip install`.
+
+| Provider                                                                              | Package              | Example device ID   |
+| ------------------------------------------------------------------------------------- | -------------------- | ------------------- |
+| [Amazon Braket](https://github.com/munich-quantum-software/amazon-braket-qdmi-device) | `amazon-braket-qdmi` | `amazon.braket.sv1` |
+| [IBM Quantum](https://github.com/munich-quantum-software/ibm-qdmi-device)             | `ibm-qdmi`           | `ibm.berlin`        |
+| [IQM Resonance](https://github.com/iqm-finland/QDMI-on-IQM)                           | `iqm-qdmi`           | `iqm.emerald`       |
+
+Start a fresh Python session and list the devices. This reads the installed
+packages' device definitions without contacting the providers.
+
+```python
+from mqt.core.qdmi import builtin_driver
+
+print(builtin_driver.registered_device_ids())
+```
+
+A registered ID tells you how to select a device. Your account determines
+whether you can use it. Configure access before opening the device.
+
+- **Amazon Braket** uses the AWS SDK credential chain. Set `AWS_PROFILE` to
+  select a profile. Jobs on SV1 and on QPUs also need access to an S3 result
+  bucket. See the
+  [Braket configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html).
+- **IBM Quantum** requires your IBM Cloud API key in `IBM_QUANTUM_API_KEY` and
+  your instance's cloud resource name in `IBM_QUANTUM_INSTANCE_CRN`. Choose a
+  backend available to that instance, such as `ibm.berlin` or `ibm.aachen`.
+- **IQM Resonance** reads `IQM_TOKEN` or `IQM_TOKENS_FILE`. Both Emerald and its
+  mock device, `iqm.emerald.mock`, require authentication.
+
+Remote jobs can incur charges. Once you have chosen an ID, follow the steps for
+[Qiskit](qdmi_backend.md#choose-another-device),
+[PennyLane](pennylane_device.md#choose-another-device), or
+[CUDA-Q](cudaq.md#choose-another-device).
 
 ## What QDMI standardizes
 
@@ -79,10 +113,8 @@ that interface maps to real services and hardware:
   discusses constraints imposed by the underlying service.
 - **IQM systems:**
   [Practical HPCQC Integration with QDMI](https://arxiv.org/abs/2604.19869)
-  describes capability and calibration queries, job handling, Qiskit workflows,
-  and Slurm integration for cloud and on-premise deployment. The
-  [QDMI-on-IQM implementation](https://github.com/iqm-finland/QDMI-on-IQM)
-  provides the corresponding device library.
+  describes capability and calibration queries, job handling, and Slurm
+  integration for cloud and on-premise deployment.
 
 These integrations share the QDMI boundary while retaining provider-specific
 program formats, authentication, and scheduling constraints. See

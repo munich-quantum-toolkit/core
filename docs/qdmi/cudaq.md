@@ -43,21 +43,32 @@ order, even if you measure only some of them or reverse the `mz` calls.
 
 ## Choose another device
 
-Install the provider package in the same Python environment as CUDA-Q and MQT
-Core. The packages register their device manifests automatically. Use
-`mqt.core.qdmi.builtin_driver.registered_device_ids()` to list the available IDs
-before opening a device.
+[Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
+a registered ID. Examples include `"amazon.braket.sv1"` for Amazon Braket,
+`"ibm.berlin"` for IBM Quantum, and `"iqm.emerald"` for IQM Resonance.
 
-- **IQM Resonance.** Install `iqm-qdmi` and set `IQM_TOKEN` or
-  `IQM_TOKENS_FILE`. Call `set_target("iqm.emerald")` for Emerald or
-  `set_target("iqm.emerald.mock")` for its Resonance mock. The mock also
-  requires authentication.
-- **Amazon Braket.** Install `amazon-braket-qdmi` and select credentials through
-  the AWS SDK credential chain. For a profile, set `AWS_PROFILE`. Call
-  `set_target("amazon.braket.sv1")` for SV1 or select a registered QPU ID. Jobs
-  also need access to an S3 result bucket. See the
-  [Braket device configuration guide](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html)
-  for credential and result destination settings.
+Select the target before sampling. The kernel stays the same.
+
+```python
+set_target(device_id)
+counts = cudaq.sample(bell, shots_count=1000)
+print(dict(counts.items()))
+```
+
+### Set session and job parameters
+
+With the standard CUDA-Q wheel, pass
+[session settings](driver.md#set-session-parameters) to `set_target`. On devices
+that support timeouts, this example allows 30 seconds per request.
+
+```python
+set_target(device_id, session_parameters={"request_timeout_ms": 30_000})
+```
+
+If CUDA-Q includes the [native QDMI target](#use-the-native-qdmi-target),
+configure the session in the
+[device manifest](configuration.md#device-definitions). Passing a nonempty
+`session_parameters` dictionary raises a `ValueError` in that case.
 
 By default, MQT Core selects a program format the device accepts. To request
 OpenQASM 3, pass `program_format="qasm3"` to `set_target`. If your provider
