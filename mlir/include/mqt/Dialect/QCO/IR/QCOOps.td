@@ -1421,20 +1421,69 @@ def PowOp
 // SCF operations
 //===----------------------------------------------------------------------===//
 
-def IfOp
+class QCOBranchOp<string mnemonic>
     : QCOOp<
-          "if",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getNumRegionInvocations",
-                                                  "getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlock,
-                    SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
+          mnemonic, [DeclareOpInterfaceMethods<
+                         RegionBranchOpInterface, ["getRegionInvocationBounds",
+                                                   "getEntrySuccessorRegions",
+                                                   "getEntrySuccessorOperands",
+                                                   "getSuccessorInputs"]>,
+                     DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
+                     QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
+                     RecursivelySpeculatable, RecursiveMemoryEffects,
+                     AttrSizedResultSegments, WireOpInterface]> {
+  let results = (outs Variadic<AnyType>:$classicalResults,
+      Variadic<LinearType>:$linearResults);
+  let hasCustomAssemblyFormat = 1;
+  let skipDefaultBuilders = 1;
+  let hasCanonicalizer = 1;
+  let hasVerifier = 1;
 
+  code branchMethods = [{
+    void $cppClass::getSuccessorRegions(
+        RegionBranchPoint point, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (!point.isParent()) {
+        regions.emplace_back(getOperation());
+        return;
+      }
+      for (Region* region : getRegions()) {
+        regions.emplace_back(region);
+      }
+    }
+
+    void $cppClass::getRegionInvocationBounds(
+        ArrayRef<Attribute> operands, SmallVectorImpl<InvocationBounds>& bounds) {
+      auto selector = dyn_cast_or_null<IntegerAttr>(operands.front());
+      auto* live = selector ? &selectedRegion(*this, selector) : nullptr;
+      for (Region* region : getRegions()) {
+        bounds.emplace_back(0, !live || live == region ? 1 : 0);
+      }
+    }
+
+    void $cppClass::getEntrySuccessorRegions(
+        ArrayRef<Attribute> operands, SmallVectorImpl<RegionSuccessor>& regions) {
+      if (auto selector = dyn_cast_or_null<IntegerAttr>(operands.front())) {
+        regions.emplace_back(&selectedRegion(*this, selector));
+        return;
+      }
+      getSuccessorRegions(RegionBranchPoint::parent(), regions);
+    }
+
+    ValueRange $cppClass::getSuccessorInputs(RegionSuccessor successor) {
+      if (successor.isOperation()) {
+        return getResults();
+      }
+      return successor.getSuccessor()->getArguments();
+    }
+
+    OperandRange $cppClass::getEntrySuccessorOperands(
+        RegionSuccessor /*successor*/) {
+      return getInputQubits();
+    }
+  }];
+}
+
+def IfOp : QCOBranchOp<"if"> {
   let summary = "If-then-else operation with classical and linear results";
   let description = [{
         The `qco.if` operation is an if-then-else construct similar to the standard scf.if operation.
@@ -1460,11 +1509,7 @@ def IfOp
     }];
 
   let arguments = (ins I1:$condition, Variadic<LinearType>:$qubits);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$thenRegion, SizedRegion<1>:$elseRegion);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1506,7 +1551,7 @@ def IfOp
           return &getThenRegion().back();
         }
 
-        /// Return the yield of the else-block.
+        /// Return the yield of the then-block.
         YieldOp thenYield();
 
         /// Return the else-block.
@@ -1516,12 +1561,9 @@ def IfOp
 
         /// Return the yield of the else-block.
         YieldOp elseYield();
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         YieldOp $cppClass::thenYield() {
            return cast<YieldOp>(&thenBlock()->back());
         }
@@ -1529,27 +1571,13 @@ def IfOp
            return cast<YieldOp>(&elseBlock()->back());
         }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
 // Index Switch Operation
 //===----------------------------------------------------------------------===//
 
-def IndexSwitchOp
-    : QCOOp<
-          "index_switch",
-          traits = [DeclareOpInterfaceMethods<
-                        RegionBranchOpInterface, ["getRegionInvocationBounds",
-                                                  "getEntrySuccessorRegions",
-                                                  "getEntrySuccessorOperands"]>,
-                    DeclareOpInterfaceMethods<PromotableRegionOpInterface>,
-                    QubitScope, SingleBlockImplicitTerminator<"YieldOp">,
-                    RecursivelySpeculatable, RecursiveMemoryEffects,
-                    AttrSizedResultSegments, WireOpInterface]> {
-
+def IndexSwitchOp : QCOBranchOp<"index_switch"> {
   let summary =
       "Index-based switch operation with classical and linear results";
   let description = [{
@@ -1586,12 +1614,8 @@ def IndexSwitchOp
 
   let arguments = (ins Index:$arg, DenseI64ArrayAttr:$cases,
       Variadic<LinearType>:$targets);
-  let results = (outs Variadic<AnyType>:$classicalResults,
-      Variadic<LinearType>:$linearResults);
   let regions = (region SizedRegion<1>:$defaultRegion,
       VariadicRegion<SizedRegion<1>>:$caseRegions);
-  let hasCustomAssemblyFormat = 1;
-  let skipDefaultBuilders = 1;
 
   let builders =
       [OpBuilder<(ins "TypeRange":$classicalResultTypes,
@@ -1645,12 +1669,9 @@ def IndexSwitchOp
 
         /// Return the default yield operation
         YieldOp getDefaultYield();
-
-        /// Return the values populated when branching to the successor.
-        ValueRange getSuccessorInputs(RegionSuccessor successor);
     }];
 
-  let extraClassDefinition = [{
+  let extraClassDefinition = branchMethods#[{
         size_t $cppClass::getNumCases() {
           return getCaseRegions().size();
         }
@@ -1671,9 +1692,6 @@ def IndexSwitchOp
           return cast<YieldOp>(getDefaultBlock()->getTerminator());
         }
     }];
-
-  let hasCanonicalizer = 1;
-  let hasVerifier = 1;
 }
 
 #endif // MLIR_DIALECT_QCO_IR_QCOOPS_TD
