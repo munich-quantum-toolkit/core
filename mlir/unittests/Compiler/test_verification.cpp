@@ -345,6 +345,16 @@ TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
     result = verify(*a, *b, options);
     ASSERT_TRUE(succeeded(result));
     EXPECT_EQ(result->verdict, Verdict::EquivalentUpToGlobalPhase);
+
+    // Fixing a different wire leaves the phase fault observable. The first
+    // two probes are basis states, so a complete check must find it.
+    options.zeroInputs = {1};
+    options.maxSimulationSamples = 2;
+    result = verify(*a, *b, options);
+    ASSERT_TRUE(succeeded(result));
+    ASSERT_EQ(result->verdict, Verdict::NotEquivalent);
+    ASSERT_TRUE(result->distance);
+    EXPECT_NEAR(*result->distance, std::sqrt(2.), 1e-12);
   }
 }
 

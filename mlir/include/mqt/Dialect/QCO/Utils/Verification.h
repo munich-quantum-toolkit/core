@@ -36,9 +36,10 @@ namespace mlir::qco {
 ///
 /// For numerical comparisons, Auto uses construction for workspace and
 /// small input domains. For larger coherent checks it prefers alternating. A
-/// second worker may search for counterexamples on unrestricted inputs or
-/// construct the two maps when some inputs are fixed. Terminal readout chooses
-/// its own algorithm. Auto may return Inconclusive without trying every method.
+/// second worker may search for counterexamples. When some inputs are fixed,
+/// it tries up to three uniform product inputs before constructing both maps.
+/// Terminal readout chooses its own algorithm. Auto may return Inconclusive
+/// without trying every method.
 ///
 /// For coherent checks, Construction builds each map separately. Alternating
 /// combines gates from both sides in a single DD and requires every wire

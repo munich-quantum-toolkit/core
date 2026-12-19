@@ -182,6 +182,12 @@ refutation supplies `result.counterexample` in place of a full distance.
 Matching samples alone cannot prove equivalence. Numerical uncertainty and
 execution limits can give `INCONCLUSIVE`.
 
+On larger coherent comparisons, automatic verification can search for a
+counterexample while the alternating checker runs. When some inputs are fixed to
+zero, the second worker first tries all zeros, all ones and all plus on the
+active free qubits. If none refutes equivalence, it constructs the two maps on
+the allowed inputs. Set `max_simulation_samples=0` to skip the probes.
+
 For repeated checks, convert to QCO once. Verification borrows QCO programs and
 lowers other inputs without optimization. Use separate program objects for
 concurrent calls. Set `workers=1` to disable parallel checking within a call.

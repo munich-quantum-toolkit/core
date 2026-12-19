@@ -152,12 +152,12 @@ public:
 
     /// Implicitly construct a tracked qubit from an SSA value.
     ///
-    /// @param value The underlying qubit SSA value
-    /// @param regId ID of the register containing the qubit, or `-1`
-    /// @param regIndex Index of the qubit within its register, if applicable
+    /// @param qubit The underlying qubit SSA value
+    /// @param id ID of the register containing the qubit, or `-1`
+    /// @param index Index of the qubit within its register, if applicable
     // NOLINTNEXTLINE(misc-explicit-constructor)
-    Qubit(Value value, int64_t regId = -1, Value regIndex = {})
-        : value(value), regId(regId), regIndex(regIndex) {}
+    Qubit(Value qubit, int64_t id = -1, Value index = {})
+        : value(qubit), regId(id), regIndex(index) {}
 
     /// Implicitly convert this tracked qubit to its underlying SSA value.
     ///
@@ -194,10 +194,10 @@ public:
 
     /// Implicitly construct a tracked tensor from an SSA value.
     ///
-    /// @param value The underlying tensor SSA value
-    /// @param regId ID of the corresponding register, or `-1`
+    /// @param tensor The underlying tensor SSA value
+    /// @param id ID of the corresponding register, or `-1`
     // NOLINTNEXTLINE(misc-explicit-constructor)
-    Tensor(Value value, int64_t regId = -1) : value(value), regId(regId) {}
+    Tensor(Value tensor, int64_t id = -1) : value(tensor), regId(id) {}
 
     /// Implicitly convert this tracked tensor to its underlying SSA value.
     ///
