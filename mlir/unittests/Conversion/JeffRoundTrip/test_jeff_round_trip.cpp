@@ -1632,11 +1632,18 @@ TEST_F(JeffRoundTripTest, MovesAndReplacesExtractedQubits) {
         %x = jeff.x {is_adjoint = false, num_ctrls = 0 : i8, power = 1 : i8} %a : !jeff.qubit
         %t = jeff.qureg_insert_index(%i) %s %b : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
         %u = jeff.qureg_insert_index(%j) %t %x : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
-        %v, %old = jeff.qureg_extract_index(%j) %u : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %partial, %keep = jeff.qureg_extract_index(%i) %u : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        // Another register discards the same slot while the first is open.
+        %other = jeff.qureg_alloc(%n) : !jeff.qureg<?>
+        %rest, %discard = jeff.qureg_extract_index(%j) %other : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        jeff.qubit_free %discard : !jeff.qubit
+        jeff.qureg_free %rest : !jeff.qureg<?>
+        %v, %old = jeff.qureg_extract_index(%j) %partial : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
         %before = jeff.qubit_measure %old : i1
         %fresh = jeff.qubit_alloc : !jeff.qubit
         %w = jeff.qureg_insert_index(%j) %v %fresh : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
-        %z, %new = jeff.qureg_extract_index(%j) %w : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
+        %full = jeff.qureg_insert_index(%i) %w %keep : (!jeff.qureg<?>, i32, !jeff.qubit) -> !jeff.qureg<?>
+        %z, %new = jeff.qureg_extract_index(%j) %full : (!jeff.qureg<?>, i32) -> (!jeff.qureg<?>, !jeff.qubit)
         %after = jeff.qubit_measure %new : i1
         jeff.qureg_free %z : !jeff.qureg<?>
         return %before, %after : i1, i1

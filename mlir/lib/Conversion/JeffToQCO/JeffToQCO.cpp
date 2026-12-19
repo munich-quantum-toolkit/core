@@ -886,28 +886,38 @@ struct RegisterSlices {
   DenseMap<Value, Group> groups;
   SmallVector<Access> accesses;
 
+  static Value lastWire(jeff::QuregExtractIndexOp extract) {
+    Value wire = extract->getResult(1);
+    while (wire.hasOneUse()) {
+      auto gate = dyn_cast<WireOpInterface>(*wire.user_begin());
+      if (!gate) {
+        break;
+      }
+      wire = gate.getOutputForInput(wire);
+    }
+    return wire;
+  }
+
   /// A fresh qubit that refills the hole of a discarded one is a reset of
   /// the discarded wire. This keeps the register a single allocation.
   bool resetInPlace(jeff::QuregInsertIndexOp insert, AllocOp fresh,
                     size_t first, IRRewriter& rewriter) {
     const auto index = sliceConstant(insert.getIndex());
-    for (auto access : llvm::drop_begin(accesses, first)) {
+    // Match the latest extraction in this register, even if accesses
+    // interleave.
+    for (auto access : llvm::reverse(llvm::drop_begin(accesses, first))) {
+      if (access.first != first) {
+        continue;
+      }
       auto source = dyn_cast<jeff::QuregExtractIndexOp>(access.op);
       if (!source || (source.getIndex() != insert.getIndex() &&
                       (!index || index != sliceConstant(source.getIndex())))) {
         continue;
       }
-      Value wire = source->getResult(1);
-      while (wire.hasOneUse()) {
-        auto gate = dyn_cast<WireOpInterface>(*wire.user_begin());
-        if (!gate) {
-          break;
-        }
-        wire = gate.getOutputForInput(wire);
-      }
+      Value wire = lastWire(source);
       auto* def = wire.getDefiningOp();
-      if (!wire.hasOneUse() || !isa<SinkOp>(*wire.user_begin()) || !def ||
-          def->getBlock() != fresh->getBlock() ||
+      if (!wire.hasOneUse() || !isa<SinkOp>(*wire.user_begin()) ||
+          def == nullptr || def->getBlock() != fresh->getBlock() ||
           !def->isBeforeInBlock(fresh)) {
         return false;
       }
@@ -957,14 +967,7 @@ struct RegisterSlices {
   // scalar when the program actually operates on it.
   static LogicalResult moveWire(jeff::QuregExtractIndexOp extract, Value part,
                                 IRRewriter& rewriter) {
-    Value wire = extract->getResult(1);
-    while (wire.hasOneUse()) {
-      auto gate = dyn_cast<WireOpInterface>(*wire.user_begin());
-      if (!gate) {
-        break;
-      }
-      wire = gate.getOutputForInput(wire);
-    }
+    Value wire = lastWire(extract);
     if (!wire.hasOneUse() ||
         !isa<SinkOp, jeff::QuregInsertIndexOp>(*wire.user_begin())) {
       return extract.emitOpError(
