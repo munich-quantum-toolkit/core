@@ -79,11 +79,12 @@ struct QuantumProgramInfo {
   std::vector<uint64_t> staticQubits;
   /// Whether the module contains branching or region-based control flow.
   bool hasControlFlow = false;
-  /// Entry-point gate counts with the same semantics as QCProgram::numGates.
+  /// Entry-point gate counts with the same semantics as
+  /// QuantumProgram::numGates().
   size_t numGates = 0;
   size_t numSingleQubitGates = 0;
   size_t numTwoQubitGates = 0;
-  /// Entry-point gate histogram, as in QCProgram::gateCounts().
+  /// Entry-point gate histogram, as in QuantumProgram::gateCounts().
   std::map<std::string, size_t> gateCounts;
   /// Entry-point branches and region-based control flow by MLIR operation name.
   std::map<std::string, size_t> controlFlowCounts;
@@ -93,8 +94,8 @@ struct QuantumProgramInfo {
 
 /// Cached resource and gate inspection for QC and QCO module passes.
 ///
-/// Uses the same static counting rules as QCProgram::inspect() and
-/// QCOProgram::inspect(). Request it with getAnalysis<QuantumProgramAnalysis>()
+/// Uses the same counting rules as QuantumProgram::inspect().
+/// Request it with getAnalysis<QuantumProgramAnalysis>()
 /// from a module pass. MLIR invalidates the snapshot after passes that do not
 /// preserve this analysis. Direct IR changes require explicit invalidation.
 class QuantumProgramAnalysis {
@@ -212,10 +213,61 @@ private:
   std::string source_;
 };
 
-/// A QC program with reference semantics.
-class QCProgram final : public Program {
+/// Shared queries for circuits in the QC and QCO dialects.
+class QuantumProgram : public Program {
 public:
-  explicit QCProgram(Storage storage) : Program(std::move(storage)) {}
+  /// Inspect quantum resources and static IR statistics.
+  ///
+  /// Returns resource information and gate, control-flow, and operation counts.
+  [[nodiscard]] QuantumProgramInfo inspect() const;
+
+  /// Return bindable input names in argument order. If no input is named,
+  /// use current argument positions (arg0, arg1, etc.).
+  [[nodiscard]] std::vector<std::string> parameters() const;
+
+  /// Return MQT Core's static gate count of the entry-point IR.
+  ///
+  /// Unitary operations, measurements, and resets each count once. Barriers
+  /// are excluded. Each modifier or call counts once without expanding its
+  /// body. Gates in every control-flow region count once, regardless of runtime
+  /// paths or loop iterations.
+  [[nodiscard]] size_t numGates() const;
+
+  /// Count gates acting on exactly one qubit.
+  ///
+  /// Uses the rules of numGates(), including measurements and resets.
+  [[nodiscard]] size_t numSingleQubitGates() const;
+
+  /// Count gates acting on exactly two qubits.
+  ///
+  /// Uses the rules of numGates().
+  [[nodiscard]] size_t numTwoQubitGates() const;
+
+  /// Count entry-point gates by name.
+  ///
+  /// Uses the rules of numGates(). Controls on a single primitive gate add a
+  /// `c` per control: `cx`, `ccx`.
+  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
+  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
+  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
+  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
+  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
+
+  /// Count entry-point control-flow operations.
+  ///
+  /// Keys are full MLIR names such as `scf.for` and `qco.if`.
+  /// Visit every region once, without expanding calls.
+  /// Region terminators such as `scf.yield` are excluded.
+  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
+
+protected:
+  using Program::Program;
+};
+
+/// A QC program with reference semantics.
+class QCProgram final : public QuantumProgram {
+public:
+  explicit QCProgram(Storage storage) : QuantumProgram(std::move(storage)) {}
 
   /// Parse QC MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCProgram>
@@ -279,15 +331,6 @@ public:
                   OwningOpRef<ModuleOp> moduleOp);
   /// Create an independent QC program copy.
   [[nodiscard]] QCProgram copy() const;
-
-  /// Inspect quantum resources and static IR statistics.
-  ///
-  /// Returns resource information and gate, control-flow, and operation counts.
-  [[nodiscard]] QuantumProgramInfo inspect() const;
-
-  /// Return bindable input names in argument order. If no input is named,
-  /// use current argument positions (arg0, arg1, etc.).
-  [[nodiscard]] std::vector<std::string> parameters() const;
 
   /// Bind scalar and array parameters in place, preserving unbound inputs.
   ///
@@ -359,45 +402,10 @@ public:
   /// No routing, gate synthesis, or optimization is performed.
   [[nodiscard]] FailureOr<IQMJSONProgram>
   intoIQMJSON(const CompilerTarget& target) &&;
-
-  /// Return MQT Core's static gate count of the entry-point IR.
-  ///
-  /// Unitary operations, measurements, and resets each count once. Barriers
-  /// are excluded. Each modifier or call counts once without expanding its
-  /// body. Gates in every control-flow region count once, regardless of runtime
-  /// paths or loop iterations.
-  [[nodiscard]] size_t numGates() const;
-
-  /// Count gates acting on exactly one qubit.
-  ///
-  /// Uses the rules of numGates(), including measurements and resets.
-  [[nodiscard]] size_t numSingleQubitGates() const;
-
-  /// Count gates acting on exactly two qubits.
-  ///
-  /// Uses the rules of numGates().
-  [[nodiscard]] size_t numTwoQubitGates() const;
-
-  /// Count entry-point gates by name.
-  ///
-  /// Uses the rules of numGates(). Controls on a single primitive gate add a
-  /// `c` per control: `cx`, `ccx`.
-  /// Other single-gate modifiers use `inv(h)`, `pow(rx)`, or `ctrl(inv(x))`;
-  /// multiple controls use `ctrl(2,inv(x))`. Parameters do not split buckets.
-  /// Composite bodies or unused modifier targets retain `ctrl`, `inv`, or
-  /// `pow`. Unitary calls use the callee name; explicit phases use `gphase`.
-  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
-
-  /// Count entry-point control-flow operations.
-  ///
-  /// Keys are full MLIR names such as `scf.for` and `qco.if`.
-  /// Visit every region once, without expanding calls.
-  /// Region terminators such as `scf.yield` are excluded.
-  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
 };
 
 /// A QCO program with value semantics.
-class QCOProgram final : public Program {
+class QCOProgram final : public QuantumProgram {
 public:
   /// Parse QCO MLIR assembly with an explicit `mqt.entry_point`.
   [[nodiscard]] static llvm::Expected<QCOProgram>
@@ -424,15 +432,6 @@ public:
 
   /// Create an independent QCO program copy.
   [[nodiscard]] QCOProgram copy() const;
-
-  /// Inspect quantum resources and static IR statistics.
-  ///
-  /// Uses the rules of QCProgram::inspect().
-  [[nodiscard]] QuantumProgramInfo inspect() const;
-
-  /// Return bindable input names in argument order. If no input is named,
-  /// use current argument positions (arg0, arg1, etc.).
-  [[nodiscard]] std::vector<std::string> parameters() const;
 
   /// Bind scalar and array parameters under the same contract as QCProgram.
   [[nodiscard]] LogicalResult
@@ -532,37 +531,12 @@ public:
   /// Consume this program and convert it to `jeff` MLIR.
   [[nodiscard]] FailureOr<JeffProgram> intoJeff() &&;
 
-  /// Return MQT Core's static entry-point gate count.
-  ///
-  /// Uses the rules of QCProgram::numGates().
-  [[nodiscard]] size_t numGates() const;
-
-  /// Count static single-qubit gates.
-  ///
-  /// Uses the rules of QCProgram::numSingleQubitGates().
-  [[nodiscard]] size_t numSingleQubitGates() const;
-
-  /// Count static two-qubit gates.
-  ///
-  /// Uses the rules of QCProgram::numTwoQubitGates().
-  [[nodiscard]] size_t numTwoQubitGates() const;
-
-  /// Count entry-point gates by name.
-  ///
-  /// Uses the rules of QCProgram::gateCounts().
-  [[nodiscard]] std::map<std::string, size_t> gateCounts() const;
-
-  /// Count entry-point control-flow operations.
-  ///
-  /// Uses the rules of QCProgram::controlFlowCounts().
-  [[nodiscard]] std::map<std::string, size_t> controlFlowCounts() const;
-
 private:
   friend class QCProgram;
   friend class JeffProgram;
   friend struct ProgramAccess;
 
-  explicit QCOProgram(Storage storage) : Program(std::move(storage)) {}
+  explicit QCOProgram(Storage storage) : QuantumProgram(std::move(storage)) {}
 };
 
 /// A serializable compiler program in the `jeff` dialect.
