@@ -25,6 +25,7 @@
 #include "mqt/Target/Quake/TranslateQuakeToQC.h"
 
 #include "Diagnostics.h"
+#include "ProgramAccess.h"
 
 #include "capnp/common.h"
 #include "capnp/serialize.h"
@@ -102,6 +103,7 @@ std::shared_ptr<MLIRContext> createCompilerContext() {
                   memref::MemRefDialect, tensor::TensorDialect,
                   jeff::JeffDialect, bufferization::BufferizationDialect>();
   registerBuiltinDialectTranslation(registry);
+  registerTargetAttributeCache(registry);
 
   // Retained programs share workers instead of keeping one pool each.
   static llvm::DefaultThreadPool threadPool;

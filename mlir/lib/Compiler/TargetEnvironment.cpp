@@ -13,10 +13,15 @@
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/Target.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 
+#include "ProgramAccess.h"
+
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/DialectInterface.h"
+#include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
@@ -34,6 +39,8 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -404,15 +411,61 @@ TargetEnvironment::TargetEnvironment(const CompilerTarget& target,
                                      PayloadSpecification payload)
     : target_(target), payloadSpecification_(std::move(payload)) {}
 
-llvm::Expected<TargetEnvironment>
-TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
+// Program copies share an MLIR context. Remember its last materialized target
+// without keeping the device snapshot alive or sharing attributes across
+// contexts.
+class TargetAttributeCache final
+    : public DialectInterface::Base<TargetAttributeCache> {
+public:
+  explicit TargetAttributeCache(Dialect* dialect) : Base(dialect) {}
+
+  mqt::CompilationTargetAttr materialize(const CompilerTarget& target) {
+    {
+      const std::scoped_lock lock(mutex_);
+      if (snapshot_.lock() == target.storage_) {
+        return attribute_;
+      }
+    }
+    auto attribute = target.materialize(*getContext());
+    const std::scoped_lock lock(mutex_);
+    snapshot_ = target.storage_;
+    attribute_ = attribute;
+    return attribute;
+  }
+
+  std::optional<CompilerTarget> lookup(mqt::CompilationTargetAttr attribute) {
+    const std::scoped_lock lock(mutex_);
+    if (attribute_ == attribute) {
+      if (auto snapshot = snapshot_.lock()) {
+        return CompilerTarget(std::move(snapshot));
+      }
+    }
+    return std::nullopt;
+  }
+
+private:
+  std::mutex mutex_;
+  std::weak_ptr<const CompilerTarget::Storage> snapshot_;
+  mqt::CompilationTargetAttr attribute_;
+};
+
+void registerTargetAttributeCache(DialectRegistry& registry) {
+  registry.addExtension(+[](MLIRContext*, mqt::MQTDialect* dialect) {
+    dialect->addInterfaces<TargetAttributeCache>();
+  });
+}
+
+static llvm::Expected<TargetEnvironment>
+readEnvironment(mqt::TargetEnvAttr attribute, TargetAttributeCache* cache) {
   if (!attribute) {
     return llvm::createStringError(llvm::errc::invalid_argument,
                                    "Target environment must not be null");
   }
-  auto target = CompilerTarget::create(attribute.getRoutingTarget()
-                                           ? attribute.getRoutingTarget()
-                                           : attribute.getCompilationTarget());
+  auto effective = attribute.getRoutingTarget()
+                       ? attribute.getRoutingTarget()
+                       : attribute.getCompilationTarget();
+  auto cached = cache != nullptr ? cache->lookup(effective) : std::nullopt;
+  auto target = cached ? *cached : CompilerTarget::create(effective);
   if (!target) {
     return target.takeError();
   }
@@ -422,6 +475,11 @@ TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
     return payload.takeError();
   }
   return TargetEnvironment(*target, std::move(*payload));
+}
+
+llvm::Expected<TargetEnvironment>
+TargetEnvironment::create(const mqt::TargetEnvAttr attribute) {
+  return readEnvironment(attribute, nullptr);
 }
 
 const CompilerTarget& TargetEnvironment::target() const noexcept {
@@ -446,7 +504,11 @@ bool TargetEnvironment::dropsGlobalPhases() const {
 }
 
 mqt::TargetEnvAttr TargetEnvironment::materialize(MLIRContext& context) const {
-  return mqt::TargetEnvAttr::get(&context, target_.materialize(context),
+  auto* cache = context.getOrLoadDialect<mqt::MQTDialect>()
+                    ->getRegisteredInterface<TargetAttributeCache>();
+  auto target = cache != nullptr ? cache->materialize(target_)
+                                 : target_.materialize(context);
+  return mqt::TargetEnvAttr::get(&context, target,
                                  payloadSpecification_.materialize(context));
 }
 
@@ -477,8 +539,9 @@ void TargetEnvironmentAnalysis::resolve() const {
     error_ = "module does not contain mqt.target_env";
     return;
   }
-  auto environment =
-      TargetEnvironment::create(llvm::cast<mqt::TargetEnvAttr>(attribute_));
+  auto environment = readEnvironment(
+      llvm::cast<mqt::TargetEnvAttr>(attribute_),
+      attribute_.getDialect().getRegisteredInterface<TargetAttributeCache>());
   if (!environment) {
     error_ = llvm::toString(environment.takeError());
     return;
