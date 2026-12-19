@@ -457,10 +457,9 @@ TEST(TargetEnvironmentTest, IndexedNativeOnlyOperationsCoverAllSites) {
 }
 
 TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
-  mlir::MLIRContext context;
-  context.loadDialect<mlir::mqt::MQTDialect>();
+  const auto context = mlir::createCompilerContext();
   mlir::OwningOpRef moduleOp =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(&context));
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   const auto target =
       valid(Target::create(3, Connectivity::fromCouplings({{0, 1}, {1, 2}}),
                            NativeOperations::unrestricted()));
@@ -473,37 +472,43 @@ TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
       analysisManager.getAnalysis<mlir::TargetEnvironmentAnalysis>();
   analysis.initialize(environment);
   ASSERT_TRUE(analysis);
-  EXPECT_EQ(analysis.environment().target().sites().data(),
-            target.sites().data());
-  EXPECT_EQ(analysis.environment().target().couplings().data(),
-            target.couplings().data());
-  EXPECT_EQ((*moduleOp)->getAttr(mlir::mqt::TargetEnvAttr::name),
-            environment.materialize(context));
+  EXPECT_TRUE(analysis.environment().target().sharesSnapshot(target));
+  const auto attribute = environment.materialize(*context);
+  EXPECT_EQ((*moduleOp)->getAttr(mlir::mqt::TargetEnvAttr::name), attribute);
   mlir::AnalysisManager::PreservedAnalyses preserved;
   analysisManager.invalidate(preserved);
   ASSERT_TRUE(
       analysisManager.getCachedAnalysis<mlir::TargetEnvironmentAnalysis>());
-  EXPECT_EQ(analysisManager.getAnalysis<mlir::TargetEnvironmentAnalysis>()
-                .environment()
-                .target()
-                .sites()
-                .data(),
-            target.sites().data());
+  const auto routing = valid(Target::create(2, Connectivity::allToAll(),
+                                            NativeOperations::unrestricted()));
+  (*moduleOp)->setAttr(
+      mlir::mqt::TargetEnvAttr::name,
+      attribute.withRoutingTarget(routing.materialize(*context)));
+  const mlir::TargetEnvironmentAnalysis staged(*moduleOp);
+  ASSERT_TRUE(staged);
+  EXPECT_TRUE(staged.environment().target().sharesSnapshot(routing));
+
+  (*moduleOp)->setAttr(mlir::mqt::TargetEnvAttr::name, attribute);
+  const mlir::TargetEnvironmentAnalysis fresh(*moduleOp);
+  ASSERT_TRUE(fresh);
+  EXPECT_TRUE(fresh.environment().target().sharesSnapshot(target));
+  EXPECT_FALSE(valid(mlir::TargetEnvironment::create(attribute))
+                   .target()
+                   .sharesSnapshot(target));
 }
 
 TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
-  mlir::MLIRContext context;
-  context.loadDialect<mlir::mqt::MQTDialect>();
-  mlir::OwningOpRef module =
-      mlir::ModuleOp::create(mlir::UnknownLoc::get(&context));
+  const auto context = mlir::createCompilerContext();
+  mlir::OwningOpRef moduleOp =
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(context.get()));
   const auto payload = valid(mlir::PayloadSpecification::create(
       {.id = "qir", .version = "2.1.0", .profile = "base"}));
   mlir::attachTargetEnvironment(
-      *module, mlir::TargetEnvironment(
-                   valid(Target::create(1, Connectivity::allToAll(),
-                                        NativeOperations::unrestricted())),
-                   payload));
-  mlir::ModuleAnalysisManager moduleAnalysisManager(module.get(), nullptr);
+      *moduleOp, mlir::TargetEnvironment(
+                     valid(Target::create(1, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted())),
+                     payload));
+  mlir::ModuleAnalysisManager moduleAnalysisManager(moduleOp.get(), nullptr);
   mlir::AnalysisManager analysisManager = moduleAnalysisManager;
 
   const auto& initial =
@@ -512,10 +517,10 @@ TEST(TargetEnvironmentTest, InvalidatesCachedAnalysisAfterAttributeChange) {
   EXPECT_EQ(initial.environment().target().numSites(), 1);
 
   mlir::attachTargetEnvironment(
-      *module, mlir::TargetEnvironment(
-                   valid(Target::create(2, Connectivity::allToAll(),
-                                        NativeOperations::unrestricted())),
-                   payload));
+      *moduleOp, mlir::TargetEnvironment(
+                     valid(Target::create(2, Connectivity::allToAll(),
+                                          NativeOperations::unrestricted())),
+                     payload));
   mlir::AnalysisManager::PreservedAnalyses preserved;
   preserved.preserve<mlir::TargetEnvironmentAnalysis>();
   analysisManager.invalidate(preserved);

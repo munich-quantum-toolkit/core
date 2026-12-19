@@ -670,9 +670,13 @@ public:
   }
 
 private:
+  friend class TargetAttributeCache;
   struct Storage;
 
   explicit CompilerTarget(std::shared_ptr<const Storage> storage);
+
+  [[nodiscard]] mqt::CompilationTargetAttr
+  buildAttribute(MLIRContext& context) const;
 
   [[nodiscard]] static llvm::Expected<CompilerTarget>
   createImpl(std::optional<std::string> name, std::vector<Site> sites,
