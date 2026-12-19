@@ -13,6 +13,7 @@
 #include "mqt/Compiler/NativeGates.h"
 #include "mqt/Dialect/CBit/IR/CBitAttributes.h"
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
+#include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/DelayUnit.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
@@ -105,6 +106,9 @@ public:
         func::FuncDialect, math::MathDialect, memref::MemRefDialect,
         scf::SCFDialect, ub::UBDialect, bufferization::BufferizationDialect>();
     builder.initialize();
+    for (const auto& alias : program.aliases) {
+      collectRegisterView(alias);
+    }
     mainEntry = builder.getInsertionBlock();
     const auto isMain = [](const auto& definition) {
       return definition.name == "main";
@@ -208,6 +212,7 @@ private:
   DenseMap<uint64_t, Value> registerIndices;
   qc::QCProgramBuilder builder;
   std::vector<Value> qubitValues;
+  DenseMap<frontend::RegisterId, SmallVector<Attribute>> registerViews;
   std::vector<Value> classicalRegisters;
   std::vector<Value> scalarValues;
   std::vector<Value> arrayValues_;
@@ -2105,6 +2110,38 @@ private:
     }
   }
 
+  void collectRegisterView(const frontend::QubitAlias& alias) {
+    if (alias.globalName.empty()) {
+      return;
+    }
+    struct Part {
+      SmallVector<int64_t> slots;
+      SmallVector<int64_t> positions;
+    };
+    llvm::SmallDenseMap<frontend::RegisterId, Part, 4> parts;
+    llvm::SmallDenseSet<std::pair<frontend::RegisterId, uint64_t>, 8> seen;
+    for (auto [position, ref] : llvm::enumerate(alias.members)) {
+      // Other aliases still expand at each use, but cannot name a view.
+      if (ref.kind != frontend::QubitReferenceKind::Register ||
+          program.registers[ref.symbol].isScalar ||
+          !seen.insert({ref.symbol, ref.index}).second) {
+        return;
+      }
+      auto& part = parts[ref.symbol];
+      part.slots.push_back(static_cast<int64_t>(ref.index));
+      part.positions.push_back(static_cast<int64_t>(position));
+    }
+    auto name = builder.getStringAttr(alias.globalName);
+    const bool split = parts.size() > 1;
+    for (const auto& [reg, part] : parts) {
+      registerViews[reg].push_back(mqt::RegisterViewAttr::get(
+          &context, name, part.slots,
+          split ? ArrayRef<int64_t>(part.positions) : ArrayRef<int64_t>{},
+          split ? std::optional<uint64_t>(alias.members.size())
+                : std::nullopt));
+    }
+  }
+
   void emitDeclaration(const frontend::DeclarationStatement& statement) {
     const auto& declaration = program.registers.at(statement.reg);
     if (declaration.kind == frontend::RegisterKind::Qubit) {
@@ -2114,8 +2151,15 @@ private:
             builder.getStringAttr(declaration.name), builder.getLoc()));
         return;
       }
-      qubitValues[statement.reg] = builder.allocQubitRegisterStorage(
+      auto storage = builder.allocQubitRegisterStorage(
           static_cast<int64_t>(declaration.width), declaration.name);
+      if (auto views = registerViews.find(statement.reg);
+          views != registerViews.end()) {
+        storage.getDefiningOp()->setAttr(
+            mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr(),
+            builder.getArrayAttr(views->second));
+      }
+      qubitValues[statement.reg] = storage;
       return;
     }
 

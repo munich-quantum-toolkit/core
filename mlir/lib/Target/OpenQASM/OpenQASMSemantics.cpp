@@ -582,7 +582,6 @@ private:
     size_t scalars;
   };
   SmallVector<Scope> scopes;
-  std::vector<SmallVector<QubitReference>> aliases;
   llvm::StringMap<GateId> customGates;
   llvm::StringMap<uint32_t> subroutines_;
   StringRef activeSubroutine_;
@@ -3491,8 +3490,11 @@ private:
               return fail(statement.location,
                           "alias indices must be statically known");
             }
-            auto id = static_cast<uint32_t>(aliases.size());
-            aliases.push_back(std::move(refs));
+            auto id = static_cast<uint32_t>(program.aliases.size());
+            program.aliases.push_back({
+                .globalName = global ? data.identifier.str() : std::string{},
+                .members = std::move(refs),
+            });
             return declare(statement.location, data.identifier,
                            {.kind = SymbolKind::Alias, .id = id});
           } else if constexpr (std::is_same_v<T, SyntaxQubitDeclaration> ||
@@ -6258,7 +6260,7 @@ private:
       return success();
     }
     if (symbol != nullptr && symbol->kind == SymbolKind::Alias) {
-      const auto& refs = aliases[symbol->id];
+      const auto& refs = program.aliases[symbol->id].members;
       if (operand.slice) {
         MQT_OQ3_TRY_ASSIGN(
             indices,

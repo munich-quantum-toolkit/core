@@ -89,7 +89,8 @@ TEST_F(CompilerPipelineTest, TypedProgramsEmitOpenQASM) {
 include "stdgates.inc";
 qubit[2] q;
 qubit idle;
-h q[0];
+let pair = q[0] ++ idle;
+h pair[0];
 ctrl @ x q[0], q[1];
 bit[2] c = measure q;
 )";

@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
 
 #include "mlir/IR/Attributes.h"
@@ -26,6 +27,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 
@@ -47,6 +49,30 @@ bool mlir::mqt::preservesProgramQubits(Operation* operation) {
       moduleOp ? moduleOp->getAttrOfType<TargetEnvAttr>(TargetEnvAttr::name)
                : TargetEnvAttr{};
   return environment && environment.getCompilationTarget().getGateSet();
+}
+
+void mlir::mqt::remapRegisterViews(Operation* allocation,
+                                   function_ref<int64_t(int64_t)> newIndex) {
+  const auto key = MQTDialect::RegisterViewsAttrHelper::getNameStr();
+  auto views = allocation->getAttrOfType<ArrayAttr>(key);
+  if (!views) {
+    return;
+  }
+  SmallVector<Attribute> retained;
+  for (auto view : views.getAsRange<RegisterViewAttr>()) {
+    auto slots = llvm::map_to_vector(view.getSlots(), newIndex);
+    if (!llvm::is_contained(slots, -1)) {
+      retained.push_back(
+          RegisterViewAttr::get(allocation->getContext(), view.getName(), slots,
+                                view.getPositions(), view.getWidth()));
+    }
+  }
+  if (retained.empty()) {
+    allocation->removeAttr(key);
+  } else if (!llvm::equal(retained, views)) {
+    allocation->setAttr(key,
+                        ArrayAttr::get(allocation->getContext(), retained));
+  }
 }
 
 LogicalResult

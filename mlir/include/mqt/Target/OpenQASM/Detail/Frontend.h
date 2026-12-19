@@ -13,6 +13,7 @@
 #include "mqt/Target/OpenQASM/TranslateOpenQASMToQC.h"
 
 #include "llvm/ADT/APInt.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstddef>
@@ -219,6 +220,12 @@ struct QubitReference {
   std::optional<ExpressionId> provenIndex;
 
   bool operator==(const QubitReference&) const = default;
+};
+
+struct QubitAlias {
+  /// Only global names can be exported as program registers.
+  std::string globalName;
+  llvm::SmallVector<QubitReference> members;
 };
 
 enum class ComparisonKind : uint8_t {
@@ -503,6 +510,7 @@ struct TypedProgram {
   std::vector<ArrayDeclaration> arrays;
   std::vector<ArraySizeQuery> arraySizeQueries;
   std::vector<RegisterDeclaration> registers;
+  std::vector<QubitAlias> aliases;
   std::vector<GateDefinition> gates;
   std::vector<SubroutineDefinition> subroutines;
   std::vector<SubroutineCall> calls;
