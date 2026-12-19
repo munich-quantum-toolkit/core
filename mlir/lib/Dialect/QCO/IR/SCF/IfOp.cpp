@@ -11,31 +11,22 @@
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 
-#include "RemoveUnusedClassicalResults.h"
+#include "BranchUtils.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
-#include "mlir/IR/BuiltinTypes.h"
-#include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <cassert>
-#include <cstdint>
 #include <utility>
 
 using namespace mlir;
@@ -75,114 +66,18 @@ void IfOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                  Value condition, Value input,
                  function_ref<Value(Value)> thenBuilder,
                  function_ref<Value(Value)> elseBuilder) {
-  const SmallVector<Type> linearResultTypes{input.getType()};
-  build(odsBuilder, odsState, TypeRange{}, linearResultTypes, condition, input);
-
-  auto& thenBlock = odsState.regions.front()->emplaceBlock();
-  auto& elseBlock = odsState.regions.back()->emplaceBlock();
-
-  const OpBuilder::InsertionGuard guard(odsBuilder);
-  const auto location = odsState.location;
-  auto thenArgument = thenBlock.addArgument(input.getType(), location);
-  odsBuilder.setInsertionPointToStart(&thenBlock);
-  YieldOp::create(odsBuilder, location, thenBuilder(thenArgument));
-
-  auto elseArgument = elseBlock.addArgument(input.getType(), location);
-  odsBuilder.setInsertionPointToStart(&elseBlock);
-  YieldOp::create(odsBuilder, location,
-                  elseBuilder ? elseBuilder(elseArgument) : elseArgument);
-}
-
-// Adjusted from
-// https://github.com/llvm/llvm-project/blob/llvmorg-23.1.0/mlir/lib/Dialect/SCF/IR/SCF.cpp
-
-void IfOp::getSuccessorRegions(RegionBranchPoint point,
-                               SmallVectorImpl<RegionSuccessor>& regions) {
-  // The `then` and the `else` region branch back to the parent operation or
-  // one of the recursive parent operations (early exit case).
-  if (!point.isParent()) {
-    regions.push_back(RegionSuccessor(getOperation()));
-    return;
-  }
-
-  regions.push_back(RegionSuccessor(&getThenRegion()));
-
-  regions.push_back(RegionSuccessor(&getElseRegion()));
-}
-
-void IfOp::getEntrySuccessorRegions(ArrayRef<Attribute> operands,
-                                    SmallVectorImpl<RegionSuccessor>& regions) {
-  FoldAdaptor adaptor(operands, *this);
-  auto boolAttr = dyn_cast_or_null<BoolAttr>(adaptor.getCondition());
-  if (!boolAttr || boolAttr.getValue()) {
-    regions.push_back(RegionSuccessor(&getThenRegion()));
-  }
-
-  if (!boolAttr || !boolAttr.getValue()) {
-    regions.push_back(RegionSuccessor(&getElseRegion()));
-  }
-}
-
-ValueRange IfOp::getSuccessorInputs(RegionSuccessor successor) {
-  if (successor.isOperation()) {
-    return getResults();
-  }
-  return successor.getSuccessor()->getArguments();
-}
-
-OperandRange IfOp::getEntrySuccessorOperands(RegionSuccessor /*successor*/) {
-  return getQubits();
-}
-void IfOp::getRegionInvocationBounds(
-    ArrayRef<Attribute> operands,
-    SmallVectorImpl<InvocationBounds>& invocationBounds) {
-  if (auto cond = dyn_cast_or_null<BoolAttr>(operands[0])) {
-    // If the condition is known, then one region is known to be executed once
-    // and the other zero times.
-    invocationBounds.emplace_back(0, cond.getValue() ? 1 : 0);
-    invocationBounds.emplace_back(0, cond.getValue() ? 0 : 1);
-  } else {
-    // Non-constant condition. Each region may be executed 0 or 1 times.
-    invocationBounds.assign(2, {0, 1});
-  }
-}
-
-/// Replace an operation with the contents of a single-block region.
-///
-/// Use the block terminator operands to replace the operation results.
-static void replaceOpWithRegion(PatternRewriter& rewriter, Operation* op,
-                                Region& region, ValueRange blockArgs = {}) {
-  assert(llvm::hasSingleElement(region) && "expected single-region block");
-  Block* block = &region.front();
-  Operation* terminator = block->getTerminator();
-  auto results = terminator->getOperands();
-  rewriter.inlineBlockBefore(block, op, blockArgs);
-  rewriter.replaceOp(op, results);
-  rewriter.eraseOp(terminator);
+  build(
+      odsBuilder, odsState, condition, ValueRange{input},
+      [&](ValueRange args) {
+        return SmallVector<Value>{thenBuilder(args.front())};
+      },
+      [&](ValueRange args) {
+        Value value = args.front();
+        return SmallVector<Value>{elseBuilder ? elseBuilder(value) : value};
+      });
 }
 
 namespace {
-
-/// Replace an if with a static condition by its selected branch.
-struct RemoveStaticCondition : public OpRewritePattern<IfOp> {
-  using OpRewritePattern<IfOp>::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(IfOp op,
-                                PatternRewriter& rewriter) const override {
-    BoolAttr condition;
-    if (!matchPattern(op.getCondition(), m_Constant(&condition))) {
-      return failure();
-    }
-
-    if (condition.getValue()) {
-      replaceOpWithRegion(rewriter, op, op.getThenRegion(), op.getQubits());
-    } else {
-      replaceOpWithRegion(rewriter, op, op.getElseRegion(), op.getQubits());
-    }
-
-    return success();
-  }
-};
 
 /// Remove branches that only forward their input quantum values.
 struct RemoveIdentityBranches : public OpRewritePattern<IfOp> {
@@ -255,56 +150,7 @@ void IfOp::getCanonicalizationPatterns(RewritePatternSet& results,
 }
 
 void mlir::qco::populateFoldStaticIfPatterns(RewritePatternSet& patterns) {
-  patterns.add<RemoveStaticCondition>(patterns.getContext());
+  patterns.add(foldStaticBranch<IfOp>);
 }
 
-LogicalResult IfOp::verify() {
-  auto inputQubits = getQubits();
-  const auto numInputQubits = inputQubits.size();
-  auto outputQubits = getLinearResults();
-  const auto numOutputQubits = outputQubits.size();
-
-  const auto numThenArgs = thenBlock()->getNumArguments();
-  const auto numElseArgs = elseBlock()->getNumArguments();
-
-  if (numThenArgs != numElseArgs) {
-    return emitOpError(
-        "Both regions must have the same number of qubits as arguments.");
-  }
-  if (numThenArgs != numInputQubits) {
-    return emitOpError("Both regions must have the same number of qubits as "
-                       "arguments as the number of input qubits");
-  }
-  if (numInputQubits != numOutputQubits) {
-    return emitOpError("Operation must return the same number of qubits as the "
-                       "number of input qubits.");
-  }
-  for (Type type : getClassicalResults().getTypes()) {
-    if (isLinearQubitType(type)) {
-      return emitOpError("classical results must not use QCO linear types");
-    }
-  }
-  for (auto [inputQubitType, outputQubitType] :
-       llvm::zip_equal(inputQubits.getTypes(), outputQubits.getTypes())) {
-    if (inputQubitType != outputQubitType) {
-      return emitOpError("Operation must return the same qubit types as its "
-                         "input qubit types.");
-    }
-  }
-  for (const auto [inputType, thenType, elseType] :
-       llvm::zip_equal(inputQubits.getTypes(), thenBlock()->getArgumentTypes(),
-                       elseBlock()->getArgumentTypes())) {
-    if (inputType != thenType || inputType != elseType) {
-      return emitOpError(
-          "branch argument types must match the input qubit types");
-    }
-  }
-  SmallPtrSet<Value, 4> uniqueQubitsIn;
-  for (auto qubit : inputQubits) {
-    if (!uniqueQubitsIn.insert(qubit).second) {
-      return emitOpError("Input qubits must be unique.");
-    }
-  }
-
-  return success();
-}
+LogicalResult IfOp::verify() { return verifyBranch(*this); }

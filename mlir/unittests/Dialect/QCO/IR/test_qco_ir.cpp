@@ -2547,7 +2547,7 @@ TEST_F(QCOTest, IndexSwitchConstantSuccessor) {
   const SmallVector<function_ref<Value(Value)>> caseBodies{identity, identity};
 
   const auto q0 = builder.allocQubit();
-  auto result = builder.qcoIndexSwitch(1, q0, SmallVector<int64_t>{0, 1},
+  auto result = builder.qcoIndexSwitch(3, q0, SmallVector<int64_t>{7, 3},
                                        caseBodies, identity);
   builder.sink(result);
   [[maybe_unused]] auto moduleOp = builder.finalize();
@@ -2585,9 +2585,9 @@ TEST_F(QCOTest, IndexSwitchConstantSuccessor) {
     }
   };
 
-  checkConstant(0, switchOp.getCaseRegions().data(), 1);
-  checkConstant(1, &switchOp.getCaseRegions()[1], 2);
-  checkConstant(2, &switchOp.getDefaultRegion(), 0);
+  checkConstant(7, switchOp.getCaseRegions().data(), 1);
+  checkConstant(3, &switchOp.getCaseRegions()[1], 2);
+  checkConstant(0, &switchOp.getDefaultRegion(), 0);
 
   switchOp->setAttr(
       "cases", DenseI64ArrayAttr::get(context.get(), ArrayRef<int64_t>{0}));
