@@ -155,10 +155,10 @@ TEST_F(CompilerPipelineTest, OpenQASM3PreservesIndexedLoopControl) {
     int count = 0;
     for int i in [-2:-1] {
       if (i == -2) { continue; }
-      for int j in [-2:i] {
+      for int j in [-3:2:i] {
         count += 1;
         if (j == -1) { break; }
-        x q[j + 2];
+        x q[j + 3];
       }
     }
     if (count == 2) { x q[1]; }
@@ -184,6 +184,70 @@ TEST_F(CompilerPipelineTest, OpenQASM3PreservesIndexedLoopControl) {
     MQT_ASSERT_SUCCESS(compiled);
     expectSampleAfterReimport(std::get<OpenQASMProgram>(*compiled), expected);
   }
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3ChecksBranchLimitsForIndexedBreak) {
+  auto program = QCProgram::fromOpenQASMString(R"qasm(
+    OPENQASM 3;
+    include "stdgates.inc";
+    qubit[3] q;
+    x q[1];
+    for int i in [-2:0] {
+      bit hit = measure q[-i];
+      x q[-i];
+      if (hit) { break; }
+    }
+    output bit[3] c;
+    c = measure q;
+  )qasm");
+  MQT_ASSERT_SUCCESS(program);
+  const auto target = llvm::cantFail(
+      CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),
+                             CompilerTarget::NativeOperations::unrestricted()));
+  for (const bool unitaryOnly : {false, true}) {
+    ProgramCapability branch{.id = "forward-branching"};
+    if (unitaryOnly) {
+      branch.constraints.push_back({.id = "unitary-only-branches", .value = 1});
+    }
+    const auto payload = llvm::cantFail(
+        PayloadSpecification::create({.id = "openqasm", .version = "3.1"},
+                                     {{.id = "counted-iteration"}, branch}));
+    auto copy = program->copy();
+    attachTargetEnvironment(copy.module(), {target, payload});
+    auto output = std::move(copy).intoOpenQASM3();
+    ASSERT_EQ(succeeded(output), !unitaryOnly);
+    if (succeeded(output)) {
+      expectSampleAfterReimport(*output, "100");
+    }
+  }
+}
+
+TEST_F(CompilerPipelineTest, OpenQASM3PreservesWhileConditionEffects) {
+  // The condition applies X three times, including the final failed test.
+  auto program = QCProgram::fromMLIRString(R"mlir(module {
+    func.func @main() -> i1 attributes {mqt.entry_point} {
+      %q = qc.alloc : !qc.qubit
+      %zero = arith.constant 0 : index
+      %one = arith.constant 1 : index
+      %two = arith.constant 2 : index
+      %result = scf.while (%i = %zero) : (index) -> index {
+        qc.x %q : !qc.qubit
+        %condition = arith.cmpi slt, %i, %two : index
+        scf.condition(%condition) %i : index
+      } do {
+      ^bb0(%i: index):
+        %next = arith.addi %i, %one overflow<nsw> : index
+        scf.yield %next : index
+      }
+      %m = qc.measure %q : !qc.qubit -> i1
+      qc.dealloc %q : !qc.qubit
+      return %m : i1
+    }
+  })mlir");
+  MQT_ASSERT_SUCCESS(program);
+  auto output = std::move(*program).intoOpenQASM3();
+  MQT_ASSERT_SUCCESS(output);
+  expectSampleAfterReimport(*output);
 }
 
 TEST_F(CompilerPipelineTest, OpenQASMExportPreservesConditionalArrayAngles) {
