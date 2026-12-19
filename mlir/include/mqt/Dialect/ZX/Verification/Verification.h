@@ -1,0 +1,41 @@
+/*
+ * Copyright (c) 2023 - 2026 Chair for Design Automation, TUM
+ * Copyright (c) 2025 - 2026 Munich Quantum Software Company GmbH
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * Licensed under the MIT License
+ */
+
+#pragma once
+
+#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
+#include "mqt/Dialect/ZX/IR/ZXOps.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/OwningOpRef.h"
+
+#include <cstdint>
+
+namespace mlir::zx {
+
+/// Construct L†R by joining equally numbered outputs of L and R.
+///
+/// The diagrams must have matching input and output counts and declare the
+/// same parameter IDs in any order. Neither diagram is modified. The result
+/// belongs to the right context. Invalid inputs, mismatched interfaces and
+/// unrepresentable phases or scalars produce a diagnostic and a null handle.
+[[nodiscard]] OwningOpRef<DiagramOp> buildMiter(DiagramOp left,
+                                                DiagramOp right);
+
+/// Check two coherent QCO functions for all quantum inputs and real parameters.
+///
+/// Return Unsupported unless both functions lower with convertToZX and have
+/// matching qubit counts and parameter IDs. A global phase may depend on the
+/// parameters. NotEquivalent refutes equality up to phase for at least one
+/// assignment. Unresolved graphs, overflow during composition and rewrite
+/// budget exhaustion give Inconclusive.
+[[nodiscard]] qco::VerificationVerdict
+verify(func::FuncOp left, func::FuncOp right, int64_t maxRewrites = 100'000);
+} // namespace mlir::zx

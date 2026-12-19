@@ -12,6 +12,7 @@
 
 #include "dd/DDDefinitions.hpp"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
+#include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Support/LogicalResult.h"
@@ -23,21 +24,6 @@
 #include <vector>
 
 namespace mlir::qco {
-
-/// Numerical comparison of two concrete executions.
-///
-/// A function that can later be controlled requires coherent Equivalent.
-/// Standalone circuits may also accept EquivalentUpToGlobalPhase. Unsupported
-/// means the inputs lack a common supported interface or execution.
-/// Inconclusive covers interruption, backend failures and numerical
-/// uncertainty.
-enum class VerificationVerdict {
-  Equivalent,
-  EquivalentUpToGlobalPhase,
-  NotEquivalent,
-  Unsupported,
-  Inconclusive,
-};
 
 /// Choose how to compare the two executions.
 ///

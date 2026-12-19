@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MathExtras.h"
 
 #include <bit>
@@ -71,9 +72,9 @@ static Attribute compact(Builder& builder, const llvm::APInt& offset) {
 }
 
 LogicalResult AngleSum::add(Angle angle, int64_t factor) {
-  SmallVector<std::pair<StringAttr, int64_t>, 2> updates;
+  SmallVector<std::pair<StringRef, int64_t>, 2> updates;
   for (auto term : angle.terms) {
-    auto id = term.getName();
+    auto id = term.getName().getValue();
     const auto coefficient = cast<IntegerAttr>(term.getValue()).getInt();
     int64_t value = 0;
     const auto total = terms_.lookup(id);
