@@ -2735,6 +2735,7 @@ def test_imported_u_phase_folds_without_gate_optimization(gate: str, phase: floa
         [np.exp(1j * phi) * s, np.exp(1j * (phi + lam)) * c],
     ])
     np.testing.assert_allclose(build_functionality(program), expected, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(build_functionality(program.to_openqasm3()), expected, rtol=0, atol=1e-12)
 
 
 def test_sample_imported_native_cu3() -> None:

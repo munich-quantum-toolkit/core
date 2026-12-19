@@ -506,10 +506,10 @@ assignments.
 | QC or MLIR concept        | Export support                                                                                                                                                                                                                                                      |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Qubits and classical bits | Program and physical qubits, scalar qubit allocations, static rank-one qubit memrefs, and CBit registers. Program qubit and CBit indices can be dynamic. Mapped programs require static physical qubits; indexed tensor loops must be specialized before export.    |
-| Quantum operations        | Measurement, reset, barrier, delay, deallocation, global phase, and QC unitary operations. The exporter uses standard gates where available. It emits `sxdg` as `inv @ sx`. For `u` and `u2`, it uses a helper that compensates the OpenQASM 3 `U` global phase.    |
+| Quantum operations        | Measurement, reset, barrier, delay, deallocation, global phase, and QC unitary operations. The exporter uses standard gates where available. It emits `sxdg` as `inv @ sx`. For uncontrolled `u` and `u2`, a helper compensates the global phase of OpenQASM 3 `U`. |
 | Program parameters        | Named `f64` entry-point arguments become `input float[64]` declarations in argument order. Names must be unique, valid OpenQASM identifiers that do not conflict with standard gates or use the reserved `_mqt_` prefix.                                            |
 | Reusable gates            | Private single-block functions with leading `f64` parameters followed by scalar qubit arguments and no results. Unitary functions, including statically bounded `for` loops over unitary gates, use `qc.call`. Other structured gate functions use `func.call`.     |
-| Gate modifiers            | Nested `ctrl`, `inv`, and `pow`. A multi-operation modifier body with target qubits becomes a private generated gate.                                                                                                                                               |
+| Gate modifiers            | Nested `ctrl`, `inv`, and `pow`. If no standard gate matches a multi-operation body with target qubits, the exporter generates a private gate.                                                                                                                      |
 | Scalar values             | Integers of widths 1–64, `f64`, and internal `index` values, including arithmetic, comparisons, Boolean operations, value-preserving casts, and supported math functions.                                                                                           |
 | Constant tables           | Reads from non-empty constant rank-one integer or `f64` tensors. Constant indices and splats become scalar values. Other reads group equal values in a switch and use the most frequent value as the default.                                                       |
 | Structured control        | `scf.if`, `scf.index_switch`, signed `scf.for` with positive constant steps, and general two-region `scf.while`, including scalar arguments and results. Index switches use native `switch`, `case`, and `default`.                                                 |
@@ -664,7 +664,7 @@ target-specific diagnostic without writing partial output.
 #### Gate names and source names
 
 OpenQASM 3 output includes `stdgates.inc`. Controlled gates use compact
-standard-library names such as `cx`, `cz`, and `ccx` when available, and `ctrl`
+standard-library names such as `cx`, `cu`, and `ccx` when available, and `ctrl`
 modifiers otherwise. Gates in MQT Core's compatibility catalog, such as `r`,
 `rzz`, and `ecr`, receive definitions under their catalog names. Strict
 consumers use those definitions. MQT Core's default compatibility mode
@@ -677,9 +677,13 @@ The compatibility spelling `u(theta, phi, lambda)` has the exact QC and Qiskit
 U-gate matrix. OpenQASM 3's `stdgates.inc` defines the four-parameter
 `cu(theta, phi, lambda, gamma)` with the same relative phase as Qiskit's
 `CUGate`. The `qelib1.inc` gate `cu3(theta, phi, lambda)` is exactly U under one
-control, like Qiskit's `CU3Gate`, in both OpenQASM versions. A device that
-advertises `cu3` receives it under that name. The standardized `U`, `u2`, and
-`u3` spellings retain their OpenQASM phase conventions; use `u3` for the legacy
+control, like Qiskit's `CU3Gate`, in both OpenQASM versions.
+
+For a single control over a QC U gate, portable export uses `cu3` in OpenQASM 2
+and `cu` in OpenQASM 3. A phase inside the controlled body becomes the fourth
+angle of `cu`. Without that phase, the angle is zero. A device that advertises
+`cu3` receives it under that name. The standardized `U`, `u2`, and `u3`
+spellings retain their OpenQASM phase conventions. Use `u3` for the legacy
 OpenQASM 2 U matrix.
 
 OpenQASM 3 export uses the `_mqt_` prefix for generated names and avoids

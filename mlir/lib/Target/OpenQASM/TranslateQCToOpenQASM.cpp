@@ -3936,6 +3936,34 @@ private:
     });
 
     GateCall call;
+    if constexpr (std::is_same_v<ModifierOp, CtrlOp>) {
+      // The standard controlled U gates use QC's phase convention. OpenQASM 3
+      // can also carry a phase from the controlled body as the fourth angle.
+      auto phase = unitaries.size() == 2 ? dyn_cast<GPhaseOp>(unitaries.front())
+                                         : GPhaseOp{};
+      if (modifier.getNumControls() == 1 &&
+          (unitaries.size() == 1 || (!version2_ && phase)) &&
+          isa<UOp, U2Op>(unitaries.back())) {
+        auto gate = cast<UnitaryOpInterface>(unitaries.back());
+        call.symbol = version2_ ? "cu3" : "cu";
+        if (isa<U2Op>(unitaries.back())) {
+          call.parameters.emplace_back("pi / 2");
+        }
+        if (failed(appendParameters(gate.getParameters(), call.parameters)) ||
+            failed(appendQubits(modifier.getControls(), call.qubits)) ||
+            failed(appendQubits(gate.getTargets(), call.qubits))) {
+          return failure();
+        }
+        if (phase) {
+          if (failed(appendParameters(phase.getTheta(), call.parameters))) {
+            return failure();
+          }
+        } else if (!version2_) {
+          call.parameters.emplace_back("0");
+        }
+        return call;
+      }
+    }
     if (unitaries.size() == 1) {
       auto nested = emitGateCall(cast<UnitaryOpInterface>(unitaries.front()));
       if (failed(nested)) {
