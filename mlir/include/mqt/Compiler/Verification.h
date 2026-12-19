@@ -24,8 +24,9 @@ class QCOProgram;
 /// Compare two programs at their marked entry functions.
 ///
 /// Borrow QCO programs and lower a copy of each QC program without optimizing
-/// it. For repeated comparisons, convert to QCO once. Use bindParameters for
-/// classical inputs or qco::verify for explicit functions and bindings.
+/// it. For repeated comparisons, convert to QCO once. Auto checks unbound
+/// angles symbolically with ZX. Use bindParameters to check specific values
+/// or qco::verify for explicit functions and bindings.
 /// A missing entry, a consumed owner or a failed conversion returns failure.
 [[nodiscard]] FailureOr<qco::VerificationResult>
 verify(const QCOProgram& left, const QCOProgram& right,

@@ -138,6 +138,67 @@ TEST_P(CoherentVerification, ResolvesTinyDistancesAndSeparatesGlobalPhase) {
   }
 }
 
+TEST(CompilerVerification, SeparatesExactAnglesFromBoundNumericalInputs) {
+  auto program = QCOProgram::fromMLIRString(R"(
+    module {
+      func.func @main() attributes {mqt.entry_point} { return }
+      func.func private @id(%q: !qco.qubit, %a: f64 {mqt.input_name = "a"}) -> !qco.qubit {
+        return %q : !qco.qubit
+      }
+      func.func private @rotate(%q: !qco.qubit, %a: f64 {mqt.input_name = "a"}) -> !qco.qubit {
+        %r = qco.p(%a) %q : !qco.qubit
+        return %r : !qco.qubit
+      }
+    })");
+  MQT_ASSERT_SUCCESS(program);
+  auto id = program->module().lookupSymbol<func::FuncOp>("id");
+  auto rotate = program->module().lookupSymbol<func::FuncOp>("rotate");
+  auto exact = qco::verify(id, rotate);
+  ASSERT_TRUE(succeeded(exact));
+  EXPECT_EQ(exact->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(exact->distance);
+
+  auto tiny = Builder(program->context().get()).getF64FloatAttr(1e-14);
+  qco::DDArgumentBindings left{{id.getArgument(1), tiny}};
+  qco::DDArgumentBindings right{{rotate.getArgument(1), tiny}};
+  auto bound = qco::verify(id, rotate, {}, left, right);
+  ASSERT_TRUE(succeeded(bound));
+  EXPECT_EQ(bound->verdict, Verdict::Equivalent);
+  EXPECT_TRUE(bound->distance);
+  auto forced = qco::verify(id, rotate, {.method = Method::ZX}, left, right);
+  ASSERT_TRUE(succeeded(forced));
+  EXPECT_EQ(forced->verdict, Verdict::Unsupported);
+}
+
+TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
+  const std::string decl = "input float[64] a; qubit[3] q; ";
+  auto source = fromQASM(decl + "rz(a) q[0]; swap q[0], q[2];");
+  auto placed = fromQASM(decl + "rz(a) q[1];");
+  ASSERT_TRUE(succeeded(source));
+  ASSERT_TRUE(succeeded(placed));
+  auto moduleOp = placed->module();
+  mlir::mqt::QubitLayout layout{
+      .initial = {1, 2, 0},
+      .routing = {{1, 0, 2}},
+      .inputCount = 3,
+  };
+  moduleOp->setAttr(mlir::mqt::kLayoutAttr,
+                    layout.toAttr(moduleOp.getContext()));
+  auto check = [&](const qco::VerificationOptions& options = {}) {
+    auto result = verify(*source, *placed, options);
+    EXPECT_TRUE(succeeded(result));
+    return succeeded(result) ? result->verdict : Verdict::Inconclusive;
+  };
+  EXPECT_EQ(check(), Verdict::Equivalent);
+  EXPECT_EQ(check({.method = Method::Construction}), Verdict::Unsupported);
+  EXPECT_EQ(check({.zeroInputs = {0}}), Verdict::Unsupported);
+  EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
+  EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
+  EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
+  moduleOp->removeAttr(mlir::mqt::kLayoutAttr);
+  EXPECT_EQ(check(), Verdict::NotEquivalent);
+}
+
 TEST(CompilerVerification, AutomaticChecksPreserveTheInputDomainAndPhase) {
   const std::string layers = "for int i in [0:3] { h q; }";
   auto a = fromQASM("qubit[8] q; " + layers);

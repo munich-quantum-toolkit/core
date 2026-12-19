@@ -2940,9 +2940,8 @@ Raises:
 
   {
     using namespace mlir::qco;
-    nb::enum_<VerificationVerdict>(
-        m, "VerificationVerdict",
-        "Outcome for the supplied inputs and parameter bindings.")
+    nb::enum_<VerificationVerdict>(m, "VerificationVerdict",
+                                   "Outcome of a program comparison.")
         .value("EQUIVALENT", VerificationVerdict::Equivalent)
         .value("EQUIVALENT_UP_TO_GLOBAL_PHASE",
                VerificationVerdict::EquivalentUpToGlobalPhase)
@@ -2950,11 +2949,12 @@ Raises:
         .value("INCONCLUSIVE", VerificationVerdict::Inconclusive)
         .value("UNSUPPORTED", VerificationVerdict::Unsupported);
     nb::enum_<VerificationMethod>(m, "VerificationMethod",
-                                  "Decision diagram verification method.")
+                                  "Method for comparing two programs.")
         .value("AUTO", VerificationMethod::Auto)
         .value("CONSTRUCTION", VerificationMethod::Construction)
         .value("ALTERNATING", VerificationMethod::Alternating)
-        .value("SIMULATION", VerificationMethod::Simulation);
+        .value("SIMULATION", VerificationMethod::Simulation)
+        .value("ZX", VerificationMethod::ZX);
     nb::enum_<VerificationRelation>(m, "VerificationRelation",
                                     "Observations to compare.")
         .value("COHERENT", VerificationRelation::Coherent)
@@ -2967,8 +2967,9 @@ Raises:
                 "Basis states in program qubit order.")
         .def_ro("lower_bound", &SimulationCounterexample::lowerBound,
                 "Lower bound on the phase-minimized distance.");
-    nb::class_<VerificationResult>(m, "VerificationResult",
-                                   "Numerical evidence for one comparison.")
+    nb::class_<VerificationResult>(
+        m, "VerificationResult",
+        "Verdict and any numerical evidence for one comparison.")
         .def_ro("verdict", &VerificationResult::verdict,
                 "The outcome of verification.")
         .def_ro("distance", &VerificationResult::distance,
@@ -2998,15 +2999,17 @@ Raises:
               R"pb(Compare two compiler inputs without consuming them.
 
 QCO programs are borrowed. Other inputs are lowered to QCO without
-optimization. Bind classical parameters before calling. Use separate
-programs for concurrent calls.
+optimization. AUTO uses exact ZX verification for unbound angle parameters
+and numerical decision diagrams for concrete programs. ZX compares all real
+assignments of matching parameter IDs and reports no distance. Bind inputs
+first to check particular values. Use separate programs for concurrent calls.
 
 Args:
     before: The original compiler input.
     after: The candidate compiler input.
     method: Select a checker or let AUTO choose.
     relation: Compare coherent maps or joint terminal probabilities.
-    tolerance: Maximum accepted normalized Frobenius distance.
+    tolerance: Maximum normalized Frobenius distance for numerical checks.
     zero_inputs: Program qubits initialized to zero. All others are free.
     observed_outputs: Terminal (result, bit) pairs. Empty selects all bits.
     max_simulation_samples: Product inputs to try. Zero disables sampling.

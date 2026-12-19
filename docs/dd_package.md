@@ -125,18 +125,37 @@ result = before.verify(after)
 assert result.verdict == VerificationVerdict.EQUIVALENT
 ```
 
-The default compares coherent operations on all quantum inputs. Use
-`zero_inputs` to fix selected program qubits to zero. Bind classical parameters
-with `bind_parameters` first. The verdict applies only to those values. A
-standalone program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require
-`EQUIVALENT` if the program may later run under quantum control.
+The default compares coherent operations on all quantum inputs. A standalone
+program can also accept `EQUIVALENT_UP_TO_GLOBAL_PHASE`. Require `EQUIVALENT` if
+the program may later run under quantum control.
+
+With unbound angles, `AUTO` selects the
+[exact ZX checker](mlir/ZX.md#check-exact-equivalence). It compares all real
+assignments of the same parameter IDs. For example, the following identity holds
+for every angle.
+
+```{code-cell} ipython3
+from mqt.core.mlir import verify
+
+decl = 'OPENQASM 3; include "stdgates.inc"; input float[64] theta; qubit q;'
+result = verify(decl + "h q; rz(theta) q; h q;", decl + "rx(theta) q;")
+assert result.verdict == VerificationVerdict.EQUIVALENT
+assert result.distance is None
+```
+
+For concrete programs, `AUTO` uses numerical decision diagrams. Use
+`bind_parameters` to check particular values or `zero_inputs` to fix selected
+program qubits to zero. The numerical verdict applies only to those inputs.
+Request `VerificationMethod.ZX` for an exact comparison of concrete programs. A
+small literal difference can then change the verdict even if a numerical check
+accepts it.
 
 For terminal measurements, compare the joint probabilities of returned bits. A
 phase change just before measurement in the computational basis leaves these
 probabilities unchanged.
 
 ```{code-cell} ipython3
-from mqt.core.mlir import VerificationRelation, verify
+from mqt.core.mlir import VerificationRelation
 
 readout = "bit[2] result; result = measure q;"
 result = verify(

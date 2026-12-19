@@ -18,16 +18,23 @@
 #include "dd/Node.hpp"
 #include "dd/Package.hpp"
 #include "dd/WorkerBudget.hpp"
+#include "mqt/Conversion/QCOToZX/QCOToZX.h"
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Utils/DenseUnitary.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
 #include "mqt/Dialect/QCO/Utils/LinearityUtils.h"
 #include "mqt/Dialect/QCO/Utils/Matrix.h"
+#include "mqt/Dialect/QTensor/IR/QTensorOps.h"
+#include "mqt/Dialect/ZX/Verification/Verification.h"
 
 #include "DDGateWalk.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Types.h"
+#include "mlir/IR/Value.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
@@ -1189,6 +1196,114 @@ static VerificationResult run(Checker& checker, Method method,
   return compare(a, b, comparison);
 }
 
+// A straight-line ZX circuit has a fixed slot for each scalar wire.
+// Reuse the DD layout for program order, routed outputs and idle wires.
+static std::optional<Verdict> prepareZX(func::FuncOp func,
+                                        zx::detail::CircuitWires& wires,
+                                        const DDVisitOptions& limits) {
+  if (!func.getBody().hasOneBlock()) {
+    return Verdict::Unsupported;
+  }
+  if (limits.maxCallDepth == 0 || limits.maxSteps == 0) {
+    return Verdict::Inconclusive;
+  }
+  const auto maxWidth =
+      std::min(limits.maxQubits, dd::Package::MAX_POSSIBLE_QUBITS);
+  SmallVector<DDWireRoot> roots;
+  for (auto arg : func.getArguments()) {
+    if (isa<QubitType>(arg.getType())) {
+      if (roots.size() == maxWidth) {
+        return Verdict::Inconclusive;
+      }
+      wires.positions[arg] = roots.size();
+      roots.push_back({arg, 0});
+    } else if (!arg.getType().isF64()) {
+      return Verdict::Unsupported;
+    }
+  }
+  size_t steps = 1;
+  for (auto& op : func.front().without_terminator()) {
+    if (limits.stop.stop_requested() || steps++ == limits.maxSteps) {
+      return Verdict::Inconclusive;
+    }
+    if (isa<AllocOp, StaticOp, qtensor::AllocOp>(op)) {
+      if (!mqt::isEntryPoint(func)) {
+        return Verdict::Unsupported;
+      }
+      size_t count = 1;
+      if (auto alloc = dyn_cast<qtensor::AllocOp>(op)) {
+        auto type = alloc.getResult().getType();
+        if (!type.hasStaticShape()) {
+          return Verdict::Unsupported;
+        }
+        count = static_cast<size_t>(type.getDimSize(0));
+      }
+      if (count > maxWidth - roots.size()) {
+        return Verdict::Inconclusive;
+      }
+      auto root = op.getResult(0);
+      wires.positions[root] = roots.size();
+      for (size_t i = 0; i < count; ++i) {
+        roots.push_back({root, i});
+      }
+    } else if (auto extract = dyn_cast<qtensor::ExtractOp>(op)) {
+      auto root = wires.positions.find(wires.origin(extract.getTensor()));
+      auto index = getConstantIntValue(extract.getIndex());
+      if (root == wires.positions.end() || !index) {
+        return Verdict::Unsupported;
+      }
+      wires.positions[extract.getResult()] = root->second + *index;
+    } else if (auto insert = dyn_cast<qtensor::InsertOp>(op)) {
+      // Linearity checks the slot for extracted qubits. Replacing a
+      // register element with a fresh allocation would change the map.
+      if (!getConstantIntValue(insert.getIndex()) ||
+          !wires.origin(insert.getScalar())
+               .getDefiningOp<qtensor::ExtractOp>()) {
+        return Verdict::Unsupported;
+      }
+    }
+  }
+  auto layout = resolveDDWireLayout(func, roots);
+  if (failed(layout) || layout->numInputs != layout->inputWires.size()) {
+    return Verdict::Unsupported;
+  }
+  if (layout->numInputs > limits.maxQubits) {
+    return Verdict::Inconclusive;
+  }
+  wires.inputs.assign(layout->inputWires.begin(), layout->inputWires.end());
+  wires.outputs.assign(layout->outputWires.begin(), layout->outputWires.end());
+  return std::nullopt;
+}
+
+static VerificationResult verifyZX(func::FuncOp left, func::FuncOp right,
+                                   const DDVisitOptions& limits,
+                                   const DenseMap<Value, Value>& leftOrigins,
+                                   const DenseMap<Value, Value>& rightOrigins) {
+  zx::detail::CircuitWires a{leftOrigins};
+  zx::detail::CircuitWires b{rightOrigins};
+  for (auto [func, wires] : {std::pair{left, &a}, std::pair{right, &b}}) {
+    if (auto error = prepareZX(func, *wires, limits)) {
+      return {*error};
+    }
+  }
+  if (a.inputs.size() != b.inputs.size()) {
+    return {Verdict::Unsupported};
+  }
+  auto lhs = zx::detail::lowerCircuit(left, a);
+  if (!lhs) {
+    return {Verdict::Unsupported};
+  }
+  auto rhs = zx::detail::lowerCircuit(right, b);
+  if (!rhs) {
+    return {Verdict::Unsupported};
+  }
+  if (limits.stop.stop_requested()) {
+    return {Verdict::Inconclusive};
+  }
+  auto verdict = zx::detail::verifyUnitary(*lhs, *rhs, a.inputs.size());
+  return {limits.stop.stop_requested() ? Verdict::Inconclusive : verdict};
+}
+
 FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
                                      const VerificationOptions& options,
                                      const DDArgumentBindings& leftBindings,
@@ -1203,12 +1318,43 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return VerificationResult{Verdict::Inconclusive};
   }
   const auto valid = [](ModuleOp moduleOp) {
-    return moduleOp && succeeded(mlir::verify(moduleOp)) &&
-           succeeded(verifyLinearity(moduleOp));
+    if (!moduleOp) {
+      return false;
+    }
+    moduleOp.getContext()->getOrLoadDialect<mqt::MQTDialect>();
+    return succeeded(mlir::verify(moduleOp));
   };
   auto lhs = left->getParentOfType<ModuleOp>();
   auto rhs = right->getParentOfType<ModuleOp>();
   if (!valid(lhs) || (lhs != rhs && !valid(rhs))) {
+    return failure();
+  }
+  const auto symbolic = [](func::FuncOp func) {
+    const auto name = mqt::MQTDialect::InputNameAttrHelper::getNameStr();
+    for (auto [i, type] : llvm::enumerate(func.getArgumentTypes())) {
+      if (type.isF64() && func.getArgAttr(i, name)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const bool unbound = leftBindings.empty() && rightBindings.empty();
+  const bool exact = options.method == Method::ZX ||
+                     (options.method == Method::Auto && unbound &&
+                      (symbolic(left) || symbolic(right)));
+  DenseMap<Value, Value> leftOrigins;
+  DenseMap<Value, Value> rightOrigins;
+  const auto linear = [exact](ModuleOp moduleOp,
+                              DenseMap<Value, Value>& origins) {
+    if (!exact) {
+      return succeeded(verifyLinearity(moduleOp));
+    }
+    // Linearity skips the origin walk for flat allocation-only circuits.
+    return succeeded(verifyLinearity(moduleOp, origins)) &&
+           (!origins.empty() ||
+            succeeded(collectWireOrigins(moduleOp, origins)));
+  };
+  if (!linear(lhs, leftOrigins) || (lhs != rhs && !linear(rhs, rightOrigins))) {
     return failure();
   }
   if (options.method == Method::Simulation &&
@@ -1226,6 +1372,16 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
   });
   if (options.limits.stop.stop_requested()) {
     return VerificationResult{Verdict::Inconclusive};
+  }
+  if (exact) {
+    if (!unbound || !options.zeroInputs.empty() ||
+        options.relation != Relation::Coherent ||
+        (options.tolerance != 0. &&
+         options.tolerance != VerificationOptions{}.tolerance)) {
+      return VerificationResult{Verdict::Unsupported};
+    }
+    return verifyZX(left, right, options.limits, leftOrigins,
+                    lhs == rhs ? leftOrigins : rightOrigins);
   }
   auto package = dd::Package::create(0, {.exactMatrixWeights = true});
   if (!package) {
