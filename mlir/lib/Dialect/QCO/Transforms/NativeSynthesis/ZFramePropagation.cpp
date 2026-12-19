@@ -81,7 +81,7 @@ struct ZFrame {
   }
 
   /// Emit a pulse in the current frame and keep any residual Z rotation.
-  Value pulse(OpBuilder& builder, Location loc, Value wire,
+  Value pulse(RewriterBase& builder, Location loc, Value wire,
               SingleQubitBasis basis, RotationParameter theta,
               RotationParameter axis) {
     const auto add = [&](RotationParameter a, RotationParameter b) {
@@ -94,7 +94,28 @@ struct ZFrame {
     };
     constexpr double pi = std::numbers::pi;
     constexpr double halfPi = pi / 2.;
+
     theta = normalizeRotationParameter(builder, loc, theta);
+    // R(t,p) RZ(z) = RZ(z) R(t,p-z). Only combine a literal with a
+    // runtime angle to avoid building long chains of symbolic sums.
+    if (last && last.getQubitOut() == wire && sums.empty() &&
+        mqt::valueToDouble(last.getTheta()).has_value() !=
+            mqt::parameterToConstantDouble(theta).has_value()) {
+      const auto previous = mqt::valueToDouble(last.getPhi());
+      const auto current = mqt::parameterToConstantDouble(axis);
+      const auto phase =
+          previous && current
+              ? mqt::classifyPhaseGate(*previous - *current + offset)
+              : std::nullopt;
+      if (phase == mqt::PhaseGate::Identity || phase == mqt::PhaseGate::Z) {
+        const double sign = phase == mqt::PhaseGate::Z ? -1. : 1.;
+        theta = add(theta,
+                    mqt::scaleParameter(builder, loc, last.getTheta(), sign));
+        wire = last.getQubitIn();
+        builder.replaceOp(last, wire);
+        last = {};
+      }
+    }
     if (const auto polar = mqt::parameterToConstantDouble(theta)) {
       const auto wrapped = mqt::normalizeAngle(*polar);
       emitGPhaseIfNeeded(builder, loc, (*polar - wrapped) / 2.);
@@ -329,7 +350,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             }
             if (nativeRZ && !fusedAngles && isa<ROp>(operation) &&
                 !frames.contains(wire) &&
-                isSingleQubitBasisGate(&operation, *basis)) {
+                isSingleQubitBasisGate(&operation, *basis) &&
+                !isa<ROp, RZOp>(*gate.getOutputQubit(0).user_begin())) {
               continue;
             }
             auto frame = take(wire);
@@ -380,7 +402,7 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
               }
             }
             rewriter.replaceOp(&operation, wire);
-            if (!frame.empty() || (!nativeRZ && frame.last)) {
+            if (!frame.empty() || frame.last) {
               frames.try_emplace(wire, std::move(frame));
             }
             continue;

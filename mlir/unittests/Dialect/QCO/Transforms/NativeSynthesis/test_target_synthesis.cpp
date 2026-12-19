@@ -3831,7 +3831,14 @@ TEST_F(TargetSynthesisTest, MixedZFramesPreservePhaseAndBalancedExpressions) {
   auto original = build([&](QCOProgramBuilder& builder) {
     parameter = builder.floatConstant(0.37);
     auto first = builder.h(builder.staticQubit(0));
-    auto second = builder.h(builder.staticQubit(1));
+    // The Z frame makes the first two axes opposite.
+    auto second = builder.r(.3, .4, builder.staticQubit(1));
+    second = builder.rz(.2, second);
+    const auto axis = builder.floatConstant(.6 + std::numbers::pi);
+    for (size_t i = 0; i < 16; ++i) {
+      second = builder.r(parameter, axis, second);
+    }
+    second = builder.h(second);
     for (size_t i = 0; i < 16; ++i) {
       first = builder.rz(
           i % 2 == 0 ? builder.floatConstant(std::numbers::pi / 4.) : parameter,
@@ -3871,6 +3878,8 @@ TEST_F(TargetSynthesisTest, MixedZFramesPreservePhaseAndBalancedExpressions) {
     maxDepth = std::max(maxDepth, depth);
   });
   EXPECT_LE(maxDepth, 6U);
+  // Absorb the literal into the first symbolic pulse without chaining sums.
+  EXPECT_LE(countOps<mlir::qco::ROp>(*propagated), 21U);
   // The constants sum to 2*pi and contribute phase at theta=0.
   expectEquivalent(original, propagated,
                    {{0.}, {0.371}, {-std::numbers::pi / 4.}, {1e300}});
