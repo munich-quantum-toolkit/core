@@ -56,13 +56,6 @@ class TargetEnvironment;
 class CompilerTarget;
 struct ProgramAccess;
 
-/// Quantum operation families accepted by the typed program constructors.
-enum class ProgramDialect : uint8_t { QC, QCO };
-
-/// Whether the module contains operations of this family. QCO includes QTensor.
-[[nodiscard]] bool containsProgramOperations(ModuleOp moduleOp,
-                                             ProgramDialect dialect);
-
 /// A Boolean, signed integer, double, or fixed-length array of doubles.
 using ParameterValue = std::variant<std::vector<double>, int64_t, double>;
 
