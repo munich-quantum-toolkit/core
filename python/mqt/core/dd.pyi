@@ -553,15 +553,15 @@ class DDPackage:
     def vector_add(self, lhs: VectorDD, rhs: VectorDD) -> VectorDD:
         """Add two vectors.
 
-        Notes:
-            Both vectors must have the same number of qubits.
-
         Args:
             lhs: The left vector.
             rhs: The right vector.
 
         Returns:
             The sum of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def matrix_add(self, lhs: MatrixDD, rhs: MatrixDD) -> MatrixDD:
@@ -601,15 +601,15 @@ class DDPackage:
     def matrix_vector_multiply(self, mat: MatrixDD, vec: VectorDD) -> VectorDD:
         """Multiply a matrix with a vector.
 
-        Notes:
-            The vector must have at least as many qubits as the matrix non-trivially acts on.
-
         Args:
             mat: The matrix.
             vec: The vector.
 
         Returns:
             The product of the matrix and the vector.
+
+        Raises:
+            ValueError: If the matrix acts on a qubit outside a nonzero vector.
         """
 
     def matrix_multiply(self, lhs: MatrixDD, rhs: MatrixDD) -> MatrixDD:
@@ -626,22 +626,19 @@ class DDPackage:
     def inner_product(self, lhs: VectorDD, rhs: VectorDD) -> complex:
         """Compute the inner product of two vectors.
 
-        Notes:
-            Both vectors must have the same number of qubits.
-
         Args:
             lhs: The left vector.
             rhs: The right vector.
 
         Returns:
             The inner product of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def fidelity(self, lhs: VectorDD, rhs: VectorDD) -> float:
         """Compute the fidelity of two vectors.
-
-        Notes:
-            Both vectors must have the same number of qubits.
 
         Args:
             lhs: The left vector.
@@ -649,6 +646,9 @@ class DDPackage:
 
         Returns:
             The fidelity of the two vectors.
+
+        Raises:
+            ValueError: If two nonzero vectors have different numbers of qubits.
         """
 
     def expectation_value(self, observable: MatrixDD, state: VectorDD) -> float:
@@ -738,10 +738,10 @@ class BasisStates(enum.Enum):
 
     right = 4
     """
-    The superposition state :math:`|R\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle - i |1\\rangle)`.
+    The superposition state :math:`|R\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle + i |1\\rangle)`.
     """
 
     left = 5
     """
-    The superposition state :math:`|L\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle + i |1\\rangle)`.
+    The superposition state :math:`|L\\rangle = \\frac{1}{\\sqrt{2}} (|0\\rangle - i |1\\rangle)`.
     """

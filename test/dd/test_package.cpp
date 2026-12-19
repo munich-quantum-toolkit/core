@@ -1191,6 +1191,24 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
             std::errc::invalid_argument);
 }
 
+TEST(DDPackageTest, IdentityIgnoresPhaseButPreservesScale) {
+  auto dd = value(Package::create(2));
+  const auto phase = mEdge::terminal(dd->cn.lookup(std::polar(1., 0.3)));
+  EXPECT_TRUE(dd::isIdentity(phase));
+  EXPECT_FALSE(dd::isIdentity(phase, false));
+  EXPECT_FALSE(dd::isIdentity(mCachedEdge::terminal(ComplexValue{0.5})));
+
+  const auto twiceIdentity = dd->add(mEdge::one(), mEdge::one());
+  EXPECT_FALSE(dd::isIdentity(twiceIdentity));
+  const auto x = value(makeGate(*dd, X_MAT, {0}));
+  const auto twiceX = dd->add(x, x);
+  EXPECT_EQ(dd->multiply(twiceIdentity, x), twiceX);
+  EXPECT_EQ(dd->multiply(x, twiceIdentity), twiceX);
+  EXPECT_EQ(value(dd->kronecker(twiceIdentity, x, 1)), twiceX);
+  EXPECT_EQ(value(getMatrix(dd->add(x, twiceIdentity), 1)),
+            (CMat{{2., 1.}, {1., 2.}}));
+}
+
 TEST(DDPackageTest, KroneckerProductVectors) {
   auto dd = value(Package::create(2));
   auto const zeroState = value(makeZeroState(1, *dd));
@@ -2272,6 +2290,35 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
   for (const auto& operand : operands) {
     package.decRef(operand);
   }
+}
+
+TEST(DDPackageTest, MatrixVectorProductsKeepTheirWidthsAcrossCalls) {
+  auto dd = value(Package::create(3));
+  const auto low = value(makeGate(*dd, X_MAT, {0}));
+  const auto high = value(makeGate(*dd, X_MAT, {2}));
+  const auto both = dd->multiply(high, low);
+  const auto input = value(makeZeroState(1, *dd));
+
+  const auto wide = dd->multiply(both, input);
+  EXPECT_EQ(value(getVector(wide)), (CVec{0., 0., 0., 0., 0., 1., 0., 0.}));
+  EXPECT_EQ(value(getVector(dd->multiply(low, input))), (CVec{0., 1.}));
+
+  // Even the implicit identity below the high gate needs a vector level.
+  std::string storage;
+  llvm::raw_string_ostream stream(storage);
+  serialize(dd->multiply(high, input), stream);
+  const auto restored = value(dd->deserialize<vNode>(stream.str()));
+  EXPECT_EQ(value(getVector(restored)), (CVec{0., 0., 0., 0., 1., 0., 0., 0.}));
+}
+
+TEST(DDPackageTest, VectorPaddingPreservesIncomingScale) {
+  auto dd = value(Package::create(1));
+  const auto tiny = ComplexNumbers::tolerance() / 2.;
+  const auto scalar = vEdge::terminal(dd->cn.lookupRoot({0., tiny}));
+  const auto scaledX =
+      value(dd->makeDDFromMatrix({{0., 1. / tiny}, {1. / tiny, 0.}}));
+  EXPECT_EQ(value(getVector(dd->multiply(scaledX, scalar))),
+            (CVec{0., {0., 1.}}));
 }
 
 TEST(DDPackageTest, InnerProductTopNodeConjugation) {

@@ -352,6 +352,7 @@ public:
   /// @param var The variable associated with the node.
   /// @param edges The edges of the node.
   /// @pre var < qubits().
+  /// @pre Each nonzero vector child spans exactly @p var qubits.
   /// @return An edge pointing to the normalized DD node.
   template <class Node, template <class> class EdgeType>
   EdgeType<Node>
@@ -508,6 +509,7 @@ private:
 public:
   /// Add two decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
   /// @tparam Node The type of the node.
   /// @param x The first DD.
   /// @param y The second DD.
@@ -526,7 +528,7 @@ private:
                                             const Qubit var,
                                             const std::size_t index) {
     if constexpr (IsMatrix<Node>) {
-      if (dd::isIdentity(edge) || edge.p->v < var) {
+      if (edge.isTerminal() || edge.p->v < var) {
         return index == 0 || index == 3 ? edge : CachedEdge<Node>{};
       }
     }
@@ -727,6 +729,9 @@ public:
 
   /// Multiplies two decision diagrams.
   ///
+  /// If the matrix acts on higher qubits than the vector contains,
+  /// those qubits start in |0⟩.
+  ///
   /// @tparam LeftOperandNode The type of the left operand node.
   /// @tparam RightOperandNode The type of the right operand node.
   /// @param x The left operand decision diagram.
@@ -738,21 +743,12 @@ public:
              (IsVector<RightOperandNode> || IsMatrix<RightOperandNode>)
   Edge<RightOperandNode> multiply(const Edge<LeftOperandNode>& x,
                                   const Edge<RightOperandNode>& y) {
-    Qubit var{};
-
-    if (!x.isTerminal()) {
-      var = x.p->v;
-    }
-    if (!y.isTerminal() && y.p->v > var) {
-      var = y.p->v;
-    }
-    const auto e = multiply2(x, y, var);
-    return cn.lookup(e);
+    return cn.lookup(multiply2(x, y));
   }
 
 private:
   template <class Node>
-  CachedEdge<Node> multiply2(const mEdge& x, const Edge<Node>& y, Qubit var);
+  CachedEdge<Node> multiply2(const mEdge& x, const Edge<Node>& y);
 
   ///
   /// Inner product, fidelity, expectation value
@@ -762,6 +758,7 @@ private:
 public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return A complex number representing the scalar product of the DDs.
@@ -769,6 +766,7 @@ public:
 
   /// Calculates the fidelity between two vector decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return The fidelity between the two quantum states.
@@ -787,13 +785,16 @@ private:
 public:
   /// Compute the real expectation value <y|x|y>.
   ///
+  /// A scalar state has zero qubits. The zero observable gives zero for
+  /// every state.
+  ///
   /// @param x An observable whose expectation value is real.
-  /// @param y A non-terminal state vector DD.
+  /// @param y A state vector DD.
   /// @return The real part of the expectation value.
   /// Returns an error if the observable acts on a qubit outside
   /// the state.
-  /// @pre The observable is not the zero terminal. Debug assertions also
-  /// require a non-terminal state and an approximately zero imaginary part.
+  /// @pre The imaginary part of the expectation value must be approximately
+  /// zero.
   [[nodiscard]] llvm::Expected<fp> expectationValue(const mEdge& x,
                                                     const vEdge& y);
 
@@ -906,16 +907,11 @@ private:
     const auto yWeight = static_cast<ComplexValue>(y.w);
     const auto rWeight = xWeight * yWeight;
 
-    if (x.isTerminal() && y.isTerminal()) {
-      return {x.p, rWeight};
+    if (x.isTerminal()) {
+      return {y.p, rWeight};
     }
-
-    if constexpr (IsMatrix<Node>) {
-      if (dd::isIdentity(x)) {
-        return {y.p, rWeight};
-      }
-    } else {
-      if (x.isTerminal() || (shift == 0 && x.minWidth() <= y.minWidth())) {
+    if constexpr (IsVector<Node>) {
+      if (shift == 0 && x.minWidth() <= y.minWidth()) {
         return {y.p, rWeight};
       }
       if (y.isTerminal()) {
