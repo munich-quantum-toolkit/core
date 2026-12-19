@@ -2062,6 +2062,11 @@ static void pairRuns(MutableArrayRef<FusableTwoQubitRun> runs,
       return;
     }
     const auto& run = runs[prev[j]];
+    // Only a controlled run keeps an axis local, which takes at most two
+    // entanglers.
+    if (run.numTwoQ > 2) {
+      return;
+    }
     const unsigned slot = run.tailA == wires[j] ? 0 : 1;
     gaps[j].emplace_back(prev[j], slot);
     auto prior = run.ops.front();
