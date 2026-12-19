@@ -23,7 +23,8 @@
 
 namespace mlir::qco {
 
-/// Estimates for a complete straight-line route, before native synthesis.
+/// Costs of a complete route before native synthesis, including layout
+/// reconciliation at branches and loops.
 struct RouteEstimate {
   size_t twoQubitGates;
   size_t twoQubitDepth;

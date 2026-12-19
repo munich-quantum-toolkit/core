@@ -607,6 +607,7 @@ private:
     };
     SmallVector<Range> ranges;
     Operation* control = nullptr;
+    QubitIndex firstWire = 0;
     std::vector<BlockPlan> regions;
   };
 
@@ -623,6 +624,8 @@ private:
   struct Route {
     SmallVector<QubitIndexPair, 0> swaps;
     SmallVector<size_t, 0> ends;
+    // Replay reconstructs the remaining SWAPs at branch and loop boundaries.
+    size_t totalSwaps = 0;
     bool operator==(const Route&) const = default;
   };
 
@@ -750,6 +753,8 @@ private:
     std::optional<NativeCostTracker> costs;
     Focus focus = Focus::Pair;
     bool extended = false;
+    // Sibling regions and successive routing rounds reuse the same buffers.
+    std::vector<RoutingState> children;
   };
 
   /// Describes a node in the A* search graph.
@@ -1243,57 +1248,48 @@ private:
   /// Describes the graph F of arXiv:1602.05150v3.
   struct TokenSwapGraph {
     explicit TokenSwapGraph(const CompilerTarget& target)
-        : f_(llvm::to_vector(llvm::seq(target.numSites()))), target_(target),
-          distances_(target) {}
+        : target_(target), distances_(target) {}
 
     /// Rebuild F with moves that bring a token closer to its destination.
     void construct(const Layout<QubitIndex>& from,
                    const Layout<QubitIndex>& to) {
-      f_.clearEdges();
       for (size_t u = 0; u < target_.numSites(); ++u) {
-        const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
-        if (u == dest) {
-          continue;
-        }
-        const auto distance = distances_(u, dest);
-        for (const auto v : target_.explicitNeighbours(u)) {
-          if (distances_(v, dest) < distance) {
-            f_.addEdge(u, v);
-          }
+        update(u, from, to);
+      }
+    }
+
+    /// Only the token at u determines its outgoing edges.
+    void update(size_t u, const Layout<QubitIndex>& from,
+                const Layout<QubitIndex>& to) {
+      auto& edges = f_[u];
+      edges.clear();
+      const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
+      if (u == dest) {
+        return;
+      }
+      const auto distance = distances_(u, dest);
+      for (const auto v : target_.explicitNeighbours(u)) {
+        if (distances_(v, dest) < distance) {
+          edges.push_back(v);
         }
       }
     }
 
-    /// Try to find a directed cycle in the F graph.
-    ///
-    /// If there is one, we can apply a happy swap chain. Note that this happy
-    /// swap chain does not include the final back edge closing the cycle
-    /// because the first SWAP changes the token (the qubit) on the target,
-    /// invalidating the edge in F.
-    [[nodiscard]] std::optional<SmallVector<QubitIndexPair>>
-    findHappySWAPChain() const {
-      const auto optCycle = f_.findCycle();
-      if (!optCycle) {
-        return std::nullopt;
+    /// The first exchange invalidates the closing edge of a happy cycle.
+    [[nodiscard]] SmallVector<QubitIndexPair> findHappySWAPChain() const {
+      SmallVector<QubitIndexPair> chain;
+      const auto cycle = findCycle(f_);
+      for (size_t i = cycle.size(); i > 1; --i) {
+        chain.emplace_back(cycle[i - 1], cycle[i - 2]);
       }
-      const auto& cycle = *optCycle;
-
-      SmallVector<QubitIndexPair> swaps;
-      for (size_t i = cycle.size() - 1; i > 0; --i) {
-        swaps.emplace_back(cycle[i], cycle[i - 1]);
-      }
-      return swaps;
+      return chain;
     }
 
-    /// Find an unhappy SWAP.
-    ///
-    /// That is, find an edge (u, v), where exchanging u and v, reduces u's
-    /// distance to its target location (by one) and increases v's distance from
-    /// 0 (already at the correct location) to one.
+    /// Move one token closer by displacing a token already at its destination.
     [[nodiscard]] std::optional<QubitIndexPair> findUnhappySWAP() const {
-      for (const auto u : f_.getNodes()) {
-        for (const auto v : f_.getNeighbours(u)) {
-          if (f_.getDegree(v) == 0) {
+      for (const auto& [u, edges] : f_) {
+        for (const auto v : edges) {
+          if (f_.at(v).empty()) {
             return {{u, v}};
           }
         }
@@ -1385,12 +1381,12 @@ protected:
     }
     SmallVector<Trial, 0> runners;
     auto winner = generateLayout(std::move(*starts), func, env, runners);
-    if (estimate_ != nullptr && winner.score && !env.plan.hasControlFlow() &&
+    if (estimate_ != nullptr && winner.score &&
         winner.score->first != std::numeric_limits<size_t>::max()) {
       auto& result = estimate_->emplace(RouteEstimate{
           .twoQubitGates = winner.score->first,
           .twoQubitDepth = winner.score->second,
-          .swaps = winner.route.swaps.size(),
+          .swaps = winner.route.totalSwaps,
           .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
       });
       // Replay close, distinct routes before changing the operations
@@ -1685,6 +1681,7 @@ private:
           }
           auto& section = sections.back();
           section.control = &op;
+          section.firstWire = wires.front();
           for (auto& region : op.getRegions()) {
             DenseMap<Value, QubitIndex> arguments;
             for (auto [arg, q] : zip_equal(
@@ -2212,11 +2209,14 @@ private:
         arena.swaps = 0;
         route<WireDirection::Forward>(env.plan, state, arena, env);
         const auto score = state.score(arena.swaps);
-        if (!t.score || score <= *t.score) {
+        // A tie is worth keeping only if it gives us a new layout to refine.
+        if (!t.score || score < *t.score ||
+            (score == *t.score && start != t.layout)) {
           t.layout = start;
           t.adjacent = arena.swaps == 0;
           t.score = score;
           std::swap(t.route, path);
+          t.route.totalSwaps = arena.swaps;
         }
         if (i == rounds || arena.swaps == 0 || !env.plan.canChangeLayout) {
           break;
@@ -2264,10 +2264,11 @@ private:
     // Compare the full layer, a fixed window and slower decay from the
     // same winning layout, including when a layer exceeds the window.
     const bool wide = env.numProgramQubits > nlookahead;
-    const size_t count = wide ? 4 : 3;
-    runners.assign(graph.empty() ? count : count + 1,
+    const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
+    runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
-    parallelFor(&getContext(), 0, runners.size(), [&](size_t i) {
+    auto windows = MutableArrayRef(runners).drop_front(count);
+    parallelFor(&getContext(), 0, count, [&](size_t i) {
       auto& trial = runners[i];
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
@@ -2283,6 +2284,12 @@ private:
       } else {
         compactLayout(trial.layout, graph, env.target);
         refine(trial, Focus::Pair, 0);
+      }
+      // Lookahead stops at region boundaries. Try the fixed window once
+      // from each new layout and keep both routes for close native scores.
+      if (!windows.empty() && trial.layout != best.layout) {
+        windows[i].layout = trial.layout;
+        refine(windows[i], Focus::Window, 0);
       }
     });
     llvm::erase_if(runners,
@@ -2508,27 +2515,22 @@ private:
     TokenSwapGraph f(env.target);
     SmallVector<QubitIndexPair> swaps;
 
-    while (true) {
-      f.construct(curr, to);
-
-      if (const auto happy = f.findHappySWAPChain()) {
-        for (const auto& swap : *happy) {
-          swaps.emplace_back(swap);
-          curr.swap(swap.first, swap.second);
+    f.construct(curr, to);
+    while (curr != to) {
+      auto chain = f.findHappySWAPChain();
+      if (chain.empty()) {
+        const auto swap = f.findUnhappySWAP();
+        if (!swap) {
+          break;
         }
-        continue;
+        chain.push_back(*swap);
       }
-
-      // If there are no happy or unhappy swaps anymore,
-      // the final placement of every token is reached.
-
-      const auto unhappy = f.findUnhappySWAP();
-      if (!unhappy) {
-        break;
+      for (auto [u, v] : chain) {
+        swaps.emplace_back(u, v);
+        curr.swap(u, v);
+        f.update(u, curr, to);
+        f.update(v, curr, to);
       }
-
-      swaps.emplace_back(*unhappy);
-      curr.swap(unhappy->first, unhappy->second);
     }
 
     assert(curr == to);
@@ -2550,10 +2552,8 @@ private:
     TokenSwapGraph f(env.target);
     const auto merge = [&](const RoutingState& child) {
       f.construct(curr, child.layout);
-      if (const auto happy = f.findHappySWAPChain()) {
-        for (const auto& swap : *happy) {
-          curr.swap(swap.first, swap.second);
-        }
+      for (auto [u, v] : f.findHappySWAPChain()) {
+        curr.swap(u, v);
       }
     };
     llvm::for_each(children.drop_front(), merge);
@@ -2711,8 +2711,8 @@ private:
   /// publish the physical result order to the parent.
   template <WireDirection Direction, RoutingMode Mode>
   void routeComposite(const Section& section, RoutingState& parent,
-                      SmallVectorImpl<RoutingState>& scratch, Arena& arena,
-                      const Environment& env, IRRewriter* rewriter) {
+                      Arena& arena, const Environment& env,
+                      IRRewriter* rewriter) {
     if (parent.costs) {
       parent.costs->flush();
     }
@@ -2720,15 +2720,18 @@ private:
     auto* op = section.control;
     SmallVector<QubitIndex> sites;
     if constexpr (Mode == RoutingMode::Hot) {
+      // Resolve the region on the live wire, including in a cloned circuit.
+      const auto site = parent.layout.getHardwareIndex(section.firstWire);
+      op = *parent.wires[site].user_begin();
       sites = place(op, parent, *rewriter);
     }
 
-    while (scratch.size() < op->getNumRegions()) {
-      scratch.emplace_back(Wires{}, Layout<QubitIndex>{}, env,
-                           parent.costs.has_value());
+    while (parent.children.size() < op->getNumRegions()) {
+      parent.children.emplace_back(Wires{}, Layout<QubitIndex>{}, env,
+                                   parent.costs.has_value());
     }
     auto children =
-        MutableArrayRef<RoutingState>(scratch).take_front(op->getNumRegions());
+        MutableArrayRef(parent.children).take_front(op->getNumRegions());
     for (auto [index, region] : enumerate(op->getRegions())) {
       const bool after = isa<scf::WhileOp>(op) && index == 1;
       auto& child = children[index];
@@ -2893,9 +2896,6 @@ private:
     if (state.costs) {
       state.costs->reset(Direction, Direction == WireDirection::Forward);
     }
-    // Sibling control-flow operations reuse child layouts and native cost
-    // buffers. Each recursive call resets the tracker for its own block.
-    SmallVector<RoutingState, 0> scratch;
     const auto visit = [&](const Section& section) {
       if (!section.ranges.empty()) {
         routeStreams<Direction, Mode>(section, state, arena, env, rewriter);
@@ -2903,8 +2903,7 @@ private:
     };
     const auto visitControl = [&](const Section& section) {
       if (section.control) {
-        routeComposite<Direction, Mode>(section, state, scratch, arena, env,
-                                        rewriter);
+        routeComposite<Direction, Mode>(section, state, arena, env, rewriter);
       }
     };
     if constexpr (Direction == WireDirection::Forward) {
