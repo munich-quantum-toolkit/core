@@ -31,6 +31,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <algorithm>
 #include <array>
@@ -352,6 +353,7 @@ public:
   /// @param var The variable associated with the node.
   /// @param edges The edges of the node.
   /// @pre var < qubits().
+  /// @pre Each nonzero vector child spans exactly @p var qubits.
   /// @return An edge pointing to the normalized DD node.
   template <class Node, template <class> class EdgeType>
   EdgeType<Node>
@@ -508,6 +510,8 @@ private:
 public:
   /// Add two decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @tparam Node The type of the node.
   /// @param x The first DD.
   /// @param y The second DD.
@@ -515,6 +519,9 @@ public:
   ///
   template <class Node>
   Edge<Node> add(const Edge<Node>& x, const Edge<Node>& y) {
+    if constexpr (IsVector<Node>) {
+      checkVectorWidths(x, y);
+    }
     const auto result = add2(CachedEdge{x.p, x.w}, {y.p, y.w});
     return cn.lookup(result);
   }
@@ -526,7 +533,7 @@ private:
                                             const Qubit var,
                                             const std::size_t index) {
     if constexpr (IsMatrix<Node>) {
-      if (dd::isIdentity(edge) || edge.p->v < var) {
+      if (edge.isTerminal() || edge.p->v < var) {
         return index == 0 || index == 3 ? edge : CachedEdge<Node>{};
       }
     }
@@ -709,6 +716,7 @@ public:
   ///
   /// @param operation Matrix operation to apply
   /// @pre The input owns a reference in this package.
+  /// @pre A nonzero vector must cover every qubit the operation acts on.
   /// @param e Vector to apply the operation to
   /// @return The appropriately reference-counted result.
   VectorDD applyOperation(const MatrixDD& operation, const VectorDD& e);
@@ -727,6 +735,9 @@ public:
 
   /// Multiplies two decision diagrams.
   ///
+  /// @pre A nonzero vector must cover every qubit the matrix acts on.
+  /// Violating this precondition is a fatal error.
+  ///
   /// @tparam LeftOperandNode The type of the left operand node.
   /// @tparam RightOperandNode The type of the right operand node.
   /// @param x The left operand decision diagram.
@@ -738,21 +749,38 @@ public:
              (IsVector<RightOperandNode> || IsMatrix<RightOperandNode>)
   Edge<RightOperandNode> multiply(const Edge<LeftOperandNode>& x,
                                   const Edge<RightOperandNode>& y) {
-    Qubit var{};
-
-    if (!x.isTerminal()) {
-      var = x.p->v;
+    if constexpr (IsVector<RightOperandNode>) {
+      if (!y.isZeroTerminal() && x.minWidth() > y.minWidth()) {
+        llvm::report_fatal_error("Matrix acts on a qubit outside the vector.");
+      }
     }
-    if (!y.isTerminal() && y.p->v > var) {
-      var = y.p->v;
-    }
-    const auto e = multiply2(x, y, var);
-    return cn.lookup(e);
+    return cn.lookup(multiplyEdges(x, y));
   }
 
 private:
   template <class Node>
-  CachedEdge<Node> multiply2(const mEdge& x, const Edge<Node>& y, Qubit var);
+  CachedEdge<Node> multiplyEdges(const mEdge& x, const Edge<Node>& y) {
+    if (x.w.exactlyZero() || y.w.exactlyZero()) {
+      return CachedEdge<Node>::zero();
+    }
+
+    const auto rWeight = x.w * y.w;
+    if (x.isTerminal()) {
+      return {y.p, rWeight};
+    }
+
+    if constexpr (IsMatrix<Node>) {
+      if (y.isTerminal()) {
+        return {x.p, rWeight};
+      }
+    }
+
+    auto result = multiplyNodes(x.p, y.p);
+    result.w = result.w * rWeight;
+    return result;
+  }
+
+  template <class Node> CachedEdge<Node> multiplyNodes(mNode* x, Node* y);
 
   ///
   /// Inner product, fidelity, expectation value
@@ -762,6 +790,8 @@ private:
 public:
   /// Calculates the inner product of two vector decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return A complex number representing the scalar product of the DDs.
@@ -769,31 +799,37 @@ public:
 
   /// Calculates the fidelity between two vector decision diagrams.
   ///
+  /// @pre Two nonzero vectors must have the same number of qubits.
+  /// Violating this precondition is a fatal error.
   /// @param x A vector DD representing a quantum state.
   /// @param y A vector DD representing a quantum state.
   /// @return The fidelity between the two quantum states.
   fp fidelity(const vEdge& x, const vEdge& y);
 
 private:
-  /// Recursively calculates the inner product of two vector decision
-  /// diagrams.
-  ///
-  /// @param x A vector DD representing a quantum state.
-  /// @param y A vector DD representing a quantum state.
-  /// @param var The number of levels contained in each vector DD.
-  /// @return A complex number representing the scalar product of the DDs.
-  ComplexValue innerProduct(const vEdge& x, const vEdge& y, size_t var);
+  static void checkVectorWidths(const vEdge& x, const vEdge& y) {
+    if (x.minWidth() != y.minWidth() && !x.isZeroTerminal() &&
+        !y.isZeroTerminal()) {
+      llvm::report_fatal_error(
+          "Both vectors must have the same number of qubits.");
+    }
+  }
+
+  ComplexValue innerProductRec(const vEdge& x, const vEdge& y);
 
 public:
   /// Compute the real expectation value <y|x|y>.
   ///
+  /// A scalar state has zero qubits. The zero observable gives zero for
+  /// every state.
+  ///
   /// @param x An observable whose expectation value is real.
-  /// @param y A non-terminal state vector DD.
+  /// @param y A state vector DD.
   /// @return The real part of the expectation value.
   /// Returns an error if the observable acts on a qubit outside
   /// the state.
-  /// @pre The observable is not the zero terminal. Debug assertions also
-  /// require a non-terminal state and an approximately zero imaginary part.
+  /// @pre The imaginary part of the expectation value must be approximately
+  /// zero.
   [[nodiscard]] llvm::Expected<fp> expectationValue(const mEdge& x,
                                                     const vEdge& y);
 
@@ -902,20 +938,13 @@ private:
     if (x.w.exactlyZero() || y.w.exactlyZero()) {
       return CachedEdge<Node>::zero();
     }
-    const auto xWeight = static_cast<ComplexValue>(x.w);
-    const auto yWeight = static_cast<ComplexValue>(y.w);
-    const auto rWeight = xWeight * yWeight;
+    const auto rWeight = x.w * y.w;
 
-    if (x.isTerminal() && y.isTerminal()) {
-      return {x.p, rWeight};
+    if (x.isTerminal()) {
+      return {y.p, rWeight};
     }
-
-    if constexpr (IsMatrix<Node>) {
-      if (dd::isIdentity(x)) {
-        return {y.p, rWeight};
-      }
-    } else {
-      if (x.isTerminal() || (shift == 0 && x.minWidth() <= y.minWidth())) {
+    if constexpr (IsVector<Node>) {
+      if (shift == 0 && x.minWidth() <= y.minWidth()) {
         return {y.p, rWeight};
       }
       if (y.isTerminal()) {

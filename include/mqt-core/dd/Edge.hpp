@@ -169,19 +169,11 @@ getValueByIndex(const Edge<vNode>& edge, size_t i);
 [[nodiscard]] llvm::Error traverseVector(const Edge<vNode>& edge,
                                          AmplitudeFunc f, fp threshold = 0.);
 
-/// Check whether the matrix represented by the DD is the identity
+/// Check whether a matrix is the identity, optionally up to global phase.
 ///
-/// @return whether the matrix is the identity
-[[nodiscard]] inline bool isIdentity(const Edge<mNode>& edge,
-                                     const bool upToGlobalPhase = true) {
-  if (edge.p != nullptr) {
-    return false;
-  }
-  if (upToGlobalPhase) {
-    return !edge.w.exactlyZero();
-  }
-  return edge.w.exactlyOne();
-}
+/// A global phase has unit magnitude within the DD tolerance.
+[[nodiscard]] bool isIdentity(const Edge<mNode>& edge,
+                              bool upToGlobalPhase = true);
 
 /// Get a single element of the matrix represented by the DD
 ///
