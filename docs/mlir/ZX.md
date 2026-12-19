@@ -126,15 +126,18 @@ agree up to global phase. If the graph reduces to a scalar of this magnitude,
 its phase distinguishes the two positive verdicts.
 
 Even when spiders remain, a strict upper bound on the trace magnitude for some
-parameter assignment refutes equivalence. If the symbolic bound is insufficient,
-the checker tries setting all parameters to $\pi$, then $\pi/2$ and finally
+parameter assignment refutes equivalence. When the bound is insufficient, the
+checker can sum a [small residual graph](#summing-a-residual-graph) exactly.
+Otherwise, it tries setting all parameters to $\pi$, then $\pi/2$ and finally
 $\pi/4$. These exact values can expose more simplifications in the remaining
 graph. Agreement at all three assignments leaves the result `Inconclusive`. For
 example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
 of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$.
 
-The optional third argument limits successful rewrites across simplification,
-trace closure and all parameter assignments. The default is 100,000.
+The optional third argument gives the shared budget for simplification, trace
+closure and parameter assignments. The default is 100,000. Each rewrite,
+residual assignment and parameter coefficient added while summing a residual
+costs one unit.
 
 To inspect the product directly, call `mlir::zx::buildMiter(left, right)` on two
 ZX diagrams. The input counts, output counts and parameter sets must match. The
@@ -236,3 +239,26 @@ autocorrelation at every nonzero shift. Flipping all selected bits gives an
 autocorrelation proportional to a product of cosines of the spider phases at
 even internal degree and sines at odd internal degree. Non-Clifford phases admit
 a common assignment where every factor is nonzero, making the bound strict.
+
+### Summing a residual graph
+
+Some controlled gates leave many spiders but very few independent bits. Summing
+a zero-phase spider connected by Hadamard edges gives a factor of two when its
+neighbors have even parity and zero otherwise. A phase of $\pi$ requires odd
+parity instead. The checker applies these constraints to a set of mutually
+nonadjacent spiders and enumerates only the remaining independent choices. For
+example, comparing two doubly controlled phase gates can leave 31 spiders but
+only nine independent bits.
+
+Opposite contributions cancel. If the remaining terms have a common constant
+phase up to sign, factoring it out leaves a Laurent polynomial in the parameter
+phases. Only a single nonzero term can have constant nonzero magnitude. With two
+or more terms, the difference between the largest and smallest exponent vectors
+in lexicographic order contributes a unique nonzero term to the squared
+magnitude. For a single term, the checker compares its magnitude with the trace
+target and includes its sign and the diagram scalar when determining global
+phase.
+
+This step handles closed graphs with at most 64 spiders and 12 independent bits
+after parity elimination. Larger graphs and incompatible constant phases can
+still use the existing refutation checks.

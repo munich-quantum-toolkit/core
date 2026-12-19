@@ -38,8 +38,10 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <stop_token>
 #include <utility>
@@ -256,6 +258,171 @@ static bool traceTooSmall(DiagramOp miter, int64_t target) {
     }
   }
   return false;
+}
+
+// Keep one solution and a basis for its allowed changes. A parity
+// constraint removes one direction unless the parity is already fixed.
+static bool constrainParity(uint64_t neighbors, bool negative, uint64_t& state,
+                            SmallVectorImpl<uint64_t>& flips) {
+  const auto odd = [&](uint64_t bits) {
+    return std::popcount(bits & neighbors) % 2 != 0;
+  };
+  const bool mismatch = odd(state) != negative;
+  auto* pivot = llvm::find_if(flips, odd);
+  if (pivot == flips.end()) {
+    return !mismatch;
+  }
+  const auto mask = *pivot;
+  flips.erase(pivot);
+  if (mismatch) {
+    state ^= mask;
+  }
+  for (auto& flip : flips) {
+    if (odd(flip)) {
+      flip ^= mask;
+    }
+  }
+  return true;
+}
+
+// Sum a small closed graph after eliminating independent Pauli spiders.
+// Each of them gives twice the indicator of one parity constraint.
+static VerificationVerdict parityTrace(DiagramOp trace, int64_t target,
+                                       int64_t& remaining,
+                                       const std::stop_token& stop) {
+  using enum VerificationVerdict;
+  struct Label {
+    ZSpiderOp spider;
+    int64_t phase;
+    uint64_t neighbors = 0;
+  };
+  auto& body = trace.getBody();
+  SmallVector<Label, 32> labels;
+  llvm::SmallDenseMap<Value, unsigned, 32> index;
+  for (auto z : body.getOps<ZSpiderOp>()) {
+    if (labels.size() == 64) {
+      return Inconclusive;
+    }
+    index.try_emplace(z.getNode(), index.size());
+    labels.push_back({z, z.getPiEighths() % PHASE_PERIOD});
+  }
+  for (auto e : body.getOps<EdgeOp>()) {
+    if (!e.getHadamard() || e.getLhs() == e.getRhs()) {
+      return Inconclusive;
+    }
+    const auto i = index.at(e.getLhs());
+    const auto j = index.at(e.getRhs());
+    labels[i].neighbors ^= uint64_t{1} << j;
+    labels[j].neighbors ^= uint64_t{1} << i;
+    ++target; // H contributes 1/√2 as well as a sign.
+  }
+
+  uint64_t variable = 0;
+  uint64_t eliminated = 0;
+  SmallVector<uint64_t, 32> flips;
+  for (auto [i, label] : llvm::enumerate(labels)) {
+    const auto bit = uint64_t{1} << i;
+    if (label.spider.getRadianOffsetAttr() ||
+        !label.spider.getCoefficients().empty()) {
+      variable |= bit;
+    } else if (label.phase % PI_PHASE == 0 &&
+               (label.neighbors & eliminated) == 0) {
+      eliminated |= bit;
+      continue;
+    }
+    flips.push_back(bit);
+  }
+  if (eliminated == 0) {
+    return Inconclusive;
+  }
+  uint64_t state = 0;
+  for (; eliminated != 0; eliminated &= eliminated - 1) {
+    auto& label = labels[static_cast<unsigned>(std::countr_zero(eliminated))];
+    if (!constrainParity(label.neighbors, label.phase != 0, state, flips)) {
+      return NotEquivalent;
+    }
+    target -= 2;
+  }
+  // Limit exponential work to 4096 assignments, independent of circuit width.
+  if (flips.size() > 12 || std::cmp_less(remaining, 1U << flips.size())) {
+    return Inconclusive;
+  }
+  const auto size = 1U << flips.size();
+  remaining -= size;
+  // Gray order changes one independent direction per step.
+  llvm::SmallDenseMap<std::pair<uint64_t, int64_t>, int> paths;
+  for (unsigned j = 0; j < size; ++j) {
+    if (stop.stop_requested()) {
+      return Inconclusive;
+    }
+    if (j != 0) {
+      state ^= flips[static_cast<unsigned>(std::countr_zero(j))];
+    }
+    int64_t phase = 0;
+    for (auto bits = state; bits != 0;) {
+      auto& label = labels[static_cast<unsigned>(std::countr_zero(bits))];
+      bits &= bits - 1;
+      phase += label.phase + PI_PHASE * std::popcount(label.neighbors & bits);
+    }
+    phase = llvm::mod(phase, PHASE_PERIOD);
+    paths[{state & variable, phase % PI_PHASE}] += phase < PI_PHASE ? 1 : -1;
+  }
+
+  // Combine opposite paths before adding their symbolic angles. A common
+  // offset leaves a Laurent polynomial with signed integer coefficients.
+  Builder builder(trace.getContext());
+  llvm::SmallDenseMap<DictionaryAttr, int> counts;
+  int64_t pi = 0;
+  Attribute radians;
+  for (auto& [path, count] : paths) {
+    if (count == 0) {
+      continue;
+    }
+    AngleSum angle;
+    for (auto bits = path.first; bits != 0; bits &= bits - 1) {
+      auto z = labels[static_cast<unsigned>(std::countr_zero(bits))].spider;
+      // Bound the size of the affine expressions materialized below.
+      auto terms = z.getCoefficients();
+      if (std::cmp_greater(terms.size(), remaining) || stop.stop_requested() ||
+          failed(angle.add({terms, z.getRadianOffsetAttr()}))) {
+        return Inconclusive;
+      }
+      remaining -= static_cast<int64_t>(terms.size());
+    }
+    auto a = angle.get(builder);
+    if (!counts.empty() && (path.second != pi || a.radians != radians)) {
+      return Inconclusive;
+    }
+    pi = path.second;
+    radians = a.radians;
+    counts[a.terms] += count;
+  }
+
+  // Distinct extreme frequencies give a unique nonzero cross term
+  // in the squared magnitude. Only a monomial has constant magnitude.
+  auto terms = llvm::make_filter_range(
+      counts, [](const auto& e) { return e.second != 0; });
+  if (!llvm::hasSingleElement(terms)) {
+    return NotEquivalent;
+  }
+  auto [coefficients, count] = *terms.begin();
+  const auto magnitude = static_cast<unsigned>(std::abs(count));
+  if (!std::has_single_bit(magnitude) ||
+      int64_t{2} * std::countr_zero(magnitude) + trace.getSqrt2Power() !=
+          target) {
+    return NotEquivalent;
+  }
+  AngleSum scalar;
+  if (failed(scalar.add({
+          trace.getScalarCoefficients(),
+          trace.getScalarRadianOffsetAttr(),
+      })) ||
+      failed(scalar.add({coefficients, radians}))) {
+    return Inconclusive;
+  }
+  pi += trace.getScalarPiEighths() % PHASE_PERIOD + (count < 0 ? PI_PHASE : 0);
+  return scalar.empty() && pi % PHASE_PERIOD == 0 ? Equivalent
+                                                  : EquivalentUpToGlobalPhase;
 }
 
 // A single strict trace bound refutes a universal claim. Try Clifford
@@ -593,6 +760,10 @@ VerificationVerdict detail::verifyOverlap(DiagramOp left, DiagramOp right,
       if (verdict == Equivalent || verdict == EquivalentUpToGlobalPhase) {
         return Equivalent;
       }
+    }
+    if (auto result = parityTrace(right, target, remaining, stop);
+        result != Inconclusive) {
+      return result;
     }
     if (refuteAtBinding(right, target, remaining, stop)) {
       return NotEquivalent;
