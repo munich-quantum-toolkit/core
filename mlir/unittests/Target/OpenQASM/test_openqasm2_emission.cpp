@@ -114,6 +114,8 @@ TEST_F(OpenQASM2EmissionTest,
        RejectsUnrepresentableControlAndClassicalAssignments) {
   for (const auto* source : {
            "OPENQASM 3; qubit q; bit c; c = true;",
+           "OPENQASM 3; qubit[2] q; bit b = measure q[0]; "
+           "ctrl @ u(float(b), 0, 0) q[0], q[1];",
            "OPENQASM 2.0; include \"qelib1.inc\"; qreg q[1]; creg c[2]; "
            "if (c == 0) { measure q[0] -> c[0]; x q[0]; }",
        }) {

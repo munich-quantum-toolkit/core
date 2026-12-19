@@ -838,6 +838,7 @@ ctrl @ p(0.2) q[0], q[1];
 ctrl @ rx(0.2) q[0], q[1];
 ctrl @ ry(0.2) q[0], q[1];
 ctrl @ rz(0.2) q[0], q[1];
+ctrl @ u(0.1, 0.2, 0.3) q[2], q[0];
 ctrl @ swap q[0], q[1], q[2];
 ctrl(2) @ x q[0], q[1], q[2];
 ctrl(2) @ z q[0], q[1], q[2];
@@ -856,6 +857,7 @@ ctrl(2) @ z q[0], q[1], q[2];
            "crx(",
            "cry(",
            "crz(",
+           "cu(",
            "cswap q[0], q[1], q[2]",
            "ccx q[0], q[1], q[2]",
        }) {
