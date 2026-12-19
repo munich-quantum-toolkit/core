@@ -784,15 +784,15 @@ wheels = [
 
 [[package]]
 name = "cpp-linter"
-version = "1.16.1"
+version = "1.16.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "git-bot-feedback" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8b/74/e4ba9753af03d5fde78d70f39b004ef0478a5df67389c2843989ea251836/cpp_linter-1.16.1.tar.gz", hash = "sha256:85d62ff1d579a2d11f7cbfa573cfd175430ad59ba644001fca30b2478456db98", size = 2563425, upload-time = "2026-11-20T06:46:43.642Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/2a/c1060596b9d859e311a3d9c64723831c2632a60878da4a39954371296b34/cpp_linter-1.16.2.tar.gz", hash = "sha256:4d887a84ae6cec8d8112972e52449e0f8e5f62c1c4bfd11c136c11530567dfe9", size = 2565488, upload-time = "2026-12-12T02:08:20.225Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/79/6386ebd49b260cfbd39f1ddafafe473fbc4466debfd763404964afef5ac4/cpp_linter-1.16.1-py3-none-any.whl", hash = "sha256:f81280250eb0bd8e5b934e999ac00f9fac965b78b6bf10506bf62265bcfda744", size = 40095, upload-time = "2026-11-20T06:46:42.206Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/f0/8db88648ab6909179c4743a31529e8177d75f63acaf4a888b0877baf015a/cpp_linter-1.16.2-py3-none-any.whl", hash = "sha256:13ab232aef6f96b50e13bece6ec9247fd6fb94279e89906adc0f2c7a05209224", size = 40095, upload-time = "2026-12-12T02:08:18.751Z" },
 ]
 
 [[package]]
@@ -2263,7 +2263,7 @@ build = [
     { name = "scikit-build-core", specifier = ">=1.2" },
 ]
 cpp-lint = [
-    { name = "cpp-linter", specifier = "==1.16.1" },
+    { name = "cpp-linter", specifier = "==1.16.2" },
     { name = "nanobind", specifier = "~=3.1.0" },
 ]
 dev = [
