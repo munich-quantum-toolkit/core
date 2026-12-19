@@ -1519,14 +1519,6 @@ def IfOp
 
         /// Return the values populated when branching to the successor.
         ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional "qubit" operands: replace this if-op
-        /// with a new if-op that has the additional qubit operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this if-op are moved over to the new if-op. The newly added qubits
-        /// are yielded from each branch.
-        IfOp replaceWithAdditionalQubits(RewriterBase& rewriter, ValueRange addons);
     }];
 
   let extraClassDefinition = [{
@@ -1656,15 +1648,6 @@ def IndexSwitchOp
 
         /// Return the values populated when branching to the successor.
         ValueRange getSuccessorInputs(RegionSuccessor successor);
-
-        /// Append the specified additional linear operands: replace this
-        /// index_switch with a new index_switch that has the additional linear
-        /// operands.
-        ///
-        /// The operands can be of qubit or qtensor type. The branch bodies of
-        /// this index_switch are moved over to the new index_switch. The newly
-        /// added qubits are yielded from each branch.
-        IndexSwitchOp replaceWithAdditionalTargets(RewriterBase& rewriter, ValueRange addons);
     }];
 
   let extraClassDefinition = [{

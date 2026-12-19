@@ -36,6 +36,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -2388,11 +2389,14 @@ TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
         %c0 = arith.constant 0 : index
         %c1 = arith.constant 1 : index
         %c2 = arith.constant 2 : index
-        %tensor0 = qtensor.alloc(%c2) : tensor<2x!qco.qubit>
+        %c3 = arith.constant 3 : index
+        %tensor0 = qtensor.alloc(%c3) : tensor<3x!qco.qubit>
         %tensor1, %q0 = qtensor.extract %tensor0[%c0]
-            : tensor<2x!qco.qubit>
+            : tensor<3x!qco.qubit>
         %tensor2, %q1 = qtensor.extract %tensor1[%c1]
-            : tensor<2x!qco.qubit>
+            : tensor<3x!qco.qubit>
+        %rest, %idle = qtensor.extract %tensor2[%c2]
+            : tensor<3x!qco.qubit>
         %state, %q2, %q3 = qco.index_switch %selector
             -> (i64, !qco.qubit, !qco.qubit)
         case 0 args(%arg0 = %q0, %arg1 = %q1) {
@@ -2414,11 +2418,13 @@ TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
           qco.yield %default, %arg0, %arg1
               : i64, !qco.qubit, !qco.qubit
         }
-        %tensor3 = qtensor.insert %q2 into %tensor2[%c0]
-            : tensor<2x!qco.qubit>
+        %tensor3 = qtensor.insert %q2 into %rest[%c0]
+            : tensor<3x!qco.qubit>
         %tensor4 = qtensor.insert %q3 into %tensor3[%c1]
-            : tensor<2x!qco.qubit>
-        qtensor.dealloc %tensor4 : tensor<2x!qco.qubit>
+            : tensor<3x!qco.qubit>
+        %tensor5 = qtensor.insert %idle into %tensor4[%c2]
+            : tensor<3x!qco.qubit>
+        qtensor.dealloc %tensor5 : tensor<3x!qco.qubit>
         return %state : i64
       }
     }
@@ -2428,15 +2434,21 @@ TEST_F(MappingPassFixture, MapIndexSwitchWithClassicalResult) {
   ASSERT_TRUE(moduleOp);
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
 
+  moduleOp->walk([&](IndexSwitchOp op) {
+    op->setAttr("test.tag", UnitAttr::get(context.get()));
+  });
   ASSERT_TRUE(
       runMapping(moduleOp.get(), target, MappingPassOptions{.ntrials = 1})
           .succeeded());
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
+  EXPECT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   EXPECT_TRUE(isExecutable(getEntryPoint(moduleOp.get()), target));
 
   IndexSwitchOp switchOp;
   moduleOp->walk([&](IndexSwitchOp candidate) { switchOp = candidate; });
   ASSERT_TRUE(switchOp);
+  EXPECT_TRUE(switchOp->hasAttr("test.tag"));
+  EXPECT_GE(switchOp.getLinearResults().size(), 3U);
   ASSERT_EQ(switchOp.getClassicalResults().size(), 1);
   EXPECT_TRUE(switchOp.getClassicalResults().front().getType().isInteger(64));
   for (Region* region : switchOp.getRegions()) {
