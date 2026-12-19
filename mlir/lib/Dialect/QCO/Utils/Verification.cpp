@@ -91,6 +91,17 @@ static bool sameLabels(ArrayRef<DDReadoutBit> a, ArrayRef<DDReadoutBit> b) {
   });
 }
 
+static LogicalResult markZeroInputs(func::FuncOp func, ArrayRef<size_t> inputs,
+                                    llvm::SmallBitVector& zero) {
+  for (auto wire : inputs) {
+    if (wire >= zero.size() || zero[wire]) {
+      return func.emitError("expected distinct zero inputs in range");
+    }
+    zero.set(wire);
+  }
+  return success();
+}
+
 static LogicalResult selectOutputs(func::FuncOp func,
                                    SmallVectorImpl<DDReadoutBit>& outputs,
                                    const VerificationOptions& options) {
@@ -321,12 +332,9 @@ struct Comparison {
       if (first) {
         inputs = layout->numInputs;
         zero.resize(*inputs);
-        for (auto wire : options.zeroInputs) {
-          if (wire >= *inputs || zero[wire]) {
-            unfinished = failure();
-            return func.emitError("expected distinct zero inputs in range");
-          }
-          zero.set(wire);
+        if (failed(markZeroInputs(func, options.zeroInputs, zero))) {
+          unfinished = failure();
+          return failure();
         }
       }
       // With a single allowed input construction is already rank one.
@@ -1304,6 +1312,12 @@ verifyZX(func::FuncOp left, func::FuncOp right,
       .maxCallDepth = limits.maxCallDepth,
       .stop = limits.stop,
   };
+  if (!options.zeroInputs.empty()) {
+    visit.zeroInputs.resize(a.inputs.size());
+    if (failed(markZeroInputs(left, options.zeroInputs, visit.zeroInputs))) {
+      return failure();
+    }
+  }
   const auto lower = [&](func::FuncOp func, zx::detail::CircuitWires& wires,
                          SmallVectorImpl<DDReadoutBit>& bits) {
     if (!readout) {
@@ -1467,7 +1481,9 @@ FailureOr<VerificationResult> verify(func::FuncOp left, func::FuncOp right,
     return VerificationResult{Verdict::Inconclusive};
   }
   if (exact) {
-    if (!unbound || !options.zeroInputs.empty() ||
+    if (!unbound ||
+        (options.relation == Relation::TerminalProbabilities &&
+         !options.zeroInputs.empty()) ||
         (options.tolerance != 0. &&
          options.tolerance != VerificationOptions{}.tolerance)) {
       return VerificationResult{Verdict::Unsupported};

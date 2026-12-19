@@ -191,7 +191,8 @@ TEST(CompilerVerification, ChecksSymbolicRotationsInProgramOrder) {
   };
   EXPECT_EQ(check(), Verdict::Equivalent);
   EXPECT_EQ(check({.method = Method::Construction}), Verdict::Unsupported);
-  EXPECT_EQ(check({.zeroInputs = {0}}), Verdict::Unsupported);
+  EXPECT_EQ(check({.zeroInputs = {0}}), Verdict::Equivalent);
+  EXPECT_TRUE(failed(verify(*source, *placed, {.zeroInputs = {3}})));
   EXPECT_EQ(check({.tolerance = 0.1}), Verdict::Unsupported);
   EXPECT_EQ(check({.limits = {.maxQubits = 2}}), Verdict::Inconclusive);
   EXPECT_EQ(check({.limits = {.maxSteps = 2}}), Verdict::Inconclusive);
@@ -266,6 +267,11 @@ TEST(CompilerVerification, ChecksCleanWorkspaceInLogicalOrder) {
   EXPECT_EQ(check(*direct, *clean), Verdict::Equivalent);
   EXPECT_EQ(check(*phase, *direct), Verdict::EquivalentUpToGlobalPhase);
   EXPECT_EQ(check(*clean, *wrong), Verdict::NotEquivalent);
+  // The copy only leaks on the excluded input |1>. On |0>, RZ(a)
+  // contributes a global phase and the workspace stays clean.
+  auto fixed = verify(*direct, *dirty, {.zeroInputs = {0}});
+  ASSERT_TRUE(succeeded(fixed));
+  EXPECT_EQ(fixed->verdict, Verdict::EquivalentUpToGlobalPhase);
   // Matching dirty outputs and a smaller projected norm both violate cleanup.
   EXPECT_EQ(check(*dirty, *dirty), Verdict::Unsupported);
   EXPECT_EQ(check(*clean, *half), Verdict::Unsupported);
@@ -505,6 +511,12 @@ TEST(CompilerVerification, FixedInputsStillHaveObservableOutputs) {
   EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
   ASSERT_TRUE(result->distance);
   EXPECT_NEAR(*result->distance, std::sqrt(2.), 1e-14);
+
+  result =
+      verify(*identity, *flipped, {.zeroInputs = {1}, .method = Method::ZX});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, Verdict::NotEquivalent);
+  EXPECT_FALSE(result->distance);
 
   EXPECT_TRUE(failed(verify(*identity, *flipped, {.zeroInputs = {1, 1}})));
   result = verify(*identity, *flipped, {.limits = {.maxQubits = 1}});

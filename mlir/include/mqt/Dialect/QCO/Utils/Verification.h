@@ -28,11 +28,11 @@ namespace mlir::qco {
 /// Choose how to compare the two executions.
 ///
 /// Auto selects ZX for named f64 inputs when neither side supplies bindings.
-/// ZX checks exact equality on all quantum inputs for every real assignment
-/// of matching parameter IDs. A global phase can depend on the assignment.
-/// Explicit ZX also accepts concrete circuits. For both relations ZX requires
-/// free program inputs, no parameter bindings and the default tolerance or
-/// zero.
+/// ZX checks exact equality on the allowed quantum inputs for every real
+/// assignment of matching parameter IDs. A global phase can depend on the
+/// assignment. Explicit ZX also accepts concrete circuits. ZX requires no
+/// parameter bindings and the default tolerance or zero. Only coherent ZX
+/// checks accept inputs fixed to zero.
 ///
 /// For numerical comparisons, Auto uses construction for workspace and
 /// small input domains. For larger coherent checks it prefers alternating. A

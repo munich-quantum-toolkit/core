@@ -76,9 +76,15 @@ layout, an extra circuit wire counts as a program input. When recompiling a
 [mapped Qiskit circuit](qiskit.md#transpiler-layouts), supply a target so the
 compiler can preserve the input and output mapping.
 
-ZX requires all program inputs to be free. Bind parameters for fixed program
-inputs, branches or other control flow. Computing angles from an induction
-variable is outside the supported angle arithmetic.
+For coherent verification, use `zero_inputs` to initialize selected program
+qubits to zero. Their outputs remain observable and need not return to zero. For
+example, fixing a CNOT control to zero makes the gate act as the identity, but
+applying X to that control changes the output. The proof covers every state of
+the remaining inputs and every real assignment of the parameters.
+
+ZX readout requires all program inputs to be free. Bind parameters for branches
+or other control flow. Computing angles from an induction variable is outside
+the supported angle arithmetic.
 
 ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
@@ -115,10 +121,10 @@ boundaries, a relative phase or a controlled sign in a local basis also rules
 out a scalar identity.
 
 For harder graphs, the checker joins matching inputs and outputs of the miter
-and simplifies again. This computes the trace. For a unitary on $n$ qubits,
-$|\operatorname{tr}(L^\dagger R)| = 2^n$ exactly when the functions agree up to
-global phase. If the graph reduces to a scalar of this magnitude, its phase
-distinguishes the two positive verdicts.
+and simplifies again. This computes the trace. For isometries on $n$ free
+inputs, $|\operatorname{tr}(L^\dagger R)| = 2^n$ exactly when the functions
+agree up to global phase. If the graph reduces to a scalar of this magnitude,
+its phase distinguishes the two positive verdicts.
 
 Even when spiders remain, a strict upper bound on the trace magnitude for some
 parameter assignment refutes equivalence. If the symbolic bound is insufficient,
@@ -142,7 +148,7 @@ establish equality.
 
 For each program, the checker prepares workspace in $|0\rangle$ and projects its
 routed outputs onto $|0\rangle$. The resulting maps $A$ and $B$ on the program
-qubits cannot increase norms. For $d$ input basis states,
+qubits cannot increase norms. For $d = 2^n$ allowed input basis states,
 
 $$
 |\operatorname{tr}(A^\dagger B)| \le \|A\|_F \|B\|_F \le d.

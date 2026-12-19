@@ -643,8 +643,12 @@ mlir::zx::detail::Lowering::lower(func::FuncOp function, CircuitWires& layout,
                ? InputOp::create(builder, node, index).getNode()
                : OutputOp::create(builder, node, index).getNode();
   };
+  // Omitted inputs start in |0>. Keep their data outputs open.
+  unsigned nextInput = 0;
   for (auto [index, position] : llvm::enumerate(layout.inputs)) {
-    circuit.wires[position].node = port(index, true);
+    if (zeroInputs.empty() || !zeroInputs[index]) {
+      circuit.wires[position].node = port(nextInput++, true);
+    }
   }
   for (auto arg : function.getArguments()) {
     if (isa<qco::QubitType>(arg.getType())) {
