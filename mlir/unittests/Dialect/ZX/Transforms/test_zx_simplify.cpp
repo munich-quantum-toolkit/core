@@ -87,7 +87,7 @@ TEST(ZXSimplify, CommutesAnExactAffinePhaseThroughX) {
   MLIRContext context;
   context.loadDialect<zx::ZXDialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
-    zx.diagram params ["theta"] phase(pi/8 - theta/2) half_rad 1.0 : f64 {
+    zx.diagram params ["theta"] sqrt2_pow 1 phase(pi/8 - theta/2) half_rad 1.0 : f64 {
       %in = zx.input 0
       %a = zx.z(theta) rad 0x3C80000000000000 : f64
       %x = zx.z(pi)
@@ -97,6 +97,7 @@ TEST(ZXSimplify, CommutesAnExactAffinePhaseThroughX) {
       zx.edge %in - %a
       zx.edge %a - H - %x
       zx.edge %x - H - %b
+      zx.edge %a - H - %b
       zx.edge %b - H - %c
       zx.edge %c - %out
     }
@@ -106,8 +107,8 @@ TEST(ZXSimplify, CommutesAnExactAffinePhaseThroughX) {
   auto diagram = *moduleOp->getOps<zx::DiagramOp>().begin();
   ASSERT_TRUE(succeeded(zx::simplifyZX(diagram, 100)));
   ASSERT_TRUE(succeeded(verify(diagram)));
-  // X exchanges the two basis labels. The equal diagonal phases contribute
-  // once to the scalar, whose literal in half-radians is 1 + 2^-54.
+  // X enforces opposite labels, so H[a,b] cancels the initial √2.
+  // The equal phases contribute once, giving 1 + 2^-54 half-radians.
   EXPECT_EQ(diagram.getSqrt2Power(), 0);
   EXPECT_EQ(diagram.getScalarPiEighths(), 1);
   auto theta = diagram.getScalarCoefficients().getAs<IntegerAttr>("theta");

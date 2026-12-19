@@ -9,7 +9,9 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
+#include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
@@ -18,6 +20,7 @@
 
 #include "gtest/gtest.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -25,14 +28,20 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/TypeRange.h"
+#include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
+#include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstdint>
 #include <limits>
+#include <tuple>
 
 namespace {
 using namespace mlir;
@@ -140,7 +149,7 @@ TEST(ZXVerification, ComparesAllBindingsByIdAndPreservesGlobalPhase) {
   EXPECT_EQ(zx::verify(get("rotate"), get("rx"), 1), Inconclusive);
 }
 
-TEST(ZXVerification, DistinguishesRefutationsFromUnresolvedGraphs) {
+TEST(ZXVerification, RefutesNonScalarMiters) {
   MLIRContext context;
   context.loadDialect<func::FuncDialect, qco::QCODialect>();
   auto moduleOp = parseSourceString<ModuleOp>(R"mlir(
@@ -179,10 +188,74 @@ TEST(ZXVerification, DistinguishesRefutationsFromUnresolvedGraphs) {
   auto get = [&](StringRef name) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
-  for (const auto* name : {"swap", "h", "cz", "tiny"}) {
+  for (const auto* name : {"swap", "h", "cz", "tiny", "internal"}) {
     EXPECT_EQ(zx::verify(get("id"), get(name)), NotEquivalent) << name;
   }
   EXPECT_EQ(zx::verify(get("cz"), get("cz")), Equivalent);
-  EXPECT_EQ(zx::verify(get("id"), get("internal")), Inconclusive);
+}
+
+TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect, arith::ArithDialect>();
+  qco::QCOProgramBuilder b(&context);
+  b.initialize();
+  auto q = qco::QubitType::get(&context);
+  auto circuit = [&](StringRef name, auto body) {
+    auto f = b.createFunction(name, TypeRange{q, q, q, b.getF64Type()}, body);
+    f.setArgAttr(3, "mqt.input_name", b.getStringAttr("theta"));
+    return f;
+  };
+  // Either CX direction computes the same parity. Conjugating the ZZ
+  // rotation by X negates its angle. The middle wire stays idle.
+  auto left = circuit("left", [&](ValueRange v) {
+    auto [c, a] = b.cx(v[2], b.x(v[0]));
+    std::tie(c, a) = b.cx(c, b.rz(v[3], a));
+    return SmallVector<Value>{b.x(a), v[1], c};
+  });
+  auto reference = [&](StringRef name, auto rotate) {
+    return circuit(name, [&](ValueRange v) {
+      auto [a, c] = b.cx(v[0], v[2]);
+      std::tie(a, c) = b.cx(a, rotate(v[3], c));
+      return SmallVector<Value>{a, v[1], c};
+    });
+  };
+  auto same = reference("same", [&](Value t, Value c) {
+    return b.rz(arith::NegFOp::create(b, t), c);
+  });
+  auto phase = reference("phase", [&](Value t, Value c) {
+    return b.p(arith::NegFOp::create(b, t), c);
+  });
+  auto wrong = reference("wrong", [&](Value t, Value c) { return b.rz(t, c); });
+  EXPECT_EQ(zx::verify(left, same), Equivalent);
+  EXPECT_EQ(zx::verify(left, phase), EquivalentUpToGlobalPhase);
+  EXPECT_EQ(zx::verify(left, wrong), NotEquivalent);
+  // Each stage fits separately, but they share the budget.
+  EXPECT_EQ(zx::verify(left, same, 10), Inconclusive);
+}
+
+TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
+  MLIRContext context;
+  context.loadDialect<func::FuncDialect>();
+  qco::QCOProgramBuilder b(&context);
+  b.initialize();
+  auto q = qco::QubitType::get(&context);
+  auto chain = [&](Value x, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+      x = b.h(b.t(x));
+    }
+    return x;
+  };
+  auto cycles = [&](StringRef name, unsigned first, unsigned second) {
+    return b.createFunction(name, TypeRange{q, q}, [&](ValueRange v) {
+      return SmallVector<Value>{chain(v[0], first), chain(v[1], second)};
+    });
+  };
+  auto id = cycles("id", 0, 0);
+  // Closing (HT)^n gives a cycle. A triangle supplies one independent
+  // parity, a square two. A pentagon would need three, but supplies two.
+  EXPECT_EQ(zx::verify(id, cycles("parallel", 2, 0)), NotEquivalent);
+  EXPECT_EQ(zx::verify(id, cycles("triangle", 3, 0)), NotEquivalent);
+  EXPECT_EQ(zx::verify(id, cycles("squares", 4, 4)), NotEquivalent);
+  EXPECT_EQ(zx::verify(id, cycles("mixed", 3, 5)), Inconclusive);
 }
 } // namespace

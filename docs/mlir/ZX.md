@@ -68,8 +68,18 @@ simplifies it. Straight wires with matching indices give the identity up to the
 remaining scalar. A direct wire between different indices or a Hadamard edge
 between boundaries refutes equivalence. If spiders remain and each touches both
 boundaries, a relative phase or a controlled sign in a local basis also rules
-out a scalar identity. More general residual graphs can remain inconclusive. The
-optional third argument limits successful rewrites and defaults to 100,000.
+out a scalar identity.
+
+For harder graphs, the checker joins matching inputs and outputs of the miter
+and simplifies again. This computes the trace. For a unitary on $n$ qubits,
+$|\operatorname{tr}(L^\dagger R)| = 2^n$ exactly when the functions agree up to
+global phase. If the graph reduces to a scalar of this magnitude, its phase
+distinguishes the two positive verdicts.
+
+Even when spiders remain, a strict upper bound on the trace magnitude for some
+parameter assignment refutes equivalence. If the bound is insufficient, the
+result is `Inconclusive`. The optional third argument limits successful rewrites
+across both stages and defaults to 100,000.
 
 To inspect the product directly, call `mlir::zx::buildMiter(left, right)` on two
 ZX diagrams. The input counts, output counts and parameter sets must match. The
@@ -77,3 +87,27 @@ returned diagram belongs to the right MLIR context. Both source diagrams remain
 unchanged. Failure produces a diagnostic and a null handle. This operation also
 accepts nonunitary diagrams, for which an identity product alone cannot
 establish equality.
+
+### Bounding the trace
+
+Each spider sums over two bit values. Each Hadamard edge contributes a sign and
+a factor of $1/\sqrt{2}$. The triangle inequality gives an upper bound from
+these counts and the diagram scalar. Attaining it for every binding would
+require all terms to agree in phase. A remaining Hadamard interaction or a
+nonzero relative phase rules this out after simplification.
+
+To tighten the bound, the checker selects non-Clifford spiders and reserves a
+distinct outside neighbor for each. Each new neighbor must be absent from all
+earlier selections and their neighborhoods. This gives a triangular binary
+matrix with unit diagonal, so the outside bits induce uniformly distributed
+parities on the $k$ selected spiders.
+
+Summing the selected bits first gives the Walsh transform of the phases and
+internal edge signs, indexed by those parities. By Parseval's identity its mean
+squared magnitude is $2^k$. Its mean magnitude is therefore at most $2^{k/2}$,
+saving a factor of $\sqrt{2}$ per selected spider without enumerating bit
+strings. Equality requires a constant transform magnitude and hence zero
+autocorrelation at every nonzero shift. Flipping all selected bits gives an
+autocorrelation proportional to a product of cosines of the spider phases at
+even internal degree and sines at odd internal degree. Non-Clifford phases admit
+a common assignment where every factor is nonzero, making the bound strict.

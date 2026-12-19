@@ -201,7 +201,7 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
                                 ZSpiderOp flipped, ZSpiderOp survivor,
                                 IRRewriter& rewriter) {
   auto targets = hadamardNeighbors(flipped, join);
-  if (failed(targets) || llvm::is_contained(*targets, survivor.getNode())) {
+  if (failed(targets)) {
     return failure();
   }
 
@@ -233,6 +233,8 @@ static LogicalResult substitute(ZSpiderOp center, EdgeOp join,
   diagram.setScalarRadianOffsetAttr(updated.radians);
   setPhase(survivor, survivor.getPiQuarters() % PHASE_PERIOD - quarters,
            phase.get(rewriter));
+  // An edge to the survivor becomes an H loop. Its sign cancels the
+  // shift below, leaving the normalization to the loop rule.
   for (auto target : *targets) {
     shiftPhase(target.getDefiningOp<ZSpiderOp>(), PI);
   }
@@ -420,7 +422,12 @@ struct Cursor final : RewriterBase::Listener {
 } // namespace
 
 LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites) {
-  if (maxRewrites < 0) {
+  return detail::simplifyWithBudget(diagram, maxRewrites);
+}
+
+LogicalResult detail::simplifyWithBudget(DiagramOp diagram,
+                                         int64_t& remaining) {
+  if (remaining < 0) {
     return failure();
   }
   auto& body = diagram.getBody();
@@ -439,7 +446,7 @@ LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites) {
     cursor.next = &body.front().front();
     while (auto* op = cursor.next) {
       cursor.next = op->getNextNode();
-      if (maxRewrites == 0) {
+      if (remaining == 0) {
         return failure();
       }
       if (auto edge = dyn_cast<EdgeOp>(op)) {
@@ -452,7 +459,7 @@ LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites) {
           continue;
         }
       }
-      --maxRewrites;
+      --remaining;
       changed = true;
     }
   } while (changed && !body.front().empty());

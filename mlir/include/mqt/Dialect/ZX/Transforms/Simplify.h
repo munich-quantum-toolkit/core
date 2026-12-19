@@ -24,4 +24,11 @@ class DiagramOp;
 /// returns failure. The partially simplified diagram remains valid and
 /// represents the original linear map, including its global phase.
 [[nodiscard]] LogicalResult simplifyZX(DiagramOp diagram, int64_t maxRewrites);
+
+namespace detail {
+/// Deduct successful rewrites from a budget shared across simplification
+/// stages.
+[[nodiscard]] LogicalResult simplifyWithBudget(DiagramOp diagram,
+                                               int64_t& remaining);
+} // namespace detail
 } // namespace mlir::zx
