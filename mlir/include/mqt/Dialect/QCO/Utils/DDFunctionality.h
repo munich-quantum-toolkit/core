@@ -264,9 +264,13 @@ FailureOr<std::vector<dd::fp>> expectationValues(
 /// incomplete sequence.
 /// @param retainedState Optional output, cleared before sampling and populated
 /// only after successful terminal sampling. It owns the uncollapsed state.
+/// @param options Limits for DD execution.
 /// @param workers Maximum workers for adaptive sampling. Zero selects up to
-/// eight workers from the shot count and host budget; one uses one worker.
-/// Terminal sampling uses one simulation for all shots.
+/// eight workers from the shot count and host budget. One uses one worker.
+/// @param requestWorkers Optional callback for a caller holding one external
+/// worker slot. Parallel adaptive sampling calls it at most once. Return
+/// a grant between one and the requested number, including the held slot.
+/// The caller releases the grant after sampling.
 /// @return Outcome counts, or failure for an unsupported program.
 FailureOr<std::map<std::string, size_t>>
 sample(func::FuncOp func, size_t shots,
@@ -274,27 +278,11 @@ sample(func::FuncOp func, size_t shots,
        const DDArgumentBindings& argumentBindings = DDArgumentBindings(),
        std::vector<std::string>* shotResults = nullptr,
        DDSamplingState* retainedState = nullptr,
-       const DDExecutionOptions& options = {}, size_t workers = 0);
-
-/// Samples outcome counts with an external worker grant.
-///
-/// The caller holds one external worker slot. The callback runs at most once
-/// and returns a total grant from one through the request; the caller releases
-/// that grant after sampling.
-FailureOr<std::map<std::string, size_t>>
-sample(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
-       const DDArgumentBindings& argumentBindings,
-       std::vector<std::string>* shotResults, DDSamplingState* retainedState,
-       const DDExecutionOptions& options, size_t workers,
-       function_ref<size_t(size_t)> requestWorkers);
+       const DDExecutionOptions& options = {}, size_t workers = 0,
+       function_ref<size_t(size_t)> requestWorkers = nullptr);
 
 /// Sample individual outcomes without constructing a histogram.
-///
-/// Uses the same program, seed, output, and worker contracts as `sample`.
-/// With `requestWorkers`, the caller must already hold one external worker
-/// slot. The callback runs at most once, only for parallel adaptive sampling,
-/// and returns the total grant (including that slot), between one and the
-/// request. The caller releases the external grant after sampling returns.
+/// Uses the same program, seed, output and worker contracts as `sample`.
 LogicalResult
 sampleShots(func::FuncOp func, size_t shots, std::optional<uint32_t> seed,
             std::vector<std::string>& shotResults,
