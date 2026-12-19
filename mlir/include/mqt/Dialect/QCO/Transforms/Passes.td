@@ -325,8 +325,9 @@ def UnrollLoopsForPayload : PayloadControlFlowPass<"unroll-loops-for-payload"> {
     cover. When the payload does not support a `scf.while`, recovers `scf.for`
     from loops with a signed strict upper bound, constant bounds, and a positive
     constant step whose counter cannot overflow. The condition region must only
-    compare the counter and forward iteration arguments in order. Other while
-    loops remain unchanged.
+    compare the counter and forward iteration arguments in order. For static
+    qubit placement, a tensor loop may also test a continuation flag. Unrolling
+    then guards each later iteration so a break skips all remaining effects.
     Local classical memory is promoted and static branches fold between
     expansion rounds, exposing constant accesses and nested loop bounds.
     In target-environment mode, Adaptive QIR can retain tensor indices on an

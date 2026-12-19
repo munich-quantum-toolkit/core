@@ -621,11 +621,28 @@ evaluated before the loop. An empty-range guard prevents underflow when
 converting the upper bound. Loop-carried values retain their initial values when
 the range is empty.
 
-On import, inclusive integer ranges use 64-bit arithmetic, including unsigned
-bounds, negative steps, `break`, and `continue`. The loop tests the unsigned
-distance to the endpoint before continuing, so a final increment that wraps
-cannot cause another iteration. Range lowering does not require wider integer
-types that the exporter rejects.
+On import, inclusive integer ranges use 64-bit arithmetic. For ranges with
+unsigned bounds, negative steps, or a possible overflow on the last increment,
+the loop can test the unsigned distance to the endpoint before continuing. A
+final increment that wraps cannot start another iteration.
+
+OpenQASM 3 export preserves a counted range when the compiler can prove a
+positive constant step and a safe final increment. This lets the frontend check
+qubit indices again on import. A `continue` can appear as a conditional around
+the rest of the body. A `break` still exits immediately. The exporter checks the
+full range against any target iteration limit, even if an early exit is
+possible. In this example, `x` acts on `q[0]` and `q[2]` only.
+
+```openqasm3
+OPENQASM 3;
+include "stdgates.inc";
+qubit[4] q;
+for int i in [0:3] {
+  if (i == 1) { continue; }
+  if (i == 3) { break; }
+  x q[i];
+}
+```
 
 Entry-function while loops use `while (true)` and a conditional `break`, so
 condition-region expressions are evaluated once per iteration. Gate functions

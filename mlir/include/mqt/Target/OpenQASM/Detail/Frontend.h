@@ -454,6 +454,8 @@ struct ForStatement {
   /// Whether the inclusive range has a positive constant step and all range
   /// arithmetic is proven to fit the frontend's signed 64-bit index model.
   bool provenPositiveRange = false;
+  /// The body or a nested loop uses a nonconstant qubit index.
+  bool indexesQubits = false;
   std::vector<StatementId> body;
 };
 

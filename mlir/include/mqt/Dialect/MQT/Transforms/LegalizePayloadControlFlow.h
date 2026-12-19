@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/APInt.h"
@@ -26,11 +27,11 @@ class ConversionTarget;
 class ModuleOp;
 class Operation;
 class PayloadSpecification;
-class Value;
 class RewritePatternSet;
 class TargetEnvironmentAnalysis;
 namespace scf {
 class ForOp;
+class WhileOp;
 } // namespace scf
 } // namespace mlir
 
@@ -118,6 +119,19 @@ private:
       groups_{};
   bool indexedQubits_ = false;
 };
+
+/// A signed, increasing while loop with an optional continuation flag.
+struct CountedWhile {
+  unsigned induction;
+  Value upper;
+  Value step;
+  BlockArgument active;
+  /// The leading index or i64 counter cannot wrap and its exit value is unused.
+  bool canElideInduction;
+};
+
+/// Match a pure range test and positive constant increment.
+[[nodiscard]] std::optional<CountedWhile> matchCountedWhile(scf::WhileOp loop);
 
 /// Return the exact trip count of a loop with literal bounds and step.
 [[nodiscard]] std::optional<llvm::APInt>

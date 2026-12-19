@@ -213,6 +213,24 @@ result = bit[8](iterations);
     assert observe(program) == 1
 
 
+def test_nested_classical_jump_bounds() -> None:
+    """Qiskit must be able to evaluate the inner bound from an outer integer."""
+    program = QCProgram.from_openqasm_str("""
+OPENQASM 3.1;
+output bit[8] result;
+uint[8] count = 0;
+for int i in [1:3] {
+  if (i == 2) { continue; }
+  for int j in [0:i] {
+    if (j == i) { break; }
+    count += 1;
+  }
+}
+result = bit[8](count);
+""")
+    check_paths(program, 4)
+
+
 def test_nested_breaks_and_switches() -> None:
     """An inner break cannot escape an outer iteration or run its tail."""
     program = QCProgram.from_openqasm_str("""
@@ -552,3 +570,35 @@ def test_symbolic_gate_parameters_with_scalar_loops() -> None:
     assert {parameter.name for parameter in exported.parameters} == {"angle"}
     bound = exported.assign_parameters({next(iter(exported.parameters)): math.pi - 0.1})
     check_paths(QCProgram.from_qiskit(bound), 0)
+
+
+def test_affine_index_after_branch_join() -> None:
+    """Both branches preserve the same signed offset, including negative values."""
+    program = QCProgram.from_mlir_str("""
+    module {
+      func.func @main() -> i1 attributes {mqt.entry_point} {
+        %q = memref.alloc() : memref<2x!qc.qubit>
+        %zero = arith.constant 0 : index
+        %one = arith.constant 1 : index
+        %two = arith.constant 2 : index
+        %first = memref.load %q[%zero] : memref<2x!qc.qubit>
+        scf.for %i = %zero to %two step %one {
+          %control = qc.measure %first : !qc.qubit -> i1
+          %offset = scf.if %control -> index {
+            %a = arith.subi %i, %two : index
+            scf.yield %a : index
+          } else {
+            %b = arith.subi %i, %two : index
+            scf.yield %b : index
+          }
+          %index = arith.addi %offset, %two overflow<nsw> : index
+          %target = memref.load %q[%index] : memref<2x!qc.qubit>
+          qc.x %target : !qc.qubit
+        }
+        %result = qc.measure %first : !qc.qubit -> i1
+        memref.dealloc %q : memref<2x!qc.qubit>
+        return %result : i1
+      }
+    }
+    """)
+    assert observe(program.to_openqasm3().source) == 1

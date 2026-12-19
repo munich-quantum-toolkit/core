@@ -1843,8 +1843,12 @@ private:
     return success();
   }
 
-  [[nodiscard]] LogicalResult emitBlock(Block& block) {
+  [[nodiscard]] LogicalResult emitBlock(Block& block,
+                                        Operation* skip = nullptr) {
     for (Operation& operation : block.getOperations()) {
+      if (&operation == skip) {
+        continue;
+      }
       if (isa<scf::YieldOp, scf::ConditionOp>(&operation)) {
         return success();
       }
@@ -2346,6 +2350,25 @@ private:
     const auto type = operation->getResult(0).getType();
     if (!type.isIndex() && !type.isInteger(64)) {
       return false;
+    }
+    if (cast<arith::ArithIntegerOverflowFlagsInterface>(operation)
+            .hasNoSignedWrap()) {
+      return true;
+    }
+    // Only the bits matter for loop-carried storage. Follow branch yields
+    // because equal affine expressions can survive a join and feed an index.
+    auto value = operation->getResult(0);
+    while (value.hasOneUse()) {
+      auto& use = *value.use_begin();
+      auto yield = dyn_cast<scf::YieldOp>(use.getOwner());
+      if (!yield) {
+        break;
+      }
+      auto* parent = yield->getParentOp();
+      if (isa<scf::ForOp, scf::WhileOp>(parent)) {
+        return false;
+      }
+      value = parent->getResult(use.getOperandNumber());
     }
     if (!ranges) {
       ranges.emplace();
@@ -3174,6 +3197,12 @@ private:
       if (failed(type) || failed(expression)) {
         return failure();
       }
+      // Only parallel assignments need snapshots of the old values.
+      if (values.size() == 1) {
+        *output << valueNames.at(destinations.front()) << " = " << *expression
+                << ";\n";
+        return success();
+      }
       auto name = uniqueName("tmp", nextScalar);
       needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << " = " << *expression << ";\n";
@@ -3386,29 +3415,41 @@ private:
   }
 
   [[nodiscard]] LogicalResult emitFor(scf::ForOp forOp) {
-    llvm::SaveAndRestore depthGuard(controlDepth_);
-    const auto boundType =
-        castTarget("arith.index_cast", forOp.getLowerBound().getType());
-    if (boundType.empty()) {
-      return fail(forOp, "scf.for bounds support index and integers of at "
-                         "most 64 bits");
-    }
-    if (failed(declareLocals(forOp.getResults())) ||
-        failed(assignEdge(forOp.getResults(), forOp.getInitArgs(), forOp))) {
-      return failure();
-    }
-    for (auto [argument, result] :
-         llvm::zip_equal(forOp.getRegionIterArgs(), forOp.getResults())) {
-      // Copy before inserting a key can invalidate the stored name.
-      valueNames[argument] = std::string(valueNames.at(result));
-    }
-    const auto lower = getConstantIntValue(forOp.getLowerBound());
-    const auto upper = getConstantIntValue(forOp.getUpperBound());
     const auto step = getConstantIntValue(forOp.getStep());
     if (!step || *step <= 0 || forOp.getUnsignedCmp()) {
       return fail(forOp, "scf.for requires signed comparisons and a positive "
                          "constant step");
     }
+    return emitCountedLoop(*forOp.getBody(), forOp.getLowerBound(),
+                           forOp.getUpperBound(), *step, forOp.getInitArgs());
+  }
+
+  [[nodiscard]] LogicalResult emitCountedLoop(Block& body, Value lowerBound,
+                                              Value upperBound, int64_t step,
+                                              ValueRange initial,
+                                              Value active = {},
+                                              Operation* increment = nullptr) {
+    llvm::SaveAndRestore depthGuard(controlDepth_);
+    auto* loop = body.getParentOp();
+    // A while loop carries its induction variable as the first result.
+    const auto offset = increment != nullptr ? 1U : 0U;
+    auto results = loop->getResults().drop_front(offset);
+    const auto boundType = castTarget("arith.index_cast", lowerBound.getType());
+    if (boundType.empty()) {
+      return fail(loop, "scf.for bounds support index and integers of at "
+                        "most 64 bits");
+    }
+    if (failed(declareLocals(results)) ||
+        failed(assignEdge(results, initial, loop))) {
+      return failure();
+    }
+    for (auto [argument, result] :
+         llvm::zip_equal(body.getArguments().drop_front(), results)) {
+      // Copy before inserting a key can invalidate the stored name.
+      valueNames[argument] = std::string(valueNames.at(result));
+    }
+    const auto lower = getConstantIntValue(lowerBound);
+    const auto upper = getConstantIntValue(upperBound);
     if (lower && upper && *lower >= *upper) {
       return success();
     }
@@ -3416,8 +3457,8 @@ private:
     std::string first;
     std::string last;
     if (dynamicBounds) {
-      auto lowerExpression = emitExpression(forOp.getLowerBound());
-      auto upperExpression = emitExpression(forOp.getUpperBound());
+      auto lowerExpression = emitExpression(lowerBound);
+      auto upperExpression = emitExpression(upperBound);
       if (failed(lowerExpression) || failed(upperExpression)) {
         return failure();
       }
@@ -3430,7 +3471,7 @@ private:
       *output << "int[64] " << end << " = " << boundType << '('
               << *upperExpression << ");\n";
       // A nonempty signed range has an upper bound greater than INT64_MIN.
-      if (failed(checkBranch(forOp))) {
+      if (failed(checkBranch(loop))) {
         return failure();
       }
       ++controlDepth_;
@@ -3440,7 +3481,7 @@ private:
     } else {
       const APInt lowerWide(65, static_cast<uint64_t>(*lower), true);
       const APInt upperWide(65, static_cast<uint64_t>(*upper), true);
-      const APInt stepWide(65, static_cast<uint64_t>(*step), true);
+      const APInt stepWide(65, static_cast<uint64_t>(step), true);
       const auto lastWide =
           lowerWide + ((upperWide - 1 - lowerWide).sdiv(stepWide) * stepWide);
       first = std::to_string(*lower);
@@ -3448,21 +3489,48 @@ private:
     }
 
     const auto induction = uniqueName("i", nextLoop);
-    valueNames.try_emplace(forOp.getInductionVar(), induction);
+    valueNames.try_emplace(body.getArgument(0),
+                           increment != nullptr &&
+                                   lowerBound.getType().isInteger(64)
+                               ? "uint[64](" + induction + ")"
+                               : induction);
 
-    if (failed(checkLoop(forOp, mqt::PayloadControlFeature::CountedIteration,
-                         mqt::getExactConstantTripCount(forOp)))) {
+    if (increment == nullptr && controlSupport_ &&
+        failed(checkLoop(
+            loop, mqt::PayloadControlFeature::CountedIteration,
+            mqt::getExactConstantTripCount(cast<scf::ForOp>(loop))))) {
       return failure();
     }
     ++controlDepth_;
     *output << "for int " << induction << " in [" << first;
-    if (*step != 1) {
-      *output << ':' << *step;
+    if (step != 1) {
+      *output << ':' << step;
     }
     *output << ':' << last << "] {\n";
     output->indent();
-    if (failed(emitResultBlock(*forOp.getBody(), forOp.getResults()))) {
+    auto* terminator = body.getTerminator();
+    auto yielded = terminator->getOperands().drop_front(offset);
+    if (failed(emitBlock(body, increment != nullptr && increment->hasOneUse()
+                                   ? increment
+                                   : nullptr))) {
       return failure();
+    }
+    // Snapshot the exit decision before replacing any carried values.
+    std::string flag;
+    if (active) {
+      auto condition = emitExpression(yielded.back());
+      if (failed(condition)) {
+        return failure();
+      }
+      flag = uniqueName("active", nextScalar);
+      *output << "bool " << flag << " = " << *condition << ";\n";
+      yielded = yielded.drop_back();
+    }
+    if (failed(assignEdge(results, yielded, terminator))) {
+      return failure();
+    }
+    if (active) {
+      *output << "if (!" << flag << ") { break; }\n";
     }
     output->unindent();
     *output << "}\n";
@@ -3473,7 +3541,36 @@ private:
     return success();
   }
 
-  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp whileOp) {
+  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp loop) {
+    auto range = mqt::matchCountedWhile(loop);
+    if (!range || !range->canElideInduction ||
+        (range->active && range->active != loop.getBeforeArguments().back())) {
+      return emitConditionalLoop(loop);
+    }
+    auto lower = loop.getInits().front();
+    auto upper = range->upper;
+    if (controlSupport_) {
+      const bool guarded =
+          !getConstantIntValue(lower) || !getConstantIntValue(upper);
+      const auto depth = controlDepth_ + (guarded ? 2 : 1);
+      // An early exit can only reduce the iteration count.
+      const auto count =
+          constantTripCount(lower, upper, range->step,
+                            /*isSigned=*/true, scf::computeUbMinusLb);
+      if (!controlSupport_->coversIteration(
+              mqt::PayloadControlFeature::CountedIteration, depth, count) ||
+          (range->active && !controlSupport_->coversBranch(
+                                Value{}, depth + 1, [] { return false; }))) {
+        return emitConditionalLoop(loop);
+      }
+    }
+    return emitCountedLoop(
+        *loop.getAfterBody(), lower, upper, *getConstantIntValue(range->step),
+        loop.getInits().slice(1, loop.getNumResults() - 1), range->active,
+        loop.getYieldOp().getOperand(0).getDefiningOp());
+  }
+
+  [[nodiscard]] LogicalResult emitConditionalLoop(scf::WhileOp whileOp) {
     llvm::SaveAndRestore depthGuard(controlDepth_);
     auto& before = whileOp.getBefore().front();
     auto& after = whileOp.getAfter().front();

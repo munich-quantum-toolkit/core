@@ -332,6 +332,65 @@ void PayloadControlSupport::applyConstraint(CapabilityGroup& group,
   group.usable = false;
 }
 
+std::optional<CountedWhile> matchCountedWhile(scf::WhileOp loop) {
+  auto before = loop.getBeforeArguments();
+  auto after = loop.getAfterArguments();
+  auto condition = loop.getConditionOp();
+  Value test = condition.getCondition();
+  BlockArgument active;
+  if (auto both = test.getDefiningOp<arith::AndIOp>()) {
+    auto flag = both.getRhs();
+    test = both.getLhs();
+    if (isa<BlockArgument>(test)) {
+      std::swap(test, flag);
+    }
+    active = dyn_cast<BlockArgument>(flag);
+    if (!active || active.getOwner() != loop.getBeforeBody() ||
+        active.getArgNumber() == 0 ||
+        !matchPattern(loop.getInits()[active.getArgNumber()], m_One())) {
+      return std::nullopt;
+    }
+  }
+  if (!llvm::equal(condition.getArgs(),
+                   llvm::make_filter_range(
+                       before, [&](Value arg) { return arg != active; }))) {
+    return std::nullopt;
+  }
+  auto compare = test.getDefiningOp<arith::CmpIOp>();
+  if (!compare || !llvm::hasNItems(*loop.getBeforeBody(), active ? 3U : 2U)) {
+    return std::nullopt;
+  }
+  Value counter = compare.getLhs();
+  Value upper = compare.getRhs();
+  if (compare.getPredicate() == arith::CmpIPredicate::sgt) {
+    std::swap(counter, upper);
+  } else if (compare.getPredicate() != arith::CmpIPredicate::slt) {
+    return std::nullopt;
+  }
+  auto iv = dyn_cast<BlockArgument>(counter);
+  if (!iv || iv.getOwner() != loop.getBeforeBody() ||
+      (active && iv != before.front()) || !loop.isDefinedOutsideOfLoop(upper)) {
+    return std::nullopt;
+  }
+  const auto index = iv.getArgNumber();
+  auto next =
+      loop.getYieldOp().getOperand(index).getDefiningOp<arith::AddIOp>();
+  if (!next || !llvm::is_contained(next.getOperands(), after[index])) {
+    return std::nullopt;
+  }
+  auto step = next.getLhs() == after[index] ? next.getRhs() : next.getLhs();
+  APInt stride;
+  if (!matchPattern(step, m_ConstantInt(&stride)) ||
+      !stride.isStrictlyPositive()) {
+    return std::nullopt;
+  }
+  const bool implicit =
+      index == 0 && next.hasNoSignedWrap() &&
+      (iv.getType().isIndex() || iv.getType().isInteger(64)) &&
+      loop.getResult(0).use_empty();
+  return CountedWhile{index, upper, step, active, implicit};
+}
+
 std::optional<llvm::APInt> getExactConstantTripCount(scf::ForOp loop) {
   if (!getConstantAPIntValue(getAsOpFoldResult(loop.getLowerBound())) ||
       !getConstantAPIntValue(getAsOpFoldResult(loop.getUpperBound())) ||
