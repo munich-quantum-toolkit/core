@@ -157,7 +157,7 @@ ctrl @ rx(theta) q[0], q[1];
 ctrl @ ry(phi) q[0], q[1];
 )";
   auto optimized =
-      runDefaultPipeline(CompilerInput(OpenQASMProgram(source.str())),
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(source)),
                          ProgramFormat::QCOOptimized);
   MQT_ASSERT_SUCCESS(optimized);
   auto& grouped = std::get<QCOProgram>(*optimized);
@@ -167,8 +167,9 @@ ctrl @ ry(phi) q[0], q[1];
     EXPECT_TRUE(llvm::hasNItems(op.getBody()->getOps<UnitaryOpInterface>(), 2));
   });
   EXPECT_EQ(controls, 1U);
-  auto emitted = runDefaultPipeline(
-      CompilerInput(OpenQASMProgram(source.str())), ProgramFormat::OpenQASM3);
+  auto emitted =
+      runDefaultPipeline(llvm::cantFail(QCProgram::fromOpenQASMString(source)),
+                         ProgramFormat::OpenQASM3);
   MQT_ASSERT_SUCCESS(emitted);
   auto reparsed = QCProgram::fromOpenQASMString(
       std::get<OpenQASMProgram>(*emitted).source());

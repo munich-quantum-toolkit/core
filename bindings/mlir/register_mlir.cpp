@@ -753,22 +753,13 @@ payloadForOutput(OutputFormat output) {
     outputEnvironment = &adapted.emplace(compilerTarget, std::move(payload));
   }
   // Device compilation composes input layouts; other pipelines clear them.
-  if (qiskitOutput && outputEnvironment == nullptr) {
-    std::visit(
-        [](const auto& value) {
-          if constexpr (std::is_base_of_v<
-                            mlir::Program,
-                            std::remove_cvref_t<decltype(value)>>) {
-            if (value.module()->hasAttr(mlir::mqt::kLayoutAttr)) {
-              throw nb::builtin_exception(
-                  nb::exception_type::runtime_error,
-                  "Qiskit and QPY output require input without layout "
-                  "metadata; use "
-                  "to_qiskit() for a layout-preserving conversion");
-            }
-          }
-        },
-        input.program);
+  if (qiskitOutput && outputEnvironment == nullptr &&
+      std::visit(&mlir::Program::module, input.program)
+          ->hasAttr(mlir::mqt::kLayoutAttr)) {
+    throw nb::builtin_exception(
+        nb::exception_type::runtime_error,
+        "Qiskit and QPY output require input without layout metadata; use "
+        "to_qiskit() for a layout-preserving conversion");
   }
   const auto nativeOutput = qiskitOutput
                                 ? mlir::ProgramFormat::QC

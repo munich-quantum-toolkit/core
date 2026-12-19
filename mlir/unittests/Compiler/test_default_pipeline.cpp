@@ -533,8 +533,9 @@ TEST(OpenQASMCompilerOutputTest, PreservesPowersOfUserDefinedGates) {
   )";
   for (const auto* source : {square, root}) {
     SCOPED_TRACE(source);
-    auto emitted = value(
-        runDefaultPipeline(OpenQASMProgram(source), ProgramFormat::OpenQASM3));
+    auto emitted =
+        value(runDefaultPipeline(value(QCProgram::fromOpenQASMString(source)),
+                                 ProgramFormat::OpenQASM3));
     auto restored = value(QCProgram::fromOpenQASMString(
         std::get<OpenQASMProgram>(emitted).source()));
     auto program = value(std::move(restored).intoQCO());

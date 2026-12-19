@@ -606,9 +606,9 @@ private:
 /// directly must load it first.
 [[nodiscard]] std::shared_ptr<MLIRContext> createCompilerContext();
 
-/// Valid input variants for the default compiler pipeline.
-using CompilerInput =
-    std::variant<QCProgram, QCOProgram, JeffProgram, OpenQASMProgram>;
+/// Parsed programs accepted by the default compiler pipeline.
+/// Use QCProgram::fromOpenQASMString() for OpenQASM source.
+using CompilerInput = std::variant<QCProgram, QCOProgram, JeffProgram>;
 
 /// The program variants returned by the default compiler pipeline.
 using CompilerProgram =
