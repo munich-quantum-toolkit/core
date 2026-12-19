@@ -49,6 +49,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
@@ -1870,9 +1871,11 @@ TEST_F(MultiControlledDecompositionTest,
   CtrlOp shell;
   moduleOp->walk([&](CtrlOp op) { shell = op; });
   ASSERT_TRUE(shell);
-  ASSERT_EQ(shell.getNumBodyUnitaries(), 1U);
+  auto body =
+      mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*shell.getBody());
+  ASSERT_TRUE(body);
   ASSERT_TRUE(target.supports(shell.getOperation()));
-  ASSERT_FALSE(target.supports(shell.getBodyUnitary(0).getOperation()));
+  ASSERT_FALSE(target.supports(body.getOperation()));
 
   PassManager pm(context());
   pm.addPass(createDecomposeMultiControlled(target));
@@ -2295,8 +2298,9 @@ TEST_F(MultiControlledDecompositionTest,
     size_t count = 0;
     moduleOp->walk([&](CtrlOp op) {
       EXPECT_EQ(op.getNumControls(), numControls);
-      EXPECT_EQ(op.getNumBodyUnitaries(), 1U);
-      EXPECT_TRUE(isa<HOp>(op.getBodyUnitary(0).getOperation()));
+      EXPECT_TRUE(isa_and_nonnull<HOp>(
+          mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody())
+              .getOperation()));
       ++count;
     });
     EXPECT_EQ(count, 2U);
@@ -2371,9 +2375,8 @@ TEST_F(MultiControlledDecompositionTest,
       moduleOp->walk([&](Operation* op) {
         if (isa<InvOp, PowOp>(op)) {
           ++modifiers;
-          EXPECT_EQ(mlir::mqt::getNumBodyUnitaries<UnitaryOpInterface>(
-                        op->getRegion(0).front()),
-                    2U);
+          EXPECT_TRUE(llvm::hasNItems(
+              op->getRegion(0).front().getOps<UnitaryOpInterface>(), 2));
         }
       });
       EXPECT_EQ(modifiers, 1U);
@@ -2423,7 +2426,9 @@ TEST_F(MultiControlledDecompositionTest, CompositePowerLimits) {
     SmallVector<PowOp> powers;
     moduleOp->walk([&](PowOp op) { powers.push_back(op); });
     ASSERT_EQ(powers.size(), 1U);
-    EXPECT_EQ(powers.front().getNumBodyUnitaries(), overlap ? 3U : 2U);
+    EXPECT_TRUE(
+        llvm::hasNItems(powers.front().getBody()->getOps<UnitaryOpInterface>(),
+                        overlap ? 3U : 2U));
     if (runtime) {
       EXPECT_EQ(powers.front().getExponent(), parameter);
     } else {

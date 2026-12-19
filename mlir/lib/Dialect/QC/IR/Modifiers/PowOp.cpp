@@ -111,14 +111,6 @@ std::optional<double> PowOp::getExponentValue() {
   return mlir::mqt::valueToDouble(getExponent());
 }
 
-size_t PowOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface PowOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
 void PowOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   const std::variant<double, Value>& exponent,
                   ValueRange qubits,

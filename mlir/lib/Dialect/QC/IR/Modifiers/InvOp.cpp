@@ -103,14 +103,6 @@ struct DropUnusedInvQubits final : OpRewritePattern<InvOp> {
 
 } // namespace
 
-size_t InvOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface InvOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
 void InvOp::build(OpBuilder& odsBuilder, OperationState& odsState,
                   ValueRange qubits,
                   const function_ref<void(ValueRange)>& body) {

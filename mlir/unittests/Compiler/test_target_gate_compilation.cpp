@@ -18,6 +18,7 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QC/Builder/QCProgramBuilder.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
@@ -163,7 +164,7 @@ ctrl @ ry(phi) q[0], q[1];
   size_t controls = 0;
   grouped.module().walk([&](qco::CtrlOp op) {
     ++controls;
-    EXPECT_EQ(op.getNumBodyUnitaries(), 2U);
+    EXPECT_TRUE(llvm::hasNItems(op.getBody()->getOps<UnitaryOpInterface>(), 2));
   });
   EXPECT_EQ(controls, 1U);
   auto emitted = runDefaultPipeline(
@@ -1472,8 +1473,10 @@ gphase(0.5);
   size_t globalPhases = 0;
   compiled.walk([&](Operation* operation) {
     if (auto controlled = dyn_cast<CtrlOp>(operation)) {
-      ASSERT_EQ(controlled.getNumBodyUnitaries(), 1U);
-      ++controlledOperations[controlled.getBodyUnitary(0).getBaseSymbol()];
+      auto body = mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+          *controlled.getBody());
+      ASSERT_TRUE(body);
+      ++controlledOperations[body.getBaseSymbol()];
     }
     rccxOperations += isa<RCCXOp>(operation);
     globalPhases += isa<GPhaseOp>(operation);
@@ -1721,8 +1724,9 @@ TEST_F(CompilerPipelineTest, QCOProgramMergesDynamicRunInNativeCtrlBody) {
     CtrlOp ctrl;
     compiled.walk([&](CtrlOp op) { ctrl = op; });
     ASSERT_TRUE(ctrl);
-    ASSERT_EQ(ctrl.getNumBodyUnitaries(), 1U);
-    EXPECT_TRUE(isa<UOp>(ctrl.getBodyUnitary(0).getOperation()));
+    EXPECT_TRUE(isa_and_nonnull<UOp>(
+        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*ctrl.getBody())
+            .getOperation()));
 
     auto main = compiled.lookupSymbol<func::FuncOp>("main");
     ASSERT_TRUE(main);

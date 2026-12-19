@@ -10,6 +10,7 @@
 
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
 #include "mqt/Dialect/MQT/Utils/GatePowering.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -132,7 +133,10 @@ static void makePowBodyParameterDynamic(ModuleOp module) {
   auto funcOp = cast<func::FuncOp>(module.getBody()->front());
   ASSERT_TRUE(succeeded(funcOp.insertArgument(
       0, Float64Type::get(module.getContext()), {}, funcOp.getLoc())));
-  firstPowOp(module).getBodyUnitary(0)->setOperand(1, funcOp.getArgument(0));
+  auto unitary = mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(
+      *firstPowOp(module).getBody());
+  ASSERT_TRUE(unitary);
+  unitary->setOperand(1, funcOp.getArgument(0));
 }
 
 static Value powThreeQubitBody(QCOProgramBuilder& b) {

@@ -14,8 +14,10 @@
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/PayloadVersion.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
+#include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QTensor/IR/QTensorDialect.h"
 
@@ -1695,10 +1697,12 @@ TEST(CompilerTargetTest, SupportsRealQCOOperationsAndStructuralOps) {
     if (mlir::isa<mlir::qco::XOp>(operation) && x == nullptr) {
       x = operation;
     } else if (auto controlled = mlir::dyn_cast<mlir::qco::CtrlOp>(operation)) {
-      auto* body = controlled.getBodyUnitary(0).getOperation();
-      if (mlir::isa<mlir::qco::XOp>(body)) {
+      auto* body = mlir::mqt::getSoleBodyUnitary<mlir::qco::UnitaryOpInterface>(
+                       *controlled.getBody())
+                       .getOperation();
+      if (mlir::isa_and_nonnull<mlir::qco::XOp>(body)) {
         cx = operation;
-      } else if (mlir::isa<mlir::qco::ZOp>(body)) {
+      } else if (mlir::isa_and_nonnull<mlir::qco::ZOp>(body)) {
         cz = operation;
       }
     } else if (mlir::isa<mlir::qco::MeasureOp>(operation)) {

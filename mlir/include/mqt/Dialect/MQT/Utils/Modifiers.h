@@ -22,12 +22,9 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
-#include "llvm/Support/ErrorHandling.h"
 
 #include <cstddef>
-#include <iterator>
 
 namespace mlir::mqt {
 
@@ -85,28 +82,6 @@ void printTargetAliasing(OpAsmPrinter& printer, Region& region,
 
 /// Resolve a modifier block argument to the corresponding outer value.
 [[nodiscard]] Value getValueFromBlockArgument(Value qubit, ValueRange qubits);
-
-/// Return the number of operations implementing @p UnitaryInterface.
-///
-/// This scans the entire block. For existence checks, prefer
-/// `block.getOps<UnitaryInterface>().empty()`; for exactly one unitary, use
-/// getSoleBodyUnitary().
-template <typename UnitaryInterface>
-[[nodiscard]] size_t getNumBodyUnitaries(Block& block) {
-  return llvm::range_size(block.getOps<UnitaryInterface>());
-}
-
-/// Return the indexed body unitary or report an invalid API use.
-template <typename UnitaryInterface>
-[[nodiscard]] UnitaryInterface getBodyUnitary(Block& block,
-                                              const size_t index) {
-  auto unitaries = block.getOps<UnitaryInterface>();
-  auto it = std::next(unitaries.begin(), static_cast<std::ptrdiff_t>(index));
-  if (it == unitaries.end()) {
-    llvm::reportFatalUsageError("Unitary index out of bounds");
-  }
-  return *it;
-}
 
 /// Return the sole body unitary, or a null interface if there is not one.
 template <typename UnitaryInterface>

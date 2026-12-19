@@ -12,6 +12,7 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
@@ -618,7 +619,10 @@ TEST_F(CombineControlledGatesTest, DefaultPipelineMergesParameterizedBodies) {
   ASSERT_TRUE(succeeded(verify(*moduleOp)));
   ASSERT_TRUE(succeeded(verifyLinearity(*moduleOp)));
   EXPECT_EQ(countControls(*moduleOp), 1U);
-  moduleOp->walk([](CtrlOp op) { EXPECT_EQ(op.getNumBodyUnitaries(), 1U); });
+  moduleOp->walk([](CtrlOp op) {
+    EXPECT_TRUE(
+        mlir::mqt::getSoleBodyUnitary<UnitaryOpInterface>(*op.getBody()));
+  });
   ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
 }
 

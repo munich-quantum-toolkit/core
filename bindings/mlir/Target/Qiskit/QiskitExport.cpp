@@ -82,6 +82,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -634,11 +635,10 @@ modifierQubitMap(const llvm::DenseMap<mlir::Value, uint32_t>& outer,
 
 // A phase followed by U under one control is a single Qiskit CU instruction.
 [[nodiscard]] static bool isControlledU(mlir::qc::CtrlOp control) {
-  return control.getNumControls() == 1 &&
-         llvm::hasNItems(
-             control.getBody()->getOps<mlir::qc::UnitaryOpInterface>(), 2) &&
-         llvm::isa<mlir::qc::GPhaseOp>(control.getBodyUnitary(0)) &&
-         llvm::isa<mlir::qc::UOp>(control.getBodyUnitary(1));
+  auto body = control.getBody()->getOps<mlir::qc::UnitaryOpInterface>();
+  return control.getNumControls() == 1 && llvm::hasNItems(body, 2) &&
+         llvm::isa<mlir::qc::GPhaseOp>(*body.begin()) &&
+         llvm::isa<mlir::qc::UOp>(*std::next(body.begin()));
 }
 
 static void invertGate(ExportedInstruction& instruction) {

@@ -202,14 +202,6 @@ struct DropUnusedTargets final : OpRewritePattern<CtrlOp> {
 
 } // namespace
 
-size_t CtrlOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface CtrlOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
 Value CtrlOp::getInputForOutput(Value output) {
   if (auto result = dyn_cast<OpResult>(output);
       result && result.getOwner() == getOperation()) {

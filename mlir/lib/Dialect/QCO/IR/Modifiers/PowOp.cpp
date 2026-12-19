@@ -132,14 +132,6 @@ std::optional<double> PowOp::getExponentValue() {
   return mlir::mqt::valueToDouble(getExponent());
 }
 
-size_t PowOp::getNumBodyUnitaries() {
-  return mqt::getNumBodyUnitaries<UnitaryOpInterface>(*getBody());
-}
-
-UnitaryOpInterface PowOp::getBodyUnitary(const size_t i) {
-  return mqt::getBodyUnitary<UnitaryOpInterface>(*getBody(), i);
-}
-
 Value PowOp::getInputQubit(const size_t i) {
   if (i >= getNumTargets()) {
     llvm::reportFatalUsageError("Qubit index out of bounds");
