@@ -30,26 +30,60 @@ def WireOpInterface : OpInterface<"WireOpInterface"> {
     Region operations must also verify the correspondence through their bodies;
     this interface describes their external input/output relationship only.
 
-    Indexed access and correspondence queries require a value or index from the
-    declared quantum ranges. Allocation and lifetime-ending operations do not
-    implement this interface because they do not continue existing wires.
+    Indexed access requires an index within the declared quantum range.
+    Correspondence queries return a null value for unrelated or classical
+    values. Allocation and lifetime-ending operations do not implement this
+    interface because they do not continue existing wires.
   }];
   let cppNamespace = "::mlir::qco";
   let methods =
       [InterfaceMethod<"Returns the i-th input quantum value.", "Value",
-                       "getInputQubit", (ins "size_t":$i)>,
+                       "getInputQubit", (ins "size_t":$i), [{}], [{
+         return ::mlir::qco::detail::getQubitAt($_op.getInputQubits(), i);
+       }]>,
        InterfaceMethod<"Returns the input quantum values in wire order.",
                        "OperandRange", "getInputQubits", (ins)>,
        InterfaceMethod<"Returns the i-th output quantum value.", "Value",
-                       "getOutputQubit", (ins "size_t":$i)>,
+                       "getOutputQubit", (ins "size_t":$i), [{}], [{
+         return ::mlir::qco::detail::getQubitAt($_op.getOutputQubits(), i);
+       }]>,
        InterfaceMethod<"Returns the output quantum values in wire order.",
                        "ResultRange", "getOutputQubits", (ins)>,
        InterfaceMethod<
            "Returns the input quantum value corresponding to an output.",
-           "Value", "getInputForOutput", (ins "Value":$output)>,
+           "Value", "getInputForOutput", (ins "Value":$output), [{}], [{
+         auto result = dyn_cast_if_present<OpResult>(output);
+         auto outputs = $_op.getOutputQubits();
+         if (!result || result.getOwner() != $_op.getOperation() || outputs.empty()) {
+           return {};
+         }
+         const auto index = result.getResultNumber() - outputs.front().getResultNumber();
+         auto inputs = $_op.getInputQubits();
+         if (index >= inputs.size() || index >= outputs.size()) {
+           return {};
+         }
+         return inputs[index];
+       }]>,
        InterfaceMethod<
            "Returns the output quantum value corresponding to an input.",
-           "Value", "getOutputForInput", (ins "Value":$input)>];
+           "Value", "getOutputForInput", (ins "Value":$input), [{}], [{
+         auto inputs = $_op.getInputQubits();
+         if (!input || inputs.empty()) {
+           return {};
+         }
+         // Linear wires have one use, even on a wide barrier or branch.
+         for (auto& use : input.getUses()) {
+           if (use.getOwner() != $_op.getOperation()) {
+             continue;
+           }
+           const auto index = use.getOperandNumber() - inputs.getBeginOperandIndex();
+           auto outputs = $_op.getOutputQubits();
+           if (index < inputs.size() && index < outputs.size()) {
+             return outputs[index];
+           }
+         }
+         return {};
+       }]>];
 }
 
 //===----------------------------------------------------------------------===//
@@ -108,21 +142,33 @@ def UnitaryOpInterface : OpInterface<"UnitaryOpInterface", [WireOpInterface]> {
           "Returns the number of control qubits (both positive and negative).",
           "size_t", "getNumControls", (ins)>,
       InterfaceMethod<"Returns the i-th target input qubit.", "Value",
-                      "getInputTarget", (ins "size_t":$i)>,
+                      "getInputTarget", (ins "size_t":$i), [{}], [{
+        return ::mlir::qco::detail::getQubitAt($_op.getInputTargets(), i);
+      }]>,
       InterfaceMethod<"Returns a range of all target input qubits.",
-                      "OperandRange", "getInputTargets", (ins)>,
+                      "OperandRange", "getInputTargets", (ins), [{}],
+                      [{ return $_op.getInputQubits(); }]>,
       InterfaceMethod<"Returns the i-th target output qubit.", "Value",
-                      "getOutputTarget", (ins "size_t":$i)>,
+                      "getOutputTarget", (ins "size_t":$i), [{}], [{
+        return ::mlir::qco::detail::getQubitAt($_op.getOutputTargets(), i);
+      }]>,
       InterfaceMethod<"Returns a range of all target output qubits.",
-                      "ResultRange", "getOutputTargets", (ins)>,
+                      "ResultRange", "getOutputTargets", (ins), [{}],
+                      [{ return $_op.getOutputQubits(); }]>,
       InterfaceMethod<"Returns the i-th control input qubit.", "Value",
-                      "getInputControl", (ins "size_t":$i)>,
+                      "getInputControl", (ins "size_t":$i), [{}], [{
+        return ::mlir::qco::detail::getQubitAt($_op.getInputControls(), i);
+      }]>,
       InterfaceMethod<"Returns a range of all control input qubits.",
-                      "OperandRange", "getInputControls", (ins)>,
+                      "OperandRange", "getInputControls", (ins), [{}],
+                      [{ return {nullptr, 0}; }]>,
       InterfaceMethod<"Returns the i-th control output qubit.", "Value",
-                      "getOutputControl", (ins "size_t":$i)>,
+                      "getOutputControl", (ins "size_t":$i), [{}], [{
+        return ::mlir::qco::detail::getQubitAt($_op.getOutputControls(), i);
+      }]>,
       InterfaceMethod<"Returns a range of all control output qubits.",
-                      "ResultRange", "getOutputControls", (ins)>,
+                      "ResultRange", "getOutputControls", (ins), [{}],
+                      [{ return {nullptr, 0}; }]>,
       // Parameter handling
       InterfaceMethod<"Returns the number of parameters.", "size_t",
                       "getNumParams", (ins)>,

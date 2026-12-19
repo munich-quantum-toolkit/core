@@ -339,6 +339,16 @@ TEST_F(WireIteratorFixture, PreservesUnitaryAndNonunitaryWireCorrespondence) {
       EXPECT_EQ(wires.getOutputForInput(input), output);
       EXPECT_EQ(wires.getInputForOutput(output), input);
     }
+    for (auto value : operation.getOperands()) {
+      if (value.getType().isIntOrIndex()) {
+        EXPECT_FALSE(wires.getOutputForInput(value));
+      }
+    }
+    for (auto value : operation.getResults()) {
+      if (value.getType().isIntOrIndex()) {
+        EXPECT_FALSE(wires.getInputForOutput(value));
+      }
+    }
     EXPECT_EQ(isa<qco::UnitaryOpInterface>(&operation),
               isa<qco::SWAPOp>(&operation));
   }
