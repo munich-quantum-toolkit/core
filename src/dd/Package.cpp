@@ -732,8 +732,7 @@ mCachedEdge Package::conjugateTransposeRec(const mEdge& a) {
   return {res.p, res.w * ComplexNumbers::conj(a.w)};
 }
 template <class Node>
-CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
-                                    Qubit var) {
+CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y) {
   using ResultEdge = CachedEdge<Node>;
 
   if (x.w.exactlyZero() || y.w.exactlyZero()) {
@@ -743,12 +742,12 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
   const auto xWeight = static_cast<ComplexValue>(x.w);
   const auto yWeight = static_cast<ComplexValue>(y.w);
   const auto rWeight = xWeight * yWeight;
-  if (dd::isIdentity(x)) {
+  if (x.isTerminal()) {
     return {y.p, rWeight};
   }
 
   if constexpr (IsMatrix<Node>) {
-    if (dd::isIdentity(y)) {
+    if (y.isTerminal()) {
       return {x.p, rWeight};
     }
   }
@@ -759,12 +758,9 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
     return {r->p, r->w * rWeight};
   }
 
-  if constexpr (IsMatrix<Node>) {
-    var = std::max(x.p->v, y.p->v);
-  }
-
+  const auto var = std::max(x.p->v, y.p->v);
   const auto successor = [var]<class T>(const Edge<T>& edge, size_t index) {
-    if (!edge.isTerminal() && edge.p->v == var) {
+    if (edge.p->v == var) {
       return edge.p->e[index];
     }
     return index == 0 || index == 3 ? Edge<T>{edge.p, Complex::one()}
@@ -776,11 +772,10 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
   constexpr std::size_t cols = n == NEDGE ? RADIX : 1U;
 
   std::array<ResultEdge, n> edge{};
-  if (x.p->v < var && !y.isTerminal() && y.p->v == var) {
+  if (x.p->v < var) {
     // The left operand acts as identity at this level.
     for (std::size_t i = 0; i < n; ++i) {
-      edge[i] =
-          multiply2(mEdge{.p = x.p, .w = Complex::one()}, y.p->e[i], var - 1);
+      edge[i] = multiply2(mEdge{.p = x.p, .w = Complex::one()}, y.p->e[i]);
     }
   } else {
     for (auto i = 0U; i < rows; i++) {
@@ -790,8 +785,7 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
         for (auto k = 0U; k < rows; k++) {
           const auto e1 = successor(x, (rows * i) + k);
           const auto e2 = successor(y, j + (cols * k));
-          const auto v = static_cast<Qubit>(var - 1);
-          const auto m = multiply2(e1, e2, v);
+          const auto m = multiply2(e1, e2);
 
           if (k == 0 || edge[idx].w.exactlyZero()) {
             edge[idx] = m;
@@ -806,7 +800,7 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
   // Reuse an unchanged node without normalizing or interning its weights
   // again. Only exact equality permits skipping normalization.
   const bool unchanged =
-      !y.isTerminal() && y.p->v == var &&
+      y.p->v == var &&
       std::ranges::equal(y.p->e, edge, [](const auto& a, const auto& b) {
         return a.p == b.p && static_cast<ComplexValue>(a.w) == b.w;
       });
@@ -818,8 +812,8 @@ CachedEdge<Node> Package::multiply2(const mEdge& x, const Edge<Node>& y,
   return e;
 }
 
-template vCachedEdge Package::multiply2(const mEdge&, const vEdge&, Qubit);
-template mCachedEdge Package::multiply2(const mEdge&, const mEdge&, Qubit);
+template vCachedEdge Package::multiply2(const mEdge&, const vEdge&);
+template mCachedEdge Package::multiply2(const mEdge&, const mEdge&);
 
 VectorDD Package::applyOperation(const MatrixDD& operation, const VectorDD& e) {
   const auto tmp = multiply(operation, e);

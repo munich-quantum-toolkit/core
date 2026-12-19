@@ -1191,6 +1191,25 @@ TEST(DDPackageTest, SpecialCaseTerminal) {
             std::errc::invalid_argument);
 }
 
+TEST(DDPackageTest, IdentityIgnoresPhaseButPreservesScale) {
+  auto dd = value(Package::create(2));
+  const auto phase = mEdge::terminal(dd->cn.lookup(std::polar(1., 0.3)));
+  EXPECT_TRUE(dd::isIdentity(phase));
+  EXPECT_FALSE(dd::isIdentity(phase, false));
+  EXPECT_FALSE(dd::isIdentity(mCachedEdge::terminal(ComplexValue{0.5})));
+
+  const auto twiceIdentity = dd->add(mEdge::one(), mEdge::one());
+  EXPECT_FALSE(dd::isIdentity(twiceIdentity));
+  const auto x = value(makeGate(*dd, X_MAT, {0}));
+  EXPECT_FALSE(dd::isIdentity(x));
+  const auto twiceX = dd->add(x, x);
+  EXPECT_EQ(dd->multiply(twiceIdentity, x), twiceX);
+  EXPECT_EQ(dd->multiply(x, twiceIdentity), twiceX);
+  EXPECT_EQ(value(dd->kronecker(twiceIdentity, x, 1)), twiceX);
+  EXPECT_EQ(value(getMatrix(dd->add(x, twiceIdentity), 1)),
+            (CMat{{2., 1.}, {1., 2.}}));
+}
+
 TEST(DDPackageTest, KroneckerProductVectors) {
   auto dd = value(Package::create(2));
   auto const zeroState = value(makeZeroState(1, *dd));
@@ -2262,8 +2281,9 @@ TEST(DDPackageTest, ArithmeticAcrossSkippedMatrixLevels) {
       }
     }
   }
-  // A scalar vector still needs zero extension through skipped matrix levels.
-  const auto vector = value(dd::getVector(package.multiply(x, vEdge::one())));
+  EXPECT_DEATH(package.multiply(x, vEdge::one()), "outside the vector");
+  const auto zero = value(makeZeroState(qubits, package));
+  const auto vector = value(dd::getVector(package.multiply(x, zero)));
   const auto matrix = value(dd::getMatrix(x, qubits));
   ASSERT_EQ(vector.size(), dimension);
   for (size_t row = 0; row < dimension; ++row) {

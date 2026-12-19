@@ -9,6 +9,7 @@
  */
 
 #include "dd/DDDefinitions.hpp"
+#include "dd/Node.hpp"
 #include "dd/Package.hpp"
 #include "dd/StateGeneration.hpp"
 
@@ -30,6 +31,7 @@
 #include <cstdint>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace mqt {
@@ -49,6 +51,19 @@ auto withMeasurementRng(std::optional<uint32_t> seed, Measure measure) {
   }
   static thread_local std::mt19937_64 rng(std::random_device{}());
   return measure(rng);
+}
+
+std::pair<dd::vEdge, dd::vEdge> vectorOperands(const dd::Package& package,
+                                               const VectorDDHandle& lhs,
+                                               const VectorDDHandle& rhs) {
+  const auto& left = lhs.edgeIn(package);
+  const auto& right = rhs.edgeIn(package);
+  // All zero vectors share one terminal, independent of their input width.
+  if (left.minWidth() != right.minWidth() && !left.isZeroTerminal() &&
+      !right.isZeroTerminal()) {
+    throw nb::value_error("Both vectors must have the same number of qubits.");
+  }
+  return {left, right};
 }
 } // namespace
 
@@ -151,10 +166,10 @@ Returns:
           R"pb(The superposition state :math:`|-\rangle = \frac{1}{\sqrt{2}} (|0\rangle - |1\rangle)`.)pb")
       .value(
           "right", dd::BasisStates::right,
-          R"pb(The superposition state :math:`|R\rangle = \frac{1}{\sqrt{2}} (|0\rangle - i |1\rangle)`.)pb")
+          R"pb(The superposition state :math:`|R\rangle = \frac{1}{\sqrt{2}} (|0\rangle + i |1\rangle)`.)pb")
       .value(
           "left", dd::BasisStates::left,
-          R"pb(The superposition state :math:`|L\rangle = \frac{1}{\sqrt{2}} (|0\rangle + i |1\rangle)`.)pb");
+          R"pb(The superposition state :math:`|L\rangle = \frac{1}{\sqrt{2}} (|0\rangle - i |1\rangle)`.)pb");
 
   dd.def(
       "basis_state",
@@ -456,19 +471,20 @@ Returns:
   dd.def(
       "vector_add",
       [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
-        return VectorDDHandle::acquire(p, p.add(lhs.edgeIn(p), rhs.edgeIn(p)));
+        const auto [left, right] = vectorOperands(p, lhs, rhs);
+        return VectorDDHandle::acquire(p, p.add(left, right));
       },
       "lhs"_a, "rhs"_a, R"pb(Add two vectors.
-
-Notes:
-    Both vectors must have the same number of qubits.
 
 Args:
     lhs: The left vector.
     rhs: The right vector.
 
 Returns:
-    The sum of the two vectors.)pb");
+    The sum of the two vectors.
+
+Raises:
+    ValueError: If two nonzero vectors have different numbers of qubits.)pb");
 
   dd.def(
       "matrix_add",
@@ -516,20 +532,24 @@ Returns:
   dd.def(
       "matrix_vector_multiply",
       [](dd::Package& p, const MatrixDDHandle& mat, const VectorDDHandle& vec) {
-        return VectorDDHandle::acquire(
-            p, p.multiply(mat.edgeIn(p), vec.edgeIn(p)));
+        const auto& matrix = mat.edgeIn(p);
+        const auto& vector = vec.edgeIn(p);
+        if (!vector.isZeroTerminal()) {
+          unwrap(matrix.checkWidth(vector.minWidth()));
+        }
+        return VectorDDHandle::acquire(p, p.multiply(matrix, vector));
       },
       "mat"_a, "vec"_a, R"pb(Multiply a matrix with a vector.
-
-Notes:
-    The vector must have at least as many qubits as the matrix non-trivially acts on.
 
 Args:
     mat: The matrix.
     vec: The vector.
 
 Returns:
-    The product of the matrix and the vector.)pb");
+    The product of the matrix and the vector.
+
+Raises:
+    ValueError: If the matrix acts on a qubit outside a nonzero vector.)pb");
 
   dd.def(
       "matrix_multiply",
@@ -549,38 +569,39 @@ Returns:
   dd.def(
       "inner_product",
       [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
-        return std::complex<dd::fp>(
-            p.innerProduct(lhs.edgeIn(p), rhs.edgeIn(p)));
+        const auto [left, right] = vectorOperands(p, lhs, rhs);
+        return std::complex<dd::fp>(p.innerProduct(left, right));
       },
       "lhs"_a, "rhs"_a, R"pb(Compute the inner product of two vectors.
-
-Notes:
-    Both vectors must have the same number of qubits.
 
 Args:
     lhs: The left vector.
     rhs: The right vector.
 
 Returns:
-    The inner product of the two vectors.)pb");
+    The inner product of the two vectors.
+
+Raises:
+    ValueError: If two nonzero vectors have different numbers of qubits.)pb");
 
   dd.def(
       "fidelity",
       [](dd::Package& p, const VectorDDHandle& lhs, const VectorDDHandle& rhs) {
-        return p.fidelity(lhs.edgeIn(p), rhs.edgeIn(p));
+        const auto [left, right] = vectorOperands(p, lhs, rhs);
+        return p.fidelity(left, right);
       },
       "lhs"_a, "rhs"_a,
       R"pb(Compute the fidelity of two vectors.
-
-Notes:
-    Both vectors must have the same number of qubits.
 
 Args:
     lhs: The left vector.
     rhs: The right vector.
 
 Returns:
-    The fidelity of the two vectors.)pb");
+    The fidelity of the two vectors.
+
+Raises:
+    ValueError: If two nonzero vectors have different numbers of qubits.)pb");
 
   dd.def(
       "expectation_value",

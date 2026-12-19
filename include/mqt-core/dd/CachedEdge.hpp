@@ -114,19 +114,11 @@ auto normalize(vNode* p, const std::array<CachedEdge<vNode>, RADIX>& e,
 auto normalize(mNode* p, const std::array<CachedEdge<mNode>, NEDGE>& e,
                MemoryManager& mm, ComplexNumbers& cn) -> CachedEdge<mNode>;
 
-/// Check whether the matrix represented by the DD is the identity.
+/// Check whether a matrix is the identity, optionally up to global phase.
 ///
-/// @return whether the matrix is the identity
-[[nodiscard]] inline bool isIdentity(const CachedEdge<mNode>& edge,
-                                     const bool upToGlobalPhase = true) {
-  if (edge.p != nullptr) {
-    return false;
-  }
-  if (upToGlobalPhase) {
-    return !edge.w.exactlyZero();
-  }
-  return edge.w.exactlyOne();
-}
+/// A global phase has unit magnitude within the DD tolerance.
+[[nodiscard]] bool isIdentity(const CachedEdge<mNode>& edge,
+                              bool upToGlobalPhase = true);
 
 // Deduction guide for constructor: CachedEdge(Node*, const ComplexValue&)
 template <class Node>
