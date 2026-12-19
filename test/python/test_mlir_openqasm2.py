@@ -177,6 +177,7 @@ def test_openqasm2_gate_expression_matrix() -> None:
         qreg q[2];
         expression(pi/4) q;
         CX q[1],q[0];
+        cu3(-0.7,0.2,0.3) q[1],q[0];
     """
     exported = QCProgram.from_openqasm_str(source).to_openqasm2().source
     np.testing.assert_allclose(

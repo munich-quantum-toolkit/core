@@ -29,6 +29,7 @@
 #include "mqt/Dialect/QC/IR/QCOps.h"
 #include "mqt/Dialect/QC/Translation/MeasurementStores.h"
 #include "mqt/Dialect/QC/Translation/QubitReferences.h"
+#include "mqt/Dialect/QC/Translation/StandardGate.h"
 #include "mqt/Support/IntegerExpressions.h"
 #include "mqt/Target/OpenQASM/Detail/Frontend.h"
 #include "mqt/Target/OpenQASM/Detail/GateCatalog.h"
@@ -97,6 +98,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
@@ -116,7 +118,6 @@
 #include <optional>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 
 namespace mlir::qc {
@@ -157,8 +158,16 @@ struct GateCall {
   std::string modifiers;
   std::string symbol;
   // Inline room for the operands of common gates avoids an allocation per gate.
-  SmallVector<std::string, 3> parameters;
+  SmallVector<std::string, 4> parameters;
   SmallVector<std::string, 3> qubits;
+
+  void appendControls(size_t count) {
+    if (count == 1) {
+      modifiers += "ctrl @ ";
+    } else if (count > 1) {
+      modifiers += (Twine("ctrl(") + Twine(count) + ") @ ").str();
+    }
+  }
 };
 
 } // namespace
@@ -1951,11 +1960,7 @@ private:
         *output << ";\n";
         return success();
       }
-      auto call = emitGateCall(unitary);
-      if (failed(call)) {
-        return failure();
-      }
-      return emitGateStatement(*call, &operation, *output);
+      return emitUnitary(unitary);
     }
     if (isa<arith::ConstantOp>(&operation) ||
         functions_.assignments.elided.contains(&operation)) {
@@ -2177,11 +2182,11 @@ private:
         *output << expression << ";\n";
         return success();
       }
-      auto emitted = emitFunctionCall(call, call.getOperands());
-      if (failed(emitted)) {
+      GateCall emitted;
+      if (failed(emitFunctionCall(call, call.getOperands(), emitted))) {
         return failure();
       }
-      return emitGateStatement(*emitted, call, *output);
+      return emitGateStatement(emitted, call);
     }
     return fail(&operation, "unsupported operation '" +
                                 operation.getName().getStringRef() + "'");
@@ -2268,6 +2273,13 @@ private:
   [[nodiscard]] FailureOr<std::string> emitQubit(Value value) {
     if (const auto found = valueNames.find(value); found != valueNames.end()) {
       return found->second;
+    }
+    // Composite helpers bind their own names. Other modifiers alias targets.
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      if (auto modifier = dyn_cast<UnitaryOpInterface>(
+              argument.getOwner()->getParentOp())) {
+        return emitQubit(modifier.getTarget(argument.getArgNumber()));
+      }
     }
     if (auto staticOp = value.getDefiningOp<qc::StaticOp>()) {
       return version2_ ? (Twine(deviceRegister_) + "[" +
@@ -3645,14 +3657,13 @@ private:
     return emitConstant(constant, value.getLoc());
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitFunctionCall(Operation* operation,
-                                                     ValueRange operands) {
+  [[nodiscard]] LogicalResult
+  emitFunctionCall(Operation* operation, ValueRange operands, GateCall& call) {
     auto callee = functions_.resolveCallee(operation);
     if (!gateNames_.contains(callee)) {
       return fail(operation, "call does not match an exportable gate function");
     }
 
-    GateCall call;
     call.symbol = gateNames_.at(callee);
     if (nativeTarget_ && callee.isExternal()) {
       SmallVector<CompilerTarget::SiteId> sites;
@@ -3693,7 +3704,7 @@ private:
         return failure();
       }
     }
-    return call;
+    return success();
   }
 
   [[nodiscard]] LogicalResult
@@ -3744,7 +3755,8 @@ private:
                 "target operation cannot be emitted as native OpenQASM");
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitNativeGate(UnitaryOpInterface unitary) {
+  [[nodiscard]] LogicalResult emitNativeGate(UnitaryOpInterface unitary,
+                                             GateCall& call) {
     if (isa<InvOp, PowOp, qc::CallOp>(unitary.getOperation())) {
       return fail(unitary,
                   "target modifier cannot be emitted as native OpenQASM");
@@ -3819,7 +3831,6 @@ private:
       return fail(unitary,
                   "target operation cannot be emitted as native OpenQASM");
     }
-    GateCall call;
     call.symbol = capability->name().str();
     if (genericControls) {
       call.modifiers = (Twine("ctrl(") + Twine(controlCount) + ") @ ").str();
@@ -3857,143 +3868,143 @@ private:
         call.globalPhase = std::move(*phase);
       }
     }
-    if (failed(appendQubits(qubits, call.qubits))) {
-      return failure();
-    }
-    return call;
+    return appendQubits(qubits, call.qubits);
   }
 
-  [[nodiscard]] FailureOr<GateCall> emitGateCall(UnitaryOpInterface unitary) {
-    if (nativeTarget_) {
-      return emitNativeGate(unitary);
+  [[nodiscard]] LogicalResult emitUnitary(UnitaryOpInterface unitary) {
+    GateCall call;
+    if (failed(nativeTarget_ ? emitNativeGate(unitary, call)
+                             : emitPortableGate(unitary, call))) {
+      return failure();
+    }
+    return emitGateStatement(call, unitary);
+  }
+
+  [[nodiscard]] LogicalResult emitPortableGate(UnitaryOpInterface unitary,
+                                               GateCall& call) {
+    size_t controls = 0;
+    while (isa<CtrlOp, InvOp, PowOp>(unitary.getOperation())) {
+      auto& body = unitary->getRegion(0).front();
+      SmallVector<UnitaryOpInterface, 2> unitaries;
+      for (Operation& operation : body.without_terminator()) {
+        if (auto gate = dyn_cast<UnitaryOpInterface>(&operation)) {
+          unitaries.push_back(gate);
+        } else if (!isInlineExpressionOperation(operation)) {
+          return fail(&operation,
+                      "modifier bodies may only contain unitary operations "
+                      "and scalar expressions");
+        }
+      }
+      if (unitaries.empty()) {
+        return fail(unitary, "modifier body contains no unitary operation");
+      }
+
+      if (auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation())) {
+        if (failed(appendQubits(ctrl.getControls(), call.qubits))) {
+          return failure();
+        }
+        controls += ctrl.getNumControls();
+        // A global phase on either side of U becomes cu's relative phase.
+        if (!version2_ && controls != 0 && unitaries.size() == 2) {
+          auto first = unitaries.front();
+          auto last = unitaries.back();
+          if (isa<GPhaseOp>(last)) {
+            std::swap(first, last);
+          }
+          if (isa<GPhaseOp>(first) && isa<UOp, U2Op>(last)) {
+            return emitPrimitiveGate(last, controls, first.getParameter(0),
+                                     call);
+          }
+        }
+      } else {
+        call.appendControls(controls);
+        controls = 0;
+        if (auto power = dyn_cast<PowOp>(unitary.getOperation())) {
+          auto exponent = emitExpression(power.getExponent());
+          if (failed(exponent)) {
+            return failure();
+          }
+          call.modifiers += (Twine("pow(") + *exponent + ") @ ").str();
+        } else {
+          call.modifiers += "inv @ ";
+        }
+      }
+      if (unitaries.size() != 1) {
+        call.appendControls(controls);
+        if (failed(appendQubits(unitary.getTargets(), call.qubits))) {
+          return failure();
+        }
+        return createCompositeHelper(unitary, unitaries, call);
+      }
+      unitary = unitaries.front();
     }
     if (isa<qc::CallOp>(unitary.getOperation())) {
-      return emitFunctionCall(unitary.getOperation(), unitary->getOperands());
-    }
-    if (auto ctrl = dyn_cast<CtrlOp>(unitary.getOperation())) {
-      return emitModifier(ctrl);
-    }
-    if (auto inverse = dyn_cast<InvOp>(unitary.getOperation())) {
-      return emitModifier(inverse);
-    }
-    if (auto power = dyn_cast<PowOp>(unitary.getOperation())) {
-      return emitModifier(power);
+      call.appendControls(controls);
+      return emitFunctionCall(unitary, unitary->getOperands(), call);
     }
 
-    GateCall call;
-    const auto baseSymbol = unitary.getBaseSymbol();
-    auto symbol = portableGateSymbol(baseSymbol);
+    return emitPrimitiveGate(unitary, controls, {}, call);
+  }
+
+  [[nodiscard]] LogicalResult emitPrimitiveGate(UnitaryOpInterface unitary,
+                                                size_t controls, Value phase,
+                                                GateCall& call) {
+    auto base = unitary.getBaseSymbol();
+    if (base == "gphase" && controls != 0) {
+      // The last control serves as the phase target.
+      base = "p";
+      --controls;
+    }
+    if (base == "u2") {
+      call.parameters.emplace_back("pi / 2");
+      base = "u";
+    }
+    if (failed(appendParameters(unitary.getParameters(), call.parameters)) ||
+        failed(appendQubits(unitary.getTargets(), call.qubits))) {
+      return failure();
+    }
+    if (controls != 0 && base == "u") {
+      call.appendControls(controls - 1);
+      call.symbol = version2_ ? "cu3" : "cu";
+      if (phase) {
+        return appendParameters(phase, call.parameters);
+      }
+      if (!version2_) {
+        call.parameters.emplace_back("0");
+      }
+      return success();
+    }
+    const auto spelling = version2_ && base == "p" ? StringRef("u1") : base;
+    if (controls != 0 && controls <= 2) {
+      const auto* gate =
+          includedGate(qc::controlledGateName(spelling, controls));
+      if (gate != nullptr && gate->controlCount == controls && !gate->inverse &&
+          !gate->variadicControls &&
+          gate->parameterCount == call.parameters.size() &&
+          qc::getStandardGateDescriptor(gate->gate).operationSymbol == base) {
+        call.symbol = gate->name;
+        return success();
+      }
+    }
+    call.appendControls(controls);
+    if (base == "sxdg" && !version2_) {
+      call.modifiers += "inv @ ";
+      call.symbol = "sx";
+      return success();
+    }
+    auto symbol = portableGateSymbol(spelling);
     if (failed(symbol)) {
       return failure();
     }
-    call.symbol = std::move(*symbol);
-    if (baseSymbol == "sxdg" && !version2_) {
-      call.modifiers = "inv @ ";
-    }
-    if (failed(appendParameters(unitary.getParameters(), call.parameters))) {
-      return failure();
-    }
-    if (baseSymbol == "u2") {
-      call.parameters.insert(call.parameters.begin(), "pi / 2");
-    }
-    if (failed(appendQubits(unitary.getTargets(), call.qubits))) {
-      return failure();
-    }
-    return call;
+    call.symbol = *symbol;
+    return success();
   }
 
-  template <typename ModifierOp>
-  [[nodiscard]] FailureOr<GateCall> emitModifier(ModifierOp modifier) {
-    auto& body = modifier.getRegion().front();
-    SmallVector<Operation*> unitaries;
-    for (Operation& operation : body.without_terminator()) {
-      if (!isa<UnitaryOpInterface>(&operation) &&
-          !isInlineExpressionOperation(operation)) {
-        return fail(&operation,
-                    "modifier bodies may only contain unitary operations "
-                    "and scalar expressions");
-      }
-      if (isa<UnitaryOpInterface>(&operation)) {
-        unitaries.push_back(&operation);
-      }
-    }
-    if (unitaries.empty()) {
-      return fail(modifier, "modifier body contains no unitary operation");
-    }
-
-    SmallVector<std::string> targets;
-    if (failed(appendQubits(modifier.getTargets(), targets))) {
-      return failure();
-    }
-    for (const auto [argument, target] :
-         llvm::zip_equal(body.getArguments(), targets)) {
-      valueNames[argument] = target;
-    }
-    const auto argumentGuard = llvm::scope_exit([&] {
-      for (Value argument : body.getArguments()) {
-        valueNames.erase(argument);
-      }
-    });
-
-    GateCall call;
-    if (unitaries.size() == 1) {
-      auto nested = emitGateCall(cast<UnitaryOpInterface>(unitaries.front()));
-      if (failed(nested)) {
-        return failure();
-      }
-      call = std::move(*nested);
-    } else {
-      auto helper = createCompositeHelper(modifier, unitaries);
-      if (failed(helper)) {
-        return failure();
-      }
-      call = std::move(*helper);
-      call.qubits.assign(targets.begin(), targets.end());
-    }
-
-    if constexpr (std::is_same_v<ModifierOp, CtrlOp>) {
-      SmallVector<std::string> controls;
-      if (failed(appendQubits(modifier.getControls(), controls))) {
-        return failure();
-      }
-      call.qubits.insert(call.qubits.begin(), controls.begin(), controls.end());
-      if ((controls.size() == 1 || controls.size() == 2) &&
-          call.modifiers.empty()) {
-        const auto alias = qc::controlledGateName(call.symbol, controls.size());
-        const auto* gate = openqasm::frontend::lookupGate(alias);
-        const auto* baseGate = openqasm::frontend::lookupGate(call.symbol);
-        if (gate && baseGate && gate->controlCount == controls.size() &&
-            gate->targetCount + controls.size() == call.qubits.size() &&
-            !gate->inverse && !gate->variadicControls &&
-            isIncludedGate(*gate) && gate->gate == baseGate->gate) {
-          call.symbol = alias;
-          return call;
-        }
-      }
-      call.modifiers =
-          (Twine("ctrl") +
-           (controls.size() == 1 ? Twine{}
-                                 : Twine("(") + Twine(controls.size()) + ")") +
-           " @ " + call.modifiers)
-              .str();
-    } else if constexpr (std::is_same_v<ModifierOp, InvOp>) {
-      call.modifiers = (Twine("inv @ ") + call.modifiers).str();
-    } else {
-      auto exponent = emitExpression(modifier.getExponent());
-      if (failed(exponent)) {
-        return failure();
-      }
-      call.modifiers =
-          (Twine("pow(") + *exponent + ") @ " + call.modifiers).str();
-    }
-    return call;
-  }
-
-  template <typename ModifierOp>
-  [[nodiscard]] FailureOr<GateCall>
-  createCompositeHelper(ModifierOp modifier,
-                        const ArrayRef<Operation*> unitaries) {
-    auto& body = modifier.getRegion().front();
+  [[nodiscard]] LogicalResult
+  createCompositeHelper(UnitaryOpInterface modifier,
+                        ArrayRef<UnitaryOpInterface> unitaries,
+                        GateCall& helperCall) {
+    auto& body = modifier->getRegion(0).front();
     if (body.getNumArguments() == 0) {
       return fail(modifier, "multi-operation modifiers require a target qubit");
     }
@@ -4002,7 +4013,7 @@ private:
     SmallVector<Value> captures;
     DenseSet<Value> captured;
     SmallVector<std::pair<Value, Attribute>> exponents;
-    const auto walk = modifier.getRegion().walk([&](Operation* operation) {
+    const auto walk = modifier->getRegion(0).walk([&](Operation* operation) {
       if (auto power = dyn_cast<PowOp>(operation)) {
         auto exponent =
             mqt::valueToConstantAttr(power.getExponent(), constantValues_);
@@ -4027,7 +4038,6 @@ private:
       return failure();
     }
 
-    GateCall helperCall;
     helperCall.symbol = helperName;
     for (auto capture : captures) {
       auto expression = emitExpression(capture);
@@ -4083,12 +4093,8 @@ private:
     definitionOutput << " {\n";
     definitionOutput.indent();
     llvm::SaveAndRestore outputGuard(output, &definitionOutput);
-    for (auto* operation : unitaries) {
-      auto call = emitGateCall(cast<UnitaryOpInterface>(operation));
-      if (failed(call)) {
-        return failure();
-      }
-      if (failed(emitGateStatement(*call, operation, definitionOutput))) {
+    for (auto operation : unitaries) {
+      if (failed(emitUnitary(operation))) {
         return failure();
       }
     }
@@ -4097,14 +4103,13 @@ private:
     definitionOutput.flush();
     gateDefinitions_.push_back(std::move(definition));
 
-    return helperCall;
+    return success();
   }
 
   [[nodiscard]] LogicalResult emitGateStatement(const GateCall& call,
-                                                Operation* operation,
-                                                raw_indented_ostream& stream) {
+                                                Operation* operation) {
     if (call.qubits.size() > 1) {
-      llvm::SmallDenseSet<StringRef, 4> qubits;
+      llvm::SmallSet<StringRef, 4> qubits;
       for (const auto& qubit : call.qubits) {
         if (!qubits.insert(qubit).second) {
           return fail(operation,
@@ -4136,79 +4141,56 @@ private:
       return failure();
     }
     if (!call.globalPhase.empty()) {
-      stream << "gphase(" << call.globalPhase << ");\n";
+      *output << "gphase(" << call.globalPhase << ");\n";
     }
-    stream << call.modifiers << call.symbol;
-    emitGateOperands(stream, call.parameters, call.qubits);
-    stream << ";\n";
+    *output << call.modifiers << call.symbol;
+    // The symbol already established indentation for this single-line call.
+    emitGateOperands(output->getOStream(), call.parameters, call.qubits);
+    *output << ";\n";
     return success();
   }
 
-  [[nodiscard]] FailureOr<std::string>
-  portableGateSymbol(const StringRef symbol) {
-    if (version2_) {
-      if (symbol == "p") {
-        return std::string("u1");
-      }
-      if (symbol == "u" || symbol == "u2") {
-        if (uHelperName_.empty()) {
-          uHelperName_ = uniqueName("u", nextHelper);
-        }
-        return uHelperName_;
-      }
-      using openqasm::frontend::GateAvailability;
-      const auto* gate = openqasm::frontend::lookupGate(symbol);
-      if (gate != nullptr &&
-          (gate->availability == GateAvailability::QELib1 ||
-           gate->availability == GateAvailability::StandardLibraryAndQELib1)) {
-        return symbol.str();
-      }
-      if (symbol == "sx" || symbol == "sxdg" || symbol == "swap" ||
-          symbol == "r" || symbol == "iswap" || symbol == "dcx" ||
-          symbol == "rxx" || symbol == "ryy" || symbol == "rzz" ||
-          symbol == "rzx" || symbol == "rccx") {
-        if (externalGateNames_.contains(symbol)) {
-          emitError(function.getLoc())
-              << "external gate conflicts with generated definition";
-          return failure();
-        }
-        fixedHelpers.insert(symbol);
-        return symbol.str();
-      }
-      emitError(function.getLoc()) << "OpenQASM 2 requires gate '" << symbol
-                                   << "' to be lowered before export";
-      return failure();
-    }
-    if (symbol == "sxdg") {
-      return std::string("sx");
-    }
-    if (symbol == "u" || symbol == "u2") {
+  [[nodiscard]] FailureOr<StringRef> portableGateSymbol(StringRef symbol) {
+    if (symbol == "u") {
       if (uHelperName_.empty()) {
-        uHelperName_ = usedNames.insert("_mqt_u").second
+        uHelperName_ = !version2_ && usedNames.insert("_mqt_u").second
                            ? "_mqt_u"
                            : uniqueName("u", nextHelper);
       }
-      return uHelperName_;
+      return StringRef(uHelperName_);
     }
+    using openqasm::frontend::GateAvailability;
     const auto* gate = openqasm::frontend::lookupGate(symbol);
-    if (gate == nullptr ||
-        gate->availability == openqasm::frontend::GateAvailability::QELib1) {
+    if (gate != nullptr && isIncludedGate(*gate) &&
+        (!version2_ || gate->availability != GateAvailability::Language)) {
+      return symbol;
+    }
+    if (version2_) {
+      const bool hasHelper =
+          llvm::StringSwitch<bool>(symbol)
+              .Cases({"sx", "sxdg", "swap", "r", "iswap", "dcx"}, true)
+              .Cases({"rxx", "ryy", "rzz", "rzx", "rccx"}, true)
+              .Default(false);
+      if (!hasHelper) {
+        emitError(function.getLoc()) << "OpenQASM 2 requires gate '" << symbol
+                                     << "' to be lowered before export";
+        return failure();
+      }
+    } else if (gate == nullptr ||
+               gate->availability != GateAvailability::Compatibility) {
       emitError(function.getLoc())
           << "OpenQASM emission error: unsupported quantum gate '" << symbol
           << "'";
       return failure();
     }
-    if (gate->availability ==
-        openqasm::frontend::GateAvailability::Compatibility) {
-      if (externalGateNames_.contains(symbol)) {
-        emitError(function.getLoc())
-            << "OpenQASM emission error: external gate '" << symbol
-            << "' conflicts with a generated gate definition";
-        return failure();
-      }
-      fixedHelpers.insert(symbol);
+    if (externalGateNames_.contains(symbol)) {
+      emitError(function.getLoc())
+          << "OpenQASM emission error: external gate '" << symbol
+          << "' conflicts with a generated gate definition";
+      return failure();
     }
-    return symbol.str();
+    fixedHelpers.insert(symbol);
+    return symbol;
   }
 
   void emitFixedHelpers(llvm::raw_ostream& stream) const {
