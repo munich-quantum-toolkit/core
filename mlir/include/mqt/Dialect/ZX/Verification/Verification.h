@@ -56,10 +56,10 @@ struct Readout {
 
 /// Test whether the normalized trace of L†R has unit magnitude.
 ///
-/// Both diagrams must represent contractions on the given number of program
-/// qubits. For terminal readout, supply transposed maps and compare the
-/// joint projectors instead. Consumes the right graph and charges the shared
-/// rewrite budget.
+/// Both maps must be contractions with the same free inputs and `width`
+/// program outputs. For terminal readout, supply transposed square maps
+/// and compare the joint projectors instead. Consumes the right graph and
+/// charges the shared rewrite budget.
 [[nodiscard]] qco::VerificationVerdict
 verifyOverlap(DiagramOp left, DiagramOp right, size_t width, int64_t& remaining,
               const Readout* readout = nullptr,

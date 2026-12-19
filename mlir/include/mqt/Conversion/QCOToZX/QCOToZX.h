@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstddef>
@@ -69,11 +70,12 @@ struct CircuitWires {
 /// Visit a terminal measurement or register operation with its wire or index.
 using ReadoutVisitor = function_ref<LogicalResult(Operation&, int64_t)>;
 
-/// Expansion budget for one side of a comparison.
+/// Input domain and expansion budget for a comparison.
 struct Lowering {
   size_t maxSteps = 1'000'000;
   size_t maxCallDepth = 64;
   std::stop_token stop{};
+  llvm::SmallBitVector zeroInputs{};
   bool interrupted = false;
 
   /// Validate a scalar function and lower its circuit.
