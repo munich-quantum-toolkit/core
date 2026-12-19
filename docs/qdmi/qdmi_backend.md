@@ -84,8 +84,8 @@ print(job.result().get_counts())
 ### Set session and job parameters
 
 Pass [session settings](driver.md#set-session-parameters) as keyword arguments
-when you open the backend. On devices that support timeouts, this example allows
-30 seconds per request.
+when you open the backend. For example, allow up to 30 seconds for each request
+to the provider.
 
 ```python
 backend = QDMIBackend.from_device_id(device_id, request_timeout_ms=30_000)

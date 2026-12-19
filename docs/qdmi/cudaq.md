@@ -58,8 +58,8 @@ print(dict(counts.items()))
 ### Set session and job parameters
 
 With the standard CUDA-Q wheel, pass
-[session settings](driver.md#set-session-parameters) to `set_target`. On devices
-that support timeouts, this example allows 30 seconds per request.
+[session settings](driver.md#set-session-parameters) to `set_target`. For
+example, allow up to 30 seconds for each request to the provider.
 
 ```python
 set_target(device_id, session_parameters={"request_timeout_ms": 30_000})

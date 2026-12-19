@@ -87,10 +87,11 @@ select a backend. The driver sends the manifest `backend` before legacy settings
 and a per-call `backend` after them. Remove obsolete settings when you switch to
 `backend` because the provider can reject any value it receives.
 
-Set `request-timeout-ms` to a positive integer to bound each transport request
-on a device that supports the QDMI request timeout. In Python, pass
-`request_timeout_ms` to `builtin_driver.open_device` or in the SDK integration's
-session parameters. Omitting it preserves the device default.
+Set `request-timeout-ms` to a positive integer to limit how long each request to
+a provider can take. For example, `"request-timeout-ms": 30000` allows 30
+seconds per request. Omit it to use the device default. In Python, pass
+`request_timeout_ms` to `builtin_driver.open_device` or include it in the
+session parameters for your SDK.
 
 See [Set session parameters](driver.md#set-session-parameters) for examples
 using Qiskit, PennyLane, and CUDA-Q.

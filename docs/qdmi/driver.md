@@ -99,17 +99,19 @@ and shares its session between compilation and submission. See the
 
 ### Set session parameters
 
-Once you have [configured your provider](index.md#connect-to-a-provider), you
-can override individual settings when you open a device. All three SDK adapters
-accept the same {py:class}`~mqt.core.typing.QDMISessionParameters`. For devices
-that support timeouts, the following setting allows up to 30 seconds for each
-request. It does not limit how long the job can run.
+All three SDK adapters accept the same
+{py:class}`~mqt.core.typing.QDMISessionParameters`. For example, you can give
+each request to a [remote provider](index.md#connect-to-a-provider) up to 30
+seconds to complete. This timeout does not limit how long a job can run.
 
 ```python
 settings = {"request_timeout_ms": 30_000}
 ```
 
-Pass these settings when you select the device in your SDK.
+You can keep this setting when you switch devices. DDSIM and the superconducting
+(SC) device models accept it but make no network requests.
+
+Pass the settings when you select the device in your SDK.
 
 - {doc}`Qiskit <qdmi_backend>` —
   `QDMIBackend.from_device_id(device_id, **settings)`

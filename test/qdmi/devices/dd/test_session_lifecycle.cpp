@@ -21,6 +21,7 @@
 #include "gtest/gtest.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -47,10 +48,19 @@ TEST(SessionLifecycle, InitBadStateAndInvalidArg) {
 }
 
 TEST(SessionParameters, SetParameterBehaviors) {
-  // Behavior depends on implementation; we assert allowed outcomes
   const qdmi_test::SessionGuard s{};
   MQT_DDSIM_QDMI_Device_Session uninit = nullptr;
   ASSERT_EQ(MQT_DDSIM_QDMI_device_session_alloc(&uninit), QDMI_SUCCESS);
+  const auto timeout = [uninit](const size_t size, const void* value) {
+    return MQT_DDSIM_QDMI_device_session_set_parameter(
+        uninit, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT, size, value);
+  };
+  constexpr uint64_t zero = 0;
+  constexpr uint64_t milliseconds = 30'000;
+  EXPECT_EQ(timeout(0, nullptr), QDMI_SUCCESS);
+  EXPECT_EQ(timeout(sizeof(zero), &zero), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(timeout(1, &milliseconds), QDMI_ERROR_INVALIDARGUMENT);
+  EXPECT_EQ(timeout(sizeof(milliseconds), &milliseconds), QDMI_SUCCESS);
   EXPECT_THAT(
       MQT_DDSIM_QDMI_device_session_set_parameter(
           uninit, QDMI_DEVICE_SESSION_PARAMETER_BASEURL, 20,

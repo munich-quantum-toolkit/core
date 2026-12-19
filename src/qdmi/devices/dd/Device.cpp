@@ -329,6 +329,9 @@ auto MQT_DDSIM_QDMI_Device_Session_impl_d::setParameter(
   if (status_ != Status::ALLOCATED) {
     return QDMI_ERROR_BADSTATE;
   }
+  if (param == QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT) {
+    return qdmi::detail::validateRequestTimeout(size, value);
+  }
   if (param != QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1) {
     return QDMI_ERROR_NOTSUPPORTED;
   }

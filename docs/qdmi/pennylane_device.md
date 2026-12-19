@@ -242,8 +242,8 @@ and return computational-basis samples or counts.
 ### Set session and job parameters
 
 Pass [session settings](driver.md#set-session-parameters) in
-`session_parameters` when you create the device. On devices that support
-timeouts, this example allows 30 seconds per request.
+`session_parameters` when you create the device. For example, allow up to 30
+seconds for each request to the provider.
 
 ```python
 device = QDMIDevice(

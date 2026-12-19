@@ -204,6 +204,11 @@ TEST(ScRuntimeConfiguration, ValidatesRawParameterStringsAndRetry) {
   EXPECT_EQ(MQT_SC_QDMI_device_session_set_parameter(
                 session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1, 0, nullptr),
             QDMI_SUCCESS);
+  constexpr uint64_t milliseconds = 30'000;
+  ASSERT_EQ(MQT_SC_QDMI_device_session_set_parameter(
+                session, QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT,
+                sizeof(milliseconds), &milliseconds),
+            QDMI_SUCCESS);
   constexpr std::array missingNul{'{', '}'};
   EXPECT_EQ(MQT_SC_QDMI_device_session_set_parameter(
                 session, QDMI_DEVICE_SESSION_PARAMETER_CUSTOM1,
