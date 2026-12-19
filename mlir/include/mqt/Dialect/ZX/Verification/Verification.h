@@ -43,9 +43,13 @@ verify(func::FuncOp left, func::FuncOp right,
        int64_t maxRewrites = DEFAULT_MAX_REWRITES);
 
 namespace detail {
-/// Compare two unitary diagrams of the given width. Consumes the right graph.
-[[nodiscard]] qco::VerificationVerdict
-verifyUnitary(DiagramOp left, DiagramOp right, size_t width,
-              int64_t maxRewrites = DEFAULT_MAX_REWRITES);
+/// Test whether the normalized trace of L†R has unit magnitude.
+///
+/// Both diagrams must represent contractions on the given number of program
+/// qubits. Consumes the right graph and charges the shared rewrite budget.
+[[nodiscard]] qco::VerificationVerdict verifyOverlap(DiagramOp left,
+                                                     DiagramOp right,
+                                                     size_t width,
+                                                     int64_t& remaining);
 } // namespace detail
 } // namespace mlir::zx
