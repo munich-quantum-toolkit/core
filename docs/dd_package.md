@@ -704,10 +704,12 @@ do not give a linear time bound.
 
 #### Matrix-Vector Multiplication
 
-In Python, {py:meth}`~mqt.core.dd.DDPackage.matrix_vector_multiply` requires a
-nonzero vector to cover every qubit the matrix acts on. In C++,
-`dd::Package::multiply` initializes missing higher qubits to $\ket{0}$. Omitted
-matrix levels act as the identity in both APIs.
+A nonzero vector must cover every qubit the matrix acts on. Omitted matrix
+levels act as the identity. If the vector is too short, Python's
+{py:meth}`~mqt.core.dd.DDPackage.matrix_vector_multiply` raises `ValueError`. In
+C++, violating this precondition is a fatal error. For inputs of unknown width,
+check `matrix.checkWidth(vector.minWidth())` before calling
+`dd::Package::multiply` or `dd::Package::applyOperation` with a nonzero vector.
 
 For one qubit, matrix-vector multiplication takes the form
 
