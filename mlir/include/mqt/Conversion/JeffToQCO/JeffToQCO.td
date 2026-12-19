@@ -20,7 +20,7 @@ def JeffToQCO : Pass<"jeff-to-qco", "mlir::ModuleOp"> {
     Known limitations:
 
     - Only specific `CustomOp`s are currently supported
-    - Only specific `PPROp`s are currently supported
+    - Pauli-product rotations support XX, YY, ZZ, ZX and XZ
     - The entry function must have a single block ending in `func.return`
     - Mutable classical-register arguments in helper functions are not supported
     - Live old or duplicate array operands across mutating control-flow regions require numeric literals or zero arrays
