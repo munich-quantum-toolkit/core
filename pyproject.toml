@@ -279,8 +279,8 @@ components = [
   "qdmi_Development",
 ]
 
-# Python 3.15 editable installs use a .start file to load the extension.
-# Older interpreters ignore it, so they cannot reuse this editable wheel.
+# Prevent uv sync from reusing a Python 3.15 editable wheel on older
+# interpreters that ignore its .start hook.
 [[tool.scikit-build.overrides]]
 if.python-version = ">=3.15"
 if.state = "editable$"
