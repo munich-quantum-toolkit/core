@@ -20,21 +20,9 @@
 
 #include <cstddef>
 #include <optional>
-#include <utility>
 
 namespace mlir::qco {
-void Graph::addEdge(size_t u, size_t v) {
-  adj_[u].emplace_back(v);
-  std::ignore = adj_[v]; // Ensure v exists in the map.
-}
-
-ArrayRef<size_t> Graph::getNeighbours(size_t id) const { return adj_.at(id); }
-
-void Graph::clearEdges() {
-  for_each(adj_, [](auto& kv) { kv.second.clear(); });
-}
-
-std::optional<SmallVector<size_t>> Graph::findCycle() const {
+SmallVector<size_t> findCycle(const Graph& graph) {
   struct Frame {
     size_t node;
     ArrayRef<size_t> edges;
@@ -43,7 +31,7 @@ std::optional<SmallVector<size_t>> Graph::findCycle() const {
   SmallVector<Frame> stack;
   // A visited node has a position only while it is on the current DFS path.
   llvm::SmallDenseMap<size_t, std::optional<size_t>, 8> positions;
-  for (const auto& [start, edges] : adj_) {
+  for (const auto& [start, edges] : graph) {
     if (edges.empty() || !positions.try_emplace(start, 0).second) {
       continue;
     }
@@ -57,16 +45,20 @@ std::optional<SmallVector<size_t>> Graph::findCycle() const {
       }
       const auto next = remaining.front();
       remaining = remaining.drop_front();
+      const auto child = graph.find(next);
+      if (child == graph.end() || child->second.empty()) {
+        continue;
+      }
       auto [it, fresh] = positions.try_emplace(next, stack.size());
       if (fresh) {
-        stack.emplace_back(next, getNeighbours(next));
+        stack.emplace_back(next, child->second);
       } else if (it->second) {
         return llvm::map_to_vector(ArrayRef(stack).drop_front(*it->second),
                                    [](const Frame& f) { return f.node; });
       }
     }
   }
-  return std::nullopt;
+  return {};
 }
 
 } // namespace mlir::qco

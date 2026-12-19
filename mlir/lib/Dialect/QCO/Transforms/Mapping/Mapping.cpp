@@ -1244,57 +1244,48 @@ private:
   /// Describes the graph F of arXiv:1602.05150v3.
   struct TokenSwapGraph {
     explicit TokenSwapGraph(const CompilerTarget& target)
-        : f_(llvm::to_vector(llvm::seq(target.numSites()))), target_(target),
-          distances_(target) {}
+        : target_(target), distances_(target) {}
 
     /// Rebuild F with moves that bring a token closer to its destination.
     void construct(const Layout<QubitIndex>& from,
                    const Layout<QubitIndex>& to) {
-      f_.clearEdges();
       for (size_t u = 0; u < target_.numSites(); ++u) {
-        const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
-        if (u == dest) {
-          continue;
-        }
-        const auto distance = distances_(u, dest);
-        for (const auto v : target_.explicitNeighbours(u)) {
-          if (distances_(v, dest) < distance) {
-            f_.addEdge(u, v);
-          }
+        update(u, from, to);
+      }
+    }
+
+    /// Only the token at u determines its outgoing edges.
+    void update(size_t u, const Layout<QubitIndex>& from,
+                const Layout<QubitIndex>& to) {
+      auto& edges = f_[u];
+      edges.clear();
+      const auto dest = to.getHardwareIndex(from.getProgramIndex(u));
+      if (u == dest) {
+        return;
+      }
+      const auto distance = distances_(u, dest);
+      for (const auto v : target_.explicitNeighbours(u)) {
+        if (distances_(v, dest) < distance) {
+          edges.push_back(v);
         }
       }
     }
 
-    /// Try to find a directed cycle in the F graph.
-    ///
-    /// If there is one, we can apply a happy swap chain. Note that this happy
-    /// swap chain does not include the final back edge closing the cycle
-    /// because the first SWAP changes the token (the qubit) on the target,
-    /// invalidating the edge in F.
-    [[nodiscard]] std::optional<SmallVector<QubitIndexPair>>
-    findHappySWAPChain() const {
-      const auto optCycle = f_.findCycle();
-      if (!optCycle) {
-        return std::nullopt;
+    /// The first exchange invalidates the closing edge of a happy cycle.
+    [[nodiscard]] SmallVector<QubitIndexPair> findHappySWAPChain() const {
+      SmallVector<QubitIndexPair> chain;
+      const auto cycle = findCycle(f_);
+      for (size_t i = cycle.size(); i > 1; --i) {
+        chain.emplace_back(cycle[i - 1], cycle[i - 2]);
       }
-      const auto& cycle = *optCycle;
-
-      SmallVector<QubitIndexPair> swaps;
-      for (size_t i = cycle.size() - 1; i > 0; --i) {
-        swaps.emplace_back(cycle[i], cycle[i - 1]);
-      }
-      return swaps;
+      return chain;
     }
 
-    /// Find an unhappy SWAP.
-    ///
-    /// That is, find an edge (u, v), where exchanging u and v, reduces u's
-    /// distance to its target location (by one) and increases v's distance from
-    /// 0 (already at the correct location) to one.
+    /// Move one token closer by displacing a token already at its destination.
     [[nodiscard]] std::optional<QubitIndexPair> findUnhappySWAP() const {
-      for (const auto u : f_.getNodes()) {
-        for (const auto v : f_.getNeighbours(u)) {
-          if (f_.getDegree(v) == 0) {
+      for (const auto& [u, edges] : f_) {
+        for (const auto v : edges) {
+          if (f_.at(v).empty()) {
             return {{u, v}};
           }
         }
@@ -2514,27 +2505,22 @@ private:
     TokenSwapGraph f(env.target);
     SmallVector<QubitIndexPair> swaps;
 
-    while (true) {
-      f.construct(curr, to);
-
-      if (const auto happy = f.findHappySWAPChain()) {
-        for (const auto& swap : *happy) {
-          swaps.emplace_back(swap);
-          curr.swap(swap.first, swap.second);
+    f.construct(curr, to);
+    while (curr != to) {
+      auto chain = f.findHappySWAPChain();
+      if (chain.empty()) {
+        const auto swap = f.findUnhappySWAP();
+        if (!swap) {
+          break;
         }
-        continue;
+        chain.push_back(*swap);
       }
-
-      // If there are no happy or unhappy swaps anymore,
-      // the final placement of every token is reached.
-
-      const auto unhappy = f.findUnhappySWAP();
-      if (!unhappy) {
-        break;
+      for (auto [u, v] : chain) {
+        swaps.emplace_back(u, v);
+        curr.swap(u, v);
+        f.update(u, curr, to);
+        f.update(v, curr, to);
       }
-
-      swaps.emplace_back(*unhappy);
-      curr.swap(unhappy->first, unhappy->second);
     }
 
     assert(curr == to);
@@ -2556,10 +2542,8 @@ private:
     TokenSwapGraph f(env.target);
     const auto merge = [&](const RoutingState& child) {
       f.construct(curr, child.layout);
-      if (const auto happy = f.findHappySWAPChain()) {
-        for (const auto& swap : *happy) {
-          curr.swap(swap.first, swap.second);
-        }
+      for (auto [u, v] : f.findHappySWAPChain()) {
+        curr.swap(u, v);
       }
     };
     llvm::for_each(children.drop_front(), merge);
