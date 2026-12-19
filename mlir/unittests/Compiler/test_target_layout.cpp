@@ -1028,34 +1028,32 @@ cliffordEnvironment(size_t width, ArrayRef<CompilerTarget::Coupling> edges) {
 }
 
 TEST_F(CompilerPipelineTest, CompareRoutesAcrossFeedback) {
+  // The fixed window on a refined layout wins only after native synthesis.
   auto qc = QCProgram::fromOpenQASMString(R"(OPENQASM 3.1;
     include "stdgates.inc";
-    qubit[4] q;
-    output bit[5] m;
-    h q[0]; m[0] = measure q[0];
-    if (m[0]) {
-      cx q[0], q[3]; cx q[2], q[1]; cx q[1], q[0];
+    qubit[4] q; output bit flag; output bit[4] m;
+    x q[1]; h q[0]; flag = measure q[0];
+    if (flag) {
+      cx q[1], q[3]; cx q[1], q[0]; cx q[1], q[2];
     } else {
-      cx q[0], q[3]; cx q[1], q[0]; cx q[3], q[2];
-      cx q[1], q[2]; cx q[1], q[0];
+      cx q[0], q[2]; cx q[2], q[1]; cx q[0], q[3];
     }
-    cx q[2], q[1]; cx q[0], q[3]; cx q[3], q[1];
-    m[1] = measure q[0]; m[2] = measure q[1];
-    m[3] = measure q[2]; m[4] = measure q[3];
+    cx q[1], q[3]; cx q[1], q[2]; cx q[2], q[0];
+    cx q[1], q[0]; cx q[2], q[3]; m = measure q;
   )");
   MQT_ASSERT_SUCCESS(qc);
   auto program = std::move(*qc).intoQCO();
   MQT_ASSERT_SUCCESS(program);
   ASSERT_TRUE(succeeded(program->compileForTarget(
       cliffordEnvironment(4, {{0, 1}, {1, 2}, {2, 3}}),
-      {.seed = 42, .mapping = {.trials = 4}})));
-  EXPECT_LE(program->numTwoQubitGates(), 23U);
+      {.seed = 42, .mapping = {.trials = 8}})));
+  EXPECT_LE(program->numTwoQubitGates(), 19U);
   auto counts =
       qco::sample(mlir::mqt::getEntryPoint(program->module()), 64, 42);
   ASSERT_TRUE(succeeded(counts));
   EXPECT_EQ(counts->size(), 2U);
-  EXPECT_TRUE(counts->contains("00000"));
-  EXPECT_TRUE(counts->contains("00011"));
+  EXPECT_TRUE(counts->contains("01100"));
+  EXPECT_TRUE(counts->contains("00111"));
 }
 
 TEST_F(CompilerPipelineTest, SelectNativeCircuitAfterRouting) {

@@ -624,6 +624,8 @@ private:
   struct Route {
     SmallVector<QubitIndexPair, 0> swaps;
     SmallVector<size_t, 0> ends;
+    // Replay reconstructs the remaining SWAPs at branch and loop boundaries.
+    size_t totalSwaps = 0;
     bool operator==(const Route&) const = default;
   };
 
@@ -751,6 +753,8 @@ private:
     std::optional<NativeCostTracker> costs;
     Focus focus = Focus::Pair;
     bool extended = false;
+    // Sibling regions and successive routing rounds reuse the same buffers.
+    std::vector<RoutingState> children;
   };
 
   /// Describes a node in the A* search graph.
@@ -1382,7 +1386,7 @@ protected:
       auto& result = estimate_->emplace(RouteEstimate{
           .twoQubitGates = winner.score->first,
           .twoQubitDepth = winner.score->second,
-          .swaps = 0,
+          .swaps = winner.route.totalSwaps,
           .fusionMargin = 2 * env.nativeSwapCost.value_or(1),
       });
       // Replay close, distinct routes before changing the operations
@@ -1443,10 +1447,6 @@ private:
              "cold scoring and hot routing must agree");
       if (circuit == getOperation()) {
         numSwaps += arena.swaps;
-        // Replay also counts SWAPs that restore layouts at region boundaries.
-        if (estimate_ != nullptr && *estimate_) {
-          (*estimate_)->swaps = arena.swaps;
-        }
       }
     }
     reorderTopologically(block, rewriter);
@@ -2209,11 +2209,14 @@ private:
         arena.swaps = 0;
         route<WireDirection::Forward>(env.plan, state, arena, env);
         const auto score = state.score(arena.swaps);
-        if (!t.score || score <= *t.score) {
+        // A tie is worth keeping only if it gives us a new layout to refine.
+        if (!t.score || score < *t.score ||
+            (score == *t.score && start != t.layout)) {
           t.layout = start;
           t.adjacent = arena.swaps == 0;
           t.score = score;
           std::swap(t.route, path);
+          t.route.totalSwaps = arena.swaps;
         }
         if (i == rounds || arena.swaps == 0 || !env.plan.canChangeLayout) {
           break;
@@ -2261,10 +2264,11 @@ private:
     // Compare the full layer, a fixed window and slower decay from the
     // same winning layout, including when a layer exceeds the window.
     const bool wide = env.numProgramQubits > nlookahead;
-    const size_t count = wide ? 4 : 3;
-    runners.assign(graph.empty() ? count : count + 1,
+    const size_t count = (wide ? 4U : 3U) + (graph.empty() ? 0U : 1U);
+    runners.assign(env.plan.hasControlFlow() ? 2 * count : count,
                    Trial{best.layout, false, best.score});
-    parallelFor(&getContext(), 0, runners.size(), [&](size_t i) {
+    auto windows = MutableArrayRef(runners).drop_front(count);
+    parallelFor(&getContext(), 0, count, [&](size_t i) {
       auto& trial = runners[i];
       if (i == 0) {
         refine(trial, Focus::Layer, niterations);
@@ -2280,6 +2284,12 @@ private:
       } else {
         compactLayout(trial.layout, graph, env.target);
         refine(trial, Focus::Pair, 0);
+      }
+      // Lookahead stops at region boundaries. Try the fixed window once
+      // from each new layout and keep both routes for close native scores.
+      if (!windows.empty() && trial.layout != best.layout) {
+        windows[i].layout = trial.layout;
+        refine(windows[i], Focus::Window, 0);
       }
     });
     llvm::erase_if(runners,
@@ -2701,8 +2711,8 @@ private:
   /// publish the physical result order to the parent.
   template <WireDirection Direction, RoutingMode Mode>
   void routeComposite(const Section& section, RoutingState& parent,
-                      SmallVectorImpl<RoutingState>& scratch, Arena& arena,
-                      const Environment& env, IRRewriter* rewriter) {
+                      Arena& arena, const Environment& env,
+                      IRRewriter* rewriter) {
     if (parent.costs) {
       parent.costs->flush();
     }
@@ -2716,12 +2726,12 @@ private:
       sites = place(op, parent, *rewriter);
     }
 
-    while (scratch.size() < op->getNumRegions()) {
-      scratch.emplace_back(Wires{}, Layout<QubitIndex>{}, env,
-                           parent.costs.has_value());
+    while (parent.children.size() < op->getNumRegions()) {
+      parent.children.emplace_back(Wires{}, Layout<QubitIndex>{}, env,
+                                   parent.costs.has_value());
     }
     auto children =
-        MutableArrayRef<RoutingState>(scratch).take_front(op->getNumRegions());
+        MutableArrayRef(parent.children).take_front(op->getNumRegions());
     for (auto [index, region] : enumerate(op->getRegions())) {
       const bool after = isa<scf::WhileOp>(op) && index == 1;
       auto& child = children[index];
@@ -2886,9 +2896,6 @@ private:
     if (state.costs) {
       state.costs->reset(Direction, Direction == WireDirection::Forward);
     }
-    // Sibling control-flow operations reuse child layouts and native cost
-    // buffers. Each recursive call resets the tracker for its own block.
-    SmallVector<RoutingState, 0> scratch;
     const auto visit = [&](const Section& section) {
       if (!section.ranges.empty()) {
         routeStreams<Direction, Mode>(section, state, arena, env, rewriter);
@@ -2896,8 +2903,7 @@ private:
     };
     const auto visitControl = [&](const Section& section) {
       if (section.control) {
-        routeComposite<Direction, Mode>(section, state, scratch, arena, env,
-                                        rewriter);
+        routeComposite<Direction, Mode>(section, state, arena, env, rewriter);
       }
     };
     if constexpr (Direction == WireDirection::Forward) {
