@@ -72,7 +72,7 @@ def MQTDialect : Dialect {
     without allocating storage. Each fixed-size register can contribute once
     per view. All contributions to a view must have the same kind of bit.
     The first occurrence of each name determines the view declaration order.
-    Compaction discards contributions on resized registers. Exporters omit
+    Compaction remaps surviving slots. Exporters omit
     views with missing positions.
     Inputs, registers and views share one function-wide namespace.
 

@@ -10,7 +10,6 @@
 
 #include "mqt/Dialect/CBit/IR/CBitOps.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -623,6 +622,10 @@ static void compactRegister(Register& reg) {
         start, loc, static_cast<int64_t>(reg.slots.size()));
     auto storage = qtensor::AllocOp::create(start, loc, size);
     storage->setDiscardableAttrs(alloc->getDiscardableAttrDictionary());
+    mqt::remapRegisterViews(storage, [&](int64_t slot) -> int64_t {
+      auto* it = reg.slots.find(slot);
+      return it == reg.slots.end() ? -1 : it - reg.slots.begin();
+    });
     storage->removeAttr(mqt::kSourceQubitIndicesAttr);
     auto tensor = storage.getResult();
     SmallVector<std::pair<Value, Value>> returns;

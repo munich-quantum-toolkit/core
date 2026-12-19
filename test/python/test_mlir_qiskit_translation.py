@@ -2351,34 +2351,39 @@ def test_classical_view_across_returned_allocations() -> None:
 
 
 def test_register_view_across_allocations() -> None:
-    """Keep the view order across allocations and drop incomplete views after compaction."""
-    program = QCProgram.from_mlir_str("""module {
-  func.func @main() attributes {mqt.entry_point} {
-    %c0 = arith.constant 0 : index
-    %c1 = arith.constant 1 : index
-    %a = memref.alloc() {mqt.register_views = [
-      #mqt.register_view<"cross", [0, 1] at [2, 0] of 3>,
-      #mqt.register_view<"other", [1]>]} : memref<2x!qc.qubit>
-    %b = memref.alloc() {mqt.register_views = [
-      #mqt.register_view<"cross", [1] at [1] of 3>]} : memref<2x!qc.qubit>
-    %x = memref.load %a[%c0] : memref<2x!qc.qubit>
-    %y = memref.load %a[%c1] : memref<2x!qc.qubit>
-    %z = memref.load %b[%c1] : memref<2x!qc.qubit>
-    qc.x %x : !qc.qubit
-    qc.y %y : !qc.qubit
-    qc.z %z : !qc.qubit
-    memref.dealloc %b : memref<2x!qc.qubit>
-    memref.dealloc %a : memref<2x!qc.qubit>
-    return
-  }
-}""")
-    restored = program.to_qco(copy=True).to_qc().to_qiskit()
-    assert [reg.name for reg in restored.qregs] == ["cross", "other"]
-    assert [restored.find_bit(q).index for q in restored.qregs[0]] == [1, 3, 0]
+    """Remap complete OpenQASM views and omit the alias that loses its idle member."""
+    program = QCProgram.from_openqasm_str("""OPENQASM 3.1;
+        qubit[3] q;
+        qubit[1] r;
+        qubit[1] idle;
+        let reverse = q[2:-2:0];
+        let cross = reverse[0] ++ r ++ reverse[1];
+        let other = q[2];
+        let removed = q[0] ++ idle;
+        let repeated = r ++ r;
+        x cross[2];
+        y other;
+        if (true) {
+            let local = repeated[1];
+            z local;
+        }
+    """)
 
+    def registers(circuit: QuantumCircuit) -> list[tuple[str, list[int]]]:
+        return [(reg.name, [circuit.find_bit(q).index for q in reg]) for reg in circuit.qregs]
+
+    restored = QCProgram.from_mlir_str(program.ir).to_qco().to_qc().to_qiskit()
+    assert registers(restored) == [
+        ("q", [0, 1, 2]),
+        ("r", [3]),
+        ("idle", [4]),
+        ("reverse", [2, 0]),
+        ("cross", [2, 3, 0]),
+        ("other", [2]),
+        ("removed", [0, 4]),
+    ]
     compact = compile_program(program, output=OutputFormat.QCO_OPTIMIZED).to_qc().to_qiskit()
-    assert [reg.name for reg in compact.qregs] == ["other"]
-    assert compact.find_bit(compact.qregs[0][0]).index == 1
+    assert registers(compact) == [("q", [0, 1]), ("r", [2]), ("reverse", [1, 0]), ("cross", [1, 2, 0]), ("other", [1])]
     expected = QuantumCircuit(3)
     expected.x(0)
     expected.y(1)

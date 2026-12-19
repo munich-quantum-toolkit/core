@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
@@ -139,17 +140,22 @@ TEST_F(QCOQubitReuseTest, tracksRepeatedRegisterAccesses) {
 }
 
 TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
-  context.loadDialect<qtensor::QTensorDialect>();
+  context.loadDialect<mlir::mqt::MQTDialect, qtensor::QTensorDialect>();
   module = parseSourceString<ModuleOp>(R"mlir(
     !q = !qco.qubit
-    !reg = tensor<1x!q>
+    !reg = tensor<2x!q>
     func.func @main() -> (i1, i1, i1) attributes {mqt.entry_point} {
-      %n = arith.constant 1 : index
-      %i = arith.constant 0 : index
-      %b = qtensor.alloc(%n) : !reg
-      %a = qtensor.alloc(%n) : !reg
-      %bs, %b0 = qtensor.extract %b[%i] : !reg
-      %as, %a0 = qtensor.extract %a[%i] : !reg
+      %n = arith.constant 2 : index
+      %zero = arith.constant 0 : index
+      %i = arith.constant 1 : index
+      %b = qtensor.alloc(%n) {mqt.register_views = [
+          #mqt.register_view<"pair", [1] at [0] of 2>]} : !reg
+      %a = qtensor.alloc(%n) {mqt.register_views = [
+          #mqt.register_view<"pair", [1] at [1] of 2>]} : !reg
+      %bt, %bu = qtensor.extract %b[%zero] : !reg
+      %at, %au = qtensor.extract %a[%zero] : !reg
+      %bs, %b0 = qtensor.extract %bt[%i] : !reg
+      %as, %a0 = qtensor.extract %at[%i] : !reg
       %q = qco.alloc : !q
       %one = qco.x %q : !q
       %out, %initial = qco.measure %one : !q
@@ -161,8 +167,10 @@ TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
       %b1, %second = qco.measure %b0 : !q
       %ar = qtensor.insert %a1 into %rest[%i] : !reg
       %br = qtensor.insert %b1 into %bs[%i] : !reg
-      qtensor.dealloc %ar : !reg
-      qtensor.dealloc %br : !reg
+      %af = qtensor.insert %au into %ar[%zero] : !reg
+      %bf = qtensor.insert %bu into %br[%zero] : !reg
+      qtensor.dealloc %af : !reg
+      qtensor.dealloc %bf : !reg
       return %initial, %first, %second : i1, i1, i1
     }
   )mlir",
@@ -175,7 +183,12 @@ TEST_F(QCOQubitReuseTest, ReusesRegistersInOrderOfFirstUse) {
   ASSERT_TRUE(succeeded(pm.run(*module)));
   ASSERT_TRUE(succeeded(verifyLinearity(*module)));
   auto main = module->lookupSymbol<func::FuncOp>("main");
-  EXPECT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::AllocOp>()));
+  ASSERT_TRUE(llvm::hasSingleElement(main.getOps<qtensor::AllocOp>()));
+  auto retained = *main.getOps<qtensor::AllocOp>().begin();
+  // The verifier requires the surviving view to point at slot zero.
+  EXPECT_EQ(retained.getType().getDimSize(0), 1);
+  EXPECT_TRUE(retained->hasAttr("mqt.register_views"));
+  EXPECT_TRUE(succeeded(verify(*module)));
   EXPECT_TRUE(main.getOps<AllocOp>().empty());
   auto samples = sample(main, 16, 42);
   ASSERT_TRUE(succeeded(samples));

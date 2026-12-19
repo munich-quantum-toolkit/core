@@ -176,8 +176,11 @@ example, these two registers contribute the qubits `a[1]`, `b[1]`, and `a[0]` to
   #mqt.register_view<"cross", [1] at [1] of 3>]} : memref<2x!qc.qubit>
 ```
 
-If compaction shrinks or removes a backing register, export omits the affected
-views. Views using only unchanged registers remain available.
+If compaction removes an unused qubit, the surviving views keep their names and
+membership order. For example, removing `b[0]` above changes `b[1]` to `b[0]` in
+`cross`. Removing `b[1]` drops its allocation's contribution. Export omits each
+view that lost a position, including when cleanup erases an unused register as a
+whole.
 
 MQT Core accepts Qiskit delays with literal durations in device ticks or SI
 units. For example, `circuit.delay(32, [0, 1], unit="dt")` inserts an

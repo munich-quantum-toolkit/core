@@ -9,7 +9,6 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QC/IR/QCDialect.h"
 #include "mqt/Dialect/QC/Transforms/Passes.h"
 
@@ -69,7 +68,7 @@ struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
 
     SmallVector<memref::LoadOp> loadOps;
     SmallVector<int64_t> liveIndices;
-    DenseMap<int64_t, size_t> newIndexByOldIndex;
+    DenseMap<int64_t, int64_t> newIndexByOldIndex;
 
     for (auto* user : op.getMemref().getUsers()) {
       if (user == op.getOperation()) {
@@ -105,7 +104,7 @@ struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
     llvm::sort(liveIndices);
 
     for (size_t i = 0; i < liveIndices.size(); ++i) {
-      newIndexByOldIndex[liveIndices[i]] = i;
+      newIndexByOldIndex[liveIndices[i]] = static_cast<int64_t>(i);
     }
 
     rewriter.setInsertionPoint(allocOp);
@@ -115,8 +114,9 @@ struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
     auto newAlloc =
         memref::AllocOp::create(rewriter, allocOp.getLoc(), newMemRefType);
     newAlloc->setDiscardableAttrs(allocOp->getDiscardableAttrDictionary());
-    newAlloc->removeAttr(
-        mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr());
+    mqt::remapRegisterViews(newAlloc, [&](int64_t slot) {
+      return newIndexByOldIndex.lookup_or(slot, -1);
+    });
 
     for (auto loadOp : loadOps) {
       if (loadOp.getResult().use_empty()) {
@@ -125,8 +125,7 @@ struct ShrinkQubitRegister final : OpRewritePattern<memref::DeallocOp> {
       }
 
       const auto oldIndex = *getConstantIntValue(loadOp.getIndices().front());
-      const auto newIndex =
-          static_cast<int64_t>(newIndexByOldIndex.lookup(oldIndex));
+      const auto newIndex = newIndexByOldIndex.at(oldIndex);
       rewriter.setInsertionPoint(loadOp);
       auto index = loadOp.getIndices().front();
       if (newIndex != oldIndex) {

@@ -355,8 +355,11 @@ indexing and loops that do not index qubits keep their runtime behavior.
 
 Use `let` to name a fixed selection of qubits. For example,
 `let pair = q[2] ++ r[0];` makes `pair[1]` refer to `r[0]`. Aliases can include
-slices and earlier aliases. Alias indices must be statically known. Export uses
-the original qubits and expands the aliases.
+slices and earlier aliases. Alias indices must be statically known. Import
+records global aliases of distinct register members as
+[register views](qiskit.md), so Qiskit can recover their names and membership.
+Local aliases and selections that include scalar qubits, hardware qubits or
+repeated members expand only at their uses. OpenQASM export expands all aliases.
 
 Register operands support inclusive slices `q[first:last]` and
 `q[first:step:last]`, including negative indices and negative steps. Omitted

@@ -16,9 +16,11 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
+#include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMapInfo.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
@@ -64,5 +66,11 @@ class Operation;
 namespace mqt {
 /// Whether the enclosing target requires retaining the program qubit interface.
 [[nodiscard]] bool preservesProgramQubits(Operation* operation);
+
+/// Remap the views copied to a resized allocation.
+///
+/// Return -1 for a removed slot. Exporters omit incomplete views.
+void remapRegisterViews(Operation* allocation,
+                        function_ref<int64_t(int64_t)> newIndex);
 } // namespace mqt
 } // namespace mlir

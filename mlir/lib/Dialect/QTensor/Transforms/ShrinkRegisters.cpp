@@ -9,7 +9,6 @@
  */
 
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
-#include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/IR/QubitLayout.h"
 #include "mqt/Dialect/QTensor/IR/QTensorOps.h"
 #include "mqt/Dialect/QTensor/Transforms/Passes.h"
@@ -138,8 +137,9 @@ struct ShrinkStaticQTensor final : OpRewritePattern<AllocOp> {
         AllocOp::create(rewriter, allocOp.getLoc(), size.getResult());
     rewriter.modifyOpInPlace(newAlloc, [&] {
       newAlloc->setDiscardableAttrs(allocOp->getDiscardableAttrDictionary());
-      newAlloc->removeAttr(
-          mqt::MQTDialect::RegisterViewsAttrHelper::getNameStr());
+      mqt::remapRegisterViews(newAlloc, [&](int64_t slot) {
+        return newIndexByOldIndex.lookup_or(slot, -1);
+      });
       if (sourceIndices) {
         SmallVector<int64_t> retained;
         retained.reserve(liveIndices.size());
