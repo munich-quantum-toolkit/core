@@ -40,6 +40,7 @@
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -126,9 +127,9 @@ func::FuncOp QCOProgramBuilder::createFunction(
   setInsertionPointToStart(block);
   for (auto argument : block->getArguments()) {
     if (isa<QubitType>(argument.getType())) {
-      validQubits.insert(argument);
+      validQubits.try_emplace(argument);
     } else if (isQubitTensor(argument.getType())) {
-      validTensors.insert(Tensor{argument, tensorCounter++});
+      validTensors.try_emplace(argument, tensorCounter++);
     }
   }
 
@@ -224,7 +225,7 @@ SmallVector<Value> QCOProgramBuilder::call(func::FuncOp callee,
           updatedOperands[quantumArguments[index - firstQuantumResult]],
           result);
     } else if (isa<QubitType>(result.getType())) {
-      validQubits.insert(result);
+      validQubits.try_emplace(result);
     } else if (isQubitTensor(result.getType())) {
       llvm::reportFatalUsageError(
           "Calls cannot transfer ownership of quantum registers");
@@ -255,7 +256,7 @@ Value& QCOProgramBuilder::QubitRegister::operator[](const size_t index) {
   return qubits[index];
 }
 
-QCOProgramBuilder::Qubit QCOProgramBuilder::allocQubit() {
+Value QCOProgramBuilder::allocQubit() {
   checkFinalized();
   ensureAllocationMode(AllocationMode::Dynamic);
 
@@ -263,12 +264,12 @@ QCOProgramBuilder::Qubit QCOProgramBuilder::allocQubit() {
   auto qubit = allocOp.getResult();
 
   // Track the allocated qubit as valid
-  validQubits.insert(qubit);
+  validQubits.try_emplace(qubit);
 
   return qubit;
 }
 
-QCOProgramBuilder::Qubit QCOProgramBuilder::staticQubit(const uint64_t index) {
+Value QCOProgramBuilder::staticQubit(const uint64_t index) {
   checkFinalized();
   ensureAllocationMode(AllocationMode::Static);
 
@@ -276,7 +277,7 @@ QCOProgramBuilder::Qubit QCOProgramBuilder::staticQubit(const uint64_t index) {
   auto qubit = staticOp.getQubit();
 
   // Track the static qubit as valid
-  validQubits.insert(qubit);
+  validQubits.try_emplace(qubit);
 
   return qubit;
 }
@@ -365,18 +366,11 @@ void QCOProgramBuilder::validateQubitValue(Value qubit, bool checkScope) const {
 
 void QCOProgramBuilder::updateQubitTracking(Value inputQubit, Value outputQubit,
                                             bool checkScope) {
-  // Validate the input qubit
   validateQubitValue(inputQubit, checkScope);
-
   auto it = validQubits.find(inputQubit);
-  auto trackedQubit = *it;
-
-  // Remove the input (consumed) value from tracking
+  const auto slot = it->second;
   validQubits.erase(it);
-
-  // Add the output (new) value to tracking
-  validQubits.insert(
-      Qubit{outputQubit, trackedQubit.regId, trackedQubit.regIndex});
+  validQubits.try_emplace(outputQubit, slot);
 }
 
 void QCOProgramBuilder::validateTensorValue(Value tensor,
@@ -406,17 +400,11 @@ void QCOProgramBuilder::validateTensorValue(Value tensor,
 void QCOProgramBuilder::updateTensorTracking(Value inputTensor,
                                              Value outputTensor,
                                              bool checkScope) {
-  // Validate the input tensor
   validateTensorValue(inputTensor, checkScope);
-
   auto it = validTensors.find(inputTensor);
-  auto trackedTensor = *it;
-
-  // Remove the input (consumed) value from tracking
+  const auto regId = it->second;
   validTensors.erase(it);
-
-  // Add the output (new) value to tracking
-  validTensors.insert(Tensor{outputTensor, trackedTensor.regId});
+  validTensors.try_emplace(outputTensor, regId);
 }
 
 /// Live values dominate the insertion point, so their blocks are nested.
@@ -442,15 +430,14 @@ static bool isDefinedBefore(Value lhs, Value rhs) {
 }
 
 Value QCOProgramBuilder::insertExtractedQubits(Value tensor,
-                                               MutableArrayRef<Qubit> qubits) {
+                                               MutableArrayRef<Value> qubits) {
   validateTensorValue(tensor);
   auto inputTensor = tensor;
-  llvm::sort(qubits, [](const Qubit& lhs, const Qubit& rhs) {
-    return isDefinedBefore(lhs, rhs);
-  });
+  llvm::sort(qubits, isDefinedBefore);
   for (const auto& qubit : qubits) {
     validateQubitValue(qubit);
-    tensor = qtensor::InsertOp::create(*this, qubit, tensor, qubit.regIndex)
+    tensor = qtensor::InsertOp::create(*this, qubit, tensor,
+                                       validQubits.at(qubit).index)
                  .getResult();
     validQubits.erase(qubit);
   }
@@ -461,14 +448,13 @@ Value QCOProgramBuilder::insertExtractedQubits(Value tensor,
 }
 
 SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
-  DenseMap<int64_t, SmallVector<Qubit>> qubitsByRegister;
+  DenseMap<int64_t, SmallVector<Value>> qubitsByRegister;
   for (auto initArg : initArgs) {
     if (isa<QubitType>(initArg.getType())) {
       validateQubitValue(initArg);
     } else if (isQubitTensor(initArg.getType())) {
       validateTensorValue(initArg);
-      if (!qubitsByRegister.try_emplace(validTensors.find(initArg)->regId)
-               .second) {
+      if (!qubitsByRegister.try_emplace(validTensors.at(initArg)).second) {
         llvm::reportFatalUsageError(
             "Quantum operands must denote distinct registers");
       }
@@ -481,8 +467,8 @@ SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
         initQubits.insert(initArg);
       }
     }
-    for (const auto& qubit : validQubits) {
-      auto it = qubitsByRegister.find(qubit.regId);
+    for (const auto& [qubit, slot] : validQubits) {
+      auto it = qubitsByRegister.find(slot.regId);
       if (it != qubitsByRegister.end()) {
         if (initQubits.contains(qubit)) {
           llvm::reportFatalUsageError(
@@ -502,7 +488,7 @@ SmallVector<Value> QCOProgramBuilder::prepareInitArgs(ValueRange initArgs) {
     }
     validateTensorValue(initArg);
     updatedArgs.push_back(insertExtractedQubits(
-        initArg, qubitsByRegister[validTensors.find(initArg)->regId]));
+        initArg, qubitsByRegister.at(validTensors.at(initArg))));
   }
   return updatedArgs;
 }
@@ -572,8 +558,7 @@ Value QCOProgramBuilder::qtensorAlloc(
   auto allocOp = qtensor::AllocOp::create(*this, sizeValue);
 
   auto result = allocOp.getResult();
-  const auto regId = tensorCounter++;
-  validTensors.insert(Tensor{result, regId});
+  validTensors.try_emplace(result, tensorCounter++);
 
   return result;
 }
@@ -586,8 +571,8 @@ QCOProgramBuilder::qtensorSplit(Value tensor,
   auto split = qtensor::SplitOp::create(*this, tensor,
                                         variantToValue(*this, getLoc(), index));
   validTensors.erase(tensor);
-  validTensors.insert(Tensor{split.getLeft(), tensorCounter++});
-  validTensors.insert(Tensor{split.getRight(), tensorCounter++});
+  validTensors.try_emplace(split.getLeft(), tensorCounter++);
+  validTensors.try_emplace(split.getRight(), tensorCounter++);
   return {split.getLeft(), split.getRight()};
 }
 
@@ -597,7 +582,7 @@ Value QCOProgramBuilder::qtensorJoin(Value left, Value right) {
   auto join = qtensor::JoinOp::create(*this, inputs[0], inputs[1]);
   validTensors.erase(inputs[0]);
   validTensors.erase(inputs[1]);
-  validTensors.insert(Tensor{join.getResult(), tensorCounter++});
+  validTensors.try_emplace(join.getResult(), tensorCounter++);
   return join.getResult();
 }
 
@@ -618,8 +603,7 @@ Value QCOProgramBuilder::qtensorFromElements(ValueRange elements) {
 
   auto fromElementsOp = qtensor::FromElementsOp::create(*this, elements);
   auto result = fromElementsOp.getResult();
-  const auto regId = tensorCounter++;
-  validTensors.insert(Tensor{result, regId});
+  validTensors.try_emplace(result, tensorCounter++);
   return result;
 }
 
@@ -634,9 +618,9 @@ QCOProgramBuilder::qtensorExtract(Value tensor,
   auto outTensor = extractOp.getOutTensor();
 
   validateTensorValue(tensor);
-  const auto regId = validTensors.find(tensor)->regId;
+  const auto regId = validTensors.at(tensor);
 
-  validQubits.insert(Qubit{qubit, regId, indexValue});
+  validQubits.try_emplace(qubit, RegisterSlot{regId, indexValue});
   updateTensorTracking(tensor, outTensor);
 
   return {outTensor, qubit};
@@ -649,12 +633,12 @@ Value QCOProgramBuilder::qtensorInsert(
   validateQubitValue(scalar);
   validateTensorValue(tensor);
   auto indexValue = variantToValue(*this, getLoc(), index);
-  const auto& qubit = *validQubits.find(scalar);
-  if (qubit.regId != validTensors.find(tensor)->regId || !qubit.regIndex) {
+  const auto& slot = validQubits.at(scalar);
+  if (slot.regId != validTensors.at(tensor) || !slot.index) {
     llvm::reportFatalUsageError(
         "Inserted qubit must belong to the destination register");
   }
-  auto originalIndex = getConstantIntValue(qubit.regIndex);
+  auto originalIndex = getConstantIntValue(slot.index);
   auto indexConstant = getConstantIntValue(indexValue);
   if (originalIndex && indexConstant && originalIndex != indexConstant) {
     llvm::reportFatalUsageError(
@@ -1658,33 +1642,31 @@ void QCOProgramBuilder::ensureAllocationMode(
 
 void QCOProgramBuilder::disposeLinearValues() {
   auto tensors = llvm::to_vector(validTensors);
-  llvm::sort(tensors, [](const Tensor& lhs, const Tensor& rhs) {
-    return lhs.regId < rhs.regId;
+  llvm::sort(tensors, [](const auto& lhs, const auto& rhs) {
+    return lhs.second < rhs.second;
   });
-  DenseMap<int64_t, SmallVector<Qubit>> qubitsByRegister;
+  DenseMap<int64_t, SmallVector<Value>> qubitsByRegister;
   for (const auto& tensor : tensors) {
-    qubitsByRegister.try_emplace(tensor.regId);
+    qubitsByRegister.try_emplace(tensor.second);
   }
 
-  SmallVector<Qubit> qubitsToSink;
-  for (const auto& qubit : validQubits) {
-    auto it = qubitsByRegister.find(qubit.regId);
+  SmallVector<Value> qubitsToSink;
+  for (const auto& [qubit, slot] : validQubits) {
+    auto it = qubitsByRegister.find(slot.regId);
     if (it == qubitsByRegister.end()) {
       qubitsToSink.push_back(qubit);
     } else {
       it->second.push_back(qubit);
     }
   }
-  llvm::sort(qubitsToSink, [](const Qubit& lhs, const Qubit& rhs) {
-    return isDefinedBefore(lhs, rhs);
-  });
+  llvm::sort(qubitsToSink, isDefinedBefore);
   for (const auto& qubit : qubitsToSink) {
     validateQubitValue(qubit);
     SinkOp::create(*this, qubit);
   }
-  for (const auto& tensor : tensors) {
+  for (const auto& [tensor, regId] : tensors) {
     auto currentTensor =
-        insertExtractedQubits(tensor, qubitsByRegister[tensor.regId]);
+        insertExtractedQubits(tensor, qubitsByRegister.at(regId));
     qtensor::DeallocOp::create(*this, currentTensor);
   }
   validQubits.clear();

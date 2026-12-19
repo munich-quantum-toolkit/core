@@ -3736,7 +3736,7 @@ TEST_F(QCODDFunctionalityTest, BuildsThroughConcreteControlFlow) {
                              [&](Value arg) { return b.z(arg); },
                          },
                          [&](Value arg) { return arg; });
-    q = b.scfFor(0, 2, 1, ValueRange{q.value},
+    q = b.scfFor(0, 2, 1, ValueRange{q},
                  [&](Value /*index*/, ValueRange args) -> SmallVector<Value> {
                    return {b.h(args[0])};
                  })[0];
