@@ -89,15 +89,17 @@ ZX uses one worker and reports no numerical distance. Leave the tolerance at its
 default or set it to zero. A custom positive tolerance gives `Unsupported`. Each
 side has its own step and call-depth limits. Each executed block entry and
 non-terminator operation costs one step, including calls and loop iterations.
-The miter and any workspace checks share one rewrite limit.
+The miter, trace, parameter assignments and workspace checks share a limit of
+100,000 units. Each rewrite, residual assignment and parameter coefficient added
+while summing a residual costs one unit. Set `max_zx_rewrites` in Python or
+`VerificationOptions::maxZXRewrites` in C++ to adjust it.
 
-Use `mlir::zx::verify(left, right)` to compare two coherent QCO functions for
-every quantum input and every real assignment of their parameters. Link
-`MLIRZXVerification` and include `mqt/Dialect/ZX/Verification/Verification.h`.
-Both functions must satisfy the [QCO to ZX conversion](Conversions.md#qco-to-zx)
-and have the same number of qubits. Qubits correspond by position. The sets of
-parameter IDs must match, including unused parameters. Their declaration order
-can differ.
+To compare QCO functions in C++, link `MLIRQCOVerification` and include
+`mqt/Dialect/QCO/Utils/Verification.h`. Call
+`mlir::qco::verify(left, right, {.method = mlir::qco::VerificationMethod::ZX})`
+for an exact comparison. The functions must belong to valid modules and have the
+same number of program qubits. Check that the call succeeded before reading the
+verdict.
 
 For example, $H R_Z(\theta) H$ and $R_X(\theta)$ agree exactly. Replacing
 $R_Z(\theta)$ with $P(\theta)$ adds the global phase $e^{i\theta/2}$. The
@@ -134,17 +136,13 @@ graph. Agreement at all three assignments leaves the result `Inconclusive`. For
 example, $R_X(8\theta)$ agrees with the identity up to phase at every multiple
 of $\pi/4$, yet it flips a qubit at $\theta = \pi/8$.
 
-The optional third argument gives the shared budget for simplification, trace
-closure and parameter assignments. The default is 100,000. Each rewrite,
-residual assignment and parameter coefficient added while summing a residual
-costs one unit.
-
-To inspect the product directly, call `mlir::zx::buildMiter(left, right)` on two
-ZX diagrams. The input counts, output counts and parameter sets must match. The
-returned diagram belongs to the right MLIR context. Both source diagrams remain
-unchanged. Failure produces a diagnostic and a null handle. This operation also
-accepts nonunitary diagrams, for which an identity product alone cannot
-establish equality.
+To inspect the product directly, link `MLIRZXVerification`, include
+`mqt/Dialect/ZX/Verification/Verification.h` and call
+`mlir::zx::buildMiter(left, right)` on two ZX diagrams. The input counts, output
+counts and parameter sets must match. The returned diagram belongs to the right
+MLIR context. Both source diagrams remain unchanged. Failure produces a
+diagnostic and a null handle. This operation also accepts nonunitary diagrams,
+for which an identity product alone cannot establish equality.
 
 ### Clean ancillas
 

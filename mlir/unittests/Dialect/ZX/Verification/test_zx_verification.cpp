@@ -12,6 +12,7 @@
 #include "mqt/Dialect/QCO/Builder/QCOProgramBuilder.h"
 #include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
+#include "mqt/Dialect/QCO/Utils/Verification.h"
 #include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
 #include "mqt/Dialect/ZX/IR/ZXDialect.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
@@ -44,8 +45,20 @@
 #include <limits>
 #include <tuple>
 
-namespace {
 using namespace mlir;
+
+static void
+expectZX(func::FuncOp left, func::FuncOp right,
+         qco::VerificationVerdict expected,
+         int64_t budget = qco::VerificationOptions{}.maxZXRewrites) {
+  const auto result = qco::verify(
+      left, right,
+      {.method = qco::VerificationMethod::ZX, .maxZXRewrites = budget});
+  ASSERT_TRUE(succeeded(result));
+  EXPECT_EQ(result->verdict, expected);
+}
+
+namespace {
 using enum qco::VerificationVerdict;
 
 TEST(ZXVerification, ContractsOutputsAndConjugatesTheLeftScalar) {
@@ -142,12 +155,12 @@ TEST(ZXVerification, ComparesAllBindingsByIdAndPreservesGlobalPhase) {
   auto get = [&](StringRef name) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
-  EXPECT_EQ(zx::verify(get("rotate"), get("rx")), Equivalent);
-  EXPECT_EQ(zx::verify(get("rx"), get("phase")), EquivalentUpToGlobalPhase);
+  expectZX(get("rotate"), get("rx"), Equivalent);
+  expectZX(get("rx"), get("phase"), EquivalentUpToGlobalPhase);
   // On the entire pi/4 grid the additional rotation is only a global phase.
-  EXPECT_EQ(zx::verify(get("rx"), get("scaled")), NotEquivalent);
-  EXPECT_EQ(zx::verify(get("rx"), get("different")), Unsupported);
-  EXPECT_EQ(zx::verify(get("rotate"), get("rx"), 1), Inconclusive);
+  expectZX(get("rx"), get("scaled"), NotEquivalent);
+  expectZX(get("rx"), get("different"), Unsupported);
+  expectZX(get("rotate"), get("rx"), Inconclusive, 1);
 }
 
 TEST(ZXVerification, CarriesAnglesAndWiresThroughNestedCallsAndLoops) {
@@ -185,9 +198,8 @@ TEST(ZXVerification, CarriesAnglesAndWiresThroughNestedCallsAndLoops) {
   )mlir",
                                               &context);
   ASSERT_TRUE(moduleOp);
-  EXPECT_EQ(zx::verify(moduleOp->lookupSymbol<func::FuncOp>("loop"),
-                       moduleOp->lookupSymbol<func::FuncOp>("flat")),
-            Equivalent);
+  expectZX(moduleOp->lookupSymbol<func::FuncOp>("loop"),
+           moduleOp->lookupSymbol<func::FuncOp>("flat"), Equivalent);
 }
 
 TEST(ZXVerification, DistinguishesRecursionFromExpansionLimits) {
@@ -213,8 +225,8 @@ TEST(ZXVerification, DistinguishesRecursionFromExpansionLimits) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
   ScopedDiagnosticHandler silence(&context, [](Diagnostic&) {});
-  EXPECT_EQ(zx::verify(get("empty"), get("recursive")), Unsupported);
-  EXPECT_EQ(zx::verify(get("empty"), get("large")), Inconclusive);
+  expectZX(get("empty"), get("recursive"), Unsupported);
+  expectZX(get("empty"), get("large"), Inconclusive);
 }
 
 TEST(ZXVerification, RefutesNonScalarMiters) {
@@ -257,9 +269,10 @@ TEST(ZXVerification, RefutesNonScalarMiters) {
     return moduleOp->lookupSymbol<func::FuncOp>(name);
   };
   for (const auto* name : {"swap", "h", "cz", "tiny", "internal"}) {
-    EXPECT_EQ(zx::verify(get("id"), get(name)), NotEquivalent) << name;
+    SCOPED_TRACE(name);
+    expectZX(get("id"), get(name), NotEquivalent);
   }
-  EXPECT_EQ(zx::verify(get("cz"), get("cz")), Equivalent);
+  expectZX(get("cz"), get("cz"), Equivalent);
 }
 
 TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
@@ -294,11 +307,12 @@ TEST(ZXVerification, ClosesTheTraceOfASymbolicParityRotation) {
     return b.p(arith::NegFOp::create(b, t), c);
   });
   auto wrong = reference("wrong", [&](Value t, Value c) { return b.rz(t, c); });
-  EXPECT_EQ(zx::verify(left, same), Equivalent);
-  EXPECT_EQ(zx::verify(left, phase), EquivalentUpToGlobalPhase);
-  EXPECT_EQ(zx::verify(left, wrong), NotEquivalent);
+  auto moduleOp = b.finalize();
+  expectZX(left, same, Equivalent);
+  expectZX(left, phase, EquivalentUpToGlobalPhase);
+  expectZX(left, wrong, NotEquivalent);
   // Each stage fits separately, but they share the budget.
-  EXPECT_EQ(zx::verify(left, same, 10), Inconclusive);
+  expectZX(left, same, Inconclusive, 10);
 }
 
 TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
@@ -324,11 +338,14 @@ TEST(ZXVerification, RefutesAtOneBindingButNeverProvesFromSamples) {
     return f;
   };
   auto id = circuit("id", 0.);
+  auto four = circuit("four", 4.);
+  auto eight = circuit("eight", 8.);
+  auto moduleOp = b.finalize();
   // At θ = π/4 the five rotations by 4θ give -iX. At multiples of
   // π/2 they differ from the identity only by a global phase.
-  EXPECT_EQ(zx::verify(id, circuit("four", 4.)), NotEquivalent);
+  expectZX(id, four, NotEquivalent);
   // All π/4 samples match for 8θ, but θ = π/8 still gives -iX.
-  EXPECT_EQ(zx::verify(id, circuit("eight", 8.)), Inconclusive);
+  expectZX(id, eight, Inconclusive);
 }
 
 TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
@@ -360,10 +377,6 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
     auto [c, t] = b.cp(v[3], v[2], v[1]);
     return SmallVector<Value>{v[0], t, c};
   });
-  EXPECT_EQ(zx::verify(left, same), Equivalent);
-  EXPECT_EQ(zx::verify(left, phase), EquivalentUpToGlobalPhase);
-  EXPECT_EQ(zx::verify(left, missing), NotEquivalent);
-  EXPECT_EQ(zx::verify(left, same, 256), Inconclusive);
 
   // XX−YY mixes |00> and |11>, so swapping operands preserves its action.
   auto forward = circuit("forward", [&](ValueRange v) {
@@ -374,7 +387,6 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
     auto [d, a] = b.xx_minus_yy(v[3], v[3], v[1], v[0]);
     return SmallVector<Value>{a, d, v[2]};
   });
-  EXPECT_EQ(zx::verify(forward, reverse), Equivalent);
 
   // The product of these Fredkin gates fixes five of eight basis states.
   auto first = circuit("first", [&](ValueRange v) {
@@ -385,7 +397,13 @@ TEST(ZXVerification, SumsControlledPhasesOverIndependentParities) {
     auto [c, t] = b.cswap(v[1], v[0], v[2]);
     return SmallVector<Value>{t.first, c, t.second};
   });
-  EXPECT_EQ(zx::verify(first, second), NotEquivalent);
+  auto moduleOp = b.finalize();
+  expectZX(left, same, Equivalent);
+  expectZX(left, phase, EquivalentUpToGlobalPhase);
+  expectZX(left, missing, NotEquivalent);
+  expectZX(left, same, Inconclusive, 256);
+  expectZX(forward, reverse, Equivalent);
+  expectZX(first, second, NotEquivalent);
 }
 
 TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
@@ -406,11 +424,16 @@ TEST(ZXVerification, BoundsTheTraceOfNonCliffordCycles) {
     });
   };
   auto id = cycles("id", 0, 0);
+  auto parallel = cycles("parallel", 2, 0);
+  auto triangle = cycles("triangle", 3, 0);
+  auto squares = cycles("squares", 4, 4);
+  auto mixed = cycles("mixed", 3, 5);
+  auto moduleOp = b.finalize();
   // Closing (HT)^n gives a cycle. A triangle supplies one independent
   // parity, a square two. A pentagon would need three, but supplies two.
-  EXPECT_EQ(zx::verify(id, cycles("parallel", 2, 0)), NotEquivalent);
-  EXPECT_EQ(zx::verify(id, cycles("triangle", 3, 0)), NotEquivalent);
-  EXPECT_EQ(zx::verify(id, cycles("squares", 4, 4)), NotEquivalent);
-  EXPECT_EQ(zx::verify(id, cycles("mixed", 3, 5)), Inconclusive);
+  expectZX(id, parallel, NotEquivalent);
+  expectZX(id, triangle, NotEquivalent);
+  expectZX(id, squares, NotEquivalent);
+  expectZX(id, mixed, Inconclusive);
 }
 } // namespace

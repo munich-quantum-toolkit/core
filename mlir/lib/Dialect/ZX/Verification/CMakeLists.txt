@@ -12,11 +12,9 @@ add_mlir_library(
   Verification.cpp
   LINK_LIBS
   PUBLIC
-  MLIRFuncDialect
   MLIRZXDialect
   PRIVATE
   MLIRIR
-  MLIRQCOToZX
   MLIRZXTransforms)
 
 mqt_mlir_target_use_project_options(MLIRZXVerification)

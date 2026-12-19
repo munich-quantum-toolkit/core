@@ -1001,7 +1001,7 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
                std::vector<size_t> zeroInputs,
                std::vector<std::pair<size_t, size_t>> observedOutputs,
                size_t maxSimulationSamples, size_t workers, size_t maxSteps,
-               size_t maxCallDepth, size_t maxQubits) {
+               size_t maxCallDepth, size_t maxQubits, int64_t maxZXRewrites) {
   const mlir::qco::VerificationOptions options{
       .tolerance = tolerance,
       .zeroInputs = std::move(zeroInputs),
@@ -1016,6 +1016,7 @@ verifyPrograms(PythonInputTypes& types, nb::handle before, nb::handle after,
       .observedOutputs = std::move(observedOutputs),
       .maxSimulationSamples = maxSimulationSamples,
       .workers = workers,
+      .maxZXRewrites = maxZXRewrites,
   };
   return withQCOProgram(types, before, [&](const mlir::QCOProgram& left) {
     return withQCOProgram(types, after, [&](const mlir::QCOProgram& right) {
@@ -2965,6 +2966,7 @@ Raises:
           "max_steps"_a = defaults.limits.maxSteps,
           "max_call_depth"_a = defaults.limits.maxCallDepth,
           "max_qubits"_a = defaults.limits.maxQubits,
+          "max_zx_rewrites"_a = defaults.maxZXRewrites,
           sizeof...(first) == 0
               ? "Compare this program with another compiler input using "
                 ":func:`verify`."
@@ -2990,6 +2992,7 @@ Args:
     max_steps: Execution steps per program.
     max_call_depth: Call depth per program.
     max_qubits: Qubits per program including workspace.
+    max_zx_rewrites: Budget for rewrites and residual summation across the ZX proof.
 
 Returns:
     A result that distinguishes global phase for coherent comparisons.

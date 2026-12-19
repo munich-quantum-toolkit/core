@@ -218,6 +218,7 @@ mqt\.core\.mlir\.__prefix__$:
         max_steps: int
         max_call_depth: int
         max_qubits: int
+        max_zx_rewrites: int
 
 mqt\.core\.mlir\.verify$:
     def verify(before: _CompilerInput, after: _CompilerInput, **kwargs: Unpack[_VerifyOptions]) -> VerificationResult:

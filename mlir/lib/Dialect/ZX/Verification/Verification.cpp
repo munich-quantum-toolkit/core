@@ -10,13 +10,11 @@
 
 #include "mqt/Dialect/ZX/Verification/Verification.h"
 
-#include "mqt/Conversion/QCOToZX/QCOToZX.h"
 #include "mqt/Dialect/QCO/Utils/VerificationVerdict.h"
 #include "mqt/Dialect/ZX/IR/Phase.h"
 #include "mqt/Dialect/ZX/IR/ZXOps.h"
 #include "mqt/Dialect/ZX/Transforms/Simplify.h"
 
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
@@ -519,21 +517,6 @@ classify(DiagramOp miter, size_t width, int64_t& remaining,
                  !miter.getScalarRadianOffsetAttr()
              ? Equivalent
              : EquivalentUpToGlobalPhase;
-}
-
-VerificationVerdict verify(func::FuncOp left, func::FuncOp right,
-                           int64_t maxRewrites) {
-  if (left.getNumResults() != right.getNumResults()) {
-    return VerificationVerdict::Unsupported;
-  }
-  detail::Lowering lowering;
-  auto a = lowering.lower(left);
-  auto b = a ? lowering.lower(right) : nullptr;
-  if (!b) {
-    return lowering.interrupted ? VerificationVerdict::Inconclusive
-                                : VerificationVerdict::Unsupported;
-  }
-  return detail::verifyOverlap(*a, *b, left.getNumResults(), maxRewrites);
 }
 
 static Value attach(ImplicitLocOpBuilder& builder, Value port) {
