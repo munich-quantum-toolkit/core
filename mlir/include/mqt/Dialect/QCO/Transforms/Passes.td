@@ -740,8 +740,11 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     of RZ rotations on the target become one RZZ with the summed angle.
 
     Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
-    Z frames can also pass through control wires. Phase corrections inside
-    modifier bodies stay local because they can become relative phases.
+    Z frames can also pass through control wires. With native RZ on every
+    site and a non-equatorial basis, a full iSWAP transfers each Z frame
+    to the opposite output. Inverse runtime angles cancel before reduction.
+    Phase corrections inside modifier bodies stay local because they can
+    become relative phases.
 
     Individual lowering fails if a required basis, entangler or decomposition
     is unavailable. The input may be modified on failure.
