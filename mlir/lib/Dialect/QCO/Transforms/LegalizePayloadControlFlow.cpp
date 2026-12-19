@@ -28,6 +28,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Pass/PassManager.h"
@@ -347,6 +348,53 @@ static void lowerRegisterSwitch(IndexSwitchOp op,
   }
 }
 
+/// Guard the body before static placement unrolls the indexed loop.
+static LogicalResult guardIndexedLoop(scf::WhileOp loop,
+                                      const mqt::CountedWhile& range,
+                                      PatternRewriter& rewriter) {
+  if (!range.canElideInduction || !loop.isDefinedOutsideOfLoop(range.step)) {
+    return failure();
+  }
+  const auto flag = range.active.getArgNumber();
+  TypeRange types = loop.getResultTypes();
+  if (llvm::any_of(types.take_front(flag), isLinearQubitType) ||
+      !llvm::all_of(types.drop_front(flag), isLinearQubitType) ||
+      !llvm::any_of(types.drop_front(flag), llvm::IsaPred<RankedTensorType>)) {
+    return failure();
+  }
+  auto loc = loop.getLoc();
+  auto counted =
+      scf::ForOp::create(rewriter, loc, loop.getInits().front(), range.upper,
+                         range.step, loop.getInits().drop_front());
+  ValueRange args = counted.getBody()->getArguments();
+  auto wires = args.drop_front(flag + 1);
+  rewriter.setInsertionPointToStart(counted.getBody());
+  auto branch = IfOp::create(rewriter, loc, args.slice(1, flag).getTypes(),
+                             wires.getTypes(), args[flag], wires);
+  scf::YieldOp::create(rewriter, loc, branch.getResults());
+
+  // Both arms thread the same wires. Only the active arm updates the state.
+  const auto addArm = [&](Region& region, ValueRange state) {
+    auto* block = rewriter.createBlock(&region, {}, wires.getTypes(),
+                                       SmallVector(wires.size(), loc));
+    SmallVector<Value> values(state);
+    llvm::append_range(values, block->getArguments());
+    return values;
+  };
+  auto yield = loop.getYieldOp();
+  auto inputs = addArm(branch.getThenRegion(), args.take_front(flag));
+  rewriter.mergeBlocks(loop.getAfterBody(), branch.thenBlock(), inputs);
+  rewriter.replaceOpWithNewOp<YieldOp>(yield, yield.getResults().drop_front());
+  auto forwarded = addArm(branch.getElseRegion(), args.slice(1, flag));
+  YieldOp::create(rewriter, loc, forwarded);
+
+  SmallVector<Value> results{loop.getInits().front()};
+  llvm::append_range(results, counted.getResults());
+  results.erase(results.begin() + flag);
+  rewriter.replaceOp(loop, results);
+  return success();
+}
+
 namespace {
 
 class UpliftStaticWhile final : public OpRewritePattern<scf::WhileOp> {
@@ -356,52 +404,34 @@ public:
 
   LogicalResult matchAndRewrite(scf::WhileOp loop,
                                 PatternRewriter& rewriter) const override {
-    if (support_->coversIteration(PayloadControlFeature::ConditionalLoop, loop,
+    const bool placement = !support_->supportsIndexedQubits() &&
+                           loop.getInits().size() == loop.getNumResults() + 1;
+    if (!placement &&
+        support_->coversIteration(PayloadControlFeature::ConditionalLoop, loop,
                                   loop.getStaticTripCount())) {
       return failure();
     }
-    auto condition = loop.getConditionOp();
-    auto comparison = condition.getCondition().getDefiningOp<arith::CmpIOp>();
-    if (!comparison ||
-        ValueRange(loop.getBeforeArguments()) != condition.getArgs()) {
+    auto range = mqt::matchCountedWhile(loop);
+    if (!range) {
       return failure();
     }
-    using Predicate = arith::CmpIPredicate;
-    auto predicate = comparison.getPredicate();
-    if (predicate != Predicate::slt && predicate != Predicate::sgt) {
+    const auto index = range->induction;
+    APInt lower, upper, stride;
+    if (!matchPattern(loop.getInits()[index], m_ConstantInt(&lower)) ||
+        !matchPattern(range->upper, m_ConstantInt(&upper)) ||
+        !matchPattern(range->step, m_ConstantInt(&stride))) {
       return failure();
     }
-    auto induction = dyn_cast<BlockArgument>(predicate == Predicate::slt
-                                                 ? comparison.getLhs()
-                                                 : comparison.getRhs());
-    if (!induction || induction.getOwner() != loop.getBeforeBody()) {
-      return failure();
-    }
-    const auto index = induction.getArgNumber();
-    auto increment =
-        loop.getYieldOp().getOperand(index).getDefiningOp<arith::AddIOp>();
-    if (!increment) {
-      return failure();
-    }
-    auto bodyInduction = loop.getAfterArguments()[index];
-    auto step = increment.getLhs() == bodyInduction ? increment.getRhs()
-                                                    : increment.getLhs();
-    const auto lower =
-        getConstantAPIntValue(getAsOpFoldResult(loop.getInits()[index]));
-    const auto upper = getConstantAPIntValue(
-        getAsOpFoldResult(predicate == Predicate::slt ? comparison.getRhs()
-                                                      : comparison.getLhs()));
-    const auto stride = getConstantAPIntValue(getAsOpFoldResult(step));
-    if (!lower || !upper || !stride || !stride->first.isStrictlyPositive()) {
-      return failure();
+    if (range->active) {
+      return placement ? guardIndexedLoop(loop, *range, rewriter) : failure();
     }
 
     // A wrapping while counter is not a finite counted loop. Use wider
     // arithmetic to prove that even its final increment stays representable.
-    const auto width = lower->first.getBitWidth();
-    const auto start = lower->first.sext(width + 2);
-    const auto end = upper->first.sext(width + 2);
-    const auto incrementValue = stride->first.sext(width + 2);
+    const auto width = lower.getBitWidth();
+    const auto start = lower.sext(width + 2);
+    const auto end = upper.sext(width + 2);
+    const auto incrementValue = stride.sext(width + 2);
     const auto iterations =
         start.slt(end) ? (end - start + incrementValue - 1).sdiv(incrementValue)
                        : llvm::APInt(width + 2, 0);
@@ -410,10 +440,8 @@ public:
       return failure();
     }
 
-    SmallVector<OpOperand*> exitUses;
-    for (OpOperand& use : loop.getResult(index).getUses()) {
-      exitUses.push_back(&use);
-    }
+    auto exitUses = llvm::to_vector(
+        llvm::make_pointer_range(loop.getResult(index).getUses()));
     auto counted = scf::upliftWhileToForLoop(rewriter, loop);
     if (failed(counted)) {
       return failure();

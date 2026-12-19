@@ -186,7 +186,7 @@ TEST_F(CompilerPipelineTest, OpenQASM3PreservesIndexedLoopControl) {
   }
 }
 
-TEST_F(CompilerPipelineTest, OpenQASM3ChecksBranchLimitsForIndexedBreak) {
+TEST_F(CompilerPipelineTest, OpenQASM3ChecksTargetLimitsForIndexedBreak) {
   auto program = QCProgram::fromOpenQASMString(R"qasm(
     OPENQASM 3;
     include "stdgates.inc";
@@ -204,20 +204,31 @@ TEST_F(CompilerPipelineTest, OpenQASM3ChecksBranchLimitsForIndexedBreak) {
   const auto target = llvm::cantFail(
       CompilerTarget::create(3, CompilerTarget::Connectivity::allToAll(),
                              CompilerTarget::NativeOperations::unrestricted()));
-  for (const bool unitaryOnly : {false, true}) {
+  for (auto [limit, unitaryOnly] :
+       {std::pair{3U, false}, std::pair{2U, false}, std::pair{3U, true}}) {
     ProgramCapability branch{.id = "forward-branching"};
     if (unitaryOnly) {
       branch.constraints.push_back({.id = "unitary-only-branches", .value = 1});
     }
-    const auto payload = llvm::cantFail(
-        PayloadSpecification::create({.id = "openqasm", .version = "3.1"},
-                                     {{.id = "counted-iteration"}, branch}));
+    const auto payload = llvm::cantFail(PayloadSpecification::create(
+        {.id = "openqasm", .version = "3.1"},
+        {
+            {
+                .id = "counted-iteration",
+                .constraints = {{.id = "max-iteration-count", .value = limit}},
+            },
+            branch,
+        }));
     auto copy = program->copy();
     attachTargetEnvironment(copy.module(), {target, payload});
     auto output = std::move(copy).intoOpenQASM3();
-    ASSERT_EQ(succeeded(output), !unitaryOnly);
+    ASSERT_EQ(succeeded(output), !unitaryOnly && limit >= 3);
     if (succeeded(output)) {
       expectSampleAfterReimport(*output, "100");
+      auto compiled = runDefaultPipeline(program->copy(),
+                                         TargetEnvironment(target, payload));
+      MQT_ASSERT_SUCCESS(compiled);
+      expectSampleAfterReimport(std::get<OpenQASMProgram>(*compiled), "100");
     }
   }
 }

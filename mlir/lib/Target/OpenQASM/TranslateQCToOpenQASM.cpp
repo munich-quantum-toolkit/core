@@ -69,7 +69,6 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
@@ -2344,6 +2343,21 @@ private:
             .hasNoSignedWrap()) {
       return true;
     }
+    // Only the bits matter for loop-carried storage. Follow branch yields
+    // because equal affine expressions can survive a join and feed an index.
+    auto value = operation->getResult(0);
+    while (value.hasOneUse()) {
+      auto& use = *value.use_begin();
+      auto yield = dyn_cast<scf::YieldOp>(use.getOwner());
+      if (!yield) {
+        break;
+      }
+      auto* parent = yield->getParentOp();
+      if (isa<scf::ForOp, scf::WhileOp>(parent)) {
+        return false;
+      }
+      value = parent->getResult(use.getOperandNumber());
+    }
     if (!ranges) {
       ranges.emplace();
       ranges->load<dataflow::DeadCodeAnalysis>();
@@ -3171,6 +3185,12 @@ private:
       if (failed(type) || failed(expression)) {
         return failure();
       }
+      // Only parallel assignments need snapshots of the old values.
+      if (values.size() == 1) {
+        *output << valueNames.at(destinations.front()) << " = " << *expression
+                << ";\n";
+        return success();
+      }
       auto name = uniqueName("tmp", nextScalar);
       needsExplicitOutputs_ |= controlDepth_ == 0;
       *output << *type << ' ' << name << " = " << *expression << ";\n";
@@ -3457,12 +3477,16 @@ private:
     }
 
     const auto induction = uniqueName("i", nextLoop);
-    valueNames.try_emplace(body.getArgument(0), induction);
+    valueNames.try_emplace(body.getArgument(0),
+                           increment != nullptr &&
+                                   lowerBound.getType().isInteger(64)
+                               ? "uint[64](" + induction + ")"
+                               : induction);
 
-    auto forOp = dyn_cast<scf::ForOp>(loop);
-    if (failed(checkLoop(loop, mqt::PayloadControlFeature::CountedIteration,
-                         forOp ? mqt::getExactConstantTripCount(forOp)
-                               : std::nullopt))) {
+    if (increment == nullptr && controlSupport_ &&
+        failed(checkLoop(
+            loop, mqt::PayloadControlFeature::CountedIteration,
+            mqt::getExactConstantTripCount(cast<scf::ForOp>(loop))))) {
       return failure();
     }
     ++controlDepth_;
@@ -3479,17 +3503,22 @@ private:
                                    : nullptr))) {
       return failure();
     }
+    // Snapshot the exit decision before replacing any carried values.
+    std::string flag;
     if (active) {
-      // Snapshot the exit decision before replacing any carried values.
-      SmallVector<Value> locals(results);
-      locals.push_back(active);
-      if (failed(declareLocals(active)) ||
-          failed(assignEdge(locals, yielded, terminator))) {
+      auto condition = emitExpression(yielded.back());
+      if (failed(condition)) {
         return failure();
       }
-      *output << "if (!" << valueNames.at(active) << ") { break; }\n";
-    } else if (failed(assignEdge(results, yielded, terminator))) {
+      flag = uniqueName("active", nextScalar);
+      *output << "bool " << flag << " = " << *condition << ";\n";
+      yielded = yielded.drop_back();
+    }
+    if (failed(assignEdge(results, yielded, terminator))) {
       return failure();
+    }
+    if (active) {
+      *output << "if (!" << flag << ") { break; }\n";
     }
     output->unindent();
     *output << "}\n";
@@ -3500,73 +3529,36 @@ private:
     return success();
   }
 
-  /// Recover a counted loop with an optional early exit.
-  ///
-  /// The before region must only test the range and the continuation flag.
-  /// The final induction value is unavailable outside an OpenQASM for loop.
-  [[nodiscard]] std::optional<LogicalResult>
-  tryEmitCountedLoop(scf::WhileOp loop) {
-    auto before = loop.getBeforeArguments();
-    auto after = loop.getAfterArguments();
-    if (after.empty() || !after.front().getType().isIndex() ||
-        !loop.getResult(0).use_empty()) {
-      return std::nullopt;
-    }
-    auto condition = loop.getConditionOp();
-    Value test = condition.getCondition();
-    Value active;
-    if (auto both = test.getDefiningOp<arith::AndIOp>()) {
-      if (before.empty() || both->getBlock() != loop.getBeforeBody() ||
-          !matchPattern(loop.getInits().back(), m_One())) {
-        return std::nullopt;
-      }
-      active = before.back();
-      if (both.getLhs() != active && both.getRhs() != active) {
-        return std::nullopt;
-      }
-      test = both.getLhs() == active ? both.getRhs() : both.getLhs();
-      before = before.drop_back();
-    }
-    auto compare = test.getDefiningOp<arith::CmpIOp>();
-    if (!compare || compare.getPredicate() != arith::CmpIPredicate::slt ||
-        !llvm::equal(condition.getArgs(), before) ||
-        compare.getLhs() != before.front() ||
-        !loop.isDefinedOutsideOfLoop(compare.getRhs()) ||
-        !llvm::hasNItems(*loop.getBeforeBody(), active ? 3U : 2U)) {
-      return std::nullopt;
-    }
-    auto next =
-        loop.getYieldOp().getResults().front().getDefiningOp<arith::AddIOp>();
-    if (!next || next.getLhs() != after.front() || !next.hasNoSignedWrap()) {
-      return std::nullopt;
-    }
-    const auto step = getConstantIntValue(next.getRhs());
-    if (!step || *step <= 0) {
-      return std::nullopt;
+  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp loop) {
+    auto range = mqt::matchCountedWhile(loop);
+    if (!range || !range->canElideInduction ||
+        (range->active && range->active != loop.getBeforeArguments().back())) {
+      return emitConditionalLoop(loop);
     }
     auto lower = loop.getInits().front();
-    auto upper = compare.getRhs();
+    auto upper = range->upper;
     if (controlSupport_) {
       const bool guarded =
           !getConstantIntValue(lower) || !getConstantIntValue(upper);
       const auto depth = controlDepth_ + (guarded ? 2 : 1);
+      // An early exit can only reduce the iteration count.
+      const auto count =
+          constantTripCount(lower, upper, range->step,
+                            /*isSigned=*/true, scf::computeUbMinusLb);
       if (!controlSupport_->coversIteration(
-              mqt::PayloadControlFeature::CountedIteration, depth,
-              std::nullopt) ||
-          (active && !controlSupport_->coversBranch(Value{}, depth + 1,
-                                                    [] { return false; }))) {
-        return std::nullopt;
+              mqt::PayloadControlFeature::CountedIteration, depth, count) ||
+          (range->active && !controlSupport_->coversBranch(
+                                Value{}, depth + 1, [] { return false; }))) {
+        return emitConditionalLoop(loop);
       }
     }
-    return emitCountedLoop(*loop.getAfterBody(), lower, upper, *step,
-                           loop.getInits().slice(1, after.size() - 1), active,
-                           next);
+    return emitCountedLoop(
+        *loop.getAfterBody(), lower, upper, *getConstantIntValue(range->step),
+        loop.getInits().slice(1, loop.getNumResults() - 1), range->active,
+        loop.getYieldOp().getOperand(0).getDefiningOp());
   }
 
-  [[nodiscard]] LogicalResult emitWhile(scf::WhileOp whileOp) {
-    if (auto result = tryEmitCountedLoop(whileOp)) {
-      return *result;
-    }
+  [[nodiscard]] LogicalResult emitConditionalLoop(scf::WhileOp whileOp) {
     llvm::SaveAndRestore depthGuard(controlDepth_);
     auto& before = whileOp.getBefore().front();
     auto& after = whileOp.getAfter().front();

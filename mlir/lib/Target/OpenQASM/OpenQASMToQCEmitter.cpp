@@ -49,13 +49,14 @@
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/SaveAndRestore.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -226,8 +227,7 @@ private:
   /// Arguments of the gate definition whose body is being emitted.
   ValueRange gateParameters_;
   ValueRange gateQubits_;
-  SmallVector<frontend::ScalarId> breakSlots;
-  SmallVector<Value> breakPrefix;
+  ArrayRef<frontend::ScalarId> breakSlots;
   bool flowReachable = true;
 
   using StateSlot = frontend::ScalarId;
@@ -306,52 +306,64 @@ private:
     });
   }
 
-  Value emitProvenIndexExpression(frontend::ExpressionId id) {
-    // The affine proof covers every intermediate signed index, even when
-    // an early exit hides the induction range from MLIR range analysis.
-    constexpr auto noWrap = arith::IntegerOverflowFlags::nsw;
-    const auto& expression = program.expressions.at(id);
-    switch (expression.kind) {
-    case frontend::ExpressionKind::Constant: {
-      const auto value =
-          expression.type == frontend::ScalarType::Uint
-              ? static_cast<int64_t>(std::get<uint64_t>(expression.constant))
-              : std::get<int64_t>(expression.constant);
-      return arith::ConstantIndexOp::create(builder, value);
-    }
-    case frontend::ExpressionKind::Variable: {
-      const auto induction = provenInductionValues.find(expression.variable);
-      if (induction == provenInductionValues.end()) {
-        llvm_unreachable("proven index refers to an inactive induction");
-      }
-      return induction->second;
-    }
-    case frontend::ExpressionKind::Cast:
-      return emitProvenIndexExpression(expression.lhs);
-    case frontend::ExpressionKind::Negate: {
-      auto zero = arith::ConstantIndexOp::create(builder, 0);
-      auto operand = emitProvenIndexExpression(expression.lhs);
-      return arith::SubIOp::create(builder, zero, operand, noWrap);
-    }
-    case frontend::ExpressionKind::Add:
-    case frontend::ExpressionKind::Subtract:
-    case frontend::ExpressionKind::Multiply: {
-      auto lhs = emitProvenIndexExpression(expression.lhs);
-      auto rhs = emitProvenIndexExpression(expression.rhs);
+  static APInt integerBits(const frontend::ScalarExpression& expr) {
+    return {64, expr.type == frontend::ScalarType::Uint
+                    ? std::get<uint64_t>(expr.constant)
+                    : static_cast<uint64_t>(std::get<int64_t>(expr.constant))};
+  }
+
+  Value emitProvenIndexExpression(frontend::ExpressionId root, Type type) {
+    // Expanded affine aliases share subexpressions within this insertion point.
+    llvm::SmallDenseMap<frontend::ExpressionId, Value> values;
+    ArithIndexingBuilder index(builder, builder.getLoc());
+    using frontend::ExpressionKind;
+    const auto emit = [&](auto&& self, frontend::ExpressionId id) -> Value {
+      const auto operand = [&](frontend::ExpressionId child) {
+        if (auto value = values.lookup(child)) {
+          return value;
+        }
+        auto value = self(self, child);
+        values.try_emplace(child, value);
+        return value;
+      };
+      const auto& expression = program.expressions.at(id);
       switch (expression.kind) {
-      case frontend::ExpressionKind::Add:
-        return arith::AddIOp::create(builder, lhs, rhs, noWrap);
-      case frontend::ExpressionKind::Subtract:
-        return arith::SubIOp::create(builder, lhs, rhs, noWrap);
-      case frontend::ExpressionKind::Multiply:
-        return arith::MulIOp::create(builder, lhs, rhs, noWrap);
-      default:
-        llvm_unreachable("not a proven affine binary expression");
+      case ExpressionKind::Constant:
+        return arith::ConstantOp::create(
+            builder, builder.getIntegerAttr(type, integerBits(expression)));
+      case ExpressionKind::Variable: {
+        auto iv = provenInductionValues.at(expression.variable);
+        if (iv.getType() == type) {
+          return iv;
+        }
+        return arith::IndexCastOp::create(builder, type, iv);
       }
-    }
-    default:
-      llvm_unreachable("semantic analysis produced a non-affine expression");
-    }
+      case ExpressionKind::Cast:
+        return operand(expression.lhs);
+      case ExpressionKind::Negate: {
+        auto zero =
+            arith::ConstantOp::create(builder, builder.getIntegerAttr(type, 0));
+        auto rhs = operand(expression.lhs);
+        return index.sub(zero, rhs);
+      }
+      case ExpressionKind::Add:
+      case ExpressionKind::Subtract:
+      case ExpressionKind::Multiply: {
+        auto lhs = operand(expression.lhs);
+        auto rhs = operand(expression.rhs);
+        if (expression.kind == ExpressionKind::Add) {
+          return index.add(lhs, rhs);
+        }
+        if (expression.kind == ExpressionKind::Subtract) {
+          return index.sub(lhs, rhs);
+        }
+        return index.mul(lhs, rhs);
+      }
+      default:
+        llvm_unreachable("semantic analysis produced a non-affine expression");
+      }
+    };
+    return emit(emit, root);
   }
 
   [[nodiscard]] bool preflight() {
@@ -937,7 +949,8 @@ private:
         indices[position] = registerIndex(reference.index);
         continue;
       }
-      indices[position] = emitProvenIndexExpression(*reference.provenIndex);
+      indices[position] = emitProvenIndexExpression(*reference.provenIndex,
+                                                    builder.getIndexType());
     }
     return indices;
   }
@@ -1381,7 +1394,8 @@ private:
           builder, static_cast<int64_t>(reference.index));
     }
     if (reference.provenInBounds) {
-      return emitProvenIndexExpression(*reference.dynamicIndex);
+      return emitProvenIndexExpression(*reference.dynamicIndex,
+                                       builder.getIndexType());
     }
     auto index = emitClassicalIndex(
         *reference.dynamicIndex,
@@ -1521,66 +1535,55 @@ private:
     llvm_unreachable("unknown condition kind");
   }
 
-  void collectMutations(const frontend::StatementId id,
-                        llvm::DenseSet<StateSlot>& mutationKeys,
-                        SmallVectorImpl<StateSlot>& mutations) const {
-    const auto& statement = program.statements.at(id);
-    std::visit(
-        [&](const auto& data) {
-          using T = std::decay_t<decltype(data)>;
-          if constexpr (std::is_same_v<T,
-                                       frontend::ScalarDeclarationStatement> ||
-                        std::is_same_v<T,
-                                       frontend::ScalarAssignmentStatement>) {
-            if (scalarValues.at(data.scalar) &&
-                mutationKeys.insert(data.scalar).second) {
-              mutations.push_back(data.scalar);
-            }
-          } else if constexpr (std::is_same_v<T, frontend::IfStatement>) {
-            for (const auto nested : data.thenStatements) {
-              collectMutations(nested, mutationKeys, mutations);
-            }
-            for (const auto nested : data.elseStatements) {
-              collectMutations(nested, mutationKeys, mutations);
-            }
-          } else if constexpr (std::is_same_v<T, frontend::ForStatement> ||
-                               std::is_same_v<T, frontend::WhileStatement>) {
-            for (const auto nested : data.body) {
-              collectMutations(nested, mutationKeys, mutations);
-            }
-          } else if constexpr (std::is_same_v<T, frontend::SwitchStatement>) {
-            for (const auto& switchCase : data.cases) {
-              for (const auto nested : switchCase.body) {
-                collectMutations(nested, mutationKeys, mutations);
-              }
-            }
-            for (const auto nested : data.defaultStatements) {
-              collectMutations(nested, mutationKeys, mutations);
-            }
-          }
-        },
-        statement.data);
-  }
+  enum class Jump : uint8_t { None, Continue, Break };
 
-  [[nodiscard]] SmallVector<StateSlot>
-  mutatedState(ArrayRef<frontend::StatementId> statements) const {
-    llvm::DenseSet<StateSlot> mutationKeys;
-    SmallVector<StateSlot> mutations;
-    for (const auto statement : statements) {
-      collectMutations(statement, mutationKeys, mutations);
-    }
-    llvm::sort(mutations);
-    return mutations;
+  /// Mutations escape nested loops, jumps only affect the innermost loop.
+  [[nodiscard]] std::pair<SmallVector<StateSlot, 8>, Jump>
+  analyzeBody(const auto& root) const {
+    using namespace frontend;
+    llvm::SmallSetVector<StateSlot, 8> mutations;
+    const auto visit = [&](auto&& self, const auto& data, Jump& jump) -> void {
+      const auto walk = [&](ArrayRef<StatementId> body, Jump& control) {
+        for (auto id : body) {
+          std::visit([&](const auto& child) { self(self, child, control); },
+                     program.statements.at(id).data);
+        }
+      };
+      using T = std::decay_t<decltype(data)>;
+      if constexpr (std::is_same_v<T, ScalarDeclarationStatement> ||
+                    std::is_same_v<T, ScalarAssignmentStatement>) {
+        if (scalarValues.at(data.scalar)) {
+          mutations.insert(data.scalar);
+        }
+      } else if constexpr (std::is_same_v<T, IfStatement>) {
+        walk(data.thenStatements, jump);
+        walk(data.elseStatements, jump);
+      } else if constexpr (std::is_same_v<T, SwitchStatement>) {
+        for (const auto& branch : data.cases) {
+          walk(branch.body, jump);
+        }
+        walk(data.defaultStatements, jump);
+      } else if constexpr (std::is_same_v<T, ForStatement> ||
+                           std::is_same_v<T, WhileStatement>) {
+        Jump nested = Jump::None;
+        walk(data.body, nested);
+      } else if constexpr (std::is_same_v<T, BreakStatement>) {
+        jump = Jump::Break;
+      } else if constexpr (std::is_same_v<T, ContinueStatement>) {
+        jump = std::max(jump, Jump::Continue);
+      } else if constexpr (std::is_same_v<T, ArrayRef<StatementId>>) {
+        walk(data, jump);
+      }
+    };
+    Jump jump = Jump::None;
+    visit(visit, root, jump);
+    return {mutations.takeVector(), jump};
   }
 
   [[nodiscard]] SmallVector<Value>
   stateValues(ArrayRef<StateSlot> slots) const {
-    SmallVector<Value> values;
-    values.reserve(slots.size());
-    for (const auto& slot : slots) {
-      values.push_back(scalarValues.at(slot));
-    }
-    return values;
+    return llvm::map_to_vector(
+        slots, [&](StateSlot slot) { return scalarValues.at(slot); });
   }
 
   void setScalarValue(StateSlot slot, Value value) {
@@ -1669,10 +1672,8 @@ private:
             emitWhile(data);
           } else if constexpr (std::is_same_v<T, frontend::BreakStatement> ||
                                std::is_same_v<T, frontend::ContinueStatement>) {
-            auto state = breakPrefix;
-            llvm::append_range(state, stateValues(breakSlots));
             activeLoop->branch(std::is_same_v<T, frontend::ContinueStatement>,
-                               state);
+                               stateValues(breakSlots));
             flowReachable = false;
           } else if constexpr (std::is_same_v<T, frontend::SwitchStatement>) {
             emitSwitch(data);
@@ -2272,30 +2273,6 @@ private:
     }
   }
 
-  [[nodiscard]] bool
-  hasLoopJump(ArrayRef<frontend::StatementId> statements) const {
-    return llvm::any_of(statements, [&](auto id) {
-      return std::visit(
-          [&](const auto& data) -> bool {
-            using T = std::decay_t<decltype(data)>;
-            if constexpr (std::is_same_v<T, frontend::BreakStatement> ||
-                          std::is_same_v<T, frontend::ContinueStatement>) {
-              return true;
-            } else if constexpr (std::is_same_v<T, frontend::IfStatement>) {
-              return hasLoopJump(data.thenStatements) ||
-                     hasLoopJump(data.elseStatements);
-            } else if constexpr (std::is_same_v<T, frontend::SwitchStatement>) {
-              return hasLoopJump(data.defaultStatements) ||
-                     llvm::any_of(data.cases, [&](const auto& branch) {
-                       return hasLoopJump(branch.body);
-                     });
-            }
-            return false;
-          },
-          program.statements.at(id).data);
-    });
-  }
-
   void emitCFGIf(Value condition, ArrayRef<StateSlot> slots,
                  function_ref<void()> thenBody, function_ref<void()> elseBody) {
     const auto scalarCheckpoint = scalarUpdates_.size();
@@ -2346,12 +2323,8 @@ private:
     if (!condition) {
       return;
     }
-    SmallVector<frontend::StatementId> nestedStatements(
-        conditional.thenStatements.begin(), conditional.thenStatements.end());
-    nestedStatements.append(conditional.elseStatements.begin(),
-                            conditional.elseStatements.end());
-    const auto slots = mutatedState(nestedStatements);
-    if (activeLoop != nullptr && hasLoopJump(nestedStatements)) {
+    const auto [slots, jump] = analyzeBody(conditional);
+    if (jump != Jump::None) {
       emitCFGIf(
           condition, slots, [&] { emitStatements(conditional.thenStatements); },
           [&] { emitStatements(conditional.elseStatements); });
@@ -2393,103 +2366,51 @@ private:
 
   [[nodiscard]] std::optional<int64_t>
   constantRangeTripCount(const frontend::ForStatement& loop) const {
-    const auto& startExpression = program.expressions.at(loop.start);
-    const auto& stepExpression = program.expressions.at(loop.step);
-    const auto& stopExpression = program.expressions.at(loop.stop);
-    if (startExpression.kind != frontend::ExpressionKind::Constant ||
-        stepExpression.kind != frontend::ExpressionKind::Constant ||
-        stopExpression.kind != frontend::ExpressionKind::Constant) {
+    const auto& first = program.expressions.at(loop.start);
+    const auto& stride = program.expressions.at(loop.step);
+    const auto& last = program.expressions.at(loop.stop);
+    using frontend::ExpressionKind;
+    using frontend::ScalarType;
+    if (first.kind != ExpressionKind::Constant ||
+        last.kind != ExpressionKind::Constant ||
+        stride.kind != ExpressionKind::Constant) {
       return std::nullopt;
     }
-    const bool unsignedEndpoints =
-        startExpression.type == frontend::ScalarType::Uint ||
-        stopExpression.type == frontend::ScalarType::Uint;
-    const auto constantBits = [](const frontend::ScalarExpression& expression) {
-      const auto bits =
-          expression.type == frontend::ScalarType::Uint
-              ? std::get<uint64_t>(expression.constant)
-              : static_cast<uint64_t>(std::get<int64_t>(expression.constant));
-      return APInt(64, bits);
-    };
-    const auto start = constantBits(startExpression);
-    const auto stop = constantBits(stopExpression);
-    const bool unsignedStep = stepExpression.type == frontend::ScalarType::Uint;
-    const auto step = constantBits(stepExpression);
+    auto start = integerBits(first);
+    auto stop = integerBits(last);
+    auto step = integerBits(stride);
     if (step.isZero()) {
       return std::nullopt;
     }
-    const bool positive = unsignedStep || !step.isNegative();
-    bool nonempty = false;
-    if (positive) {
-      nonempty = unsignedEndpoints ? start.ule(stop) : start.sle(stop);
-    } else {
-      nonempty = unsignedEndpoints ? start.uge(stop) : start.sge(stop);
+    if (stride.type == ScalarType::Int && step.isNegative()) {
+      std::swap(start, stop);
+      step = -step;
     }
-    if (!nonempty) {
+    const bool isUnsigned =
+        first.type == ScalarType::Uint || last.type == ScalarType::Uint;
+    if (isUnsigned ? start.ugt(stop) : start.sgt(stop)) {
       return 0;
     }
-    const auto distance = positive ? stop - start : start - stop;
-    const auto absoluteStep = positive ? step : -step;
-    const auto quotient = distance.udiv(absoluteStep);
+    const auto quotient = (stop - start).udiv(step);
     if (quotient.uge(APInt::getSignedMaxValue(64))) {
       return std::nullopt;
     }
     return static_cast<int64_t>(quotient.getZExtValue()) + 1;
   }
 
-  [[nodiscard]] std::array<Value, 3>
-  emitRange(const frontend::ForStatement& loop) {
-    auto start = emitExpression(loop.start);
-    auto step = emitExpression(loop.step);
-    auto stop = emitExpression(loop.stop);
-    return {start, step, stop};
-  }
-
-  [[nodiscard]] Value rangeIsAscending(const frontend::ForStatement& loop,
-                                       Value step) {
-    if (program.expressions.at(loop.step).type == frontend::ScalarType::Uint) {
-      return builder.boolConstant(true);
-    }
-    return arith::CmpIOp::create(builder, arith::CmpIPredicate::sgt, step,
-                                 builder.intConstant(0));
-  }
-
-  [[nodiscard]] Value rangeIsNonempty(const frontend::ForStatement& loop,
-                                      Value start, Value stop,
-                                      Value ascending) {
-    const bool isUnsigned =
-        program.expressions.at(loop.start).type == frontend::ScalarType::Uint ||
-        program.expressions.at(loop.stop).type == frontend::ScalarType::Uint;
-    auto forward = arith::CmpIOp::create(builder,
-                                         isUnsigned ? arith::CmpIPredicate::ule
-                                                    : arith::CmpIPredicate::sle,
-                                         start, stop);
-    auto backward = arith::CmpIOp::create(
-        builder,
-        isUnsigned ? arith::CmpIPredicate::uge : arith::CmpIPredicate::sge,
-        start, stop);
-    return arith::SelectOp::create(builder, ascending, forward, backward);
-  }
-
-  /// The unsigned distance fits in 64 bits even across zero.
-  ///
-  /// A wrapping final increment is unused when the remaining distance is
-  /// smaller than the step.
-  [[nodiscard]] std::array<Value, 2> advanceRange(Value current, Value step,
-                                                  Value stop, Value ascending) {
-    auto forward = arith::SubIOp::create(builder, stop, current);
-    auto backward = arith::SubIOp::create(builder, current, stop);
-    auto remaining =
-        arith::SelectOp::create(builder, ascending, forward, backward);
-    auto negativeStep =
-        arith::SubIOp::create(builder, builder.intConstant(0), step);
+  /// Use unsigned distance even across zero. A wrapping final increment
+  /// is unused when the remaining distance is smaller than the step.
+  Value canAdvance(Value current, Value step, Value stop, Value ascending,
+                   Value active) {
+    ArithBuilder math(builder, builder.getLoc());
+    auto forward = math.sub(stop, current);
+    auto backward = math.sub(current, stop);
+    auto remaining = math.select(ascending, forward, backward);
     auto magnitude =
-        arith::SelectOp::create(builder, ascending, step, negativeStep);
-    return {
-        arith::AddIOp::create(builder, current, step),
-        arith::CmpIOp::create(builder, arith::CmpIPredicate::uge, remaining,
-                              magnitude),
-    };
+        math.select(ascending, step, math.sub(builder.intConstant(0), step));
+    Value inRange = arith::CmpIOp::create(builder, arith::CmpIPredicate::uge,
+                                          remaining, magnitude);
+    return active ? math._and(inRange, active) : inRange;
   }
 
   void bindArrayElement(const frontend::ForStatement& loop, Value view,
@@ -2507,176 +2428,166 @@ private:
       emitEmptySelection(loop.iterable->indices);
       return;
     }
-    const bool jumps = hasLoopJump(loop.body);
-    // Keep integer loop state for consumers that cannot carry index values
-    // through a while loop, unless qubit indexing needs the counted range.
-    if (jumps && !(loop.provenPositiveRange && loop.indexesQubits)) {
-      emitLoopWithJumps(loop);
-      return;
-    }
-    const auto slots = mutatedState(loop.body);
+    const auto [slots, jump] = analyzeBody(ArrayRef(loop.body));
     const auto initialValues = stateValues(slots);
     const auto scalarCheckpoint = scalarUpdates_.size();
-    const auto emitCountedLoop =
-        [&](Value lowerBound, Value upperBound, Value step,
-            function_ref<void(Value)> bindInductionVariable) {
-          auto forOp = scf::ForOp::create(builder, lowerBound, upperBound, step,
-                                          initialValues);
-          {
-            OpBuilder::InsertionGuard guard(builder);
-            auto* body = forOp.getBody();
-            if (!body->empty()) {
-              body->back().erase();
-            }
-            builder.setInsertionPointToEnd(body);
-            restoreScalars(scalarCheckpoint);
-            assignState(slots, forOp.getRegionIterArgs());
-            bindInductionVariable(forOp.getInductionVar());
-            emitStatements(loop.body);
-            if (emissionFailed) {
-              return;
-            }
-            scf::YieldOp::create(builder, stateValues(slots));
-          }
-          restoreScalars(scalarCheckpoint);
-          assignState(slots, forOp.getResults());
-        };
-
-    if (loop.iterable || loop.provenPositiveRange) {
-      Value view;
-      if (loop.iterable) {
-        view = emitArrayView(loop.iterable->array, loop.iterable->indices);
-        if (!view) {
-          return;
-        }
+    const auto emitBody =
+        [&](ValueRange args) -> FailureOr<SmallVector<Value>> {
+      assignState(slots, args);
+      if (jump == Jump::None) {
+        emitStatements(loop.body);
+        return stateValues(slots);
       }
-      auto start = view ? arith::ConstantIndexOp::create(builder, 0).getResult()
-                        : emitProvenIndexExpression(loop.start);
-      auto step = view ? arith::ConstantIndexOp::create(builder, 1).getResult()
-                       : emitProvenIndexExpression(loop.step);
-      Value exclusiveStop;
-      if (view) {
-        exclusiveStop = builder.createOrFold<memref::DimOp>(view, 0);
+      auto cfg =
+          QCProgramBuilder::LoopBuilder::forBody(builder, args.getTypes());
+      return emitJumpBody(cfg, loop.body, slots);
+    };
+    // A dynamic inclusive range carries its bounds check on the back edge.
+    // Counted loops test the exclusive upper bound in the header.
+    const auto emitLoop = [&](Value lower, Value upper, Value step,
+                              function_ref<void(Value)> bind,
+                              Value ascending = {}, Value nonempty = {}) {
+      ValueRange results;
+      if (!ascending && (jump == Jump::None ||
+                         (jump == Jump::Continue && loop.indexesQubits))) {
+        auto forOp = scf::ForOp::create(
+            builder, lower, upper, step, initialValues,
+            [&](OpBuilder&, Location, Value iv, ValueRange args) {
+              bind(iv);
+              auto state = emitBody(args);
+              if (!emissionFailed) {
+                scf::YieldOp::create(
+                    builder, ValueRange(*state).take_back(slots.size()));
+              }
+            });
+        results = forOp.getResults();
       } else {
-        auto stop = emitProvenIndexExpression(loop.stop);
-        exclusiveStop = builder.createOrFold<arith::AddIOp>(
-            stop, arith::ConstantIndexOp::create(builder, 1),
-            arith::IntegerOverflowFlags::nsw);
-      }
-      const auto bind = [&](Value induction) {
-        if (view) {
-          bindArrayElement(loop, view, induction);
-          return;
-        }
-        provenInductionValues[loop.inductionVariable] = induction;
-        setScalarValue(loop.inductionVariable,
-                       arith::IndexCastOp::create(builder, builder.getI64Type(),
-                                                  induction));
-      };
-      if (!jumps) {
-        emitCountedLoop(start, exclusiveStop, step, bind);
-      } else {
-        // Keep the signed range test and the break flag separate. The
-        // exporter can recover the counted range without guessing the
-        // bounds of a mutable integer or iterating past an early exit.
-        SmallVector<Value> initial{start};
+        SmallVector<Value> initial{lower};
         llvm::append_range(initial, initialValues);
-        initial.push_back(builder.boolConstant(true));
+        initial.push_back(nonempty ? nonempty : builder.boolConstant(true));
         auto whileOp = scf::WhileOp::create(
             builder, ValueRange(initial).drop_back().getTypes(), initial,
-            [&](OpBuilder& nested, Location loc, ValueRange args) {
-              auto inRange =
-                  arith::CmpIOp::create(nested, loc, arith::CmpIPredicate::slt,
-                                        args.front(), exclusiveStop);
-              auto active =
-                  arith::AndIOp::create(nested, loc, inRange, args.back());
-              scf::ConditionOp::create(nested, loc, active, args.drop_back());
+            [&](OpBuilder&, Location, ValueRange args) {
+              Value active = args.back();
+              if (!ascending) {
+                ArithBuilder math(builder, builder.getLoc());
+                active = math._and(math.slt(args.front(), upper), active);
+              }
+              scf::ConditionOp::create(builder, active, args.drop_back());
             },
             [&](OpBuilder&, Location, ValueRange args) {
-              assignState(slots, args.drop_front());
-              bind(args.front());
-              auto cfg = QCProgramBuilder::LoopBuilder::forBody(
-                  builder, args.drop_front().getTypes());
-              auto results = emitJumpBody(cfg, loop.body, slots, {});
-              if (failed(results)) {
+              auto iv = args.front();
+              bind(iv);
+              auto state = emitBody(args.drop_front());
+              if (emissionFailed) {
                 return;
               }
-              auto next =
-                  arith::AddIOp::create(builder, args.front(), step,
-                                        arith::IntegerOverflowFlags::nsw);
-              results->push_back(results->front());
-              results->front() = next;
-              scf::YieldOp::create(builder, *results);
+              using Flags = arith::IntegerOverflowFlags;
+              auto next = arith::AddIOp::create(
+                  builder, iv, step, ascending ? Flags::none : Flags::nsw);
+              Value active = jump == Jump::None ? Value{} : state->front();
+              if (ascending) {
+                active = canAdvance(iv, step, upper, ascending,
+                                    jump == Jump::Break ? active : Value{});
+              }
+              SmallVector<Value> yielded{next};
+              llvm::append_range(yielded,
+                                 ArrayRef(*state).take_back(slots.size()));
+              yielded.push_back(active);
+              scf::YieldOp::create(builder, yielded);
             });
-        restoreScalars(scalarCheckpoint);
-        assignState(slots, whileOp.getResults().drop_front());
+        results = whileOp.getResults().drop_front();
       }
+      restoreScalars(scalarCheckpoint);
+      assignState(slots, results);
+    };
+
+    if (loop.iterable) {
+      auto view = emitArrayView(loop.iterable->array, loop.iterable->indices);
+      if (view) {
+        auto size = builder.createOrFold<memref::DimOp>(view, 0);
+        auto zero = builder.indexConstant(0);
+        auto one = builder.indexConstant(1);
+        emitLoop(zero, size, one,
+                 [&](Value iv) { bindArrayElement(loop, view, iv); });
+      }
+      return;
+    }
+
+    // Qiskit needs an integer induction variable for classical jump loops.
+    const bool integer = jump != Jump::None && !loop.indexesQubits;
+    Type type = integer ? Type(builder.getI64Type()) : builder.getIndexType();
+    const auto constant = [&](int64_t value) {
+      return arith::ConstantOp::create(builder,
+                                       builder.getIntegerAttr(type, value));
+    };
+    const auto asInteger = [&](Value iv) {
+      return integer ? iv
+                     : builder.createOrFold<arith::IndexCastOp>(
+                           builder.getI64Type(), iv);
+    };
+    if (loop.provenPositiveRange) {
+      auto start = emitProvenIndexExpression(loop.start, type);
+      auto step = emitProvenIndexExpression(loop.step, type);
+      auto stop = emitProvenIndexExpression(loop.stop, type);
+      auto upper = builder.createOrFold<arith::AddIOp>(
+          stop, constant(1), arith::IntegerOverflowFlags::nsw);
+      emitLoop(start, upper, step, [&](Value iv) {
+        provenInductionValues[loop.inductionVariable] = iv;
+        setScalarValue(loop.inductionVariable, asInteger(iv));
+      });
       provenInductionValues.erase(loop.inductionVariable);
       return;
     }
 
-    auto [startValue, stepValue, stopValue] = emitRange(loop);
+    auto startValue = emitExpression(loop.start);
+    auto stepValue = emitExpression(loop.step);
+    auto stopValue = emitExpression(loop.stop);
     if (!startValue || !stepValue || !stopValue) {
       return;
     }
     if (const auto tripCount = constantRangeTripCount(loop)) {
-      auto lowerBound = arith::ConstantIndexOp::create(builder, 0);
-      auto upperBound = arith::ConstantIndexOp::create(builder, *tripCount);
-      auto indexStep = arith::ConstantIndexOp::create(builder, 1);
-      emitCountedLoop(lowerBound, upperBound, indexStep, [&](Value counter) {
-        auto count =
-            arith::IndexCastOp::create(builder, builder.getI64Type(), counter);
-        auto offset = arith::MulIOp::create(builder, count, stepValue);
-        setScalarValue(loop.inductionVariable,
-                       arith::AddIOp::create(builder, startValue, offset));
+      auto zero = constant(0);
+      auto count = constant(*tripCount);
+      emitLoop(zero, count, constant(1), [&](Value counter) {
+        ArithBuilder math(builder, builder.getLoc());
+        auto offset = math.mul(asInteger(counter), stepValue);
+        setScalarValue(loop.inductionVariable, math.add(startValue, offset));
       });
       return;
     }
 
-    auto ascending = rangeIsAscending(loop, stepValue);
-    SmallVector<Value> operands{
-        startValue,
-        rangeIsNonempty(loop, startValue, stopValue, ascending),
-    };
-    llvm::append_range(operands, initialValues);
-    auto whileOp = scf::WhileOp::create(
-        builder, ValueRange(operands).getTypes(), operands,
-        [&](OpBuilder& nested, Location loc, ValueRange arguments) {
-          scf::ConditionOp::create(nested, loc, arguments[1], arguments);
-        },
-        [&](OpBuilder&, Location, ValueRange arguments) {
-          restoreScalars(scalarCheckpoint);
-          assignState(slots, arguments.drop_front(2));
-          setScalarValue(loop.inductionVariable, arguments.front());
-          emitStatements(loop.body);
-          if (emissionFailed) {
-            return;
-          }
-          const auto next =
-              advanceRange(arguments.front(), stepValue, stopValue, ascending);
-          SmallVector<Value> yielded(next.begin(), next.end());
-          llvm::append_range(yielded, stateValues(slots));
-          scf::YieldOp::create(builder, yielded);
-        });
-    restoreScalars(scalarCheckpoint);
-    assignState(slots, whileOp.getResults().drop_front(2));
+    using Predicate = arith::CmpIPredicate;
+    using frontend::ScalarType;
+    ArithBuilder math(builder, builder.getLoc());
+    auto ascending = program.expressions.at(loop.step).type == ScalarType::Uint
+                         ? builder.boolConstant(true)
+                         : math.sgt(stepValue, builder.intConstant(0));
+    const bool isUnsigned =
+        program.expressions.at(loop.start).type == ScalarType::Uint ||
+        program.expressions.at(loop.stop).type == ScalarType::Uint;
+    const auto le = isUnsigned ? Predicate::ule : Predicate::sle;
+    auto forward = arith::CmpIOp::create(builder, le, startValue, stopValue);
+    auto backward = arith::CmpIOp::create(builder, le, stopValue, startValue);
+    auto nonempty = math.select(ascending, forward, backward);
+    emitLoop(
+        startValue, stopValue, stepValue,
+        [&](Value iv) { setScalarValue(loop.inductionVariable, iv); },
+        ascending, nonempty);
   }
 
   FailureOr<SmallVector<Value>>
   emitJumpBody(QCProgramBuilder::LoopBuilder& cfg,
-               ArrayRef<frontend::StatementId> body, ArrayRef<StateSlot> slots,
-               SmallVector<Value> prefix) {
+               ArrayRef<frontend::StatementId> body,
+               ArrayRef<StateSlot> slots) {
     llvm::SaveAndRestore loopScope(activeLoop, &cfg);
-    llvm::SaveAndRestore slotsScope(breakSlots, SmallVector<StateSlot>(slots));
-    llvm::SaveAndRestore prefixScope(breakPrefix, std::move(prefix));
+    llvm::SaveAndRestore slotsScope(breakSlots, slots);
     emitStatements(body);
     if (emissionFailed) {
       return failure();
     }
     if (flowReachable) {
-      auto state = breakPrefix;
-      llvm::append_range(state, stateValues(slots));
-      cfg.branch(true, state);
+      cfg.branch(true, stateValues(slots));
     }
     flowReachable = true;
     auto results = cfg.finish();
@@ -2684,95 +2595,25 @@ private:
     return results;
   }
 
-  template <typename Loop> void emitLoopWithJumps(const Loop& loop) {
-    const auto slots = mutatedState(loop.body);
-    const auto scalarCheckpoint = scalarUpdates_.size();
-    SmallVector<Value> initial;
-    Value step, stop, ascending, view;
-    if constexpr (std::is_same_v<Loop, frontend::ForStatement>) {
-      if (loop.iterable) {
-        view = emitArrayView(loop.iterable->array, loop.iterable->indices);
-        if (!view) {
-          return;
-        }
-        auto start = builder.intConstant(0);
-        step = builder.intConstant(1);
-        auto size = builder.createOrFold<arith::IndexCastOp>(
-            builder.getI64Type(), builder.createOrFold<memref::DimOp>(view, 0));
-        stop = arith::SubIOp::create(builder, size, step);
-        ascending = builder.boolConstant(true);
-        initial.push_back(start);
-        initial.push_back(arith::CmpIOp::create(
-            builder, arith::CmpIPredicate::sgt, size, start));
-      } else {
-        auto range = emitRange(loop);
-        auto start = range[0];
-        step = range[1];
-        stop = range[2];
-        if (!start || !step || !stop) {
-          return;
-        }
-        ascending = rangeIsAscending(loop, step);
-        initial.push_back(start);
-        initial.push_back(rangeIsNonempty(loop, start, stop, ascending));
-      }
-    }
-    llvm::append_range(initial, stateValues(slots));
-    QCProgramBuilder::LoopBuilder cfg(builder, initial);
-    SmallVector<Value> prefix;
-    auto arguments = cfg.arguments();
-    Value condition;
-    if constexpr (std::is_same_v<Loop, frontend::ForStatement>) {
-      auto induction = arguments.front();
-      assignState(slots, arguments.drop_front(2));
-      if (loop.provenPositiveRange) {
-        provenInductionValues[loop.inductionVariable] =
-            arith::IndexCastOp::create(builder, builder.getIndexType(),
-                                       induction);
-      }
-      if (!view) {
-        setScalarValue(loop.inductionVariable, induction);
-      }
-      condition = arguments[1];
-    } else {
-      assignState(slots, arguments);
-      condition = emitCondition(loop.condition);
-    }
-    if (!condition) {
-      return;
-    }
-    cfg.enterBody(condition, arguments);
-    if constexpr (std::is_same_v<Loop, frontend::ForStatement>) {
-      const auto next = advanceRange(arguments.front(), step, stop, ascending);
-      prefix.assign(next.begin(), next.end());
-      if (view) {
-        bindArrayElement(loop, view,
-                         arith::IndexCastOp::create(builder,
-                                                    builder.getIndexType(),
-                                                    arguments.front()));
-      }
-    }
-    auto results = emitJumpBody(cfg, loop.body, slots, std::move(prefix));
-    restoreScalars(scalarCheckpoint);
-    if (failed(results)) {
-      return;
-    }
-    if constexpr (std::is_same_v<Loop, frontend::ForStatement>) {
-      provenInductionValues.erase(loop.inductionVariable);
-      assignState(slots, ValueRange(*results).drop_front(2));
-    } else {
-      assignState(slots, *results);
-    }
-  }
-
   void emitWhile(const frontend::WhileStatement& loop) {
-    if (hasLoopJump(loop.body)) {
-      emitLoopWithJumps(loop);
-      return;
-    }
-    const auto slots = mutatedState(loop.body);
+    const auto [slots, jump] = analyzeBody(ArrayRef(loop.body));
     const auto initialValues = stateValues(slots);
     const auto scalarCheckpoint = scalarUpdates_.size();
+    if (jump != Jump::None) {
+      QCProgramBuilder::LoopBuilder cfg(builder, initialValues);
+      assignState(slots, cfg.arguments());
+      auto condition = emitCondition(loop.condition);
+      if (!condition) {
+        return;
+      }
+      cfg.enterBody(condition, cfg.arguments());
+      auto results = emitJumpBody(cfg, loop.body, slots);
+      restoreScalars(scalarCheckpoint);
+      if (succeeded(results)) {
+        assignState(slots, *results);
+      }
+      return;
+    }
     auto whileOp = scf::WhileOp::create(
         builder, ValueRange(initialValues).getTypes(), initialValues,
         [&](OpBuilder&, Location, ValueRange arguments) {
@@ -2798,12 +2639,7 @@ private:
   }
 
   void emitSwitch(const frontend::SwitchStatement& switchStatement) {
-    SmallVector<frontend::StatementId> nestedStatements;
-    for (const auto& switchCase : switchStatement.cases) {
-      llvm::append_range(nestedStatements, switchCase.body);
-    }
-    llvm::append_range(nestedStatements, switchStatement.defaultStatements);
-    const auto slots = mutatedState(nestedStatements);
+    const auto [slots, jump] = analyzeBody(switchStatement);
 
     auto control = emitExpression(switchStatement.control);
     if (!control) {
@@ -2811,7 +2647,7 @@ private:
     }
     const auto type = program.expressions.at(switchStatement.control).type;
     control = emitScalarCast(control, type, type);
-    if (activeLoop != nullptr && hasLoopJump(nestedStatements)) {
+    if (jump != Jump::None) {
       // Cache each left-half match at its split to keep dispatch balanced.
       SmallVector<Value> leftMatches(switchStatement.cases.size());
       const auto matchCases = [&](auto&& self, size_t begin,

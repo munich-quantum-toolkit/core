@@ -623,11 +623,12 @@ unsigned bounds, negative steps, or a possible overflow on the last increment,
 the loop can test the unsigned distance to the endpoint before continuing. A
 final increment that wraps cannot start another iteration.
 
-When a loop uses its variable to index qubits, OpenQASM 3 export preserves the
-counted range so the frontend can check the indices again on import. A
-`continue` can appear as a conditional around the rest of the body. A `break`
-still exits the loop early. For example, in the loop below, `x` acts on `q[0]`
-and `q[2]` only.
+OpenQASM 3 export preserves a counted range when the compiler can prove a
+positive constant step and a safe final increment. This lets the frontend check
+qubit indices again on import. A `continue` can appear as a conditional around
+the rest of the body. A `break` still exits immediately. The exporter checks the
+full range against any target iteration limit, even if an early exit is
+possible. In this example, `x` acts on `q[0]` and `q[2]` only.
 
 ```openqasm3
 OPENQASM 3;
