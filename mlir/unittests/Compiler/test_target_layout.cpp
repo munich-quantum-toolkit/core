@@ -497,6 +497,29 @@ static size_t nativeDepth(ModuleOp moduleOp, bool twoQubitOnly) {
   return depth;
 }
 
+TEST_F(CompilerPipelineTest, FuseControlPhaseBeforeReadout) {
+  const TargetEnvironment environment(makeCZTarget({{"sx", 0}, {"rz", 1}}),
+                                      makePayloadSpecification());
+  // The target still changes basis after the second CX. The control phase
+  // can participate in synthesis without adding a layer at readout.
+  auto qc = QCProgram::fromOpenQASMString(R"(
+    OPENQASM 3.0;
+    include "stdgates.inc";
+    qubit[2] q;
+    bit[2] c;
+    cx q[1], q[0]; h q[1]; cx q[0], q[1];
+    t q[0]; ry(0.2) q[1];
+    c = measure q;
+  )");
+  MQT_ASSERT_SUCCESS(qc);
+  auto program = std::move(*qc).intoQCO();
+  MQT_ASSERT_SUCCESS(program);
+  ASSERT_TRUE(
+      succeeded(program->compileForTarget(environment, {.verify = true})));
+  EXPECT_LE(program->numTwoQubitGates(), 1U);
+  EXPECT_LE(nativeDepth(program->module(), /*twoQubitOnly=*/false), 6U);
+}
+
 static void checkNativeCircuit(StringRef source,
                                const TargetEnvironment& environment,
                                const CompilationOptions& options,

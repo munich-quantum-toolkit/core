@@ -292,6 +292,12 @@ through only basis permutations. Gates such as `x` and `cx` can change the
 measured bits and stay in the circuit. A basis change such as `h` can make a
 phase observable and stops this simplification.
 
+A phase on the control of a `cx` commutes with the gate. If the target still
+changes basis, MQT Core can keep the phase available for fusion during native
+synthesis. After selecting a native circuit, MQT Core removes single-qubit
+diagonal gates immediately before measurement. This also removes final Z
+rotations introduced when decomposing gates such as `h`.
+
 ### Native single-qubit gates
 
 An unrestricted `rz` or `p` and either `sx` or its inverse `sxdg` form a

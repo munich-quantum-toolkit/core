@@ -885,7 +885,7 @@ LogicalResult CompileForTargetPass::runCandidate(ModuleOp input,
 
 /// A diagonal gate changes only phases if every output reaches a Z measurement
 /// through basis permutations. Keep the permutations since they change bits.
-static void removeReadoutPhases(Block& block) {
+static void removeReadoutPhases(Block& block, bool deferControls) {
   DenseSet<Value> measured;
   IRRewriter rewriter(block.getParentOp()->getContext());
   for (auto& op : llvm::make_early_inc_range(llvm::reverse(block))) {
@@ -918,7 +918,38 @@ static void removeReadoutPhases(Block& block) {
     }
     measured.insert(inputs.begin(), inputs.end());
     if (diagonal) {
+      // A phase on a CX control commutes with the CX. Leave it available
+      // for fusion if the target still needs a change of basis.
+      if (deferControls && inputs.size() == 1) {
+        auto cx = inputs.front().getDefiningOp<qco::CtrlOp>();
+        if (qco::isCX(cx) && inputs.front() == cx.getOutputControl(0)) {
+          continue;
+        }
+      }
       rewriter.replaceOp(&op, inputs);
+    } else if (deferControls && qco::isCX(ctrl)) {
+      // Both outputs reached readout. Remove any phase we just deferred.
+      Value control = ctrl.getOutputControl(0);
+      auto* user = *control.user_begin();
+      if (qco::isDiagonalSingleQubitGate(user)) {
+        rewriter.replaceOp(user, control);
+      }
+    }
+  }
+}
+
+/// Native synthesis can introduce new Z rotations just before measurement.
+static void removeFinalPhases(Block& block) {
+  IRRewriter rewriter(block.getParentOp()->getContext());
+  for (auto measure : block.getOps<qco::MeasureOp>()) {
+    Value wire = measure.getQubitIn();
+    while (auto* op = wire.getDefiningOp()) {
+      if (!wire.hasOneUse() || !op->getDiscardableAttrs().empty() ||
+          !qco::isDiagonalSingleQubitGate(op)) {
+        break;
+      }
+      wire = cast<qco::UnitaryOpInterface>(op).getInputQubit(0);
+      rewriter.replaceOp(op, wire);
     }
   }
 }
@@ -949,8 +980,14 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
                                                  : WalkResult::advance();
     });
   }
-  if (features.simple && features.measurement) {
-    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front());
+  const bool readout = features.simple && features.measurement;
+  if (readout) {
+    // The ZSXX decomposition exposes a final Z rotation for removal.
+    const auto basis = target.synthesisBasis();
+    const bool deferControls =
+        compare && basis &&
+        basis->singleQubit == CompilerTarget::SingleQubitBasis::ZSXX;
+    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(), deferControls);
   }
   auto& circuits = search.circuits;
   const bool explicitGraph =
@@ -1003,6 +1040,9 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
   }
   qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+  if (readout) {
+    removeFinalPhases(mqt::getEntryPoint(moduleOp).front());
+  }
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {

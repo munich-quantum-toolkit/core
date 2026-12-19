@@ -739,6 +739,17 @@ TEST(CompilerVerification, RemovesPhasesOnlyOnFullyMeasuredSupports) {
   EXPECT_NE(partial->numTwoQubitGates(), 0U);
 }
 
+TEST(CompilerVerification, DropsFinalRotationIntroducedBySynthesis) {
+  const TargetEnvironment environment(makeCZTarget({{"sx", 0}, {"rz", 1}}),
+                                      makePayloadSpecification());
+  auto program = fromQASM("qubit q; bit c; h q; c = measure q;");
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(
+      succeeded(program->compileForTarget(environment, {.verify = true})));
+  // Count the initial Z rotation, the quarter turn and the measurement.
+  EXPECT_LE(program->numGates(), 3U);
+}
+
 TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   auto original = fromQASM("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
                            "q[1], q[2]; c = measure q;");
