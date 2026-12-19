@@ -59,24 +59,9 @@ using mqt::test::value;
 
 namespace {
 
-struct ConfiguredDriverEnvironment {
-  ConfiguredDriverEnvironment() noexcept {
-#ifdef _WIN32
-    if (_putenv_s("MQT_CORE_QDMI_CONFIG_FILE",
-                  MQT_CORE_QDMI_TEST_CONFIG_FILE) != 0) {
-#else
-    // POSIX exposes setenv through <cstdlib>, but include-cleaner does not
-    // associate the global declaration with that C++ header.
-    // NOLINTNEXTLINE(misc-include-cleaner)
-    if (setenv("MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_TEST_CONFIG_FILE,
-               1) != 0) {
-#endif
-      std::abort();
-    }
-  }
-};
-
-const ConfiguredDriverEnvironment CONFIGURED_DRIVER_ENVIRONMENT;
+const auto CONFIGURED_DRIVER_ENVIRONMENT =
+    mqt::test::ScopedEnvironmentVariable::forTestProcess(
+        "MQT_CORE_QDMI_CONFIG_FILE", MQT_CORE_QDMI_TEST_CONFIG_FILE);
 
 class ChildDeviceAPI final : public qdmi::DeviceAPI {
   struct Child {
@@ -1654,24 +1639,26 @@ TEST(DeviceRegistrationTest, ValidatesHistogramKeys) {
   registerSessionTestDevice();
   const auto device =
       value(qdmi::builtin_driver::openDevice("test.session-overrides"));
-  const auto submit = [&](std::span<const char> keys) {
-    return value(device.submitJob("OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2,
-                                  {.custom = {std::as_bytes(keys)}}));
+  const auto counts = [&](std::span<const char> keys, size_t shots = 5) {
+    const auto job = value(
+        device.submitJob("OPENQASM 2.0;", QDMI_PROGRAM_FORMAT_QASM2,
+                         {.shots = shots, .custom = {std::as_bytes(keys)}}));
+    return job.getCounts();
   };
-  for (const auto* keys : {"", "00", "00,", ",", "00,11", ",00", "00,,"}) {
-    const std::string_view input(keys);
-    const auto job = submit({keys, input.size() + 1});
-    if (input == "00,11" || input == ",00" || input == "00,,") {
-      EXPECT_TRUE(errorStatus([&] { return job.getCounts(); }).has_value());
-    } else {
-      const auto counts = value(job.getCounts());
-      ASSERT_EQ(counts.size(), 1);
-      EXPECT_EQ(counts.at(input.starts_with("00") ? "00" : ""), 5);
-    }
-  }
+  using testing::ElementsAre;
+  using testing::Pair;
+  EXPECT_TRUE(value(counts("", 0)).empty());
+  EXPECT_THAT(value(counts("")), ElementsAre(Pair("", 5U)));
+  EXPECT_THAT(value(counts(",")), ElementsAre(Pair("", 5U)));
+  EXPECT_THAT(value(counts("00")), ElementsAre(Pair("00", 5U)));
+  EXPECT_THAT(value(counts("00,")), ElementsAre(Pair("00", 5U)));
+  EXPECT_EQ(errorStatus([&] { return counts(",", 0); }), QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([&] { return counts("00,11"); }), QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([&] { return counts(",00"); }), QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([&] { return counts("00,,"); }), QDMI_ERROR_FATAL);
   constexpr std::array unterminated{'1', '0'};
-  const auto job = submit(unterminated);
-  EXPECT_EQ(errorStatus([&] { return job.getCounts(); }), QDMI_ERROR_FATAL);
+  EXPECT_EQ(errorStatus([&] { return counts(unterminated); }),
+            QDMI_ERROR_FATAL);
 }
 
 TEST(DeviceRegistrationTest, CustomBinaryJobDoesNotRequireShots) {

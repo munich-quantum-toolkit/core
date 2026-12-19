@@ -683,7 +683,8 @@ extern "C" int TEST_SESSION_QDMI_device_job_get_results(
     return queryBytes(job->customParameters.front(), size, value, sizeRet);
   }
   if (job->programs.size() == 1 && result == QDMI_JOB_RESULT_HIST_VALUES) {
-    return queryValue(size_t{5}, size, value, sizeRet);
+    return job->shots == 0 ? queryBytes({}, size, value, sizeRet)
+                           : queryValue(job->shots, size, value, sizeRet);
   }
   if (result == QDMI_JOB_RESULT_HIST_KEYS) {
     return queryString(programIndex == 0U ? "10,01,10" : "11,11,", size, value,
