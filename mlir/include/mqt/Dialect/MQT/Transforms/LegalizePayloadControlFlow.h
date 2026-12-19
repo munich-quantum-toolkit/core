@@ -123,13 +123,14 @@ private:
 [[nodiscard]] std::optional<llvm::APInt>
 getExactConstantTripCount(scf::ForOp loop);
 
-/// Add payload legality rules and switch lowering for SCF control flow.
+/// Add SCF legality rules and switch lowering, optionally including QCO
+/// branches after the caller has verified their linear state.
 ///
 /// Reject other branch interfaces except scf.execute_region. Callers can add
 /// dialect-specific rules and patterns before applying partial conversion.
 /// The support object must outlive the target and patterns.
 void populatePayloadControlFlowPatternsAndLegality(
     ConversionTarget& target, RewritePatternSet& patterns,
-    const PayloadControlSupport& support);
+    const PayloadControlSupport& support, bool includeQCO = false);
 
 } // namespace mlir::mqt

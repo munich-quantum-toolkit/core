@@ -184,27 +184,6 @@ static LogicalResult foldStaticBranches(ModuleOp moduleOp) {
           .setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled));
 }
 
-[[nodiscard]] static bool isLegal(IfOp operation,
-                                  const PayloadControlSupport& support) {
-  return support.coversBranch(operation, operation.getCondition());
-}
-
-[[nodiscard]] static bool isLegal(IndexSwitchOp operation,
-                                  const PayloadControlSupport& support) {
-  const uint64_t cases = operation.getNumCases();
-  return cases > 0U && support.coversMultiwayBranching(operation, cases);
-}
-
-static void inlineDefaultRegion(Operation* operation, Block& block,
-                                ValueRange blockArguments,
-                                ConversionPatternRewriter& rewriter) {
-  Operation* terminator = block.getTerminator();
-  rewriter.inlineBlockBefore(&block, operation, blockArguments);
-  SmallVector<Value> replacements(terminator->getOperands());
-  rewriter.eraseOp(terminator);
-  rewriter.replaceOp(operation, replacements);
-}
-
 /// Recover the mapping from integer labels to quantum bodies. OpenQASM
 /// represents shared labels by a constant-valued SCF switch before the QCO
 /// switch. Only fold a table with no other effects or users.
@@ -247,7 +226,9 @@ static void lowerRegisterSwitch(IndexSwitchOp op,
                                 const PayloadControlSupport& support,
                                 uint64_t& remaining) {
   auto cast = op.getArg().getDefiningOp<arith::IndexCastUIOp>();
-  if (!cast || isLegal(op, support) || !op.getClassicalResults().empty() ||
+  if (!cast || op.getNumCases() == 0 ||
+      support.coversMultiwayBranching(op, op.getNumCases()) ||
+      !op.getClassicalResults().empty() ||
       !support.coversDepth(PayloadControlFeature::ForwardBranching, op)) {
     return;
   }
@@ -435,69 +416,6 @@ public:
 
 private:
   const PayloadControlSupport* support_;
-};
-
-class LowerQCOIndexSwitch final : public OpConversionPattern<IndexSwitchOp> {
-public:
-  LowerQCOIndexSwitch(MLIRContext* context,
-                      const PayloadControlSupport& supportIn)
-      : OpConversionPattern(context), support(&supportIn) {}
-
-  LogicalResult
-  matchAndRewrite(IndexSwitchOp operation, OpAdaptor adaptor,
-                  ConversionPatternRewriter& rewriter) const override {
-    auto cases = operation.getCaseRegions();
-    Region* const defaultRegion = &operation.getDefaultRegion();
-
-    if (cases.empty()) {
-      inlineDefaultRegion(operation, defaultRegion->front(),
-                          adaptor.getTargets(), rewriter);
-      return success();
-    }
-    if (!support->canLowerSwitch(operation, cases.size())) {
-      return rewriter.notifyMatchFailure(
-          operation,
-          "switch requires unsupported or excessive branching depth");
-    }
-
-    IfOp replacement;
-    ValueRange targets = adaptor.getTargets();
-    for (size_t index = 0; index < cases.size(); ++index) {
-      auto constant = arith::ConstantIndexOp::create(
-          rewriter, operation.getLoc(), operation.getCases()[index]);
-      auto condition = arith::CmpIOp::create(
-          rewriter, operation.getLoc(), arith::CmpIPredicate::eq,
-          adaptor.getArg(), constant.getResult());
-      auto ifOp = IfOp::create(rewriter, operation.getLoc(),
-                               operation.getClassicalResults().getTypes(),
-                               operation.getLinearResults().getTypes(),
-                               condition, targets);
-      if (index == 0) {
-        replacement = ifOp;
-      } else {
-        YieldOp::create(rewriter, operation.getLoc(), ifOp.getResults());
-      }
-      rewriter.inlineRegionBefore(cases[index], ifOp.getThenRegion(),
-                                  ifOp.getThenRegion().end());
-      if (index + 1U == cases.size()) {
-        rewriter.inlineRegionBefore(*defaultRegion, ifOp.getElseRegion(),
-                                    ifOp.getElseRegion().end());
-        break;
-      }
-
-      Block& elseBlock = ifOp.getElseRegion().emplaceBlock();
-      elseBlock.addArguments(targets.getTypes(),
-                             SmallVector(targets.size(), operation.getLoc()));
-      rewriter.setInsertionPointToEnd(&elseBlock);
-      targets = elseBlock.getArguments();
-    }
-
-    rewriter.replaceOp(operation, replacement.getResults());
-    return success();
-  }
-
-private:
-  const PayloadControlSupport* support;
 };
 
 struct UnrollLoopsForPayload final
@@ -699,14 +617,9 @@ protected:
       });
     }
     ConversionTarget target(getContext());
-    target.addDynamicallyLegalOp<IfOp>(
-        [&](IfOp operation) { return isLegal(operation, *support); });
-    target.addDynamicallyLegalOp<IndexSwitchOp>(
-        [&](IndexSwitchOp operation) { return isLegal(operation, *support); });
     RewritePatternSet patterns(&getContext());
-    mqt::populatePayloadControlFlowPatternsAndLegality(target, patterns,
-                                                       *support);
-    patterns.add<LowerQCOIndexSwitch>(&getContext(), *support);
+    mqt::populatePayloadControlFlowPatternsAndLegality(
+        target, patterns, *support, /*includeQCO=*/true);
     if (failed(applyPartialConversion(getOperation(), target,
                                       std::move(patterns)))) {
       signalPassFailure();
