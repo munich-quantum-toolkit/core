@@ -429,98 +429,24 @@ class DDPackage:
             The DD for the identity matrix.
         """
 
-    def single_qubit_gate(self, matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}], target: int) -> MatrixDD:
-        """Create the DD for a single-qubit gate.
-
-        Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            target: The target qubit.
-
-        Returns:
-            The DD for the single-qubit gate.
-        """
-
-    def controlled_single_qubit_gate(
-        self, matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}], control: Control | int, target: int
-    ) -> MatrixDD:
-        """Create the DD for a controlled single-qubit gate.
-
-        Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            control: The control qubit.
-            target: The target qubit.
-
-        Returns:
-            The DD for the controlled single-qubit gate.
-        """
-
-    def multi_controlled_single_qubit_gate(
+    def gate(
         self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (2, 2)}],
-        controls: AbstractSet[Control | int],
-        target: int,
+        matrix: Annotated[NDArray[np.complex128], {"shape": (None, None)}],
+        targets: Sequence[int],
+        *,
+        controls: AbstractSet[Control | int] = ...,
     ) -> MatrixDD:
-        """Create the DD for a multi-controlled single-qubit gate.
+        """Embed a local gate on ordered target qubits.
 
         Args:
-            matrix: The :math:`2 \\times 2` matrix representing the single-qubit gate.
-            controls: The control qubits.
-            target: The target qubit.
+            matrix: A square matrix with one row per target basis state.
+            targets: Distinct qubit indices, most significant first. An empty
+                sequence takes a one-by-one matrix.
+            controls: Control qubits disjoint from the targets. Integers denote
+                positive controls. A controlled gate needs one to three targets.
 
         Returns:
-            The DD for the multi-controlled single-qubit gate.
-        """
-
-    def two_qubit_gate(
-        self, matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}], target0: int, target1: int
-    ) -> MatrixDD:
-        """Create the DD for a two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the two-qubit gate.
-        """
-
-    def controlled_two_qubit_gate(
-        self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}],
-        control: Control | int,
-        target0: int,
-        target1: int,
-    ) -> MatrixDD:
-        """Create the DD for a controlled two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            control: The control qubit.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the controlled two-qubit gate.
-        """
-
-    def multi_controlled_two_qubit_gate(
-        self,
-        matrix: Annotated[NDArray[np.complex128], {"shape": (4, 4)}],
-        controls: AbstractSet[Control | int],
-        target0: int,
-        target1: int,
-    ) -> MatrixDD:
-        """Create the DD for a multi-controlled two-qubit gate.
-
-        Args:
-            matrix: The :math:`4 \\times 4` matrix representing the two-qubit gate.
-            controls: The control qubits.
-            target0: The first target qubit.
-            target1: The second target qubit.
-
-        Returns:
-            The DD for the multi-controlled two-qubit gate.
+            The matrix DD, with identity on the remaining qubits.
         """
 
     def from_matrix(

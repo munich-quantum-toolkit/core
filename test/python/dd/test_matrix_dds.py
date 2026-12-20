@@ -31,10 +31,10 @@ def test_matrix_array_ownership() -> None:
     assert zero_qubit_matrix[0, 0] == 1
 
     expected = np.array([[0, 1], [1, 0]], dtype=np.complex128)
-    matrix_dd = package.single_qubit_gate(expected, 0)
+    matrix_dd = package.gate(expected, [0])
     matrix = matrix_dd.get_matrix(1)
     two_qubit_package = DDPackage(2)
-    two_qubit_dd = two_qubit_package.single_qubit_gate(expected, 1)
+    two_qubit_dd = two_qubit_package.gate(expected, [1])
     for width in (0, 1):
         with pytest.raises(ValueError, match="does not cover"):
             two_qubit_dd.get_matrix(width)
@@ -61,14 +61,17 @@ def test_gate_construction() -> None:
     gate = np.array([[1, 1j], [1, -1j]]) / np.sqrt(2)
     swap = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
     np.testing.assert_allclose(package.identity().get_matrix(3), np.eye(8))
-    np.testing.assert_allclose(package.single_qubit_gate(gate, 0).get_matrix(2), np.kron(np.eye(2), gate))
+    np.testing.assert_allclose(package.gate(gate, [0]).get_matrix(2), np.kron(np.eye(2), gate))
     np.testing.assert_allclose(
-        package.controlled_single_qubit_gate(gate, 1, 0).get_matrix(2),
+        package.gate(gate, [0], controls={1}).get_matrix(2),
         np.block([[np.eye(2), np.zeros((2, 2))], [np.zeros((2, 2)), gate]]),
     )
-    np.testing.assert_allclose(package.two_qubit_gate(swap, 1, 0).get_matrix(2), swap)
+    ordered = np.kron(gate, np.eye(2)).T
+    np.testing.assert_allclose(package.gate(ordered, (0, 1)).get_matrix(2), np.kron(np.eye(2), gate.T))
+    with pytest.raises(ValueError, match="square"):
+        package.gate(ordered.reshape(2, 8), [1, 0])
     np.testing.assert_allclose(
-        package.controlled_two_qubit_gate(swap, 2, 1, 0).get_matrix(3),
+        package.gate(swap, [1, 0], controls={2}).get_matrix(3),
         np.block([[np.eye(4), np.zeros((4, 4))], [np.zeros((4, 4)), swap]]),
     )
 
@@ -78,16 +81,16 @@ def test_dd_owned_control_type() -> None:
     p = DDPackage(2)
     x_matrix = np.array([[0, 1], [1, 0]], dtype=np.complex128)
 
-    positive = p.controlled_single_qubit_gate(x_matrix, 1, 0)
-    multi_positive = p.multi_controlled_single_qubit_gate(x_matrix, {1}, 0)
-    assert np.allclose(positive.get_matrix(2), multi_positive.get_matrix(2))
+    positive = p.gate(x_matrix, [0], controls={1})
+    explicit_positive = p.gate(x_matrix, [0], controls={Control(1)})
+    assert np.allclose(positive.get_matrix(2), explicit_positive.get_matrix(2))
 
     control = Control(1, Control.Type.Neg)
     assert control == Control(1, Control.Type.Neg)
     assert len({control, Control(1, Control.Type.Neg)}) == 1
     assert repr(control) == 'Control(qubit=1, type_="Neg")'
 
-    negative = p.controlled_single_qubit_gate(x_matrix, control, 0)
+    negative = p.gate(x_matrix, [0], controls={control})
     expected = np.array(
         [[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
         dtype=np.complex128,
@@ -101,7 +104,7 @@ def test_rejects_conflicting_controls() -> None:
     matrix = np.array([[0, 1], [1, 0]], dtype=np.complex128)
     controls = {Control(0, Control.Type.Pos), Control(0, Control.Type.Neg)}
     with pytest.raises(RuntimeError, match="duplicate"):
-        package.multi_controlled_single_qubit_gate(matrix, controls, 1)
+        package.gate(matrix, [1], controls=controls)
 
 
 def test_from_strided_matrix() -> None:
