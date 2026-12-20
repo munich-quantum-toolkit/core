@@ -160,9 +160,6 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
                        "bool", "getUnitaryMatrix4x4", (ins "Matrix4x4&":$out),
                        /*methodBody=*/[{}], /*defaultImplementation=*/
                        unitaryMatrixMethodBody>,
-       InterfaceMethod<"Populates the given 8x8 unitary matrix if possible.",
-                       "bool", "getUnitaryMatrix8x8", (ins "Matrix8x8&":$out),
-                       unitaryMatrixMethodBody>,
        InterfaceMethod<"Populates the given dynamic unitary matrix.", "bool",
                        "getUnitaryMatrixDynamic", (ins "DynamicMatrix&":$out),
                        unitaryMatrixMethodBody>];
@@ -177,8 +174,6 @@ def UnitaryOpInterface : MQT_UnitaryOpInterface<[WireOpInterface]> {
             result = this->getUnitaryMatrix2x2(out);
           } else if constexpr (std::is_same_v<MatrixType, Matrix4x4>) {
             result = this->getUnitaryMatrix4x4(out);
-          } else if constexpr (std::is_same_v<MatrixType, Matrix8x8>) {
-            result = this->getUnitaryMatrix8x8(out);
           } else if constexpr (std::is_same_v<MatrixType, DynamicMatrix>) {
             result = this->getUnitaryMatrixDynamic(out);
           }

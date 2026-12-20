@@ -82,7 +82,7 @@ public:
 
 /// Build a standard gate matrix from a statically sized parameter list.
 template <typename GateOp, size_t N>
-[[nodiscard]] auto
+[[nodiscard]] decltype(auto)
 getStandardGateMatrix(const std::array<double, N>& parameters) {
   if constexpr (N == 0) {
     return GateOp::getUnitaryMatrix();

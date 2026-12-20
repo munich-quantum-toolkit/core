@@ -166,14 +166,17 @@ Matrix4x4 ECROp::getUnitaryMatrix() {
                                  -mi, m1, m0, m0); // row 3
 }
 
-Matrix8x8 RCCXOp::getUnitaryMatrix() {
-  auto unitary = Matrix8x8::identity();
-  unitary(5, 5) = -1.0;
-  unitary(6, 6) = 0.0;
-  unitary(7, 7) = 0.0;
-  unitary(6, 7) = {0.0, -1.0};
-  unitary(7, 6) = {0.0, 1.0};
-  return unitary;
+const DynamicMatrix& RCCXOp::getUnitaryMatrix() {
+  static const DynamicMatrix MATRIX = [] {
+    auto unitary = DynamicMatrix::identity(8);
+    unitary(5, 5) = -1.0;
+    unitary(6, 6) = 0.0;
+    unitary(7, 7) = 0.0;
+    unitary(6, 7) = {0.0, -1.0};
+    unitary(7, 6) = {0.0, 1.0};
+    return unitary;
+  }();
+  return MATRIX;
 }
 
 } // namespace mlir::qco
