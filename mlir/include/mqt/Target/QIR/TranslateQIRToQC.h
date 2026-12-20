@@ -22,11 +22,11 @@ class ModuleOp;
 
 namespace qc {
 
-/// Translate a QIR Base Profile program to QC.
+/// Translate a QIR program with static qubits and Results to QC.
 ///
-/// Read LLVM assembly or bitcode from the main buffer of @p sourceMgr. Build
-/// QC in @p context and report translation failures through its diagnostic
-/// engine.
+/// Read LLVM assembly or bitcode from the main buffer of @p sourceMgr. Lift the
+/// branches of the entry point to structured control flow. Build QC in
+/// @p context and report translation failures through its diagnostic engine.
 [[nodiscard]] OwningOpRef<ModuleOp> translateQIRToQC(llvm::SourceMgr& sourceMgr,
                                                      MLIRContext* context);
 

@@ -282,14 +282,17 @@ public:
   [[nodiscard]] static FailureOr<QCProgram>
   fromQuake(llvm::SourceMgr& sourceMgr, std::shared_ptr<MLIRContext> context);
 
-  /// Import a QIR Base Profile program from LLVM assembly or bitcode.
+  /// Import a QIR program from LLVM assembly or bitcode.
   ///
-  /// Accepts QIR 1.0, 2.0, and 2.1 with one straight-line entry point, static
-  /// qubit and Result references, and constant gate parameters. Controlled
-  /// gates can take their controls from a runtime array. Each recorded Result
-  /// array becomes a classical register that carries the array label; a Result
-  /// recorded outside an array becomes a one-bit register. Qubit IDs index one
-  /// register of `required_num_qubits` program qubits.
+  /// Accepts QIR 1.0, 2.0, and 2.1 in the Base Profile and the Adaptive
+  /// Profile with static qubit and Result references. Branches and loops
+  /// become structured control flow; integer and `double` computations become
+  /// `arith` operations. Each recorded Result array becomes a classical
+  /// register that carries the array label; a Result recorded outside an array
+  /// becomes a one-bit register. Recorded Booleans, integers, and doubles
+  /// become scalar entry results. Qubit IDs index one register of
+  /// `required_num_qubits` program qubits. Dynamic allocation, memory, and
+  /// calls to functions that the program defines are not supported.
   [[nodiscard]] static llvm::Expected<QCProgram>
   fromQIRString(std::string_view source);
 
@@ -626,7 +629,7 @@ enum class InputFormat : uint8_t {
   Jeff,
   /// Specialized CUDA-Q Quake in generic MLIR syntax.
   Quake,
-  /// A QIR Base Profile program as LLVM assembly or bitcode.
+  /// A QIR program with static qubits as LLVM assembly or bitcode.
   QIR,
 };
 

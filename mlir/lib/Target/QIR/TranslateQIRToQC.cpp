@@ -15,33 +15,45 @@
 #include "mqt/Dialect/QIR/QIRDefinitions.h"
 #include "mqt/Dialect/QIR/Utils/QIRNames.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Block.h"
+#include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/BasicBlock.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Type.h"
 #include "llvm/IR/Value.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/LogicalResult.h"
@@ -125,6 +137,80 @@ static std::optional<int64_t> constantSize(const llvm::Value* value) {
              : std::nullopt;
 }
 
+/// Return the `arith` operation of an LLVM operator or cast, or an empty name.
+static StringRef arithOperation(unsigned opcode) {
+  using Op = llvm::Instruction;
+  switch (opcode) {
+  case Op::Add:
+    return "arith.addi";
+  case Op::Sub:
+    return "arith.subi";
+  case Op::Mul:
+    return "arith.muli";
+  case Op::SDiv:
+    return "arith.divsi";
+  case Op::UDiv:
+    return "arith.divui";
+  case Op::SRem:
+    return "arith.remsi";
+  case Op::URem:
+    return "arith.remui";
+  case Op::And:
+    return "arith.andi";
+  case Op::Or:
+    return "arith.ori";
+  case Op::Xor:
+    return "arith.xori";
+  case Op::Shl:
+    return "arith.shli";
+  case Op::AShr:
+    return "arith.shrsi";
+  case Op::LShr:
+    return "arith.shrui";
+  case Op::FAdd:
+    return "arith.addf";
+  case Op::FSub:
+    return "arith.subf";
+  case Op::FMul:
+    return "arith.mulf";
+  case Op::FDiv:
+    return "arith.divf";
+  case Op::FNeg:
+    return "arith.negf";
+  case Op::Trunc:
+    return "arith.trunci";
+  case Op::ZExt:
+    return "arith.extui";
+  case Op::SExt:
+    return "arith.extsi";
+  case Op::SIToFP:
+    return "arith.sitofp";
+  case Op::UIToFP:
+    return "arith.uitofp";
+  case Op::FPToSI:
+    return "arith.fptosi";
+  case Op::FPToUI:
+    return "arith.fptoui";
+  case Op::Select:
+    return "arith.select";
+  default:
+    return {};
+  }
+}
+
+/// Return the block that receives the instructions of @p block.
+///
+/// A block continues its only predecessor if that one branches nowhere else.
+static const llvm::BasicBlock* blockRoot(const llvm::BasicBlock* block) {
+  for (const auto* predecessor = block->getSinglePredecessor();
+       predecessor != nullptr &&
+       isa<llvm::UncondBrInst>(predecessor->getTerminator());
+       predecessor = block->getSinglePredecessor()) {
+    block = predecessor;
+  }
+  return block;
+}
+
 namespace {
 class QIRImporter {
 public:
@@ -139,37 +225,85 @@ public:
       return error("QIR entry point requires a 'required_num_qubits' count "
                    "below 2^31");
     }
-    // Follow the unconditional branches that connect Base Profile blocks.
-    SmallVector<const llvm::Instruction*> instructions;
-    llvm::SmallPtrSet<const llvm::BasicBlock*, 4> visited;
-    for (const auto* block = &entry.getEntryBlock(); block != nullptr;
-         block = block->getSingleSuccessor()) {
-      if (!visited.insert(block).second) {
-        return error("QIR loops are unsupported");
-      }
-      for (const auto& instruction : *block) {
-        if (!isa<llvm::UncondBrInst, llvm::ReturnInst>(instruction)) {
-          instructions.push_back(&instruction);
-        }
+    // Visit the reachable blocks so that values precede their uses.
+    const llvm::ReversePostOrderTraversal<const llvm::Function*> order(&entry);
+    for (const auto* block : order) {
+      if (isa<llvm::ReturnInst>(block->getTerminator()) &&
+          std::exchange(exit_, blockRoot(block)) != nullptr) {
+        return error("QIR with multiple return points is unsupported");
       }
     }
-    // Output records name the registers that measurements write, so allocate
-    // the registers first.
-    for (const auto* instruction : instructions) {
-      if (const auto* call = directCall(*instruction);
-          call != nullptr && failed(recordOutput(*call))) {
-        return failure();
+    // Output records and Result reads determine the classical registers.
+    // Allocate them in the entry block, where they dominate all control flow.
+    for (const auto* block : order) {
+      for (const auto& instruction : *block) {
+        if (const auto* call = directCall(instruction);
+            call != nullptr && failed(recordOutput(*call))) {
+          return failure();
+        }
       }
     }
     if (pendingElements_ != 0) {
       return error("QIR output array has fewer Result records than elements");
     }
-    for (const auto* instruction : instructions) {
-      if (failed(translate(*instruction))) {
-        return failure();
+    // Results that are read but never recorded share a scratch register.
+    SmallVector<uint64_t> unrecorded;
+    for (auto result : reads_) {
+      if (bits_.try_emplace(result).second) {
+        unrecorded.push_back(result);
       }
     }
-    return builder_.finalize(registers_);
+    if (!unrecorded.empty()) {
+      auto scratch = builder_.allocClassicalBitRegister(
+          static_cast<int64_t>(unrecorded.size()));
+      for (auto [index, result] : llvm::enumerate(unrecorded)) {
+        bits_[result].push_back(
+            {.reg = scratch, .index = static_cast<int64_t>(index)});
+      }
+    }
+    // Translate each block, then lift the branches between them to SCF.
+    region_ =
+        scf::ExecuteRegionOp::create(builder_, builder_.getLoc(), scalarTypes_);
+    for (const auto* block : order) {
+      if (blockRoot(block) != block) {
+        continue;
+      }
+      SmallVector<Type> types;
+      for (const auto& phi : block->phis()) {
+        types.push_back(convertType(phi.getType()));
+        if (!types.back()) {
+          return error("QIR phi nodes require integer or double values");
+        }
+      }
+      auto* created = builder_.createBlock(
+          &region_.getRegion(), {}, types,
+          SmallVector<Location>(types.size(), builder_.getLoc()));
+      blocks_[block] = created;
+      for (auto [phi, argument] :
+           llvm::zip(block->phis(), created->getArguments())) {
+        values_[&phi] = argument;
+      }
+    }
+    for (const auto* block : order) {
+      builder_.setInsertionPointToEnd(blocks_.lookup(blockRoot(block)));
+      for (const auto& instruction : *block) {
+        if (failed(translate(instruction))) {
+          return failure();
+        }
+      }
+    }
+    auto scalars = qc::QCProgramBuilder::liftControlFlow(builder_, region_);
+    if (failed(scalars)) {
+      return failure();
+    }
+    // Scalar outputs keep their position among the registers.
+    auto* scalar = scalars->begin();
+    for (auto& output : outputs_) {
+      if (!output) {
+        output = *scalar++;
+      }
+    }
+    return builder_.finalize(outputs_);
   }
 
 private:
@@ -182,6 +316,8 @@ private:
   struct Aggregate {
     SmallVector<const llvm::Value*, 4> fields;
     bool array = false;
+    /// Stores and uses in other blocks could depend on the path taken.
+    Block* block = nullptr;
   };
 
   struct Field {
@@ -206,6 +342,36 @@ private:
            call.arg_size() == numArgs;
   }
 
+  static bool isResultRead(const llvm::CallInst& call) {
+    return isCall(call, qir::QIR_READ_RESULT, 1) ||
+           isCall(call, qir::QIR_READ_RESULT_BODY, 1);
+  }
+
+  /// Return the MLIR type of an integer or `double`, or a null type.
+  Type convertType(const llvm::Type* type) {
+    if (type->isIntegerTy()) {
+      return IntegerType::get(context_, type->getIntegerBitWidth());
+    }
+    return type->isDoubleTy() ? Type(Float64Type::get(context_)) : Type();
+  }
+
+  /// Return a translated value or constant, or null if it is unsupported.
+  Value value(const llvm::Value* source) {
+    if (auto known = values_.lookup(source)) {
+      return known;
+    }
+    if (const auto* integer = dyn_cast<llvm::ConstantInt>(source)) {
+      return arith::ConstantOp::create(
+          builder_, builder_.getLoc(),
+          builder_.getIntegerAttr(convertType(integer->getType()),
+                                  integer->getValue()));
+    }
+    const auto* real = dyn_cast<llvm::ConstantFP>(source);
+    return real != nullptr && real->getType()->isDoubleTy()
+               ? builder_.floatConstant(real->getValueAPF().convertToDouble())
+               : Value();
+  }
+
   Value allocRegister(int64_t size, const llvm::Value* label) {
     // Repeated labels are valid QIR, but register names are unique.
     auto name = outputLabel(label).str();
@@ -213,14 +379,30 @@ private:
       name = (outputLabel(label) + "_" + Twine(++suffix)).str();
     }
     registerSize_ = pendingElements_ = size;
-    return registers_.emplace_back(
+    return outputs_.emplace_back(
         builder_.allocClassicalBitRegister(size, name));
   }
 
   LogicalResult recordOutput(const llvm::CallInst& call) {
+    if (isResultRead(call)) {
+      const auto result = staticID(call.getArgOperand(0));
+      if (!result) {
+        return error("QIR requires static Results");
+      }
+      reads_.push_back(*result);
+      return success();
+    }
+    const auto name = call.getCalledFunction()->getName();
+    if (!name.starts_with("__quantum__rt__") ||
+        !name.ends_with("_record_output") || call.arg_size() != 2) {
+      return success();
+    }
+    if (blockRoot(call.getParent()) != exit_) {
+      return error("QIR must record its output in the block that returns");
+    }
     // A tuple header only groups the records that follow it.
-    const bool array = isCall(call, qir::QIR_ARRAY_RECORD_OUTPUT, 2);
-    if (array || isCall(call, qir::QIR_TUPLE_RECORD_OUTPUT, 2)) {
+    const bool array = name == qir::QIR_ARRAY_RECORD_OUTPUT;
+    if (array || name == qir::QIR_TUPLE_RECORD_OUTPUT) {
       const auto size = constantSize(call.getArgOperand(0));
       if (pendingElements_ != 0 || !size) {
         return error("QIR output containers require a constant size and "
@@ -231,7 +413,15 @@ private:
       }
       return success();
     }
-    if (!isCall(call, qir::QIR_RECORD_OUTPUT, 2)) {
+    if (name != qir::QIR_RECORD_OUTPUT) {
+      // A Boolean, integer, or double becomes a result of the entry point.
+      const auto type = convertType(call.getArgOperand(0)->getType());
+      if (pendingElements_ != 0 || !type) {
+        return error("unsupported QIR output record '" + name + "'");
+      }
+      scalars_.push_back(call.getArgOperand(0));
+      scalarTypes_.push_back(type);
+      outputs_.emplace_back();
       return success();
     }
     // A Result outside an array becomes a one-bit register with its label.
@@ -240,10 +430,10 @@ private:
     }
     const auto result = staticID(call.getArgOperand(0));
     if (!result) {
-      return error("QIR output requires static Results");
+      return error("QIR requires static Results");
     }
     bits_[*result].push_back({
-        .reg = registers_.back(),
+        .reg = outputs_.back(),
         .index = registerSize_ - pendingElements_--,
     });
     return success();
@@ -260,12 +450,15 @@ private:
 
   /// Load program qubit @p id, which is below `required_num_qubits`.
   Value qubit(uint64_t id) {
-    if (!qubits_) {
-      qubits_ = builder_.allocQubitRegisterStorage(
-          static_cast<int64_t>(numQubits_), "q");
-    }
     auto& loaded = loaded_[id];
     if (!loaded) {
+      // Load in the entry block so that the qubit dominates every use.
+      const OpBuilder::InsertionGuard guard(builder_);
+      builder_.setInsertionPoint(region_);
+      if (!qubits_) {
+        qubits_ = builder_.allocQubitRegisterStorage(
+            static_cast<int64_t>(numQubits_), "q");
+      }
       loaded = builder_.loadQubit(
           qubits_, builder_.indexConstant(static_cast<int64_t>(id)));
     }
@@ -279,7 +472,7 @@ private:
     }
     const auto result = staticID(call.getArgOperand(1));
     if (!result) {
-      return error("QIR measurements require a static Result");
+      return error("QIR requires static Results");
     }
     auto bit = builder_.measure(*measured);
     for (const auto& output : bits_.lookup(*result)) {
@@ -288,65 +481,183 @@ private:
     return success();
   }
 
+  /// Return an aggregate that the current block created, or null.
+  Aggregate* aggregate(const llvm::Value* source) {
+    const auto found = aggregates_.find(source);
+    return found != aggregates_.end() &&
+                   found->second.block == builder_.getInsertionBlock()
+               ? &found->second
+               : nullptr;
+  }
+
+  /// Collect the phi operands for the edge to @p target, or return false.
+  bool branchOperands(const llvm::BasicBlock* source,
+                      const llvm::BasicBlock* target,
+                      SmallVectorImpl<Value>& operands) {
+    for (const auto& phi : target->phis()) {
+      operands.push_back(value(phi.getIncomingValueForBlock(source)));
+      if (!operands.back()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Emit a terminator or return false if a branch operand is unsupported.
+  bool translateTerminator(const llvm::Instruction& terminator) {
+    const auto loc = builder_.getLoc();
+    if (isa<llvm::ReturnInst>(terminator)) {
+      SmallVector<Value> scalars;
+      for (const auto* scalar : scalars_) {
+        if (!scalars.emplace_back(value(scalar))) {
+          return false;
+        }
+      }
+      scf::YieldOp::create(builder_, loc, scalars);
+      return true;
+    }
+    // The target of the only edge into a block continues this block.
+    if (isa<llvm::UncondBrInst>(terminator) &&
+        blockRoot(terminator.getSuccessor(0)) != terminator.getSuccessor(0)) {
+      return true;
+    }
+    const auto numTargets = terminator.getNumSuccessors();
+    SmallVector<SmallVector<Value>, 2> operands(numTargets);
+    SmallVector<Block*, 2> targets;
+    for (unsigned index = 0; index < numTargets; ++index) {
+      const auto* target = terminator.getSuccessor(index);
+      targets.push_back(blocks_.lookup(target));
+      if (!branchOperands(terminator.getParent(), target, operands[index])) {
+        return false;
+      }
+    }
+    if (isa<llvm::UncondBrInst>(terminator)) {
+      cf::BranchOp::create(builder_, loc, targets[0], operands[0]);
+      return true;
+    }
+    auto condition = value(terminator.getOperand(0));
+    if (!condition) {
+      return false;
+    }
+    if (isa<llvm::CondBrInst>(terminator)) {
+      cf::CondBranchOp::create(builder_, loc, condition, targets[0],
+                               operands[0], targets[1], operands[1]);
+      return true;
+    }
+    const auto& selection = cast<llvm::SwitchInst>(terminator);
+    SmallVector<APInt> values;
+    for (const auto& branch : selection.cases()) {
+      values.push_back(branch.getCaseValue()->getValue());
+    }
+    const SmallVector<ValueRange> ranges(operands.begin() + 1, operands.end());
+    cf::SwitchOp::create(builder_, loc, condition, targets[0], operands[0],
+                         values, ArrayRef(targets).drop_front(), ranges);
+    return true;
+  }
+
   LogicalResult translate(const llvm::Instruction& instruction) {
     if (const auto* call = directCall(instruction)) {
       return translate(*call);
     }
-    // A store writes one array element or tuple field. Optimized programs
-    // address the first tuple field through the tuple itself.
-    if (const auto* store = dyn_cast<llvm::StoreInst>(&instruction)) {
-      auto field = fields_.lookup(store->getPointerOperand());
-      if (const auto tuple = aggregates_.find(store->getPointerOperand());
-          tuple != aggregates_.end() && !tuple->second.array) {
-        field.aggregate = tuple->first;
-        tuple->second.fields.resize(
-            std::max<size_t>(tuple->second.fields.size(), 1));
+    const auto loc = builder_.getLoc();
+    const auto resultType = convertType(instruction.getType());
+    if (isa<llvm::ReturnInst, llvm::UncondBrInst, llvm::CondBrInst,
+            llvm::SwitchInst>(instruction)) {
+      if (translateTerminator(instruction)) {
+        return success();
       }
-      if (field.aggregate != nullptr) {
-        aggregates_[field.aggregate].fields[field.index] =
-            store->getValueOperand();
+    } else if (const auto* phi = dyn_cast<llvm::PHINode>(&instruction)) {
+      // A phi of a continued block has one incoming value.
+      const auto known = values_.try_emplace(phi);
+      if (known.second) {
+        known.first->second = value(phi->getIncomingValue(0));
+      }
+      if (known.first->second) {
+        return success();
+      }
+    } else if (const auto* compare = dyn_cast<llvm::CmpInst>(&instruction)) {
+      auto lhs = value(compare->getOperand(0));
+      auto rhs = value(compare->getOperand(1));
+      const auto predicate =
+          llvm::CmpInst::getPredicateName(compare->getPredicate());
+      if (const auto integer = arith::symbolizeCmpIPredicate(predicate);
+          lhs && rhs && integer && compare->isIntPredicate()) {
+        values_[compare] =
+            arith::CmpIOp::create(builder_, loc, *integer, lhs, rhs);
+        return success();
+      }
+      if (const auto real = arith::symbolizeCmpFPredicate(predicate);
+          lhs && rhs && real && compare->isFPPredicate()) {
+        values_[compare] =
+            arith::CmpFOp::create(builder_, loc, *real, lhs, rhs);
+        return success();
+      }
+    } else if (const auto* store = dyn_cast<llvm::StoreInst>(&instruction)) {
+      // A store writes one array element or tuple field. Optimized programs
+      // address the first tuple field through the tuple itself.
+      auto field = fields_.lookup(store->getPointerOperand());
+      if (auto* tuple = aggregate(store->getPointerOperand());
+          tuple != nullptr && !tuple->array) {
+        field.aggregate = store->getPointerOperand();
+        tuple->fields.resize(std::max<size_t>(tuple->fields.size(), 1));
+      }
+      if (auto* target = aggregate(field.aggregate)) {
+        target->fields[field.index] = store->getValueOperand();
         return success();
       }
     } else if (const auto* address =
                    dyn_cast<llvm::GetElementPtrInst>(&instruction)) {
-      const auto tuple = aggregates_.find(address->getPointerOperand());
+      auto* tuple = aggregate(address->getPointerOperand());
       const auto* type =
           dyn_cast<llvm::StructType>(address->getSourceElementType());
       const auto index = address->getNumIndices() == 2
                              ? constantSize(address->getOperand(2))
                              : std::nullopt;
-      if (tuple != aggregates_.end() && !tuple->second.array &&
-          type != nullptr && index &&
+      if (tuple != nullptr && !tuple->array && type != nullptr && index &&
           std::cmp_less(*index, type->getNumElements()) &&
           constantSize(address->getOperand(1)) == 0) {
-        tuple->second.fields.resize(std::max<size_t>(
-            tuple->second.fields.size(), type->getNumElements()));
+        tuple->fields.resize(
+            std::max<size_t>(tuple->fields.size(), type->getNumElements()));
         fields_[address] = {
-            .aggregate = tuple->first,
+            .aggregate = address->getPointerOperand(),
             .index = static_cast<uint64_t>(*index),
         };
         return success();
       }
+    } else if (const auto name = arithOperation(instruction.getOpcode());
+               !name.empty() && resultType) {
+      OperationState state(loc, name);
+      state.addTypes(resultType);
+      for (const auto& operand : instruction.operands()) {
+        state.addOperands(value(operand.get()));
+      }
+      if (!llvm::is_contained(state.operands, Value())) {
+        values_[&instruction] = builder_.create(state)->getResult(0);
+        return success();
+      }
     }
     return error(Twine("unsupported '") + instruction.getOpcodeName() +
-                 "' instruction; only straight-line programs with static "
-                 "qubits and Results can be imported");
+                 "' instruction; QIR import requires static qubits and "
+                 "Results and integer or double values");
   }
 
   LogicalResult translate(const llvm::CallInst& call) {
     const auto name = call.getCalledFunction()->getName();
-    if (name == qir::QIR_INITIALIZE || name == qir::QIR_RECORD_OUTPUT ||
-        name == qir::QIR_ARRAY_RECORD_OUTPUT ||
-        name == qir::QIR_TUPLE_RECORD_OUTPUT ||
-        name == qir::QIR_ARRAY_RELEASE || name == qir::QIR_TUPLE_RELEASE) {
-      return success();
+    // Compare the name with the gate table once per declaration.
+    const auto [cached, isNew] = gates_.try_emplace(call.getCalledFunction());
+    if (isNew) {
+      cached->second = lookupQISGate(name);
     }
-    if (const auto gate = lookupQISGate(name)) {
+    if (const auto gate = cached->second) {
       return translateGate(call, *gate)
                  ? success()
                  : error("'" + name +
-                         "' requires constant parameters and distinct static "
+                         "' requires double parameters and distinct static "
                          "qubits");
+    }
+    if (name == qir::QIR_INITIALIZE || name == qir::QIR_ARRAY_RELEASE ||
+        name == qir::QIR_TUPLE_RELEASE || name.ends_with("_record_output")) {
+      return success();
     }
     if (isCall(call, qir::QIR_MEASURE, 2)) {
       return measure(call);
@@ -356,6 +667,12 @@ private:
     }
     if (isCall(call, qir::QIR_RESET, 1)) {
       return reset(call);
+    }
+    if (isResultRead(call)) {
+      const auto& bit = bits_.find(*staticID(call.getArgOperand(0)))->second;
+      values_[&call] =
+          builder_.loadClassicalBit(bit.front().reg, bit.front().index);
+      return success();
     }
     if (name == qir::QIR_BARRIER) {
       // A barrier without arguments separates all qubits.
@@ -375,21 +692,24 @@ private:
     if (isCall(call, qir::QIR_ARRAY_CREATE, 2)) {
       if (const auto size = constantSize(call.getArgOperand(1));
           size && std::cmp_less_equal(*size, numQubits_)) {
-        auto& array = aggregates_[&call];
-        array.array = true;
-        array.fields.assign(static_cast<size_t>(*size), nullptr);
+        aggregates_[&call] = {
+            .fields =
+                SmallVector<const llvm::Value*, 4>(static_cast<size_t>(*size)),
+            .array = true,
+            .block = builder_.getInsertionBlock(),
+        };
         return success();
       }
     } else if (isCall(call, qir::QIR_TUPLE_CREATE, 1)) {
-      aggregates_[&call] = {};
+      aggregates_[&call] = {.block = builder_.getInsertionBlock()};
       return success();
     } else if (isCall(call, qir::QIR_ARRAY_ELEMENT, 2)) {
-      const auto array = aggregates_.find(call.getArgOperand(0));
+      const auto* array = aggregate(call.getArgOperand(0));
       if (const auto index = constantSize(call.getArgOperand(1));
-          array != aggregates_.end() && array->second.array && index &&
-          std::cmp_less(*index, array->second.fields.size())) {
+          array != nullptr && array->array && index &&
+          std::cmp_less(*index, array->fields.size())) {
         fields_[&call] = {
-            .aggregate = array->first,
+            .aggregate = call.getArgOperand(0),
             .index = static_cast<uint64_t>(*index),
         };
         return success();
@@ -429,21 +749,19 @@ private:
     size_t numControls = gate.controls;
     if (gate.packed) {
       // The payload is one target or a tuple of parameters and targets.
-      const auto controls = call.arg_size() == 2
-                                ? aggregates_.find(call.getArgOperand(0))
-                                : aggregates_.end();
-      if (controls == aggregates_.end() || !controls->second.array) {
+      const auto* controls =
+          call.arg_size() == 2 ? aggregate(call.getArgOperand(0)) : nullptr;
+      if (controls == nullptr || !controls->array) {
         return false;
       }
-      const auto payload = aggregates_.find(call.getArgOperand(1));
       operands.assign(1, call.getArgOperand(1));
-      if (payload != aggregates_.end()) {
-        operands.assign(payload->second.fields);
+      if (const auto* payload = aggregate(call.getArgOperand(1))) {
+        operands.assign(payload->fields);
       }
-      numControls = controls->second.fields.size();
-      operands.insert(
-          operands.begin() + std::min(numParameters, operands.size()),
-          controls->second.fields.begin(), controls->second.fields.end());
+      numControls = controls->fields.size();
+      operands.insert(operands.begin() +
+                          std::min(numParameters, operands.size()),
+                      controls->fields.begin(), controls->fields.end());
     }
     if (operands.size() !=
         numParameters + numControls + descriptor.targetCount) {
@@ -451,12 +769,11 @@ private:
     }
     SmallVector<Value> parameters;
     for (const auto* operand : ArrayRef(operands).take_front(numParameters)) {
-      const auto* angle = dyn_cast_or_null<llvm::ConstantFP>(operand);
-      if (angle == nullptr || !angle->getType()->isDoubleTy()) {
+      auto parameter = operand != nullptr ? value(operand) : Value();
+      if (!parameter || !parameter.getType().isF64()) {
         return false;
       }
-      parameters.push_back(
-          builder_.floatConstant(angle->getValueAPF().convertToDouble()));
+      parameters.push_back(parameter);
     }
     SmallVector<Value> qubits;
     if (!loadQubits(ArrayRef(operands).drop_front(numParameters), qubits)) {
@@ -477,13 +794,24 @@ private:
   uint64_t numQubits_ = 0;
   Value qubits_;
   DenseMap<uint64_t, Value> loaded_;
-  SmallVector<Value> registers_;
+  /// Entry results in record order; scalars are null until lifting.
+  SmallVector<Value> outputs_;
+  SmallVector<const llvm::Value*> scalars_;
+  SmallVector<Type> scalarTypes_;
   llvm::StringSet<> labels_;
+  /// Register bits that hold each Result; the first one serves reads.
   DenseMap<uint64_t, SmallVector<Bit, 1>> bits_;
+  SmallVector<uint64_t> reads_;
   int64_t registerSize_ = 0;
   int64_t pendingElements_ = 0;
+  DenseMap<const llvm::Function*, std::optional<QISGate>> gates_;
   DenseMap<const llvm::Value*, Aggregate> aggregates_;
   DenseMap<const llvm::Value*, Field> fields_;
+  /// Holds the blocks of the entry point until their branches are lifted.
+  scf::ExecuteRegionOp region_;
+  const llvm::BasicBlock* exit_ = nullptr;
+  DenseMap<const llvm::BasicBlock*, Block*> blocks_;
+  DenseMap<const llvm::Value*, Value> values_;
 };
 } // namespace
 

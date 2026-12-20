@@ -18,6 +18,9 @@ add_mlir_library(
   MLIRIR
   PRIVATE
   LLVMSupport
+  MLIRArithDialect
+  MLIRControlFlowDialect
+  MLIRSCFDialect
   MLIRQCProgramBuilder
   MLIRQCTranslationSupport)
 

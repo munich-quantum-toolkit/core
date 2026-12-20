@@ -53,6 +53,16 @@ roundTrip(std::string_view source,
   return std::move(*llvmIR);
 }
 
+/// Replace every occurrence of @p from in @p text.
+static std::string replaceAll(std::string text, std::string_view from,
+                              std::string_view to) {
+  for (auto at = text.find(from); at != std::string::npos;
+       at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
+  }
+  return text;
+}
+
 static void expectImportError(std::string_view source,
                               std::string_view message) {
   auto program = mlir::QCProgram::fromQIRString(source);
@@ -119,6 +129,122 @@ c = measure q;
   EXPECT_EQ(sampleQIR(roundTrip(*assembly, mlir::PayloadEncoding::Text,
                                 mlir::QIRProfile::Adaptive)),
             expected);
+}
+
+TEST(QIRImport, RoundTripsFeedbackLoopsAndClassicalValues) {
+  // The loop flips qubit 0 three times and counts two ones; the rotations
+  // by pi / 4 times the running count add up to pi.
+  for (const auto& [source, row] : {
+           std::pair<std::string_view, std::string>{
+               R"qasm(OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+bit[2] c;
+int[32] n = 0;
+for int i in [0:2] {
+  x q[0];
+  c[0] = measure q[0];
+  if (c[0]) {
+    n += 1;
+  }
+  rx(pi / 4 * n) q[1];
+}
+c[1] = measure q[1];
+)qasm",
+               "11",
+           },
+           {
+               R"qasm(OPENQASM 3.0;
+include "stdgates.inc";
+qubit q;
+x q;
+bit result = measure q;
+while (result) {
+  x q;
+  result = measure q;
+}
+)qasm",
+               "0",
+           },
+       }) {
+    auto qc = mlir::QCProgram::fromOpenQASMString(source);
+    MQT_ASSERT_SUCCESS(qc);
+    auto qir = std::move(*qc).intoQIR(mlir::QIRProfile::Adaptive);
+    ASSERT_TRUE(mlir::succeeded(qir));
+    auto assembly = std::move(*qir).intoLLVMIR();
+    ASSERT_TRUE(mlir::succeeded(assembly));
+    const auto exported = roundTrip(*assembly, mlir::PayloadEncoding::Text,
+                                    mlir::QIRProfile::Adaptive);
+    EXPECT_EQ(sampleQIR(exported), sampleQIR(*assembly));
+    EXPECT_EQ(sampleQIR(exported).front(), row);
+    // The integer output of the first program stays an entry result.
+    EXPECT_EQ(exported.find("int_record_output") != std::string::npos,
+              assembly->find("int_record_output") != std::string::npos);
+  }
+}
+
+// Measurement feedback in the style of other toolchains: the QIR 1.0 name for
+// reading a Result that is never recorded, a switch, a phi, and scalar outputs.
+static constexpr std::string_view QIR_FEEDBACK = R"llvm(
+define i64 @main() #0 {
+entry:
+  call void @__quantum__qis__x__body(ptr null)
+  call void @__quantum__qis__mz__body(ptr null, ptr null)
+  %bit = call i1 @__quantum__qis__read_result__body(ptr null)
+  %wide = zext i1 %bit to i64
+  %twice = shl i64 %wide, 1
+  switch i64 %twice, label %other [ i64 0, label %zero
+                                    i64 2, label %two ]
+zero:
+  br label %continue
+two:
+  call void @__quantum__qis__x__body(ptr inttoptr (i64 1 to ptr))
+  br label %continue
+other:
+  call void @__quantum__qis__h__body(ptr inttoptr (i64 1 to ptr))
+  br label %continue
+continue:
+  %angle = phi double [ 0.0, %zero ], [ 0x400921FB54442D18, %two ], [ 1.0, %other ]
+  %large = fcmp ogt double %angle, 3.0
+  %count = select i1 %large, i64 7, i64 -1
+  call void @__quantum__qis__rx__body(double %angle, ptr inttoptr (i64 2 to ptr))
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 1 to ptr), ptr inttoptr (i64 1 to ptr))
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr inttoptr (i64 2 to ptr))
+  br label %output
+output:
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr null)
+  call void @__quantum__rt__result_record_output(ptr inttoptr (i64 2 to ptr), ptr null)
+  call void @__quantum__rt__int_record_output(i64 %count, ptr null)
+  call void @__quantum__rt__bool_record_output(i1 %large, ptr null)
+  ret i64 0
+}
+
+declare void @__quantum__qis__x__body(ptr)
+declare void @__quantum__qis__h__body(ptr)
+declare void @__quantum__qis__rx__body(double, ptr)
+declare void @__quantum__qis__mz__body(ptr, ptr)
+declare i1 @__quantum__qis__read_result__body(ptr)
+declare void @__quantum__rt__result_record_output(ptr, ptr)
+declare void @__quantum__rt__int_record_output(i64, ptr)
+declare void @__quantum__rt__bool_record_output(i1, ptr)
+
+attributes #0 = { "entry_point" "qir_profiles"="adaptive_profile" "required_num_qubits"="3" "required_num_results"="3" }
+
+!llvm.module.flags = !{!0, !1, !2, !3}
+!0 = !{i32 1, !"qir_major_version", i32 2}
+!1 = !{i32 7, !"qir_minor_version", i32 0}
+!2 = !{i32 1, !"dynamic_qubit_management", i1 false}
+!3 = !{i32 1, !"dynamic_result_management", i1 false}
+)llvm";
+
+TEST(QIRImport, ImportsSwitchesPhisAndScalarOutputs) {
+  // Qubit 0 reads one, so the switch takes the case that flips qubit 1 and
+  // rotates qubit 2 by pi.
+  const auto exported = roundTrip(QIR_FEEDBACK, mlir::PayloadEncoding::Text,
+                                  mlir::QIRProfile::Adaptive);
+  // The row holds both Results and the Boolean output.
+  EXPECT_EQ(sampleQIR(exported), std::vector<std::string>(4, "111"));
+  EXPECT_NE(exported.find("int_record_output"), std::string::npos);
 }
 
 // A program in the style of other toolchains: no profile name, a `void` entry
@@ -240,19 +366,14 @@ TEST(QIRImport, ImportsTypedPointerProgramWithUnrecordedResult) {
   EXPECT_EQ(qc->inspect().numQubits, 3U);
 }
 
-TEST(QIRImport, RejectsProgramsBeyondTheBaseProfile) {
+TEST(QIRImport, RejectsUnsupportedPrograms) {
   const std::string source(QIR_V1);
   const auto replace = [&](std::string_view from, std::string_view to) {
-    auto changed = source;
-    for (auto at = changed.find(from); at != std::string::npos;
-         at = changed.find(from, at + to.size())) {
-      changed.replace(at, from.size(), to);
-    }
-    return changed;
+    return replaceAll(source, from, to);
   };
   expectImportError(
-      replace("br label %output", "br i1 true, label %output, label %body"),
-      "unsupported 'br' instruction");
+      replace("br label %body", "%slot = alloca i64\n  br label %body"),
+      "unsupported 'alloca' instruction");
   expectImportError(replace("i64 2 to %Qubit*", "i64 3 to %Qubit*"),
                     "below 'required_num_qubits'");
   expectImportError(
@@ -264,7 +385,16 @@ TEST(QIRImport, RejectsProgramsBeyondTheBaseProfile) {
   expectImportError(
       replace("cnot__body(%Qubit* inttoptr (i64 2 to %Qubit*), %Qubit* null)",
               "cnot__body(%Qubit* null, %Qubit* null)"),
-      "requires constant parameters and distinct static qubits");
+      "requires double parameters and distinct static qubits");
+  // Output that depends on the path taken has no fixed shape.
+  const auto branching =
+      replace("br label %output", "br i1 true, label %output, label %end");
+  expectImportError(replaceAll(branching, "ret void\n}",
+                               "br label %end\nend:\n  ret void\n}"),
+                    "must record its output in the block that returns");
+  expectImportError(
+      replaceAll(branching, "output:\n", "end:\n  ret void\noutput:\n"),
+      "multiple return points");
   expectImportError("define void @main() {\n  ret void\n}\n",
                     "exactly one defined entry point");
   expectImportError("not llvm", "expected top-level entity");
