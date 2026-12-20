@@ -223,9 +223,6 @@ public:
   /// Decode the module attribute on first use.
   explicit TargetEnvironmentAnalysis(Operation* operation);
 
-  /// Attach and cache a prepared environment without rebuilding its target.
-  void initialize(const TargetEnvironment& environment);
-
   /// Return whether the module contains a valid target environment.
   [[nodiscard]] explicit operator bool() const noexcept;
 
@@ -245,7 +242,7 @@ public:
   isInvalidated(const AnalysisManager::PreservedAnalyses& analyses) const;
 
 private:
-  /// Decode the attribute unless an environment was initialized.
+  /// Decode the attribute on first use.
   void resolve() const;
 
   ModuleOp moduleOp_;

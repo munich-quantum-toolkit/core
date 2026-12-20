@@ -468,11 +468,11 @@ TEST(TargetEnvironmentTest, ReusesPreparedTargetStorage) {
   const mlir::TargetEnvironment environment(
       target, valid(mlir::PayloadSpecification::create(
                   {.id = "qir", .version = "2.1.0", .profile = "base"})));
+  mlir::attachTargetEnvironment(*moduleOp, environment);
   mlir::ModuleAnalysisManager moduleAnalysisManager(moduleOp.get(), nullptr);
   mlir::AnalysisManager analysisManager = moduleAnalysisManager;
   auto& analysis =
       analysisManager.getAnalysis<mlir::TargetEnvironmentAnalysis>();
-  analysis.initialize(environment);
   ASSERT_TRUE(analysis);
   EXPECT_TRUE(analysis.environment().target().sharesSnapshot(target));
   const auto attribute = environment.materialize(*context);

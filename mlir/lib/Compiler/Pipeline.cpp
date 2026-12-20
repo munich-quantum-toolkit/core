@@ -273,8 +273,9 @@ QCOProgram::synthesizeForTarget(const TargetEnvironment& environment,
                                 const CompilationOptions& options) {
   return runQCOTransformPasses(
       mod(),
-      [&environment, &options](OpPassManager& pm) {
-        populateTargetSynthesisPipeline(pm, environment, options.mapping);
+      [&](OpPassManager& pm) {
+        attachTargetEnvironment(mod(), environment);
+        pm.addPass(createSynthesizeForTargetPass(options.mapping));
       },
       "failed to synthesize the QCO program for the target", options, true);
 }

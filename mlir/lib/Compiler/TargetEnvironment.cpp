@@ -543,14 +543,6 @@ TargetEnvironmentAnalysis::TargetEnvironmentAnalysis(Operation* operation)
       attribute_(moduleOp_->getAttrOfType<mqt::TargetEnvAttr>(
           mqt::TargetEnvAttr::name)) {}
 
-void TargetEnvironmentAnalysis::initialize(
-    const TargetEnvironment& environment) {
-  attachTargetEnvironment(moduleOp_, environment);
-  attribute_ = moduleOp_->getAttr(mqt::TargetEnvAttr::name);
-  environment_ = environment;
-  error_.clear();
-}
-
 void TargetEnvironmentAnalysis::resolve() const {
   if (environment_ || !error_.empty()) {
     return;

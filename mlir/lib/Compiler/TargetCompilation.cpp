@@ -461,7 +461,7 @@ static bool inlinePrivateGate(ModuleOp moduleOp, func::FuncOp entry,
 
 namespace {
 
-enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
+enum class TargetPipeline : uint8_t { Auto, PrepareOnly, Compile, Synthesize };
 
 // Inspect after inlining and refresh control flow after folding.
 struct CircuitFeatures {
@@ -475,23 +475,21 @@ struct CircuitFeatures {
   bool tensor = false;
 };
 
-/// Prepare an explicit pipeline or compile for the attached environment.
+/// Prepare, synthesize or compile for the attached target environment.
 class CompileForTargetPass final
     : public PassWrapper<CompileForTargetPass, OperationPass<ModuleOp>> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CompileForTargetPass)
 
   CompileForTargetPass(const CompileForTargetPass& other)
-      : PassWrapper(other), environment_(other.environment_),
-        pipeline_(other.pipeline_), cleanup_(other.cleanup_) {}
+      : PassWrapper(other), pipeline_(other.pipeline_),
+        cleanup_(other.cleanup_) {}
 
-  explicit CompileForTargetPass(
-      const MappingOptions& mapping = {}, bool preserve = false,
-      std::optional<TargetEnvironment> environment = std::nullopt,
-      TargetPipeline pipeline = TargetPipeline::Compile,
-      llvm::ThreadPoolTaskGroup* cleanup = nullptr)
-      : environment_(std::move(environment)), pipeline_(pipeline),
-        cleanup_(cleanup) {
+  explicit CompileForTargetPass(const MappingOptions& mapping = {},
+                                bool preserve = false,
+                                TargetPipeline pipeline = TargetPipeline::Auto,
+                                llvm::ThreadPoolTaskGroup* cleanup = nullptr)
+      : pipeline_(pipeline), cleanup_(cleanup) {
     preserveUnitary = preserve;
     if (mapping.trials) {
       trials = *mapping.trials;
@@ -502,7 +500,8 @@ public:
   }
 
   [[nodiscard]] StringRef getArgument() const override {
-    return environment_ ? StringRef{} : "mqt-compile-for-target";
+    return pipeline_ == TargetPipeline::Auto ? "mqt-compile-for-target"
+                                             : StringRef{};
   }
   [[nodiscard]] StringRef getDescription() const override {
     return "Compile QCO for the attached mqt.target_env and keep it as the "
@@ -513,11 +512,15 @@ public:
 
 protected:
   void runOnOperation() override {
-    if (environment_) {
-      return prepare(*environment_, pipeline_, /*compare=*/false);
-    }
     auto moduleOp = getOperation();
-    const auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    auto& analysis = getAnalysis<TargetEnvironmentAnalysis>();
+    if (pipeline_ != TargetPipeline::Auto) {
+      if (analysis.requireTarget() == nullptr) {
+        return signalPassFailure();
+      }
+      const auto environment = analysis.environment();
+      return prepare(environment, pipeline_, /*compare=*/false);
+    }
     const auto original =
         moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
     auto working = attachRoutingTarget(moduleOp, analysis, original);
@@ -632,9 +635,6 @@ private:
           "compilation for routing");
       return signalPassFailure();
     }
-    if (environment_ && pipeline != TargetPipeline::PrepareOnly) {
-      getAnalysis<TargetEnvironmentAnalysis>().initialize(environment);
-    }
     if (!gateSet) {
       if (hasStatic) {
         moduleOp->removeAttr(mqt::kSourceQubitCountAttr);
@@ -688,8 +688,6 @@ private:
   LogicalResult lowerCandidates(Search& search, bool compare,
                                 bool reordered = false);
 
-  // A pipeline that supplies an environment also schedules its own lowering.
-  std::optional<TargetEnvironment> environment_;
   TargetPipeline pipeline_;
   llvm::ThreadPoolTaskGroup* cleanup_;
   Option<bool> preserveUnitary{
@@ -750,10 +748,10 @@ protected:
     if (failed(working)) {
       return signalPassFailure();
     }
+    getAnalysisManager().invalidate({});
     OpPassManager pm(ModuleOp::getOperationName());
     pm.addPass(std::make_unique<CompileForTargetPass>(
-        MappingOptions{}, /*preserve=*/true, *working,
-        TargetPipeline::PrepareOnly));
+        MappingOptions{}, /*preserve=*/true, TargetPipeline::PrepareOnly));
     if (failed(runPipeline(pm, moduleOp))) {
       moduleOp->setAttr(mqt::TargetEnvAttr::name, original);
       signalPassFailure();
@@ -767,9 +765,6 @@ class FinalizeStagedTargetCompilationPass final
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
       FinalizeStagedTargetCompilationPass)
-
-  explicit FinalizeStagedTargetCompilationPass(bool preserve = false)
-      : preserveUnitary_(preserve) {}
 
   [[nodiscard]] StringRef getArgument() const override {
     return "mqt-target-finalize";
@@ -791,7 +786,7 @@ protected:
     const auto environment =
         moduleOp->getAttrOfType<mqt::TargetEnvAttr>(mqt::TargetEnvAttr::name);
     OpPassManager pm(ModuleOp::getOperationName());
-    qco::populateTargetNativeSynthesisPipeline(pm, preserveUnitary_);
+    qco::populateTargetNativeSynthesisPipeline(pm, /*preserveUnitary=*/false);
     if (failed(runPipeline(pm, moduleOp))) {
       signalPassFailure();
       return;
@@ -801,9 +796,6 @@ protected:
                         environment.withRoutingTarget({}));
     }
   }
-
-private:
-  bool preserveUnitary_;
 };
 
 } /* namespace */
@@ -1015,9 +1007,6 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
   if (failed(optimizeBranch(search))) {
     return signalPassFailure();
   }
-  if (environment_) {
-    return;
-  }
   // Keep the existing grouping when the two transformations compete.
   const bool reordered = reversed && !circuits.controls;
   auto& alternative = reordered ? reversed : circuits.controls;
@@ -1226,16 +1215,14 @@ void CompileForTargetPass::getDependentDialects(
   pm.addPass(createInlinerPass({}, [](OpPassManager&) {}));
   populateQCOCleanupPipeline(pm, /*shrinkQubitTensors=*/false);
   // An attached device can schedule every target-dependent pass.
-  const auto target =
-      environment_
-          ? environment_->target()
-          : llvm::cantFail(CompilerTarget::create(
-                2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
-                CompilerTarget::NativeOperations::unrestricted()));
-  Search search{{}, target, pipeline_, {.branches = true, .loops = true}, {}};
+  const auto target = llvm::cantFail(CompilerTarget::create(
+      2, CompilerTarget::Connectivity::fromCouplings({{0, 1}}),
+      CompilerTarget::NativeOperations::unrestricted()));
+  const auto pipeline = TargetPipeline::Compile;
+  Search search{{}, target, pipeline, {.branches = true, .loops = true}, {}};
   search.populateOptimizations(pm, nullptr);
-  if (!environment_) {
-    populateTargetMapping(pm, target, {}, pipeline_);
+  if (pipeline_ != TargetPipeline::PrepareOnly) {
+    populateTargetMapping(pm, target, {}, pipeline);
     qco::populateTargetNativeSynthesisPipeline(pm);
   }
   pm.getDependentDialects(registry);
@@ -1388,27 +1375,16 @@ LogicalResult CompileForTargetPass::lowerCandidates(Search& search,
   return success();
 }
 
-void populateTargetCompilationPipeline(OpPassManager& pm,
-                                       const TargetEnvironment& environment,
-                                       const MappingOptions& mapping,
-                                       bool preserveUnitary) {
-  pm.addPass(std::make_unique<CompileForTargetPass>(
-      mapping, preserveUnitary, environment, TargetPipeline::Compile));
-  populateTargetMapping(pm, environment.target(), mapping,
-                        TargetPipeline::Compile);
-  pm.addPass(
-      std::make_unique<FinalizeStagedTargetCompilationPass>(preserveUnitary));
+std::unique_ptr<Pass> createLowerForTargetPass(const MappingOptions& mapping,
+                                               bool preserveUnitary) {
+  return std::make_unique<CompileForTargetPass>(mapping, preserveUnitary,
+                                                TargetPipeline::Compile);
 }
 
-void populateTargetSynthesisPipeline(OpPassManager& pm,
-                                     const TargetEnvironment& environment,
-                                     const MappingOptions& mapping) {
-  pm.addPass(std::make_unique<CompileForTargetPass>(
-      mapping, /*preserve=*/true, environment, TargetPipeline::Synthesize));
-  populateTargetMapping(pm, environment.target(), mapping,
-                        TargetPipeline::Synthesize);
-  pm.addPass(
-      std::make_unique<FinalizeStagedTargetCompilationPass>(/*preserve=*/true));
+std::unique_ptr<Pass>
+createSynthesizeForTargetPass(const MappingOptions& mapping) {
+  return std::make_unique<CompileForTargetPass>(mapping, /*preserve=*/true,
+                                                TargetPipeline::Synthesize);
 }
 
 std::unique_ptr<Pass> createCompileForTargetPass(const MappingOptions& mapping,
@@ -1419,8 +1395,7 @@ std::unique_ptr<Pass> createCompileForTargetPass(const MappingOptions& mapping,
 void addExportCompilation(OpPassManager& pm, const CompilationOptions& options,
                           llvm::ThreadPoolTaskGroup* cleanup) {
   pm.addPass(std::make_unique<CompileForTargetPass>(
-      options.mapping, options.preserveUnitary, std::nullopt,
-      TargetPipeline::Compile, cleanup));
+      options.mapping, options.preserveUnitary, TargetPipeline::Auto, cleanup));
 }
 
 void registerTargetCompilationPasses() {
