@@ -1686,6 +1686,13 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
   OwningOpRef<ModuleOp> candidate;
   SmallVector<OpOperand*> fan;
   auto& block = mqt::getEntryPoint(moduleOp).front();
+  // Moving gates invalidates MLIR's order for the whole block. Once we
+  // start reversing fans, update only the interval that changed.
+  DenseMap<Operation*, size_t> order;
+  const auto before = [&](Operation* lhs, Operation* rhs) {
+    return order.empty() ? lhs->isBeforeInBlock(rhs)
+                         : order.lookup(lhs) < order.lookup(rhs);
+  };
   for (auto prior : block.getOps<CtrlOp>()) {
     if (!isPlainCCX(prior)) {
       continue;
@@ -1701,7 +1708,7 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
         !isPlainCCX(dyn_cast<CtrlOp>(last))) {
       continue;
     }
-    if (last->isBeforeInBlock(first)) {
+    if (before(last, first)) {
       std::swap(a, b);
       std::swap(first, last);
     }
@@ -1717,13 +1724,13 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
       auto gate = dyn_cast<CtrlOp>(use.getOwner());
       const auto i = use.getOperandNumber();
       if (i >= 2 || !isPlainCCX(gate) || gate->getBlock() != &block ||
-          last->isBeforeInBlock(gate)) {
+          before(last, gate)) {
         break;
       }
       // Only the shared control can depend on another gate in the run.
       const auto available = [&](Value input) {
         auto* op = input.getDefiningOp();
-        return !op || op->getBlock() != &block || op->isBeforeInBlock(first);
+        return !op || op->getBlock() != &block || before(op, first);
       };
       if (!available(gate.getInputControl(1 - i)) ||
           !available(gate.getInputTarget(0))) {
@@ -1740,7 +1747,12 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
     }
     if (!candidate) {
       candidate = forkCircuit(moduleOp);
+      for (auto [index, op] : llvm::enumerate(block)) {
+        order.try_emplace(&op, index);
+      }
     }
+    auto index = order.lookup(first);
+    auto* after = last->getNextNode();
     wire.replaceAllUsesWith(first->getResult(fan.front()->getOperandNumber()));
     for (auto* operand : llvm::reverse(fan)) {
       auto* op = operand->getOwner();
@@ -1749,6 +1761,10 @@ OwningOpRef<ModuleOp> reverseControls(ModuleOp moduleOp) {
       }
       operand->set(a);
       a = op->getResult(operand->getOperandNumber());
+    }
+    // The old last gate is now first. Include any intervening operations.
+    for (auto* op = last; op != after; op = op->getNextNode()) {
+      order[op] = index++;
     }
   }
   return candidate;
