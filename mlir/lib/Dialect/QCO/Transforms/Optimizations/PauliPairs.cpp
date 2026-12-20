@@ -384,16 +384,23 @@ static bool simplifyPairs(Block& block, IRRewriter& rewriter, bool multi,
                           const CompilerTarget* target,
                           const CompilerTarget::SynthesisBasis* basis) {
   SmallVector<PauliGate, 0> gates;
+  // Reset propagation can reduce a Toffoli to a CX. Match those
+  // terms before decomposition obscures their common target.
+  const bool foldCX = multi && !block.getOps<ResetOp>().empty();
   for (auto gate : block.getOps<CtrlOp>()) {
-    if (multi && gates.empty() && gate.getNumControls() < 2) {
+    if (multi && !foldCX && gates.empty() && gate.getNumControls() < 2) {
       continue;
     }
     auto* body = getSingleTargetGate(gate);
     const auto axis =
         body != nullptr ? getCommutingAxis(body) : mqt::PauliAxis::I;
+    const bool single = gate.getNumControls() == 1;
+    const bool cx = foldCX && single && isa_and_present<XOp>(body);
     const bool candidate =
-        (multi ? gate.getNumControls() >= 2 : gate.getNumControls() == 1) &&
+        (multi ? gate.getNumControls() >= 2 || cx : single) &&
         isa_and_present<XOp, YOp, ZOp>(body) &&
+        gate->getDiscardableAttrs().empty() &&
+        body->getDiscardableAttrs().empty() &&
         (target == nullptr || !target->supports(gate));
     if (candidate || !gates.empty()) {
       gates.push_back({gate, axis, candidate});

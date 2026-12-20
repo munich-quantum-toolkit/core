@@ -111,6 +111,157 @@ TEST_F(CombineControlledGatesTest, PropagatesResetControlsInWireOrder) {
   }
 }
 
+TEST_F(CombineControlledGatesTest, UsesCorrelatedControlsAfterReset) {
+  for (const bool opposite : {false, true}) {
+    SCOPED_TRACE(opposite);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [source, copy] =
+              b.cx(b.h(b.staticQubit(0)), b.reset(b.x(b.staticQubit(1))));
+          if (opposite) {
+            copy = b.x(copy);
+          }
+          // With a |−⟩ target, equal controls kick a phase back onto the
+          // source. Uncompute the copy and read that phase in the X basis.
+          auto controls =
+              b.mcx({copy, source}, b.h(b.x(b.staticQubit(2)))).first;
+          auto restored = b.cx(controls[1], controls[0]).first;
+          return SmallVector<Value>{b.measure(b.h(restored)).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    // Opposite controls disable the body, so the copy and its inverse
+    // cancel across the intervening X.
+    EXPECT_EQ(countControls(*moduleOp), opposite ? 0U : 3U);
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_TRUE(isCX(ctrl)); });
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, RecoversKnownBitAfterUncomputingCopy) {
+  for (const bool opposite : {false, true}) {
+    SCOPED_TRACE(opposite);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto [source, copy] =
+              b.cx(b.h(b.staticQubit(0)), b.reset(b.staticQubit(1)));
+          if (opposite) {
+            copy = b.x(copy);
+          }
+          auto [control, phased] = b.ctrl(b.x(b.staticQubit(2)), copy,
+                                          [&](Value q) { return b.z(q); });
+          auto [restored, scratch] = b.cx(source, phased);
+          auto result = b.mcx({scratch, control}, b.h(restored)).second;
+          return SmallVector<Value>{b.measure(result).second};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    moduleOp->walk([](CtrlOp ctrl) { EXPECT_EQ(ctrl.getNumControls(), 1U); });
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, opposite ? "0" : "1");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, PropagatesFlipsExposedByResetControls) {
+  auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
+    auto one = b.x(b.reset(b.staticQubit(0)));
+    auto zero = b.reset(b.staticQubit(1));
+    auto enabled = b.cx(one, zero).second;
+    auto result = b.cx(enabled, b.staticQubit(2)).second;
+    return SmallVector<Value>{b.measure(result).second};
+  });
+  ASSERT_TRUE(moduleOp);
+  ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+  EXPECT_EQ(countControls(*moduleOp), 0U);
+  auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+  ASSERT_TRUE(succeeded(counts));
+  ASSERT_EQ(counts->size(), 1U);
+  EXPECT_EQ(counts->begin()->first, "1");
+}
+
+TEST_F(CombineControlledGatesTest, FoldsMixedFlipsOnlyOnAnUnobservedTarget) {
+  for (const bool observe : {false, true}) {
+    SCOPED_TRACE(observe);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto zero = b.reset(b.staticQubit(0));
+          auto [control, t] = b.cx(b.staticQubit(1), b.x(zero));
+          auto scratch = b.mcx({b.staticQubit(2), b.staticQubit(3)}, t).second;
+          Value readout = b.staticQubit(4);
+          if (observe) {
+            std::tie(scratch, readout) = b.cx(scratch, readout);
+          }
+          Value result = b.cx(control, b.x(scratch)).second;
+          return SmallVector<Value>{
+              b.measure(observe ? readout : result).second,
+          };
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    EXPECT_EQ(countControls(*moduleOp), observe ? 4U : 1U);
+    auto counts = sample(mlir::mqt::getEntryPoint(*moduleOp), 1, 42);
+    ASSERT_TRUE(succeeded(counts));
+    ASSERT_EQ(counts->size(), 1U);
+    EXPECT_EQ(counts->begin()->first, observe ? "1" : "0");
+  }
+}
+
+TEST_F(CombineControlledGatesTest, CancelsFlipsAcrossXAxisWithoutReset) {
+  for (const bool phase : {false, true}) {
+    SCOPED_TRACE(phase);
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto target = b.x(b.staticQubit(1));
+          target = b.cx(b.staticQubit(0), target).second;
+          target = b.rx(0.37, target);
+          if (phase) {
+            target = b.z(target);
+          }
+          b.x(target);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    OwningOpRef<ModuleOp> original(moduleOp->clone());
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    auto function = mlir::mqt::getEntryPoint(*moduleOp);
+    EXPECT_EQ(llvm::range_size(function.front().getOps<XOp>()),
+              phase ? 2U : 0U);
+    ::mqt::test::expectFullUnitaryEqual(*original, *moduleOp, 2);
+  }
+}
+
+TEST_F(CombineControlledGatesTest, RequiresAPreservedControlRelation) {
+  for (const StringRef boundary : {"no reset", "basis change", "barrier"}) {
+    SCOPED_TRACE(boundary.str());
+    auto moduleOp =
+        QCOProgramBuilder::build(&context, [&](QCOProgramBuilder& b) {
+          auto target = b.reset(b.staticQubit(2));
+          Value input = b.staticQubit(1);
+          auto [source, copy] =
+              b.cx(b.staticQubit(0),
+                   boundary == "no reset" ? input : b.reset(input));
+          if (boundary == "basis change") {
+            source = b.h(source);
+          } else if (boundary == "barrier") {
+            copy = b.barrier({copy})[0];
+          }
+          b.mcx({source, copy}, target);
+          return SmallVector<Value>{};
+        });
+    ASSERT_TRUE(moduleOp);
+    ASSERT_NO_FATAL_FAILURE(combine(*moduleOp, false));
+    size_t toffolis = 0;
+    moduleOp->walk(
+        [&](CtrlOp ctrl) { toffolis += ctrl.getNumControls() == 2; });
+    EXPECT_EQ(toffolis, 1U);
+  }
+}
+
 TEST_F(CombineControlledGatesTest, StopsAtSuperpositionAndBarrier) {
   auto moduleOp = QCOProgramBuilder::build(&context, [](QCOProgramBuilder& b) {
     auto superposed = b.h(b.reset(b.staticQubit(0)));

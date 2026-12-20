@@ -1451,14 +1451,11 @@ def test_native_rz_frames_merge_across_diagonal_entanglers() -> None:
     program.synthesize_for_target(TargetEnvironment(target, PayloadSpecification(PayloadFormat("openqasm", "3.0"))))
     exported = program.to_qiskit(target=target)
     assert exported.count_ops() == {"rz": 2, "cz": 1, "rzz": 1}
+    assert set(exported.parameters) == {b}
+    actual = Operator(exported.assign_parameters({b: 0.19})).data
     for value in (0.3, -8.2, 1e300):
-        bindings = {a: value, b: 0.19}
-        assert np.allclose(
-            Operator(exported.assign_parameters(bindings)).data,
-            Operator(circuit.assign_parameters(bindings)).data,
-            atol=1e-12,
-            rtol=0,
-        )
+        expected = Operator(circuit.assign_parameters({a: value, b: 0.19})).data
+        np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=0)
 
 
 @pytest.mark.parametrize("fractional", [False, True])

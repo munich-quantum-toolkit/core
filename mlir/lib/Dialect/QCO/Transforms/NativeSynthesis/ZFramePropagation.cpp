@@ -46,8 +46,9 @@ static bool isZero(const RotationParameter& value) {
 
 namespace {
 
-/// Binary accumulation keeps exported expression depth logarithmic.
 struct ZFrame {
+  // Keep native RZ terms intact until inverse angles can cancel. Equatorial
+  // pulses need intermediate sums, so accumulate those in a binary tree.
   SmallVector<Value, 4> sums;
   double offset = 0.;
   size_t order = 0;
@@ -149,6 +150,19 @@ struct ZFrame {
     return emit(builder, loc, wire, halfPi, add(add(axis, -halfPi), theta));
   }
 
+  RotationParameter nativeAngle(OpBuilder& builder, Location loc) const {
+    if (sums.empty()) {
+      return offset;
+    }
+    auto angle =
+        sums.size() == 1 ? sums.front() : sumRotationAngles(builder, loc, sums);
+    if (offset == 0.) {
+      return angle;
+    }
+    return addRotationParameters(
+        builder, loc, offset, normalizeRotationParameter(builder, loc, angle));
+  }
+
   RotationParameter value(OpBuilder& builder, Location loc) const {
     RotationParameter result = offset;
     for (Value partial : llvm::reverse(sums)) {
@@ -233,7 +247,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
               last = {};
             }
           }
-          const auto angle = frame.value(rewriter, loc);
+          const auto angle = equatorial ? frame.value(rewriter, loc)
+                                        : frame.nativeAngle(rewriter, loc);
           if (const auto turns = mqt::parameterToConstantDouble(angle);
               !nativeRZ && turns &&
               std::abs(std::sin(*turns / 2.)) < MATRIX_TOLERANCE) {
@@ -286,17 +301,19 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             frames.erase(operation.getOperand(0));
             continue;
           }
-          const auto normalized = [&](Value angle) {
+          const auto normalized = [&](RotationParameter angle) {
             return normalizeRotationParameter(rewriter, loc, angle);
           };
           auto gate = dyn_cast<UnitaryOpInterface>(operation);
-          if (gate && (gate.isControlled() || commutesWithZFrames(gate))) {
-            for (auto [input, output] : llvm::zip_equal(
-                     gate.getInputQubits(), gate.getOutputQubits())) {
+          const bool exchange = !equatorial && isa<SWAPOp, iSWAPOp>(operation);
+          if (gate &&
+              (exchange || gate.isControlled() || commutesWithZFrames(gate))) {
+            for (auto [i, input] : llvm::enumerate(gate.getInputQubits())) {
               if (!frames.contains(input)) {
                 continue;
               }
-              if (commutesWithZFrameOn(gate, input)) {
+              if (exchange || commutesWithZFrameOn(gate, input)) {
+                auto output = gate.getOutputQubit(exchange ? 1 - i : i);
                 frames.try_emplace(output, take(input));
               } else {
                 flush(input, loc);
@@ -312,7 +329,8 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
                   *gate.getOutputQubit(0).user_begin());
               // Leave isolated native rotations and their angles intact.
               if (!next ||
-                  !commutesWithZFrameOn(next, gate.getOutputQubit(0))) {
+                  (!isa<SWAPOp, iSWAPOp>(next.getOperation()) &&
+                   !commutesWithZFrameOn(next, gate.getOutputQubit(0)))) {
                 continue;
               }
             }
@@ -357,7 +375,12 @@ LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,
             auto frame = take(wire);
             if (auto rotation = dyn_cast<RZOp>(operation);
                 rotation && !fusedAngles) {
-              frame.append(rewriter, loc, normalized(rotation.getTheta()));
+              auto theta = mqt::foldParameter(rotation.getTheta());
+              if (!equatorial && std::holds_alternative<Value>(theta)) {
+                frame.sums.push_back(std::get<Value>(theta));
+              } else {
+                frame.append(rewriter, loc, normalized(theta));
+              }
             } else if (auto rotation = dyn_cast<ROp>(operation);
                        rotation && !fusedAngles) {
               wire = frame.pulse(rewriter, loc, wire, basis->singleQubit,

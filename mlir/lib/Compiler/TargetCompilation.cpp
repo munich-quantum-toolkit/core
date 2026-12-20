@@ -41,6 +41,7 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/IR/Visitors.h"
@@ -465,6 +466,7 @@ enum class TargetPipeline : uint8_t { PrepareOnly, Compile, Synthesize };
 // Inspect after inlining and refresh control flow after folding.
 struct CircuitFeatures {
   bool simple = false;
+  bool measurement = false;
   bool multiControlledX = false;
   bool phase = false;
   bool branches = false;
@@ -809,6 +811,7 @@ static CircuitFeatures inspectCircuit(ModuleOp moduleOp, bool allowClassical) {
   auto result = entry.walk([&](Operation* op) {
     if (allowClassical && isa<qco::ResetOp, qco::DelayOp, qco::MeasureOp,
                               qco::BarrierOp, cbit::StoreOp>(op)) {
+      features.measurement |= isa<qco::MeasureOp>(op);
       features.delay |= isa<qco::DelayOp>(op);
       return WalkResult::advance();
     }
@@ -885,6 +888,61 @@ LogicalResult CompileForTargetPass::runCandidate(ModuleOp input,
   return qco::verifyLinearity(input);
 }
 
+/// Track wires whose computational basis value alone affects the result.
+static void removeReadoutPhases(Block& block, bool beforeSynthesis) {
+  llvm::SmallDenseSet<Value, 8> measured;
+  IRRewriter rewriter(block.getParentOp()->getContext());
+  for (auto& op : llvm::make_early_inc_range(llvm::reverse(block))) {
+    if (isa<qco::MeasureOp, qco::ResetOp>(op)) {
+      measured.insert(op.getOperand(0));
+      continue;
+    }
+    if (measured.empty() || op.getNumResults() == 0) {
+      continue;
+    }
+    const auto count = llvm::count_if(op.getResults(), [&](Value v) {
+      return measured.erase(v) && v.hasOneUse();
+    });
+    if (std::cmp_not_equal(count, op.getNumResults()) ||
+        !op.getDiscardableAttrs().empty()) {
+      continue;
+    }
+    auto ctrl = dyn_cast<qco::CtrlOp>(op);
+    auto* body = qco::getSingleTargetGate(ctrl);
+    if (body != nullptr && !body->getDiscardableAttrs().empty()) {
+      continue;
+    }
+    const bool diagonal = qco::isDiagonalSingleQubitGate(&op) ||
+                          isa<qco::RZZOp>(op) ||
+                          qco::isDiagonalSingleQubitGate(body);
+    if (!diagonal && !isa<qco::XOp, qco::YOp, qco::SWAPOp, qco::iSWAPOp>(op) &&
+        !isa_and_present<qco::XOp, qco::YOp>(body)) {
+      continue;
+    }
+    auto inputs = cast<qco::UnitaryOpInterface>(op).getInputQubits();
+    measured.insert(inputs.begin(), inputs.end());
+    if (diagonal) {
+      // A phase on a control can still fuse across a controlled flip
+      // unless the entire flip belongs to the readout permutation.
+      if (beforeSynthesis && inputs.size() == 1) {
+        auto producer = inputs.front().getDefiningOp<qco::CtrlOp>();
+        if (producer &&
+            llvm::is_contained(producer.getControlsOut(), inputs.front())) {
+          continue;
+        }
+      }
+      rewriter.replaceOp(&op, inputs);
+    } else if (beforeSynthesis && ctrl) {
+      for (Value control : ctrl.getControlsOut()) {
+        auto* user = *control.user_begin();
+        if (qco::isDiagonalSingleQubitGate(user)) {
+          rewriter.replaceOp(user, control);
+        }
+      }
+    }
+  }
+}
+
 void CompileForTargetPass::optimize(const CompilerTarget& target,
                                     TargetPipeline pipeline, bool compare) {
   auto moduleOp = getOperation();
@@ -910,6 +968,11 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
       return features.branches && features.loops ? WalkResult::interrupt()
                                                  : WalkResult::advance();
     });
+  }
+  const bool readout = features.simple && features.measurement;
+  if (readout) {
+    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
+                        /*beforeSynthesis=*/true);
   }
   auto& circuits = search.circuits;
   const bool explicitGraph =
@@ -962,6 +1025,10 @@ void CompileForTargetPass::optimize(const CompilerTarget& target,
     llvm::move(other.circuits.logical, std::back_inserter(candidates));
   }
   qco::selectCircuit(moduleOp, candidates, /*preserveDepth=*/false);
+  if (readout) {
+    removeReadoutPhases(mqt::getEntryPoint(moduleOp).front(),
+                        /*beforeSynthesis=*/false);
+  }
   // Only detached modules remain. Release them during export when the
   // caller can join the work before the compiler context is released.
   if (cleanup_ == nullptr) {

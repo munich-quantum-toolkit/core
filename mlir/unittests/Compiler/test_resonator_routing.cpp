@@ -54,12 +54,13 @@ struct Scenario {
   Interactions expectedInteractions;
 };
 
+// Measure in a rotated basis so the CZ needs routing.
 constexpr const char* BELL_SOURCE =
     "OPENQASM 3; include \"stdgates.inc\"; qubit[2] q; bit[2] c; "
-    "h q[0]; h q[1]; cz q[0],q[1]; c=measure q;";
+    "h q[0]; h q[1]; cz q[0],q[1]; h q[1]; c=measure q;";
 constexpr const char* EARLY_MEASUREMENT_SOURCE =
     "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-    "h q[0]; c[0]=measure q[0]; h q[1]; h q[2]; cz q[1],q[2]; "
+    "h q[0]; c[0]=measure q[0]; h q[1]; h q[2]; cz q[1],q[2]; h q[2]; "
     "c[1]=measure q[1]; c[2]=measure q[2];";
 
 // Reserving QB1 for the end of the first patch lets it stay in the resonator
@@ -187,7 +188,7 @@ const std::vector<Scenario> SCENARIOS{
         {{5, 2}, {17, 2}, {19, 2}, {23, 2}},
         {{17, 2}, {19, 2}, {23, 2}},
         "OPENQASM 3; include \"stdgates.inc\"; qubit[3] q; bit[3] c; "
-        "h q; cz q[0],q[1]; cz q[0],q[2]; c=measure q;",
+        "h q; cz q[0],q[1]; cz q[0],q[2]; h q[0]; c=measure q;",
         2,
         false,
         2,

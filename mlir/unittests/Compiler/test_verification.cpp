@@ -730,6 +730,41 @@ TEST(CompilerVerification, ChecksReadoutWithRoutedWorkspace) {
   }
 }
 
+TEST(CompilerVerification, RemovesPhasesOnlyOnFullyMeasuredSupports) {
+  const TargetEnvironment environment(makeSparseUCZTarget(true),
+                                      makePayloadSpecification());
+  for (const auto& [gates, expected] : {
+           std::pair{"cz q[0], q[1]; rzz(0.37) q[1], q[2]; x q[0];", 0U},
+           std::pair{"cp(0.35) q[1], q[2]; cx q[0], q[1]; cz q[0], q[2];", 1U},
+           std::pair{"cz q[0], q[1]; h q[1];", 1U},
+       }) {
+    SCOPED_TRACE(gates);
+    auto program = fromQASM(std::string("qubit[3] q; bit[3] c; h q; ") + gates +
+                            " c = measure q;");
+    ASSERT_TRUE(succeeded(program));
+    ASSERT_TRUE(
+        succeeded(program->compileForTarget(environment, {.verify = true})));
+    EXPECT_EQ(program->numTwoQubitGates(), expected);
+  }
+
+  auto partial =
+      fromQASM("qubit[3] q; bit c; h q; cz q[0], q[1]; c = measure q[0];");
+  ASSERT_TRUE(succeeded(partial));
+  ASSERT_TRUE(succeeded(partial->compileForTarget(environment)));
+  EXPECT_NE(partial->numTwoQubitGates(), 0U);
+}
+
+TEST(CompilerVerification, DropsFinalRotationIntroducedBySynthesis) {
+  const TargetEnvironment environment(makeCZTarget({{"sx", 0}, {"rz", 1}}),
+                                      makePayloadSpecification());
+  auto program = fromQASM("qubit q; bit c; h q; c = measure q;");
+  ASSERT_TRUE(succeeded(program));
+  ASSERT_TRUE(
+      succeeded(program->compileForTarget(environment, {.verify = true})));
+  // Count the initial Z rotation, the quarter turn and the measurement.
+  EXPECT_LE(program->numGates(), 3U);
+}
+
 TEST(CompilerVerification, ChecksRoutedReadoutByDestination) {
   auto original = fromQASM("qubit[3] q; bit[3] c; h q[0]; cx q[0], q[2]; cx "
                            "q[1], q[2]; c = measure q;");

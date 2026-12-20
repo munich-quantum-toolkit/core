@@ -3600,6 +3600,100 @@ TEST_F(TargetSynthesisTest, PropagatesZFramesOnControlsOfCX) {
   expectEquivalent(expected, actual);
 }
 
+TEST_F(TargetSynthesisTest, ISwapExchangesNativeZFrames) {
+  const auto target = valid(
+      Target::create(2, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create("rz", 1, 1)),
+                         valid(OperationCapability::create("sx", 1, 0)),
+                         valid(OperationCapability::create("iswap", 2, 0)),
+                     })));
+  auto original = mlir::parseSourceString<ModuleOp>(R"mlir(
+    module {
+      func.func @main(%theta: f64) attributes {mqt.entry_point} {
+        %a = qco.static 0 : !qco.qubit
+        %b = qco.static 1 : !qco.qubit
+        %angle = arith.constant 0.375 : f64
+        %a1 = qco.rz(%theta) %a : !qco.qubit
+        %b1 = qco.rz(%angle) %b : !qco.qubit
+        %b2, %a2 = qco.iswap %b1, %a1 : !qco.qubit, !qco.qubit
+        %neg = arith.negf %theta : f64
+        %inverse = arith.constant -0.375 : f64
+        %a3 = qco.rz(%inverse) %a2 : !qco.qubit
+        %b3 = qco.rz(%neg) %b2 : !qco.qubit
+        qco.sink %a3 : !qco.qubit
+        qco.sink %b3 : !qco.qubit
+        return
+      }
+    }
+  )mlir",
+                                                    context.get());
+  ASSERT_TRUE(original);
+  OwningOpRef<ModuleOp> actual = original->clone();
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createTargetNativeSynthesis())));
+  ASSERT_TRUE(mlir::succeeded(
+      runPass(*actual, mlir::qco::createVerifyTargetConformance())));
+  ASSERT_TRUE(mlir::succeeded(mlir::qco::verifyLinearity(*actual)));
+  EXPECT_EQ(countOps<mlir::qco::iSWAPOp>(*actual), 1U);
+  EXPECT_EQ(countOps<RZOp>(*actual), 0U);
+  expectEquivalent(original, actual, {{-.71}, {1e20}});
+}
+
+TEST_F(TargetSynthesisTest, ISwapZFramesRespectBarriersAndPartialSwaps) {
+  for (const bool barrier : {false, true}) {
+    SCOPED_TRACE(barrier);
+    const auto target =
+        valid(Target::create(2, Connectivity::allToAll(),
+                             NativeOperations::fromOperations({
+                                 valid(OperationCapability::create("rz", 1, 1)),
+                                 valid(OperationCapability::create("sx", 1, 0)),
+                                 valid(OperationCapability::create(
+                                     barrier ? "iswap" : "sqrt_iswap", 2, 0)),
+                             })));
+    auto original = build([&](QCOProgramBuilder& builder) {
+      auto a = builder.rz(.375, builder.staticQubit(0));
+      auto b = builder.staticQubit(1);
+      if (barrier) {
+        std::tie(a, b) = builder.iswap(a, b);
+        b = builder.barrier({b}).front();
+      } else {
+        std::tie(a, b) = builder.xx_plus_yy(-std::numbers::pi / 2., 0., a, b);
+      }
+      builder.sink(a).sink(builder.rz(-.375, b));
+      return llvm::SmallVector<Value>{};
+    });
+    OwningOpRef<ModuleOp> actual = original->clone();
+    ASSERT_TRUE(mlir::succeeded(runTargetPass(
+        *actual, target, mlir::qco::createTargetNativeSynthesis())));
+    EXPECT_EQ(countOps<RZOp>(*actual), 2U);
+    expectEquivalent(original, actual);
+  }
+}
+
+TEST_F(TargetSynthesisTest, ISwapKeepsZFrameOnSupportedSite) {
+  const auto target = valid(
+      Target::create(2, Connectivity::allToAll(),
+                     NativeOperations::fromOperations({
+                         valid(OperationCapability::create(
+                             "rz", 1, 1, {valid(SiteTuple::create({0}))})),
+                         valid(OperationCapability::create("iswap", 2, 0)),
+                     })));
+  auto original = build([](QCOProgramBuilder& builder) {
+    auto a = builder.rz(.375, builder.staticQubit(0));
+    auto [first, second] = builder.iswap(a, builder.staticQubit(1));
+    builder.sink(first).sink(second);
+    return llvm::SmallVector<Value>{};
+  });
+  OwningOpRef<ModuleOp> actual = original->clone();
+  mlir::IRRewriter rewriter(context.get());
+  ASSERT_TRUE(mlir::succeeded(
+      mlir::qco::decomposition::propagateZFrames(rewriter, *actual, target)));
+  ASSERT_TRUE(mlir::succeeded(runTargetPass(
+      *actual, target, mlir::qco::createVerifyTargetConformance())));
+  expectEquivalent(original, actual);
+}
+
 TEST_F(TargetSynthesisTest, PreservesZFrameAcrossBlockBoundary) {
   context->loadDialect<mlir::cf::ControlFlowDialect>();
   auto moduleOp = mlir::parseSourceString<ModuleOp>(R"mlir(

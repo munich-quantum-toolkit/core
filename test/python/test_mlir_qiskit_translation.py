@@ -5813,11 +5813,12 @@ def test_qiskit_target_retains_disabled_site_holes_and_source_header() -> None:
     physical.remove_final_measurements()
     expected = QuantumCircuit(5)
     expected.compose(logical, range(4), inplace=True)
-    np.testing.assert_allclose(
-        Operator.from_circuit(physical).data,
-        Operator(expected).data,
-        atol=1e-12,
-    )
+    reference = Operator(expected).data
+    # Only the unmeasured circuit must preserve output phases.
+    unitary = compile_program(logical, target=target)
+    assert isinstance(unitary, QuantumCircuit)
+    np.testing.assert_allclose(Operator.from_circuit(unitary).data, reference, atol=1e-12)
+    np.testing.assert_allclose(np.abs(Operator.from_circuit(physical).data), np.abs(reference), atol=1e-12)
     assert compiled.name == circuit.name
     assert compiled.metadata == circuit.metadata
     compiled.metadata["nested"].append(2)

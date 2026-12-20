@@ -94,7 +94,8 @@ void populateParameterizedSingleQubitRunCompositionPatterns(
 /// Propagate Z rotations on native RZ or equatorial targets.
 ///
 /// Z rotations commute through diagonal gates and through the control wires of
-/// controlled gates. Equatorial targets fuse constant single-qubit runs, lower
+/// controlled gates. SWAP and full iSWAP exchange native RZ frames on targets
+/// with a non-equatorial basis. Equatorial targets fuse constant runs, lower
 /// the remaining single-qubit factors, and absorb Z frames into R. Symbolic
 /// gates and barriers bound constant runs.
 LogicalResult propagateZFrames(RewriterBase& rewriter, ModuleOp moduleOp,

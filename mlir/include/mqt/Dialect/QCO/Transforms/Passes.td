@@ -36,7 +36,20 @@ def CombineControlledGates
     Tracks known Pauli eigenstates along scalar wires after explicit resets.
     A zero control disables the body. The pass removes it only if its
     classical computations can be discarded. A one control can be removed
-    from any controlled body. Barriers and unknown states stop propagation.
+    from any controlled body. The pass follows newly exposed gates and
+    keeps known bits and correlations on wires used as controls.
+
+    A CX into a known zero or one establishes equal or opposite bits on the
+    two wires, even when the control is in superposition. If both wires
+    control a later operation, one equal control suffices and opposite
+    controls disable the body. A CX between equal or opposite bits recovers
+    a known zero or one on the target. Diagonal single-qubit gates preserve
+    the relation, X and Y invert it, and SWAP moves it between wires.
+    Barriers and unsupported operations stop propagation on affected wires.
+
+    The pass cancels X pairs across controlled flips on the same target
+    and single-qubit rotations about X. In blocks with resets it also
+    considers CX pairs before decomposition.
 
     Cancels matching multi-controlled Paulis when the intervening operations
     preserve Z on the controls and the Pauli axis on the target. Control order
@@ -740,8 +753,11 @@ def TargetNativeSynthesis : Pass<"target-native-synthesis", "mlir::ModuleOp"> {
     of RZ rotations on the target become one RZZ with the summed angle.
 
     Single-qubit fusion can absorb a Z rotation across a diagonal entangler.
-    Z frames can also pass through control wires. Phase corrections inside
-    modifier bodies stay local because they can become relative phases.
+    Z frames can also pass through control wires. With native RZ on every
+    site and a non-equatorial basis, SWAP and full iSWAP transfer each Z frame
+    to the opposite output. Inverse runtime angles cancel before reduction.
+    Phase corrections inside modifier bodies stay local because they can
+    become relative phases.
 
     Individual lowering fails if a required basis, entangler or decomposition
     is unavailable. The input may be modified on failure.
@@ -981,6 +997,12 @@ def DecomposeMultiControlled
     targets or already placed programs. Allocated program qubits on an explicit topology
     still use target-independent decomposition before routing. The default
     ignores attached target metadata.
+
+    For targets with a two-qubit synthesis basis, the pass also recognizes
+    Toffoli ladders that compute a conjunction on clean scratch qubits, apply
+    Z and undo the computation. It groups controls connected by CNOT gates and
+    computes two partial conjunctions in parallel around a single CZ. The
+    two halves use balanced trees or sweep inward on a line.
 
     | Family | Width (qubits) | Decomposition |
     | ------ | -------------- | ------------- |

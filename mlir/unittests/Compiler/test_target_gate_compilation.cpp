@@ -547,6 +547,106 @@ TEST_F(CompilerPipelineTest, TargetSynthesisResynthesizesTwoQubitBlocks) {
       makeSparseUCZTarget(true), makePayloadSpecification()))));
 }
 
+TEST_F(CompilerPipelineTest, DiagonalizeCommutingPauliRotations) {
+  enum class Case : uint8_t {
+    Odd,
+    Even,
+    Sparse,
+    Noncommuting,
+    Duplicate,
+    Annotated,
+    Barrier,
+  };
+  for (const auto scenario : {
+           Case::Odd,
+           Case::Even,
+           Case::Sparse,
+           Case::Noncommuting,
+           Case::Duplicate,
+           Case::Annotated,
+           Case::Barrier,
+       }) {
+    SCOPED_TRACE(testing::PrintToString(scenario));
+    auto moduleOp = QCOProgramBuilder::build(
+        context.get(), [scenario](QCOProgramBuilder& builder) {
+          SmallVector<Value> q;
+          const size_t active = scenario == Case::Sparse ? 5 : 4;
+          for (size_t j = 0; j <= active; ++j) {
+            q.push_back(builder.staticQubit(j));
+          }
+          constexpr auto halfPi = std::numbers::pi / 2;
+          // One common Z factor and distinct rotation angles. Changing
+          // only the pivot of the last word breaks commutation.
+          SmallVector<unsigned> ys{1, 2, 4, 7, 8, 11, 13, 14};
+          if (scenario == Case::Sparse) {
+            ys = {1, 16, 2};
+          }
+          if (scenario == Case::Noncommuting) {
+            ys.back() ^= 1U;
+          } else if (scenario == Case::Duplicate) {
+            ys.back() = ys.front();
+          }
+          for (auto [i, mask] : llvm::enumerate(ys)) {
+            const bool even = scenario == Case::Even;
+            if (even) {
+              mask ^= 1U;
+            }
+            const auto basis = [&](double theta) {
+              for (size_t j = 0; j < active; ++j) {
+                if ((mask & (1U << j)) != 0U) {
+                  q[j] = even ? builder.rx(theta, q[j])
+                              : builder.u(theta, -halfPi, halfPi, q[j]);
+                } else {
+                  q[j] = even ? builder.h(q[j])
+                              : builder.u2(0., std::numbers::pi, q[j]);
+                }
+              }
+            };
+            basis(halfPi);
+            for (size_t j = 1; j < q.size(); ++j) {
+              std::tie(q[j - 1], q[j]) = builder.cx(q[j - 1], q[j]);
+            }
+            const auto theta = 0.13 * static_cast<double>(i + 1);
+            q.back() =
+                even ? builder.rz(theta, q.back()) : builder.p(theta, q.back());
+            if (i == 3 && scenario == Case::Annotated) {
+              q.back().getDefiningOp()->setAttr(
+                  "test.tag", UnitAttr::get(q.back().getContext()));
+            }
+            for (size_t j = q.size() - 1; j > 0; --j) {
+              std::tie(q[j - 1], q[j]) = builder.cx(q[j - 1], q[j]);
+            }
+            basis(-halfPi);
+            if (i == 3 && scenario == Case::Barrier) {
+              q[2] = builder.barrier({q[2]}).front();
+            }
+          }
+          return SmallVector<Value>{};
+        });
+    auto reference = OwningOpRef<ModuleOp>(moduleOp->clone());
+    qco::sharePauliRotations(*moduleOp);
+    expectStaticUnitaryEqual(*reference, *moduleOp,
+                             scenario == Case::Sparse ? 6 : 5);
+    if (scenario == Case::Odd || scenario == Case::Even) {
+      EXPECT_EQ(qco::countInteractions(*moduleOp), 16U);
+    } else if (scenario == Case::Sparse) {
+      EXPECT_EQ(qco::countInteractions(*moduleOp), 14U);
+    } else {
+      EXPECT_LT(qco::countInteractions(*moduleOp), 64U);
+    }
+    if (scenario == Case::Annotated) {
+      size_t tagged = 0;
+      moduleOp->walk([&](qco::POp op) { tagged += op->hasAttr("test.tag"); });
+      EXPECT_EQ(tagged, 1U);
+    }
+    if (scenario == Case::Barrier) {
+      size_t barriers = 0;
+      moduleOp->walk([&](qco::BarrierOp) { ++barriers; });
+      EXPECT_EQ(barriers, 1U);
+    }
+  }
+}
+
 TEST_F(CompilerPipelineTest, SharePauliRotationsAcrossAxisChanges) {
   using Capability = CompilerTarget::OperationCapability;
   const auto target = llvm::cantFail(CompilerTarget::create(
