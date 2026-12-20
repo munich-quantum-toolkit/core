@@ -25,7 +25,6 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <array>
 #include <complex>
 #include <cstddef>
 #include <cstdint>
@@ -36,7 +35,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -56,23 +54,6 @@ struct ArrayImpl {
 };
 
 namespace qir {
-
-template <typename T, typename... Args>
-static constexpr auto packOfType(Args&&... args) {
-  constexpr size_t count =
-      (size_t{0} + ... +
-       static_cast<size_t>(std::is_same_v<T, std::remove_cvref_t<Args>>));
-  std::array<T, count> values{};
-  size_t index = 0;
-  (
-      [&] {
-        if constexpr (std::is_same_v<T, std::remove_cvref_t<Args>>) {
-          values[index++] = std::forward<Args>(args);
-        }
-      }(),
-      ...);
-  return values;
-}
 
 class Runtime {
 public:

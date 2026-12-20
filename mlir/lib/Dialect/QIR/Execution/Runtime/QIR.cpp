@@ -100,76 +100,43 @@ static auto applyGateMatrix(const std::array<double, NumParams>& parameters,
       targets));
 }
 
-template <typename GateOp, size_t NumTargets, typename... Args>
-static auto applyGate(Args... args) -> void {
-  auto parameters = qir::packOfType<double>(args...);
-  auto qubits = qir::packOfType<Qubit*>(args...);
-  static_assert(parameters.size() + qubits.size() == sizeof...(Args),
-                "Parameters must precede the gate's qubits");
-  static_assert(qubits.size() >= NumTargets,
-                "Not enough qubits provided for the gate");
-  const auto numControls = qubits.size() - NumTargets;
-  applyGateMatrix<GateOp>(
-      parameters, std::span<Qubit* const>{qubits.data(), numControls},
-      std::span<Qubit* const>{qubits.data() + numControls, NumTargets});
-}
-
-template <typename GateOp>
-static auto applyControlled(Array* controlArray, Qubit* target) -> void {
-  const auto controls = controlsFromArray(controlArray);
-  const std::array targets{target};
-  applyGateMatrix<GateOp>(std::array<double, 0>{}, controls, targets);
-}
-
-template <typename GateOp, size_t NumParams, size_t NumTargets>
-static auto applyControlledTuple(Array* controls, Tuple* tuple) -> void {
+template <typename Args> static Args readTuple(Tuple* tuple) {
+  static_assert(std::is_standard_layout_v<Args> &&
+                std::is_trivially_copyable_v<Args>);
   if (tuple == nullptr) {
     fail("QIR generic controlled argument tuple must not be null");
   }
-  const auto validateSize = [&](const std::size_t expected) {
-    if (std::cmp_not_equal(getTupleHeader(tuple)->size, expected)) {
-      fail("QIR generic controlled argument tuple has an invalid size");
-    }
-  };
-
-  if constexpr (NumParams == 0) {
-    struct Args {
-      std::array<Qubit*, NumTargets> targets{};
-    };
-    static_assert(std::is_standard_layout_v<Args>);
-    validateSize(sizeof(Args));
-    Args args;
-    std::memcpy(&args, tuple, sizeof(Args));
-    const auto controlList = controlsFromArray(controls);
-    applyGateMatrix<GateOp>(std::array<double, 0>{}, controlList, args.targets);
-  } else {
-    struct Args {
-      std::array<double, NumParams> parameters{};
-      std::array<Qubit*, NumTargets> targets{};
-    };
-    static_assert(std::is_standard_layout_v<Args>);
-    validateSize(sizeof(Args));
-    Args args;
-    std::memcpy(&args, tuple, sizeof(Args));
-    const auto controlList = controlsFromArray(controls);
-    applyGateMatrix<GateOp>(args.parameters, controlList, args.targets);
+  if (std::cmp_not_equal(getTupleHeader(tuple)->size, sizeof(Args))) {
+    fail("QIR generic controlled argument tuple has an invalid size");
   }
+  Args args;
+  std::memcpy(&args, tuple, sizeof(Args));
+  return args;
 }
 
-/// Generic controlled specializations pass a single target directly and
-/// otherwise a Tuple of parameters and targets.
+/// QIR passes a single unparameterized target directly. All other generic
+/// controlled gates receive a tuple with parameters before targets.
 template <size_t NumTargets, size_t NumParams>
 using ControlledArguments =
     std::conditional_t<NumTargets == 1 && NumParams == 0, Qubit*, Tuple*>;
 
 template <typename GateOp, size_t NumParams, size_t NumTargets>
-static auto applyControlledGate(Array* controls,
-                                ControlledArguments<NumTargets, NumParams> args)
-    -> void {
-  if constexpr (NumTargets == 1 && NumParams == 0) {
-    applyControlled<GateOp>(controls, args);
+static void
+applyControlledGate(Array* controls,
+                    ControlledArguments<NumTargets, NumParams> args) {
+  using Targets = std::array<Qubit*, NumTargets>;
+  if constexpr (NumParams != 0) {
+    struct Arguments {
+      std::array<double, NumParams> parameters;
+      Targets targets;
+    };
+    const auto [parameters, targets] = readTuple<Arguments>(args);
+    applyGateMatrix<GateOp>(parameters, controlsFromArray(controls), targets);
+  } else if constexpr (NumTargets == 1) {
+    applyGateMatrix<GateOp, 0>({}, controlsFromArray(controls), Targets{args});
   } else {
-    applyControlledTuple<GateOp, NumParams, NumTargets>(controls, args);
+    const auto targets = readTuple<Targets>(args);
+    applyGateMatrix<GateOp, 0>({}, controlsFromArray(controls), targets);
   }
 }
 
@@ -358,9 +325,9 @@ void __quantum__rt__qubit_release(Qubit* qubit) noexcept {
 #define MQT_QIR_PARAMS_2 double p0, double p1,
 #define MQT_QIR_PARAMS_3 double p0, double p1, double p2,
 #define MQT_QIR_PARAM_NAMES_0
-#define MQT_QIR_PARAM_NAMES_1 p0,
-#define MQT_QIR_PARAM_NAMES_2 p0, p1,
-#define MQT_QIR_PARAM_NAMES_3 p0, p1, p2,
+#define MQT_QIR_PARAM_NAMES_1 p0
+#define MQT_QIR_PARAM_NAMES_2 p0, p1
+#define MQT_QIR_PARAM_NAMES_3 p0, p1, p2
 #define MQT_QIR_TARGETS_1 Qubit* t0
 #define MQT_QIR_TARGETS_2 Qubit *t0, Qubit *t1
 #define MQT_QIR_TARGETS_3 Qubit *t0, Qubit *t1, Qubit *t2
@@ -370,15 +337,17 @@ void __quantum__rt__qubit_release(Qubit* qubit) noexcept {
 #define MQT_QIR_DEFINE(OP, NAME, SUFFIX, CTL_SUFFIX, TARGETS, PARAMS,          \
                        PARAM_DECLS, PARAM_NAMES, TARGET_DECLS, TARGET_NAMES)   \
   void __quantum__qis__##NAME##__##SUFFIX(PARAM_DECLS TARGET_DECLS) noexcept { \
-    applyGate<OP, TARGETS>(PARAM_NAMES TARGET_NAMES);                          \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, {}, std::array{TARGET_NAMES});  \
   }                                                                            \
   void __quantum__qis__c##NAME##__##SUFFIX(PARAM_DECLS Qubit* c0,              \
                                            TARGET_DECLS) noexcept {            \
-    applyGate<OP, TARGETS>(PARAM_NAMES c0, TARGET_NAMES);                      \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, std::array{c0},                 \
+                                std::array{TARGET_NAMES});                     \
   }                                                                            \
   void __quantum__qis__cc##NAME##__##SUFFIX(PARAM_DECLS Qubit* c0, Qubit* c1,  \
                                             TARGET_DECLS) noexcept {           \
-    applyGate<OP, TARGETS>(PARAM_NAMES c0, c1, TARGET_NAMES);                  \
+    applyGateMatrix<OP, PARAMS>({PARAM_NAMES}, std::array{c0, c1},             \
+                                std::array{TARGET_NAMES});                     \
   }                                                                            \
   void __quantum__qis__##NAME##__##CTL_SUFFIX(                                 \
       Array* controls, ControlledArguments<TARGETS, PARAMS> args) noexcept {   \
