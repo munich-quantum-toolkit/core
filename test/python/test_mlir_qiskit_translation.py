@@ -3506,6 +3506,8 @@ def test_unsupported_export_expressions_fail_closed(expression: str, error: str)
             expr.greater(expr.cast(expr.lift(2, types.Uint(8)), types.Float()), 0.5),
             "arith.uitofp",
         ),
+        (expr.not_equal(expr.lift(0.5, types.Float()), 0.0), "arith.cmpf une"),
+        (expr.less_equal(expr.lift(0.5, types.Float()), 0.5), "arith.cmpf ole"),
         (expr.cast(expr.lift(0.5, types.Float()), types.Bool()), "arith.cmpf une"),
         (expr.greater(expr.negate(expr.lift(0.5, types.Float())), -1.0), "arith.negf"),
     ],

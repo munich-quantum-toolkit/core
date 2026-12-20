@@ -16,6 +16,10 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/Value.h"
 
+#include "llvm/ADT/StringRef.h"
+
+#include <array>
+
 namespace mlir {
 class RewritePatternSet;
 namespace mqt {
@@ -38,6 +42,62 @@ inline arith::CmpIPredicate unsignedPredicate(arith::CmpIPredicate predicate) {
   default:
     return predicate;
   }
+}
+
+/// The comparison operators shared by Qiskit and OpenQASM.
+template <typename Kind> struct Comparison {
+  Kind kind;
+  llvm::StringLiteral symbol;
+  arith::CmpIPredicate integer;
+  arith::CmpFPredicate floating;
+
+  [[nodiscard]] bool matches(arith::CmpIPredicate predicate) const {
+    return integer == predicate || unsignedPredicate(integer) == predicate;
+  }
+  [[nodiscard]] bool matches(arith::CmpFPredicate predicate) const {
+    return floating == predicate;
+  }
+};
+
+template <typename Kind>
+inline constexpr auto COMPARISONS = std::to_array<Comparison<Kind>>({
+    {Kind::Equal, "==", arith::CmpIPredicate::eq, arith::CmpFPredicate::OEQ},
+    {Kind::NotEqual, "!=", arith::CmpIPredicate::ne, arith::CmpFPredicate::UNE},
+    {Kind::Less, "<", arith::CmpIPredicate::slt, arith::CmpFPredicate::OLT},
+    {Kind::LessEqual, "<=", arith::CmpIPredicate::sle,
+     arith::CmpFPredicate::OLE},
+    {Kind::Greater, ">", arith::CmpIPredicate::sgt, arith::CmpFPredicate::OGT},
+    {Kind::GreaterEqual, ">=", arith::CmpIPredicate::sge,
+     arith::CmpFPredicate::OGE},
+});
+
+/// Return null for predicates without a source-language comparison.
+template <typename Kind, typename Predicate>
+[[nodiscard]] const Comparison<Kind>* findComparison(Predicate predicate) {
+  for (const auto& entry : COMPARISONS<Kind>) {
+    if (entry.matches(predicate)) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
+/// Return a null value if the binary operation is not a comparison.
+template <typename Kind>
+Value buildComparison(OpBuilder& builder, Location location, Kind kind,
+                      Value lhs, Value rhs, bool isUnsigned) {
+  for (const auto& entry : COMPARISONS<Kind>) {
+    if (entry.kind != kind) {
+      continue;
+    }
+    if (isa<FloatType>(lhs.getType())) {
+      return arith::CmpFOp::create(builder, location, entry.floating, lhs, rhs);
+    }
+    const auto predicate =
+        isUnsigned ? unsignedPredicate(entry.integer) : entry.integer;
+    return arith::CmpIOp::create(builder, location, predicate, lhs, rhs);
+  }
+  return {};
 }
 
 /// Builds a logical shift with unsigned distance and zero on overshift.
