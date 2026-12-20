@@ -121,19 +121,17 @@ both to use the configured width. Set `max_workers=1` for serial sampling. See
 [Configure your provider](index.md#connect-to-a-provider) and set `device_id` to
 the ID of a device that accepts gate-based circuits.
 
-Replace the DDSIM device in the Bell example before defining the QNode. The
+With PennyLane Classic or PennyLane 2, use `mqt.qdmi` to select the device by
+ID. In the Bell example, replace the DDSIM device before defining the QNode. The
 decorator binds the QNode to the device when you define it.
 
 ```python
-from mqt.core.plugins.pennylane import QDMIDevice
-
-device = QDMIDevice(device_id=device_id, wires=2)
+device = qp.device("mqt.qdmi", device_id=device_id, wires=2)
 ```
 
-If the provider also registers a plugin for your version of PennyLane, you can
-use `qp.device` with that plugin's name. The generic
-{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice` only needs the QDMI
-registration.
+The `mqt.qdmi` plugin creates a
+{py:class}`~mqt.core.plugins.pennylane.device.QDMIDevice`. If your provider also
+offers a PennyLane plugin, you can use its name for provider-specific options.
 
 The device must describe its gates and topology, accept a
 [supported executable format](../mlir/target_compilation.md#choose-a-format),
@@ -146,7 +144,7 @@ device. For example, allow up to 30 seconds for each request to the provider.
 
 ```python
 settings = {"request_timeout_ms": 30_000}
-device = QDMIDevice(device_id=device_id, wires=2, session_parameters=settings)
+device = qp.device("mqt.qdmi", device_id=device_id, wires=2, session_parameters=settings)
 ```
 
 Use `job_parameters` for
@@ -168,8 +166,9 @@ reused; errors that do not confirm job failure require
 
 ### Reuse an open device
 
-Pass an open device to `QDMIDevice(device=device)` to keep its session settings.
-See [Reuse a device across SDKs](driver.md#reuse-a-device-across-sdks) for an
+Pass an open device to `qp.device("mqt.qdmi", device=device)` to keep its
+session settings. See
+[Reuse a device across SDKs](driver.md#reuse-a-device-across-sdks) for an
 example.
 
 ## Run and track QNodes

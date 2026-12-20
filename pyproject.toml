@@ -148,9 +148,11 @@ mqt-core = "mqt.core.__main__:main"
 
 [project.entry-points."pennylane.plugins"]
 "mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+"mqt.qdmi" = "mqt.core.plugins.pennylane:QDMIDevice"
 
 [project.entry-points."pennylane2.plugins"]
 "mqt.ddsim.default" = "mqt.core.plugins.pennylane:DDSIMDevice"
+"mqt.qdmi" = "mqt.core.plugins.pennylane:QDMIDevice"
 
 
 [dependency-groups]
