@@ -10,6 +10,7 @@
 
 #include "ModifierUtils.h"
 
+#include "mqt/Dialect/MQT/Utils/Modifiers.h"
 #include "mqt/Dialect/QCO/IR/QCOInterfaces.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 
@@ -17,7 +18,6 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
@@ -64,18 +64,9 @@ LogicalResult verifyModifierBody(Operation* modifierOp, Block& body) {
     return modifierOp->emitOpError("yield types must match body arguments");
   }
 
-  const auto hasNonUnitaryOperation =
-      llvm::any_of(body.without_terminator(), [](Operation& operation) {
-        if (isa<UnitaryOpInterface>(operation)) {
-          return false;
-        }
-        const auto isQubit = [](Type type) { return isa<QubitType>(type); };
-        return operation.getNumRegions() != 0 ||
-               !isMemoryEffectFree(&operation) ||
-               llvm::any_of(operation.getOperandTypes(), isQubit) ||
-               llvm::any_of(operation.getResultTypes(), isQubit);
-      });
-  if (hasNonUnitaryOperation) {
+  if (!llvm::all_of(
+          body.without_terminator(),
+          mqt::isUnitaryBodyOperation<UnitaryOpInterface, QubitType>)) {
     return modifierOp->emitOpError("body must contain only unitary operations "
                                    "and memory-effect-free classical "
                                    "operations without regions");

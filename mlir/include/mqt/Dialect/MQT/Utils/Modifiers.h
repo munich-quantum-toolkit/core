@@ -19,10 +19,13 @@
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Casting.h"
 
 #include <cstddef>
 
@@ -82,6 +85,16 @@ void printTargetAliasing(OpAsmPrinter& printer, Region& region,
 
 /// Resolve a modifier block argument to the corresponding outer value.
 [[nodiscard]] Value getValueFromBlockArgument(Value qubit, ValueRange qubits);
+
+/// Modifiers and unitary functions allow gates and region-free classical
+/// operations without memory effects. Functions handle loops separately.
+template <typename UnitaryInterface, typename QubitType>
+[[nodiscard]] bool isUnitaryBodyOperation(Operation& op) {
+  return isa<UnitaryInterface>(op) ||
+         (op.getNumRegions() == 0 && isMemoryEffectFree(&op) &&
+          llvm::none_of(op.getOperandTypes(), llvm::IsaPred<QubitType>) &&
+          llvm::none_of(op.getResultTypes(), llvm::IsaPred<QubitType>));
+}
 
 /// Return the sole body unitary, or a null interface if there is not one.
 template <typename UnitaryInterface>
