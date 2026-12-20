@@ -205,12 +205,11 @@ def test_plugin_registration_and_wire_order() -> None:
 
 def test_terminal_readout_preserves_named_wire_order() -> None:
     """Explicit receiver serialization preserves an asymmetric QNode result."""
-    from mqt.core.plugins.pennylane import QDMIDevice
-
     from .sdk import qp
 
     wires = ["idle", "active", "spare"]
-    device = QDMIDevice(
+    device = qp.device(
+        "mqt.qdmi",
         device=open_ddsim_device(len(wires)),
         wires=wires,
         program_format=ProgramFormat.QASM3,

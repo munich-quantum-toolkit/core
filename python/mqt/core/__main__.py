@@ -41,7 +41,7 @@ def main() -> NoReturn:
     arguments = [str(executable), *sys.argv[1:]]
     if command in {"run", "simulate"}:
         manifests: list[str] = []
-        discover_qdmi_manifests(lambda path: manifests.append(f"--qdmi-manifest={path}"))
+        discover_qdmi_manifests(lambda path: manifests.append(f"--qdmi-discovered-manifest={path}"))
         arguments[2:2] = manifests
     if sys.platform == "win32":
         # Windows exec exits the launcher without waiting for the native tool.

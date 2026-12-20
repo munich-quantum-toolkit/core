@@ -40,7 +40,6 @@ _PROGRAM_FORMATS = {
     "qir-base-module",
     "qir-base-string",
 }
-_JOB_OPTIONS = frozenset(f"job_custom{index}" for index in range(1, 6))
 
 
 def _encode_option(value: bytes) -> str:
@@ -74,7 +73,6 @@ def set_target(
     session_parameters: QDMISessionParameters | None = None,
     job_parameters: QDMIJobParameters | None = None,
     program_format: str = "auto",
-    **job_options: str,
 ) -> CustomTarget | None:
     """Select a QDMI device for CUDA-Q.
 
@@ -89,17 +87,14 @@ def set_target(
         job_parameters: Provider job parameters keyed by ``CustomJobParameter``.
             The native target accepts only string values.
         program_format: Target program format. By default, select a supported format.
-        **job_options: Provider-defined string parameters ``job_custom1`` through
-            ``job_custom5``.
 
     Returns:
         The custom target when using the Python endpoint.
 
     Raises:
         ImportError: CUDA-Q or the compiler support for the Python endpoint is unavailable.
-        TypeError: An option is unknown or a job parameter has an unsupported type.
-        ValueError: Invalid device or format, conflicting options, or session
-            settings that cannot be applied to the selected target.
+        TypeError: A job parameter has an unsupported type.
+        ValueError: The device, format, or session settings are invalid for this target.
     """
     if not device:
         msg = "A stable QDMI device identifier is required."
@@ -109,14 +104,6 @@ def set_target(
         raise ValueError(msg)
     if program_format not in _PROGRAM_FORMATS:
         msg = f"Unknown QDMI program format {program_format!r}. Expected one of {', '.join(sorted(_PROGRAM_FORMATS))}."
-        raise ValueError(msg)
-    for name in job_options:
-        if name not in _JOB_OPTIONS:
-            msg = f"Unknown QDMI target option {name!r}."
-            raise TypeError(msg)
-
-    if job_parameters is not None and job_options:
-        msg = "Pass either job_parameters or job_custom options, not both."
         raise ValueError(msg)
 
     try:
@@ -135,6 +122,7 @@ def set_target(
 
         from mqt.core._qdmi_discovery import discover_qdmi_manifests
 
+        job_options: dict[str, str] = {}
         if job_parameters is not None:
             from mqt.core.qdmi import CustomJobParameter
 
@@ -151,8 +139,4 @@ def set_target(
 
     from mqt.core.plugins._cudaq_endpoint import set_python_target
 
-    if job_options:
-        from mqt.core.qdmi import CustomJobParameter
-
-        job_parameters = {CustomJobParameter[name.removeprefix("job_").upper()]: v for name, v in job_options.items()}
     return set_python_target(device, program_format, job_parameters, session_parameters)

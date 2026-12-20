@@ -164,9 +164,9 @@ The device keeps its session settings, so omit `session_parameters`.
   `job = backend.run(native, shots=1000, job_parameters=parameters)`.
   [Track the job](qdmi_backend.md#track-jobs) or call `job.result()` to wait.
 - **[PennyLane](pennylane_device.md#choose-another-device)** — Use
-  `QDMIDevice(device=device, job_parameters=parameters)` as the device for your
-  QNode. Calling the QNode compiles the circuit, submits it, and returns the
-  requested measurements. To retain job handles, see
+  `qp.device("mqt.qdmi", device=device, job_parameters=parameters)` as the
+  device for your QNode. Calling the QNode compiles the circuit, submits it, and
+  returns the requested measurements. To retain job handles, see
   [PennyLane job recovery](pennylane_device.md#recovering-results-after-a-failure).
 - **[CUDA-Q](cudaq.md#choose-another-device)** — With the standard wheel, call
   `set_target(device, job_parameters=parameters)` before sampling.

@@ -74,9 +74,6 @@ job parameters. Configure the session in the
 [device manifest](configuration.md#device-definitions). Nonempty
 `session_parameters` raise a `ValueError` on this target.
 
-Both targets accept the string options `job_custom1` through `job_custom5`. Use
-either those options or `job_parameters` in a single call.
-
 By default, MQT Core selects a program format the device accepts. To request
 OpenQASM 3, pass `program_format="qasm3"` to `set_target`.
 
