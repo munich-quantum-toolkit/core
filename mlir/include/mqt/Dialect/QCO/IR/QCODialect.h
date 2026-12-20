@@ -14,6 +14,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypeInterfaces.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/Support/LLVM.h"
 
@@ -22,6 +23,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <tuple>
 
@@ -45,6 +47,19 @@
 //===----------------------------------------------------------------------===//
 
 namespace mlir::qco {
+
+/// Match a ranked tensor of QCO qubits, optionally of a given rank.
+[[nodiscard]] inline bool
+isQubitTensor(Type type, std::optional<int64_t> rank = std::nullopt) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  return tensor && (!rank || tensor.getRank() == *rank) &&
+         isa<QubitType>(tensor.getElementType());
+}
+
+/// Match the quantum arguments and results of a QCO function.
+[[nodiscard]] inline bool isQubitOrTensor(Type type) {
+  return isa<QubitType>(type) || isQubitTensor(type);
+}
 
 /// Check whether a region captures a qubit or one-dimensional qubit container.
 ///

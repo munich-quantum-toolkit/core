@@ -42,7 +42,6 @@
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/Iterators.h"
@@ -444,13 +443,7 @@ static FailureOr<SiteMap> collectStaticSites(Operation* root, bool indexed,
     }
     if (auto function = dyn_cast<FunctionOpInterface>(operation);
         function &&
-        llvm::any_of(function.getArgumentTypes(), [](const auto type) {
-          if (isa<QubitType>(type)) {
-            return true;
-          }
-          const auto tensor = dyn_cast<RankedTensorType>(type);
-          return tensor && isa<QubitType>(tensor.getElementType());
-        })) {
+        llvm::any_of(function.getArgumentTypes(), isQubitOrTensor)) {
       function.emitError()
           << "target compilation requires quantum function inputs to be "
              "assigned to qco.static target sites";

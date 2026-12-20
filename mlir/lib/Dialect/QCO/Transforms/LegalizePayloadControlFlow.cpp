@@ -13,6 +13,7 @@
 #include "mqt/Compiler/TargetEnvironment.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/MQT/Transforms/Passes.h"
+#include "mqt/Dialect/QCO/IR/QCODialect.h"
 #include "mqt/Dialect/QCO/IR/QCOOps.h"
 #include "mqt/Dialect/QCO/QCOUtils.h"
 #include "mqt/Dialect/QCO/Transforms/Passes.h"
@@ -457,8 +458,7 @@ struct UnrollLoopsForPayload final
 
   static bool carriesQTensor(scf::ForOp loop) {
     return llvm::any_of(loop.getInitArgs(), [](Value value) {
-      auto type = dyn_cast<RankedTensorType>(value.getType());
-      return type && isa<QubitType>(type.getElementType());
+      return isQubitTensor(value.getType());
     });
   }
 

@@ -95,13 +95,6 @@ enum class AllocationMode : uint8_t {
 
 } // namespace
 
-/// Scalar qubits and ranked qubit tensors use the reference calling convention.
-[[nodiscard]] static bool needsReference(Type type) {
-  auto tensor = dyn_cast<RankedTensorType>(type);
-  return isa<qco::QubitType>(type) ||
-         (tensor && isa<qco::QubitType>(tensor.getElementType()));
-}
-
 /// Prove slot identity before lowering tensors to references.
 [[nodiscard]] static LogicalResult
 verifyTensorSlot(qtensor::InsertOp insert,
@@ -131,7 +124,7 @@ verifyTensorSlot(qtensor::InsertOp insert,
 checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
   for (auto& block : function.getBody()) {
     if (!block.isEntryBlock() &&
-        llvm::any_of(block.getArgumentTypes(), needsReference)) {
+        llvm::any_of(block.getArgumentTypes(), qco::isQubitOrTensor)) {
       return function.emitOpError(
           "unsupported quantum block arguments outside the entry block");
     }
@@ -155,9 +148,7 @@ checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
     }
   }
   if (llvm::any_of(function.getResultTypes().drop_back(qubitArguments.size()),
-                   [](Type type) {
-                     return isa<RankedTensorType>(type) && needsReference(type);
-                   })) {
+                   [](Type type) { return qco::isQubitTensor(type); })) {
     return function.emitOpError(
         "cannot transfer ownership of quantum registers");
   }
@@ -179,19 +170,19 @@ checkFunction(func::FuncOp function, qco::TensorLifetimeAnalysis& lifetimes) {
 static LogicalResult checkUnconvertedOp(Operation* op) {
   if (auto address = dyn_cast<func::ConstantOp>(op)) {
     auto type = cast<FunctionType>(address.getType());
-    if (llvm::any_of(type.getInputs(), needsReference) ||
-        llvm::any_of(type.getResults(), needsReference)) {
+    if (llvm::any_of(type.getInputs(), qco::isQubitOrTensor) ||
+        llvm::any_of(type.getResults(), qco::isQubitOrTensor)) {
       return op->emitOpError(
           "cannot take the address of a function with a quantum signature");
     }
   }
-  if (llvm::any_of(op->getOperandTypes(), needsReference) ||
-      llvm::any_of(op->getResultTypes(), needsReference)) {
+  if (llvm::any_of(op->getOperandTypes(), qco::isQubitOrTensor) ||
+      llvm::any_of(op->getResultTypes(), qco::isQubitOrTensor)) {
     return op->emitOpError("unsupported operation on linear quantum values");
   }
   for (auto& region : op->getRegions()) {
     for (auto& block : region) {
-      if (llvm::any_of(block.getArgumentTypes(), needsReference)) {
+      if (llvm::any_of(block.getArgumentTypes(), qco::isQubitOrTensor)) {
         return op->emitOpError("unsupported quantum block arguments");
       }
     }
@@ -255,8 +246,8 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
     }
     if (auto call = dyn_cast<func::CallOp>(op)) {
       if (auto attrs = call.getResAttrsAttr()) {
-        const auto count =
-            qco::getQuantumArgumentIndices(call.getOperandTypes()).size();
+        const auto count = static_cast<size_t>(
+            llvm::count_if(call.getOperandTypes(), qco::isQubitOrTensor));
         if (llvm::any_of(attrs.getValue().take_back(count), [](Attribute attr) {
               return !cast<DictionaryAttr>(attr).empty();
             })) {
@@ -314,7 +305,7 @@ verifyConversionInput(ModuleOp moduleOp, AllocationMode& mode, bool& hasJoin) {
 }
 
 static Type referenceType(Type type) {
-  if (!needsReference(type)) {
+  if (!qco::isQubitOrTensor(type)) {
     return type;
   }
   auto qubit = qc::QubitType::get(type.getContext());
@@ -325,8 +316,8 @@ static Type referenceType(Type type) {
 }
 
 static void lowerFunction(func::FuncOp op) {
-  const auto numWires =
-      qco::getQuantumArgumentIndices(op.getArgumentTypes()).size();
+  const auto numWires = static_cast<size_t>(
+      llvm::count_if(op.getArgumentTypes(), qco::isQubitOrTensor));
   auto args = llvm::map_to_vector(op.getArgumentTypes(), referenceType);
   auto results = llvm::map_to_vector(op.getResultTypes().drop_back(numWires),
                                      referenceType);
@@ -345,7 +336,7 @@ static void lowerFunction(func::FuncOp op) {
 
 static LogicalResult lowerCall(func::CallOp op, SymbolTableCollection& symbols,
                                IRRewriter& rewriter) {
-  if (!llvm::any_of(op.getResultTypes(), needsReference)) {
+  if (!llvm::any_of(op.getResultTypes(), qco::isQubitOrTensor)) {
     return success();
   }
   auto callee =
@@ -467,12 +458,12 @@ static LogicalResult lowerTensorRelease(qtensor::DeallocOp op, Value storage,
 static void captureReferences(Block& block, ValueRange refs) {
   size_t i = 0;
   for (auto arg : block.getArguments()) {
-    if (needsReference(arg.getType())) {
+    if (qco::isQubitOrTensor(arg.getType())) {
       arg.replaceAllUsesWith(refs[i++]);
     }
   }
   block.eraseArguments(
-      [](BlockArgument arg) { return needsReference(arg.getType()); });
+      [](BlockArgument arg) { return qco::isQubitOrTensor(arg.getType()); });
 }
 
 /// Remove the linear state identified by the original loop signature.
@@ -972,7 +963,8 @@ struct Lowering {
     // Graph regions can contain cycles. Forwarding a cycle eventually
     // makes an operation its own producer, which cannot be replaced.
     if (llvm::any_of(operands, [op](Value value) {
-          return value.getDefiningOp() == op && needsReference(value.getType());
+          return value.getDefiningOp() == op &&
+                 qco::isQubitOrTensor(value.getType());
         })) {
       return op->emitOpError("cannot lower cyclic quantum values");
     }
@@ -1057,7 +1049,7 @@ struct Lowering {
     } else if (isa<qtensor::InsertOp>(op)) {
       rewriter.replaceOp(op, operands[1]);
     } else if (auto function = dyn_cast<func::FuncOp>(op)) {
-      if (llvm::any_of(function.getResultTypes(), needsReference)) {
+      if (llvm::any_of(function.getResultTypes(), qco::isQubitOrTensor)) {
         functions.push_back(function);
       }
     } else if (auto call = dyn_cast<func::CallOp>(op)) {

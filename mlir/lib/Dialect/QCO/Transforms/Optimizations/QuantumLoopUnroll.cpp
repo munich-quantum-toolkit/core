@@ -14,7 +14,6 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/SCF/Utils/Utils.h"
-#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
@@ -35,15 +34,7 @@ namespace mlir::qco {
 /// @param loop The loop to test.
 /// @returns true, if the loop is a quantum loop.
 static bool isQuantumLoop(scf::ForOp loop) {
-  return llvm::any_of(loop.getInitArgs(), [](Value arg) {
-    if (isa<QubitType>(arg.getType())) {
-      return true;
-    }
-    if (const auto tensorTy = dyn_cast<RankedTensorType>(arg.getType())) {
-      return isa<QubitType>(tensorTy.getElementType());
-    }
-    return false;
-  });
+  return llvm::any_of(loop.getInitArgs().getTypes(), isQubitOrTensor);
 }
 
 /// Post-order collect all quantum loops in a function.
