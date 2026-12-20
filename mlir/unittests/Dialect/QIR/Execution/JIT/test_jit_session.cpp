@@ -778,6 +778,7 @@ define i64 @main() #0 {
   call void @__quantum__rt__array_record_output(i64 2, ptr @label)
   call void @__quantum__rt__result_record_output(ptr inttoptr (i64 1 to ptr), ptr @label)
   call void @__quantum__rt__result_record_output(ptr null, ptr null)
+  call void @__quantum__qis__mz__body(ptr inttoptr (i64 2 to ptr), ptr null)
   call void @__quantum__rt__result_record_output(ptr null, ptr @label)
   call void @__quantum__rt__int_record_output(i64 7, ptr @label)
   call void @__quantum__rt__double_record_output(double 0.5, ptr null)
@@ -811,7 +812,7 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
                   &stateAvailable)),
               0);
     EXPECT_TRUE(stateAvailable);
-    EXPECT_EQ(results, std::vector<std::string>(2, "100"));
+    EXPECT_EQ(results, std::vector<std::string>(2, "101"));
     const std::string label =
         schema == qir::Runtime::OutputSchema::Labeled ? "\titems" : "";
     std::string expectedRecordsStorage;
@@ -820,7 +821,7 @@ attributes #0 = { "entry_point" "qir_profiles"="base_profile" "required_num_qubi
                     << "OUTPUT\tARRAY\t2" << label << "\n"
                     << "OUTPUT\tRESULT\t1" << label << "\n"
                     << "OUTPUT\tRESULT\t0\n"
-                    << "OUTPUT\tRESULT\t0" << label << "\n"
+                    << "OUTPUT\tRESULT\t1" << label << "\n"
                     << "OUTPUT\tINT\t7" << label << "\n"
                     << "OUTPUT\tDOUBLE\t0.5\nEND\t0\n";
     const auto expected = expectedRecords.str();

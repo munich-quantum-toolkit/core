@@ -16,8 +16,6 @@
 #include "llvm/Support/Error.h"
 
 #include <cstdint>
-#include <optional>
-#include <vector>
 
 namespace llvm {
 class Function;
@@ -50,14 +48,12 @@ namespace qir {
 /// calls.
 llvm::Expected<bool> prepareForStateExtraction(llvm::Function& entryPoint);
 
-/// Return program qubit IDs in output order for deferred sampling.
+/// Check whether the runtime can sample terminal measurements in one run.
 ///
-/// Only an acyclic unconditional Base or Adaptive path with constant gate
-/// arguments and scalar result records is supported. Boolean records, unknown
-/// calls, result-dependent computation, resets and memory accesses return
-/// std::nullopt, leaving ordinary per-shot execution available.
-std::optional<std::vector<uintptr_t>>
-getStaticSamplingOutputs(const llvm::Function& entryPoint);
+/// Requires an acyclic unconditional Base or Adaptive path with constant gate
+/// arguments and scalar result records. Each recorded result must have a
+/// preceding measurement. The runtime captures its wire at the point of use.
+bool hasStaticReadout(const llvm::Function& entryPoint);
 
 /// How an optimized entry point can replay measurement paths.
 enum class BranchSampling : uint8_t {
