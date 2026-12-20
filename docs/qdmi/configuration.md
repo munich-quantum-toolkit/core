@@ -33,20 +33,22 @@ Configure access before opening a remote device. You can use the installed
 device definitions without putting credentials in `qdmi.json`.
 
 - **Amazon Braket** uses the
-  [AWS SDK credential chain](https://amazon-braket-qdmi-device.readthedocs.io/stable/configuration.html).
+  [AWS SDK credential chain](https://amazon-braket-qdmi-device.readthedocs.io/latest/configuration.html).
   Set `AWS_PROFILE` to select a profile. Jobs on SV1 and on QPUs also need
   access to an S3 result bucket.
 - **IBM Quantum** reads your IBM Cloud API key from `IBM_QUANTUM_API_KEY` and
   your instance's cloud resource name from `IBM_QUANTUM_INSTANCE_CRN`. See
-  [IBM session configuration](https://ibm-qdmi-device.readthedocs.io/latest/api.html#session-configuration)
+  [IBM session configuration](https://ibm-qdmi-device.readthedocs.io/latest/configuration.html#session-configuration)
   for other ways to supply the key.
 - **IQM Resonance** reads `IQM_TOKEN` or `IQM_TOKENS_FILE`. The same
-  [authentication methods](https://iqm-finland.github.io/QDMI-on-IQM/usage.html#authentication-methods)
+  [authentication methods](https://iqm-finland.github.io/QDMI-on-IQM/configuration.html#authentication-methods)
   apply to mock devices such as `iqm.emerald.mock`.
 - **Pasqal** reads `PASQAL_EMAIL`, `PASQAL_PASSWORD`, and `PASQAL_PROJECT_ID`.
   Set the project ID to the UUID of a project you can access. The device accepts
-  only Pulser sequences. See the
-  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/stable/usage.html)
+  only Pulser sequences. See
+  [Pasqal authentication](https://pasqal-qdmi-device.readthedocs.io/latest/authentication.html)
+  and the
+  [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/latest/usage.html)
   for an example on `pasqal.emu-free`.
 
 ## Device definitions
