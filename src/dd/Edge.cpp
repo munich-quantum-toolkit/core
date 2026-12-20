@@ -307,18 +307,17 @@ Expected<CVec> getMatrixEntries(const mEdge& edge, const size_t numQubits,
   return mat;
 }
 
-Error traverseMatrix(const mEdge& edge, const std::complex<fp>& amp,
-                     const size_t i, const size_t j, MatrixEntryFunc f,
-                     const size_t level, const fp threshold) {
-  if (level > std::numeric_limits<size_t>::digits) {
+Error traverseMatrix(const mEdge& edge, const size_t numQubits,
+                     MatrixEntryFunc f, const fp threshold) {
+  if (numQubits > std::numeric_limits<size_t>::digits) {
     return createStringError(
         std::make_error_code(std::errc::result_out_of_range),
         "Matrix basis indices do not fit in size_t.");
   }
-  if (auto error = edge.checkWidth(level)) {
+  if (auto error = edge.checkWidth(numQubits)) {
     return error;
   }
-  traverseMatrixImpl(edge, amp, i, j, f, level, threshold);
+  traverseMatrixImpl(edge, 1., 0, 0, f, numQubits, threshold);
   return Error::success();
 }
 

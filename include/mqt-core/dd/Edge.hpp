@@ -197,27 +197,16 @@ getValueByIndex(const Edge<mNode>& edge, size_t numQubits, size_t i, size_t j);
 [[nodiscard]] llvm::Expected<CVec>
 getMatrixEntries(const Edge<mNode>& edge, size_t numQubits, fp threshold = 0.);
 
-/// Recursively traverse the DD and call a function for each non-zero
-/// matrix entry.
+/// Visit nonzero matrix entries, including implicit identities up to @p
+/// numQubits.
 ///
-/// One nonempty, nonthrowing callback instance is used for the entire
-/// traversal.
-/// @param edge the matrix DD
-/// @param amp the accumulated amplitude from previous traversals
-/// @param i the current row index in the matrix
-/// @param j the current column index in the matrix
-/// @param f This function is called for each non-zero matrix entry with the
-/// row index, the column index and the amplitude as arguments.
-/// @param level the current level in the DD (ranges from 1 to n for regular
-/// nodes and is 0 for the terminal node)
-/// @param threshold entries with a magnitude below this threshold will be
-/// ignored
-/// Returns an error if the level does not cover the DD or basis
-/// indices do not fit in size_t.
+/// Paths below @p threshold are skipped. The callback receives the row,
+/// column and amplitude. It is borrowed and must be nonempty and nonthrowing.
+/// Fails before visiting any entries if the width does not cover the DD or
+/// a basis index cannot fit in size_t.
 [[nodiscard]] llvm::Error traverseMatrix(const Edge<mNode>& edge,
-                                         const std::complex<fp>& amp, size_t i,
-                                         size_t j, MatrixEntryFunc f,
-                                         size_t level, fp threshold = 0.);
+                                         size_t numQubits, MatrixEntryFunc f,
+                                         fp threshold = 0.);
 } // namespace dd
 
 template <class Node> struct std::hash<dd::Edge<Node>> {

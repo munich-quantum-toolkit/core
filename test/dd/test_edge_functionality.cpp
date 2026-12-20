@@ -130,12 +130,13 @@ TEST(MatrixFunctionality, WideIndices) {
         std::errc::invalid_argument);
     EXPECT_EQ(errorCode([&] { return dd::getMatrixEntries(twoQubit, width); }),
               std::errc::invalid_argument);
-    EXPECT_EQ(errorCode([&] {
-                return dd::traverseMatrix(
-                    twoQubit, 1., 0, 0,
-                    [](size_t, size_t, const std::complex<fp>&) {}, width);
-              }),
-              std::errc::invalid_argument);
+    EXPECT_EQ(
+        errorCode([&] {
+          return dd::traverseMatrix(
+              twoQubit, width,
+              [](size_t, size_t, const std::complex<fp>&) { ADD_FAILURE(); });
+        }),
+        std::errc::invalid_argument);
   }
   EXPECT_EQ(value(dd::getValueByIndex(gate, std::numeric_limits<size_t>::max(),
                                       0, 1)),
@@ -163,13 +164,13 @@ TEST(MatrixFunctionality, WideIndices) {
               return dd::getMatrixEntries(mEdge::zero(), digits, 2.);
             }),
             std::errc::result_out_of_range);
-  EXPECT_EQ(errorCode([&] {
-              return dd::traverseMatrix(
-                  mEdge::zero(), 1., 0, 0,
-                  [](size_t, size_t, const std::complex<fp>&) {}, digits + 1U,
-                  2.);
-            }),
-            std::errc::result_out_of_range);
+  EXPECT_EQ(
+      errorCode([&] {
+        return dd::traverseMatrix(
+            mEdge::zero(), digits + 1U,
+            [](size_t, size_t, const std::complex<fp>&) { ADD_FAILURE(); }, 2.);
+      }),
+      std::errc::result_out_of_range);
 }
 
 TEST(MatrixFunctionality, InvalidPaths) {
@@ -345,12 +346,12 @@ TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
   const auto visit = [&](const fp threshold) {
     std::vector<std::pair<size_t, size_t>> indices;
     value(dd::traverseMatrix(
-        matDD, 1., 0, 0,
+        matDD, dd->qubits(),
         [&](const size_t i, const size_t j, const std::complex<fp>& entry) {
           EXPECT_NEAR(std::abs(entry - mat.at((4 * i) + j)), 0., 1e-10);
           indices.emplace_back(i, j);
         },
-        dd->qubits(), threshold));
+        threshold));
     return indices;
   };
   EXPECT_EQ(visit(0.).size(), 16U);
@@ -369,27 +370,20 @@ TEST(MatrixFunctionality, TraversalKeepsEntriesAtThreshold) {
 }
 
 TEST(MatrixFunctionality, TraversalUsesOneCallbackAcrossIdentityLevels) {
+  auto dd = value(Package::create(4));
   size_t visited = 0;
-  value(dd::traverseMatrix(
-      mEdge::one(), {0., 1.}, 0, 0,
-      [&visited,
-       ordinal = size_t{0}](const size_t i, const size_t j,
-                            const std::complex<fp>& amplitude) mutable {
-        EXPECT_EQ(i, j);
-        EXPECT_EQ(i, ordinal++);
-        EXPECT_EQ(amplitude, (std::complex<fp>{0., 1.}));
-        ++visited;
-      },
-      4));
+  value(dd::traverseMatrix(mEdge::terminal(dd->cn.lookup(0., 1.)), 4,
+                           [&visited, ordinal = size_t{0}](
+                               const size_t i, const size_t j,
+                               const std::complex<fp>& amplitude) mutable {
+                             EXPECT_EQ(i, j);
+                             EXPECT_EQ(i, ordinal++);
+                             EXPECT_EQ(amplitude, (std::complex<fp>{0., 1.}));
+                             ++visited;
+                           }));
   EXPECT_EQ(visited, 16U);
-  for (const auto& [edge, weight] : {
-           std::pair{mEdge::zero(), std::complex<fp>{1.}},
-           std::pair{mEdge::one(), std::complex<fp>{0.}},
-       }) {
-    value(traverseMatrix(
-        edge, weight, 0, 0, [](size_t, size_t, const auto&) { ADD_FAILURE(); },
-        4));
-  }
+  value(dd::traverseMatrix(mEdge::zero(), 4,
+                           [](size_t, size_t, const auto&) { ADD_FAILURE(); }));
 }
 
 TEST(MatrixFunctionality, SizeTerminal) {
