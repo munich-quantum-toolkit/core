@@ -413,3 +413,32 @@ TEST(IRVerificationTest, QCOYieldFollowsConsistentlyPermutedParentResults) {
   })",
                    true);
 }
+
+TEST(IRVerificationTest, ControlAndTargetPermutationsStaySeparate) {
+  constexpr auto source =
+      R"(func.func @f(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
+      -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+    %r:3 = qco.ctrl(%a) targets(%u = %b, %v = %c) {
+      %w = qco.x %u : !qco.qubit
+      qco.yield %w, %v : !qco.qubit, !qco.qubit
+    } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})
+    return %r#0, %r#1, %r#2 : !qco.qubit, !qco.qubit, !qco.qubit
+  })";
+  const auto permuted = [](const char* operands, const char* results) {
+    return std::string(
+               R"(func.func @f(%a: !qco.qubit, %b: !qco.qubit, %c: !qco.qubit)
+      -> (!qco.qubit, !qco.qubit, !qco.qubit) {
+    %r:3 = qco.ctrl)") +
+           operands + R"( {
+      %w = qco.x %u : !qco.qubit
+      qco.yield %v, %w : !qco.qubit, !qco.qubit
+    } : ({!qco.qubit}, {!qco.qubit, !qco.qubit})
+    return )" +
+           results + " : !qco.qubit, !qco.qubit, !qco.qubit }";
+  };
+  expectComparison(
+      source, permuted("(%a) targets(%v = %c, %u = %b)", "%r#0, %r#2, %r#1"),
+      true);
+  expectComparison(
+      source, permuted("(%c) targets(%v = %a, %u = %b)", "%r#1, %r#2, %r#0"));
+}
