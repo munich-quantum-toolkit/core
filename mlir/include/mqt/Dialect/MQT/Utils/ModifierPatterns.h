@@ -217,15 +217,15 @@ struct FoldPowIntoGate final : OpRewritePattern<typename Ops::PowOp> {
       }
       // A call can have the same base symbol as a built-in gate.
       period = getFixedGatePowerPeriod(gate->getName().stripDialect());
-      if (exponent && period != 0U) {
-        exponent = std::remainder(*exponent, static_cast<double>(period));
+      if (exponent) {
+        exponent = reduceGateExponent(*exponent, period);
       }
     }
     if (exponent == 0.) {
       rewriter.replaceOp(op, qubits(op).take_front(op->getNumResults()));
       return success();
     }
-    if (exponent == 1. || (period == 2U && exponent == -1.)) {
+    if (exponent == 1.) {
       inlineModifierBody(op, *op.getBody(), qubits(op), rewriter);
       return success();
     }

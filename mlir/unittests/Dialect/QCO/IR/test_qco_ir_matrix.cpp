@@ -695,6 +695,28 @@ TEST_F(QCOMatrixTest, PowRxxOpMatrix) {
   EXPECT_TRUE(inverse->isApprox(RXXOp::unitaryMatrix(-0.123)));
 }
 
+TEST_F(QCOMatrixTest, FixedPowersRespectIdleTargets) {
+  auto module =
+      QCOProgramBuilder::build(context.get(), [](QCOProgramBuilder& b) {
+        auto qubits = b.allocQubitRegister(3);
+        auto out = b.pow(3., qubits.qubits, [&](ValueRange targets) {
+          return b.inv(targets, [&](ValueRange args) {
+            auto [q2, q0] = b.ecr(args[2], args[0]);
+            return SmallVector<Value>{q0, args[1], q2};
+          });
+        });
+        return b.measure(out[0]).second;
+      });
+  ASSERT_TRUE(module);
+  auto power = firstPowOp(*module);
+  const auto cube = power.getUnitaryMatrix();
+  ASSERT_TRUE(cube);
+  EXPECT_TRUE(cube->isApprox(ECROp::getUnitaryMatrix().embedInNqubit(3, 2, 0)));
+  const auto even = power.getUnitaryMatrix(0x1p53);
+  ASSERT_TRUE(even);
+  EXPECT_TRUE(even->isIdentity());
+}
+
 TEST_F(QCOMatrixTest, PowMatrixAvailabilityContract) {
   auto staticModule = QCOProgramBuilder::build(context.get(), powHalfX);
   ASSERT_TRUE(staticModule);
