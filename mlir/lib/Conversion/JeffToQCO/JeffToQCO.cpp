@@ -44,6 +44,7 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/OperationSupport.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Region.h"
 #include "mlir/IR/Types.h"
@@ -250,33 +251,56 @@ static LogicalResult importAllocation(IRRewriter& rewriter,
 
 /// Build the ordinary gate directly or wrap it in QCO's canonical
 /// ctrl { pow { inv { ... } } } order.
-template <typename JeffOp, typename Build>
-static SmallVector<Value> buildGate(IRRewriter& rewriter, JeffOp op,
-                                    ValueRange targets, Build build) {
-  auto loc = op.getLoc();
+static LogicalResult replaceGate(IRRewriter& rewriter, Operation* op,
+                                 StringRef name, ValueRange targets,
+                                 ValueRange params, ValueRange controls,
+                                 bool adjoint, uint8_t power,
+                                 bool reverse = false) {
+  auto loc = op->getLoc();
+  auto build = [&](ValueRange qubits) {
+    OperationState state(loc, name);
+    state.addOperands(qubits);
+    state.addOperands(params);
+    state.addTypes(qubits.getTypes());
+    return rewriter.create(state)->getResults();
+  };
+  if (!reverse && !adjoint && power == 1 && controls.empty()) {
+    rewriter.replaceOp(op, build(targets));
+    return success();
+  }
   auto inverted = [&](ValueRange qubits) -> SmallVector<Value> {
-    if (!op.getIsAdjoint()) {
+    if (!adjoint) {
       return build(qubits);
     }
     return InvOp::create(rewriter, loc, qubits, build).getQubitsOut();
   };
   auto raised = [&](ValueRange qubits) -> SmallVector<Value> {
-    if (op.getPower() == 1) {
+    if (power == 1) {
       return inverted(qubits);
     }
-    return PowOp::create(rewriter, loc, qubits,
-                         static_cast<double>(op.getPower()), inverted)
+    return PowOp::create(rewriter, loc, qubits, static_cast<double>(power),
+                         inverted)
         .getQubitsOut();
   };
-  if (op.getNumCtrls() == 0) {
-    return raised(targets);
+  auto controlled = [&](ValueRange qubits) {
+    if (controls.empty()) {
+      return raised(qubits);
+    }
+    auto ctrl = CtrlOp::create(rewriter, loc, controls, qubits, raised);
+    // jeff returns the targets first. QCO returns the controls first.
+    SmallVector<Value> results(ctrl.getTargetsOut());
+    llvm::append_range(results, ctrl.getControlsOut());
+    return results;
+  };
+  if (reverse) {
+    // Reverse the target pair outside any modifiers, keeping controls in order.
+    auto results = controlled({targets[1], targets[0]});
+    std::swap(results[0], results[1]);
+    rewriter.replaceOp(op, results);
+  } else {
+    rewriter.replaceOp(op, controlled(targets));
   }
-  auto ctrl =
-      CtrlOp::create(rewriter, loc, op.getInCtrlQubits(), targets, raised);
-  // jeff returns the targets first. QCO returns the controls first.
-  SmallVector<Value> results(ctrl.getTargetsOut());
-  llvm::append_range(results, ctrl.getControlsOut());
-  return results;
+  return success();
 }
 
 template <typename Gate, typename JeffOp>
@@ -291,32 +315,14 @@ static LogicalResult importGate(IRRewriter& rewriter, JeffOp op,
     }
   }
   auto operands = op->getOperands();
-  auto targets = operands.take_front(numTargets);
   // Custom and Pauli gates encode parameters after the controls.
   auto params = (std::is_same_v<JeffOp, jeff::CustomOp> ||
                  std::is_same_v<JeffOp, jeff::PPROp>)
                     ? operands.take_back(numParams)
                     : operands.slice(numTargets, numParams);
-  auto build = [&](ValueRange qubits) {
-    return [&]<size_t... T, size_t... P>(std::index_sequence<T...>,
-                                         std::index_sequence<P...>) {
-      return Gate::create(rewriter, op.getLoc(), qubits[T]..., params[P]...)
-          ->getResults();
-    }(std::make_index_sequence<numTargets>{},
-           std::make_index_sequence<numParams>{});
-  };
-  if (reverse) {
-    // Reverse the target pair outside any modifiers, keeping controls in order.
-    auto results = buildGate(rewriter, op, {targets[1], targets[0]}, build);
-    std::swap(results[0], results[1]);
-    rewriter.replaceOp(op, results);
-  } else if (!op.getIsAdjoint() && op.getPower() == 1 &&
-             op.getNumCtrls() == 0) {
-    rewriter.replaceOp(op, build(targets));
-  } else {
-    rewriter.replaceOp(op, buildGate(rewriter, op, targets, build));
-  }
-  return success();
+  return replaceGate(
+      rewriter, op, Gate::getOperationName(), operands.take_front(numTargets),
+      params, op.getInCtrlQubits(), op.getIsAdjoint(), op.getPower(), reverse);
 }
 
 /// Scalar qubits already follow SSA use-def chains in both dialects.
@@ -334,14 +340,10 @@ static LogicalResult importQubitOp(IRRewriter& rewriter, Operation* op) {
   } else {
     auto custom = dyn_cast<jeff::CustomOp>(op);
     if (custom && custom.getName() == "barrier" && custom.getParams().empty()) {
-      rewriter.replaceOp(op,
-                         buildGate(rewriter, custom, custom.getInTargetQubits(),
-                                   [&](ValueRange qubits) {
-                                     return BarrierOp::create(
-                                                rewriter, op->getLoc(), qubits)
-                                         .getQubitsOut();
-                                   }));
-      return success();
+      return replaceGate(rewriter, op, BarrierOp::getOperationName(),
+                         custom.getInTargetQubits(), {},
+                         custom.getInCtrlQubits(), custom.getIsAdjoint(),
+                         custom.getPower());
     }
     auto ppr = dyn_cast<jeff::PPROp>(op);
 #define JEFF_GATE(QCO, JEFF)                                                   \
