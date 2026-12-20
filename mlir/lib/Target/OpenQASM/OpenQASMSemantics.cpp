@@ -578,9 +578,9 @@ private:
   /// exit.
   std::vector<size_t> registerStateSlots_;
   std::vector<size_t> scalarStateSlots_;
+  // An empty mask has no elements left to track. This includes initialized
+  // arrays and borrowed views whose callers checked the selected elements.
   std::vector<size_t> arrayStateSlots_;
-  // A completed initializer establishes initialization on every later path.
-  llvm::BitVector arraysWithInitializers_;
   // Only proven positive ranges have a dimension in the affine domain.
   llvm::DenseMap<ScalarId, std::optional<unsigned>> activeInductions;
   llvm::DenseSet<ScalarId> loopVariantScalars;
@@ -600,8 +600,6 @@ private:
   StringRef activeGate_;
   bool stdGatesIncluded_ = false;
   bool qelib1Included_ = false;
-  // Array parameters view caller storage of unknown layout.
-  llvm::DenseSet<ArrayId> borrowedArrays_;
   std::set<uint64_t> hardwareQubits;
   uint64_t totalArrayElements = 0;
   std::optional<SyntaxIncludeContextId> currentIncludeContext;
@@ -4103,6 +4101,17 @@ private:
     return traverse(traverse, 0, 0);
   }
 
+  [[nodiscard]] bool
+  isArraySelectionInitialized(const ArrayCopySource& source) const {
+    const auto& initialized = *initializedBits[arrayStateSlots_[source.array]];
+    return initialized.all() ||
+           visitArraySelectionRuns(source.array, source.indices,
+                                   [&](unsigned first, unsigned last) {
+                                     return initialized.find_first_unset_in(
+                                                first, last) == -1;
+                                   });
+  }
+
   [[nodiscard]] LogicalResult
   analyzeArrayCopy(ArrayId target, std::vector<ArraySelection> targetIndices,
                    SyntaxExpressionId value, SMLoc location,
@@ -4145,13 +4154,7 @@ private:
       if (std::cmp_greater(extent, ARRAY_ELEMENT_LIMIT)) {
         return mismatch();
       }
-      const auto& initialized =
-          *initializedBits[arrayStateSlots_[source.array]];
-      if (!initialized.all() &&
-          !visitArraySelectionRuns(
-              source.array, source.indices, [&](unsigned first, unsigned last) {
-                return initialized.find_first_unset_in(first, last) == -1;
-              })) {
+      if (!isArraySelectionInitialized(source)) {
         return fail(location, "array copy source has uninitialized elements");
       }
       sources.push_back(std::move(source));
@@ -4242,7 +4245,6 @@ private:
         .location = getSourceLocation(location),
     });
     arrayStateSlots_.push_back(initializedBits.size());
-    arraysWithInitializers_.push_back(false);
     initializedBits.push_back(
         std::make_shared<BitInitialization>(length, false));
     if (failed(declare(location, declaration.identifier,
@@ -4269,7 +4271,6 @@ private:
                                            typed.initializer))) {
           return failure();
         }
-        mutableBitInitialization(arrayStateSlots_[id]).set();
       }
     }
     MQT_OQ3_TRY_ASSIGN(statement, addStatement(location, std::move(typed)));
@@ -4283,7 +4284,7 @@ private:
       }
     }
     if (declaration.initializer) {
-      arraysWithInitializers_.set(id);
+      mutableBitInitialization(arrayStateSlots_[id]).clear();
     }
     return success();
   }
@@ -4334,8 +4335,8 @@ private:
   }
 
   [[nodiscard]] std::optional<size_t>
-  constantArrayOffset(ArrayId array, ArrayRef<ExpressionId> indices) const {
-    if (borrowedArrays_.contains(array)) {
+  trackedArrayOffset(ArrayId array, ArrayRef<ExpressionId> indices) const {
+    if (initializedBits[arrayStateSlots_[array]]->empty()) {
       return std::nullopt;
     }
     size_t offset = 0;
@@ -4362,11 +4363,11 @@ private:
                                                     expression.location));
     const auto& initialized = *initializedBits[arrayStateSlots_[array]];
     if (!typeCheckOnly_) {
-      if (const auto offset = constantArrayOffset(array, indices)) {
+      if (const auto offset = trackedArrayOffset(array, indices)) {
         if (!initialized[*offset]) {
           return fail(expression.location, "array element is uninitialized");
         }
-      } else if (!arraysWithInitializers_[array] && !initialized.all()) {
+      } else if (!initialized.all()) {
         return fail(expression.location,
                     "dynamic array index may read an uninitialized element");
       }
@@ -4444,7 +4445,7 @@ private:
         }
       }
       MQT_OQ3_TRY_ASSIGN(value, analyzeArrayValue(array, assignment.value));
-      if (const auto offset = constantArrayOffset(array, indices)) {
+      if (const auto offset = trackedArrayOffset(array, indices)) {
         markElementInitialized(arrayStateSlots_[array], *offset);
       }
       MQT_OQ3_TRY_ASSIGN(
@@ -4696,11 +4697,8 @@ private:
             .location = getSourceLocation(location),
             .readonly = type.array->readonly,
         });
-        borrowedArrays_.insert(symbol);
         arrayStateSlots_.push_back(initializedBits.size());
-        arraysWithInitializers_.push_back(true);
-        // Callers establish complete initialization for each borrowed view.
-        initializedBits.push_back(std::make_shared<BitInitialization>(1, true));
+        initializedBits.push_back(std::make_shared<BitInitialization>());
         if (failed(declare(location, parameter.identifier,
                            {
                                .kind = SymbolKind::Array,
@@ -4825,12 +4823,7 @@ private:
       return fail(location,
                   "readonly array cannot bind to a mutable parameter");
     }
-    const auto& initialized = *initializedBits[arrayStateSlots_[source.array]];
-    if (!typeCheckOnly_ && !initialized.all() &&
-        !visitArraySelectionRuns(
-            source.array, source.indices, [&](unsigned first, unsigned last) {
-              return initialized.find_first_unset_in(first, last) == -1;
-            })) {
+    if (!typeCheckOnly_ && !isArraySelectionInitialized(source)) {
       return fail(location, "array argument has uninitialized elements");
     }
     return source;
@@ -5301,13 +5294,7 @@ private:
             location,
             "array elements cannot be converted to the loop variable type");
       }
-      const auto& initialized =
-          *initializedBits[arrayStateSlots_[source.array]];
-      if (!initialized.all() &&
-          !visitArraySelectionRuns(
-              source.array, source.indices, [&](unsigned first, unsigned last) {
-                return initialized.find_first_unset_in(first, last) == -1;
-              })) {
+      if (!isArraySelectionInitialized(source)) {
         return fail(location, "for-loop iterable has uninitialized elements");
       }
       result.iterable = std::move(source);
