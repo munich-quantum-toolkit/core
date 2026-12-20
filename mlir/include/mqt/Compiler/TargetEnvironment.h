@@ -36,9 +36,6 @@ class PayloadSpecAttr;
 class TargetEnvAttr;
 } // namespace mqt
 
-/// Text or binary program encoding.
-enum class PayloadEncoding : uint8_t { Text, Binary };
-
 /// Selected program format, accepted versions, profile, and encoding.
 struct PayloadFormat {
   std::string id;

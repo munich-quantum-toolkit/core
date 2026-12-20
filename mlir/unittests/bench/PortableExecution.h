@@ -12,6 +12,7 @@
 
 #include "bench/Evaluation.hpp"
 #include "bench/Shor.hpp"
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTDialect.h"
 #include "mqt/Dialect/QCO/Utils/DDFunctionality.h"
@@ -22,7 +23,6 @@
 
 #include "gtest/gtest.h"
 
-#include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/LogicalResult.h"
 
@@ -53,13 +53,12 @@ inline void expectReference(const Shor& benchmark, const Counts& counts) {
 template <class Benchmark>
 void expectQIRSampling(const Benchmark& benchmark, mlir::QIRProgram qirProgram,
                        size_t shots) {
-  const auto bitcode = std::move(qirProgram).intoBitcode();
+  const auto bitcode =
+      std::move(qirProgram).intoLLVMIR(mlir::PayloadEncoding::Binary);
   ASSERT_TRUE(mlir::succeeded(bitcode));
   ASSERT_FALSE(bitcode->empty());
   auto session = ::mqt::test::value(qir::JitSession::create(
-      llvm::StringRef(reinterpret_cast<const char*>(bitcode->data()),
-                      bitcode->size()),
-      "benchmark-bitcode", qir::Execution::Sampling, 17));
+      *bitcode, "benchmark-bitcode", qir::Execution::Sampling, 17));
   Counts recordedCounts;
   ASSERT_EQ(::mqt::test::value(session->sampleCounts(shots, recordedCounts)),
             0);

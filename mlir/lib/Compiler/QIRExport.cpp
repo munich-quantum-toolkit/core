@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Dialect/MQT/IR/MQTAttributes.h"
 #include "mqt/Dialect/QIR/Utils/QIRUtils.h"
@@ -25,7 +26,6 @@
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 
 #include "llvm/ADT/DenseSet.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/LLVMContext.h"
@@ -36,14 +36,11 @@
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
-#include <cstddef>
-#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 namespace mlir::qir {
 
@@ -155,7 +152,8 @@ FailureOr<IQMJSONProgram> exportIQMJSON(ModuleOp moduleOp,
   return IQMJSONProgram(std::move(*source));
 }
 
-FailureOr<std::string> QIRProgram::intoLLVMIR() && {
+FailureOr<std::string>
+QIRProgram::intoLLVMIR(const PayloadEncoding encoding) && {
   auto storage = std::move(*this).releaseStorage();
   llvm::LLVMContext context;
   auto llvmModule = qir::translateToLLVM(*storage.mod, context);
@@ -164,30 +162,12 @@ FailureOr<std::string> QIRProgram::intoLLVMIR() && {
   }
   std::string result;
   llvm::raw_string_ostream output(result);
-  llvmModule->print(output, nullptr);
-  return result;
-}
-
-FailureOr<std::vector<std::byte>> QIRProgram::intoBitcode() && {
-  SmallVector<char> buffer;
-  llvm::raw_svector_ostream stream(buffer);
-  if (failed(std::move(*this).intoBitcode(stream))) {
-    return failure();
+  if (encoding == PayloadEncoding::Binary) {
+    llvm::WriteBitcodeToFile(*llvmModule, output);
+  } else {
+    llvmModule->print(output, nullptr);
   }
-  std::vector<std::byte> result(buffer.size());
-  std::memcpy(result.data(), buffer.data(), buffer.size());
   return result;
-}
-
-LogicalResult QIRProgram::intoBitcode(llvm::raw_ostream& output) && {
-  auto storage = std::move(*this).releaseStorage();
-  llvm::LLVMContext context;
-  auto llvmModule = qir::translateToLLVM(*storage.mod, context);
-  if (!llvmModule) {
-    return failure();
-  }
-  llvm::WriteBitcodeToFile(*llvmModule, output);
-  return success();
 }
 
 LogicalResult QIRProgram::writeBitcode(const std::filesystem::path& path) && {

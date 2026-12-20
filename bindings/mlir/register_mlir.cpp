@@ -36,6 +36,7 @@
 #include "dd/Package.hpp"
 #include "dd/Pauli.hpp"
 #include "mqt/Compiler/CompilationOptions.h"
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
@@ -1054,10 +1055,24 @@ buildDenseFunctionality(PythonInputTypes& types, const nb::handle program) {
   });
 }
 
-template <class Payload>
-[[nodiscard]] static qdmi::Job
-executeQIR(const Payload& payload, QDMI_Program_Format format, size_t shots,
-           std::optional<uint32_t> seed) {
+template <mlir::PayloadEncoding Encoding>
+static auto exportQIR(mlir::QIRProgram& program, bool copy) {
+  constexpr bool binary = Encoding == mlir::PayloadEncoding::Binary;
+  const auto convert = bindConversion(&mlir::QIRProgram::intoLLVMIR,
+                                      binary ? "cannot export QIR as bitcode"
+                                             : "cannot export QIR as LLVM IR");
+  auto result = convert(program, Encoding, copy);
+  if constexpr (binary) {
+    return nb::bytes(result.data(), result.size());
+  } else {
+    return result;
+  }
+}
+
+[[nodiscard]] static qdmi::Job executeQIR(std::span<const std::byte> payload,
+                                          QDMI_Program_Format format,
+                                          size_t shots,
+                                          std::optional<uint32_t> seed) {
   const nb::gil_scoped_release release;
   auto device = unwrap(qdmi::openDDSIMDevice());
   qdmi::JobParameters parameters{.shots = shots, .seed = seed};
@@ -1074,10 +1089,10 @@ executeQIR(const Payload& payload, QDMI_Program_Format format, size_t shots,
 executeQIRProgram(const mlir::QIRProgram& program, size_t shots,
                   std::optional<uint32_t> seed) {
   auto copy = copyProgram(program);
-  llvm::SmallVector<char> buffer;
-  llvm::raw_svector_ostream stream(buffer);
-  withDiagnostics(program.context().get(), "cannot export QIR",
-                  [&] { return std::move(copy).intoBitcode(stream); });
+  const auto buffer =
+      withDiagnostics(program.context().get(), "cannot export QIR", [&] {
+        return std::move(copy).intoLLVMIR(mlir::PayloadEncoding::Binary);
+      });
   const auto format = program.profile() == mlir::QIRProfile::Base
                           ? QDMI_PROGRAM_FORMAT_QIRBASEMODULE
                           : QDMI_PROGRAM_FORMAT_QIRADAPTIVEMODULE;
@@ -2668,30 +2683,17 @@ Returns:
            "Run the standard QIR cleanup pipeline in place.")
       .def_prop_ro("profile", &mlir::QIRProgram::profile,
                    "The QIR target profile used to produce this program.")
-      .def("to_llvm_ir",
-           bindConversion(&mlir::QIRProgram::intoLLVMIR,
-                          "cannot export QIR as LLVM IR"),
-           nb::kw_only(), "copy"_a = false,
+      .def("to_llvm_ir", &exportQIR<mlir::PayloadEncoding::Text>, nb::kw_only(),
+           "copy"_a = false,
            R"pb(Consume this program and emit LLVM IR text.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.
 
 Args:
     copy: Preserve the source program by exporting a copy.)pb")
-      .def(
-          "to_bitcode",
-          [](mlir::QIRProgram& value, const bool copy) {
-            auto source = copiedOrConsumed(value, copy);
-            const auto context = source.context();
-            std::string bytes;
-            llvm::raw_string_ostream stream(bytes);
-            withDiagnostics<nb::exception_type::runtime_error>(
-                context.get(), "cannot export QIR as bitcode",
-                [&] { return std::move(source).intoBitcode(stream); });
-            return nb::bytes(bytes.data(), bytes.size());
-          },
-          nb::kw_only(), "copy"_a = false,
-          R"pb(Consume this program and emit LLVM bitcode.
+      .def("to_bitcode", &exportQIR<mlir::PayloadEncoding::Binary>,
+           nb::kw_only(), "copy"_a = false,
+           R"pb(Consume this program and emit LLVM bitcode.
 
 The source is consumed even on failure. Set ``copy=True`` to preserve it.
 

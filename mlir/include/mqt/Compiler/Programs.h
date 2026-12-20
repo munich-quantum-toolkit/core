@@ -41,7 +41,6 @@
 
 namespace llvm {
 class SourceMgr;
-class raw_ostream;
 } // namespace llvm
 
 namespace mlir {
@@ -574,16 +573,10 @@ public:
   /// Return the selected QIR profile.
   [[nodiscard]] QIRProfile profile() const noexcept;
 
-  /// Consume this QIR program and translate it to LLVM IR text.
-  [[nodiscard]] FailureOr<std::string> intoLLVMIR() &&;
-
-  /// Consume this QIR program and translate it to LLVM bitcode in memory.
-  [[nodiscard]] FailureOr<std::vector<std::byte>> intoBitcode() &&;
-
-  /// Consume this QIR program and write verified bitcode to a stream.
-  ///
-  /// Leave the stream unchanged if translation or verification fails.
-  [[nodiscard]] LogicalResult intoBitcode(llvm::raw_ostream& output) &&;
+  /// Consume this program and return LLVM assembly or binary bitcode.
+  /// Bitcode can contain null bytes. Pass its exact size to binary consumers.
+  [[nodiscard]] FailureOr<std::string>
+  intoLLVMIR(PayloadEncoding encoding = PayloadEncoding::Text) &&;
 
   /// Consume this QIR program and write it as LLVM bitcode.
   [[nodiscard]] LogicalResult

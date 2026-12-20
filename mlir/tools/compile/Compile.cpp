@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "mqt/Compiler/ProgramFormat.h"
 #include "mqt/Compiler/Programs.h"
 #include "mqt/Compiler/QDMIAdapter.h"
 #include "mqt/Compiler/Target.h"
@@ -742,19 +743,12 @@ int mqtCoreRunCompiler(int argc, char** argv) {
                   llvm::sys::path::extension(outputFilename) == ".ll"
               ? PayloadEncoding::Text
               : PayloadEncoding::Binary;
-      if (encoding == PayloadEncoding::Text) {
-        auto source = std::move(*qir).intoLLVMIR();
-        if (failed(source)) {
-          return reportedError();
-        }
-        return writePayload(*source, outputFilename);
-      }
-      std::string bytes;
-      llvm::raw_string_ostream stream(bytes);
-      if (failed(std::move(*qir).intoBitcode(stream))) {
+      auto payload = std::move(*qir).intoLLVMIR(encoding);
+      if (failed(payload)) {
         return reportedError();
       }
-      return writePayload(bytes, outputFilename, true);
+      return writePayload(*payload, outputFilename,
+                          encoding == PayloadEncoding::Binary);
     }
     if (auto* qc = std::get_if<QCProgram>(&*compiled)) {
       return writeOutput(qc->module(), outputFilename);
