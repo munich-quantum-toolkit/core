@@ -61,6 +61,11 @@ struct Register {
   std::vector<uint32_t> bits;
 };
 
+struct CircuitRegisters {
+  std::vector<Register> quantum;
+  std::vector<Register> classical;
+};
+
 struct RegisterReference {
   // Import resolves individual bits, including reordered block operands.
   std::vector<uint32_t> bits;
@@ -70,11 +75,6 @@ struct RegisterReference {
 
 void validateRegisterName(llvm::StringRef name, llvm::StringSet<>& names,
                           std::string_view kind);
-
-/// Return the loose prefix length, or nullopt if registers must be views.
-[[nodiscard]] std::optional<uint32_t>
-validateRegisterLayout(const std::vector<Register>& registers, uint32_t total,
-                       std::string_view kind);
 
 inline constexpr size_t MAX_EXPRESSION_NODES = 16384U;
 inline constexpr size_t MAX_PARAMETER_EXPRESSION_DEPTH = 64U;
@@ -402,8 +402,7 @@ public:
   /// Classify native primitives without decoding their parameters.
   [[nodiscard]] virtual OperationKind instructionKind(size_t index) const = 0;
   [[nodiscard]] virtual std::vector<ClassicalVariable> variables() const = 0;
-  [[nodiscard]] virtual std::vector<Register> quantumRegisters() const = 0;
-  [[nodiscard]] virtual std::vector<Register> classicalRegisters() const = 0;
+  [[nodiscard]] virtual CircuitRegisters registers() const = 0;
   /// Return the circuit's free scalar parameters in a stable order.
   [[nodiscard]] virtual std::vector<Parameter> parameters() const = 0;
   [[nodiscard]] virtual Parameter globalPhase() const = 0;
