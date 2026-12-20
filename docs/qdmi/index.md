@@ -22,9 +22,9 @@ hardware.
 
 ## Connect to a provider
 
-Install the provider package alongside MQT Core in the same Python environment.
-Follow the package link for installation instructions or select a device ID to
-browse the provider's catalogue.
+You can install the provider package, MQT Core, and your SDK with a single
+command. If you already have MQT Core and your SDK, install just the provider
+package in the same Python environment.
 
 | Provider                                                                  | Package                                                                                           | Example device ID                                                                                  | Guides                                                                                                                                                                                  |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,6 +32,29 @@ browse the provider's catalogue.
 | [IBM Quantum](https://ibm-qdmi-device.readthedocs.io/latest/)             | [`ibm-qdmi`](https://ibm-qdmi-device.readthedocs.io/latest/installation.html)                     | [`ibm.berlin`](https://ibm-qdmi-device.readthedocs.io/latest/device_catalog.html)                  | [Configuration](https://ibm-qdmi-device.readthedocs.io/latest/configuration.html) · [Capabilities](https://ibm-qdmi-device.readthedocs.io/latest/capabilities.html)                     |
 | [IQM Resonance](https://iqm-finland.github.io/QDMI-on-IQM/)               | [`iqm-qdmi`](https://iqm-finland.github.io/QDMI-on-IQM/installation.html)                         | [`iqm.emerald.mock`](https://iqm-finland.github.io/QDMI-on-IQM/device_catalog.html)                | [Configuration](https://iqm-finland.github.io/QDMI-on-IQM/configuration.html) · [Capabilities](https://iqm-finland.github.io/QDMI-on-IQM/capabilities.html)                             |
 | [Pasqal](https://pasqal-qdmi-device.readthedocs.io/latest/)               | [`pasqal-qdmi`](https://pasqal-qdmi-device.readthedocs.io/latest/installation.html)               | [`pasqal.emu-free`](https://pasqal-qdmi-device.readthedocs.io/latest/device_catalog.html)          | [Configuration](https://pasqal-qdmi-device.readthedocs.io/latest/authentication.html) · [Capabilities](https://pasqal-qdmi-device.readthedocs.io/latest/capabilities.html)              |
+
+For gate-based circuits, set `provider` in your shell and run the command for
+your SDK. Check the [SDK guides](#sdk-adapters) for supported platforms and
+Python versions.
+
+```sh
+provider=amazon-braket-qdmi  # or ibm-qdmi or iqm-qdmi
+```
+
+| To use            | Run                                        |
+| ----------------- | ------------------------------------------ |
+| Qiskit            | `uv pip install "${provider}[qiskit]"`     |
+| PennyLane 2       | `uv pip install "${provider}[pennylane2]"` |
+| PennyLane Classic | `uv pip install "${provider}[pennylane]"`  |
+| CUDA-Q            | `uv pip install "${provider}[cudaq]"`      |
+
+For Pasqal, run `uv pip install "pasqal-qdmi[pulser]"`. This installs Pulser and
+MQT Core together. Pasqal accepts pulse sequences. MQT Core cannot translate a
+gate-based circuit into a Pulser sequence.
+
+All four providers offer the `mqt-core` extra for direct access to the
+[QDMI driver](driver.md). Set `provider` to the package name, including
+`pasqal-qdmi` for Pasqal, and run `uv pip install "${provider}[mqt-core]"`.
 
 Start a new Python session after installation. You can list the registered IDs
 without contacting the providers.
@@ -54,9 +77,7 @@ between waiting for a result and submitting new work.
   [Qiskit](qdmi_backend.md#choose-another-device),
   [PennyLane](pennylane_device.md#choose-another-device), or
   [CUDA-Q](cudaq.md#choose-another-device).
-- **Pulse sequences.** Pasqal requires a Pulser sequence. MQT Core cannot
-  translate gate-based circuits into pulses. Run
-  `uv pip install "pasqal-qdmi[mqt-core,pulser]"` and follow the
+- **Pulse sequences.** Follow the
   [Pasqal usage guide](https://pasqal-qdmi-device.readthedocs.io/latest/usage.html)
   to build and submit a sequence.
 

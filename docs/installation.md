@@ -84,6 +84,11 @@ the supported versions and shows how to run your first circuit locally.
   PennyLane 2 or `mqt-core[pennylane]` for PennyLane Classic
 - {doc}`CUDA-Q <qdmi/cudaq>` — `mqt-core[cudaq]`
 
+To run on a [provider device](qdmi/index.md#connect-to-a-provider), you can
+install the same extra on the Amazon Braket, IBM Quantum, or IQM package. For
+Pasqal, `uv pip install "pasqal-qdmi[pulser]"` installs the device, Pulser, and
+MQT Core.
+
 ## Build performance
 
 Prebuilt wheels include the compiler, simulator, QDMI driver, and device
