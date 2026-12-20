@@ -101,12 +101,6 @@ public:
 
     static constexpr size_t getNumParams() { return P; }
 
-    Value getParameter(const size_t i) {
-      if (i >= P) {
-        llvm::reportFatalUsageError("Parameter index out of bounds");
-      }
-      return this->getOperation()->getOperand(T + i);
-    }
     OperandRange getParameters() {
       return this->getOperation()->getOperands().slice(T, P);
     }

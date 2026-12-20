@@ -28,15 +28,6 @@
 
 namespace mlir::qco {
 
-namespace detail {
-inline Value getQubitAt(ValueRange qubits, size_t index) {
-  if (index >= qubits.size()) {
-    llvm::reportFatalUsageError("Qubit index out of bounds");
-  }
-  return qubits[index];
-}
-} // namespace detail
-
 LogicalResult verifyUnitaryOpInterface(Operation* op);
 
 } // namespace mlir::qco

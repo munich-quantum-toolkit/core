@@ -702,7 +702,9 @@ TEST_F(QCTest, BuilderCreatesGenericAndUnitaryFunctions) {
   EXPECT_EQ(llvm::range_size(mainFunc.getBody().getOps<CallOp>()), 1U);
   auto directCall = *mainFunc.getBody().getOps<CallOp>().begin();
   ASSERT_EQ(directCall.getQubits().size(), 1U);
-  EXPECT_EQ(directCall.getQubits().front(), qubit);
+  EXPECT_EQ(directCall.getTarget(0), qubit);
+  EXPECT_DEATH(directCall.getParameter(0), "Parameter index out of bounds");
+  EXPECT_DEATH(directCall.getTarget(1), "Qubit index out of bounds");
   auto inverse = *mainFunc.getBody().getOps<InvOp>().begin();
   auto nestedCall = *inverse.getRegion().getOps<CallOp>().begin();
   EXPECT_TRUE(isa<UnitaryOpInterface>(nestedCall.getOperation()));
@@ -1723,7 +1725,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 // QC/Operations/ResetOp.cpp
 
-// QC/Operations/StandardGates/BarrierOp.cpp
+// QC barrier
 INSTANTIATE_TEST_SUITE_P(
     QCBarrierOpTest, QCTest,
     testing::Values(QCTestCase{"SingleControlledBarrier",

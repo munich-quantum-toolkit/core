@@ -1018,7 +1018,6 @@ def UnitaryOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("UnitaryOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] static bool hasCompileTimeKnownUnitaryMatrix() { return true; }
         [[nodiscard]] DynamicMatrix getUnitaryMatrix();
@@ -1058,7 +1057,6 @@ def BarrierOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         static size_t getNumParams() { return 0; }
-        static Value getParameter(size_t i) { llvm::reportFatalUsageError("BarrierOp has no parameters"); }
         static OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix() const { return true; }
         [[nodiscard]] DynamicMatrix getUnitaryMatrix();
@@ -1111,7 +1109,6 @@ def CallOp
     OperandRange getInputQubits();
     ResultRange getOutputQubits() { return getQubitsOut(); }
     size_t getNumParams();
-    Value getParameter(size_t i) { return getParameters()[i]; }
     OperandRange getParameters();
     StringRef getBaseSymbol() { return getCallee(); }
     static bool hasCompileTimeKnownUnitaryMatrix() { return false; }
@@ -1232,7 +1229,6 @@ def CtrlOp
         ResultRange getOutputTargets() { return getTargetsOut(); }
         ResultRange getOutputControls() { return getControlsOut(); }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("CtrlOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         [[nodiscard]] bool getUnitaryMatrix4x4(Matrix4x4& out);
@@ -1301,7 +1297,6 @@ def InvOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getQubitsOut(); }
         size_t getNumParams() { return 0; }
-        Value getParameter(size_t i) { llvm::reportFatalUsageError("InvOp does not have parameters"); }
         OperandRange getParameters() { return {nullptr, 0}; }
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
         [[nodiscard]] std::optional<DynamicMatrix> getUnitaryMatrix();
@@ -1375,12 +1370,6 @@ def PowOp
         OperandRange getInputQubits() { return getQubitsIn(); }
         ResultRange getOutputQubits() { return getResults(); }
         static size_t getNumParams() { return 1; }
-        Value getParameter(size_t i) {
-          if (i != 0) {
-            llvm::reportFatalUsageError("Parameter index out of bounds");
-          }
-          return getExponent();
-        }
         OperandRange getParameters() { return getOperation()->getOperands().slice(0, 1); }
         std::optional<double> getExponentValue();
         [[nodiscard]] bool hasCompileTimeKnownUnitaryMatrix();
