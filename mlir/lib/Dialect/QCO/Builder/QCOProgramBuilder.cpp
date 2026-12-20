@@ -622,25 +622,18 @@ Value QCOProgramBuilder::reset(Value qubit) {
   }                                                                            \
   Value QCOProgramBuilder::c##OP_NAME(const mqt::FloatParameter&(PARAM),       \
                                       Value control) {                         \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto controlsOut =                                                         \
-        ctrl(control, {}, [&](ValueRange /*targets*/) -> SmallVector<Value> {  \
-          OP_NAME(param);                                                      \
-          return {};                                                           \
-        }).first;                                                              \
-    return controlsOut[0];                                                     \
+    return mc##OP_NAME(PARAM, control).front();                                \
   }                                                                            \
   ValueRange QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM), \
                                             ValueRange controls) {             \
     checkFinalized();                                                          \
     auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto controlsOut =                                                         \
-        ctrl(controls, {}, [&](ValueRange /*targets*/) -> SmallVector<Value> { \
-          OP_NAME(param);                                                      \
-          return {};                                                           \
-        }).first;                                                              \
-    return controlsOut;                                                        \
+    return ctrl(controls, {},                                                  \
+                [&](ValueRange /*targets*/) -> SmallVector<Value> {            \
+                  OP_NAME(param);                                              \
+                  return {};                                                   \
+                })                                                             \
+        .first;                                                                \
   }
 
 DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
@@ -659,17 +652,13 @@ DEFINE_ZERO_TARGET_ONE_PARAMETER(GPhaseOp, gphase, theta)
   }                                                                            \
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(Value control,         \
                                                         Value target) {        \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, target, [&](Value target) { return OP_NAME(target); });  \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(control, target);             \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       ValueRange controls, Value target) {                                     \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target, [&](Value target) { return OP_NAME(target); }); \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target,                                              \
+                [&](Value target) { return OP_NAME(target); });                \
   }
 
 DEFINE_ONE_TARGET_ZERO_PARAMETER(IdOp, id)
@@ -699,21 +688,15 @@ DEFINE_ONE_TARGET_ZERO_PARAMETER(SXdgOp, sxdg)
   }                                                                            \
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM), Value control, Value target) {        \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param, target);                                           \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(PARAM, control, target);      \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM), ValueRange controls, Value target) {  \
     checkFinalized();                                                          \
     auto param = variantToValue(*this, getLoc(), PARAM);                       \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target,                                                 \
-             [&](Value target) { return OP_NAME(param, target); });            \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target,                                              \
+                [&](Value target) { return OP_NAME(param, target); });         \
   }
 
 DEFINE_ONE_TARGET_ONE_PARAMETER(RXOp, rx, theta)
@@ -738,13 +721,9 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, phi)
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value control, Value target) {                                           \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param1, param2, target);                                  \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] =                                           \
+        mc##OP_NAME(PARAM1, PARAM2, control, target);                          \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
@@ -752,10 +731,9 @@ DEFINE_ONE_TARGET_ONE_PARAMETER(POp, p, phi)
     checkFinalized();                                                          \
     auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
     auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target,                                                 \
-             [&](Value target) { return OP_NAME(param1, param2, target); });   \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target, [&](Value target) {                          \
+      return OP_NAME(param1, param2, target);                                  \
+    });                                                                        \
   }
 
 DEFINE_ONE_TARGET_TWO_PARAMETER(ROp, r, theta, phi)
@@ -779,14 +757,9 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
   std::pair<Value, Value> QCOProgramBuilder::c##OP_NAME(                       \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       const mqt::FloatParameter&(PARAM3), Value control, Value target) {       \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
-    auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    auto [controlsOut, targetsOut] = ctrl(control, target, [&](Value target) { \
-      return OP_NAME(param1, param2, param3, target);                          \
-    });                                                                        \
-    return {controlsOut, targetsOut};                                          \
+    auto [controlsOut, targetsOut] =                                           \
+        mc##OP_NAME(PARAM1, PARAM2, PARAM3, control, target);                  \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, Value> QCOProgramBuilder::mc##OP_NAME(                 \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
@@ -795,11 +768,9 @@ DEFINE_ONE_TARGET_TWO_PARAMETER(U2Op, u2, phi, lambda)
     auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
     auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
     auto param3 = variantToValue(*this, getLoc(), PARAM3);                     \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(controls, target, [&](Value target) {                             \
-          return OP_NAME(param1, param2, param3, target);                      \
-        });                                                                    \
-    return {controlsOut, targetsOut};                                          \
+    return ctrl(controls, target, [&](Value target) {                          \
+      return OP_NAME(param1, param2, param3, target);                          \
+    });                                                                        \
   }
 
 DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
@@ -821,19 +792,12 @@ DEFINE_ONE_TARGET_THREE_PARAMETER(UOp, u, theta, phi, lambda)
   }                                                                            \
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       Value control, Value qubit0, Value qubit1) {                             \
-    checkFinalized();                                                          \
-    auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(targets[0], targets[1]);                \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+    auto [controlsOut, targetsOut] = mc##OP_NAME(control, qubit0, qubit1);     \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
                                      Value qubit1) {                           \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1},                                       \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
@@ -866,15 +830,9 @@ DEFINE_TWO_TARGET_ZERO_PARAMETER(ECROp, ecr)
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       const mqt::FloatParameter&(PARAM), Value control, Value qubit0,          \
       Value qubit1) {                                                          \
-    checkFinalized();                                                          \
-    auto param = variantToValue(*this, getLoc(), PARAM);                       \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] = OP_NAME(param, targets[0], targets[1]);         \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+        mc##OP_NAME(PARAM, control, qubit0, qubit1);                           \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM),        \
@@ -915,17 +873,9 @@ DEFINE_TWO_TARGET_ONE_PARAMETER(RZZOp, rzz, theta)
   std::pair<Value, std::pair<Value, Value>> QCOProgramBuilder::c##OP_NAME(     \
       const mqt::FloatParameter&(PARAM1), const mqt::FloatParameter&(PARAM2),  \
       Value control, Value qubit0, Value qubit1) {                             \
-    checkFinalized();                                                          \
-    auto param1 = variantToValue(*this, getLoc(), PARAM1);                     \
-    auto param2 = variantToValue(*this, getLoc(), PARAM2);                     \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1},                                        \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1] =                                                 \
-                   OP_NAME(param1, param2, targets[0], targets[1]);            \
-               return {q0, q1};                                                \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1]}};                   \
+        mc##OP_NAME(PARAM1, PARAM2, control, qubit0, qubit1);                  \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::pair<Value, Value>>                               \
       QCOProgramBuilder::mc##OP_NAME(const mqt::FloatParameter&(PARAM1),       \
@@ -968,20 +918,13 @@ DEFINE_TWO_TARGET_TWO_PARAMETER(XXMinusYYOp, xx_minus_yy, theta, beta)
   std::pair<Value, std::tuple<Value, Value, Value>>                            \
       QCOProgramBuilder::c##OP_NAME(Value control, Value qubit0, Value qubit1, \
                                     Value qubit2) {                            \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
-        ctrl(control, {qubit0, qubit1, qubit2},                                \
-             [&](ValueRange targets) -> SmallVector<Value> {                   \
-               auto [q0, q1, q2] =                                             \
-                   OP_NAME(targets[0], targets[1], targets[2]);                \
-               return {q0, q1, q2};                                            \
-             });                                                               \
-    return {controlsOut[0], {targetsOut[0], targetsOut[1], targetsOut[2]}};    \
+        mc##OP_NAME(control, qubit0, qubit1, qubit2);                          \
+    return {controlsOut.front(), targetsOut};                                  \
   }                                                                            \
   std::pair<ValueRange, std::tuple<Value, Value, Value>>                       \
       QCOProgramBuilder::mc##OP_NAME(ValueRange controls, Value qubit0,        \
                                      Value qubit1, Value qubit2) {             \
-    checkFinalized();                                                          \
     auto [controlsOut, targetsOut] =                                           \
         ctrl(controls, {qubit0, qubit1, qubit2},                               \
              [&](ValueRange targets) -> SmallVector<Value> {                   \
